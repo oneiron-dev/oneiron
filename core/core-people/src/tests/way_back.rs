@@ -145,8 +145,13 @@ fn t24_a_landing_counts_only_from_the_settling_machine_and_past_the_end() {
     let h = past(&v);
     assert!(v.fold(&mh, enrol.clone(), &h).is_err());
     assert!(v.fold(&mh, removal.clone(), &h).is_err());
-    v.fold(&mh, landing.clone(), &h).unwrap();
+    let end = v.fold(&mh, landing.clone(), &h).unwrap().id();
     assert_eq!(word(v.fold(&mh, landing, &h)), words::HOLD_NOT_WAITING, "a hold is settled once");
+    // A landing's enrolment and removal that do not name their own end among their parents
+    // count for nothing, from the settling machine too (card T24).
+    assert_eq!(word(v.fold(&mh, enrol.clone(), &h)), words::NO_VOUCHER);
+    assert!(v.fold(&mh, removal.clone(), &h).is_err());
+    v.w.after = vec![end];
     // The end changes no key. The enrolment and the removal are acts of their own, from the
     // settling machine only, and for nothing but what the hold names.
     assert_eq!((v.part.person_of_key(&nk), v.part.person_of_key(&lost)), (None, Some(v.first)));
@@ -396,6 +401,9 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
     assert_ne!(here.3, there.3);
 }
 
+/// PE15: a passkey reset is judged on the signer's live owner proof as it stands in the commit
+/// that removes the person's passkeys. People's share is the judgement over the part; that the
+/// removals land all or none in one commit is the Gate's commit door.
 #[test]
 fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_removes_them() {
     let (mut v, oh, rh) = start_a();

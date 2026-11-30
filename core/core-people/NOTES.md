@@ -1,9 +1,42 @@
 # core-people: notes of the builder
 
-check 0.30 s | tests 1.48 s | 5,517 lines of Rust (3,340 of code, 2,177 of tests)
+check 0.34 s | tests 1.61 s | 5,778 lines of Rust (3,449 of code, 2,329 of tests)
 
 (`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## Core wave, run 4 (Tue 1 Dec 2026): the hold's settling machine, the landing's own end, the one-key door
+
+Where this section and an older one differ, this one holds.
+
+- **A hold names the root machine handed in** (`acts.rs`, `way_back_held`): `Handed::root_machine` is the machine at the
+  vault's root at the hold's parents (Vault's and Machine's, `None` by default). A hold whose `settles` is not that machine
+  is refused (`people.hold_names_no_settler`); with `None` no hold counts. Every later check of the settler reads that id.
+- **A landing's acts are bound to their own end** (`acts.rs`, `landed_by_signer`): `HoldRecord::ended_by` keeps the id of
+  the hold's one end. The enrolment and each removal of a landing count only from the settling machine AND only when they
+  name that end among their parents. No payload changed. `settle_hold` gives the drafts in order; the Gate signs the end
+  first and gives each later act of the group the end as a parent, all in one commit.
+- **VA-5 on the landed branch**: with ancestry handed (`fold_act_at`), an end "landed" that had seen a counted request
+  is refused; the settler answers that request with "cancelled".
+- **The one-key door is refused** (`keys::set_recovery_root`, `people.recovery_root_one_key`): a recovery root names
+  both of its keys (card T24). The old form stays as `keys::set_recovery_root_unheld_anchor_for_tests`; until the Gate's
+  rooting hands both keys, `start::root_self_hosted` and `start::first_owner_key_hosted` still go through it
+  (`TRIAL[join-T24-anchor]`) and the root they set has no kit.
+- **`acts::fold_proved_end`** for the Gate's fold (card T2): a proved removal or put-out is written without judging its
+  signer again, through the one `end_key` the ordinary fold uses (the key's state, the binding, the recovery root and its
+  anchor, the end's act).
+- **Who erased a person, for Scope**: `PeoplePart::erased_by(person)` (the acts that put them out) and
+  `PeoplePart::erased_before(person, parents, ancestry)` (Scope's `erased`: an act was written after such an act).
+- Meter places: `fold_act_at` / `fold_proved_end` (one fold of one act: a stopwatch and a counter by kind), `settle_hold`
+  (drafts per settlement), `whom::whom_signer_proves` (calls per judged act).
+
+## Old-fix properties
+
+The table under run 3 below holds every id of brief 09. The two the count did not find:
+- PE14: fell away: no verification is kept and used again (no lease of a verifier exists); every proof is over a
+  challenge the Gate spends once (`proof.rs`), so there is nothing to reuse.
+- PE15: held by `a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_removes_them` (its doc comment
+  names PE15); the all-or-none of the commit is the Gate's commit door.
 
 ## Core wave, run 3 (Tue 1 Dec 2026): the final card T24, and the second reader's findings
 

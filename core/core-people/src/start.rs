@@ -14,7 +14,7 @@
 // CHOICE[C49]: three starts, one with no root yet; the rooting is one commit, signed acts for the rows it holds.
 
 use crate::acts::{ActDraft, KeyClass, Rooting};
-use crate::keys::{binding_draft, enrol_key, set_recovery_root, set_recovery_root_keys};
+use crate::keys::{binding_draft, enrol_key, set_recovery_root_keys, set_recovery_root_unheld_anchor_for_tests};
 use crate::person::rooting_admissions;
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::Refusal;
@@ -41,12 +41,14 @@ pub fn root_self_hosted_with_kit(
     Ok(acts)
 }
 
-// TRIAL[join-T24-anchor]: the Gate's rooting hands one key of the recovery root; the root it makes has no kit (`keys::set_recovery_root`). It goes when the rooting calls `root_self_hosted_with_kit`.
+/// The one-key form of [`root_self_hosted_with_kit`]. The root it sets names a second key that
+/// nobody holds, so it has NO kit ([`set_recovery_root_unheld_anchor_for_tests`]).
+// TRIAL[join-T24-anchor]: the Gate's rooting (`open/rooting.rs`) still calls this form with one key, and every rooted vault of the Gate's tests comes through it. It moves to `root_self_hosted_with_kit` with the kit's second key; then this form refuses, as `keys::set_recovery_root` does.
 pub fn root_self_hosted(rows: &PeoplePart, owner_key: PublicKey, recovery_root: PublicKey, root_possession: Signature) -> Result<Vec<ActDraft>, Refusal> {
     let first = rows.first_person().ok_or_else(|| Refusal::new(words::PERSON_UNKNOWN, "the first commit wrote no first person"))?;
     let mut acts = rooting_admissions(rows);
     acts.push(enrol_key(rows, first, owner_key, KeyClass::Device, None)?);
-    acts.push(set_recovery_root(rows, first, recovery_root, Some(root_possession))?);
+    acts.push(set_recovery_root_unheld_anchor_for_tests(rows, first, recovery_root, Some(root_possession))?);
     Ok(acts)
 }
 
@@ -88,7 +90,9 @@ pub fn first_owner_key_hosted_with_kit(
     Ok(FirstOwnerKey { enrol, bind, recovery_root })
 }
 
-// TRIAL[join-T24-anchor]: one key of the recovery root, as the Gate hands it; see `root_self_hosted`.
+/// The one-key form of the first owner key on our host: its root has NO kit
+/// ([`set_recovery_root_unheld_anchor_for_tests`]).
+// TRIAL[join-T24-anchor]: only tests of the Gate and of Grant call this form; they move to `first_owner_key_hosted_with_kit`, then it refuses.
 pub fn first_owner_key_hosted(
     part: &PeoplePart,
     person: PersonId,
@@ -99,7 +103,7 @@ pub fn first_owner_key_hosted(
 ) -> Result<FirstOwnerKey, Refusal> {
     let enrol = enrol_key(part, person, key, KeyClass::Device, Some(possession))?;
     let bind = binding_draft(person, key);
-    let recovery_root = set_recovery_root(part, person, recovery_root, Some(root_possession))?;
+    let recovery_root = set_recovery_root_unheld_anchor_for_tests(part, person, recovery_root, Some(root_possession))?;
     Ok(FirstOwnerKey { enrol, bind, recovery_root })
 }
 
