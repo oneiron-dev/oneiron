@@ -141,6 +141,8 @@ mod open_asks_list;
 mod notice_to_whom;
 #[path = "tests_old_fix.rs"]
 mod old_fix;
+#[path = "tests_owner_export.rs"]
+mod owner_export;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
@@ -471,23 +473,23 @@ fn with_two_owners_erase_waits_out_the_veto_window() {
         seats: None,
         pays: None,
         holders: Vec::new(),
-        owners: vec![person("owner1"), person("otto")],
+        owners: vec![person("owner1"), person("owner2")],
         affected: Vec::new(),
         candidates: &BTreeMap::new(),
     };
     let ask_by = Asker { lineage: [person("owner1").0].into_iter().collect(), ..asker("dep") };
     let l = ladder(plan.to, &values, &a, &ask_by.never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
-    assert_eq!(l.rungs[0].people, vec![person("otto")], "the asker and its lineage are never on its own ladder");
+    assert_eq!(l.rungs[0].people, vec![person("owner2")], "the asker and its lineage are never on its own ladder");
     let mut short = plan.clone();
     short.proof.window_ms = Some(5_000);
     let ask = v.open(&short, &a, &ask_by, l, 0);
-    assert_eq!(word(answer(&v.view(), &given(ask, "otto", Reply::ApproveOnce), &live(), &here(1))), words::NO_ANSWER_WANTED);
+    assert_eq!(word(answer(&v.view(), &given(ask, "owner2", Reply::ApproveOnce), &live(), &here(1))), words::NO_ANSWER_WANTED);
     assert_eq!(word(object(&v.view(), ask, person("dep"), false, &here(1))), words::NOT_AN_OWNER);
-    v.apply(object(&v.view(), ask, person("otto"), true, &here(1)).unwrap()).unwrap();
+    v.apply(object(&v.view(), ask, person("owner2"), true, &here(1)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::HeldByObjection);
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     assert_eq!((v.ask(ask).state, v.ask(ask).window_passed), (AskState::HeldByObjection, true), "the window passed under an objection: held");
-    v.apply(end_objection(&v.view(), ask, &ObjectionEnd::TakenBack { by: person("otto") }, &here(6_000)).unwrap()).unwrap();
+    v.apply(end_objection(&v.view(), ask, &ObjectionEnd::TakenBack { by: person("owner2") }, &here(6_000)).unwrap()).unwrap();
     let after = v.ask(ask);
     assert_eq!(after.state, AskState::WindowPassed);
     assert_eq!(after.settlement.map(|s| (s.how, s.proof)), Some((SettledBy::Window, Some(ProofKind::DelayWindow))));
@@ -557,11 +559,11 @@ fn ck_1_two_answers_at_once_one_lands() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
     let moment = v.view();
-    let by_bob = answer(&moment, &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(10)).unwrap();
-    let by_carol = answer(&moment, &given(ask, "holder2", Reply::Deny), &live(), &here(10)).unwrap();
-    assert!(by_bob.settlement.is_some() && by_carol.settlement.is_some());
-    v.apply(by_bob.batch).unwrap();
-    assert_eq!(v.apply(by_carol.batch).unwrap_err().word, core_rows::store::words::STALE);
+    let by_holder1 = answer(&moment, &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(10)).unwrap();
+    let by_holder2 = answer(&moment, &given(ask, "holder2", Reply::Deny), &live(), &here(10)).unwrap();
+    assert!(by_holder1.settlement.is_some() && by_holder2.settlement.is_some());
+    v.apply(by_holder1.batch).unwrap();
+    assert_eq!(v.apply(by_holder2.batch).unwrap_err().word, core_rows::store::words::STALE);
     let row = v.ask(ask);
     assert_eq!(row.state, AskState::Answered);
     let s = row.settlement.expect("exactly one settlement");
