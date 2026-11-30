@@ -787,6 +787,14 @@ fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
     f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
 }
 
+/// Card T24: the machine at the vault's root as the act knew it: the machine the rooting commit
+/// names, while it stood for the act. A hold counts only when it names this machine to settle it.
+// TRIAL[join-T24-root-handed-on]: after a hand-over of the root (VA-6) the card has the new root's machine settle; Vault's part names the new root by its key and Machine's part names no machine for it, so the machine that made the vault stays the answer until Machine says which machine holds a handed-on root.
+fn root_machine_at(f: &Folded, act: &SignedAct) -> Option<MachineId> {
+    let m = f.machine.first_machine()?;
+    f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
+}
+
 /// Grant's judgement of the signer for `power` over the whole vault, at the act's parents, made
 /// with the role table read once for this state.
 fn signer_holds(f: &Folded, act: &SignedAct, power: &Name) -> Power {
@@ -908,6 +916,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
         h.signer_machine = machine.map(|m| m.0);
+        h.root_machine = root_machine_at(s, act).map(|m| m.0);
         h.recovery_wait = recovery_wait_at(s, cx, act);
         h
     };

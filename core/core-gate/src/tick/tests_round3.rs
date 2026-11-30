@@ -73,7 +73,7 @@ fn start_a() -> Gate {
 /// A way back in for the first person, opened at `ms` by the recovery root's key and naming
 /// `settler`, with its landing armed for the end of the wait in the same commit. Gives the hold,
 /// the new key and the end of the wait.
-fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, core_secret::PublicKey, Moment) {
+fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> Result<(core_vault::ActId, core_secret::PublicKey, Moment), Refusal> {
     use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS, possession_message};
     let first = gate.folded.people.first_person().expect("a first person");
     let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
@@ -91,14 +91,16 @@ fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, cor
     let armed = due::arm_once(gate, &pass, &people_jobs::JOB_WAY_BACK_LANDING, hold.0, start.due).expect("the landing arms").expect("no landing was armed before");
     let mut c = CoreCommit::new(gate, people_jobs::JOB_WAY_BACK_LANDING, b"the hold").batch(armed);
     c.acts.push(act);
-    land(gate, c, at(ms)).expect("the hold and its landing's due row land");
-    (hold, new_key, start.due)
+    land(gate, c, at(ms))?;
+    Ok((hold, new_key, start.due))
 }
 
-/// Card T24: the one end of a way back in is the settling machine's. The machine a hold names
-/// lands it at the tick after the wait, signed by the key of its own profile (the fold counts a
-/// landing from no other key: the key this machine acts with is the root's). A copy that is not
-/// the named settler writes nothing at that tick, and the hold goes on waiting.
+/// Card T24: the one end of a way back in is the settling machine's, and the settling machine is
+/// the machine at the vault's root. That machine lands the hold at the tick after the wait, signed
+/// by the key of its own profile (the fold counts a landing from no other key: the key this machine
+/// acts with is the root's). A hold that names any other machine counts for nothing in the fold, so
+/// nothing of its commit lands. A copy that is not the named settler writes nothing at that tick,
+/// and the hold goes on waiting.
 #[test]
 fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
     let mut settler = start_a();
@@ -106,18 +108,33 @@ fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
     let first = settler.folded.people.first_person();
     let own_key = settler.folded.machine.record(&core_machine::MachineId(me)).expect("this machine's profile").key;
     assert_ne!(settler.signing_key.and_then(|k| settler.keystore.public(&k)), Some(own_key), "the acting key is the root's, not the machine's");
-    let (hold, new_key, due) = hold_naming(&mut settler, me, 2_000);
+    let (hold, new_key, due) = hold_naming(&mut settler, me, 2_000).expect("the hold and its landing's due row land");
     let report = settler.tick(at(due.0 + 1), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(settler.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Landed));
     assert_eq!(settler.folded.people.person_of_key(&new_key), first, "the new key speaks for the person");
 
+    // A hold that names a machine that is not at the vault's root: People's rule refuses it.
     let mut other = start_a();
+    let root_machine = other.machine;
     let elsewhere = Id::of(PURPOSE_TICK, &[b"a machine that is not this one"]);
-    let (hold, new_key, due) = hold_naming(&mut other, elsewhere, 2_000);
-    let report = other.tick(at(due.0 + 1), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting), "another copy settles nothing");
+    let before = other.seq();
+    let refused = hold_naming(&mut other, elsewhere, 2_000).expect_err("a hold names the machine at the vault's root or counts for nothing");
+    assert_eq!(refused.word, core_people::words::HOLD_NAMES_NO_SETTLER);
+    assert_eq!(other.seq(), before, "nothing of the refused commit landed");
+
+    // The same vault as another copy sees it: the hold names the root machine, and this Gate is not it.
+    let (hold, new_key, due) = hold_naming(&mut other, root_machine, 3_000).expect("the hold lands");
+    let before = other.seq();
+    let item = core_schedule::due(&other.store.snapshot(), Moment(u64::MAX), &core_schedule::ThisCopy { id: other.copy.storage, joined: other.copy.joined })
+        .into_iter()
+        .find(|d| d.key.subject == Some(hold.0))
+        .expect("the landing's due row");
+    other.machine = elsewhere;
+    let moved = people_jobs::way_back_landing(&mut other, &item, at(due.0 + 1)).expect("a copy that is not the settler is not refused");
+    assert!(moved.acts.is_empty() && moved.batch.is_empty() && moved.clear.is_empty(), "another copy settles nothing");
+    assert_eq!(other.seq(), before);
+    assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting));
     assert_eq!(other.folded.people.person_of_key(&new_key), None);
 }
 
