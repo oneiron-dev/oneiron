@@ -26,8 +26,8 @@ pub struct DueItem {
     pub key: DueKey,
     /// Where the firing is judged (card T5): the vault's own level, or the place of the job's subject.
     pub location: Location,
-    /// The place the Store keeps the row at (TRIAL[schedule-9]).
-    // TRIAL[join-T5]: Run and the Gate's tick read this place to write the run's rows and judge the firing; they move to `location`.
+    /// The place the Store keeps the row at (TRIAL[schedule-9]): Run and the Gate's tick keep the run's rows and the
+    /// firing's own commits there. The firing is judged at `location`.
     pub place: Place,
     /// The power the run needs from its pack's own Grant; `None`: a job of the core (card T17).
     pub power: Option<Name>,

@@ -5,8 +5,9 @@
 use super::due::run_here;
 use super::{CoreCommit, Pass, VERB_TICK, land};
 use crate::Gate;
+use core_grant::{GrantId, GrantState};
 use core_machine::MachineId;
-use core_run::{TryId, TryRow};
+use core_run::{TryId, TryRow, TryState};
 use core_rows::store::{Batch, Op, View};
 use core_store::FeedPage;
 
@@ -17,7 +18,7 @@ pub(crate) const FEED_READER: &[u8] = b"gate.tick.waits";
 const FEED_PAGE: usize = 256;
 
 /// Step 4. The feed since this reader's cursor goes to Run's `waking`; each try it names is woken
-/// (`wake`: the wait marked used, so it wakes once, RN-8) and the page is acknowledged in the same
+/// (`wake_held_by`: the wait marked used, so it wakes once, RN-8; the try is this process's worker's from then on) and the page is acknowledged in the same
 /// commit. A reader with no cursor yet, or one in a gap (the feed was pruned past it, or a change
 /// of the kinds known cut it, store-20), takes the newest state and resyncs to it.
 ///
@@ -48,6 +49,9 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),
     };
+    // A woken try goes on with this process's worker, so the `after_restart` of this same tick
+    // leaves it (gate G1 case 3: a held act goes on across a reopen).
+    let worker = super::due::worker(gate);
     let mut batch = Batch::new();
     let mut woke = 0;
     let mut whole = true;
@@ -59,7 +63,7 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
             whole = false;
             break;
         }
-        match core_run::wake(&view, &here, try_id, &signal, lease_ms) {
+        match core_run::wake_held_by(&view, &here, try_id, &signal, lease_ms, worker) {
             Ok(b) => {
                 batch = batch.and(b);
                 woke += 1;
@@ -128,13 +132,16 @@ pub(super) fn tries_here(gate: &Gate) -> Vec<TryRow> {
 /// this machine's clock is reclaimed (closed as lapsed) when its kind may be taken again or it
 /// never started, and marked unconfirmed otherwise (RN-4, RN-5, run-2). An unconfirmed try has
 /// no lease, so it is never picked up here again: "an attempt nobody can confirm is never started
-/// again by itself". Then the tries of a fence that no longer stands here are stood down (RN-12).
+/// again by itself". Before them, the open tries whose Grant was taken back are closed as revoked
+/// (`grants_rechecked`). Then the tries of a fence that no longer stands here are stood down (RN-12).
 pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
     let now = pass.now();
     earlier_boots(gate, pass);
-    let lapsed: Vec<TryId> = tries_here(gate)
-        .into_iter()
-        .filter(|tr| tr.state().is_open() && tr.lease_end().is_some_and(|end| end <= now))
+    let open: Vec<TryRow> = tries_here(gate).into_iter().filter(|tr| tr.state().is_open()).collect();
+    let revoked = grants_rechecked(gate, pass, &open);
+    let lapsed: Vec<TryId> = open
+        .iter()
+        .filter(|tr| !revoked.contains(&tr.id()) && tr.lease_end().is_some_and(|end| end <= now))
         .map(|tr| tr.id())
         .collect();
     for try_id in lapsed {
@@ -157,6 +164,55 @@ pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
     }
     stand_down(gate, pass, now);
+}
+
+/// The ruling "a Grant taken back ends a reserved job and a running job" (RN-10: who the starter
+/// is was proved once; whether the Grant stands is live). For every claimed, running or parked try
+/// of this machine whose record names a Grant, the Gate looks the Grant up and hands Run's
+/// `grant_rechecked` the answer: while it stands nothing changes; taken back, the try is closed as
+/// revoked in a commit of its own (a stop is asked of a running one, `owed::stops_asked`). Gives
+/// the tries it closed. A Grant that ran out by time is no take-back: its try goes on (RN-16 lands
+/// the result under the Owner who gave it). The tries of the Run kind `gate.send` are G7-effect's,
+/// which looks their Grants up again before each send and ends the intent with the try.
+fn grants_rechecked(gate: &mut Gate, pass: &mut Pass<'_>, open: &[TryRow]) -> Vec<TryId> {
+    let now = pass.now();
+    let mut revoked = Vec::new();
+    for tr in open {
+        let Some(grant) = tr.record().grant.map(GrantId) else { continue };
+        if !matches!(tr.state(), TryState::Claimed | TryState::Running | TryState::Parked) || grant_stands(gate, &grant, now) {
+            continue;
+        }
+        let view = gate.store.snapshot();
+        if core_run::read_work(&view, tr.work()).is_some_and(|w| w.kind().name == crate::effect::rows::KIND_SEND_WORK) {
+            continue;
+        }
+        if !pass.take() {
+            break;
+        }
+        let here = run_here(gate, now);
+        let batch = core_run::grant_rechecked(&view, &here, tr.id(), false);
+        drop(view);
+        match batch.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &tr.id().0.to_stored()).batch(batch), pass.times)) {
+            Ok(done) => {
+                pass.landed(done);
+                revoked.push(tr.id());
+            }
+            Err(r) => pass.refuse(r),
+        }
+    }
+    revoked
+}
+
+/// False once the Grant was taken back. A Grant that still stands, one that ended at its own end
+/// by time, and one this machine's fold does not hold all count as standing here: only a take-back
+/// stops work that is open.
+fn grant_stands(gate: &Gate, grant: &GrantId, now: core_rows::scope::Moment) -> bool {
+    let part = &gate.folded.grant;
+    let found = part
+        .grant(grant)
+        .map(|(g, state)| (state, g.kind.ends()))
+        .or_else(|| part.own_data_grant(grant).map(|(_, state)| (state, None)));
+    !matches!(found, Some((GrantState::Ended, ends)) if !ends.is_some_and(|end| now >= end))
 }
 
 /// RN-9 at the first tick after an `open`: every claimed or running try of this machine held by

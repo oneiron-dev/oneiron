@@ -231,7 +231,8 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     answer_started(gate, pass);
 }
 
-/// The commit of one firing's step: the job's name as the verb, at the row's place, by this
+/// The commit of one firing's step: the job's name as the verb, at the place the Store keeps the
+/// due row and the run's rows at (not where the firing is judged: that is `DueItem::location`), by this
 /// machine for the core. No Grant is named on it: the armer's power is judged at Run's `start`
 /// (SC-7) and, for a pack's verb, again by `call` itself, so a Grant taken back makes the try
 /// revoked instead of a claim refused at every tick.
@@ -357,7 +358,7 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
     let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
     if tr.state() == core_run::TryState::Parked {
         let signal = WaitFor::Row(crate::call::held_key(&held));
-        let woken = core_run::wake(&view, &here, latest, &signal, lease_ms);
+        let woken = core_run::wake_held_by(&view, &here, latest, &signal, lease_ms, worker(gate));
         drop(view);
         match woken {
             Ok(batch) => {
@@ -483,7 +484,10 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
         // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
         presented: core_people::Presented::OneMachine,
         for_whom: None,
-        place: item.place,
+        // Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
+        // place the Store keeps the due row at. A call names a place, so the vault's own level is
+        // the Gate's place of the vault's own rows.
+        place: item.location.place().copied().unwrap_or_else(crate::open::vault_place),
     };
     let origin = Origin::Job { pack: owner, job: job.name.clone(), work: work.0 };
     match crate::call::run(gate, req, origin, pass.times) {
