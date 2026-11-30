@@ -2,6 +2,7 @@
 //! the way back in. The second pass's tests are in [`second`].
 
 mod second;
+mod settled;
 mod way_back;
 
 use crate::acts::*;
@@ -75,15 +76,15 @@ impl World {
         kit_add_second(&mut body, &second);
         SignedAct::sign(body, &self.ks, h).unwrap()
     }
-    /// Names a fresh second key in the draft of a recovery root: the starts hand one key until
-    /// the Gate hands both (TRIAL[join-T24-anchor]).
+    /// Names the kit's own second key in the draft of a recovery root, in place of the key nobody
+    /// holds that the one-key starts name until the Gate hands both (TRIAL[join-T24-anchor]).
     fn with_kit(&mut self, d: ActDraft) -> ActDraft {
         if d.kind != KIND_RECOVERY_ROOT_SET {
             return d;
         }
         let mut set: RecoveryRootSet = postcard::from_bytes(&d.payload).unwrap();
         let (ah, ak) = self.key();
-        set.anchor = Some(ak);
+        set.anchor = ak;
         self.kits.insert(set.root, ah);
         ActDraft::of(KIND_RECOVERY_ROOT_SET, &set)
     }
@@ -135,6 +136,17 @@ impl Vault {
         let act = self.w.sign(signer, draft, h.now.0);
         fold_act(&mut self.part, &act, h)?;
         Ok(act)
+    }
+    /// The settling machine `here` signs, with `by`, every act of the hold's end at `at`, and
+    /// they are folded in order: the values the Gate hands are `h` with that machine as signer.
+    fn settle(&mut self, by: &KeyHandle, hold: core_vault::ActId, at: u64, h: &Handed) -> Result<usize, Refusal> {
+        let h = Handed { signer_machine: Some(machine("here")), ..*h };
+        let acts = settle_hold(&self.part, hold, Moment(at))?;
+        for d in &acts {
+            let act = self.w.sign(by, d.clone(), at);
+            fold_act(&mut self.part, &act, &h)?;
+        }
+        Ok(acts.len())
     }
     /// Folds an act of the printed kit whose authority key is `root`.
     fn fold_kit(&mut self, root: &KeyHandle, draft: ActDraft, h: &Handed) -> Result<SignedAct, Refusal> {
@@ -475,7 +487,8 @@ fn va_4_the_way_back_in_never_falls_silently_to_a_weaker_proof() {
     let (mut v, hh) = start_b();
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    assert_eq!(word(start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(0), 10)), words::NO_RECOVERY_ROOT);
+    let ask = |possession: Signature| WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession, remove: vec![] };
+    assert_eq!(word(open_hold(&v.part, ask(poss), Moment(0), 10, machine("here"))), words::NO_RECOVERY_ROOT);
     // A sign-in is never taken where a key is asked for.
     let ch = challenge(6);
     let proved = prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap();
@@ -483,8 +496,9 @@ fn va_4_the_way_back_in_never_falls_silently_to_a_weaker_proof() {
     // Once the vault has an owner key, the way back by sign-in only holds; it never enrols at once.
     let (_, rh) = first_owner_key_on_host(&mut v, &hh);
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let start = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap();
-    let h = Handed { now: Moment(100), ..v.as_owner() };
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
+    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     v.fold(&rh, start.act, &h).unwrap();
     assert_eq!(v.part.person_of_key(&nk), None, "the owner-grade change waits");
 }
@@ -495,20 +509,29 @@ fn va_5_a_cancel_of_the_wait_is_final() {
     let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let start = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap();
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
     assert_eq!(start.due, Moment(1_100));
     assert_eq!(start.ask, vec![v.w.ks.public(&dh).unwrap()], "the other keys of the owner are asked");
-    let h = Handed { now: Moment(100), ..v.as_owner() };
+    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
+    // A request to cancel is a key of the person's; it changes no standing by itself.
     let (stranger, _) = v.w.key();
     assert_eq!(word(v.fold(&stranger, cancel_way_back(&v.part, hold).unwrap(), &h)), words::NO_VOUCHER);
+    let before = v.part.clone();
     v.fold(&dh, cancel_way_back(&v.part, hold).unwrap(), &h).unwrap();
-    assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Cancelled);
-    assert_eq!(word(cancel_way_back(&v.part, hold)), WORD_NO_SUCH_MOVE);
-    let late = Handed { now: Moment(2_000), signer_is_machine: true, ..v.as_owner() };
-    let landing = ActDraft::of(KIND_WAY_BACK_LANDED, &WayBackAnswer { hold });
+    assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Waiting);
+    assert_eq!(v.part.ended_since(&before), vec![]);
+    // The settling machine answers it with the hold's one end: cancelled, before the wait is over.
     let (mh, _) = v.w.key();
+    assert_eq!(v.settle(&mh, hold, 200, &h).unwrap(), 1);
+    assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Cancelled);
+    // Final: no second end, no landing after it, at any time; a later request is too late.
+    assert_eq!(word(v.settle(&mh, hold, 2_000, &h)), words::HOLD_NOT_WAITING);
+    let landing = ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Landed });
+    let late = Handed { now: Moment(2_000), signer_machine: Some(machine("here")), ..v.as_owner() };
     assert_eq!(word(v.fold(&mh, landing, &late)), words::HOLD_NOT_WAITING);
+    assert_eq!(word(cancel_way_back(&v.part, hold)), words::CANCEL_TOO_LATE);
     assert_eq!(v.part.person_of_key(&nk), None);
 }
 
@@ -520,7 +543,7 @@ fn va_7_no_staff_override() {
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
     // Our host cannot start the way back in, enrol an owner key, set a recovery root, or admit by the rooting.
-    let held = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss.clone(), remove: vec![], ends_at: Moment(100), settles: None });
+    let held = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss.clone(), remove: vec![], ends_at: Moment(100), settles: machine("here") });
     assert_eq!(word(v.fold(&hh, held, &h)), words::NO_RECOVERY_ROOT);
     assert_eq!(word(v.fold(&hh, enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap(), &h)), words::HOST_ALONE);
     let (rh, rk) = v.w.key();
@@ -538,18 +561,30 @@ fn the_way_back_by_sign_in_lands_after_the_wait() {
     let lost = v.w.ks.public(&dh).unwrap();
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let start = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![lost], Moment(100), 1_000).unwrap();
-    let h = Handed { now: Moment(100), ..v.as_owner() };
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![lost] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
+    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
-    assert_eq!(word(land_way_back(&v.part, hold, Moment(500))), words::WAIT_NOT_OVER);
+    assert_eq!(word(settle_hold(&v.part, hold, Moment(500))), words::WAIT_NOT_OVER);
     let (mh, _) = v.w.key();
-    let machine_early = Handed { now: Moment(500), signer_is_machine: true, ..v.as_owner() };
-    let landing = land_way_back(&v.part, hold, Moment(1_100)).unwrap();
-    assert_eq!(word(v.fold(&mh, landing.clone(), &machine_early)), words::WAIT_NOT_OVER, "this machine's clock is not past the end");
-    let not_a_machine = Handed { now: Moment(1_100), ..v.as_owner() };
-    assert_eq!(word(v.fold(&mh, landing.clone(), &not_a_machine)), words::NO_VOUCHER);
-    let machine_late = Handed { now: Moment(1_100), signer_is_machine: true, ..v.as_owner() };
-    v.fold(&mh, landing, &machine_late).unwrap();
+    let landed = || ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Landed });
+    // The end is judged by ITS stamp against the end the hold names. The reader's clock is not
+    // asked: the same signed bytes get the same verdict whatever `now` the reading machine has.
+    let early = v.w.sign(&mh, landed(), 500);
+    let on_time = v.w.sign(&mh, landed(), 1_100);
+    for reader_now in [0, 500, 1_100, 9_000_000] {
+        let here = Handed { now: Moment(reader_now), signer_machine: Some(machine("here")), ..v.as_owner() };
+        let mut p = v.part.clone();
+        assert_eq!(fold_act(&mut p, &early, &here).unwrap_err().word, words::WAIT_NOT_OVER);
+        fold_act(&mut p, &on_time, &here).unwrap();
+        assert_eq!(p.hold(&hold).unwrap().state, WayBackState::Landed);
+    }
+    // Not the settling machine: refused. A machine of the vault that the hold does not name too.
+    let elsewhere = Handed { signer_is_machine: true, signer_machine: Some(machine("there")), ..v.as_owner() };
+    assert_eq!(fold_act(&mut v.part.clone(), &on_time, &elsewhere).unwrap_err().word, words::NO_VOUCHER);
+    assert_eq!(fold_act(&mut v.part.clone(), &on_time, &v.as_owner()).unwrap_err().word, words::NO_VOUCHER);
+    // The landing: the end, the enrolment and the removal, each an act of its own.
+    assert_eq!(v.settle(&mh, hold, 1_100, &v.as_owner()).unwrap(), 3);
     assert_eq!(v.part.person_of_key(&nk), Some(v.first));
     assert_eq!(v.part.person_of_key(&lost), None);
     assert!(v.part.key_record(&nk).unwrap().owner_grade);

@@ -44,7 +44,8 @@ fn t24_the_boxs_key_enrols_nothing_removes_nothing_and_proves_nobody() {
     assert_eq!(word(v.fold(&rh, remove_key(&v.part, v.first, device).unwrap(), &h)), words::BOX_OPENS_A_HOLD_ONLY);
     let (xh, xk) = v.w.key();
     let xposs = v.w.possession(&xh, v.first, KeyClass::RecoveryRoot);
-    let new_root = set_recovery_root_keys(&v.part, v.first, xk, None, Some(xposs)).unwrap();
+    let (_, second) = v.w.key();
+    let new_root = set_recovery_root_keys(&v.part, v.first, xk, Some(second), Some(xposs)).unwrap();
     assert_eq!(word(v.fold(&rh, new_root, &h)), words::BOX_OPENS_A_HOLD_ONLY);
     assert_eq!(word(v.fold(&rh, switch_back_to_sign_in(&v.part), &h)), words::BOX_OPENS_A_HOLD_ONLY);
     // It gives nothing: for every other notion (Grant's give, a project's seal) it proves nobody.
@@ -74,13 +75,16 @@ fn t24_the_kit_lands_at_once_and_cancels_a_hold() {
     let (mut v, _, dh, rh) = hosted_with_kit();
     let lost = v.w.ks.public(&dh).unwrap();
     let h = v.as_owner();
-    // A hold opened by the box, cancelled by the kit: final.
+    // A hold opened by the box. The kit asks to cancel it; the settling machine ends it: final.
     let (a, held_key) = ask(&mut v, vec![lost]);
     let start = open_hold(&v.part, a, Moment(0), 1_000, machine("here")).unwrap();
     let hold = v.fold(&rh, start.act, &from_here(&v, 1_000)).unwrap().id();
-    v.fold_kit(&rh, cancel_way_back(&v.part, hold).unwrap(), &h).unwrap();
+    let request = v.fold_kit(&rh, cancel_way_back(&v.part, hold).unwrap(), &h).unwrap().id();
+    let (mh, _) = v.w.key();
+    assert_eq!(settle_hold(&v.part, hold, Moment(1)).unwrap(), vec![ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Cancelled { request } })]);
+    v.settle(&mh, hold, 1, &h).unwrap();
     assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Cancelled);
-    assert_eq!(word(land_way_back(&v.part, hold, Moment(5_000))), words::HOLD_NOT_WAITING);
+    assert_eq!(word(settle_hold(&v.part, hold, Moment(5_000))), words::HOLD_NOT_WAITING);
     // The kit enrols the new key and removes the lost one with no wait.
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
@@ -96,16 +100,24 @@ fn t24_a_hold_at_wait_0_lands_in_its_own_commit() {
     let (mut v, _, dh, rh) = hosted_with_kit();
     let lost = v.w.ks.public(&dh).unwrap();
     let (a, nk) = ask(&mut v, vec![lost]);
-    // The opener does not pick the wait: an end that is not the stamp plus the wait in force is refused.
+    // The opener does not pick the wait: an end that is not the stamp plus the wait in force is
+    // refused, and so is every hold while no wait is handed in.
     let early = open_hold(&v.part, a.clone(), Moment(0), 0, machine("here")).unwrap();
-    assert_eq!(word(v.fold(&rh, early.act, &from_here(&v, RECOVERY_WAIT_DEFAULT_MS))), words::WAIT_NOT_IN_FORCE);
-    // At wait 0 the end is the hold's own stamp, and the settling machine lands it with that stamp.
+    assert_eq!(word(v.fold(&rh, early.act.clone(), &from_here(&v, RECOVERY_WAIT_DEFAULT_MS))), words::WAIT_NOT_IN_FORCE);
+    assert_eq!(word(v.fold(&rh, early.act, &v.as_owner())), words::WAIT_NOT_IN_FORCE);
+    // The wait is any length the Setting holds, not one of the four offered.
+    let odd = open_hold(&v.part, a.clone(), Moment(0), 4_321, machine("here")).unwrap();
+    assert_eq!(odd.due, Moment(4_321));
+    let odd_act = signed(&mut v.w, &rh, odd.act, vec![], 0);
+    fold_act(&mut v.part.clone(), &odd_act, &from_here(&v, 4_321)).unwrap();
+    // At wait 0 the end is the hold's own stamp: every act of the landing carries that stamp, so
+    // the settling machine's Gate can write them in the commit that opens the hold.
     let start = open_hold(&v.part, a, Moment(0), 0, machine("here")).unwrap();
     assert_eq!(start.due, Moment(0));
     let h = from_here(&v, 0);
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
     let (mh, _) = v.w.key();
-    v.fold(&mh, land_way_back(&v.part, hold, start.due).unwrap(), &h).unwrap();
+    assert_eq!(v.settle(&mh, hold, start.due.0, &h).unwrap(), 3);
     assert_eq!((v.part.person_of_key(&nk), v.part.person_of_key(&lost)), (Some(v.first), None));
     assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Landed);
 }
@@ -113,23 +125,44 @@ fn t24_a_hold_at_wait_0_lands_in_its_own_commit() {
 #[test]
 fn t24_a_landing_counts_only_from_the_settling_machine_and_past_the_end() {
     let (mut v, _, dh, rh) = hosted_with_kit();
-    let (a, nk) = ask(&mut v, vec![]);
+    let lost = v.w.ks.public(&dh).unwrap();
+    let (a, nk) = ask(&mut v, vec![lost]);
     let start = open_hold(&v.part, a, Moment(0), 1_000, machine("here")).unwrap();
     let hold = v.fold(&rh, start.act, &from_here(&v, 1_000)).unwrap().id();
-    let landing = ActDraft::of(KIND_WAY_BACK_LANDED, &WayBackAnswer { hold });
+    let landing = ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Landed });
     let (mh, _) = v.w.key();
     let past = |v: &Vault| Handed { now: Moment(1_000), ..from_here(v, 1_000) };
-    // Before the end, by the landing's own stamp.
+    // Before the end, by the end's own stamp.
     assert_eq!(word(v.fold(&mh, landing.clone(), &Handed { now: Moment(999), ..from_here(&v, 1_000) })), words::WAIT_NOT_OVER);
-    // Another machine of the vault, and the owner's own device key, land nothing.
+    // Another machine of the vault, and the owner's own device key, end nothing.
     let other = Handed { signer_machine: Some(machine("there")), signer_is_machine: true, ..past(&v) };
     assert_eq!(word(v.fold(&mh, landing.clone(), &other)), words::NO_VOUCHER);
     let no_machine = Handed { signer_machine: None, ..past(&v) };
     assert_eq!(word(v.fold(&dh, landing.clone(), &no_machine)), words::NO_VOUCHER);
-    assert_eq!(v.part.person_of_key(&nk), None);
+    // Before the end "landed" counts, the settling machine enrols and removes nothing.
+    let enrol = ActDraft::of(KIND_KEY_ENROLLED, &KeyEnrolment { person: v.first, key: nk, class: KeyClass::Device, possession: Some(v.part.hold(&hold).unwrap().possession.clone()) });
+    let removal = ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person: v.first, key: lost });
     let h = past(&v);
-    v.fold(&mh, landing, &h).unwrap();
-    assert_eq!(v.part.person_of_key(&nk), Some(v.first));
+    assert!(v.fold(&mh, enrol.clone(), &h).is_err());
+    assert!(v.fold(&mh, removal.clone(), &h).is_err());
+    v.fold(&mh, landing.clone(), &h).unwrap();
+    assert_eq!(word(v.fold(&mh, landing, &h)), words::HOLD_NOT_WAITING, "a hold is settled once");
+    // The end changes no key. The enrolment and the removal are acts of their own, from the
+    // settling machine only, and for nothing but what the hold names.
+    assert_eq!((v.part.person_of_key(&nk), v.part.person_of_key(&lost)), (None, Some(v.first)));
+    assert!(v.fold(&mh, enrol.clone(), &other).is_err());
+    assert!(v.fold(&mh, removal.clone(), &other).is_err());
+    let (xh, xk) = v.w.key();
+    let xposs = v.w.possession(&xh, v.first, KeyClass::Device);
+    let another = ActDraft::of(KIND_KEY_ENROLLED, &KeyEnrolment { person: v.first, key: xk, class: KeyClass::Device, possession: Some(xposs) });
+    assert!(v.fold(&mh, another, &h).is_err());
+    let root = v.part.recovery_root_of(&v.first).unwrap();
+    assert!(v.fold(&mh, ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person: v.first, key: root }), &h).is_err());
+    let before = v.part.clone();
+    v.fold(&mh, enrol, &h).unwrap();
+    v.fold(&mh, removal, &h).unwrap();
+    assert_eq!((v.part.person_of_key(&nk), v.part.person_of_key(&lost)), (Some(v.first), None));
+    assert_eq!(v.part.ended_since(&before), vec![Ended::Key(lost)], "each removal of a landing is an end (card T2)");
 }
 
 #[test]
@@ -146,34 +179,41 @@ fn t24_a_cancel_from_an_owner_key_that_was_offline_arrives_after_the_landing() {
     };
     let hold = held.id();
     let (mh, _) = v.w.key();
-    let answer = || ActDraft::of(KIND_WAY_BACK_LANDED, &WayBackAnswer { hold });
-    // The settling machine lands at the end, having seen no cancel. The owner's device, offline
-    // since the hold, cancels without having seen the landing.
-    let landing = signed(&mut v.w, &mh, answer(), vec![hold], 1_000);
-    let cancel = signed(&mut v.w, &dh, cancel_way_back(&base, hold).unwrap(), vec![hold], 400);
-    let ancestry = Ancestry::of([&held, &landing, &cancel]);
-    let fold = |order: [&SignedAct; 2]| {
+    // The settling machine lands at the end, having seen no request. The owner's device, offline
+    // since the hold, asks to cancel without having seen the landing.
+    let mut landing = settle_hold(&base, hold, Moment(1_000)).unwrap();
+    let end = signed(&mut v.w, &mh, landing.remove(0), vec![hold], 1_000);
+    let enrol = signed(&mut v.w, &mh, landing.remove(0), vec![end.id()], 1_000);
+    let request = signed(&mut v.w, &dh, cancel_way_back(&base, hold).unwrap(), vec![hold], 400);
+    let ancestry = Ancestry::of([&held, &end, &enrol, &request]);
+    let fold = |order: [&SignedAct; 3]| {
         let mut p = base.clone();
         let words: Vec<_> = order.iter().map(|act| fold_act_at(&mut p, act, &h, &ancestry).err().map(|r| r.word)).collect();
         (p, words)
     };
-    // Whichever arrives first, the landing stands and the new key is in: every machine agrees.
-    let (landed_first, w1) = fold([&landing, &cancel]);
-    let (cancel_first, w2) = fold([&cancel, &landing]);
-    assert_eq!(w1, vec![None, Some(words::HOLD_NOT_WAITING)], "the late cancel changes nothing and is shown to its writer");
-    assert_eq!(w2, vec![None, None]);
-    for p in [&landed_first, &cancel_first] {
-        assert_eq!((p.hold(&hold).unwrap().state, p.person_of_key(&nk)), (WayBackState::Landed, Some(v.first)));
-    }
-    // A cancel that reached the settling machine is final: a landing that has it among its
-    // ancestors counts for nothing, at any distance.
-    let later = signed(&mut v.w, &dh, ActDraft::of(Name::new("memory.note"), &1u8), vec![cancel.id()], 500);
-    let blind = signed(&mut v.w, &mh, answer(), vec![later.id()], 1_000);
-    let ancestry = Ancestry::of([&held, &cancel, &later, &blind]);
+    // Whichever arrives first, every act gets the same verdict and the two machines hold the SAME
+    // part: the landing stands, the new key is in, the request changed nothing and was too late.
+    let (landed_first, w1) = fold([&end, &enrol, &request]);
+    let (request_first, w2) = fold([&request, &end, &enrol]);
+    assert_eq!((&w1, &w2), (&vec![None, None, None], &vec![None, None, None]));
+    assert_eq!(landed_first, request_first);
+    let record = landed_first.hold(&hold).unwrap();
+    assert_eq!((record.state, landed_first.person_of_key(&nk)), (WayBackState::Landed, Some(v.first)));
+    assert!(record.too_late(&request.id()));
+    assert_eq!(word(cancel_way_back(&landed_first, hold)), words::CANCEL_TOO_LATE, "a machine that holds the end tells the writer at once");
+    // A request that reached the settling machine before the end: its one end is "cancelled",
+    // and names the request. An end that names a request it had not seen counts for nothing.
     let mut p = base.clone();
-    fold_act_at(&mut p, &cancel, &h, &ancestry).unwrap();
+    fold_act_at(&mut p, &request, &h, &ancestry).unwrap();
+    let cancelled = settle_hold(&p, hold, Moment(500)).unwrap();
+    assert_eq!(cancelled.len(), 1);
+    let blind = signed(&mut v.w, &mh, cancelled[0].clone(), vec![hold], 500);
+    let saw = signed(&mut v.w, &mh, cancelled[0].clone(), vec![request.id()], 500);
+    let ancestry = Ancestry::of([&held, &request, &blind, &saw]);
     assert_eq!(fold_act_at(&mut p, &blind, &h, &ancestry).unwrap_err().word, words::HOLD_NOT_WAITING);
+    fold_act_at(&mut p, &saw, &h, &ancestry).unwrap();
     assert_eq!((p.hold(&hold).unwrap().state, p.person_of_key(&nk)), (WayBackState::Cancelled, None));
+    assert!(!p.hold(&hold).unwrap().too_late(&request.id()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -194,14 +234,19 @@ fn pe_12_a_second_member_with_a_key_acts_as_herself_on_our_host() {
     let (mh, mk) = v.enrol(&hh, member, KeyClass::Device, &h).unwrap();
     // Enrolled on our host's word, the key proves nobody until she binds it herself (PE-6).
     assert_eq!(proves(&v, mk), None);
-    v.fold(&mh, bind_own_key(&v.part, member, mk).unwrap(), &h).unwrap();
-    let since = v.part.key_standing_acts(&mk).0.expect("the key's standing has a start");
+    let enrolled = v.part.key_standing_acts(&mk).0.expect("the key's standing has a start");
+    let binding = signed(&mut v.w, &mh, bind_own_key(&v.part, member, mk).unwrap(), vec![enrolled], 20);
+    fold_act_at(&mut v.part, &binding, &h, &Ancestry::of([&binding])).unwrap();
     assert_eq!(proves(&v, mk), Some((member, ProvedBy::Key { class: KeyClass::Device, owner_grade: false, limited: false })));
     // Her act is judged for HER power, never for the first Owner's or our host's.
-    let hers = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &1u8), vec![since], 30);
+    let hers = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &1u8), vec![binding.id()], 30);
     assert_eq!(power_judged_for(&v.part, &hers), Some(member));
-    let ancestry = Ancestry::of([&hers]);
+    // An act that saw only the key's enrolment by our host, and not her own binding, is signed by
+    // a key that spoke for nobody yet (PE-6): the standing of a hosted key starts at its binding.
+    let unbound = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &3u8), vec![enrolled], 30);
+    let ancestry = Ancestry::of([&binding, &hers, &unbound]);
     assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &hers.body, &ancestry)).map(|p| p.person), Some(member));
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &unbound.body, &ancestry)), None);
     // Signed from a state that had not seen her key's start, the same key proves nobody (VA-11).
     let before = signed(&mut v.w, &mh, ActDraft::of(Name::new("grant.give"), &2u8), vec![], 30);
     assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen::of(&v.part, &before.body, &ancestry)), None);
@@ -381,11 +426,11 @@ fn pe_13_a_key_our_host_holds_is_nobodys() {
     // Nor is it the owner's recovery root, or the kit's second key.
     let (dh, _) = first_owner_key_on_host(&mut v, &hh);
     let poss = v.w.possession(&hh, v.first, KeyClass::RecoveryRoot);
-    let as_root = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: host, possession: Some(poss), anchor: None });
+    let as_root = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: host, possession: Some(poss), anchor: v.w.key().1 });
     assert_eq!(word(v.fold(&dh, as_root, &h)), words::HOST_ALONE);
     let (xh, xk) = v.w.key();
     let xposs = v.w.possession(&xh, v.first, KeyClass::RecoveryRoot);
-    let as_anchor = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: xk, possession: Some(xposs), anchor: Some(host) });
+    let as_anchor = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: xk, possession: Some(xposs), anchor: host });
     assert_eq!(word(v.fold(&dh, as_anchor, &h)), words::HOST_ALONE);
     assert_eq!(v.part.person_of_key(&host), None);
 }

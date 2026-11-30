@@ -351,9 +351,32 @@ fn held_way_back() -> (Vault, KeyHandle, KeyHandle, ActId) {
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
     let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
     let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
-    let h = Handed { now: Moment(100), ..v.as_owner() };
+    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
     (v, dh, rh, hold)
+}
+
+/// A hold that landed: the settling machine's key, and the enrolment and the removal it still
+/// has to write as acts of their own.
+fn landed_hold() -> (Vault, KeyHandle, ActDraft, ActDraft) {
+    let (mut v, hh) = start_b();
+    let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
+    let (nh, nk) = v.w.key();
+    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![v.w.ks.public(&dh).unwrap()] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
+    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
+    let hold = v.fold(&rh, start.act, &h).unwrap().id();
+    let mut acts = settle_hold(&v.part, hold, Moment(1_100)).unwrap();
+    let (mh, _) = v.w.key();
+    let here = Handed { now: Moment(1_100), signer_machine: Some(machine("here")), ..v.as_owner() };
+    v.fold(&mh, acts.remove(0), &here).unwrap();
+    let removal = acts.remove(1);
+    (v, mh, acts.remove(0), removal)
+}
+
+fn settling(v: &Vault) -> Handed {
+    Handed { now: Moment(1_100), signer_machine: Some(machine("here")), ..v.as_owner() }
 }
 
 fn case(kind: &Name, s: Signer) -> Case {
@@ -395,6 +418,14 @@ fn case(kind: &Name, s: Signer) -> Case {
         let mv = put_out(&v.store.snapshot(), &v.part, m, PutOutHow::Leave, place(), true).unwrap();
         apply(&mut v.wh, mv.batch).unwrap();
         return Case { h: v.handed(), v, by, draft: mv.act.unwrap() };
+    }
+    if k == KIND_KEY_ENROLLED && s == Machine {
+        let (v, mh, enrol, _) = landed_hold();
+        return Case { h: settling(&v), v, by: mh, draft: enrol };
+    }
+    if k == KIND_KEY_REMOVED && s == Machine {
+        let (v, mh, _, removal) = landed_hold();
+        return Case { h: settling(&v), v, by: mh, draft: removal };
     }
     if k == KIND_KEY_ENROLLED {
         let (mut v, by) = match s {
@@ -491,15 +522,16 @@ fn case(kind: &Name, s: Signer) -> Case {
         let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
         let (nh, nk) = v.w.key();
         let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-        let draft = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap().act;
+        let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+        let draft = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap().act;
         let by = match s {
             Box => rh,
             ActingKey => dh,
             _ => panic!("no case for {k} by {s:?}"),
         };
-        return Case { h: Handed { now: Moment(100), ..v.as_owner() }, v, by, draft };
+        return Case { h: Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() }, v, by, draft };
     }
-    if k == KIND_WAY_BACK_CANCELLED {
+    if k == KIND_WAY_BACK_CANCEL_REQUESTED {
         let (v, dh, rh, hold) = held_way_back();
         let draft = cancel_way_back(&v.part, hold).unwrap();
         let by = match s {
@@ -509,7 +541,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         };
         return Case { h: Handed { now: Moment(200), ..v.as_owner() }, v, by, draft };
     }
-    if k == KIND_WAY_BACK_LANDED {
+    if k == KIND_WAY_BACK_ENDED {
         let (mut v, dh, _, hold) = held_way_back();
         let draft = land_way_back(&v.part, hold, Moment(1_100)).unwrap();
         let late = Handed { now: Moment(1_100), ..v.as_owner() };
