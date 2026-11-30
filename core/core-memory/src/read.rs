@@ -140,6 +140,50 @@ pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> V
         .collect()
 }
 
+/// The claims about an entity that the vault believed at `at`, through the reader's scope: belief
+/// over time. The instant asked is capped at the trusted present, the moment the reader's scope was
+/// made (`scope.at`): a claim believed only from a later moment is not given as believed, whatever
+/// instant a caller names. Replaced and withdrawn claims are given for the instants they stood at.
+pub fn believed_about(view: &dyn View, scope: &ScopeValue, subject: EntityId, at: core_rows::scope::Moment) -> Vec<(ClaimId, ClaimBody)> {
+    let at = at.min(scope.at);
+    claims_about(view, scope, subject).into_iter().filter(|(_, claim)| claim.believed_at(at)).collect()
+}
+
+/// How the chain of replacements that starts at a claim ends for a reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEnd {
+    /// The last claim of the chain names no successor and none names it.
+    Last,
+    /// A claim names a successor that the reader is given no claim for: the chain is broken there.
+    Broken,
+    /// Two claims replace the same one (two machines replaced it apart), or the links run in a
+    /// circle: which claim stands is not decided by the links.
+    Ambiguous,
+}
+
+/// The chain of replacements from one claim on, through the reader's scope: the claims in order,
+/// the first included, and how the chain ends. A broken or ambiguous chain is reported, never
+/// walked past: the claims given are those up to the fault.
+pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: ClaimId) -> (Vec<ClaimId>, ChainEnd) {
+    let claims: std::collections::BTreeMap<ClaimId, ClaimBody> = claims_about(view, scope, subject).into_iter().collect();
+    let mut chain = Vec::new();
+    let mut at = from;
+    loop {
+        let Some(claim) = claims.get(&at) else { return (chain, ChainEnd::Broken) };
+        if chain.contains(&at) {
+            return (chain, ChainEnd::Ambiguous);
+        }
+        chain.push(at);
+        let mut next: Vec<ClaimId> = claims.iter().filter(|(_, c)| c.supersedes == Some(at)).map(|(id, _)| *id).collect();
+        next.extend(claim.replaced_by.filter(|named| !next.contains(named)));
+        match next.as_slice() {
+            [] => return (chain, ChainEnd::Last),
+            [one] => at = *one,
+            _ => return (chain, ChainEnd::Ambiguous),
+        }
+    }
+}
+
 /// The text document of an entity, through the reader's scope: shown only when the entity is,
 /// and when every edit's sources admit the reader (one hidden edit withholds the document).
 pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
