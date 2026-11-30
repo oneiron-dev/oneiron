@@ -128,8 +128,7 @@ pub fn judge_audience(
     values: &[ScopeValue],
     at: Moment,
 ) -> Result<AudienceBound, AudienceRefused> {
-    let mut readers: BTreeSet<Id> = destination.members.iter().filter(|m| m.window.contains(at)).map(|m| m.who).collect();
-    readers.extend(contacts.iter().copied());
+    let readers = readers_of(destination, contacts, at);
     let mut unseen = Vec::new();
     for reader in &readers {
         let value = values.iter().find(|v| &v.reader == reader);
@@ -148,6 +147,25 @@ pub fn judge_audience(
     }
     let rows: BTreeSet<Id> = rows.iter().map(|r| r.row).collect();
     Ok(AudienceBound { destination: destination.of, at, readers: readers.into_iter().collect(), rows: rows.into_iter().collect() })
+}
+
+/// The readers of an act shown at `destination` at `at`: the roster's members whose membership is
+/// open then, and the contacts the act's input names.
+fn readers_of(destination: &Roster, contacts: &[Id], at: Moment) -> BTreeSet<Id> {
+    destination.members.iter().filter(|m| m.window.contains(at)).map(|m| m.who).chain(contacts.iter().copied()).collect()
+}
+
+/// What a turn at the destination may draw on (SP-1, SC1, SC6): the caller's scope met with the
+/// scope of every reader there, worked out from the roster at each call. It admits a row exactly
+/// when the caller may read it and [`judge_audience`] would let it be shown, so a body that reads
+/// through it finds nothing it could not show. No reader is left out of the meet: one the Gate
+/// handed no value for sees nothing, and then nothing may be drawn on.
+pub fn audience_scope(caller: &ScopeValue, destination: &Roster, contacts: &[Id], values: &[ScopeValue], at: Moment) -> ScopeValue {
+    let others: Vec<ScopeValue> = readers_of(destination, contacts, at)
+        .into_iter()
+        .map(|reader| values.iter().find(|v| v.reader == reader).cloned().unwrap_or_else(|| ScopeValue::nothing(reader, at)))
+        .collect();
+    crate::reader::met_into_one(caller, &others)
 }
 
 #[cfg(test)]

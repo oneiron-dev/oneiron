@@ -184,6 +184,31 @@ mod tests {
         }
     }
 
+    proptest! {
+        /// SP-1, SC1 and SC6: what a turn in a room may draw on, and what the audience rule lets be
+        /// shown there, are one rule: a member without a value or with a narrower one narrows both,
+        /// and one who left counts in neither.
+        #[test]
+        fn sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown(
+            caller in vec(sight(), 0..4),
+            members in vec((vec(sight(), 0..3), any::<bool>(), any::<bool>()), 0..4),
+            row in shown(),
+        ) {
+            use crate::audience::{audience_scope, judge_audience};
+            let at = Moment(50);
+            let caller = value("caller", &caller);
+            let left = Window { from: None, until: Some(Moment(40)) };
+            let roster = crate::Roster {
+                of: id("room"),
+                members: members.iter().enumerate().map(|(n, (_, _, is_in))| crate::Member { who: id(&format!("member{n}")), window: if *is_in { Window::ALWAYS } else { left }, role: None }).collect(),
+            };
+            let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights)).collect();
+            let may_be_shown = judge_audience(&[row], &roster, &[], &values, at).is_ok();
+            let drawn_on = audience_scope(&caller, &roster, &[], &values, at);
+            prop_assert_eq!(drawn_on.admits(&row.place, row.written, row.level), caller.admits(&row.place, row.written, row.level) && may_be_shown);
+        }
+    }
+
     /// The ruling "a sealed row is sealed from everyone else, and the Owner opens it", against the
     /// bands and the reader rule.
     #[test]
