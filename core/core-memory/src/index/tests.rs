@@ -369,8 +369,13 @@ fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     assert_eq!(first[0].0, id("n1"), "the seed holds the most");
     let rank = |n: &str| first.iter().position(|(x, _)| *x == id(n)).unwrap();
     assert!(rank("n4") < rank("n2"), "the heavier edge carries more");
-    let whole: f32 = first.iter().map(|(_, m)| m).sum();
-    assert!((whole - 1.0).abs() < 1e-4, "the walk keeps its mass");
+    // The condition changed with the port of the old engine's round maths (`crates/oneiron/src/ppr/walk.rs`): a
+    // node's weight is the mass that reached it over all rounds, so the weights no longer sum to the start's 1.
+    assert!(first[0].1 >= 1.0 && first.iter().all(|(_, m)| m.is_finite() && *m > 0.0), "the seed keeps its start, and every weight is a positive number");
+    let one_round = graph_walk(&view, &sees_all(), &[id("n1")], 1);
+    let weight = |n: &str| one_round.iter().find(|(x, _)| *x == id(n)).map(|(_, m)| *m).unwrap();
+    assert!((weight("n4") - 0.85 * 0.75).abs() < 1e-6 && (weight("n2") - 0.85 * 0.25).abs() < 1e-6, "one round sends 1 - RESTART along the edges, by weight");
+    assert!((weight("n1") - 1.15).abs() < 1e-6, "and RESTART of the round's mass back to the seed, on top of its start");
     assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
     assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");

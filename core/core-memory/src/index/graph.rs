@@ -1,7 +1,8 @@
 //! The graph: edge entries per indexed row, and a walk with restart from seeds.
 //!
 //! An edge `(from, to, weight)` of a row is kept twice, once under each node, so a walk reads a
-//! node's edges with one prefix scan. The walk treats edges as going both ways.
+//! node's edges with one prefix scan. The walk follows an edge both ways, each direction of a node
+//! normalised by its own weights.
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
@@ -10,8 +11,9 @@ use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The share of the walk's mass sent back to the seeds at each step (today's value,
-/// `crates/oneiron/src/ppr_community/bridge.rs`).
+/// The share of a round's mass sent back to the seeds (the old engine's value in
+/// `crates/oneiron/src/ppr_community/bridge.rs`; its walk was handed the share as a value).
+// TRIAL[memory-index-8]: the restart share is a constant here; the old walk took it as a value from its caller's configuration, with seed weights, a salience multiplier and edge kinds that Memory's edges do not carry.
 pub const RESTART: f64 = 0.15;
 
 /// The most steps one walk takes, whatever it is asked for.
@@ -52,55 +54,58 @@ pub(super) fn edges_of(edges: &[(Id, Id, f32)]) -> BTreeMap<(Id, Id), f32> {
     out
 }
 
-/// The neighbours of `node` over edges the reader may see, each with the sum of those weights.
-fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> Vec<(Id, f64)> {
-    let mut out: BTreeMap<Id, f64> = BTreeMap::new();
+/// The edges at `node` that the reader may see, in the two groups the walk normalises apart: the
+/// edges that leave the node and the edges that enter it, each neighbour with the sum of its weights.
+fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> [Vec<(Id, f64)>; 2] {
+    let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
         let Some(edge) = row.body::<EdgeEntry>() else { continue };
         if narrowing.admits(view, &edge.of) {
-            *out.entry(edge.other).or_default() += f64::from(edge.weight);
+            *groups[usize::from(edge.outward)].entry(edge.other).or_default() += f64::from(edge.weight);
         }
     }
-    out.into_iter().collect()
+    groups.map(|group| group.into_iter().collect())
 }
 
-/// A walk with restart (personalised PageRank by fixed steps). The seeds share the restart mass
-/// equally. At each step every node sends `1 - RESTART` of its mass to its neighbours in
-/// proportion to the weights of the edges the reader may see, and the seeds get `RESTART` of the
-/// whole mass back; a node with no such edge sends its share back to the seeds. An edge the
-/// reader may not see adds no weight anywhere, so the walk is the one it would be without it.
-/// Deterministic: every map is ordered and every sum is taken in that order.
+// PORTED FROM crates/oneiron/src/ppr/walk.rs @ fc850abbb26
+/// A walk with restart from the seeds, in rounds (the old engine's round maths). The seeds start
+/// with the whole mass in equal shares. In each round a node sends `1 - RESTART` of its mass along
+/// the edges that leave it, in proportion to their weights, and the same again along the edges that
+/// enter it (each direction is normalised by its own sum of weights); `RESTART` of the round's whole
+/// mass goes back to the seeds. A node's weight is the mass that reached it over all rounds, its
+/// start included. An edge the reader may not see adds no weight to any sum, so the walk is the one
+/// it would be without it. Deterministic: every map is ordered and every sum is taken in that order.
 pub(super) fn walk(view: &dyn View, narrowing: Narrowing<'_>, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
     let seeds: BTreeSet<Id> = seeds.iter().copied().collect();
     if seeds.is_empty() {
         return Vec::new();
     }
     let share = 1.0 / seeds.len() as f64;
-    let mut adjacency: BTreeMap<Id, Vec<(Id, f64)>> = BTreeMap::new();
-    let mut mass: BTreeMap<Id, f64> = seeds.iter().map(|s| (*s, share)).collect();
+    let mut adjacency: BTreeMap<Id, [Vec<(Id, f64)>; 2]> = BTreeMap::new();
+    let mut frontier: BTreeMap<Id, f64> = seeds.iter().map(|s| (*s, share)).collect();
+    let mut reached = frontier.clone();
     for _ in 0..steps.min(WALK_STEPS_MAX) {
-        let whole: f64 = mass.values().sum();
-        let mut back = RESTART * whole;
+        let whole: f64 = frontier.values().sum();
         let mut next: BTreeMap<Id, f64> = BTreeMap::new();
-        for (node, m) in &mass {
-            let edges = adjacency.entry(*node).or_insert_with(|| neighbours(view, narrowing, node));
-            let total: f64 = edges.iter().map(|(_, w)| w).sum();
-            let moving = (1.0 - RESTART) * m;
-            if total > 0.0 && total.is_finite() {
-                for (other, w) in edges.iter() {
-                    *next.entry(*other).or_default() += moving * w / total;
+        for (node, mass) in &frontier {
+            for group in adjacency.entry(*node).or_insert_with(|| neighbours(view, narrowing, node)).iter() {
+                let strength: f64 = group.iter().map(|(_, w)| w).sum();
+                if strength > 0.0 && strength.is_finite() {
+                    for (other, w) in group {
+                        *next.entry(*other).or_default() += mass * (w / strength) * (1.0 - RESTART);
+                    }
                 }
-            } else {
-                back += moving;
             }
         }
         for seed in &seeds {
-            *next.entry(*seed).or_default() += back * share;
+            *next.entry(*seed).or_default() += whole * RESTART * share;
         }
-        mass = next;
+        for (node, mass) in &next {
+            *reached.entry(*node).or_default() += mass;
+        }
+        frontier = next;
     }
-    let mut out: Vec<(Id, f32)> =
-        mass.into_iter().filter(|(_, m)| *m > 0.0).map(|(id, m)| (id, m as f32)).collect();
+    let mut out: Vec<(Id, f32)> = reached.into_iter().filter(|(_, m)| *m > 0.0 && m.is_finite()).map(|(id, m)| (id, m as f32)).collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
 }
