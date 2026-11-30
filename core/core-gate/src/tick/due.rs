@@ -473,6 +473,7 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
         payer: None,
         amount: None,
         args: item.cursor.clone().unwrap_or_default(),
+        recipients: Vec::new(),
     }
     .encode();
     let req = CallReq {

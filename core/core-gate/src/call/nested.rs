@@ -22,9 +22,10 @@ use crate::effect::OutsideRequest;
 use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
 use crate::Gate;
 use core_decls::grant::Holder;
-use core_pack_api::CoreCalls;
+use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
+use core_rows::store::{BlobHash, ByteRange, RowKey, View};
 use std::cell::{Cell, RefCell};
 
 /// The most holders a call may carry on its way: the first caller, who it is for, and the packs
@@ -68,9 +69,9 @@ impl CoreCalls for GateCalls<'_> {
         &core_memory::narrowed::NarrowedMemory
     }
 
-    fn call_verb(&self, verb: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         if self.chain.len() >= MAX_CHAIN {
-            return Err(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));
+            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));
         }
         let req = CallReq {
             call: self.inner_call(verb),
@@ -81,18 +82,29 @@ impl CoreCalls for GateCalls<'_> {
             for_whom: self.for_whom,
             place: self.place,
         };
-        let mut gate = self
-            .gate
-            .try_borrow_mut()
-            .map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let Ok(mut gate) = self.gate.try_borrow_mut() else {
+            return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
+        };
         match run(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.times) {
-            CallAnswer::Done { output, .. } => Ok(output),
-            CallAnswer::Held { held, .. } => Err(Refusal::new(
-                super::words::NESTED_ACT_HELD,
-                format!("the inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0),
-            )),
-            CallAnswer::Refused { refusal, .. } => Err(refusal),
+            CallAnswer::Done { output, .. } => InnerCall::Done(output),
+            // TRIAL[seam-inner-call]: the body is told which act waits; brief 22 keeps the outer act waiting on it and gives this same inner act when the body runs again.
+            CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
+            CallAnswer::Refused { refusal, .. } => InnerCall::Refused(refusal),
         }
+    }
+
+    // TRIAL[seam-T12]: brief 22 journals the request with the act, numbers it, compares the envelope before it leaves and hands the answer to the body's settle entry; until then an effect leaves through `call_port`, as in the trial.
+    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no request leaves through {port} by a numbered send on this build")))
+    }
+
+    // TRIAL[seam-large-bytes]: briefs 06 and 22 stage the bytes with the act and read a range through the narrowed view of the row that uses them; the trial had neither.
+    fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a body cannot stage large bytes on this build"))
+    }
+
+    fn read_blob(&self, _view: &dyn View, row: &RowKey, _hash: &BlobHash, _range: ByteRange) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("a body cannot read the large bytes of a row of {} on this build", row.table)))
     }
 
     fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {

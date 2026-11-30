@@ -301,7 +301,8 @@ fn the_home_machines_half_of_the_hand_over_judges_the_mark_seals_the_image_and_f
     let input = frame(&crate::core_body::part_b::replica::HandOverArgs { to: m, mark }, None);
     let read = a.read_state(at(4_300));
     let ann = Holder::person(first_person(&a));
-    let cx = core_pack_api::ActContext { actor: ann, for_whom: ann, place: vault_place(), settings: Default::default(), at: core_rows::scope::Moment(4_300), act: id("hand over") };
+    // TRIAL[seam-T13]: the hand-made context carries no scope, as in the trial; brief 22.
+    let cx = core_pack_api::ActContext { actor: ann, for_whom: ann, place: vault_place(), settings: Default::default(), at: core_rows::scope::Moment(4_300), act: id("hand over"), scope: core_rows::scope::ScopeValue::nothing(ann.id, core_rows::scope::Moment(4_300)) };
     let (answer, handed) = match crate::core_body::part_b::replica::hand_over_step(&mut a, &read, &cx, &input) {
         Ok(x) => x,
         Err(r) => panic!("the home judges B's mark and seals the image: {r}"),

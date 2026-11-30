@@ -61,8 +61,17 @@ fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
 struct NoCalls;
 
 impl CoreCalls for NoCalls {
-    fn call_verb(&self, verb: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
+    fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
+        core_pack_api::InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
+    }
+    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> Result<u32, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {port}")))
+    }
+    fn stage_blob(&self, _bytes: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test stages bytes"))
+    }
+    fn read_blob(&self, _view: &dyn View, _row: &core_pack_api::rows::store::RowKey, _hash: &core_pack_api::rows::store::BlobHash, _range: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
     }
     fn call_port(&self, port: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {port}")))
@@ -89,7 +98,9 @@ impl Bench {
     /// A context for a new act by `actor` at `place` at the moment `at`.
     fn cx(&mut self, actor: Holder, place: Place, at: u64, settings: SettingsInForce) -> ActContext {
         self.acts += 1;
-        ActContext { actor, for_whom: actor, place, settings, at: Moment(at), act: id(&format!("act-{}", self.acts)) }
+        // TRIAL[seam-T13]: this bench narrows by its view alone; brief 23's real-vault tests hand a body the reader's scope.
+        let scope = core_pack_api::rows::scope::ScopeValue::nothing(actor.id, Moment(at));
+        ActContext { actor, for_whom: actor, place, settings, at: Moment(at), act: id(&format!("act-{}", self.acts)), scope }
     }
 
     /// The body called as the Gate calls it: `args` inside the core's frame, with no place (every

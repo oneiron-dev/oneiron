@@ -123,7 +123,7 @@ impl NotesBody {
             origin: cx.act.to_stored().to_vec(),
         };
         let (id, batch) = memory.put_record(view, self.note_kind(), &write_context(cx), new)?;
-        Ok(Answer { output: encode(&PutOutput { note: id.0, bytes }), batch })
+        Ok(Answer { output: encode(&PutOutput { note: id.0, bytes }), batch, waits_on: None })
     }
 
     /// `notes.note.archive`: Memory's archive mark on a note the caller sees at the call's place.
@@ -136,7 +136,7 @@ impl NotesBody {
         }
         // TRIAL[notes-10]: Memory's archive mark stays on one machine, so the archive holds only here; on every other machine the note is still listed and found.
         let batch = memory.archive(view, &write_context(cx), &key)?;
-        Ok(Answer { output: encode(&ArchiveOutput { note: args.note }), batch })
+        Ok(Answer { output: encode(&ArchiveOutput { note: args.note }), batch, waits_on: None })
     }
 
     /// `notes.note.list`: the newest notes the caller sees inside the call's place.
@@ -144,7 +144,7 @@ impl NotesBody {
         let mut seen = self.notes_seen(cx, view, memory);
         seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
         seen.truncate(self.count(cx, args.count));
-        Ok(Answer { output: encode(&seen), batch: Batch::new() })
+        Ok(Answer { output: encode(&seen), batch: Batch::new(), waits_on: None })
     }
 
     /// The notes inside the call's place, as the narrowed view gives them: archived, deleted,
@@ -182,7 +182,7 @@ impl NotesBody {
                 .then_with(|| a.note.note.cmp(&b.note.note))
         });
         found.truncate(n);
-        Ok(Answer { output: encode(&found), batch: Batch::new() })
+        Ok(Answer { output: encode(&found), batch: Batch::new(), waits_on: None })
     }
 
     /// `notes.digest.read`: the digests at the call's place, in day order.
@@ -194,7 +194,7 @@ impl NotesBody {
             .filter_map(|(_, row)| row.read::<DigestRow>())
             .map(|d| DigestSeen { day: d.day, count: d.count })
             .collect();
-        Ok(Answer { output: encode(&seen), batch: Batch::new() })
+        Ok(Answer { output: encode(&seen), batch: Batch::new(), waits_on: None })
     }
 
     /// The job `notes.digest.count`: for each place of a note the view gives, the notes written
@@ -243,7 +243,7 @@ impl NotesBody {
             let digest = DigestRow { day, count: before + n, counted_through: cx.at };
             batch = batch.expect(key.clone(), expected).put(Draft::of(key, kinds::DIGEST, place, &digest));
         }
-        Ok(Answer { output: encode(&counted), batch })
+        Ok(Answer { output: encode(&counted), batch, waits_on: None })
     }
 }
 

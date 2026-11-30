@@ -119,16 +119,19 @@ impl CompiledBody for NotesBody {
             Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, NOTE, cx.place, &text.to_string()))
         };
         match name.as_str() {
-            "notes.write" => Ok(Answer { output: b"written".to_vec(), batch: note(&text_of(input)?) }),
-            "notes.list" => Ok(Answer { output: encode(&(view.scan(&NOTE, b"").len() as u32)), batch: Batch::new() }),
+            "notes.write" => Ok(Answer { output: b"written".to_vec(), batch: note(&text_of(input)?), waits_on: None }),
+            "notes.list" => Ok(Answer { output: encode(&(view.scan(&NOTE, b"").len() as u32)), batch: Batch::new(), waits_on: None }),
             "notes.trespass" => {
                 let key = RowKey::new(OTHER_THING, b"t".to_vec());
-                Ok(Answer { output: Vec::new(), batch: Batch::new().put(Draft::of(key, OTHER_THING, cx.place, &"mine now".to_string())) })
+                Ok(Answer { output: Vec::new(), batch: Batch::new().put(Draft::of(key, OTHER_THING, cx.place, &"mine now".to_string())), waits_on: None })
             }
             "notes.relay" => {
                 // Another verb, through the Gate: the core's own put of a record.
-                let inner = core.call_verb(&core_memory_put(), &put_record_frame("relayed words", b"relay"))?;
-                Ok(Answer { output: inner, batch: note("relayed") })
+                match core.call_verb(&core_memory_put(), &put_record_frame("relayed words", b"relay")) {
+                    core_pack_api::InnerCall::Done(inner) => Ok(Answer { output: inner, batch: note("relayed"), waits_on: None }),
+                    core_pack_api::InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                    core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+                }
             }
             _ => Err(Refusal::new(Name::new("notes.no_such_verb"), "not a verb of notes")),
         }

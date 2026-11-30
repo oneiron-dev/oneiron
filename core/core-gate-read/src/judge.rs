@@ -871,6 +871,8 @@ impl Judged {
             settings: self.settings.clone(),
             at: self.times.recording,
             act: self.call.0,
+            // TRIAL[seam-T13]: the trial handed a body no scope; brief 20 fills this with the reader's scope value from proved facts.
+            scope: ScopeValue::nothing(self.actor.holder().id, self.times.authority),
         }
     }
 }

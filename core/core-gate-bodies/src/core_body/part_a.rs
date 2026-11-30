@@ -368,6 +368,8 @@ pub(crate) mod testing {
                 settings: BTreeMap::new(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
+                // TRIAL[seam-T13]: this bench hands a body no scope, as the trial did; brief 21.
+                scope: core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n)),
             };
             let out = {
                 let view = self.store.snapshot();

@@ -611,7 +611,7 @@ fn the_core_reads_place_audience_and_money_from_the_frame_only() {
     let line = Id::of(WORLD, &[b"line"]);
     let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
     let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
-    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec() };
+    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new() };
     let read = read_input(send, &place(), &frame.encode()).expect("reads");
     assert_eq!(read.place, elsewhere);
     assert_eq!(read.audience, vec![alice, shop]);
@@ -655,7 +655,7 @@ impl CompiledBody for MailBody {
         let note = core.call_port(&n("notes.render"), input)?;
         let key = core_rows::store::RowKey::by_id(n("mail.message"), cx.act);
         let batch = Batch::new().expect(key.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(key, n("mail.message"), cx.place, &note));
-        Ok(Answer { output: vec![seen], batch })
+        Ok(Answer { output: vec![seen], batch, waits_on: None })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(vec![HookOutcome::Annotate(format!("{} ran", point.verb))])
@@ -665,8 +665,17 @@ impl CompiledBody for MailBody {
 struct FakeGate;
 
 impl CoreCalls for FakeGate {
-    fn call_verb(&self, verb: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NOT_INSTALLED, format!("{verb} is not here")))
+    fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
+        core_pack_api::InnerCall::Refused(Refusal::new(words::NOT_INSTALLED, format!("{verb} is not here")))
+    }
+    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> Result<u32, Refusal> {
+        Err(Refusal::new(words::NOT_INSTALLED, format!("{port} is not here")))
+    }
+    fn stage_blob(&self, _bytes: &[u8]) -> Result<core_rows::store::BlobHash, Refusal> {
+        Err(Refusal::new(words::NOT_INSTALLED, "nothing stages bytes here"))
+    }
+    fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
     }
     fn call_port(&self, _port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         Ok(input.to_vec())
@@ -681,7 +690,8 @@ fn a_compiled_body_answers_with_bytes_and_a_batch_and_writes_nothing() {
     let (store, _w) = store_with_core();
     let before = store.snapshot().seq();
     let who = core_decls::grant::Holder { kind: core_decls::grant::HolderKind::Person, id: Id::of(WORLD, &[b"alice"]) };
-    let cx = ActContext { actor: who, for_whom: who, place: place(), settings: Default::default(), at: Moment(5), act: Id::of(WORLD, &[b"act"]) };
+    // TRIAL[seam-T13]: the hand-made context carries no scope, as in the trial; brief 19.
+    let cx = ActContext { actor: who, for_whom: who, place: place(), settings: Default::default(), at: Moment(5), act: Id::of(WORLD, &[b"act"]), scope: core_rows::scope::ScopeValue::nothing(who.id, Moment(5)) };
     let body = MailBody;
     let answer = body.call(&n("mail.message.send"), &cx, &store.snapshot(), b"hi", &FakeGate).expect("answers");
     assert_eq!(answer.output, vec![0]);
