@@ -248,7 +248,7 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         words::score(view, narrowing, &tables, text, &mut scores);
     }
     if let Some(wanted) = &query.vector {
-        vector::score(view, narrowing, &tables, wanted, &mut scores);
+        vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), &mut scores);
     }
     let mut hits: Vec<Hit> = scores
         .into_iter()

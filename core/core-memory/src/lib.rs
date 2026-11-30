@@ -92,7 +92,7 @@ pub use lineage::{
     erase_statement, lineage_for, lineage_held, lineage_key, lineage_of, parts_of, seal_arrival,
 };
 pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
-pub use narrowed::ReaderScope;
+pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
     DeleteCause, DocumentChange, NewClaim, NewEdge, NewRecord, WayIn, accept_claim, admit_way_in, archive,
     close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, erase_taken, purge,

@@ -118,24 +118,28 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     VectorFill::Filled(batch)
 }
 
-// TRIAL[memory-index-3]: an exact scan by cosine, not today's graph kernel (src/hnsw/), which cannot give the hits as if a hidden row did not exist.
-/// Adds the cosine similarity to `wanted` of every admitted vector of `tables`, where it is above
-/// zero, to `scores`. Each row's similarity depends on its own vector alone.
+// TRIAL[memory-index-3]: an exact scan by cosine, not the old graph kernel (`crates/oneiron/src/hnsw/`), which is one graph for every reader and so cannot give the hits as if a hidden row did not exist.
+/// Adds the cosine similarity to `wanted` of every admitted vector of `tables` that was made in
+/// `space`, where it is above zero, to `scores`. Each row's similarity depends on its own vector
+/// alone; a vector of another embedding space is never compared (two models' numbers share no
+/// meaning, whatever their length).
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
     tables: &BTreeSet<Name>,
     wanted: &[f32],
+    space: Id,
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
+    // The one cosine of the workspace, prepared once for the query (`leaf_analyzer::distance`); a
+    // vector of another length is as far as can be, and a similarity that is no number is above nothing.
+    let prepared = leaf_analyzer::distance::PreparedCosine::new(wanted);
     for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
         let Some(entry) = row.body::<VectorEntry>() else { continue };
-        if !narrowing.admits(&entry.of) {
+        if entry.space != space || !narrowing.admits(&entry.of) {
             continue;
         }
-        // The one cosine of the workspace (`leaf_analyzer::distance`); vectors of another length give 0, and
-        // a similarity that is no number is above nothing.
-        let similarity = f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector));
+        let similarity = f64::from(1.0 - prepared.distance(&entry.vector));
         if similarity > 0.0 {
             *scores.entry(entry.of.row).or_default() += similarity;
         }
