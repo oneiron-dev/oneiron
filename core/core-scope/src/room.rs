@@ -238,6 +238,30 @@ impl RoomRoster {
         self.with(at, by, ChangeWhat::Erase { who })
     }
 
+    /// Takes a line another machine wrote, judged again as that machine judged it: the move is
+    /// made anew on the roster as the line knew it, by the mover as the Gate proved them, and must
+    /// give the very line that came. An erasure is People's judgement: it is taken for the person
+    /// the Gate hands in as erased, and for nobody else.
+    pub fn take_line(&self, line: &Change, mover: &crate::acts::Mover) -> Result<RoomRoster, Refusal> {
+        let mut log = self.log.clone();
+        log.take(line.clone())?;
+        let known = RoomRoster { log: self.log.as_known_by(line.knew()), ..self.clone() };
+        let actor = Actor { who: mover.who, kind: mover.kind };
+        let again = match line.what() {
+            ChangeWhat::Add { who, .. } if *who == mover.who && mover.kind == ActorKind::Agent => known.join_by_itself(&actor, mover.agent_joins_by_itself, line.at())?,
+            ChangeWhat::Add { who, history, role } => known.add_by(&actor, mover.standing, *who, *history, role.clone(), line.at())?,
+            ChangeWhat::SetRole { who, role } => known.set_role_by(&actor, mover.standing, *who, role.clone(), line.at())?,
+            ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
+            ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,
+            ChangeWhat::Erase { who } => {
+                crate::acts::erasure_proved(mover, who)?;
+                known.erase(*who, mover.who, line.at())
+            }
+        };
+        crate::acts::same_line(&again.line, line)?;
+        Ok(RoomRoster { log, ..self.clone() })
+    }
+
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<RoomRoster> {
         let (log, line) = self.log.write(at, by, what);
         Changed { roster: RoomRoster { log, ..self.clone() }, line }

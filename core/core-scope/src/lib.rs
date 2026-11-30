@@ -12,6 +12,7 @@
 //! [`ParentChain`].
 //!
 //! Built beside it:
+//! - Scope's signed acts and their fold rule, card T1 ([`acts`]);
 //! - the rosters Scope keeps (step 3, 1.1): a room's ([`room`], with its roles as data in
 //!   [`roles`]) and a private thread's ([`thread`]), each the fold of a change log ([`log`]) whose
 //!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
@@ -30,6 +31,7 @@
 //! Scope reads no clock and starts nothing; moments are handed in.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
+pub mod acts;
 pub mod address;
 pub mod ancestry;
 pub mod audience;
@@ -194,6 +196,8 @@ pub mod words {
     pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
     /// A line carried by a signed act names a mover the act's signer does not write for.
     pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
+    /// A line says a person was erased from the vault, and no erasure of them came with the act.
+    pub const ERASURE_UNPROVED: Name = Name::new("scope.erasure_unproved");
     /// A text handed in as a mail address is none.
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
@@ -228,6 +232,7 @@ pub fn words() -> Vec<Name> {
         FULL_HISTORY_FROM_OUTSIDE,
         PERSON_ERASED,
         LINE_BY_ANOTHER,
+        ERASURE_UNPROVED,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
         PLACEMENT_CHANGED_IN_PASSING,

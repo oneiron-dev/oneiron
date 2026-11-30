@@ -196,6 +196,26 @@ impl PrivateThread {
         self.with(at, by, ChangeWhat::Erase { who })
     }
 
+    /// Takes a line another machine wrote, judged again as [`crate::room::RoomRoster::take_line`] does.
+    pub fn take_line(&self, line: &crate::log::Change, mover: &crate::acts::Mover) -> Result<PrivateThread, Refusal> {
+        let mut log = self.log.clone();
+        log.take(line.clone())?;
+        let known = PrivateThread { log: self.log.as_known_by(line.knew()), ..self.clone() };
+        let actor = Actor { who: mover.who, kind: mover.kind };
+        let again = match line.what() {
+            ChangeWhat::Add { who, history, .. } => known.add_by(&actor, mover.standing, *who, *history, line.at())?,
+            ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
+            ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,
+            ChangeWhat::Erase { who } => {
+                crate::acts::erasure_proved(mover, who)?;
+                known.erase(*who, mover.who, line.at())
+            }
+            set_role @ ChangeWhat::SetRole { .. } => return Err(crate::acts::no_such_line(set_role)),
+        };
+        crate::acts::same_line(&again.line, line)?;
+        Ok(PrivateThread { log, ..self.clone() })
+    }
+
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<PrivateThread> {
         let (log, line) = self.log.write(at, by, what);
         Changed { roster: PrivateThread { log, ..self.clone() }, line }
