@@ -262,7 +262,13 @@ fn two_people(store: StoreAt, keystore: Keystore) -> TwoPeople {
     let possession = g.keystore.sign(&bob_key, core_people::acts::PURPOSE_KEY_POSSESSION, &message).expect("bob's key signs its possession");
     let enrol = EnrolKeyArgs { person: invited.person, key: bob_pub, class: KeyClass::Device, possession: Some(possession) };
     let t = at(1_400);
-    done(g.call(key_req(&g, &ann_key, "enrol bob's key", Name::new("people.enrol_key"), frame(&enrol), t), t));
+    // Card T10: a change of keys is a guarded act; the Owner's own is held for her one confirm.
+    let (enrolment, _) = held(g.call(key_req(&g, &ann_key, "enrol bob's key", Name::new("people.enrol_key"), frame(&enrol), t), t));
+    let confirmed = crate::walk::bench::confirm_held(&mut g, &enrolment, t, |g, a, t| {
+        let req = key_req(g, &ann_key, "confirm bob's key", Name::new("checkin.answer"), frame(a), t);
+        g.call(req, t)
+    });
+    assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
     let give = Give {
         holder: Holder::person(invited.person),
         role: None,

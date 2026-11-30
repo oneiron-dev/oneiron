@@ -95,10 +95,12 @@ fn item_9_the_owners_own_export_needs_no_ask() {
 /// bites as it should elsewhere). `replica.export` is declared of the class `reversible_work`
 /// and reaches no guarded effect, so Check-in decides it by the mode in force like any act;
 /// Check-in's `OwnerOwnAct::OwnExport` lets the Owner go unasked only past the guarded ask of
-/// "secrets out in bulk" (`decide.rs`: `guarded.iter().all(|g| *g == SecretsOutInBulk)`), and the
-/// Gate never hands it anyway: `judge.rs` builds every `core_checkin::Act` with `owner_own: None`.
-/// WHERE: `judge.rs` (`owner_own: None`, for `replica.export` and `replica.export_with_secrets`);
-/// `core_checkin::decide` (the Owner's own export skips the guarded ask only).
+/// "secrets out in bulk" (`decide.rs`: `guarded.iter().all(|g| *g == SecretsOutInBulk)`). Since
+/// card T10 was joined the Gate hands `owner_own` for a proved Owner from the guarded effects the
+/// act reaches, so his `replica.export_with_secrets` goes with a receipt; the plain export reaches
+/// none and is still held by his own row.
+/// WHERE: `core_checkin::decide_with_guards` (the Owner's own export is read only inside the
+/// branch of an act that reaches a guarded effect; an act that reaches none goes by the mode).
 /// WHOSE: DESIGN (whether the Owner's own policy row may hold his own export: step 3, 1.13 says
 /// never) and JOIN (judge x Check-in: `OwnExport` is never handed). TRIAL[gate-jb-6].
 #[test]

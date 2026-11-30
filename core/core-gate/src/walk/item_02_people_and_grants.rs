@@ -221,7 +221,9 @@ pub(super) fn start_a_with_bob_a_member(f: &Folders, at_place: core_rows::scope:
         .sign(&device.key, PURPOSE_KEY_POSSESSION, &possession_message(gate.folded.vault.vault(), bob, key, KeyClass::Device))
         .expect("bob's key signs its possession");
     let enrol = EnrolKeyArgs { person: bob, key, class: KeyClass::Device, possession: Some(possession) };
-    done(call(&mut gate, me, "enrol bob's key", "people.enrol_key", &enrol, vault_place(), at(1_310)));
+    // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
+    let (enrolment, _) = held(call(&mut gate, me, "enrol bob's key", "people.enrol_key", &enrol, vault_place(), at(1_310)));
+    confirm_own(&mut gate, me, "confirm bob's key", &enrolment, at(1_311));
     let role = RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::At(at_place) };
     done(call(&mut gate, me, "member for bob", "grant.give_role", &role, at_place, at(1_320)));
     (gate, bob, device)
