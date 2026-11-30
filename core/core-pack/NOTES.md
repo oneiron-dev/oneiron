@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the core wave's second run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
-`cargo check -p core-pack` after a warm one-line edit: 0.24 s; `cargo test -p core-pack`: 2.18 s (workspace check after the edit
-1.45 s); lines of Rust: 4,021 (2,613 code, 1,408 tests; 3,128 before the run: 2,115 code, 1,013 tests).
+Numbers of the core wave's third run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
+`cargo check -p core-pack` after a warm one-line edit: 0.20 s; `cargo test -p core-pack`: 1.93 s (workspace check after the edit
+1.50 s); lines of Rust: 4,400 (2,687 code, 1,713 tests; 4,021 before the run: 2,613 code, 1,408 tests).
 
 ## Built
 
