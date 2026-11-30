@@ -20,6 +20,8 @@ leaf-crypto = { path = "../../leaves/leaf-crypto" }
 # The operating system's random bytes, at the leaf's release: the one draw of the core (`Keystore::random`).
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 zeroize = { workspace = true }
+# The checksum of a recovery phrase is SHA-256 by BIP39: the leaf's release, already in the lock.
+sha2 = { version = "=0.11.0", default-features = false }
 
 [dev-dependencies]
 tempfile = { workspace = true }

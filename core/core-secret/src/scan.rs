@@ -8,6 +8,9 @@
 //! with each span replaced by its handle. The scan never refuses a write: [`lift`] fails only when
 //! the keystore cannot be written.
 
+mod recovery_phrase;
+mod wordlist;
+
 use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
 use crate::Keystore;
@@ -28,6 +31,7 @@ pub const OPENAI_KEY: Name = Name::new("secret.scan.openai_key");
 pub const SLACK_TOKEN: Name = Name::new("secret.scan.slack_token");
 pub const STRIPE_LIVE_KEY: Name = Name::new("secret.scan.stripe_live_key");
 pub const PRIVATE_KEY_BLOCK: Name = Name::new("secret.scan.private_key_block");
+pub const RECOVERY_PHRASE: Name = Name::new("secret.scan.recovery_phrase");
 
 /// The whole list. A token is a longest run of ASCII letters, digits, `_` and `-`; a key is read at
 /// a token's start or anywhere inside one (ARCH-0069 `#readers-embedded-built`).
@@ -39,6 +43,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: SLACK_TOKEN, says: "xoxb-, xoxp-, xoxa-, xoxr- or xoxs- and 24 or more token bytes" },
     Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
     Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
+    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment or as a run of one-word segments" },
 ];
 
 /// One span of a text that holds a secret, by byte offsets.
@@ -154,6 +159,7 @@ fn private_key_blocks(text: &str) -> Vec<Found> {
 /// Every span of `text` that holds a secret by [`PATTERNS`], in order, none overlapping.
 pub fn find(text: &str) -> Vec<Found> {
     let mut found = private_key_blocks(text);
+    found.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
