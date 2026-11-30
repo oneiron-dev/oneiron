@@ -748,6 +748,7 @@ dependencies = [
  "core-base",
  "core-rows",
  "postcard",
+ "proptest",
  "serde",
 ]
 

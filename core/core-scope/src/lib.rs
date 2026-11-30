@@ -18,14 +18,19 @@
 //! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
 //! - the stricter of two, once, for Setting and Grant ([`stricter`]);
+//! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
+//!   rule NI-1 ([`reader`]);
+//! - the one comparison of places along a project's ancestry, card T6 ([`ancestry`]);
 //! - the sensitivity bands a [`Sight::floor`] is compared with ([`level`]).
 //!
 //! Scope reads no clock and starts nothing; moments are handed in.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
+pub mod ancestry;
 pub mod audience;
 pub mod contact;
 pub mod log;
+pub mod reader;
 pub mod roles;
 pub mod room;
 pub mod route;
@@ -93,11 +98,13 @@ impl ParentChain {
     pub fn alone(place: Place) -> ParentChain {
         ParentChain { ancestors: vec![(0, place)] }
     }
-    /// The places from the nearest to the farthest (stable for equal distance).
+    /// The places from the nearest to the farthest, each once at its shortest distance; equal
+    /// distances are ordered by place, so every machine gives the same order.
     pub fn nearest_first(&self) -> Vec<Place> {
         let mut v = self.ancestors.clone();
-        v.sort_by_key(|(d, _)| *d);
-        v.into_iter().map(|(_, p)| p).collect()
+        v.sort();
+        let mut seen = std::collections::BTreeSet::new();
+        v.into_iter().filter(|(_, p)| seen.insert(*p)).map(|(_, p)| p).collect()
     }
 }
 
@@ -387,7 +394,7 @@ mod tests {
         assert_eq!(sub.relation(&parent), Relation::Apart);
         let reader = ScopeValue { reader: id("r"), at: Moment(1), sights: vec![Sight { place: parent, window: Window::ALWAYS, floor: 3 }] };
         assert!(!reader.admits(&sub, Moment(0), 0), "a sight at the parent shows nothing of the sub-project");
-        // TRIAL[scope-10]: ParentChain fits a graph as a set of ancestors, but says no distance for one reached by two paths and orders equal distances by insertion.
+        // Along the chain of the sub-project the comparison is `ancestry::relation_along` (card T6).
         let chain = ParentChain { ancestors: vec![(0, sub), (1, parent)] };
         assert_eq!(chain.nearest_first(), vec![sub, parent]);
     }

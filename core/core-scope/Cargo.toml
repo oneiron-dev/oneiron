@@ -14,3 +14,6 @@ core-base = { workspace = true }
 core-rows = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
