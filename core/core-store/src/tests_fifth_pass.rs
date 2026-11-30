@@ -42,6 +42,7 @@ fn a_judgement_that_refuses_ends_its_call_and_a_stopped_store_judges_nothing() {
 /// The fail-stop of the files boundary covers large bytes: a write of them that the files refuse
 /// stops the store (the bytes may be on the disk in part, or there and not durable), and the next
 /// open goes on from every commit before it.
+/// Old-fix property ST14 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_write_of_large_bytes_that_fails_stops_the_store() {
     let fk = Arc::new(FileKey::generate());

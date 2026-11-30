@@ -142,6 +142,7 @@ fn put_op(k: &str, v: &str) -> Op {
     Op::Put { key: d.key.clone(), row: Row::new(d.kind, d.place, stamp(), d.body) }
 }
 
+/// Old-fix properties ST16, ST30 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use() {
     each_engine(|engine, store, mut w| {
@@ -181,6 +182,7 @@ fn a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use()
     });
 }
 
+/// Old-fix properties ST5, ST18 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction() {
     let fk = Arc::new(FileKey::generate());
@@ -211,6 +213,7 @@ fn blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction() {
     }
 }
 
+/// Old-fix property ST20 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_blob_s_bytes_are_read_from_a_raw_snapshot_only() {
     each_engine(|engine, store, mut w| {
@@ -226,6 +229,7 @@ fn a_blob_s_bytes_are_read_from_a_raw_snapshot_only() {
     });
 }
 
+/// Old-fix property ST2 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all() {
     // The same change on a store in memory gives the moments before and after.
@@ -371,6 +375,7 @@ fn memory_19_after_an_erase_s_ops_and_scrub_the_journal_holds_the_erased_bytes_i
     assert_eq!((again.compacted, again.blob_files_removed.len()), (None, 0));
 }
 
+/// Old-fix property ST17 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn scrub_removes_blob_files_no_use_holds() {
     each_engine(|engine, store, mut w| {
@@ -472,6 +477,7 @@ fn a_whole_view_gives_the_commit_that_last_put_a_row() {
 
 /// Card T20, the held writer: a take-back that lands between the body's view and the commit is seen by
 /// the judgement at the commit's own moment, which refuses the write; two acts on unlike rows both land.
+/// Old-fix property ST7 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
     let (store, mut w) = Store::open_in_memory();
@@ -586,6 +592,7 @@ impl StoreFiles for RefusingFiles {
 /// ST-2 through the one boundary of the Store's files, with no build flag (wave 0's b24-1): a commit and a
 /// compaction refused at each write of their own stop the store; opened again, the commit is there whole or
 /// not at all, and the compaction leaves the same moment.
+/// Old-fix properties ST2, ST14 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all() {
     let fk = Arc::new(FileKey::generate());
@@ -637,6 +644,7 @@ fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whol
 
 /// Stored forms (the lead's ruling 4): the journal writes a kind's declaration by field name, so a
 /// declaration that gains a defaulted field (Pack's "protected") still reads a record written before it.
+/// Old-fix property ST22 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_kind_declaration_in_the_journal_reads_back_after_the_declaration_gains_a_field() {
     use core_base::register::Name;

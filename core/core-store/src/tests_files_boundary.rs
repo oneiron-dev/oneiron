@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// open is unlinked), an append through the kept value is refused, where it used to land in the
 /// unlinked file and report a commit that the next open did not find. A second opener is refused
 /// while the first is open, through a new files value and through the same one.
+/// Old-fix property ST1 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_1_a_files_value_serves_one_open_and_writes_nothing_after_its_store_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -107,6 +108,7 @@ impl StoreFiles for FilesWhoseLockExcludesNobody {
 /// ST-1 for the LMDB engine: its memory map is sound only under exclusive access, so the Store
 /// takes and holds the lock of the LMDB folder itself. A second opener is refused even when both
 /// files values hand in a lock that excludes nobody; the lock goes with the first store.
+/// Old-fix property ST1 of brief 06 (the table in `NOTES.md`).
 #[cfg(feature = "lmdb")]
 #[test]
 fn st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in() {

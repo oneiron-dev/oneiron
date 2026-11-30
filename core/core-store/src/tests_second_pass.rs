@@ -187,6 +187,7 @@ fn keys(rows: Vec<(Vec<u8>, Row)>) -> Vec<String> {
     rows.into_iter().map(|(k, _)| String::from_utf8(k).unwrap()).collect()
 }
 
+/// Old-fix property ST21 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_bounded_scan_reads_from_a_start_key_to_an_end_key_in_key_order_up_to_a_limit() {
     let (store, mut w) = Store::open_in_memory();
@@ -270,6 +271,7 @@ fn check_filled(store: &Store, blob: &BlobHash, what: &str) {
     assert!(store.kind(&K).is_some(), "{what}");
 }
 
+/// Old-fix property ST14 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_it() {
     let fk = Arc::new(FileKey::generate());
@@ -364,6 +366,7 @@ fn a_compaction_runs_when_the_caller_s_limit_is_passed() {
     }
 }
 
+/// Old-fix property ST24 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_compacted_journal_follows_the_image_it_names_and_no_other() {
     let fk = Arc::new(FileKey::generate());
@@ -414,6 +417,7 @@ fn a_compacted_journal_follows_the_image_it_names_and_no_other() {
 // ST-3 and ST-8 across a compaction and a reopen
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST4 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_3_a_marker_keeps_its_token_across_a_compaction_and_a_reopen() {
     let fk = Arc::new(FileKey::generate());
@@ -445,6 +449,7 @@ fn st_3_a_marker_keeps_its_token_across_a_compaction_and_a_reopen() {
     }
 }
 
+/// Old-fix property ST23 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_8_a_cursor_never_moves_back_and_the_feed_keeps_its_order_and_its_gaps_across_a_compaction_and_a_reopen() {
     let fk = Arc::new(FileKey::generate());
@@ -494,6 +499,7 @@ fn st_8_a_cursor_never_moves_back_and_the_feed_keeps_its_order_and_its_gaps_acro
 // The two engines
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST6 of brief 06 (the table in `NOTES.md`).
 #[cfg(feature = "lmdb")]
 #[test]
 fn st_4_the_engine_is_part_of_the_stamp_so_a_store_opens_only_with_its_own_engine() {
