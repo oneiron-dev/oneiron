@@ -390,7 +390,8 @@ fn scrub_removes_blob_files_no_use_holds() {
 /// LMDB: the live trees (records and the image) are opened with the file key after the scrub and
 /// hold no erased bytes. The file itself cannot be parsed by the test; it searches it for the
 /// exact sealed values that held the erased bytes before the scrub. Where they remain, they are
-/// in free pages, which the scrub returns as left (`Carrier::FreePages`).
+/// in free pages. Since card T11 (store-23; the name is kept) the scrub copies the file without its free
+/// pages: none of those values is left in the file, and no `Carrier::FreePages` is left.
 #[cfg(feature = "lmdb")]
 #[test]
 fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_and_its_free_pages_are_reported() {
@@ -430,15 +431,14 @@ fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_an
         assert!(carriers.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "{carriers:?}");
         left = w.scrub().unwrap().left;
     }
-    assert!(left.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "the scrub cannot remove free pages: {left:?}");
+    assert!(!left.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "the scrub copied the free pages away: {left:?}");
     assert!(left.contains(&Carrier::FreedFileBlocks));
     let after = sealed_values(dir.path());
     assert!(!plain_of(&fk, &after).iter().any(|p| holds(p, ERASED)), "no live value holds the erased bytes");
     assert!(!any_file_holds(dir.path(), ERASED), "every piece is sealed");
     let file = std::fs::read(dir.path().join(crate::lmdb::LMDB_FOLDER).join("data.mdb")).unwrap();
     let still = holding.iter().filter(|v| holds(&file, v)).count();
-    // What the test shows: either way the scrub said so. It prints the count for the notes.
-    eprintln!("lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb (free pages)", holding.len());
+    assert_eq!(still, 0, "lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb", holding.len());
 }
 
 /// The seam `WholeView::written_at`: a trusted reader reads the commit that last put a row, the same

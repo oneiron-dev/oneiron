@@ -18,9 +18,9 @@ pub enum Carrier {
     Image { generation: u64 },
     /// LMDB only: pages of its file its trees no longer use. They keep the sealed records and
     /// images they held until LMDB reuses them; a compaction frees more of them, it does not
-    /// overwrite them. Removed only by a copy of the environment with compaction to a new file,
-    /// opened in place of the old one (not built in the trial).
-    // TRIAL[store-23]: LMDB keeps old sealed pages after a compaction; the scrub reports them and cannot remove them (no copy-compaction in the trial).
+    /// overwrite them. Removed by a copy of the environment with compaction to a new file,
+    /// opened in place of the old one, which [`crate::WriteHandle::scrub`] does (card T11,
+    /// store-23); the old file's blocks are then [`Carrier::FreedFileBlocks`].
     FreePages { bytes: u64 },
     /// Blob files no use holds any more: a commit dropped the last use and was cut before it
     /// removed the file, or bytes were staged for a commit that never landed. Removed by
@@ -42,9 +42,12 @@ pub enum Removal {
     Compaction,
     /// The removal of blob files no use holds, which [`crate::WriteHandle::scrub`] does.
     RemoveUnusedBlobFiles,
-    /// LMDB's copy with compaction to a new file, opened in place of the old (not built).
+    /// LMDB's copy with compaction to a new file, opened in place of the old, which
+    /// [`crate::WriteHandle::scrub`] does.
     CopyCompaction,
-    /// Nothing inside the Store: a new file key and the old one retired (Secret and the Gate).
+    /// Nothing inside the Store: a new file key and the old one retired (Secret and the Gate). It
+    /// is the Owner's move, offered with the erase's report (card T11, store-24): a copy of the
+    /// store sealed under a new key, and the old key retired, leaves those blocks unreadable.
     RetireTheFileKey,
 }
 
@@ -61,7 +64,7 @@ impl Carrier {
 
     /// True when [`crate::WriteHandle::scrub`] removes it.
     pub fn scrub_removes_it(&self) -> bool {
-        matches!(self.removed_by(), Removal::Compaction | Removal::RemoveUnusedBlobFiles)
+        matches!(self.removed_by(), Removal::Compaction | Removal::RemoveUnusedBlobFiles | Removal::CopyCompaction)
     }
 }
 
@@ -72,6 +75,10 @@ pub struct Scrubbed {
     pub compacted: Option<Compacted>,
     /// The blob files it removed because no use held them.
     pub blob_files_removed: Vec<BlobHash>,
-    /// The carriers still there: those the Store cannot remove.
+    /// True when it copied the second engine's file without its free pages (store-23).
+    pub free_pages_copied_away: bool,
+    /// The carriers still there: those the Store cannot remove. The one that stays on every
+    /// machine with files, [`Carrier::FreedFileBlocks`], is ended only by the Owner's move of a
+    /// new file key ([`Removal::RetireTheFileKey`]).
     pub left: Vec<Carrier>,
 }

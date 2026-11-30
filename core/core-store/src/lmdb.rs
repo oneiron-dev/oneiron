@@ -51,6 +51,10 @@ fn lmdb(what: &str, e: heed::Error) -> Refusal {
     }
 }
 
+fn stopped() -> Refusal {
+    Refusal::new(words::STOPPED, "the LMDB file was not opened again after its copy; open the store again")
+}
+
 fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
@@ -94,12 +98,33 @@ impl std::ops::Deref for OwnedEnv {
     }
 }
 
-// TRIAL[store-19]: sealing with the file key fits LMDB only as sealed values under plain record numbers; rows as LMDB keys would be plain on disk or lose their order, and FileKey binds only a u64.
-pub(crate) struct LmdbEngine {
-    /// Declared first, so dropped first: the environment is closed before the writer lock goes.
+/// The environment of an open store and its two trees.
+pub(crate) struct LmdbFile {
     env: OwnedEnv,
     records: Database<Bytes, Bytes>,
     meta: Database<Bytes, Bytes>,
+}
+
+/// The copy of the environment's file that a copy with compaction writes before it takes the
+/// file's place; one left by a stop is removed at open.
+const COPY_FILE: &str = "data.mdb.copy";
+
+/// Opens the environment of `env_path` again with its two trees (after a copy with compaction).
+fn reopen(env_path: &Path) -> Result<LmdbFile, Refusal> {
+    let env = OwnedEnv(open_env(env_path)?);
+    let mut txn = env.write_txn().map_err(|e| lmdb("begin a transaction", e))?;
+    let records = env.create_database(&mut txn, Some("records")).map_err(|e| lmdb("open the records", e))?;
+    let meta = env.create_database(&mut txn, Some("meta")).map_err(|e| lmdb("open the head", e))?;
+    txn.commit().map_err(|e| lmdb("open the trees", e))?;
+    Ok(LmdbFile { env, records, meta })
+}
+
+// TRIAL[store-19]: sealing with the file key fits LMDB only as sealed values under plain record numbers; rows as LMDB keys would be plain on disk or lose their order, and FileKey binds only a u64.
+pub(crate) struct LmdbEngine {
+    /// Declared first, so dropped first: the environment is closed before the writer lock goes.
+    /// `None` only while a copy with compaction replaces the file, or after it failed (stopped).
+    file: Mutex<Option<LmdbFile>>,
+    folder: std::path::PathBuf,
     key: Arc<FileKey>,
     head: Mutex<LogHead>,
     log_bytes: AtomicU64,
@@ -120,6 +145,7 @@ impl LmdbEngine {
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
+        let _ = fs::remove_file(env_path.join(COPY_FILE));
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
 
@@ -180,9 +206,8 @@ impl LmdbEngine {
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
         let blobs = BlobFiles::open(files, key.clone())?;
         let engine = LmdbEngine {
-            env,
-            records,
-            meta,
+            file: Mutex::new(Some(LmdbFile { env, records, meta })),
+            folder: folder.to_path_buf(),
             key,
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(log_bytes),
@@ -201,8 +226,10 @@ impl Engine for LmdbEngine {
         self.seam.reached(CommitStep::Sealed)?;
         // Every early return below drops the transaction uncommitted: LMDB keeps the store as
         // it was, and (unlike the journal) nothing partial is left to cut away.
-        let mut txn = self.env.write_txn().map_err(|e| lmdb("begin a commit", e))?;
-        self.records.put(&mut txn, &number.to_be_bytes()[..], &sealed).map_err(|e| lmdb("write a record", e))?;
+        let file = hold(&self.file);
+        let f = file.as_ref().ok_or_else(stopped)?;
+        let mut txn = f.env.write_txn().map_err(|e| lmdb("begin a commit", e))?;
+        f.records.put(&mut txn, &number.to_be_bytes()[..], &sealed).map_err(|e| lmdb("write a record", e))?;
         self.seam.reached(CommitStep::PartWritten)?;
         self.seam.reached(CommitStep::Written)?;
         if let Err(e) = txn.commit() {
@@ -223,13 +250,15 @@ impl Engine for LmdbEngine {
         let sealed_head = self.key.seal(0, &head.plain());
         self.seam.reached(CompactionStep::ImageSealed)?;
         // One transaction for the whole switch; a step that stops drops it uncommitted.
-        let mut txn = self.env.write_txn().map_err(|e| lmdb("begin a compaction", e))?;
-        self.meta.put(&mut txn, IMAGE_KEY, &sealed).map_err(|e| lmdb("write the image", e))?;
+        let file = hold(&self.file);
+        let f = file.as_ref().ok_or_else(stopped)?;
+        let mut txn = f.env.write_txn().map_err(|e| lmdb("begin a compaction", e))?;
+        f.meta.put(&mut txn, IMAGE_KEY, &sealed).map_err(|e| lmdb("write the image", e))?;
         self.seam.reached(CompactionStep::ImagePartWritten)?;
         self.seam.reached(CompactionStep::ImageWritten)?;
         self.seam.reached(CompactionStep::ImageInPlace)?;
-        self.records.clear(&mut txn).map_err(|e| lmdb("drop the records before the image", e))?;
-        self.meta.put(&mut txn, HEAD_KEY, &sealed_head).map_err(|e| lmdb("write the head", e))?;
+        f.records.clear(&mut txn).map_err(|e| lmdb("drop the records before the image", e))?;
+        f.meta.put(&mut txn, HEAD_KEY, &sealed_head).map_err(|e| lmdb("write the head", e))?;
         self.seam.reached(CompactionStep::LogWritten)?;
         if let Err(e) = txn.commit() {
             self.seam.stop();
@@ -244,6 +273,45 @@ impl Engine for LmdbEngine {
 
     fn log_bytes(&self) -> u64 {
         self.log_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Card T11, store-23: the environment copied with compaction (no free page) to a new file,
+    /// flushed, and opened in place of the old one. Until the rename the old file stands and the
+    /// store goes on; from the rename on, a failure stops the store until it is opened again.
+    fn copy_compact(&self) -> Result<bool, Refusal> {
+        self.seam.alive()?;
+        let env_path = self.folder.join(LMDB_FOLDER);
+        let copy = env_path.join(COPY_FILE);
+        let mut file = hold(&self.file);
+        let f = file.as_ref().ok_or_else(stopped)?;
+        let _ = fs::remove_file(&copy);
+        let written = f
+            .env
+            .copy_to_file(&copy, heed::CompactionOption::Enabled)
+            .map_err(|e| lmdb("copy the LMDB file with compaction", e))
+            .and_then(|w| w.sync_all().map_err(|e| io("flush the copy of the LMDB file", e)));
+        if let Err(refusal) = written {
+            let _ = fs::remove_file(&copy);
+            return Err(refusal);
+        }
+        let old = file.take().expect("checked above");
+        let closing = old.env.0.clone().prepare_for_closing();
+        drop(old);
+        closing.wait();
+        let switched = fs::rename(&copy, env_path.join("data.mdb"))
+            .map_err(|e| io("put the copy of the LMDB file in place", e))
+            .and_then(|()| fs::File::open(&env_path).and_then(|d| d.sync_all()).map_err(|e| io("flush the LMDB folder", e)))
+            .and_then(|()| reopen(&env_path));
+        match switched {
+            Ok(reopened) => {
+                *file = Some(reopened);
+                Ok(true)
+            }
+            Err(refusal) => {
+                self.seam.stop();
+                Err(refusal)
+            }
+        }
     }
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
@@ -278,8 +346,9 @@ impl Engine for LmdbEngine {
     fn facts(&self) -> EngineFacts {
         // The file's length less the pages LMDB's trees use: its free pages (and the two meta
         // pages), which keep the sealed records and images they held until they are reused.
-        let free = match (self.env.real_disk_size(), self.env.non_free_pages_size()) {
-            (Ok(file), Ok(used)) => file.saturating_sub(used),
+        let file = hold(&self.file);
+        let free = match file.as_ref().map(|f| (f.env.real_disk_size(), f.env.non_free_pages_size())) {
+            Some((Ok(file), Ok(used))) => file.saturating_sub(used),
             _ => 0,
         };
         EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, free_page_bytes: Some(free) }

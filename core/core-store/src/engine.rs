@@ -31,6 +31,11 @@ pub(crate) trait Engine: Send + Sync {
     fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal>;
     /// The bytes of the records kept after the last image: what an open replays one by one.
     fn log_bytes(&self) -> u64;
+    /// Rewrites the engine's own file without its free pages, when it keeps such pages (LMDB,
+    /// store-23). True when it did; the journal and the engine in memory keep none.
+    fn copy_compact(&self) -> Result<bool, Refusal> {
+        Ok(false)
+    }
     /// Keeps large bytes under their hash, before the commit that uses them.
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal>;
     fn has_blob(&self, hash: &BlobHash) -> bool;

@@ -370,7 +370,8 @@ impl Store {
                 out.push(Carrier::Image { generation: facts.image_generation });
             }
         }
-        if let Some(bytes) = facts.free_page_bytes {
+        // LMDB counts its two meta pages beside the free ones: a file with no more than those holds no free page.
+        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 2 * LMDB_META_PAGE_BYTES) {
             out.push(Carrier::FreePages { bytes });
         }
         let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
@@ -383,6 +384,9 @@ impl Store {
         Ok(out)
     }
 }
+
+/// The size of one of LMDB's two meta pages (its page size on the machines this runs on).
+const LMDB_META_PAGE_BYTES: u64 = 4096;
 
 impl WriteHandle {
     /// Applies a change whole, or not at all (ST-2). Refused with [`words::STALE`] when an
@@ -508,9 +512,12 @@ impl WriteHandle {
                 removed.push(hash);
             }
         }
+        // Card T11, store-23: the second engine's file copied without its free pages.
+        let had_free_pages = self.inner.engine.facts().free_page_bytes.is_some_and(|b| b > 0);
+        let free_pages_copied_away = had_free_pages && self.inner.engine.copy_compact()?;
         let store = Store { inner: self.inner.clone() };
         let left = store.old_carriers()?;
-        Ok(Scrubbed { compacted, blob_files_removed: removed, left })
+        Ok(Scrubbed { compacted, blob_files_removed: removed, free_pages_copied_away, left })
     }
 
     /// Compacts only when the log after the last image holds more than `limit` bytes (the
