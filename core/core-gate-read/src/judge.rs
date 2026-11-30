@@ -677,7 +677,7 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 // TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, which never goes unasked on a write.
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
 pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
-    wait_facts_reaching(read, call, verb, input, actor, power, &BTreeSet::new())
+    wait_facts_reaching(read, call, verb, input, actor, power, &BTreeSet::new(), None)
 }
 
 /// One of the Owner's two acts that take no confirm (card T10), read from what the act reaches: every guarded effect
@@ -694,9 +694,11 @@ fn owner_own_of(guarded: &BTreeSet<GuardedEffect>) -> Option<OwnerOwnAct> {
     }
 }
 
-/// [`wait_facts`] for an act that reaches more than its verb declares for every call: `reached` are the effects
-/// bound to THIS call's change (card T15: a risky Setting relaxed, a mode row made looser), which the Gate's door
-/// asks the verb's notion for and hands in here.
+/// [`wait_facts`] with what the Gate's door found of THIS call. `reached`: the effects bound to this call's change
+/// beside the ones its verb declares for every call (card T15: a risky Setting relaxed, a mode row made looser),
+/// which the door asks the verb's notion for. `for_whom`: who the act is for, when the call names someone; the undo
+/// window of a send is that person's Setting, and the actor's own when the act is for nobody else.
+#[allow(clippy::too_many_arguments)]
 pub fn wait_facts_reaching(
     read: &ReadState,
     call: CallId,
@@ -705,6 +707,7 @@ pub fn wait_facts_reaching(
     actor: &ProvedActor,
     power: &Power,
     reached: &BTreeSet<Name>,
+    for_whom: Option<Holder>,
 ) -> WaitFacts {
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let holder = actor.holder();
@@ -724,7 +727,7 @@ pub fn wait_facts_reaching(
     };
     let (class, undo, reads_only) = match &verb.access {
         Access::Read => (verb.name.clone(), core_checkin::Undo::Undoable, true),
-        Access::Write { class, undo } => (class.clone(), undo_of(read, person, undo), false),
+        Access::Write { class, undo } => (class.clone(), undo_of(read, for_whom.map_or(person, |h| h.as_person()), undo), false),
     };
     let held = held_of(call);
     let reaches: BTreeSet<Name> = verb.effects.iter().chain(reached).cloned().collect();
@@ -1104,7 +1107,7 @@ pub(crate) fn judge_call(
     let settings = settings_in_force(read, &row.owner, &power.chain, person)?;
     let readers: Vec<Reader> = power.holders.iter().map(|h| scope_of(read, h, &power.role_table)).collect();
     let audience = audience_and_route(read, &verb, &input, &power.role_table, route, public)?;
-    let facts = wait_facts(read, req.call, &verb, &req.input, &actor, &power);
+    let facts = wait_facts_reaching(read, req.call, &verb, &req.input, &actor, &power, &BTreeSet::new(), req.for_whom);
     let answer = match model {
         Some(m) if !facts.act.reads_only => Some(m.answer(&sureness_question(&facts.act, &facts.actor))),
         _ => None,
@@ -1367,6 +1370,12 @@ mod tests {
 
     /// The test vault with these Settings set at the vault.
     fn vault_with(settings: &[(Name, Value)], source_not_held: bool) -> Vault {
+        let placed: Vec<(Name, core_setting::SettingPlace, Value)> = settings.iter().map(|(key, value)| (key.clone(), core_setting::SettingPlace::Vault, value.clone())).collect();
+        vault_placed(&placed, source_not_held)
+    }
+
+    /// The test vault with these Settings set, each at its place.
+    fn vault_placed(settings: &[(Name, core_setting::SettingPlace, Value)], source_not_held: bool) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
@@ -1375,8 +1384,8 @@ mod tests {
             write.apply(Change::from_batch(b, &stamp)).expect("the test batch applies");
         };
         apply(core_setting::first_commit(&tables.keys));
-        for (key, value) in settings {
-            apply(core_setting::set(&store.snapshot(), &tables.keys, key, core_setting::SettingPlace::Vault, value.clone()).expect("the Setting is set"));
+        for (key, place, value) in settings {
+            apply(core_setting::set(&store.snapshot(), &tables.keys, key, place.clone(), value.clone()).expect("the Setting is set"));
         }
         let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
         let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
@@ -1501,6 +1510,24 @@ mod tests {
 
     /// The undo-send window is read (design `PQ6`): a send that is undone within the window is one-way from the start
     /// while the window is off, and one-way only once the window closes while the vault's Setting holds a time.
+    /// A promise (design `PQ6`, the undo-send window is a person's Setting): the window read for a send is the
+    /// Setting of the person the act is FOR. A send for a person whose window holds a time is one-way only once
+    /// that window closes, while the actor's own window is off.
+    #[test]
+    fn the_undo_send_window_of_a_send_is_read_for_the_person_the_act_is_for() {
+        let p = People::new(&["ann", "bob"], &[]);
+        let (ann, bob) = (p.holder("ann"), p.holder("bob"));
+        let v = vault_placed(&[(core_setting::KEY_UNDO_SEND_WINDOW_MS, core_setting::SettingPlace::Person(bob.id), Value::Int(10_000))], false);
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        // The Owner posts: for nobody else her own window, which is off; for bob his, which holds a time.
+        let req = request(&p, "ann", "notes.post", ActInput::default());
+        let j = judged(&read, &req).expect("the Owner is judged");
+        let undo_for = |for_whom| wait_facts_reaching(&read, j.call, &j.verb, &req.input, &j.actor, &j.power, &BTreeSet::new(), for_whom).act.undo;
+        assert_eq!(undo_for(None), core_checkin::Undo::OneWay, "the actor's own window is off");
+        assert_eq!(undo_for(Some(ann)), core_checkin::Undo::OneWay);
+        assert_eq!(undo_for(Some(bob)), core_checkin::Undo::OneWayOnceSent, "the window of the person the send is for");
+    }
+
     #[test]
     fn a_send_undone_within_the_window_reads_the_undo_send_window_in_force() {
         let p = People::new(&["ann"], &[]);
@@ -1555,7 +1582,7 @@ mod tests {
             // The Owner's proof is of owner grade here (the bench's keys are not); nobody else's is.
             let ProvedActor::Person(proved) = j.actor.clone() else { panic!("a person is proved") };
             let actor = ProvedActor::Person(Proved { owner_grade: caller == "ann", ..proved });
-            let facts = wait_facts_reaching(&read, j.call, &j.verb, &req.input, &actor, &j.power, &reached);
+            let facts = wait_facts_reaching(&read, j.call, &j.verb, &req.input, &actor, &j.power, &reached, None);
             does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides")
         };
         let on = vault();
