@@ -7,7 +7,7 @@
 use crate::compare::{no_wider_of, value_fits};
 use crate::words;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
-use core_decls::setting::{Carrier, KeyDecl};
+use core_decls::setting::{AbsentEnd, Carrier, KeyDecl, Value};
 
 /// The checks of one declaration, made when the table of keys is put together.
 pub trait KeyDeclRules {
@@ -35,6 +35,15 @@ impl KeyDeclRules for KeyDecl {
         }
         if self.rule.has_meet() && !no_wider_of(self, &self.strictest, &self.default) {
             return invalid("its strictest value is wider than its default");
+        }
+        // Card T30: the absent value stands at one end of an order, so a key with no order declares none (its read
+        // takes no meet and could not rank it); and the absent value at the loosest end ("no cap") is never what an
+        // unreadable or lost row reads as.
+        if self.absent.is_some() && !self.rule.has_meet() {
+            return invalid("it declares an absent value and has no order to place it in");
+        }
+        if self.absent == Some(AbsentEnd::Loosest) && self.strictest == Value::Absent {
+            return invalid("its strictest value is the absent value at the loosest end of its order");
         }
         // DESIGN.md 3.8 and part 5: "a default that refuses work names its carrier, or it does not refuse".
         if let Some(r) = &self.refuses_work {
@@ -93,5 +102,27 @@ impl KeyTable {
     }
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+    use core_decls::setting::{CompareRule, ValueType};
+
+    /// Card T30: the absent value is declared only where an order places it, and never as the strictest at the loosest
+    /// end, so that an unreadable or lost row of a cap never reads as "no cap".
+    #[test]
+    fn an_absent_value_needs_an_order_and_is_never_a_loosest_strictest() {
+        let name = Name::new("test.cap");
+        let refused = |d: KeyDecl| KeyTable::build(vec![(Name::new("core"), d)]).unwrap_err().to_string();
+        let no_order = KeyDecl::new(name.clone(), Value::Int(3), Value::Int(0), CompareRule::NotComparable)
+            .absent(AbsentEnd::Loosest, ValueType::Int);
+        assert!(refused(no_order).contains("no order"));
+        let loose_floor = KeyDecl::new(name.clone(), Value::Absent, Value::Absent, CompareRule::SmallerIsStricter)
+            .absent(AbsentEnd::Loosest, ValueType::Int);
+        assert!(refused(loose_floor).contains("loosest end"));
+        let cap = KeyDecl::new(name, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int);
+        assert!(KeyTable::build(vec![(Name::new("core"), cap)]).is_ok(), "no cap by default, zero when unreadable");
     }
 }
