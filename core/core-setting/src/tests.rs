@@ -770,14 +770,36 @@ fn owner() -> Caller<'static> {
     Caller { is_owner: true, owner_grants: &[] }
 }
 
+/// Cloud-link line 6: a confirmation key is sayable with a declaration's fields. Each read source starts confirmed
+/// (the vault's row, then the accepted default), and each is then lost and made unreadable apart: every case reads not
+/// confirmed, and the source says which it was (SG-2).
 #[test]
 fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirmed() {
     let (store, mut w, keys) = marked();
     assert_eq!(keys.require(&CONFIRMED).unwrap().set_by, SetBy::Risky);
-    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false));
-    let garbage = Draft { key: value_row_key(&CONFIRMED, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
-    apply(&mut w, Batch::new().put(garbage).delete(default_row_key(&CONFIRMED)), "a bad row and a lost default");
-    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false), "not confirmed");
+    let now = |store: &Store| {
+        let r = read(store, &keys, &CONFIRMED, &ReadAt::vault());
+        (r.value, r.source)
+    };
+    let garbage = |key, kind| Draft { key, kind, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
+    let vault_row = value_row_key(&CONFIRMED, &SettingPlace::Vault);
+    let no = Value::Bool(false);
+    // The vault's row: confirmed; missing, it reads the accepted default; unreadable, the strictest.
+    set_now(&store, &mut w, &keys, &CONFIRMED, SettingPlace::Vault, Value::Bool(true));
+    assert_eq!(now(&store), (Value::Bool(true), Source::Row(SettingPlace::Vault)));
+    apply(&mut w, Batch::new().delete(vault_row.clone()), "the vault's row is lost");
+    assert_eq!(now(&store), (no.clone(), Source::Default));
+    set_now(&store, &mut w, &keys, &CONFIRMED, SettingPlace::Vault, Value::Bool(true));
+    apply(&mut w, Batch::new().put(garbage(vault_row.clone(), KIND_VALUE)), "the vault's row is unreadable");
+    assert_eq!(now(&store), (no.clone(), Source::Unreadable(Some(SettingPlace::Vault))));
+    // The accepted default: confirmed; unreadable, the strictest; missing, the strictest as a lost default.
+    apply(&mut w, Batch::new().delete(vault_row), "no row at the vault");
+    apply(&mut w, accept_default(&store.snapshot(), &keys, &CONFIRMED, Value::Bool(true)).unwrap(), "a default of yes");
+    assert_eq!(now(&store), (Value::Bool(true), Source::Default));
+    apply(&mut w, Batch::new().put(garbage(default_row_key(&CONFIRMED), KIND_DEFAULT)), "the default is unreadable");
+    assert_eq!(now(&store), (no.clone(), Source::Unreadable(None)));
+    apply(&mut w, Batch::new().delete(default_row_key(&CONFIRMED)), "the default is lost");
+    assert_eq!(now(&store), (no, Source::DefaultLost));
 }
 
 #[test]
@@ -824,8 +846,9 @@ fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &WAIT).unwrap(), SetBy::Risky);
 }
 
+/// The read the taint line takes (FLAGS-DECIDED 26), and the pure classification under it.
 #[test]
-fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
+fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     let (store, mut w, keys) = marked();
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
     // A normal key loosened is a row in the list of changes, not taint.
@@ -844,6 +867,12 @@ fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     // The guard on again: it leaves the line.
     set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
     assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
+    // The classification alone, from values: a normal key never stands relaxed, whatever its value.
+    let cap = keys.require(&CAP).unwrap();
+    assert_eq!(relaxation(cap, SetBy::Normal, &Value::Int(1_000)), None);
+    let guard = keys.require(&GUARD).unwrap();
+    assert_eq!(relaxation(guard, SetBy::Risky, &Value::Bool(true)), None);
+    assert!(relaxation(guard, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
 }
 
 #[test]
@@ -864,7 +893,7 @@ mod order_properties {
     use std::collections::BTreeSet;
 
     fn set_of(members: &BTreeSet<String>) -> Value {
-        Value::List(members.iter().map(|m| text(m)).collect())
+        list(&members.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     proptest! {

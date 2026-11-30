@@ -8,7 +8,7 @@
 
 use crate::compare::direction;
 use crate::key::KeyTable;
-use crate::read::{ReadAt, value_in_force};
+use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
 use crate::{KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
@@ -26,23 +26,6 @@ pub struct MarkRow {
 
 pub fn mark_row_key(key: &Name) -> RowKey {
     RowKey::new(TABLE_MARK, key.as_str().as_bytes().to_vec())
-}
-
-/// The mark in force of a key: the Owner's last move, else the declared mark. A row that cannot be read reads
-/// `Risky`, the stricter of the two, as an unreadable value reads its strictest (SG-2).
-pub fn mark_in_force(view: &dyn View, keys: &KeyTable, key: &Name) -> Result<SetBy, Refusal> {
-    let decl = keys.require(key)?;
-    Ok(read_mark(view, decl))
-}
-
-fn read_mark(view: &dyn View, decl: &KeyDecl) -> SetBy {
-    match view.get(&mark_row_key(&decl.name)) {
-        None => decl.set_by,
-        Some(row) => match row.read_in_form::<MarkRow>() {
-            Ok(body) if body.key == decl.name => body.set_by,
-            _ => SetBy::Risky,
-        },
-    }
 }
 
 /// A Grant of the Owner's that names Setting keys, as the Gate fetched it. The Gate hands in only Grants that stand
@@ -126,22 +109,20 @@ pub struct RelaxedRisky {
     pub value_in_force: Value,
 }
 
-/// The risky Settings now relaxed: every key declared risky whose mark the Owner moved to normal, or whose value in
-/// force at the vault is looser than its declared default. The taint line (the vault's status, every receipt and
-/// every report) reads this list; a normal key's change is a row in the list of changes and nothing more.
-pub fn relaxed_risky(view: &dyn View, keys: &KeyTable) -> Vec<RelaxedRisky> {
-    keys.iter()
-        .filter(|decl| decl.set_by == SetBy::Risky)
-        .filter_map(|decl| {
-            let in_force = value_in_force(view, keys, &decl.name, &ReadAt::vault()).ok()?;
-            let mark_now_normal = read_mark(view, decl) == SetBy::Normal;
-            let value_looser = direction(decl.rule, &decl.default, &in_force.value).is_loose();
-            (mark_now_normal || value_looser).then(|| RelaxedRisky {
-                key: decl.name.clone(),
-                mark_now_normal,
-                value_looser,
-                value_in_force: in_force.value,
-            })
-        })
-        .collect()
+/// Whether a key stands relaxed, from values alone: its declaration, its mark in force and its value in force at the
+/// vault. A key declared risky stands relaxed when the Owner moved its mark to normal or when its value is looser than
+/// its declared default (or cannot be compared with it); a key declared normal never does. The read that hands these in
+/// is [`crate::relaxed_risky`].
+pub fn relaxation(decl: &KeyDecl, mark: SetBy, in_force: &Value) -> Option<RelaxedRisky> {
+    if decl.set_by != SetBy::Risky {
+        return None;
+    }
+    let mark_now_normal = mark == SetBy::Normal;
+    let value_looser = direction(decl.rule, &decl.default, in_force).is_loose();
+    (mark_now_normal || value_looser).then(|| RelaxedRisky {
+        key: decl.name.clone(),
+        mark_now_normal,
+        value_looser,
+        value_in_force: in_force.clone(),
+    })
 }

@@ -14,7 +14,8 @@
 //! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
 //! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`];
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
-//!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`]);
+//!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
+//!   [`relaxation`], the pure classification);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
 //!   [`fold_act`], the rooting batch act ([`rooting_payload`]) and the rows as a view of the
 //!   fold ([`projection`]).
@@ -41,8 +42,8 @@ pub use core_decls::setting::{
     WorkBound,
 };
 pub use key::{KeyDeclRules, KeyTable};
-pub use mark::{Caller, MarkRow, MayChange, OwnerGrant, RelaxedRisky, mark_in_force, mark_row_key, may_change, move_mark, relaxed_risky};
-pub use read::{InForce, ReadAt, Source, value_in_force};
+pub use mark::{Caller, MarkRow, MayChange, OwnerGrant, RelaxedRisky, mark_row_key, may_change, move_mark, relaxation};
+pub use read::{InForce, ReadAt, Source, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,

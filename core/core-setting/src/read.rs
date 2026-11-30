@@ -3,8 +3,9 @@
 //! the key's own compare rule.
 
 use crate::compare::meet_many;
-use core_decls::setting::{KeyDecl, PlaceKind};
+use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
+use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
 use crate::slot::SlotStanding;
 use crate::Value;
@@ -186,4 +187,34 @@ pub(crate) fn resolve(
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
     }
     InForce { value: as_value(read).unwrap_or_else(strictest), source: Source::Row(place), standing }
+}
+
+/// The mark in force of a key: the Owner's last move, else the declared mark. A row that cannot be read reads
+/// `Risky`, the stricter of the two, as an unreadable value reads its strictest (SG-2).
+pub fn mark_in_force(view: &dyn View, keys: &KeyTable, key: &Name) -> Result<SetBy, Refusal> {
+    let decl = keys.require(key)?;
+    Ok(read_mark(view, decl))
+}
+
+pub(crate) fn read_mark(view: &dyn View, decl: &KeyDecl) -> SetBy {
+    match view.get(&mark_row_key(&decl.name)) {
+        None => decl.set_by,
+        Some(row) => match row.read_in_form::<MarkRow>() {
+            Ok(body) if body.key == decl.name => body.set_by,
+            _ => SetBy::Risky,
+        },
+    }
+}
+
+/// The risky Settings now relaxed, read from one view: for every key declared risky, its mark in force and its value
+/// in force at the vault, classified by [`relaxation`]. The taint line (the vault's status, every receipt and every
+/// report) reads this list; a normal key's change is a row in the list of changes and nothing more.
+pub fn relaxed_risky(view: &dyn View, keys: &KeyTable) -> Vec<RelaxedRisky> {
+    keys.iter()
+        .filter(|decl| decl.set_by == SetBy::Risky)
+        .filter_map(|decl| {
+            let in_force = value_in_force(view, keys, &decl.name, &ReadAt::vault()).ok()?;
+            relaxation(decl, read_mark(view, decl), &in_force.value)
+        })
+        .collect()
 }
