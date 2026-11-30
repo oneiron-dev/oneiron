@@ -434,9 +434,11 @@ impl<'a> Reading<'a> {
             .filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c)))
             .copied()
             .collect();
-        // No value that every one of them descends from: `apart` (at the vault the key's strictest, so that the
-        // conflict is a row the reader sees, "in conflict", and never a fall back to the default).
-        if latest.is_empty() { self.apart.clone() } else { self.combine(&latest, depth + 1) }
+        // No value that every one of them descends from, or a common one that is "nothing" (a clear): `apart` (at the
+        // vault the key's strictest, so that the conflict is a row the reader sees, "in conflict", and never a fall
+        // back to the default).
+        let common = if latest.is_empty() { SlotRead::NoRow } else { self.combine(&latest, depth + 1) };
+        if common == SlotRead::NoRow { self.apart.clone() } else { common }
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {

@@ -1218,6 +1218,26 @@ fn a_conflict_with_no_common_value_keeps_its_row_and_reads_the_strictest() {
     assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
 }
 
+/// SG-2: two writes of a key with no order that both replaced a clear conflict; the conflict keeps its row, "in
+/// conflict", at the key's strictest, never the default the clear fell back to.
+#[test]
+fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
+    let (store, mut w, keys) = opened();
+    let acts = [
+        act("set", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("x"), vec![])]),
+        act("clear", vec![SlotWrite::clear(MODEL, SettingPlace::Vault, vec![id("set")])]),
+        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![id("clear")])]),
+        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![id("clear")])]),
+    ];
+    let mut part = SettingPart::new();
+    for a in &acts {
+        fold(&mut part, a, &owner_proofs(), &keys).unwrap();
+    }
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
+    assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
+}
+
 /// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
 /// stands relaxed only when the Owner moves its mark to normal.
 #[test]
