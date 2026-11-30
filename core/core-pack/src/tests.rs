@@ -450,7 +450,8 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
     assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
     assert_eq!(wider.setting_classes.len(), 1);
-    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { .. })), "nothing in force changes");
+    // Card T13: the new code owes its test run; what is in force does not change, so the verb table is not rebuilt.
+    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)), "nothing in force changes");
     apply(&mut w, b);
     let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
     assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
@@ -837,4 +838,31 @@ fn the_words_are_the_contracts_list_and_the_runtimes_each_once() {
     let all = words();
     assert!(all.contains(&core_pack_api::words::NO_SETTLE_ENTRY), "the contract's one list is taken whole");
     assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
+}
+
+#[test]
+fn t13_an_install_of_code_owes_the_test_run_and_an_install_of_words_owes_none() {
+    // Card T13: "An install of a pack that carries code owes that run"; the core runs it at a tick where the body is
+    // and records the verdict for the candidate's hash. A pack of words and data is active at once and owes nothing.
+    let (store, mut w) = store_with_core();
+    let (row, batch) = install(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()).expect("installs");
+    assert_eq!(row.state, PackState::Candidate);
+    apply(&mut w, batch);
+    let owed = store.markers(&WORK_TEST_RUN);
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].key, b"mail".to_vec(), "the marker names the pack; its row names the hash to test");
+    let (row, batch) = install(&store.snapshot(), &notes(), place()).expect("installs");
+    assert_eq!(row.state, PackState::Active);
+    apply(&mut w, batch);
+    assert_eq!(store.markers(&WORK_TEST_RUN).len(), 1, "words and data owe no test run");
+    // A new version of code beside the active pin owes its own run.
+    let (_, batch) = upgrade(&store.snapshot(), &notes_with_code(), place()).expect("an upgrade");
+    assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+}
+
+fn notes_with_code() -> Declaration {
+    let mut d = notes();
+    d.version = Version::new(2, 0, 0);
+    d.body = BodyForm::Sandboxed { code: ContentHash::of(b"the notes body") };
+    d
 }

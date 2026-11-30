@@ -19,6 +19,10 @@ pub const KIND_CATALOGUE: Name = Name::new("pack.catalogue");
 /// Work owed after a change of what is in force: the Gate builds the table of verbs again
 /// (step 3, 1.16: "an install commits a marker to build it again"). The marker's key is the pack's name.
 pub const WORK_REBUILD_VERB_TABLE: Name = Name::new("pack.rebuild_verb_table");
+/// Work owed when code is installed (card T13): the core runs the pack's own sentences in a real vault where the body
+/// is, at a tick, and records the verdict for the candidate's hash (`record_verdict`). The marker's key is the pack's
+/// name; the hash is read from its catalogue row when the work is done, so a later candidate is the one tested.
+pub const WORK_TEST_RUN: Name = Name::new("pack.test_run");
 /// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
 pub const ACT_INSTALL: Name = Name::new("pack.install");
 
@@ -428,6 +432,11 @@ fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -
     batch
 }
 
+/// The batch, with the test run owed when the declaration carries code (card T13).
+fn owing_test_run(batch: Batch, decl: &Declaration) -> Batch {
+    if decl.body.carries_code() { batch.owe(WORK_TEST_RUN, decl.name.as_str().as_bytes()) } else { batch }
+}
+
 fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
     held.insert(choice.pin.hash, decl.encode());
     CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None }
@@ -459,14 +468,14 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
             let row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
-            let batch = write(None, &row, place, true);
+            let batch = owing_test_run(write(None, &row, place, true), decl);
             Ok((row, batch))
         }
         Some((_, row)) if row.choice.pin == decl.pin() => Ok((row, Batch::new())),
         Some((found, old)) if old.state == S::Removed => {
             let to = PACK_LIFE.go(S::Removed, M::Install, to)?;
             let row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
-            let batch = write(Some(&found), &row, place, true);
+            let batch = owing_test_run(write(Some(&found), &row, place, true), decl);
             Ok((row, batch))
         }
         Some(_) => Err(Refusal::new(
@@ -521,7 +530,7 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
     let mut held = old.held.clone();
     held.remove(&old.choice.pin.hash);
     let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
-    let batch = write(Some(&found), &row, place, false);
+    let batch = owing_test_run(write(Some(&found), &row, place, false), decl);
     Ok((row, batch))
 }
 
@@ -545,7 +554,7 @@ pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Wide
     }
     row.held.insert(new.content_hash(), new.encode());
     row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
-    Ok((wider, write(Some(&found), &row, place, false)))
+    Ok((wider, owing_test_run(write(Some(&found), &row, place, false), new)))
 }
 
 /// The pin moves to the upgrade candidate: only when its test passed (if it carries code) and,
