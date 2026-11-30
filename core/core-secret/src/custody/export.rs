@@ -20,7 +20,7 @@
 //! port ([`CustodySection`]); with the box unticked [`write_custody_handles`] writes the handles
 //! alone. [`import_kept_value`] puts one entry back. The sealed bundle stays as an option.
 
-use super::{CommitProof, CustodyReceipt, CustodyRecord, Handle, KEPT_VALUE_LIFE, Kept, PutAsk, PutBy, RevealBasis, SecretValue, ValueMove, ValueState, body_digest, must_be_kept, open_version, put_as};
+use super::{BodyDigest, CommitProof, CustodyReceipt, CustodyRecord, Handle, KEPT_VALUE_LIFE, Kept, PutAsk, PutBy, RevealBasis, SecretValue, ValueMove, ValueState, body_digest, must_be_kept, open_version, put_as};
 use crate::broker::{Binding, Placement};
 use crate::codec::{Reader, Writer};
 use crate::envelope::{Envelope, Secret32, open_with, seal_with, wipe_vec};
@@ -94,7 +94,7 @@ pub struct ExportAsk {
 #[derive(Debug)]
 pub struct PendingExport {
     archive: Id,
-    entries: Vec<(SecretId, u32, Id)>,
+    entries: Vec<(SecretId, u32, BodyDigest)>,
 }
 
 /// A prepared export: each carried value's record with the reveal counted and its receipt (the
@@ -207,7 +207,7 @@ fn carried_records<'r>(keystore: &Keystore, records: &'r [CustodyRecord], pendin
         if body_digest(record) != *digest {
             return Err(Refusal::new(words::NOT_COMMITTED, "the record given is not the counted record the ticket was made for"));
         }
-        keystore.verify_commit(proof, digest)?;
+        digest.witnessed(keystore, proof)?;
         must_be_kept(record)?;
         carried.push((record, *version));
     }

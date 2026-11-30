@@ -87,7 +87,7 @@ pub fn hand_over_to(
     if lend.id != pending.lend || body_digest(lend) != pending.digest {
         return Err(Refusal::new(words::NOT_COMMITTED, "the lend given is not the lend row the ticket was made for"));
     }
-    let commit = keystore.verify_commit(proof, &pending.digest)?;
+    let commit = pending.digest.witnessed(keystore, proof)?;
     if record.id != pending.secret {
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
     }
@@ -128,7 +128,7 @@ pub fn hand_reveal_to(
     if body_digest(record) != pending.digest {
         return Err(Refusal::new(words::NOT_COMMITTED, "the record given is not the counted record the ticket was made for"));
     }
-    let commit = keystore.verify_commit(proof, &pending.digest)?;
+    let commit = pending.digest.witnessed(keystore, proof)?;
     must_be_kept(record)?;
     let bytes = Zeroizing::new(open_version(keystore, record, pending.version)?);
     recipient.take_revealed_bytes(record.id, pending.version, &bytes)?;

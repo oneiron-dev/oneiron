@@ -305,6 +305,8 @@ pub mod words {
     pub const FILE_KEY_NAME_UNREADABLE: Name = Name::new("secret.file_key_name_unreadable");
     /// An archive's sealed values do not open under the key and the archive given, or are not of a known form.
     pub const ARCHIVE_UNREADABLE: Name = Name::new("secret.archive_unreadable");
+    /// The stored body of a custody record or a lend does not read in the stored form.
+    pub const ROW_UNREADABLE: Name = Name::new("secret.row_unreadable");
     /// No pending deposit of that handle is kept on this machine: it was swept, or made elsewhere.
     pub const NO_DEPOSIT: Name = Name::new("secret.no_deposit");
     /// The deposit is already a version of the value it rotates.
@@ -358,6 +360,7 @@ pub fn words() -> Vec<Name> {
         FILE_KEY_NAME_MISSING,
         FILE_KEY_NAME_UNREADABLE,
         ARCHIVE_UNREADABLE,
+        ROW_UNREADABLE,
         NO_DEPOSIT,
         DEPOSIT_ALREADY_NAMED,
         RECEIVING_KEY_UNREADABLE,

@@ -16,9 +16,8 @@
 //! "Erasing" is not a state of its own: `ValueState` gets no new variant (others match on it). It
 //! is the committed record reading `Erased` while the keystore still holds a key it names.
 
-use super::{Closed, CommitProof, CustodyReceipt, CustodyRecord, EndReason, KEPT_VALUE_LIFE, LendRecord, ValueMove, ValueState, body_digest, end_every_open_lend};
+use super::{BodyDigest, Closed, CommitProof, CustodyReceipt, CustodyRecord, EndReason, KEPT_VALUE_LIFE, LendRecord, ValueMove, ValueState, body_digest, end_every_open_lend};
 use crate::{Keystore, SecretId, WrapKeyHandle, words};
-use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 
 /// The work owed by an erase's commit until its keys are retired. The Gate writes
@@ -31,7 +30,7 @@ pub const WORK_RETIRE_KEYS: Name = Name::new("secret.retire_keys");
 #[derive(Debug)]
 pub struct EraseTicket {
     secret: SecretId,
-    digest: Id,
+    digest: BodyDigest,
     wraps: Vec<WrapKeyHandle>,
 }
 
@@ -84,7 +83,7 @@ pub fn prepare_erase(record: &CustodyRecord, open_lends: &[LendRecord]) -> Resul
 /// `secret.not_committed` otherwise, and then nothing is retired).
 // CHOICE[C30]: in an erase Secret retires the keys; Memory, the Store, Replica and the Gate do the rest.
 pub fn finish_erase(keystore: &mut Keystore, ticket: EraseTicket, proof: &dyn CommitProof) -> Result<KeysRetired, Refusal> {
-    keystore.verify_commit(proof, &ticket.digest)?;
+    ticket.digest.witnessed(keystore, proof)?;
     let retired = retire_unsaved(keystore, ticket.secret, &ticket.wraps);
     // A failed save leaves the keys retired in memory and the change unsaved: the marker stays, and
     // `resume_erases` saves it at the next `tick`.

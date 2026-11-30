@@ -71,8 +71,8 @@ impl CommitProof for BorrowedWitness {
 
 /// A sandbox that keeps what it is handed, as the lend says, and tears down on demand.
 #[derive(Default)]
-struct RecordingSandbox {
-    taken: Vec<(LendId, Vec<u8>)>,
+pub(super) struct RecordingSandbox {
+    pub(super) taken: Vec<(LendId, Vec<u8>)>,
     torn_down: BTreeSet<LendId>,
 }
 

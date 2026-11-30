@@ -264,11 +264,11 @@ pub trait CommitProof {
 /// The check of the two hand-overs that still give bytes to the caller: the witness when the proof
 /// carries one or the keystore gave its witness key, else the proof's own answer.
 // TRIAL[join-b05-2]: the branch without a witness stays only until the Gate's `open` hands the Store's writer this keystore's witness key (card T27); then `hand_over`, `hand_reveal` and this check go, and `hand_over_to` and `hand_reveal_to` are the only doors.
-fn check_commit(keystore: &Keystore, proof: &dyn CommitProof, digest: &Id, unproved: &str) -> Result<(), Refusal> {
+fn check_commit(keystore: &Keystore, proof: &dyn CommitProof, digest: &BodyDigest, unproved: &str) -> Result<(), Refusal> {
     if proof.witness().is_some() || keystore.gave_witness_key() {
-        return keystore.verify_commit(proof, digest).map(|_| ());
+        return digest.witnessed(keystore, proof).map(|_| ());
     }
-    if proof.holds_body(digest) { Ok(()) } else { Err(Refusal::new(words::NOT_COMMITTED, unproved.to_string())) }
+    if proof.holds_body(&digest.in_form) || proof.holds_body(&digest.positional) { Ok(()) } else { Err(Refusal::new(words::NOT_COMMITTED, unproved.to_string())) }
 }
 
 /// The digest of a row body, as the Store's [`CommitProof`] compares it.
@@ -276,8 +276,44 @@ pub fn committed_body_digest(body: &[u8]) -> Id {
     Id::of(PURPOSE_COMMITTED_BODY, &[body])
 }
 
-fn body_digest<T: Serialize>(value: &T) -> Id {
-    committed_body_digest(&postcard::to_allocvec(value).expect("a row body encodes"))
+/// The stored body of one of Secret's rows: the stored form, version 1, with fields by name
+/// (`core_rows::form`; the Gate writes it as the row's body, as `Draft::in_form` does). Read back
+/// with the one reader of its kind: [`read_custody_record`], [`read_lend_record`].
+pub fn row_body<T: Serialize>(row: &T) -> Vec<u8> {
+    core_rows::form::encode(row).expect("a custody row has canonical bytes")
+}
+
+fn read_row<T: Serialize + serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Refusal> {
+    core_rows::form::decode(body).map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("{what} does not read: {e}")))
+}
+
+/// The one reader of a custody record's stored body.
+pub fn read_custody_record(body: &[u8]) -> Result<CustodyRecord, Refusal> {
+    read_row(body, "a custody record")
+}
+
+/// The one reader of a lend's stored body.
+pub fn read_lend_record(body: &[u8]) -> Result<LendRecord, Refusal> {
+    read_row(body, "a lend")
+}
+
+/// The digest of a row body a commit must hold, in the stored form and in the positional form.
+// TRIAL[join-b05-3]: the positional digest stays only until the Gate writes Secret's rows with `row_body`; a commit that holds either form of the row is taken until then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyDigest {
+    in_form: Id,
+    positional: Id,
+}
+
+impl BodyDigest {
+    /// Checks the witnessed commit for the row in either form.
+    pub(crate) fn witnessed(&self, keystore: &Keystore, proof: &dyn CommitProof) -> Result<crate::WitnessedCommit, Refusal> {
+        keystore.verify_commit(proof, &self.in_form).or_else(|_| keystore.verify_commit(proof, &self.positional))
+    }
+}
+
+fn body_digest<T: Serialize>(value: &T) -> BodyDigest {
+    BodyDigest { in_form: committed_body_digest(&row_body(value)), positional: committed_body_digest(&postcard::to_allocvec(value).expect("a row body encodes")) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -599,7 +635,7 @@ pub struct RevealAsk {
 pub struct PendingReveal {
     secret: SecretId,
     version: u32,
-    digest: Id,
+    digest: BodyDigest,
 }
 
 #[derive(Debug)]
@@ -664,7 +700,7 @@ pub struct PendingLend {
     lend: LendId,
     secret: SecretId,
     version: u32,
-    digest: Id,
+    digest: BodyDigest,
 }
 
 impl PendingLend {

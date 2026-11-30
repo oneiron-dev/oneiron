@@ -213,3 +213,27 @@ fn a_public_key_a_signature_and_an_envelope_write_themselves_as_one_binary() {
     let stored = postcard::to_allocvec(&envelope).unwrap();
     assert!(stored.ends_with(&sealed) && postcard::from_bytes::<Envelope>(&stored).unwrap() == envelope);
 }
+
+#[test]
+fn a_custody_record_and_a_lend_are_stored_in_the_stored_form_and_read_by_one_reader_each() {
+    let mut ks = Keystore::in_memory();
+    let mut writer = WitnessingWriter::open(&mut ks);
+    let value = fake_openai_key('v');
+    let record = keep(&mut ks, &value, true);
+    let body = row_body(&record);
+    assert_eq!(body[0], core_rows::form::FORM_V1);
+    assert_eq!(read_custody_record(&body).unwrap(), record);
+    assert!(contains(&body, b"bindings") && contains(&body, b"open_lends"), "fields by name");
+    assert!(contains(&body, record.versions[0].sealed.as_ref().unwrap().as_bytes()), "the sealed bytes as one binary");
+    assert_eq!(read_lend_record(&body).unwrap_err().word, words::ROW_UNREADABLE);
+    assert_eq!(read_custody_record(&body[1..]).unwrap_err().word, words::ROW_UNREADABLE);
+
+    // A commit that put the lend's row in the stored form proves the lend.
+    let opened = lend(&record, LendAsk { hold: Some(id("hold")), ..lend_ask(100) }).unwrap();
+    let lend_body = row_body(&opened.lend);
+    assert_eq!(read_lend_record(&lend_body).unwrap(), opened.lend);
+    let commit = writer.commit(&[committed_body_digest(&lend_body), committed_body_digest(&row_body(&opened.record))]);
+    let mut sandbox = super::second_pass::RecordingSandbox::default();
+    hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &commit).unwrap();
+    assert_eq!(sandbox.taken[0].1, value.as_bytes());
+}
