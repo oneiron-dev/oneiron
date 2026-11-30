@@ -189,7 +189,15 @@ impl Vault {
             .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device))
             .expect("the device's key signs");
         let enrol = EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
-        done(self.act(devices, Who::Owner, &people_verbs::ENROL_KEY, encode(&enrol), vault_place()));
+        // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm on his own proof.
+        let answer = self.act(devices, Who::Owner, &people_verbs::ENROL_KEY, encode(&enrol), vault_place());
+        let CallAnswer::Held { .. } = answer else { panic!("an Owner's change of keys is held for his own confirm: {answer:?}") };
+        let asks: Vec<checkin_verbs::OpenAskSeen> = done_as(self.act(devices, Who::Owner, &checkin_verbs::OPEN_ASKS, encode(&()), vault_place()));
+        let [ask] = asks.as_slice() else { panic!("one open ask, the enrolment's: {asks:?}") };
+        let confirm = checkin_verbs::AnswerArgs { ask: ask.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: ask.effect };
+        done(self.act(devices, Who::Owner, &checkin_verbs::ANSWER, encode(&confirm), vault_place()));
+        let resumed = self.tick();
+        assert!(resumed.receipts.iter().any(|r| r.verb == people_verbs::ENROL_KEY), "the tick resumed the enrolment: {:?}", resumed.refused);
         (invited.person, key)
     }
 
