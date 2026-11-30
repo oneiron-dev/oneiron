@@ -68,6 +68,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 mod second_pass;
 /// Card T27: the two phases of every move, called apart.
 mod two_phases;
+/// What the keystore's own file holds after an erase and after a dropped deposit.
+mod keystore_file;
 
 // ---- the fixed surface --------------------------------------------------------------------
 
