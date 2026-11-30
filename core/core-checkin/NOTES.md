@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: 0.40 | test_s: 1.93 | rust_lines: 5,236 (3,279 without the test files; 4,575 and 3,007 after the core wave's first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine (the tests measured 1.07 s in an earlier run of the same hour); the workspace's check after a one-line edit here: 1.44 s.
+check_s: 0.44 | test_s: 1.41 | rust_lines: 5,363 (3,276 without the test files; 5,236 and 3,279 after the core wave's second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.63 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -34,6 +34,48 @@ check_s: 0.40 | test_s: 1.93 | rust_lines: 5,236 (3,279 without the test files; 
 - stored-reads | TYPE-GAP | light | This crate calls no `postcard::from_bytes` and no `rmp_serde::from_slice`: every stored row is read through the Store's `Row::read`. `mode_row_id` encodes a row's parts with `postcard::to_allocvec` for the id only.
 - meters | ORDER | light | Where a stopwatch or a counter will hang: `decide_with_guards` (decisions by outcome and basis), `open` (asks by kind and by `Opened`), `answer` (answers by outcome, refusals by word, the payer's yes that climbs), `on_due` (climbs, holds, let-gos, windows passed), `ladder_with_waits` (rungs skipped), `spend` (goes spent, stale spends), `erase_person` (asks rewritten, rows deleted).
 
+
+## Core wave, third run (1 Dec 2026): what changed
+
+- old-fix | ORDER | medium | Every id of brief 18's table of old-fix properties now has a test that names it or a line below. New tests in `tests_old_fix.rs`: CK13, CK16, CK18, CK30. CK14, CK20, CK28 and CK29 are named in the doc comments of the tests that already held them.
+- payer-later-rung | CONTRACT-GAP | light | A payer who also stands on a later rung settles the whole ask with one yes only when, live, the payer could do the act itself; otherwise the yes moves the ask past the payer's rung (`a_payer_on_a_later_rung_settles_with_one_yes_only_when_it_could_do_the_act_itself`).
+- one-place | ORDER | light | An ask about a person's own data is built by `always_ask` (one plan builder); the erase's mode-row edits go through `row_write`, the one writer behind `write_row`.
+- fixtures | DOCS-DIFFER | light | Test fixtures name people by role (`holder1`, `owner1`, `lead1`, ...), not by personal names. No test name changed.
+
+## Old-fix properties
+
+Brief 18's table ("The properties your tests must hold"), one line per id: the test that holds it, or why it fell away.
+
+- CK1: `ck_1_two_answers_at_once_one_lands`.
+- CK2: `ck_2_nobody_settles_their_own_ask`.
+- CK3: `ck_3_silence_is_never_a_yes`, `a_window_alone_ends_by_its_proof_and_an_objection_has_no_end`.
+- CK4: `ck_4_an_answer_for_another_effect_is_refused`, `the_payers_own_answer_is_a_rung_that_only_the_payer_answers`.
+- CK5: `ck_5_a_go_is_spent_once_by_the_gate`.
+- CK6: `ck_6_a_settlement_copied_to_another_machine_is_never_spent_there`, `ck_7_an_ask_does_not_supply_a_missing_power`.
+- CK7: `ck_8_a_held_ask_stays_answerable_and_ends_nothing`.
+- CK8: `ck_12_a_withdrawn_ask_allows_nothing`, `a_new_ask_for_the_same_slot_replaces_the_old`.
+- CK9: `a_quorum_is_counted_against_the_live_holders`, `an_answer_by_someone_not_on_the_rung_is_refused`.
+- CK10: `ck_11_an_ask_is_decided_on_its_one_machine`; the check of a key's signature over the effect digest is the Gate's (Secret is not a lean of Check-in).
+- CK11: `ck_10_a_second_answer_changes_nothing` (a refusal writes nothing and keeps the verdict).
+- CK12: `an_act_that_asks_lands_in_three_commits_when_its_markers_clear_with_the_act`.
+- CK13: `an_ask_and_its_binding_to_the_held_act_land_in_one_batch`.
+- CK14: `no_answer_from_the_model_is_unsure_which_asks`, `ck_8_a_held_ask_stays_answerable_and_ends_nothing`.
+- CK15: `a_retried_open_of_the_same_act_opens_no_second_ask`, `a_new_ask_for_the_same_slot_replaces_the_old`.
+- CK16: `an_asks_times_stay_as_they_happened_and_its_wait_moves_only_later`.
+- CK17: `an_ask_whose_cutoff_has_come_at_admission_is_let_go_and_asks_nobody`; cutting off non-durable reads at the deadline is the Gate's (harness H8).
+- CK18: `a_decided_verdict_stays_when_its_notice_fails_and_its_waits_run_out`. An answer carries no optional note in this crate's form, so nothing of a note can change a verdict.
+- CK19: `an_asks_receipt_records_what_was_observed_by_role_and_no_persons_id`.
+- CK20: `ck_4_an_answer_for_another_effect_is_refused`, `ck_5_a_go_is_spent_once_by_the_gate`.
+- CK21: `the_list_of_open_asks_holds_every_waiting_ask_and_no_closed_one`, `the_list_of_open_asks_holds_a_held_ask_beside_an_open_one`.
+- CK22: `the_list_of_open_asks_holds_a_held_ask_beside_an_open_one`; counts and order of a paged list are the Gate's narrowed view (Check-in has no page).
+- CK23: `an_erase_keeps_distinct_votes_distinct_and_leaves_no_row_that_speaks_for_the_person`, `an_erase_keeps_a_row_the_person_wrote_about_others_under_a_stand_in_author`.
+- CK24: `an_asks_receipt_records_what_was_observed_by_role_and_no_persons_id`.
+- CK25: fell away: the mechanism no longer exists. An off-record ask has no form in the design (draft.md chapter 17: an ask is a row of the Store, decided on one machine); Check-in keeps no conversation content of its own to drop.
+- CK26: `the_models_question_keeps_every_named_input`.
+- CK27: `a_notice_tells_only_the_rung_the_ask_stands_on`; evidence beyond the class and the effect's fingerprint is not in Check-in's rows.
+- CK28: `the_ladder_goes_in_order_and_skips_who_would_ask` (a rung left out is named in `skipped`), `the_payers_own_answer_is_a_rung_that_only_the_payer_answers` (the payer's rung is never left out).
+- CK29: `the_strictest_mode_wins_along_the_chain`, `an_agents_loosening_of_a_row_asks`. A child's own narrower ladder fell away as a form (the design changed): a parent narrows a child by a mode row, and the strictest row along the chain wins.
+- CK30: `the_core_names_the_ask_and_the_caller_hands_only_what_is_asked`.
 
 Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/checkin/core`. Read: DESIGN.md 3.7, 4.3 item 9, part 5;
 step 2 parts 3.5, 4.2 to 4.4, 5.1 row 17, choices 24 and 25; step 3 1.15 in full, 1.8 (the pass), 1.17 (GA-4, GA-9), 1.19;

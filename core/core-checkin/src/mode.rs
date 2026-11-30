@@ -189,8 +189,7 @@ pub(crate) fn erase_person_from_rows(view: &dyn View, person: PersonId) -> Batch
         if !for_the_person && row.author.person() != person {
             continue;
         }
-        let key = mode_row_key(row.id);
-        batch = batch.expect(key.clone(), Expected::Version(stored.version())).delete(key);
+        batch = batch.and(row_write(view, &RowChange::Clear(row.id), stored.place));
         if for_the_person {
             continue;
         }
@@ -203,8 +202,7 @@ pub(crate) fn erase_person_from_rows(view: &dyn View, person: PersonId) -> Batch
             })
             .find(|r| view.get(&mode_row_key(r.id)).is_none())
             .expect("a free stand-in exists");
-        let key = mode_row_key(again.id);
-        batch = batch.expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_MODE_ROW, stored.place, &again));
+        batch = batch.and(row_write(view, &RowChange::Put(again), stored.place));
     }
     batch
 }
@@ -544,6 +542,11 @@ pub fn judge_row_change(change: &RowChange, replaced: Option<&ModeRow>, changer:
 /// the change first ([`judge_row_change`]) and applies only what lands.
 // TRIAL[checkin-2]: in a rooted vault these rows should be signed acts of the authority log, like a signed Setting; built as plain rows (no ACT_KINDS).
 pub fn write_row(view: &dyn View, change: &RowChange, place: Place) -> Result<Batch, Refusal> {
+    Ok(row_write(view, change, place))
+}
+
+/// The one place a mode row is written or cleared, expecting it as it is read now.
+fn row_write(view: &dyn View, change: &RowChange, place: Place) -> Batch {
     let id = match change {
         RowChange::Put(row) => row.id,
         RowChange::Clear(id) => *id,
@@ -554,11 +557,11 @@ pub fn write_row(view: &dyn View, change: &RowChange, place: Place) -> Result<Ba
         None => Expected::Absent,
     };
     let batch = Batch::new().expect(key.clone(), expected);
-    Ok(match change {
+    match change {
         RowChange::Put(row) => batch.put(Draft::of(key, KIND_MODE_ROW, place, row)),
         RowChange::Clear(_) if expected == Expected::Absent => batch,
         RowChange::Clear(_) => batch.delete(key),
-    })
+    }
 }
 
 /// The id of a mode row from its parts.

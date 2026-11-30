@@ -44,32 +44,32 @@ fn keyed(ask: AskId, by: &str) -> AnswerGiven {
 
 #[test]
 fn an_owners_erase_with_one_owner_is_held_for_his_own_confirm() {
-    let olga = actor("olga", PersonKind::Human, roles::OWNER);
+    let owner1 = actor("owner1", PersonKind::Human, roles::OWNER);
     let a = erase();
-    let m = mode_in_force(&ModeRows::default(), &shipped_role_defaults(), &a, &olga, &chain_of("p1", None));
-    let Decision::Ask(plan) = decide_for(&a, &olga, &yes(), &m, Some(port::Sureness::Sure), 1) else {
+    let m = mode_in_force(&ModeRows::default(), &shipped_role_defaults(), &a, &owner1, &chain_of("p1", None));
+    let Decision::Ask(plan) = decide_for(&a, &owner1, &yes(), &m, Some(port::Sureness::Sure), 1) else {
         panic!("an Owner's erase is held for his one confirm, not gone")
     };
-    assert_eq!((plan.to, plan.proof.answer.clone(), plan.proof.window_ms), (AskTo::OwnProof(person("olga")), Some(hk()), None));
+    assert_eq!((plan.to, plan.proof.answer.clone(), plan.proof.window_ms), (AskTo::OwnProof(person("owner1")), Some(hk()), None));
     assert_eq!(plan.silence, Silence::Hold);
 
-    let by = as_human("olga");
-    let l = ladder_for(&plan, &a, &by, &["olga"]);
-    assert_eq!(l.rungs, vec![Rung { kind: RungKind::Owners, people: vec![person("olga")], waits_ms: None }], "the actor alone, no wait");
+    let by = as_human("owner1");
+    let l = ladder_for(&plan, &a, &by, &["owner1"]);
+    assert_eq!(l.rungs, vec![Rung { kind: RungKind::Owners, people: vec![person("owner1")], waits_ms: None }], "the actor alone, no wait");
     let mut v = Vault::new();
     let ask = v.open(&plan, &a, &by, l, 0);
     let copy = ThisCopy { id: id("copy-a"), joined: true };
     assert!(core_schedule::due(&v.view(), Moment(u64::MAX), &copy).is_empty(), "no wait runs out on his own confirm");
-    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("olga")]));
+    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("owner1")]));
     // Nobody confirms for him; the model's judgement is no confirm.
-    assert_eq!(word(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG);
-    let mut by_model = given(ask, "olga", Reply::ApproveOnce);
+    assert_eq!(word(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG);
+    let mut by_model = given(ask, "owner1", Reply::ApproveOnce);
     by_model.proof = ProofKind::ModelJudgement;
     assert_eq!(word(answer(&v.view(), &by_model, &live(), &here(1))), words::MODEL_IS_NO_PROOF);
     // His confirm by hand over the exact effect settles it, and the Gate spends it once.
-    let confirmed = answer(&v.view(), &given(ask, "olga", Reply::ApproveOnce), &live(), &here(2)).unwrap();
+    let confirmed = answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(2)).unwrap();
     let s = confirmed.settlement.clone().expect("his confirm settles");
-    assert_eq!((s.by, s.proof, s.how), (vec![person("olga")], Some(ProofKind::ConfirmByHand), SettledBy::Answer));
+    assert_eq!((s.by, s.proof, s.how), (vec![person("owner1")], Some(ProofKind::ConfirmByHand), SettledBy::Answer));
     v.apply(confirmed.batch).unwrap();
     v.apply(spend(&v.view(), ask, a.held_act, a.effect, &here(3)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::Spent);
@@ -92,55 +92,55 @@ fn an_owners_erase_with_one_owner_is_held_for_his_own_confirm() {
 
     // His deny drops his own act; every other C row is held for his one confirm too (card T10).
     let mut v = Vault::new();
-    let Decision::Ask(plan) = decide_for(&a, &olga, &yes(), &m, None, 1) else { panic!("held") };
-    let ask = v.open(&plan, &a, &by, ladder_for(&plan, &a, &by, &["olga"]), 0);
-    v.apply(answer(&v.view(), &given(ask, "olga", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
+    let Decision::Ask(plan) = decide_for(&a, &owner1, &yes(), &m, None, 1) else { panic!("held") };
+    let ask = v.open(&plan, &a, &by, ladder_for(&plan, &a, &by, &["owner1"]), 0);
+    v.apply(answer(&v.view(), &given(ask, "owner1", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(2))), words::NOT_A_GO);
     let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
-    let Decision::Ask(plan) = decide_for(&transfer, &olga, &yes(), &m, None, 1) else { panic!("his transfer is held for his confirm") };
-    assert_eq!((plan.to, plan.proof.window_ms), (AskTo::OwnProof(person("olga")), None));
+    let Decision::Ask(plan) = decide_for(&transfer, &owner1, &yes(), &m, None, 1) else { panic!("his transfer is held for his confirm") };
+    assert_eq!((plan.to, plan.proof.window_ms), (AskTo::OwnProof(person("owner1")), None));
 }
 
 #[test]
 fn an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window() {
-    let olga = actor("olga", PersonKind::Human, roles::OWNER);
+    let owner1 = actor("owner1", PersonKind::Human, roles::OWNER);
     let a = erase();
     let m = mode_in(Mode::NeverAsk);
-    let Decision::Ask(plan) = decide_for(&a, &olga, &yes(), &m, None, 2) else { panic!("held") };
-    assert_eq!((plan.to, plan.proof.answer.clone(), plan.proof.window_ms), (AskTo::OwnProof(person("olga")), Some(hk()), Some(7 * DAY_MS as u64)));
+    let Decision::Ask(plan) = decide_for(&a, &owner1, &yes(), &m, None, 2) else { panic!("held") };
+    assert_eq!((plan.to, plan.proof.answer.clone(), plan.proof.window_ms), (AskTo::OwnProof(person("owner1")), Some(hk()), Some(7 * DAY_MS as u64)));
     // "a person's own statutory request skips it": the window, not the confirm.
     let mut statutory = a.clone();
     statutory.statutory_request = true;
-    let Decision::Ask(st) = decide_for(&statutory, &olga, &yes(), &m, None, 2) else { panic!("held") };
-    assert_eq!((st.to, st.proof.window_ms), (AskTo::OwnProof(person("olga")), None));
+    let Decision::Ask(st) = decide_for(&statutory, &owner1, &yes(), &m, None, 2) else { panic!("held") };
+    assert_eq!((st.to, st.proof.window_ms), (AskTo::OwnProof(person("owner1")), None));
 
-    let by = as_human("olga");
+    let by = as_human("owner1");
     let mut short = plan.clone();
     short.proof.window_ms = Some(5_000);
-    let l = ladder_for(&short, &a, &by, &["olga", "otto"]);
+    let l = ladder_for(&short, &a, &by, &["owner1", "otto"]);
     assert_eq!(l.rungs.iter().map(|r| (r.kind, r.people.clone())).collect::<Vec<_>>(), vec![
-        (RungKind::Owners, vec![person("olga")]),
+        (RungKind::Owners, vec![person("owner1")]),
         (RungKind::OtherOwners, vec![person("otto")]),
     ]);
 
     // His confirm inside the window waits for it; the window's end is then the proof.
     let mut v = Vault::new();
     let ask = v.open(&short, &a, &by, l.clone(), 0);
-    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("olga"), person("otto")]), "the other Owners are told at once");
+    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("owner1"), person("otto")]), "the other Owners are told at once");
     assert_eq!(open_asks(&v.view(), person("otto")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![true]);
-    assert_eq!(open_asks(&v.view(), person("olga")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![false]);
+    assert_eq!(open_asks(&v.view(), person("owner1")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![false]);
     assert_eq!(word(answer(&v.view(), &given(ask, "otto", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG, "otto objects, never answers");
-    let early = answer(&v.view(), &given(ask, "olga", Reply::ApproveOnce), &live(), &here(10)).unwrap();
+    let early = answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(10)).unwrap();
     assert!(early.settlement.is_none(), "the window has not passed");
     v.apply(early.batch).unwrap();
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     let passed = v.ask(ask);
-    assert_eq!((passed.state, passed.settlement.map(|s| (s.by, s.how))), (AskState::WindowPassed, Some((vec![person("olga")], SettledBy::Window))));
+    assert_eq!((passed.state, passed.settlement.map(|s| (s.by, s.how))), (AskState::WindowPassed, Some((vec![person("owner1")], SettledBy::Window))));
 
     // Another Owner's objection holds it past the window's end, until it is taken back.
     let mut v = Vault::new();
     let ask = v.open(&short, &a, &by, l.clone(), 0);
-    v.apply(answer(&v.view(), &given(ask, "olga", Reply::ApproveOnce), &live(), &here(10)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(10)).unwrap().batch).unwrap();
     v.apply(object(&v.view(), ask, person("otto"), true, &here(20)).unwrap()).unwrap();
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::HeldByObjection);
@@ -153,18 +153,18 @@ fn an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window() {
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     let waiting = v.ask(ask);
     assert_eq!((waiting.state, waiting.window_passed, waiting.settlement.is_none()), (AskState::Open, true, true), "the window alone is no proof here");
-    let late = answer(&v.view(), &given(ask, "olga", Reply::ApproveOnce), &live(), &here(9_000)).unwrap();
+    let late = answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(9_000)).unwrap();
     assert_eq!(late.settlement.map(|s| s.how), Some(SettledBy::Answer));
 }
 
 #[test]
 fn an_owners_row_that_loosened_erase_for_one_project_opens_it_for_a_deputy_not_for_himself() {
-    let olga = person("olga");
+    let owner1 = person("owner1");
     let about = Subject::Effect(effects::ERASE);
     let at = Reach::At(project_place("p1"));
-    let author = Author::OwnerLoosening(olga);
+    let author = Author::OwnerLoosening(owner1);
     let row = ModeRow { id: mode_row_id(&about, &at, &Whom::Everyone, &author), about, at, whom: Whom::Everyone, mode: Mode::NeverAsk, author };
-    let changer = Changer { person: olga, kind: PersonKind::Human, is_owner: true, policy_holder: true, parent_of: Vec::new() };
+    let changer = Changer { person: owner1, kind: PersonKind::Human, is_owner: true, policy_holder: true, parent_of: Vec::new() };
     let d = shipped_role_defaults();
     assert_eq!(judge_row_change(&RowChange::Put(row.clone()), None, &changer, &d), ChangeVerdict::Lands);
     let rows = ModeRows { rows: vec![row.clone()], unreadable: 0 };
@@ -180,11 +180,11 @@ fn an_owners_row_that_loosened_erase_for_one_project_opens_it_for_a_deputy_not_f
 
     // The Owner's own erase in that project still takes his one confirm: "No standing grant,
     // bypass grant or approve once covers it" (DEC-0006).
-    let owner = actor("olga", PersonKind::Human, roles::OWNER);
+    let owner = actor("owner1", PersonKind::Human, roles::OWNER);
     let m = mode_in_force(&rows, &d, &a, &owner, &chain);
     for owners in [1, 2] {
         let Decision::Ask(plan) = decide_for(&a, &owner, &yes(), &m, None, owners) else { panic!("held for his confirm") };
-        assert_eq!((plan.to, plan.proof.window_ms.is_some()), (AskTo::OwnProof(olga), owners == 2));
+        assert_eq!((plan.to, plan.proof.window_ms.is_some()), (AskTo::OwnProof(owner1), owners == 2));
     }
 }
 
@@ -199,7 +199,7 @@ fn an_act_that_asks_lands_in_three_commits_when_its_markers_clear_with_the_act()
     // 1: the held act's ask (the Gate joins the held row to it); a notice is owed.
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
     // 2: the answer; the settlement is owed to the Gate.
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     let owed: Vec<(Name, Vec<u8>)> = owed_markers(ask);
     for (work, key) in &owed {
         assert_eq!(v.store.markers(work).iter().filter(|m| &m.key == key).count(), 1, "{work} is owed");
@@ -303,15 +303,15 @@ fn own_data_the_unknown_send_the_widening_and_the_owners_own_proof_have_no_end()
     let wait_rows = |v: &Vault| core_schedule::due(&v.view(), Moment(u64::MAX), &copy).len();
     let cases: Vec<(AskPlan, Rung, AskKind, WhyNoEnd)> = vec![
         (
-            AskPlan { to: AskTo::OwnData(person("dana")), ..ladder_plan(Mode::AlwaysAsk, Silence::Hold) },
-            Rung { kind: RungKind::DataOwner, people: vec![person("dana")], waits_ms: None },
+            AskPlan { to: AskTo::OwnData(person("person1")), ..ladder_plan(Mode::AlwaysAsk, Silence::Hold) },
+            Rung { kind: RungKind::DataOwner, people: vec![person("person1")], waits_ms: None },
             AskKind::OwnData,
             WhyNoEnd::OwnData,
         ),
         // The Gate's ask about an unknown send: to the Owners, a confirm by hand, no wait.
         (
             ladder_plan(Mode::AlwaysAsk, Silence::Hold),
-            Rung { kind: RungKind::Owners, people: vec![person("olga")], waits_ms: None },
+            Rung { kind: RungKind::Owners, people: vec![person("owner1")], waits_ms: None },
             AskKind::LadderWithoutWait,
             WhyNoEnd::AskedOnce,
         ),
@@ -322,8 +322,8 @@ fn own_data_the_unknown_send_the_widening_and_the_owners_own_proof_have_no_end()
             WhyNoEnd::AffectedWithoutWait,
         ),
         (
-            AskPlan { to: AskTo::OwnProof(person("olga")), ..ladder_plan(Mode::AlwaysAsk, Silence::Hold) },
-            Rung { kind: RungKind::Owners, people: vec![person("olga")], waits_ms: None },
+            AskPlan { to: AskTo::OwnProof(person("owner1")), ..ladder_plan(Mode::AlwaysAsk, Silence::Hold) },
+            Rung { kind: RungKind::Owners, people: vec![person("owner1")], waits_ms: None },
             AskKind::OwnProof,
             WhyNoEnd::OwnProofWaits,
         ),
@@ -350,14 +350,14 @@ fn a_settled_go_is_the_basis_of_a_resumed_act_until_it_is_spent() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
     assert_eq!(settled_go(&v.ask(ask)), None, "an ask that waits holds no go");
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     let go = settled_go(&v.ask(ask)).expect("a settled go");
-    assert_eq!((go.ask, go.how, go.by, go.proof, go.effect), (ask, SettledBy::Answer, vec![person("bob")], Some(ProofKind::ConfirmByHand), a.effect));
+    assert_eq!((go.ask, go.how, go.by, go.proof, go.effect), (ask, SettledBy::Answer, vec![person("holder1")], Some(ProofKind::ConfirmByHand), a.effect));
     v.apply(spend(&v.view(), ask, a.held_act, a.effect, &here(2)).unwrap()).unwrap();
     assert_eq!(settled_go(&v.ask(ask)), None, "spent once");
     let mut v = Vault::new();
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
     assert_eq!(settled_go(&v.ask(ask)), None, "a deny is no go");
 }
 
@@ -366,7 +366,7 @@ fn the_gate_withdraws_an_ask_whose_held_act_it_dropped_with_its_own_word() {
     let mut v = Vault::new();
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     v.apply(withdraw_by_gate(&v.view(), ask, GateWithdrawReason::HeldActDropped, &here(2)).unwrap()).unwrap();
     assert_eq!((v.ask(ask).state, v.ask(ask).closed), (AskState::Withdrawn, Some(words::WITHDRAWN_HELD_ACT_DROPPED)));
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(3))), words::CLOSED, "CK-12");
@@ -385,8 +385,8 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let candidate = |name: &str, kind: PersonKind, role: Name| (person(name), Candidate { actor: actor(name, kind, role), holds_power: true });
     let candidates: BTreeMap<PersonId, Candidate> =
-        [candidate("bot", PersonKind::Agent, roles::OWNER), candidate("pat", PersonKind::Human, roles::OWNER)].into_iter().collect();
-    let mut values = owners_values(&["pat"], &candidates);
+        [candidate("bot", PersonKind::Agent, roles::OWNER), candidate("parent1", PersonKind::Human, roles::OWNER)].into_iter().collect();
+    let mut values = owners_values(&["parent1"], &candidates);
     values.spawn_parent = Some(SpawnParent { agent: person("kid").0, parent: person("bot").0, work: WorkId(id("work")) });
     let waits = RungWaits { person_ms: 1_000, agent_ms: 50 };
     let l = ladder_with_waits(AskTo::Ladder, &values, &a, &BTreeSet::new(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), waits);
@@ -421,7 +421,7 @@ fn a_setting_that_loosens_a_security_control_reaches_the_guarded_effect() {
     // The Gate adds what it reaches to the act, and the floor meets it.
     let mut set = act(Name::new("setting.set"), &[], Undo::Undoable);
     set.reaches.extend(setting_change_reaches(SetBy::Risky, Direction::Loosens));
-    let admin = actor("ada", PersonKind::Human, roles::ADMIN);
+    let admin = actor("human1", PersonKind::Human, roles::ADMIN);
     let m = mode_in_force(&ModeRows::default(), &shipped_role_defaults(), &set, &admin, &chain_of("p1", None));
     assert_eq!((m.mode, m.floor), (Mode::AlwaysAsk, true));
     assert!(matches!(decide_for(&set, &admin, &yes(), &m, Some(port::Sureness::Sure), 1), Decision::Ask(p) if p.to == AskTo::Ladder));
@@ -439,15 +439,15 @@ fn decide_guarded(act: &Act, actor: &Actor, owners: usize, guards: &Guards) -> D
 /// two or more Owners is a Setting of its own, which the switch never skips.
 #[test]
 fn a_guard_switched_off_lets_the_owners_own_act_go_but_never_skips_the_veto_window() {
-    let olga = actor("olga", PersonKind::Human, roles::OWNER);
+    let owner1 = actor("owner1", PersonKind::Human, roles::OWNER);
     let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
     let on = Guards::default();
-    assert!(matches!(decide_guarded(&transfer, &olga, 1, &on), Decision::Ask(p) if p.to == AskTo::OwnProof(person("olga"))));
+    assert!(matches!(decide_guarded(&transfer, &owner1, 1, &on), Decision::Ask(p) if p.to == AskTo::OwnProof(person("owner1"))));
     let off = |g: GuardedEffect| Guards { off: [g].into_iter().collect(), granted: BTreeSet::new() };
-    assert_eq!(decide_guarded(&transfer, &olga, 1, &off(GuardedEffect::OwnershipTransfer)), Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::OwnershipTransfer])));
+    assert_eq!(decide_guarded(&transfer, &owner1, 1, &off(GuardedEffect::OwnershipTransfer)), Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::OwnershipTransfer])));
     // Another guard switched off does not reach this act.
-    assert!(matches!(decide_guarded(&transfer, &olga, 1, &off(GuardedEffect::Erase)), Decision::Ask(_)));
-    let Decision::Ask(plan) = decide_guarded(&erase(), &olga, 2, &off(GuardedEffect::Erase)) else { panic!("the window still runs") };
+    assert!(matches!(decide_guarded(&transfer, &owner1, 1, &off(GuardedEffect::Erase)), Decision::Ask(_)));
+    let Decision::Ask(plan) = decide_guarded(&erase(), &owner1, 2, &off(GuardedEffect::Erase)) else { panic!("the window still runs") };
     assert_eq!((plan.to, plan.proof.answer, plan.proof.window_ms), (AskTo::OtherOwners, None, Some(7 * DAY_MS as u64)));
 }
 
@@ -486,15 +486,15 @@ fn each_guard_is_a_risky_setting_that_asks_by_default() {
 /// effect switches a security control off; a tightening of the same effect reaches nothing.
 #[test]
 fn a_mode_row_reaches_the_guard_only_when_it_loosens_a_guarded_effect() {
-    let olga = person("olga");
+    let owner1 = person("owner1");
     let row = |author: Author, mode: Mode| {
         let (about, at, whom) = (Subject::Effect(effects::ERASE), Reach::At(project_place("p1")), Whom::Role(roles::DEPUTY));
         ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode, author }
     };
     let off: BTreeSet<Name> = [effects::SECURITY_CONTROL_OFF].into_iter().collect();
-    assert_eq!(row_change_reaches(&RowChange::Put(row(Author::OwnerLoosening(olga), Mode::NeverAsk)), None), off);
-    assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(olga), Mode::AlwaysAsk)), None).is_empty(), "a tightening is free");
-    assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(olga), Mode::NeverAsk).id), None).is_empty());
+    assert_eq!(row_change_reaches(&RowChange::Put(row(Author::OwnerLoosening(owner1), Mode::NeverAsk)), None), off);
+    assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(owner1), Mode::AlwaysAsk)), None).is_empty(), "a tightening is free");
+    assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(owner1), Mode::NeverAsk).id), None).is_empty());
 }
 
 /// The payer join (Line's `line.payer_must_be_asked`): the payer's rung takes the payer Line proved
@@ -509,7 +509,7 @@ fn the_payers_rung_asks_the_payer_line_names() {
     assert_eq!(payer_to_ask(&PayerVerdict::Granted { maximum: Some(5) }), None);
     // The Gate judges the payer as every person it names (checkin-16): here one who could pay without asking.
     let facts: BTreeMap<PersonId, Candidate> = [(pam, Candidate { actor: actor("pam", PersonKind::Human, roles::OWNER), holds_power: true })].into_iter().collect();
-    let values = LadderValues { pays: payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), ..owners_values(&["olga"], &facts) };
+    let values = LadderValues { pays: payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), ..owners_values(&["owner1"], &facts) };
     let l = ladder(AskTo::Ladder, &values, &a, &asker("ag").never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
     assert_eq!(l.rungs.first().map(|r| (r.kind, r.people.clone())), Some((RungKind::Payer, vec![pam])));
 }
@@ -520,9 +520,9 @@ fn the_payers_rung_asks_the_payer_line_names() {
 fn an_erase_removes_the_persons_id_from_asks_and_keeps_the_decisions_and_times() {
     let mut v = Vault::new();
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), &asker("ag"), two_rungs(), 0);
-    let first = person("bob");
+    let first = person("holder1");
     let name = format!("{:?}", first.0);
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(7)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(7)).unwrap().batch).unwrap();
     let before = v.ask(ask);
     assert!(before.settlement.is_some(), "the first rung settled it");
     v.apply(erase_person(&v.view(), first)).unwrap();
@@ -577,11 +577,11 @@ fn the_list_of_open_asks_holds_every_waiting_ask_and_no_closed_one() {
     let plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
     let held = |n: &str| Act { held_act: id(n), ..act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent) };
     let asks: Vec<AskId> = ["h1", "h2", "h3"].iter().map(|n| v.open(&plan, &held(n), &asker("ag"), two_rungs(), 0)).collect();
-    v.apply(answer(&v.view(), &given(asks[1], "bob", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(asks[1], "holder1", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
     v.apply(withdraw(&v.view(), asks[2], WithdrawReason::RunCancelled, &here(2)).unwrap()).unwrap();
-    let listed: Vec<AskId> = open_asks(&v.view(), person("bob")).into_iter().map(|a| a.id).collect();
+    let listed: Vec<AskId> = open_asks(&v.view(), person("holder1")).into_iter().map(|a| a.id).collect();
     assert_eq!(listed, vec![asks[0]], "the settled and the withdrawn asks are not listed");
-    assert!(open_asks(&v.view(), person("olga")).is_empty(), "a rung not reached lists nothing");
+    assert!(open_asks(&v.view(), person("owner1")).is_empty(), "a rung not reached lists nothing");
 }
 
 /// CK26: the model's question keeps every named input of the act (its class, the actor's role, each
@@ -609,12 +609,12 @@ fn an_asks_receipt_records_what_was_observed_by_role_and_no_persons_id() {
     let ask = v.open(&plan, &act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), &asker("ag"), ladder, 0);
     let held = receipt_of(&v.ask(ask));
     assert_eq!((held.reply, held.proof, held.how, held.answered_on.clone()), (None, None, None, Vec::new()), "nothing is invented");
-    v.apply(answer(&v.view(), &given(ask, "carol", Reply::ApproveOnce), &live(), &here(3)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder2", Reply::ApproveOnce), &live(), &here(3)).unwrap().batch).unwrap();
     let r = receipt_of(&v.ask(ask));
     assert_eq!((r.rungs.clone(), r.skipped.clone(), r.reached), (vec![RungKind::Holders, RungKind::Owners], vec![RungKind::Lead], 0));
     assert_eq!((r.reply, r.proof, r.how, r.answered_on.clone(), r.settled_at), (Some(Reply::ApproveOnce), Some(ProofKind::ConfirmByHand), Some(SettledBy::Answer), vec![RungKind::Holders], Some(Moment(3))));
     let text = format!("{r:?}");
-    for who in ["ag", "bob", "carol", "olga"] {
+    for who in ["ag", "holder1", "holder2", "owner1"] {
         assert!(!text.contains(&format!("{:?}", person(who).0)), "no id of {who} in the receipt");
     }
 }
