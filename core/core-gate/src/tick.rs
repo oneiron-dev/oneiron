@@ -213,6 +213,13 @@ pub(crate) fn tick_until(gate: &mut Gate, times: Times, core_jobs: &[CoreJob], s
 
 fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob], stop_after: Option<&'static [u8]>) -> TickReport {
     let mut report = TickReport::default();
+    // Vault's end row first (VA4): a vault that is deleted, gone or erased, or whose end row does not
+    // read, runs no step of ordinary background work; the report says why. While an end waits or
+    // is held the vault still serves, so the end's own due row fires.
+    if let Err(r) = core_vault::end::read_end(&gate.store.snapshot()).and_then(|end| core_vault::end::serves(end.as_ref())) {
+        report.refused.push(r);
+        return report;
+    }
     let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false };
     // Secret's pending deposits are settled first (card T27): no row is written and no step is spent.
     if let Err(r) = deposits::sweep(gate) {

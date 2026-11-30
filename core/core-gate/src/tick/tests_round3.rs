@@ -120,3 +120,26 @@ fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
     assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting), "another copy settles nothing");
     assert_eq!(other.folded.people.person_of_key(&new_key), None);
 }
+
+/// VA4: the tick asks Vault's end row before any step. While an end waits the vault still serves
+/// and the tick runs; once the vault is deleted the tick runs no step and says why.
+#[test]
+fn va4_a_deleted_vault_runs_no_step_of_the_tick_and_a_waiting_one_still_does() {
+    use core_vault::end::{EndAct, ask, land as end_lands};
+    let mut g = start_c();
+    let asked = ask(&g.store.snapshot(), EndAct::Delete, Moment(50)).expect("the end is asked");
+    let c = CoreCommit::new(&g, VERB_TICK, b"the end asked").batch(asked);
+    land(&mut g, c, at(10)).expect("the ask lands");
+    let waiting = g.tick(at(20), TickBudget::default());
+    assert!(waiting.refused.iter().all(|r| r.word != core_vault::words::DELETED), "{:?}", waiting.refused);
+    assert!(!waiting.receipts.is_empty(), "a vault whose end waits still does its owed work");
+
+    let deleted = end_lands(&g.store.snapshot(), Moment(60)).expect("the wait is over");
+    let c = CoreCommit::new(&g, VERB_TICK, b"the end landed").batch(deleted);
+    land(&mut g, c, at(60)).expect("the end lands");
+    let seq = g.seq();
+    let report = g.tick(at(70), TickBudget::default());
+    assert_eq!(report.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![core_vault::words::DELETED]);
+    assert!(report.receipts.is_empty() && report.drained == 0);
+    assert_eq!(g.seq(), seq, "nothing was committed");
+}

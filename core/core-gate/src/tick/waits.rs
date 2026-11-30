@@ -55,10 +55,11 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     let mut batch = Batch::new();
     let mut woke = 0;
     let mut whole = true;
-    // Run's `waking` is the one filter: it wakes a wait only on a change that landed after the
-    // commit the park was judged on (the wait row keeps it), so a row written before the try parked
-    // on it (a job's held act: the hold's commit, then the park) is not its release.
-    for (try_id, signal) in core_run::waking(&view, &entries, pass.now()) {
+    // Run's `waking_by_commit` is the one filter: it wakes a wait only on a change that landed after
+    // the commit that wrote the wait's own row, read from the Store's whole view. A row written
+    // before the try parked on it (a job's held act: the hold's commit, then the park) is not its
+    // release, also when the park lies beyond a capped page of the feed.
+    for (try_id, signal) in core_run::waking_by_commit(&view, &entries, pass.now()) {
         if !pass.take() {
             whole = false;
             break;
