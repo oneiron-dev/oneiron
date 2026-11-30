@@ -55,6 +55,7 @@ pub(crate) fn signed() -> Signed {
         adopted_by_to: None,
         left_by_from: None,
         cancel_taken_by_to: None,
+        picked_by_to: None,
     };
     let left = HandOverRecord { left_by_from: sign(&ka, PURPOSE_OFFER_LEFT, &id.to_stored()), ..sealed.clone() };
     let adopted = HandOverRecord { state: HomeState::HomeIsB, adopted_by_to: sign(&kb, PURPOSE_ADOPTED, &id.to_stored()), ..left.clone() };

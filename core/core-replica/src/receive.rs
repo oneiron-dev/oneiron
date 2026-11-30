@@ -27,7 +27,7 @@ use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::{Lineage, Mark, SealCause};
-use core_memory::{WayIn, index, index_arrived, seal_arrival};
+use core_memory::{Body, WayIn, index, index_arrived, seal_arrival};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View};
@@ -340,13 +340,14 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     let rule = rule_for(kind, &c.key.table, c.merge);
     let mut taken = Taken::unchanged();
     let mut landed = false;
-    match view.get(&c.key) {
+    let held = view.get(&c.key);
+    match &held {
         None => {
             taken.batch = taken.batch.expect(c.key.clone(), Expected::Absent);
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
             landed = true;
         }
-        Some(held) => match merge_arrival(rule, &c.key, &held, &c.row) {
+        Some(held) => match merge_arrival(rule, &c.key, held, &c.row) {
             Ok(Merged::Keep) => {}
             Ok(Merged::Take(row)) => {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
@@ -357,11 +358,12 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
                 ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
                 taken.outcome = Outcome::SetAside;
                 taken.batch = put_aside(view, taken.batch, &c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY);
-                if stands != held {
+                if stands != *held {
                     taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
                     landed = true;
                 }
+                let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed, h));
             }
             // Two copies that do not merge by their own rule (a roster whose roles differ):
@@ -395,7 +397,21 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
     taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
+    let taken = with_vector_node(taken, &c.key, held.as_ref(), landed, h);
     Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
+}
+
+/// A vector entry that lands takes the node of the vector held before it out of the graph of that
+/// vector's space, and owes the fill that links the node of the one that arrived (Memory's move for
+/// an arrived vector, `index::vector_arrived_over`, on values: `held` is the row held before the
+/// landing). Without it an arrived vector of another space leaves its old node in the graph and its
+/// new one unlinked. A machine that keeps no index has no graph.
+fn with_vector_node(mut taken: Taken, key: &RowKey, held: Option<&Row>, landed: bool, h: &Handed<'_>) -> Taken {
+    if landed && key.table == index::TABLE_VECTOR && keeps_index(h.kinds) {
+        let held_space = held.and_then(|r| r.body::<index::VectorEntry>()).map(|v| v.space);
+        taken.batch = taken.batch.and(index::vector_arrived_over(&key.key, held_space));
+    }
+    taken
 }
 
 /// The one door every path that lands an arriving row passes (a row, a row that travels with it, a
@@ -405,16 +421,23 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
 /// hand-over lands only as a later state of the one held, each step proved by its signed word
 /// ([`crate::copies::arriving_handover_holds`]), and no peer's mark removes one either.
 fn may_land(view: &dyn View, key: &RowKey, row: Option<&Row>, h: &Handed<'_>) -> Result<(), Refusal> {
-    if key.table == core_scope::TABLE_ROOM || key.table == core_scope::TABLE_THREAD {
+    if roster_made_here(&key.table) {
         return Err(Refusal::new(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
     }
     if key.table == crate::copies::rows::TABLE_HOME_HANDOVER {
         return match row {
-            Some(r) => crate::copies::arriving_handover_holds(view, key, r, h.machines),
+            Some(r) => crate::copies::arriving_handover_holds(key, r, view.get(key).as_ref(), h.machines),
             None => Err(Refusal::new(words::LOCAL_AUTHORITY, "a record of a hand-over is never removed by a peer's mark")),
         };
     }
     Ok(())
+}
+
+/// A table of rosters (a room's, a private thread's): each machine makes its rows from counted acts,
+/// by Scope's signed fold, so no row of it is taken from a peer, and the compare of two copies
+/// leaves it out (the one list both read).
+pub(crate) fn roster_made_here(table: &Name) -> bool {
+    *table == core_scope::TABLE_ROOM || *table == core_scope::TABLE_THREAD
 }
 
 /// How an arriving row meets the row held under its key, on every path: a record of a hand-over

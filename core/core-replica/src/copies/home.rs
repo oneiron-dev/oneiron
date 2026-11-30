@@ -47,6 +47,7 @@ pub const PURPOSE_HANDOVER_IMAGE: Purpose = Purpose::new("replica.home_handover_
 pub const PURPOSE_WHAT_TRAVELS: Purpose = Purpose::new("replica.what_travels_of_a_row");
 pub const PURPOSE_OFFER_LEFT: Purpose = Purpose::new("replica.home_handover_left");
 pub const PURPOSE_CANCEL_TAKEN: Purpose = Purpose::new("replica.home_handover_cancel_taken");
+pub const PURPOSE_PICKED: Purpose = Purpose::new("replica.home_picked");
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -67,11 +68,15 @@ pub trait OpenSealedHere {
 
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
 /// not know), not one of the kinds the Gate hands in as written here for this machine alone
-/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), and not a record
-/// of a hand-over, which each side writes at its own moment. No kind is left out by name here: a
-/// receipt of an act travels and is compared.
+/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), not a record
+/// of a hand-over, which each side writes at its own moment, and not a roster, which each machine
+/// makes from counted acts and the receive never takes as a row (`receive::roster_made_here`). No
+/// other kind is left out by name here: a receipt of an act travels and is compared.
 fn compared(kinds: &[KindDecl], local: &[Name], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && !local.contains(kind) && key.table != TABLE_HOME_HANDOVER
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels())
+        && !local.contains(kind)
+        && key.table != TABLE_HOME_HANDOVER
+        && !crate::receive::roster_made_here(&key.table)
 }
 
 /// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
@@ -481,6 +486,7 @@ fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage
         adopted_by_to: None,
         left_by_from: None,
         cancel_taken_by_to: None,
+        picked_by_to: None,
     };
     let draft = handover_draft(&record);
     let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -671,10 +677,15 @@ fn proved_steps(machines: &MachinePart, r: &HandOverRecord) -> Result<Vec<(HomeS
         return unproved("its id is not the one its two machines and its moment give");
     }
     // A pick while the old home was away: Machine's signed act of the pick is folded into Machine's
-    // part, which then names the picked machine as the home.
+    // part, which then names the picked machine as the home; and the picked machine's signed word
+    // binds the pick's two machines, its moment and the compare it stands on.
     if r.state == HomeState::HomeIsBAndAByItsOwnCopy {
-        if machines.home() != Some(r.to) || r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() {
+        let others = r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() || r.left_by_from.is_some() || r.cancel_taken_by_to.is_some();
+        if machines.home() != Some(r.to) || others {
             return unproved("a pick that Machine's part does not name as the home");
+        }
+        if !r.picked_by_to.as_ref().is_some_and(|s| signed_by(machines, r.to, PURPOSE_PICKED, &pick_statement(r.id, r.compare), s)) {
+            return unproved("a pick without the picked machine's signed word on its machines, its moment and its compare");
         }
         return Ok(vec![(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)]);
     }
@@ -723,13 +734,17 @@ fn same_hand_over(a: &HandOverRecord, b: &HandOverRecord) -> bool {
 /// one at the same step is refused; a proved one that has gone less far changes nothing.
 /// Several steps at once are taken (a peer sends the row as it stands, not each version it had),
 /// but only when each of them is proved.
-pub(crate) fn arriving_handover_holds(view: &dyn View, key: &RowKey, row: &Row, machines: &MachinePart) -> Result<(), Refusal> {
+/// `held` is the row this store holds under `key`, read by the receive: the judgement takes values.
+pub(crate) fn arriving_handover_holds(key: &RowKey, row: &Row, held: Option<&Row>, machines: &MachinePart) -> Result<(), Refusal> {
     let unread = || refuse(words::HANDOVER_STATE, "a record of a hand-over that arrives does not read");
     let arriving = row.read_in_form::<HandOverRecord>().map_err(|_| unread())?;
     if *key != handover_key(arriving.id) {
         return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives under the key of another"));
     }
-    let Some(here) = held(view, arriving.id).transpose()? else {
+    let here = held
+        .map(|r| r.read_in_form::<HandOverRecord>().map_err(|_| refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read")))
+        .transpose()?;
+    let Some(here) = here else {
         return proved_steps(machines, &arriving).map(|_| ());
     };
     if here == arriving {
@@ -768,7 +783,21 @@ pub(crate) fn handover_that_stands(key: &RowKey, held: &Row, arriving: &Row) -> 
 /// picked copy keeps: an older record, though signed, is refused. What the old home wrote after that stays on it and joins when the two meet
 /// (RP-14). Until they meet, both act as home (step 3, choice 16); the pick itself is Machine's
 /// signed act.
-pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
+/// What the picked machine signs of a pick: its id (the two machines and the moment) and the compare.
+fn pick_statement(id: Id, compare: Id) -> Vec<u8> {
+    [id.to_stored(), compare.to_stored()].concat()
+}
+
+/// The picked machine signs the pick with `key`, its own: the record is taken by another copy only
+/// with that word ([`proved_steps`]).
+pub fn pick_another(
+    view: &dyn WholeView,
+    facts: &HandOverOnCompare<'_>,
+    unreachable: MachineId,
+    now: Moment,
+    keystore: &Keystore,
+    key: &KeyHandle,
+) -> Result<(HandOverRecord, Batch), Refusal> {
     if facts.machines.home() != Some(unreachable) {
         return Err(refuse(words::NOT_THE_HOME, "the machine that cannot be reached is not the home machine"));
     }
@@ -790,7 +819,13 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreach
         adopted_by_to: None,
         left_by_from: None,
         cancel_taken_by_to: None,
+        picked_by_to: None,
     };
+    let picked = keystore
+        .sign(key, PURPOSE_PICKED, &pick_statement(record.id, record.compare))
+        .filter(|s| signed_by(facts.machines, facts.to, PURPOSE_PICKED, &pick_statement(record.id, record.compare), s))
+        .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the picked machine's key is not here"))?;
+    let record = HandOverRecord { picked_by_to: Some(picked), ..record };
     let draft = handover_draft(&record);
     Ok((record.clone(), Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft)))
 }
