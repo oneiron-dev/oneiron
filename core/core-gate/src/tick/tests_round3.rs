@@ -254,3 +254,51 @@ fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_
     assert_eq!(work.latest().map(|t| t.id), Some(first_try), "no further try was made");
     assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1);
 }
+
+const WANTED_ONCE: Name = Name::new("trial.wanted_once");
+
+fn wanted_once_decl() -> core_decls::schedule::JobDecl {
+    use core_decls::schedule::{JobDecl, RunsOn, When};
+    JobDecl { runs_on: RunsOn::HomeMachine, ..JobDecl::new(WANTED_ONCE, When::Deadline).may_be_taken_again() }
+}
+
+fn wanted_once_move(_: &mut Gate, _: &core_schedule::DueItem, _: Times) -> Result<due::CoreMove, Refusal> {
+    Ok(due::CoreMove::default())
+}
+
+const WANTED_ONCE_JOBS: &[CoreJob] =
+    &[CoreJob { job: WANTED_ONCE, what: "the test's job wanted once in the vault", declare: Some(wanted_once_decl), taken_again: true, run: wanted_once_move }];
+
+/// Card T13: "a job wanted once always has its machine: the machine that made the vault is the home
+/// until the home moves". In a rooted vault where no home was picked, the machine that made the
+/// vault is the home in force: it claims a job wanted once at the tick and runs it to its end. A
+/// Gate that stands as any other machine is not the home, and the tick's one answer says so.
+#[test]
+fn t13_with_no_home_picked_the_machine_that_made_the_vault_claims_a_job_wanted_once() {
+    let mut g = start_a();
+    let me = g.machine;
+    assert!(g.folded.machine.home_pick().is_none(), "no home was picked");
+    assert!(due::home_in_force(&g, &g.store.snapshot()), "the machine that made the vault is the home in force");
+    g.machine = Id::of(PURPOSE_TICK, &[b"a machine that is not the home"]);
+    assert!(!due::home_in_force(&g, &g.store.snapshot()), "no other machine is");
+    g.machine = me;
+
+    let mut report = TickReport::default();
+    let pass = Pass { times: at(2_000), budget: usize::MAX, used: 0, core_jobs: WANTED_ONCE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let subject = Id::of(PURPOSE_TICK, &[b"work wanted once"]);
+    let armed = due::arm_once(&g, &pass, &WANTED_ONCE, subject, Moment(2_100)).expect("the job arms").expect("it was not armed before");
+    let c = CoreCommit::new(&g, VERB_TICK, b"a job wanted once").batch(armed);
+    land(&mut g, c, at(2_000)).expect("the due row lands");
+    let item = core_schedule::due(&g.store.snapshot(), Moment(u64::MAX), &core_schedule::ThisCopy { id: g.copy.storage, joined: g.copy.joined })
+        .into_iter()
+        .find(|d| d.key.job == WANTED_ONCE)
+        .expect("the due row of the job");
+    let work = core_run::work_of_due(&item);
+    assert!(core_run::read_work(&g.store.snapshot(), work).is_none(), "nothing is claimed before it is due");
+
+    let report = tick_with(&mut g, at(2_200), TickBudget::default(), WANTED_ONCE_JOBS);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let view = g.store.snapshot();
+    let tr = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)).expect("the home claimed it");
+    assert_eq!((tr.machine(), tr.closed_as()), (core_machine::MachineId(me), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done))));
+}
