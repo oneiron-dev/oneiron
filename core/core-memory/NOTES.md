@@ -1,6 +1,6 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.32 s | `cargo test -p core-memory`: 4.26 s | 7,910 lines of Rust (4,752 of code, 3,158 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.32 s | `cargo test -p core-memory`: 4.26 s | 7,973 lines of Rust (4,782 of code, 3,191 of tests)
 
 ## Core wave, first run: the join with Scope's reader rule, the sealed reader scope, the erase taken in one commit
 
@@ -16,6 +16,7 @@ One line per point: `id | kind | weight | one line`. Cards are named by their id
 - cw-8 | CROSS-NOTION | light | The vector scan calls `leaf_analyzer::distance::cosine_similarity` (one cosine in the workspace; `f32`) in place of Memory's own `f64` loop. Memory is the first core crate that names a leaf. The old graph kernel (`crates/oneiron/src/hnsw/`) is not ported: the scan stays exact (TRIAL[memory-index-3]).
 - cw-9 | DOCS-DIFFER | light | Card T11, "a read's answer is not kept": Memory keeps none. No table of Memory holds the answer of a read; the index rows are made from stored rows and go in the erase's first commit.
 - cw-10 | ORDER | heavy | Row bodies are still positional, and the place that decides it is one file now: `stored.rs` (`draft`, `bytes`, `Body::body`); every body of Memory is written and read through it. The move to the stored form is two lines there. It waits for the decoders outside this crate (the Gate's view and commit check, Replica, People, the notes pack, and the seam's `entity_draft` and `read_entity`), which read Memory's bodies by hand: they call `Body::body` first, then the encoding changes. Tried: every body type round-trips through `core_rows::form`; a record's body is 98 bytes there against 40, a lineage 240 against 91. `index::entry_of` is public for the first such join. Key material (`shapes::key_bytes`, the partition key and the sources' id in `index/words.rs`) still names `postcard` directly: 4 places.
+- cw-12 | SILENT | medium | PORT of the old marker token's rule (`crates/oneiron/src/store/pending_embedding.rs`): the trial bound a vector to its text and row, not to the embedding space, so a vector made by an older model was kept and scored for good. Now an entry carries `space` (`Embedder::space`), a fill by another space replaces it, and `index::owe_vectors_again` is the move of a change of space. Not built: the scan cannot yet leave out vectors of another space (the search's `Query` names none), and the old space is not served until the backfill is whole (ME29).
 - cw-11 | FAULT | light | Found while testing: a mark's row holds the table name `memory.record`, so a test that looks for erased words in what an erase leaves must not look for a word inside a table's name.
 
 ### Where a stopwatch or a counter of the engine will hang (none is built)
@@ -24,7 +25,7 @@ One line per point: `id | kind | weight | one line`. Cards are named by their id
 - `read::plain_search` (through `index::search_by`): milliseconds to retrieve, rows scored; `index/words.rs` `corpus`: word documents scanned per search (the cost of having no shared count row).
 - `lineage::reader_admits`: rows asked of the reader rule and rows withheld, per read.
 - `lineage::derived_from`: lineage rows scanned per erase, redaction or retention drop (TRIAL[memory-8]).
-- `index::vector_fill`: seconds per embedding, markers kept for a later tick.
+- `index::vector_fill`: seconds per embedding, markers kept for a later tick; `index::owe_vectors_again`: rows owed per change of space.
 - `moves::erase_taken`: rows reached per erase; `erase_steps::sweep_step_scrubbed`: time from taken to erased here.
 
 
