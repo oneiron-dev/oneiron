@@ -41,7 +41,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_scope::ParentChain;
 use core_secret::PublicKey;
-use core_rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
 use core_vault::life::RootState;
 use core_vault::log::{self, Arrival, Verdict};
 use core_vault::part::KIND_FIRST_ACT;
@@ -1119,7 +1119,7 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// line of its audience. People, Grant and Setting sit above Scope, so the Gate hands what it
 /// proved of the mover at this act as values: whom the signer proves (People's one answer), their
 /// standing in the vault (Grant's), and the counted acts of Scope the act was written after.
-// TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place); `erased` is never handed, since People's part does not say which act erased a person. Scope gives no rows from `Rosters`, so the fold writes no roster row: the body's rows stay the view.
+// TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place, which Scope now names: `Rosters::room_place_of`); `erased` is never handed (`core_scope::acts::erasure_in` names the person; People's part does not say which act erased a person).
 fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_scope::acts::Mover;
     use core_scope::{ActorKind, VaultStanding};
@@ -1231,32 +1231,13 @@ fn views(view: &dyn View, before: &Folded, after: &Folded, cx: &FoldContext<'_>,
         batch = batch.and(people_rows(view, before, after));
     }
     if before.scope != after.scope {
-        batch = batch.and(scope_rows(view, &after.scope));
+        // Scope's rows of rooms and private threads as the fold holds them (put where a row differs,
+        // deleted where the fold no longer holds it): the body writes no roster row in a rooted vault,
+        // so a room made there is read from these.
+        batch = batch.and(core_scope::acts::rewrite_rows(view, &after.scope));
     }
     if before.owners() != after.owners() || before.rooted != after.rooted {
         batch = batch.and(project_rows(view, after));
-    }
-    batch
-}
-
-/// The rows of Scope's rosters, rewritten from the part: the row of each room and each private
-/// thread that the signed acts made or moved, at the roster's own place, so that a room made in a
-/// rooted vault can be read. A row is put where it differs; each put expects the row as this view saw it.
-// TRIAL[join-scope-rows]: a stand-in for `core_scope::acts::rewrite_rows(view, &Rosters) -> Batch`, which Scope gives next; this function then goes and `views` calls Scope's.
-fn scope_rows(view: &dyn View, rosters: &core_scope::acts::Rosters) -> Batch {
-    let kind_of = |table: &Name| core_scope::kinds().into_iter().find(|k| &k.table == table).map(|k| k.kind);
-    let rooms = rosters.rooms.iter().map(|(id, r)| (core_scope::TABLE_ROOM, *id, *r.place(), r.to_bytes()));
-    let threads = rosters.threads.iter().map(|(id, t)| (core_scope::TABLE_THREAD, *id, *t.place(), t.to_bytes()));
-    let mut batch = Batch::new();
-    for (table, id, place, body) in rooms.chain(threads) {
-        let Some(kind) = kind_of(&table) else { continue };
-        let key = RowKey::by_id(table, id);
-        let expected = match view.get(&key) {
-            Some(row) if row.kind == kind && row.place == place && row.body == body => continue,
-            Some(row) => Expected::Version(row.version()),
-            None => Expected::Absent,
-        };
-        batch = batch.expect(key.clone(), expected).put(Draft { key, kind, place, body });
     }
     batch
 }
@@ -1460,6 +1441,8 @@ mod tests {
         owner: KeyHandle,
         owner_pub: PublicKey,
         recovery: KeyHandle,
+        /// The kit's second key of the recovery root.
+        kit: KeyHandle,
         recovery_pub: PublicKey,
         vault: VaultId,
         acts: Vec<SignedAct>,
@@ -1469,6 +1452,7 @@ mod tests {
         let mut s = Signers { ks: Keystore::in_memory(), seq: BTreeMap::new() };
         let (owner, owner_pub) = s.key();
         let (recovery, recovery_pub) = s.key();
+        let (kit, kit_pub) = s.key();
         let (machine_key, _) = s.key();
         let first = first_person();
         let body = core_vault::start::first_act_body(owner_pub, [3; 32], RootedBy::OwnerKey, Moment(1));
@@ -1482,7 +1466,8 @@ mod tests {
             .ks
             .sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot))
             .expect("the root proves it holds its key");
-        let root = core_people::keys::set_recovery_root(&rows, first, recovery_pub, Some(possession)).expect("recovery root");
+        // Card T24: a recovery root names both of its keys, the authority key and the kit's second key.
+        let root = core_people::keys::set_recovery_root_keys(&rows, first, recovery_pub, Some(kit_pub), Some(possession)).expect("recovery root");
         let profile = core_machine::pairing::first_machine_draft(&s.ks, &machine_key, vault, first, MachineClass::Yours)
             .expect("the machine signs its identity");
         let grants = grant_payload(&FirstGrants { first_person: first, defaults: vec![], build_table: [9; 32] });
@@ -1499,7 +1484,19 @@ mod tests {
             let act = s.sign(&owner, vault, kind, payload, vec![parent]);
             acts.push(act);
         }
-        StartA { s, owner, owner_pub, recovery, recovery_pub, vault, acts }
+        StartA { s, owner, owner_pub, recovery, recovery_pub, kit, vault, acts }
+    }
+
+    /// An act signed AS THE KIT (card T24): the recovery root's authority key signs the frame, and
+    /// the kit's second key signs beside it. The authority key alone is the box's and opens a hold only.
+    fn as_the_kit(a: &mut StartA, kind: Name, payload: Vec<u8>, mut parents: Vec<ActId>) -> SignedAct {
+        let seq = a.s.seq.entry(a.recovery_pub).or_insert(0);
+        *seq += 1;
+        parents.sort();
+        let mut body = ActBody { vault: Some(a.vault), kind, payload, signer: a.recovery_pub, seq: *seq, parents, at: Moment(10 + *seq) };
+        let second = a.s.ks.sign(&a.kit, people_acts::PURPOSE_KIT_SECOND, &people_acts::kit_message(&body, &body.payload)).expect("the kit signs");
+        people_acts::kit_add_second(&mut body, &second);
+        SignedAct::sign(body, &a.s.ks, &a.recovery).expect("the keystore signs")
     }
 
     /// After start A: the Owner admits a second person, gives them `memory.read`, and enrols a
@@ -1808,7 +1805,9 @@ mod tests {
         // The owner's ruling of 1 Dec 2026 (card T2): the holder of the root always stays. Start A's
         // owner key is the root, so the fold itself counts its removal for nothing.
         let drop_owner_key = a.s.sign(&a.owner, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads);
-        let drop_root = a.s.sign(&a.recovery, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.recovery_pub }), vec![drop_owner_key.id()]);
+        // Card T24: the recovery root's removal is signed as the kit; its authority key alone is the box's.
+        let root_removal = bytes(&KeyRemoval { person: first, key: a.recovery_pub });
+        let drop_root = as_the_kit(&mut a, KIND_KEY_REMOVED, root_removal.clone(), vec![drop_owner_key.id()]);
         let read = m.read();
         let steps = fold_run(&read, &[drop_owner_key.clone(), drop_root]).expect("folds");
         assert_eq!(steps.iter().map(|s| s.outcome).collect::<Vec<_>>(), vec![FoldOutcome::Refused, FoldOutcome::Counted]);
@@ -1819,7 +1818,7 @@ mod tests {
         // On this machine only the recovery root removes itself: the fold counts it, the check
         // refuses it, and the removed key stands no more (VA-11).
         a.s.seq.insert(a.recovery_pub, 0);
-        let drop_root_alone = a.s.next(&m, &a.recovery, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.recovery_pub }));
+        let drop_root_alone = as_the_kit(&mut a, KIND_KEY_REMOVED, root_removal, log::heads(&m.view()));
         assert_eq!(m.take(&drop_root_alone), FoldOutcome::Counted);
         assert_eq!(log::verdict(&m.view(), &drop_root_alone.id()), Some(Verdict::Proved), "an end that counts is proved");
         assert_eq!(check_ways_remain(&read.folded, &m.folded).err().map(|r| r.word), Some(core_people::words::RECOVERY_ROOT_MISSING));

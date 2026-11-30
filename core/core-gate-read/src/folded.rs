@@ -227,6 +227,8 @@ impl Folded {
         // Rows of Grant that do not read give nothing (GR-1); Grant names them, the fold drops them.
         f.grant = core_grant::rows::part_from_rows(view).0;
         f.setting = SettingPart::from_rows(view);
+        // Scope's rooms and private threads, each row read strictly under its own id.
+        f.scope = core_scope::acts::Rosters::from_rows(view)?;
         // TRIAL[join-t26-one-name]: this form names the one machine by the copy's storage id, as the trial did; it stays only until `open` and `bring_in` call `at_open_of_key` with the signing key the keystore holds.
         f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
         f.store_seq = view.seq();
