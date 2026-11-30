@@ -3,6 +3,7 @@
 
 mod second;
 mod settled;
+mod hold_binding;
 mod way_back;
 
 use crate::acts::*;
@@ -50,11 +51,14 @@ struct World {
     nonce: u8,
     /// The kit's second key of each recovery root, by the root's authority key.
     kits: std::collections::BTreeMap<PublicKey, KeyHandle>,
+    /// The parents that [`World::sign`] gives every act: none, or the end of a landing whose
+    /// enrolment and removals are signed next.
+    after: Vec<core_vault::ActId>,
 }
 
 impl World {
     fn new() -> World {
-        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0, kits: Default::default() }
+        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0, kits: Default::default(), after: vec![] }
     }
     fn key(&mut self) -> (KeyHandle, PublicKey) {
         let h = self.ks.generate();
@@ -62,9 +66,12 @@ impl World {
         (h, k)
     }
     fn sign(&mut self, h: &KeyHandle, draft: ActDraft, at: u64) -> SignedAct {
+        self.sign_after(h, draft, self.after.clone(), at)
+    }
+    fn sign_after(&mut self, h: &KeyHandle, draft: ActDraft, parents: Vec<core_vault::ActId>, at: u64) -> SignedAct {
         self.seq += 1;
         let signer = self.ks.public(h).unwrap();
-        SignedAct::sign(draft.body(Some(self.vault), signer, self.seq, vec![], Moment(at)), &self.ks, h).unwrap()
+        SignedAct::sign(draft.body(Some(self.vault), signer, self.seq, parents, Moment(at)), &self.ks, h).unwrap()
     }
     /// Signs as the printed kit: the recovery root's authority key `h`, with the seed's second
     /// signature after the payload.
@@ -123,8 +130,9 @@ impl Vault {
         let part = part_from_rows(&store.snapshot());
         Vault { w: World::new(), store, wh, part, rooting: Rooting::None, first }
     }
+    /// The strictest values, with the machine `here` at the vault's root.
     fn handed(&self) -> Handed {
-        Handed::new(self.rooting, Moment(0))
+        Handed { root_machine: Some(machine("here")), ..Handed::new(self.rooting, Moment(0)) }
     }
     fn as_owner(&self) -> Handed {
         Handed { person_is_owner: true, ..self.handed() }
@@ -142,9 +150,12 @@ impl Vault {
     fn settle(&mut self, by: &KeyHandle, hold: core_vault::ActId, at: u64, h: &Handed) -> Result<usize, Refusal> {
         let h = Handed { signer_machine: Some(machine("here")), ..*h };
         let acts = settle_hold(&self.part, hold, Moment(at))?;
+        // The end first; each act of its landing names the end among its parents.
+        let mut end = None;
         for d in &acts {
-            let act = self.w.sign(by, d.clone(), at);
+            let act = self.w.sign_after(by, d.clone(), end.into_iter().collect(), at);
             fold_act(&mut self.part, &act, &h)?;
+            end = end.or(Some(act.id()));
         }
         Ok(acts.len())
     }

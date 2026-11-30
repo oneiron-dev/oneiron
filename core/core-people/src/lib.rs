@@ -118,6 +118,10 @@ pub struct PeoplePart {
     first_admission: Option<acts::FirstAdmission>,
     /// Per key: the act that bound it to its person ([`PeoplePart::spoke_at`]).
     bound_acts: BTreeMap<PublicKey, ActId>,
+    /// Per person: every act that put them out, by which Scope's rosters erased their lines
+    /// ([`PeoplePart::erased_before`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    put_out_acts: BTreeMap<PersonId, BTreeSet<ActId>>,
 }
 
 impl PeoplePart {
@@ -298,6 +302,17 @@ impl PeoplePart {
         had_seen(&start, parents, ancestry) && end.is_none_or(|end| !ancestry.reaches(&end, act))
     }
 
+    /// The acts that put `person` out, by which Scope's rosters erased their lines, in id order.
+    pub fn erased_by(&self, person: &PersonId) -> Vec<ActId> {
+        self.put_out_acts.get(person).map(|s| s.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// True when an act with these parents was written after an act that erased `person`: one
+    /// that put them out is among the parents or their ancestors. Scope's `erased` value.
+    pub fn erased_before(&self, person: &PersonId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        self.put_out_acts.get(person).is_some_and(|s| s.iter().any(|id| had_seen(id, parents, ancestry)))
+    }
+
     /// Whether an invitee's accept has spent this invitation.
     pub fn invitation_spent(&self, invitation: &InvitationId) -> bool {
         self.accepted.contains(invitation)
@@ -323,6 +338,11 @@ impl PeoplePart {
                 false if entry.1.is_none() => entry.1 = Some(act),
                 _ => {}
             }
+        }
+        // The act that put each person out: Scope erases their lines by it.
+        let out: Vec<PersonId> = self.persons.iter().filter(|(p, (_, s))| *s == Standing::Out && before.is_in(p)).map(|(p, _)| *p).collect();
+        for person in out {
+            self.put_out_acts.entry(person).or_default().insert(act);
         }
         // The act that bound each key: its enrolment, or on our host the person's own binding.
         let bound: Vec<PublicKey> = self.keys.keys().filter(|k| !before.keys.contains_key(k)).copied().collect();

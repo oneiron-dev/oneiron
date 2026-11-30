@@ -370,7 +370,9 @@ fn landed_hold() -> (Vault, KeyHandle, ActDraft, ActDraft) {
     let mut acts = settle_hold(&v.part, hold, Moment(1_100)).unwrap();
     let (mh, _) = v.w.key();
     let here = Handed { now: Moment(1_100), signer_machine: Some(machine("here")), ..v.as_owner() };
-    v.fold(&mh, acts.remove(0), &here).unwrap();
+    let end = v.fold(&mh, acts.remove(0), &here).unwrap().id();
+    // The enrolment and the removal name their own end among their parents.
+    v.w.after = vec![end];
     let removal = acts.remove(1);
     (v, mh, acts.remove(0), removal)
 }

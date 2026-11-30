@@ -212,6 +212,10 @@ pub struct Handed {
     /// Setting's: the recovery wait in force at the act's parents ([`RECOVERY_WAIT`]), any length
     /// in milliseconds. A hold's end is its stamp plus this; with `None` no hold counts.
     pub recovery_wait: Option<u64>,
+    /// Vault's and Machine's: the machine at the vault's root at the act's parents, by its id. A
+    /// hold counts only when the machine it names to settle it is this one; with `None` no hold
+    /// counts (card T24).
+    pub root_machine: Option<Id>,
     /// This machine's own clock. People's fold no longer reads it: a landing is judged by its own
     /// stamp, from the log, the same on every machine (card T24).
     pub now: Moment,
@@ -236,6 +240,7 @@ impl Handed {
             signer_is_machine: false,
             signer_machine: None,
             recovery_wait: None,
+            root_machine: None,
             now,
         }
     }
@@ -479,6 +484,10 @@ pub struct HoldRecord {
     /// Every request to cancel that counted, whenever it arrived: a set, so two machines that fold
     /// a request and the end in either order hold the same record.
     pub requests: BTreeSet<ActId>,
+    /// The id of the hold's one end, once it is folded. A landing's enrolment and each of its
+    /// removals name this act among their parents: that is the link to their own end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<ActId>,
 }
 
 impl HoldRecord {
@@ -751,10 +760,17 @@ enum Voucher {
     LandedHold { owner_grade: bool },
 }
 
-/// The landed hold of `person` that the signing machine settled and that `fits`: what lets the
-/// settling machine write a landing's enrolment and removals as acts of their own.
-fn landed_by_signer<'a>(p: &'a PeoplePart, h: &Handed, person: &PersonId, fits: impl Fn(&HoldRecord) -> bool) -> Option<&'a HoldRecord> {
-    p.holds.values().find(|hold| hold.state == WayBackState::Landed && hold.person == *person && h.signer_machine == Some(hold.settles) && fits(hold))
+/// The landed hold of `person` that the signing machine settled, whose end is a parent of `act`,
+/// and that `fits`: what lets the settling machine write a landing's enrolment and removals as
+/// acts of their own. Each such act is bound to its own end: it names that end among its parents.
+fn landed_by_signer<'a>(p: &'a PeoplePart, act: &SignedAct, h: &Handed, person: &PersonId, fits: impl Fn(&HoldRecord) -> bool) -> Option<&'a HoldRecord> {
+    p.holds.values().find(|hold| {
+        hold.state == WayBackState::Landed
+            && hold.person == *person
+            && h.signer_machine == Some(hold.settles)
+            && hold.ended_by.is_some_and(|end| act.body.parents.contains(&end))
+            && fits(hold)
+    })
 }
 
 fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKey, h: &Handed) -> Result<Voucher, Refusal> {
@@ -767,7 +783,7 @@ fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKe
     }
     // Before our host's own rule: on a hosted vault the settling machine IS our host, and what a
     // landed hold names is the one thing it enrols for an Owner who has held a key (VA-7 stands).
-    if landed_by_signer(p, h, person, |hold| hold.new_key == *key).is_some() {
+    if landed_by_signer(p, act, h, person, |hold| hold.new_key == *key).is_some() {
         let owner_grade = p.recovery_roots.get(person).and_then(|r| p.roster.get(r)).is_some_and(|r| r.owner_grade);
         return Ok(Voucher::LandedHold { owner_grade });
     }
@@ -823,7 +839,7 @@ fn key_enrolled(p: &mut PeoplePart, act: &SignedAct, e: KeyEnrolment, h: &Handed
             (!hosted, r.owner_grade, false)
         }
         Voucher::LandedHold { owner_grade } => {
-            if !landed_by_signer(p, h, &e.person, |hold| hold.new_key == e.key && hold.class == e.class).is_some() {
+            if !landed_by_signer(p, act, h, &e.person, |hold| hold.new_key == e.key && hold.class == e.class).is_some() {
                 return refuse(words::BAD_PAYLOAD, "a landing enrols the key in the class its hold names");
             }
             (true, owner_grade, false)
@@ -868,7 +884,7 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
     let signer = act.body.signer;
     let signer_rec = p.roster.get(&signer).copied().filter(|x| x.live() && p.is_in(&x.person));
     let held_owner_key = rec.owner_grade && rec.was_bound;
-    let allowed = if signer == r.key || landed_by_signer(p, h, &r.person, |hold| hold.remove.contains(&r.key)).is_some() {
+    let allowed = if signer == r.key || landed_by_signer(p, act, h, &r.person, |hold| hold.remove.contains(&r.key)).is_some() {
         // The key itself; or a removal of a landing, written by the machine that settled the hold
         // as an act of its own: an end as card T2 has it.
         true
@@ -975,6 +991,11 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed
     if w.ends_at != Moment(act.body.at.0.saturating_add(wait)) {
         return refuse(words::WAIT_NOT_IN_FORCE, "the hold's end is its stamp plus the recovery wait in force (the Setting people.recovery_wait_ms)");
     }
+    // Only the machine at the vault's root at the hold's parents settles it; the payload's word
+    // alone proves nothing (card T24).
+    if h.root_machine != Some(w.settles) {
+        return refuse(words::HOLD_NAMES_NO_SETTLER, "the hold names a machine to settle it that is not the machine at the vault's root at its parents");
+    }
     WAY_BACK_LIFE.go(WayBackState::Rooted, WayBackMove::Start, WayBackState::Waiting)?;
     p.holds.insert(
         act.id(),
@@ -988,6 +1009,7 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed
             state: WayBackState::Waiting,
             settles: w.settles,
             requests: BTreeSet::new(),
+            ended_by: None,
         },
     );
     Ok(())
@@ -1038,11 +1060,18 @@ fn way_back_ended(p: &mut PeoplePart, act: &SignedAct, e: WayBackEnd, h: &Handed
             if act.body.at < hold.ends_at {
                 return refuse(words::WAIT_NOT_OVER, "the wait has not ended");
             }
+            // VA-5: a request the end had seen cancels; a landing after it is refused. A request
+            // the end had not seen is too late ([`HoldRecord::too_late`]).
+            if let Some(a) = ancestry {
+                if hold.requests.iter().any(|r| crate::had_seen(r, &act.body.parents, a)) {
+                    return refuse(words::HOLD_NOT_WAITING, "the end had seen a request to cancel: it cancels, it does not land");
+                }
+            }
             require_in(p, &hold.person)?;
             WAY_BACK_LIFE.go(hold.state, WayBackMove::WaitEnds, WayBackState::Landed)?
         }
     };
-    p.holds.insert(e.hold, HoldRecord { state, ..hold });
+    p.holds.insert(e.hold, HoldRecord { state, ended_by: Some(act.id()), ..hold });
     Ok(())
 }
 

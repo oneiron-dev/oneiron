@@ -145,8 +145,13 @@ fn t24_a_landing_counts_only_from_the_settling_machine_and_past_the_end() {
     let h = past(&v);
     assert!(v.fold(&mh, enrol.clone(), &h).is_err());
     assert!(v.fold(&mh, removal.clone(), &h).is_err());
-    v.fold(&mh, landing.clone(), &h).unwrap();
+    let end = v.fold(&mh, landing.clone(), &h).unwrap().id();
     assert_eq!(word(v.fold(&mh, landing, &h)), words::HOLD_NOT_WAITING, "a hold is settled once");
+    // A landing's enrolment and removal that do not name their own end among their parents
+    // count for nothing, from the settling machine too (card T24).
+    assert_eq!(word(v.fold(&mh, enrol.clone(), &h)), words::NO_VOUCHER);
+    assert!(v.fold(&mh, removal.clone(), &h).is_err());
+    v.w.after = vec![end];
     // The end changes no key. The enrolment and the removal are acts of their own, from the
     // settling machine only, and for nothing but what the hold names.
     assert_eq!((v.part.person_of_key(&nk), v.part.person_of_key(&lost)), (None, Some(v.first)));
