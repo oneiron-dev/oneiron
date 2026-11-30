@@ -52,6 +52,8 @@ mod tests_one_name_and_ends;
 mod tests_second_pass;
 #[cfg(test)]
 mod tests_second_run;
+#[cfg(test)]
+mod tests_third_run;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;

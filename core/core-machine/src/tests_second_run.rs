@@ -179,9 +179,9 @@ fn ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phon
     assert_eq!(w.part.device_class(&w.home), Some(DeviceClass::Computer), "omitted: a computer");
     let link = w.show(1, Reach::Vault, None, None);
     let key = w.ks.generate();
-    let mut reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
-    assert_eq!(reply.device, DeviceClass::Computer);
-    reply.device = DeviceClass::Phone;
+    assert_eq!(answer_pin(&w.ks, &key, &link.offer()).unwrap().device, DeviceClass::Computer);
+    // The host says phone inside its signed answer (the class is in the proof of possession).
+    let reply = answer_pin_as(&w.ks, &key, &link.offer(), DeviceClass::Phone).unwrap();
     let redeemed = redeem(&w.store.snapshot(), w.home, &reply).unwrap();
     let owner_key = w.owner_key.clone();
     let paired = w.sign_next(&owner_key, redeemed.acts[0].clone());

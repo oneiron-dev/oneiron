@@ -489,9 +489,9 @@ fn paired(p: &mut MachinePart, act: &Seen<'_>, x: Paired, h: &Handed<'_>) -> Res
     if !p.is_in(&x.admitted_on) {
         return refuse(words::THIS_MACHINE_NOT_IN, "the machine that showed the link is not in the vault");
     }
-    let message = pairing::pairing_message(&x.link, &x.challenge, &x.pin_print, &x.key);
+    let message = pairing::pairing_message(&x.link, &x.challenge, &x.pin_print, &x.key, x.device);
     if !core_secret::verify(&x.key, pairing::PURPOSE_PAIRING_POSSESSION, &message, &x.possession) {
-        return refuse(words::BAD_POSSESSION, "the joining machine did not prove its key over this link's challenge and pin");
+        return refuse(words::BAD_POSSESSION, "the joining machine did not prove its key over this link's challenge, pin and device class");
     }
     let id = require_new_key(p, &x.key, h)?;
     MACHINE_LIFE.go(MachineState::New, MachineMove::Pair, MachineState::Paired)?;

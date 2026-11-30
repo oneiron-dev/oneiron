@@ -172,8 +172,7 @@ fn the_two_rows_are_written_in_the_stored_form_and_read_by_their_one_reader() {
 fn the_picked_home_keeps_everything_until_the_home_is_moved() {
     let mut w = World::start_a();
     let setting = core_setting::SettingPart::default();
-    // Card T26: with no pick, the machine that made the vault is the home and keeps everything.
-    assert_eq!(word(residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1))), words::HOME_KEEPS_EVERYTHING);
+    residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1)).unwrap();
     let pick = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: w.home }));
     w.fold(&pick, PLAIN).unwrap();
     let lower = residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1));

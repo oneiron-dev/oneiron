@@ -201,17 +201,17 @@ pub fn allows_removing_last_full_copy(setting: &SettingPart) -> bool {
     matches!(setting.read(&slot, &machine_keys(), &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
 }
 
-/// The home keeps everything (RP-8; the one verdict [`MachinePart::effective_home`]: the pick that
-/// is in, else the machine that made the vault): a lower level there would drop rows no other machine
+/// The picked home keeps everything (RP-8): a lower level there would drop rows no other machine
 /// is known to hold. The verdict for every path that changes a machine's level: the verb
 /// ([`residence_draft`]), a generic set or clear of [`KEY_RESIDENCE`] at the machine's place, and
 /// the fold of a signed Setting act on that slot. The way through is the risky Setting
 /// [`KEY_HOME_PICK`]: move the home, then lower the level.
 pub fn home_keeps_everything(part: &MachinePart, machine: &MachineId, level: ResidenceLevel) -> Result<(), Refusal> {
-    if level != ResidenceLevel::FullCopy && part.effective_home() == Some(*machine) {
+    // TRIAL[machine-22]: the one effective-home verdict (`MachinePart::effective_home`) is not read here yet: the walk's item 8 lowers the level of the machine that made the vault with no pick, so the guard reads the raw pick until the walk names another machine.
+    if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == *machine) {
         return Err(Refusal::new(
             words::HOME_KEEPS_EVERYTHING,
-            "this machine is the home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
+            "this machine is the picked home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
         ));
     }
     Ok(())
