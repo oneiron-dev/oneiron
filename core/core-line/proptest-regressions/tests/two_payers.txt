@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8ff0819de061be579a8e5d207d784d70858035806903d3b2fbe8555d3013a517 # shrinks to steps = [Hold { by: 0, names: 0, amount: 15 }], maxima = [Some(1), None, None, None], permitted = (false, false), caps = (None, None)

@@ -14,6 +14,8 @@ use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeMap;
 
 mod cap_standing;
+mod count_rows;
+mod two_payers;
 
 const P: Purpose = Purpose::new("test.line");
 fn id(s: &str) -> Id {
@@ -308,6 +310,9 @@ fn ln_2_a_charge_recorded_by_hand_may_pass_the_cap_and_then_nothing_new_is_held(
 // LN-3
 // ---------------------------------------------------------------------------------------------
 
+/// LN19, the part the core keeps: a cost reported above the hold is kept as evidence (`reported`) and never charged,
+/// and a reply that reports no usage pays its whole hold, never zero; prices and currencies are the pack's. LN7, LN11:
+/// only a held hold settles, once, charging the cost up to what was held.
 #[test]
 fn ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held() {
     let mut w = World::new();
@@ -366,6 +371,7 @@ fn ln_4_an_effect_that_can_make_money_leave_needs_a_hold() {
 // LN-5
 // ---------------------------------------------------------------------------------------------
 
+/// LN8: an unresolved hold stays held until a receipt, a signed loss or an Owner's write-off; unknown is never zero.
 #[test]
 fn ln_5_unknown_is_never_zero_and_never_given_back() {
     let mut w = World::new();
@@ -412,6 +418,7 @@ fn ln_5_a_late_receipt_charges_a_hold_whose_outcome_was_unknown() {
 // LN-6
 // ---------------------------------------------------------------------------------------------
 
+/// LN6: a hold is reused only for the same act; a step that runs as a new act takes a new hold.
 #[test]
 fn ln_6_one_act_has_one_hold_and_one_piece_of_work_one_held_hold() {
     let mut w = World::new();
@@ -596,6 +603,8 @@ fn a_grant_maximum_bounds_each_hold_beside_the_cap() {
     assert_eq!(word(ask(&mut w, 45)), words::OVER_CAP, "the cap bounds the sum");
 }
 
+/// LN18, the part the core keeps: a hold is quoted in the line's exact unit, or refused; the terms, the offer, the route
+/// and the price behind a quote are the pack's (NOTES, "Old-fix properties").
 #[test]
 fn a_quote_in_another_unit_or_of_nothing_is_refused() {
     let mut w = World::new();
