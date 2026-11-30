@@ -18,6 +18,7 @@ use crate::acts::{
     RecoveryRootSet, SignInSwitch, WAY_BACK_LIFE, WayBackAnswer, WayBackHeld, WayBackMove, WayBackState,
 };
 use crate::{PeoplePart, PersonId, words};
+use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
@@ -67,12 +68,38 @@ pub fn remove_key(part: &PeoplePart, person: PersonId, key: PublicKey) -> Result
     }
 }
 
+/// Reset a person's passkeys: one removal for each passkey they hold, for ONE commit. Each is
+/// signed by a live key of theirs that is no passkey's (PE-10), so the fold judges the signer's
+/// proof again in the commit that removes them; what a removed passkey vouched for by a step-up
+/// ends with it, because the key no longer stands (VA-11).
+pub fn reset_passkeys(part: &PeoplePart, person: PersonId) -> Result<Vec<ActDraft>, Refusal> {
+    person_in(part, &person)?;
+    let live = |r: &crate::acts::KeyRecord| r.person == person && r.class == KeyClass::Passkey && r.state != KeyState::Without;
+    Ok(part.roster.iter().filter(|(_, r)| live(r)).map(|(key, _)| ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person, key: *key })).collect())
+}
+
 /// Set the person's recovery root, signed by a key of theirs (the vault's first owner key does it
-/// in the commit that makes it, PE-8), or by the old root when the kit is issued again.
-pub fn set_recovery_root(part: &PeoplePart, person: PersonId, root: PublicKey, possession: Option<Signature>) -> Result<ActDraft, Refusal> {
+/// in the commit that makes it, PE-8), or by the kit when it is issued again. It names both public
+/// keys of the root (card T24): `root`, the authority key, which the recovery box also holds, and
+/// `anchor`, made from the kit's seed alone.
+pub fn set_recovery_root_keys(
+    part: &PeoplePart,
+    person: PersonId,
+    root: PublicKey,
+    anchor: Option<PublicKey>,
+    possession: Option<Signature>,
+) -> Result<ActDraft, Refusal> {
     person_in(part, &person)?;
     fresh(part, &root)?;
-    Ok(ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person, root, possession }))
+    if let Some(anchor) = &anchor {
+        fresh(part, anchor)?;
+    }
+    Ok(ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person, root, possession, anchor }))
+}
+
+// TRIAL[join-T24-anchor]: the Gate's rooting and its `people.set_recovery_root` hand one key; this form goes when they hand the anchor too.
+pub fn set_recovery_root(part: &PeoplePart, person: PersonId, root: PublicKey, possession: Option<Signature>) -> Result<ActDraft, Refusal> {
+    set_recovery_root_keys(part, person, root, None, possession)
 }
 
 /// "Switch back to web sign-in", signed by an owner key. It speaks for the owner keys it saw: all
@@ -85,8 +112,10 @@ pub fn switch_back_to_sign_in(part: &PeoplePart) -> ActDraft {
 /// What starting the way back in by sign-in gives, and what the Gate must wire around it:
 /// - `act`: signed by the person's recovery root key as the recovery box releases it after the
 ///   sign-in and the recovery PIN; folded at once, it holds the enrolment and the removals;
-/// - `due`: the Gate writes a due row of Schedule at this moment; when it fires, `tick` calls
-///   [`land_way_back`] and appends the landing in one commit (step 3 1.4, "the wait ends");
+/// - `due`: the Gate of the settling machine writes a due row of Schedule at this moment; when it
+///   fires, `tick` calls [`land_way_back`] and appends the landing in one commit (step 3 1.4, "the
+///   wait ends"). At wait 0 `due` is the hold's own stamp and the landing goes into the commit
+///   that opens the hold;
 /// - `ask`: the keys of the person that may cancel (VA-5). The Gate opens a Check-in ask to
 ///   them; an answer "cancel" is the act of [`cancel_way_back`], signed by one of them;
 /// - the data opening at once is Secret's (the box releases the data key's seed at once).
@@ -97,9 +126,27 @@ pub struct WayBackStart {
     pub ask: Vec<PublicKey>,
 }
 
-/// Start the way back in by sign-in and recovery PIN. Refused when the person has no recovery
-/// root: then this way does not exist, and nothing weaker takes its place (VA-4). `wait` is the
-/// owner Setting of the recovery wait (0, 1 h, 24 h by default, or 72 h), handed in.
+/// What the opener of a hold asks for: the new key with its proof of possession, and the lost
+/// keys to remove, as one attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WayBackAsk {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Signature,
+    pub remove: Vec<PublicKey>,
+}
+
+/// Start the way back in by sign-in and recovery PIN: open a hold (card T24). Refused when the
+/// person has no recovery root: then this way does not exist, and nothing weaker takes its place
+/// (VA-4). `now` is the stamp the Gate gives the hold; `wait` is the recovery wait in force at
+/// the hold's parents ([`crate::acts::RECOVERY_WAIT`]); `settles` is the machine whose Gate
+/// makes the hold: only its landing counts.
+pub fn open_hold(part: &PeoplePart, ask: WayBackAsk, now: Moment, wait: u64, settles: Id) -> Result<WayBackStart, Refusal> {
+    hold_start(part, ask, now, wait, Some(settles))
+}
+
+// TRIAL[join-T24-settles]: the Gate's `people.start_way_back` names no settling machine yet; this form goes when it calls `open_hold` with its machine.
 #[allow(clippy::too_many_arguments)]
 pub fn start_way_back_by_sign_in(
     part: &PeoplePart,
@@ -111,6 +158,11 @@ pub fn start_way_back_by_sign_in(
     now: Moment,
     wait: u64,
 ) -> Result<WayBackStart, Refusal> {
+    hold_start(part, WayBackAsk { person, new_key, class, possession, remove }, now, wait, None)
+}
+
+fn hold_start(part: &PeoplePart, ask: WayBackAsk, now: Moment, wait: u64, settles: Option<Id>) -> Result<WayBackStart, Refusal> {
+    let WayBackAsk { person, new_key, class, possession, remove } = ask;
     person_in(part, &person)?;
     if part.recovery_root_of(&person).is_none() {
         return Err(Refusal::new(words::NO_RECOVERY_ROOT, "the person has no recovery root, so there is no way back by sign-in"));
@@ -118,7 +170,7 @@ pub fn start_way_back_by_sign_in(
     fresh(part, &new_key)?;
     WAY_BACK_LIFE.go(WayBackState::Rooted, WayBackMove::Start, WayBackState::Waiting)?;
     let due = Moment(now.0.saturating_add(wait));
-    let act = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person, new_key, class, possession, remove, ends_at: due });
+    let act = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person, new_key, class, possession, remove, ends_at: due, settles });
     let root = part.recovery_root_of(&person);
     let ask = part.keys_of(&person).into_iter().filter(|k| Some(*k) != root).collect();
     Ok(WayBackStart { act, due, ask })
@@ -131,9 +183,13 @@ pub fn cancel_way_back(part: &PeoplePart, hold: ActId) -> Result<ActDraft, Refus
     Ok(ActDraft::of(KIND_WAY_BACK_CANCELLED, &WayBackAnswer { hold }))
 }
 
-/// Land a wait whose end has passed, at `tick` (the machine that fires the due row signs it).
+/// Land a wait whose end has passed, at `tick`: the settling machine signs it, and only while it
+/// holds no cancel (a cancel that reached it is final, VA-5).
 pub fn land_way_back(part: &PeoplePart, hold: ActId, now: Moment) -> Result<ActDraft, Refusal> {
     let h = part.hold(&hold).ok_or_else(|| Refusal::new(words::HOLD_NOT_WAITING, "no such wait"))?;
+    if !h.cancels.is_empty() {
+        return Err(Refusal::new(words::HOLD_NOT_WAITING, "the wait was cancelled; a cancel is final"));
+    }
     if now < h.ends_at {
         return Err(Refusal::new(words::WAIT_NOT_OVER, "the wait has not ended"));
     }

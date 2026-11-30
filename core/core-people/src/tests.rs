@@ -2,6 +2,7 @@
 //! the way back in. The second pass's tests are in [`second`].
 
 mod second;
+mod way_back;
 
 use crate::acts::*;
 use crate::invitation::{self, InvitationId, accept, invite, read_invitation, run_out, withdraw};
@@ -46,11 +47,13 @@ struct World {
     vault: VaultId,
     seq: u64,
     nonce: u8,
+    /// The kit's second key of each recovery root, by the root's authority key.
+    kits: std::collections::BTreeMap<PublicKey, KeyHandle>,
 }
 
 impl World {
     fn new() -> World {
-        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0 }
+        World { ks: Keystore::in_memory(), vault: VaultId::of(&[b"vault"]), seq: 0, nonce: 0, kits: Default::default() }
     }
     fn key(&mut self) -> (KeyHandle, PublicKey) {
         let h = self.ks.generate();
@@ -61,6 +64,28 @@ impl World {
         self.seq += 1;
         let signer = self.ks.public(h).unwrap();
         SignedAct::sign(draft.body(Some(self.vault), signer, self.seq, vec![], Moment(at)), &self.ks, h).unwrap()
+    }
+    /// Signs as the printed kit: the recovery root's authority key `h`, with the seed's second
+    /// signature after the payload.
+    fn sign_kit_on(&mut self, h: &KeyHandle, draft: ActDraft, parents: Vec<core_vault::ActId>, at: u64) -> SignedAct {
+        self.seq += 1;
+        let signer = self.ks.public(h).unwrap();
+        let mut body = draft.body(Some(self.vault), signer, self.seq, parents, Moment(at));
+        let second = self.ks.sign(&self.kits[&signer], PURPOSE_KIT_SECOND, &kit_message(&body, &body.payload)).unwrap();
+        kit_add_second(&mut body, &second);
+        SignedAct::sign(body, &self.ks, h).unwrap()
+    }
+    /// Names a fresh second key in the draft of a recovery root: the starts hand one key until
+    /// the Gate hands both (TRIAL[join-T24-anchor]).
+    fn with_kit(&mut self, d: ActDraft) -> ActDraft {
+        if d.kind != KIND_RECOVERY_ROOT_SET {
+            return d;
+        }
+        let mut set: RecoveryRootSet = postcard::from_bytes(&d.payload).unwrap();
+        let (ah, ak) = self.key();
+        set.anchor = Some(ak);
+        self.kits.insert(set.root, ah);
+        ActDraft::of(KIND_RECOVERY_ROOT_SET, &set)
     }
     fn possession(&self, h: &KeyHandle, person: PersonId, class: KeyClass) -> Signature {
         let key = self.ks.public(h).unwrap();
@@ -111,6 +136,12 @@ impl Vault {
         fold_act(&mut self.part, &act, h)?;
         Ok(act)
     }
+    /// Folds an act of the printed kit whose authority key is `root`.
+    fn fold_kit(&mut self, root: &KeyHandle, draft: ActDraft, h: &Handed) -> Result<SignedAct, Refusal> {
+        let act = self.w.sign_kit_on(root, draft, vec![], h.now.0);
+        fold_act(&mut self.part, &act, h)?;
+        Ok(act)
+    }
     /// Invites a person on `machine("here")`, signs the admission with `inviter_key`, accepts.
     fn invite_and_accept(&mut self, inviter_key: &KeyHandle, inviter: PersonId, kind: PersonKind) -> PersonId {
         let nonce = self.w.next_nonce();
@@ -141,6 +172,7 @@ fn start_a() -> (Vault, KeyHandle, KeyHandle) {
     let h = v.as_owner();
     let rows = std::mem::take(&mut v.part);
     for d in root_self_hosted(&rows, ok, rk, poss).unwrap() {
+        let d = v.w.with_kit(d);
         v.fold(&oh, d, &h).unwrap();
     }
     check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
@@ -172,7 +204,8 @@ fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHa
     let h = v.as_owner();
     v.fold(host, f.enrol, &h).unwrap();
     v.fold(&dh, f.bind, &h).unwrap();
-    v.fold(&dh, f.recovery_root, &h).unwrap();
+    let root = v.w.with_kit(f.recovery_root);
+    v.fold(&dh, root, &h).unwrap();
     check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
     (dh, rh)
 }
@@ -487,7 +520,7 @@ fn va_7_no_staff_override() {
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
     // Our host cannot start the way back in, enrol an owner key, set a recovery root, or admit by the rooting.
-    let held = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss.clone(), remove: vec![], ends_at: Moment(100) });
+    let held = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss.clone(), remove: vec![], ends_at: Moment(100), settles: None });
     assert_eq!(word(v.fold(&hh, held, &h)), words::NO_RECOVERY_ROOT);
     assert_eq!(word(v.fold(&hh, enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap(), &h)), words::HOST_ALONE);
     let (rh, rk) = v.w.key();

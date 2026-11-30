@@ -13,11 +13,11 @@
 use crate::{PeoplePart, PersonId, PersonKind, words};
 use crate::invitation::InvitationId;
 use crate::invitee::InviteeAccepted;
-use core_base::fingerprint::Purpose;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
-use core_vault::{ActBody, ActId, SignedAct, VaultId};
+use core_vault::{ActBody, ActId, Ancestry, SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -33,11 +33,12 @@ pub const KIND_KEY_REMOVED: Name = Name::new("people.key_removed");
 pub const KIND_HUMAN_BINDING: Name = Name::new("people.human_binding");
 /// The recovery root set.
 pub const KIND_RECOVERY_ROOT_SET: Name = Name::new("people.recovery_root_set");
-/// The way back in by sign-in and recovery PIN started: a wait (TRIAL[people-2]).
+/// The way back in by sign-in and recovery PIN started: a wait, kept by the vault (card T24).
 pub const KIND_WAY_BACK_HELD: Name = Name::new("people.way_back_held");
 /// The wait of a way back in cancelled (TRIAL[people-2]).
 pub const KIND_WAY_BACK_CANCELLED: Name = Name::new("people.way_back_cancelled");
-/// The wait of a way back in ended, and what it held landed (TRIAL[people-2], TRIAL[people-12]).
+/// The wait of a way back in ended, and what it held landed: a signed act of the machine that
+/// settles the hold (TRIAL[people-2]; card T24).
 pub const KIND_WAY_BACK_LANDED: Name = Name::new("people.way_back_landed");
 /// "Switch back to web sign-in", made with a key (TRIAL[people-2]).
 pub const KIND_SIGN_IN_SWITCH: Name = Name::new("people.sign_in_switch");
@@ -60,8 +61,93 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_INVITEE_ACCEPTED,
 ];
 
+// CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
+/// The standing of a key of a person: ended by its removal.
+pub const STANDING_KEY: Name = Name::new("people.key_standing");
+/// A person's standing "in": ended when they leave or are removed, and with it every key of theirs.
+pub const STANDING_PERSON_IN: Name = Name::new("people.person_in");
+/// Our host's word for owning, on a vault we host: ended for good by the first owner key's own
+/// binding (card T23; PE-7). An act of our host's that had not seen it is kept as a proposal.
+pub const STANDING_HOST_WORD_FOR_OWNING: Name = Name::new("people.host_word_for_owning");
+
+/// Card T2, the Register's field for People's kinds (the answer of `core_rows::act::FoldRule::ends`):
+/// the standing an act of `kind` ends, or `None`. A cancel of a way back in is no end: the wait is
+/// the time given to object (card T24).
+pub fn ends(kind: &Name) -> Option<Name> {
+    if *kind == KIND_KEY_REMOVED {
+        Some(STANDING_KEY)
+    } else if *kind == KIND_PERSON_PUT_OUT {
+        Some(STANDING_PERSON_IN)
+    } else if *kind == KIND_HUMAN_BINDING {
+        Some(STANDING_HOST_WORD_FOR_OWNING)
+    } else {
+        None
+    }
+}
+
+/// What one act that counted took standing from, as values for the Gate's second pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ended {
+    /// This key no longer stands: removed, replaced as a recovery root, or its person is out.
+    Key(PublicKey),
+    /// This person is no longer in.
+    Person(PersonId),
+    /// Our host's word no longer stands for owning: the vault holds an owner key now.
+    HostWordForOwning,
+}
+
+/// The keys an end of this act would take standing from, read from its payload before it is
+/// proved: the key a removal names; every key of the person a put-out names. The Gate hands them
+/// to `core_vault::end_spares_root`, so that the holder of the root always stays.
+pub fn standing_taken(part: &PeoplePart, act: &SignedAct) -> Vec<PublicKey> {
+    if act.body.kind == KIND_KEY_REMOVED {
+        act.read::<KeyRemoval>().map(|r| vec![r.key]).unwrap_or_default()
+    } else if act.body.kind == KIND_PERSON_PUT_OUT {
+        act.read::<PutOut>().map(|x| part.keys_of(&x.person)).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The immutable proof of the first seal (card T23, Project's rooting): the act by which the
+/// rooting admitted the first person, and the key that signed it, the root AT the rooting. It is
+/// written once, from the log, and a hand-over of the home never changes it (the custody key the
+/// Vault holds now is not it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstAdmission {
+    pub act: ActId,
+    pub root: PublicKey,
+    pub person: PersonId,
+}
+
 /// The purpose under which a new key signs that its holder holds it.
 pub const PURPOSE_KEY_POSSESSION: Purpose = Purpose::new("people.key_possession");
+/// The purpose under which the kit's seed signs an act beside the recovery root's authority key.
+pub const PURPOSE_KIT_SECOND: Purpose = Purpose::new("people.kit_second");
+
+// CHOICE[T24]: the vault keeps the recovery wait. The recovery root's authority key alone (what the box releases) opens a hold and signs nothing else; the kit shows itself by a second signature that only its seed can make.
+/// What the kit's seed signs beside the authority key: the act's frame and its payload, `what`,
+/// as it is before the second signature is added.
+pub fn kit_message(body: &ActBody, what: &[u8]) -> Vec<u8> {
+    postcard::to_allocvec(&(body.vault, &body.kind, body.signer, body.seq, &body.parents, body.at, what)).expect("a kit statement encodes")
+}
+
+/// Adds the kit's second signature (over [`kit_message`] of the body as it stands) after the
+/// payload, before the authority key signs the frame. The payload still reads as its kind's form.
+pub fn kit_add_second(body: &mut ActBody, second: &Signature) {
+    let bytes = postcard::to_allocvec(second).expect("a signature encodes");
+    body.payload.extend_from_slice(&bytes);
+    body.payload.push(u8::try_from(bytes.len()).expect("a signature is shorter than 256 bytes"));
+}
+
+/// True when the act's payload ends in a signature by `anchor`, the second public key of a
+/// recovery root, over the frame and the payload before it: the act is the kit's, not the box's.
+pub fn kit_second_verifies(anchor: &PublicKey, body: &ActBody) -> bool {
+    let Some((n, rest)) = body.payload.split_last() else { return false };
+    let Some(cut) = rest.len().checked_sub(usize::from(*n)) else { return false };
+    postcard::from_bytes::<Signature>(&rest[cut..])
+        .is_ok_and(|second| core_secret::verify(anchor, PURPOSE_KIT_SECOND, &kit_message(body, &rest[..cut]), &second))
+}
 
 // ---------------------------------------------------------------------------------------------
 // Values handed down
@@ -114,16 +200,41 @@ pub struct Handed {
     pub person_is_owner: bool,
     /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
     pub person_is_last_owner: bool,
-    /// Machine's: is the signer a machine of this vault (for the landing of a wait).
+    /// Machine's: is the signer a machine of this vault.
+    // TRIAL[join-T24-settles]: read only for a hold that names no settling machine; it goes with `WayBackHeld::settles` being an `Option`.
     pub signer_is_machine: bool,
-    /// This machine's own clock. A wait's end counts only when it has passed here too (as GR-7).
+    /// Machine's: the machine whose key signed, by its id. A landing counts only from the machine
+    /// its hold names (card T24).
+    pub signer_machine: Option<Id>,
+    /// Setting's: the recovery wait in force at the act's parents ([`RECOVERY_WAIT`]). A hold's
+    /// end is its stamp plus this.
+    // TRIAL[join-T24-wait]: `None` until the Gate hands the Setting's value at the hold's parents; the hold's own end is taken then.
+    pub recovery_wait: Option<u64>,
+    /// This machine's own clock. People's fold no longer reads it: a landing is judged by its own
+    /// stamp, from the log, the same on every machine (card T24).
     pub now: Moment,
 }
+
+/// The key of the Setting that holds the recovery wait, in milliseconds: a risky Setting, so only
+/// the Owner lowers it (card T24). Setting's catalogue declares it; People is handed its value.
+pub const RECOVERY_WAIT: Name = Name::new("people.recovery_wait_ms");
+/// The waits the Setting takes: none, one hour, one day (the default), three days.
+pub const RECOVERY_WAITS_MS: [u64; 4] = [0, 3_600_000, 86_400_000, 259_200_000];
+pub const RECOVERY_WAIT_DEFAULT_MS: u64 = 86_400_000;
 
 impl Handed {
     /// The strictest values: no power, nobody an Owner, the signer no machine.
     pub fn new(rooting: Rooting, now: Moment) -> Handed {
-        Handed { rooting, power: Power::Lacks, person_is_owner: false, person_is_last_owner: false, signer_is_machine: false, now }
+        Handed {
+            rooting,
+            power: Power::Lacks,
+            person_is_owner: false,
+            person_is_last_owner: false,
+            signer_is_machine: false,
+            signer_machine: None,
+            recovery_wait: None,
+            now,
+        }
     }
 }
 
@@ -203,6 +314,11 @@ pub struct RecoveryRootSet {
     pub root: PublicKey,
     /// The root key's signature over [`possession_message`]. Not needed when the root signs.
     pub possession: Option<Signature>,
+    /// The second public key of the root, made from the kit's seed and never given to the recovery
+    /// box: an act of the authority key counts as the kit's only with this key's signature beside
+    /// it ([`kit_second_verifies`]).
+    // TRIAL[join-T24-anchor]: `None` only from `keys::set_recovery_root`, which the Gate's rooting still calls with one key; such a root is the root of before the card, its one key kit and box at once.
+    pub anchor: Option<PublicKey>,
 }
 
 /// `people.way_back_held`: the new key's enrolment and the lost keys' removal, as one attempt
@@ -214,9 +330,12 @@ pub struct WayBackHeld {
     pub class: KeyClass,
     pub possession: Signature,
     pub remove: Vec<PublicKey>,
-    /// The end of the wait, on the authority clock. The wait is an owner Setting (0, 1 h, 24 h,
-    /// 72 h), handed to the move that makes this act.
+    /// The end of the wait: the act's stamp plus the wait in force at its parents
+    /// ([`Handed::recovery_wait`]).
     pub ends_at: Moment,
+    /// The machine that settles the hold: the one whose Gate stamped it. Only its landing counts.
+    // TRIAL[join-T24-settles]: `None` only from `keys::start_way_back_by_sign_in`, which the Gate still calls without its machine; any machine of the vault, or a key of the person, lands such a hold, as before the card.
+    pub settles: Option<Id>,
 }
 
 /// `people.way_back_cancelled` and `people.way_back_landed`.
@@ -321,6 +440,8 @@ pub static WAY_BACK_LIFE: Life<WayBackState, WayBackMove> = Life {
         LifeRow { from: WayBackState::Rooted, by: WayBackMove::Start, to: WayBackState::Waiting, keeps: &["VA-4", "VA-7"] },
         LifeRow { from: WayBackState::Waiting, by: WayBackMove::Cancel, to: WayBackState::Cancelled, keeps: &["VA-5"] },
         LifeRow { from: WayBackState::Waiting, by: WayBackMove::WaitEnds, to: WayBackState::Landed, keeps: &["VA-4", "PE-9"] },
+        // Card T24: a cancel the settling machine had not seen when it landed changes nothing.
+        LifeRow { from: WayBackState::Cancelled, by: WayBackMove::WaitEnds, to: WayBackState::Landed, keeps: &["VA-5"] },
     ],
 };
 
@@ -333,6 +454,10 @@ pub struct HoldRecord {
     pub remove: Vec<PublicKey>,
     pub ends_at: Moment,
     pub state: WayBackState,
+    /// The machine that settles it ([`WayBackHeld::settles`]).
+    pub settles: Option<Id>,
+    /// Every cancel that counted, in fold order. A landing counts only with none among its ancestors.
+    pub cancels: Vec<ActId>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,9 +489,18 @@ impl ActDraft {
 /// Folds one of People's signed acts into People's part. On a refusal the part is unchanged: the
 /// act counts for nothing. An act that counts records, for every key whose standing it started or
 /// ended, its own id ([`PeoplePart::key_standing_acts`]).
+pub fn fold_act_at(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: &Ancestry) -> Result<(), Refusal> {
+    fold_seen(part, act, handed, Some(ancestry))
+}
+
+// TRIAL[join-T24-ancestry]: the Gate's fold calls this form, with no ancestry; a landing then takes every cancel folded before it as seen, as before the card. It goes when the Gate calls `fold_act_at`.
 pub fn fold_act(part: &mut PeoplePart, act: &SignedAct, handed: &Handed) -> Result<(), Refusal> {
+    fold_seen(part, act, handed, None)
+}
+
+fn fold_seen(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
     let mut next = part.clone();
-    fold_into(&mut next, act, handed)?;
+    fold_into(&mut next, act, handed, ancestry)?;
     next.note_standing(part, act.id());
     *part = next;
     Ok(())
@@ -422,11 +556,15 @@ fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
     Err(Refusal::new(word, why))
 }
 
-fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed) -> Result<(), Refusal> {
+fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
     if h.rooting == Rooting::None {
         return refuse(words::NO_ROOT, "a vault with no root folds no signed act");
     }
     let k = &act.body.kind;
+    // Card T24: what the recovery box releases opens a hold and signs nothing else (VA-5).
+    if *k != KIND_WAY_BACK_HELD && p.signed_by_box(&act.body) {
+        return refuse(words::BOX_OPENS_A_HOLD_ONLY, "the recovery root's key alone opens a hold; every other act of it needs the kit's second signature");
+    }
     if *k == KIND_PERSON_ADMITTED {
         admitted(p, act, read(act)?, h)
     } else if *k == KIND_PERSON_PUT_OUT {
@@ -440,11 +578,11 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed) -> Result<(), Refu
     } else if *k == KIND_RECOVERY_ROOT_SET {
         recovery_root_set(p, act, read(act)?, h)
     } else if *k == KIND_WAY_BACK_HELD {
-        way_back_held(p, act, read(act)?)
+        way_back_held(p, act, read(act)?, h)
     } else if *k == KIND_WAY_BACK_CANCELLED {
         way_back_cancelled(p, act, read(act)?)
     } else if *k == KIND_WAY_BACK_LANDED {
-        way_back_landed(p, act, read(act)?, h)
+        way_back_landed(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_SIGN_IN_SWITCH {
         sign_in_switch(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
@@ -467,6 +605,15 @@ fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
         Some(crate::Standing::Out) => refuse(words::PERSON_NOT_IN, "the person is not in"),
         Some(crate::Standing::In) => Ok(()),
     }
+}
+
+/// PE-13: a key our host holds is nobody's. Our host's own key is never enrolled for a person,
+/// so it can neither bind itself nor become a recovery root (card T23; VA-7).
+fn require_not_hosts(h: &Handed, key: &PublicKey) -> Result<(), Refusal> {
+    if h.rooting.is_host(key) {
+        return refuse(words::HOST_ALONE, "our host's own key is never a person's key");
+    }
+    Ok(())
 }
 
 fn require_fresh(p: &PeoplePart, key: &PublicKey) -> Result<(), Refusal> {
@@ -530,6 +677,7 @@ fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Res
     p.admit(a.person, a.kind);
     if a.first {
         p.first = Some(a.person);
+        p.first_admission.get_or_insert(FirstAdmission { act: act.id(), root: act.body.signer, person: a.person });
     }
     Ok(())
 }
@@ -602,6 +750,7 @@ fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKe
 fn key_enrolled(p: &mut PeoplePart, act: &SignedAct, e: KeyEnrolment, h: &Handed) -> Result<(), Refusal> {
     require_in(p, &e.person)?;
     require_fresh(p, &e.key)?;
+    require_not_hosts(h, &e.key)?;
     if e.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "a recovery root is set by its own kind of act");
     }
@@ -698,6 +847,7 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
     p.unbind_key(&r.key);
     if p.recovery_roots.get(&r.person) == Some(&r.key) {
         p.recovery_roots.remove(&r.person);
+        p.anchors.remove(&r.person);
     }
     Ok(())
 }
@@ -705,6 +855,7 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
 fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h: &Handed) -> Result<(), Refusal> {
     require_in(p, &s.person)?;
     require_fresh(p, &s.root)?;
+    require_not_hosts(h, &s.root)?;
     let signer = act.body.signer;
     let Some(sr) = p.roster.get(&signer).copied().filter(|x| x.live() && x.person == s.person) else {
         // VA-7: the root is the person's own; our host never sets it.
@@ -714,6 +865,13 @@ fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h:
         return refuse(words::LIMITED_KEY, "a passkey sets no recovery root");
     }
     check_possession(act, s.person, s.root, KeyClass::RecoveryRoot, s.possession.as_ref())?;
+    if let Some(anchor) = s.anchor {
+        require_fresh(p, &anchor)?;
+        require_not_hosts(h, &anchor)?;
+        if anchor == s.root {
+            return refuse(words::BAD_PAYLOAD, "the kit's second key is another key than the authority key");
+        }
+    }
     if let Some(old) = p.recovery_roots.get(&s.person).copied()
         && let Some(oldr) = p.roster.get(&old).copied()
     {
@@ -733,10 +891,14 @@ fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h:
     p.roster.insert(s.root, rec);
     p.bind_key(s.person, s.root);
     p.recovery_roots.insert(s.person, s.root);
+    match s.anchor {
+        Some(anchor) => p.anchors.insert(s.person, anchor),
+        None => p.anchors.remove(&s.person),
+    };
     Ok(())
 }
 
-fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld) -> Result<(), Refusal> {
+fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed) -> Result<(), Refusal> {
     require_in(p, &w.person)?;
     // VA-7: only the person's recovery root, released to them after sign-in and recovery PIN,
     // starts this way back in; our host's key never does.
@@ -747,6 +909,7 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld) -> Result<
         return refuse(words::NO_RECOVERY_ROOT, "only the person's live recovery root starts the way back in");
     }
     require_fresh(p, &w.new_key)?;
+    require_not_hosts(h, &w.new_key)?;
     if w.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "the way back in enrols a device key or a passkey");
     }
@@ -756,13 +919,24 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld) -> Result<
             return refuse(words::KEY_NOT_LIVE, "a key to remove is not a live key of this person");
         }
     }
-    if w.ends_at < act.body.at {
-        return refuse(words::BAD_PAYLOAD, "the wait ends before it starts");
+    // The end is the hold's stamp plus the wait in force at its parents: the opener picks neither.
+    let in_force = h.recovery_wait.map(|wait| Moment(act.body.at.0.saturating_add(wait)));
+    if in_force.is_some_and(|end| end != w.ends_at) || w.ends_at < act.body.at {
+        return refuse(words::WAIT_NOT_IN_FORCE, "the hold's end is its stamp plus the recovery wait in force (the Setting people.recovery_wait_ms)");
     }
     WAY_BACK_LIFE.go(WayBackState::Rooted, WayBackMove::Start, WayBackState::Waiting)?;
     p.holds.insert(
         act.id(),
-        HoldRecord { person: w.person, new_key: w.new_key, class: w.class, remove: w.remove, ends_at: w.ends_at, state: WayBackState::Waiting },
+        HoldRecord {
+            person: w.person,
+            new_key: w.new_key,
+            class: w.class,
+            remove: w.remove,
+            ends_at: w.ends_at,
+            state: WayBackState::Waiting,
+            settles: w.settles,
+            cancels: Vec::new(),
+        },
     );
     Ok(())
 }
@@ -771,27 +945,47 @@ fn way_back_cancelled(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer) -> 
     let Some(hold) = p.holds.get(&a.hold).cloned() else {
         return refuse(words::HOLD_NOT_WAITING, "no such wait");
     };
-    // VA-5: any other key of the owner (a device, a passkey) or the kit's root key.
+    // VA-5: any other key of the owner (a device, a passkey) or the kit (the box's key alone was
+    // refused before this rule).
     if p.person_of_key(&act.body.signer) != Some(hold.person) {
         return refuse(words::NO_VOUCHER, "only a key of the person, or their kit, cancels their wait");
     }
-    WAY_BACK_LIFE.go(hold.state, WayBackMove::Cancel, WayBackState::Cancelled)?;
-    p.holds.insert(a.hold, HoldRecord { state: WayBackState::Cancelled, ..hold });
+    if hold.state == WayBackState::Landed {
+        return refuse(words::HOLD_NOT_WAITING, "the wait had landed before this cancel arrived; it changes nothing");
+    }
+    // A second cancel changes no state and is kept: a landing must have seen none of them.
+    if hold.state != WayBackState::Cancelled {
+        WAY_BACK_LIFE.go(hold.state, WayBackMove::Cancel, WayBackState::Cancelled)?;
+    }
+    let mut cancels = hold.cancels.clone();
+    cancels.push(act.id());
+    p.holds.insert(a.hold, HoldRecord { state: WayBackState::Cancelled, cancels, ..hold });
     Ok(())
 }
 
-fn way_back_landed(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer, h: &Handed) -> Result<(), Refusal> {
+/// The landing (card T24, VA-5): it counts only from the machine the hold names, only with a
+/// stamp past the end, and only with no cancel among its ancestors. All three are read from the
+/// log, so every machine gives the same verdict in every arrival order; a cancel the settling
+/// machine had not seen changes nothing.
+fn way_back_landed(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
     let Some(hold) = p.holds.get(&a.hold).cloned() else {
         return refuse(words::HOLD_NOT_WAITING, "no such wait");
     };
-    if hold.state != WayBackState::Waiting {
+    let parents = &act.body.parents;
+    let saw = |cancel: &ActId| ancestry.is_none_or(|a| parents.contains(cancel) || parents.iter().any(|p| a.is_ancestor(cancel, p)));
+    if hold.state == WayBackState::Landed || hold.cancels.iter().any(saw) {
         return refuse(words::HOLD_NOT_WAITING, "the wait is no longer waiting; a cancel is final");
     }
-    if act.body.at < hold.ends_at || h.now < hold.ends_at {
+    if act.body.at < hold.ends_at {
         return refuse(words::WAIT_NOT_OVER, "the wait has not ended");
     }
-    if !(h.signer_is_machine || p.person_of_key(&act.body.signer) == Some(hold.person)) {
-        return refuse(words::NO_VOUCHER, "a machine of the vault, or a key of the person, carries the landing");
+    let settles = match hold.settles {
+        Some(machine) => h.signer_machine == Some(machine),
+        // TRIAL[join-T24-settles]: a hold that names no settling machine keeps the rule of before the card.
+        None => h.signer_is_machine || p.person_of_key(&act.body.signer) == Some(hold.person),
+    };
+    if !settles {
+        return refuse(words::NO_VOUCHER, "only the machine the hold names carries its landing");
     }
     require_in(p, &hold.person)?;
     require_fresh(p, &hold.new_key)?;
@@ -875,6 +1069,7 @@ fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: 
         return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
     }
     require_fresh(p, &a.key)?;
+    require_not_hosts(h, &a.key)?;
     if a.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "the invitee's first key is a device key or a passkey");
     }

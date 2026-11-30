@@ -20,10 +20,13 @@ pub enum Signer {
     ActingKey,
     /// A live, owner-grade key that is not limited, of the person who acts (PE-7, PE-10, PE-11).
     OwnerGradeKey,
-    /// The recovery root's key of the person the act is about: the printed kit, or the recovery
-    /// box's release after the sign-in and the recovery PIN.
-    // TRIAL[people-20]: the kit and the box hold the same root key, so no fold can tell the box's release (which waits) from the kit (which does not): the wait rests on the box.
-    RecoveryRoot,
+    /// The printed kit of the person the act is about: the recovery root's authority key WITH the
+    /// seed's second signature ([`crate::acts::kit_second_verifies`]). It signs as an owner key and
+    /// lands at once (card T24).
+    Kit,
+    /// What the recovery box releases after the sign-in and the recovery PIN: the authority key
+    /// ALONE. It opens a hold and signs nothing else (card T24, VA-5).
+    Box,
     /// The vault's root key (Vault's): the owner's key in start A, our host's in start B.
     VaultRoot,
     /// Our host's key in a hosted vault, for a person who signed in, while the account vouches.
@@ -43,8 +46,8 @@ pub enum Signer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignerWanted {
     /// The signer on the kind's ordinary path: the Gate signs with it unless the verb is one of the
-    /// other paths `counted` names (the kit's way back in signs an enrolment with the recovery
-    /// root; our host signs for a person who holds no key).
+    /// other paths `counted` names (the kit signs an enrolment at once; our host signs for a
+    /// person who holds no key).
     pub ordinary: Signer,
     /// Every signer whose act the rule can count, the ordinary one first. Any other is refused.
     pub counted: &'static [Signer],
@@ -75,19 +78,20 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
         wanted(ActingKey, &[ActingKey, OurHost])
     } else if *k == KIND_KEY_ENROLLED {
         // Another key of theirs; the kit; our host while the account vouches; start A's root enrolling itself.
-        wanted(ActingKey, &[ActingKey, RecoveryRoot, OurHost, VaultRoot])
+        wanted(ActingKey, &[ActingKey, Kit, OurHost, VaultRoot])
     } else if *k == KIND_KEY_REMOVED {
-        wanted(ActingKey, &[ActingKey, OwnerGradeKey, RecoveryRoot, OurHost])
+        wanted(ActingKey, &[ActingKey, OwnerGradeKey, Kit, OurHost])
     } else if *k == KIND_HUMAN_BINDING {
         wanted(NamedKey, &[NamedKey])
     } else if *k == KIND_RECOVERY_ROOT_SET {
-        wanted(ActingKey, &[ActingKey, RecoveryRoot])
+        wanted(ActingKey, &[ActingKey, Kit])
     } else if *k == KIND_WAY_BACK_HELD {
-        wanted(RecoveryRoot, &[RecoveryRoot])
+        wanted(Box, &[Box])
     } else if *k == KIND_WAY_BACK_CANCELLED {
-        wanted(ActingKey, &[ActingKey, RecoveryRoot])
+        wanted(ActingKey, &[ActingKey, Kit])
     } else if *k == KIND_WAY_BACK_LANDED {
-        wanted(Machine, &[Machine, ActingKey])
+        // Only the machine the hold names settles it (card T24).
+        wanted(Machine, &[Machine])
     } else if *k == KIND_SIGN_IN_SWITCH {
         wanted(OwnerGradeKey, &[OwnerGradeKey])
     } else if *k == KIND_INVITEE_ACCEPTED {
@@ -113,4 +117,39 @@ pub fn signer_for(part: &PeoplePart, draft: &ActDraft) -> Option<Signer> {
         return Some(Signer::OwnerGradeKey);
     }
     Some(wanted.ordinary)
+}
+
+// TRIAL[join-T24-signer]: the Gate's sign step (`call/sign.rs`, `gate_key_for`) matches the signers of before card T24's split without a catch-all, so the old list stays for it; it goes when that match reads `signer::Signer::Box`.
+/// The signers as they were before the recovery root was split in two: the kit and the box are
+/// both `RecoveryRoot` here.
+pub mod before_split {
+    use crate::PeoplePart;
+    use crate::acts::ActDraft;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Signer {
+        ActingKey,
+        OwnerGradeKey,
+        RecoveryRoot,
+        VaultRoot,
+        OurHost,
+        NamedKey,
+        NewKey,
+        Machine,
+    }
+
+    /// [`super::signer_for`], in the old list.
+    pub fn signer_for(part: &PeoplePart, draft: &ActDraft) -> Option<Signer> {
+        use super::Signer as S;
+        super::signer_for(part, draft).map(|s| match s {
+            S::ActingKey => Signer::ActingKey,
+            S::OwnerGradeKey => Signer::OwnerGradeKey,
+            S::Kit | S::Box => Signer::RecoveryRoot,
+            S::VaultRoot => Signer::VaultRoot,
+            S::OurHost => Signer::OurHost,
+            S::NamedKey => Signer::NamedKey,
+            S::NewKey => Signer::NewKey,
+            S::Machine => Signer::Machine,
+        })
+    }
 }

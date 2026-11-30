@@ -95,14 +95,22 @@ pub(crate) fn row_key(id: &InvitationId) -> RowKey {
 }
 
 pub(crate) fn draft(inv: &Invitation, place: Place) -> Draft {
-    Draft::of(row_key(&inv.id), KIND_INVITATION, place, inv)
+    Draft::in_form(row_key(&inv.id), KIND_INVITATION, place, inv).expect("an invitation has a stored form")
 }
 
 /// Reads an invitation's row, with its version for the expectation of a move.
 pub fn read_invitation(view: &dyn View, id: &InvitationId) -> Option<(Invitation, Id)> {
     let row = view.get(&row_key(id))?;
-    let inv = row.read::<Invitation>()?;
+    let inv = row.read_in_form::<Invitation>().ok()?;
     Some((inv, row.version()))
+}
+
+/// The invitations that wait at `now`, in id order: exactly what a list of pending invitations
+/// shows, for the vault or, filtered by `person`, for one invited person. One that was closed,
+/// or whose end has passed, is not shown, whether or not `tick` has run it out yet (PE-4).
+pub fn waiting(view: &dyn View, now: Moment) -> Vec<Invitation> {
+    let read = |(_, row): (Vec<u8>, core_rows::store::Row)| row.read_in_form::<Invitation>().ok();
+    view.scan(&TABLE_INVITATION, b"").into_iter().filter_map(read).filter(|i| i.state == InvitationState::Waiting && now < i.ends_at).collect()
 }
 
 /// What [`invite`] gives: the invitation, and in a rooted vault the admission for the inviter to
@@ -185,7 +193,10 @@ pub(crate) fn open(view: &dyn View, id: &InvitationId) -> Result<(Invitation, Id
     Ok((inv, version))
 }
 
-/// Accept, by the invited person, on the machine the invitation names (PE-4, PE-5).
+/// Accept by a holder for the invitee, with the admission the inviter signed at the invite (the
+/// first pass's reading). Card T23 ends it: the accept is the invited person's own act, by a key
+/// ([`crate::invitee::accept_by_invitee`]).
+// TRIAL[join-T23-holder-accept]: the Gate's verb `people.accept` still routes here; this goes with that route.
 pub fn accept(view: &dyn View, id: &InvitationId, this_machine: Id, now: Moment, place: Place) -> Result<Accepted, Refusal> {
     let (inv, version) = open(view, id)?;
     if inv.machine != this_machine {

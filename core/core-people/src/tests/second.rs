@@ -168,7 +168,8 @@ fn the_fold_judges_an_invitees_accept_from_the_log_alone() {
     // The inviter's key removed before the accept: its yes no longer stands.
     let ok = v.w.ks.public(&oh).unwrap();
     let removal = remove_key(&v.part, v.first, ok).unwrap();
-    v.fold(&rh, removal, &v.as_owner()).unwrap();
+    let h = v.as_owner();
+    v.fold_kit(&rh, removal, &h).unwrap();
     assert_eq!(word(judge(&v.part, &good, &power)), words::NO_VOUCHER);
 }
 
@@ -348,7 +349,8 @@ fn held_way_back() -> (Vault, KeyHandle, KeyHandle, ActId) {
     let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let start = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap();
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
     let h = Handed { now: Moment(100), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
     (v, dh, rh, hold)
@@ -400,7 +402,7 @@ fn case(kind: &Name, s: Signer) -> Case {
                 let (v, oh, _) = start_a();
                 (v, oh)
             }
-            RecoveryRoot => {
+            Kit => {
                 let (v, _, rh) = start_a();
                 (v, rh)
             }
@@ -435,12 +437,12 @@ fn case(kind: &Name, s: Signer) -> Case {
                 let draft = remove_key(&v.part, m, mk).unwrap();
                 Case { h: v.handed(), v, by: mh, draft }
             }
-            OwnerGradeKey | RecoveryRoot => {
+            OwnerGradeKey | Kit => {
                 let (mut v, oh, rh) = start_a();
                 let h = v.as_owner();
                 let (_, sk) = v.enrol(&oh, v.first, KeyClass::Device, &h).unwrap();
                 let draft = remove_key(&v.part, v.first, sk).unwrap();
-                Case { v, by: if s == RecoveryRoot { rh } else { oh }, draft, h }
+                Case { v, by: if s == Kit { rh } else { oh }, draft, h }
             }
             OurHost => {
                 let (mut v, hh) = start_b();
@@ -479,7 +481,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let draft = set_recovery_root(&v.part, v.first, nrk, Some(poss)).unwrap();
         let by = match s {
             ActingKey => oh,
-            RecoveryRoot => rh,
+            Kit => rh,
             _ => panic!("no case for {k} by {s:?}"),
         };
         return Case { h: v.as_owner(), v, by, draft };
@@ -491,7 +493,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let poss = v.w.possession(&nh, v.first, KeyClass::Device);
         let draft = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap().act;
         let by = match s {
-            RecoveryRoot => rh,
+            Box => rh,
             ActingKey => dh,
             _ => panic!("no case for {k} by {s:?}"),
         };
@@ -502,7 +504,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let draft = cancel_way_back(&v.part, hold).unwrap();
         let by = match s {
             ActingKey => dh,
-            RecoveryRoot => rh,
+            Kit => rh,
             _ => panic!("no case for {k} by {s:?}"),
         };
         return Case { h: Handed { now: Moment(200), ..v.as_owner() }, v, by, draft };
@@ -514,7 +516,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         return match s {
             Machine => {
                 let (mh, _) = v.w.key();
-                Case { v, by: mh, draft, h: Handed { signer_is_machine: true, ..late } }
+                Case { v, by: mh, draft, h: Handed { signer_machine: Some(machine("here")), ..late } }
             }
             ActingKey => Case { v, by: dh, draft, h: late },
             _ => panic!("no case for {k} by {s:?}"),
@@ -555,7 +557,8 @@ fn every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_k
         assert_eq!(wanted.counted.first(), Some(&wanted.ordinary), "{kind}: the ordinary signer comes first");
         for s in wanted.counted {
             let Case { mut v, by, draft, h } = case(kind, *s);
-            if let Err(e) = v.fold(&by, draft, &h) {
+            let folded = if *s == Signer::Kit { v.fold_kit(&by, draft, &h) } else { v.fold(&by, draft, &h) };
+            if let Err(e) = folded {
                 panic!("{kind} signed by {s:?} should count: {e:?}");
             }
         }
@@ -582,8 +585,8 @@ fn the_draft_says_its_signer_where_the_kind_alone_does_not() {
     // The rooting's admissions are the root's.
     let rooting = rooting_admissions(&v.part).remove(0);
     assert_eq!(signer_for(&v.part, &rooting), Some(Signer::VaultRoot));
-    // The way back in by sign-in is the recovery root's, whatever key the caller proved with.
-    assert_eq!(signer_of(&KIND_WAY_BACK_HELD).map(|w| w.ordinary), Some(Signer::RecoveryRoot));
+    // The way back in by sign-in is opened by what the recovery box releases, whatever key the caller proved with.
+    assert_eq!(signer_of(&KIND_WAY_BACK_HELD).map(|w| w.ordinary), Some(Signer::Box));
     let other = ActDraft::of(core_base::register::Name::new("grant.give"), &());
     assert_eq!(signer_for(&v.part, &other), None);
 }
@@ -675,7 +678,7 @@ fn removing_the_owner_key_that_roots_the_vault_ends_only_its_binding() {
     assert_eq!(v.rooting.root_key(), Some(ok));
     let h = v.as_owner();
     let removal = remove_key(&v.part, v.first, ok).unwrap();
-    let removal = v.fold(&rh, removal, &h).unwrap();
+    let removal = v.fold_kit(&rh, removal, &h).unwrap();
     assert_eq!(v.part.person_of_key(&ok), None);
     assert_eq!(v.part.key_standing_acts(&ok).1, Some(removal.id()));
     // ARCH-0043 #owner-enrol: "only that person's binding on the root ends, the root stays the
@@ -687,4 +690,64 @@ fn removing_the_owner_key_that_roots_the_vault_ends_only_its_binding() {
     // It still signs as the root for Vault's kinds, but admits nobody by the rooting's form.
     let a = Admitted { person: PersonId::of(&[b"late"]), kind: PersonKind::Human, invitation: None, rooting: true, first: false };
     assert_eq!(word(v.fold(&oh, ActDraft::of(KIND_PERSON_ADMITTED, &a), &h)), words::NOT_THE_ROOTING);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 6. Card T23: an accept is the invitee's own, by a key, once, on the machine the invitation names
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn t23_an_accept_replayed_on_another_machine_admits_nobody() {
+    let (mut v, oh, _) = start_a();
+    let id = v.invite_by_link(&oh, v.first, PersonKind::Human, None);
+    let (inv, _) = read_invitation(&v.store.snapshot(), &id).unwrap();
+    assert_eq!(inv.proof.as_ref().map(|p| p.asks), Some(ProofAsked::Key), "the invitation records the proof it asks for");
+    let (nh, nk) = v.w.key();
+    // What the invitee presented here, shown again to another machine: that machine admits
+    // nobody for this invitation (PE-5), whatever is presented.
+    let here = ch_at(v.w.vault, 20, "here");
+    let presented = v.present(&nh, id, SECRET, &here);
+    let there = ch_at(v.w.vault, 20, "there");
+    assert_eq!(word(prove_invitee(&v.store.snapshot(), &presented, &there)), words::WRONG_MACHINE);
+    // The signed accept, carried to another machine's door.
+    let proved = prove_invitee(&v.store.snapshot(), &presented, &here).unwrap();
+    let draft = invitee_accept_draft(&v.store.snapshot(), &proved, SECRET, KeyClass::Device).unwrap();
+    let accept = v.w.sign(&nh, draft, 20);
+    let replayed = accept_by_invitee(&v.store.snapshot(), &proved, Some(accept.clone()), machine("there"), Moment(20), place());
+    assert_eq!(word(replayed), words::WRONG_MACHINE);
+    // On the machine it names it counts once; the same act arriving again changes nothing.
+    let power = v.with_power();
+    let acc = accept_by_invitee(&v.store.snapshot(), &proved, Some(accept.clone()), machine("here"), Moment(20), place()).unwrap();
+    fold_act(&mut v.part, &accept, &power).unwrap();
+    apply(&mut v.wh, acc.batch).unwrap();
+    assert_eq!(v.part.person_of_key(&nk), Some(acc.person));
+    assert_eq!(word(fold_act(&mut v.part, &accept, &power)), words::INVITATION_CLOSED);
+    assert_eq!(word(accept_by_invitee(&v.store.snapshot(), &proved, Some(accept), machine("here"), Moment(21), place())), words::INVITATION_CLOSED);
+    assert_eq!(v.part.everyone_in().len(), 2, "one record for the invitee");
+}
+
+#[test]
+fn t2_a_removal_reaches_every_act_of_the_key_that_it_had_not_seen() {
+    let (mut v, oh, _) = start_a();
+    let h = v.as_owner();
+    let (kh, k) = v.w.key();
+    let poss = v.w.possession(&kh, v.first, KeyClass::Device);
+    let e = sign_on(&mut v.w, &oh, enrol_key(&v.part, v.first, k, KeyClass::Device, Some(poss)).unwrap(), vec![]);
+    fold_act(&mut v.part, &e, &h).unwrap();
+    let note = |n: u8| ActDraft::of(Name::new("memory.note"), &n);
+    // K writes; the removal is made having seen that; K writes again at the same moment as the
+    // removal, and once more after it.
+    let seen = sign_on(&mut v.w, &kh, note(1), vec![e.id()]);
+    let removal = sign_on(&mut v.w, &oh, remove_key(&v.part, v.first, k).unwrap(), vec![seen.id()]);
+    let same_moment = sign_on(&mut v.w, &kh, note(2), vec![seen.id()]);
+    let after = sign_on(&mut v.w, &kh, note(3), vec![removal.id()]);
+    let anc = Ancestry::of([&e, &seen, &removal, &same_moment, &after]);
+    let stood = |p: &PeoplePart, a: &SignedAct| p.stood_for(&k, &a.id(), &a.body.parents, &anc);
+    assert!(stood(&v.part, &seen) && stood(&v.part, &same_moment), "no end is held yet");
+    fold_act(&mut v.part, &removal, &h).unwrap();
+    // The verdict reads no act id, so it is the same whichever of the two sorts first.
+    assert!(stood(&v.part, &seen), "what the removal had seen stays counted");
+    assert!(!stood(&v.part, &same_moment), "the removal reaches the act of the same moment");
+    assert!(!stood(&v.part, &after));
+    assert!(!v.part.stood_for(&k, &e.id(), &[], &anc), "an act that did not see the key's start");
 }
