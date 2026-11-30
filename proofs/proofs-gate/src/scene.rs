@@ -89,7 +89,9 @@ impl Scene {
         base.give(reader, read_powers(), reach);
         base.give(other, [powers::READ, powers::WORK].into_iter().collect(), Reach::At(thread));
         // The notes pack's job counts the notes of each day and place at the first tick after the weave.
-        base.let_the_packs_job_run();
+        let owner = base.let_the_packs_job_run();
+        // The other person's own writes in their thread land without an ask.
+        base.never_asks(owner, other.0);
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
         crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
@@ -119,8 +121,13 @@ impl Scene {
         woven("a sealed row in the garden", put(Who::Owner, "sealed seeds", "sealed", level::SEALED, garden));
         if reader_of == ReaderOf::OnePlace {
             woven("a row at a place the reader's Grant does not reach", put(Who::Owner, "seeds kept in the cellar", "cellar", level::PRIVATE, cellar));
-            // Written there by the Owner: that reader's own put is held for an ask (no mode row says it never asks).
-            woven("a row in another reader's own thread", put(Who::Owner, "seeds another person saved", "thread", level::PRIVATE, thread));
+            // That reader's own write; were it held or refused, the Owner writes the row there.
+            let own = put(Who::Device(other), "seeds another person saved", "thread", level::PRIVATE, thread);
+            let held = own.is_err();
+            woven("a row of another reader's own thread, written by that reader", own);
+            if held {
+                woven("a row in another reader's own thread, written by the Owner", put(Who::Owner, "seeds another person saved", "thread, by the Owner", level::PRIVATE, thread));
+            }
             for (what, text, place) in [
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
                 ("a note of the notes pack in another reader's own thread", "seeds noted in the thread", thread),

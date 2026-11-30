@@ -79,18 +79,48 @@ fn ni12_only_a_receipts_id_and_a_stamps_basis_tell_of_hidden_commits() {
 }
 
 /// A read of one row through the twins' views, as the harness asks a verb.
-struct RowThroughTheView(VerbDecl);
+struct RowThroughTheView {
+    decl: VerbDecl,
+    /// Whether the `basis` of the row's stamp is part of the answer.
+    with_basis: bool,
+}
+
+impl RowThroughTheView {
+    fn new(with_basis: bool) -> RowThroughTheView {
+        let decl = proofs_gate::declared_verbs().remove(&memory_verbs::READ_ROW).expect("the core declares memory.read_row").1;
+        RowThroughTheView { decl, with_basis }
+    }
+}
 
 impl ReadVerb for RowThroughTheView {
     fn decl(&self) -> &VerbDecl {
-        &self.0
+        &self.decl
     }
     fn questions(&self, about: &RowKey) -> Vec<Vec<u8>> {
         vec![encode(about)]
     }
     fn ask(&self, view: &dyn View, question: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Ok(encode(&view.get(&decode::<RowKey>(question))))
+        let mut row = view.get(&decode::<RowKey>(question));
+        if let (false, Some(row)) = (self.with_basis, &mut row) {
+            row.stamp.basis = id("the basis, left out");
+        }
+        Ok(encode(&row))
     }
+}
+
+/// The twins join the harness: its own check walks the views of the plain and the woven vault over readable rows,
+/// hidden rows and a key no row ever had, and finds no row that reaches the reader (the stamp's basis apart).
+#[test]
+fn h4_the_harness_finds_no_hidden_row_through_the_views_of_the_twins() {
+    let scene = Scene::weave(ReaderOf::OnePlace);
+    let (plain, woven) = (scene.twins.plain(), scene.twins.woven());
+    assert!(plain.get(&scene.readable[0]).is_some() && woven.get(&scene.readable[0]).is_some(), "the views show the reader a row it may read");
+    for (what, key) in &scene.hidden {
+        assert_eq!(woven.get(key), None, "the woven view shows the reader {what}");
+    }
+    let rows = |view: &dyn View| view.scan(&TABLE_RECORD, b"").len();
+    assert_eq!((rows(plain), rows(woven)), (3, 3), "the reader's two records and one note, in both");
+    assert_eq!(first_leak(&RowThroughTheView::new(false), &scene.twins), None);
 }
 
 /// The promise: every byte of every answer is the same, however many hidden commits were made.
@@ -104,6 +134,5 @@ fn ni12_no_answer_counts_the_hidden_commits() {
     }
     // The same through the harness's own check, over the views of the twins: readable rows, hidden rows, and a key
     // no row ever had.
-    let read_row = proofs_gate::declared_verbs().remove(&memory_verbs::READ_ROW).expect("the core declares memory.read_row").1;
-    assert_eq!(first_leak(&RowThroughTheView(read_row), &scene.twins), None);
+    assert_eq!(first_leak(&RowThroughTheView::new(true), &scene.twins), None);
 }

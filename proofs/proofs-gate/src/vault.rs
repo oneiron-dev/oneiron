@@ -203,23 +203,31 @@ impl Vault {
         done(self.act(&Keystore::in_memory(), Who::Owner, &grant_verbs::GIVE, encode(&give), vault_place())).1
     }
 
+    /// The Owner's mode row by which the reversible work of one holder never asks. Without it a member's own put
+    /// and a pack's own job are held for an ask. `owner` is the Owner's own id, as a receipt of his names it.
+    pub fn never_asks(&mut self, owner: PersonId, holder: Id) {
+        let (about, whom, author) = (
+            core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK),
+            core_checkin::Whom::Person(PersonId(holder)),
+            core_checkin::Author::PolicyHolder(owner),
+        );
+        let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
+        done(self.act(&Keystore::in_memory(), Who::Owner, &checkin_verbs::WRITE_MODE_ROW, encode(&checkin_verbs::ModeChange::Put(row)), vault_place()));
+    }
+
     /// The three steps of the Owner's after which the notes pack's job fires at a tick: the Grant the pack asks
     /// for itself, a mode row by which the pack's reversible work never asks, and this machine picked as the home.
-    pub fn let_the_packs_job_run(&mut self) {
+    /// Gives the Owner's own id.
+    pub fn let_the_packs_job_run(&mut self) -> PersonId {
         let no_device = Keystore::in_memory();
         // No notion says how a pack's name becomes a holder's id; the Gate's own purpose makes it.
         let pack = Holder::pack(Id::of(core_gate::judge::PURPOSE_PACK_HOLDER, &[pack_notes::PACK.as_str().as_bytes()]));
         let owner = self.give_to(pack, pack_notes::declaration().grant_asked.powers, Reach::Vault).actor.as_person().expect("the Owner is a person");
-        let (about, whom, author) = (
-            core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK),
-            core_checkin::Whom::Person(PersonId(pack.id)),
-            core_checkin::Author::PolicyHolder(owner),
-        );
-        let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-        done(self.act(&no_device, Who::Owner, &checkin_verbs::WRITE_MODE_ROW, encode(&checkin_verbs::ModeChange::Put(row)), vault_place()));
+        self.never_asks(owner, pack.id);
         let seen: Vec<machine_verbs::MachineSeen> = done_as(self.act(&no_device, Who::Owner, &machine_verbs::READ, Vec::new(), vault_place()));
         let pick = machine_verbs::MachineArgs { machine: seen.first().expect("the vault's one machine").machine };
         done(self.act(&no_device, Who::Owner, &machine_verbs::PICK_HOME, encode(&pick), vault_place()));
+        owner
     }
 }
 
