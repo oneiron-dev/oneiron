@@ -495,11 +495,14 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     }
     judged.wait = if decide_wait {
         let facts = act_facts(gate, read, f, &judged)?;
-        let own_grant = of_the_job || matches!(f.origin, Origin::Outcome { .. });
+        // Every firing of a pack's own job is judged under the pack's own Grant, whether the job declares a power of
+        // its own or keeps its verb's (`judge::firing_power`), so the standing Grant covers both alike.
+        let own_grant = firing.is_some() || matches!(f.origin, Origin::Outcome { .. });
         if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
-            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
-            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
-            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
+            // The design's ruling B50: "Where a standing Grant covers it, it acts at once", and card T13: "A job under
+            // the pack's Grant does reversible work with no ask, and tells". A job's run, and a pack hearing the
+            // outcome of its own send, from the Grant the pack was given at the install, ask nobody; an act that
+            // reaches a guarded effect still goes to Check-in.
             // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
             Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
         } else {
