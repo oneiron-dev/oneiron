@@ -89,7 +89,7 @@ pub enum ActState {
     /// Counts for nothing, and is kept in the log as a proposal, shown to its writer, with one tap to make it
     /// again (card T2).
     CountsForNothing,
-    /// An end of standing proved on its own branch: it holds whichever branch wins (card T2).
+    /// An end of standing proved on its own branch: it holds whichever branch wins (card T2). No row leaves it.
     Proved,
     /// Set aside as not valid by the frame. Nothing is written.
     Refused,

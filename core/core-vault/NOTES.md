@@ -1,14 +1,32 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.31 s | tests: 2.22 s | lines of Rust: 3,102 (2,032 code, 1,070 tests)
-(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026; the whole workspace checks again in 3.73 s.)
+Check after a one-line edit: 0.88 s | tests: 2.52 s | lines of Rust: 3,286 (2,103 code, 1,183 tests)
+(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, second run; the whole workspace checks again in 5.50 s.)
+
+## Core wave, second run (1 Dec 2026): points, one per line
+
+b07v2-1 | CONTRACT-GAP | heavy | Closes b07-4. Every row of the log is in the stored form: the signed act's row too (`log::read_act`, and `log::act_row_body` for a crate that makes the row itself) and the verdict's (`log::read_verdict`). `TRIAL[join-b07-rows]` is gone. A payload is one binary (`form::bytes`); the bytes an act is signed over and its id are unchanged (test `va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged`).
+b07v2-2 | FAULT | heavy | A proved end (card T2) was written as an ordinary `Counted`, so a fold made again could demote it. Now it is `Verdict::Proved`, written by `log::record_proof`; `record_verdict`, `record_reached` and a second proof leave it as it is: the act's life has no move out of `Proved` (test `t2_a_counted_act_a_proved_end_had_not_seen_stays_in_the_log_as_a_proposal`).
+b07v2-3 | CONTRACT-GAP | medium | Closes b07-14. Vault's own rule is `VaultRule`, a `core_rows::act::FoldRule` on `ActParts`; the root is kept by the id of its key (`VaultPart::root_key`), so `ActParts` holds no key bytes. `part::fold_act` (a whole signed act) and `VaultPart::root` (the root's public key) stay for the Gate's readers, marked `TRIAL[join-b07-9]` (test `t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id`).
+b07v2-4 | CONTRADICTION | heavy | b07-6 shown as a test: `vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today`. What the design must add is under TRIAL[vault-8] below.
+b07v2-5 | SILENT | light | `end::serves` judges the end row as read (`serves(read_end(view)?.as_ref())`): a rule takes values, and `read_end` fails closed on a row that does not read.
+b07v2-6 | TYPE-GAP | light | In the stored form a public key's 32 bytes and a signature's bytes are lists of numbers (`core_secret::PublicKey`, `Signature` have no `form::bytes` adapter). On the signature it leaves the signed bytes alone; on the key it would not (postcard writes a fixed array with no length and a binary with one), so that is a new version of the signed form, not an adapter.
+b07v2-8 | SILENT | light | b07-11, Vault's share: `fold_frame` answers with the act's `ActParts`, verified there, so the Gate's fold checks a signature once and hands the same parts to `VaultRule` and to every notion's `FoldRule`. `part::fold_act` (the join) verifies nothing again. The frame at arrival (`log::append`) still checks it once more, in its own commit.
+b07v2-9 | SILENT | light | Brief 07's "let each byte owner attest its sweep" for an erased vault has no row in table 1.4 and no name in the design: `EndState::Erased` says the ask landed, not that every copy is swept. Not built; the design needs a row (who attests, and what "confirmed erasure" reads).
+b07v2-7 | CROSS-NOTION | light | The seam `core_rows::act::FoldRule::ends(kind) -> Option<Name>` (default `None`) is where a kind says which standing it ends (card T2). None of Vault's four kinds ends one, so `VaultRule` keeps the default.
+
+Marks after the second run (`tools/list_marks.py`): resolved `TRIAL[join-b07-rows]`; added `TRIAL[join-b07-9]` (goes when the
+Gate's readers of `VaultPart::root` read `root_key` and its two callers of `part::fold_act` use `VaultRule`); kept, each with
+its line under "Not built as designed": vault-1, 2, 3, 4 (rows table 1.4 lacks), 5 (People's), 6 and 8 (VA-6 waits on the
+design, b07v2-4), 7 (seam T5), 9 (append's answer), 11 (the kit's anchor is People's), 12 (no union in `OverLive`), 13
+(co-signatures).
 
 ## Core wave, first run (1 Dec 2026): points, one per line
 
 b07-1 | CONTRACT-GAP | heavy | Card T2 is decided: Vault's order stays (parents first, ties by act id); the Gate proves an end on `Ancestry::branch_of(end)` and judges acts with `Ancestry::reaches`/`reached_by`; `log::record_proof` and `log::record_reached` are the two new rows of step 3, table 1.4.
 b07-2 | CROSS-NOTION | heavy | Which standing a kind of act ends belongs in the declaration of the kind (`core_rows::act::FoldRule`), a seam: asked of the lead. None of Vault's four kinds is an end.
 b07-3 | CROSS-NOTION | medium | The owner's ruling "the holder of the root always stays": `end_spares_root` refuses (`vault.root_stays`) an end that takes standing from the root's key; the root leaves only by a hand-over (VA-6).
-b07-4 | CONTRACT-GAP | heavy | The signed act's row and the verdict's row stay positional (`TRIAL[join-b07-rows]`) until the Gate and Replica read them through `log::read_act`/`log::read_verdict`; every other row of Vault is in the stored form (`Draft::in_form`, one reader).
+b07-4 | CONTRACT-GAP | heavy | (Closed by b07v2-1.) The signed act's row and the verdict's row stay positional (`TRIAL[join-b07-rows]`) until the Gate and Replica read them through `log::read_act`/`log::read_verdict`; every other row of Vault is in the stored form (`Draft::in_form`, one reader).
 b07-5 | SILENT | medium | Card T4 / VA10: the order from a checkpoint equals the tail of the full order only when the covered set is a prefix of the full order (tested); an act that arrives later and sorts before covered acts needs a refold from the log. `Ancestry::covers_a_prefix` tells the Gate which case it is in; the design does not say what the Gate does on a machine that no longer holds the covered acts.
 b07-6 | CONTRADICTION | heavy | `TRIAL[vault-8]` stands beside card T2: "a hand-over of the root settles by VA-6", yet the frame refuses a second act of one signer's number, so two hand-overs by one root key on two copies never meet in one log. The design must say whether the frame keeps such an act as fork evidence.
 b07-7 | SILENT | light | The signed transcript of an act is the postcard bytes of `ActBody` under the purpose `vault.act_signature`; its id is rule 1 over (those bytes, the signature's postcard bytes). The design names no form for it (ARCH-0091 puts signed-transcript domains in a later stage). It is not changed.
@@ -16,7 +34,7 @@ b07-8 | TYPE-GAP | light | A checkpoint's header is no row of Vault's: it travel
 b07-9 | FAULT | medium | VA4: an end row that does not read made the vault look not deleted (`end()` gave `None`). Now `read_end` and `serves` refuse (`vault.end_unreadable`) and every move of the end refuses over such a row.
 b07-10 | CROSS-NOTION | medium | OWN-OPEN, Vault's share: `VaultPart::root_way_remains(kit_anchor)` (a root key stands, or the kit's anchor can appoint one); the Gate's `check_ways_remain` runs People's share only and must add this one when Vault's part changed.
 b07-11 | SILENT | light | One act's signature is checked up to three times on its way (`append`'s frame, `fold_frame`, `parts`); card T2 asks for once: a verified value handed from `append` to the fold is a join with the Gate.
-b07-14 | CONTRACT-GAP | medium | Vault's own rule stays `part::fold_act(part, &SignedAct, handed)`, not `core_rows::act::FoldRule`: `ActParts` carries the signer by its key's id, and Vault's root is a key (the first act's signer becomes it). Moving onto `FoldRule` needs the root kept by key id (a join with the Gate's readers of `VaultPart::root`) or the key in `ActParts` (a seam).
+b07-14 | CONTRACT-GAP | medium | (Closed by b07v2-3.) Vault's own rule stays `part::fold_act(part, &SignedAct, handed)`, not `core_rows::act::FoldRule`: `ActParts` carries the signer by its key's id, and Vault's root is a key (the first act's signer becomes it). Moving onto `FoldRule` needs the root kept by key id (a join with the Gate's readers of `VaultPart::root`) or the key in `ActParts` (a seam).
 b07-12 | CROSS-NOTION | medium | P-256 and passkey signatures (old `crates/oneiron-authority/src/authority/crypto.rs`) have no format in `core-secret` (format 1 is Ed25519); Secret adds a format beside it, and Vault, which verifies only through `core_secret::verify`, needs no change. The old vectors belong with that format.
 b07-13 | TYPE-GAP | light | `TRIAL[vault-7]` waits on seam-T5: `Location::Vault` exists (card T5), the Store still keeps every row at a Place.
 
@@ -28,7 +46,7 @@ Held by a test of this crate:
 - VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the row's first-seen stamp stays).
 - VA4: `va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed`.
 - VA6: `t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach`, `va_9_*`, `va_10_*` (an act waits for its parents, then lands, in every arrival order).
-- VA7: `va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole`.
+- VA7: `va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole`, `va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged`.
 - VA8: `va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew` (FIX 2795, 4882 of `crates/oneiron/src/authority/checkpoint.rs`; the trial's header has no parent link, so "every byte but the parent" is the whole header).
 - VA10, Vault's share: `va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order` (with `Ancestry::covers_a_prefix`).
 - VA12: `va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number`.
@@ -112,6 +130,18 @@ The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, 
   vault is split; VA-6's "install neither" is never reached through the log (tested at the fold only). The engine keeps fork
   evidence ("sequence/fork ... safety indexes", identity hub `#checkpoints`). The design must say whether the frame keeps a
   second act of one number as fork evidence (in the log, counting for nothing) so both machines hold both.
+  Second run of the core wave: the case is the test `vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today`.
+  Two readings of VA-6 stand side by side: step 3's "install neither" and the formal pass's rewording "a copy keeps the first one
+  it settled, and the saved alarm tells the owner (it holds per copy)". Today's frame gives the second reading's first half; it
+  keeps no alarm: the refused act (`vault.sequence_reused`) leaves no row.
+  What the design must add, and nothing of it is built: (0) which reading holds; (1) what the frame does with a second act of one signer's number whose
+  parents are in the log: take it in as fork evidence (a row of table 1.4, "framed, a number used again | keep | counts for
+  nothing"), so both copies hold both hand-overs and VA-6 fences both; or refuse it and say how the copies learn the vault is
+  split; (2) what becomes of the acts each copy already counted on its own successor once the two hand-overs meet (VA-6 says
+  neither successor is installed, so they would count for nothing on both copies, against the "nothing is dropped" of card T2);
+  (3) whether the split, once seen, is the move "two hand-overs fence each other" into "no root key", from which only the kit's
+  anchor appoints a root (VA-7); (4) under the per-copy reading, where the saved alarm lives and who reads it (the refused
+  hand-over is the evidence, so it must be kept somewhere: a row of Vault's, or a receipt of the Gate's).
 - **TRIAL[vault-9]** The task's `append(view, act) -> Result<Batch, Refusal>` cannot tell the Gate whether the act was framed or
   held aside (a held act must not be folded). Built: `Result<Appended, Refusal>` with `arrival` beside the `batch`.
 - **vault-10, resolved by card T2 (1 Dec 2026): the Gate's two passes** Trial point "standing as the fold stood at the act's parents": the frame cannot check it; it cannot name

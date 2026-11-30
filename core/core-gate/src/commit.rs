@@ -151,9 +151,9 @@ pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) ->
 pub(crate) fn verdict_word(step: &FoldStep) -> Option<Name> {
     step.batch.wants.iter().find_map(|w| match w {
         core_rows::store::Want::Put(d) if d.key.table == core_vault::log::TABLE_VERDICT => {
-            match postcard::from_bytes::<core_vault::log::Verdict>(&d.body).ok()? {
+            match core_vault::log::read_verdict(&d.body)? {
                 core_vault::log::Verdict::CountsForNothing(word) => Some(word),
-                core_vault::log::Verdict::Counted => None,
+                _ => None,
             }
         }
         _ => None,

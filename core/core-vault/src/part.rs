@@ -10,8 +10,10 @@
 use crate::life::{ROOT_LIFE, RootMove, RootState};
 use crate::order::Ancestry;
 use crate::words;
-use crate::{ActId, SignedAct, VaultId, vault_id_of};
+use crate::{ActId, SignedAct, VaultId};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_rows::act::{ActParts, FoldRule};
 use core_secret::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -65,9 +67,19 @@ pub struct RootAppointed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchesJoined;
 
-/// The key that is the root, and the act that made it the root.
+/// The key that is the root, by the id of the key, and the act that made it the root. The key's bytes stay with Secret
+/// and with the act that named it: Vault's rule reads an act's parts (`ActParts`), which carry the signer by key id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootKey {
+    pub key: Id,
+    pub since: ActId,
+}
+
+/// The root with its key's bytes, for the Gate's readers of [`VaultPart::root`] that sign with the root or compare it
+/// with a public key.
+// TRIAL[join-b07-9]: the Gate's readers of `VaultPart::root` (core-gate-read fold.rs, folded.rs, judge.rs; core-gate call/sign.rs, open.rs; core-gate-bodies core_body vault.rs, machine.rs, part_b.rs) still take a public key; once they read `root_key` by id, this goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootPublicKey {
     pub key: PublicKey,
     pub since: ActId,
 }
@@ -94,6 +106,9 @@ pub struct VaultPart {
     /// Hand-overs that fenced one another (VA-6): none installed its successor.
     fenced: Vec<ActId>,
     seqs: BTreeMap<PublicKey, (u64, ActId)>,
+    /// The first act's signer, by its id (TRIAL[join-b07-9]: kept for [`VaultPart::root`] alone).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    keys: BTreeMap<Id, PublicKey>,
 }
 
 /// What the Gate hands to Vault's rule (step 2, 4.1 rule 2).
@@ -121,6 +136,7 @@ impl VaultPart {
             succession: Vec::new(),
             fenced: Vec::new(),
             seqs: BTreeMap::new(),
+            keys: BTreeMap::new(),
         }
     }
 
@@ -146,8 +162,19 @@ impl VaultPart {
     pub fn rooted_by(&self) -> Option<RootedBy> {
         self.rooted_by
     }
-    pub fn root(&self) -> Option<RootKey> {
+    /// The key that is the root now, by its id.
+    pub fn root_key(&self) -> Option<RootKey> {
         self.root
+    }
+    /// The root with its key's bytes (TRIAL[join-b07-9]). The bytes are those of the first act's signer or of the
+    /// last hand-over or appointment that named the key: both are in the part.
+    pub fn root(&self) -> Option<RootPublicKey> {
+        let r = self.root?;
+        Some(RootPublicKey { key: self.public_key_of(&r.key)?, since: r.since })
+    }
+    fn public_key_of(&self, id: &Id) -> Option<PublicKey> {
+        let named = self.succession.iter().rev().map(|s| s.to).chain(self.keys.values().copied());
+        named.chain(self.seqs.keys().copied()).find(|k| k.id() == *id)
     }
     pub fn succession(&self) -> &[Succession] {
         &self.succession
@@ -185,8 +212,10 @@ impl VaultPart {
 }
 
 /// The frame against the folded state, for every act of every kind, in fold order: the vault's
-/// id and the signer's sequence. The Gate calls it before the standing and the kind's rule.
-pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> {
+/// id and the signer's sequence. The Gate calls it before the standing and the kind's rule. It
+/// answers with the act's parts, verified here, for every notion's `FoldRule` (card T2: each
+/// signature is checked once in the fold).
+pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<ActParts, Refusal> {
     if !act.verify() {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
     }
@@ -211,13 +240,38 @@ pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> 
         return Err(Refusal::new(word, format!("the signer's next number is {expected}, not {}", act.body.seq)));
     }
     part.seqs.insert(act.body.signer, (act.body.seq, act.id()));
+    Ok(act.parts_as_framed())
+}
+
+/// Vault's rule for its own kinds, in the one form of a notion's rule (card T1). `Err` means the act counts for
+/// nothing, with the word why; a refusal leaves the part as it was.
+pub struct VaultRule;
+
+impl FoldRule for VaultRule {
+    type Part = VaultPart;
+    type Handed<'a> = Handed<'a>;
+    fn kinds(&self) -> &[Name] {
+        ACT_KINDS
+    }
+    fn fold_act(&self, part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Result<(), Refusal> {
+        fold_parts(part, act, handed)
+    }
+}
+
+/// Vault's rule for a signed act the frame has verified ([`fold_frame`] first). TRIAL[join-b07-9]: the Gate's fold
+/// and its replica body still hand a whole signed act; they move to [`VaultRule`] with `SignedAct::parts`.
+pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let parts = act.parts_as_framed();
+    fold_parts(part, &parts, handed)?;
+    if parts.kind == KIND_FIRST_ACT {
+        part.keys.insert(parts.signer, act.body.signer);
+    }
     Ok(())
 }
 
-/// Vault's rule for its own kinds. `Err` means the act counts for nothing, with the word why.
-pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
-    let id = act.id();
-    let kind = &act.body.kind;
+fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let id = ActId(act.id);
+    let kind = &act.kind;
     if *kind == KIND_FIRST_ACT {
         let first: FirstAct = read(act)?;
         if part.first.is_some() {
@@ -228,10 +282,10 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
             RootedBy::OurHost => (RootMove::RootOnOurHost, RootState::RootedNoOwnerKey),
         };
         part.state = ROOT_LIFE.go(part.state, by, to)?;
-        part.vault = Some(vault_id_of(act));
+        part.vault = Some(VaultId::of(&[&act.id.to_stored()]));
         part.first = Some(id);
         part.rooted_by = Some(first.rooted_by);
-        part.root = Some(RootKey { key: act.body.signer, since: id });
+        part.root = Some(RootKey { key: act.signer, since: id });
         Ok(())
     } else if *kind == KIND_ROOT_HANDED_ON {
         let handed_on: RootHandedOn = read(act)?;
@@ -254,9 +308,10 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
             part.fenced.dedup();
             return Ok(());
         }
+        let from = part.public_key_of(&root.key);
         part.state = ROOT_LIFE.go(part.state, RootMove::HandRootOn, RootState::Rooted)?;
-        part.succession.push(Succession { act: id, from: Some(root.key), to: handed_on.to });
-        part.root = Some(RootKey { key: handed_on.to, since: id });
+        part.succession.push(Succession { act: id, from, to: handed_on.to });
+        part.root = Some(RootKey { key: handed_on.to.id(), since: id });
         Ok(())
     } else if *kind == KIND_ROOT_APPOINTED {
         let appointed: RootAppointed = read(act)?;
@@ -265,16 +320,16 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
             // "on a vault he hosts himself or runs over a relay" (step 3, 1.4); no staff override (VA-7).
             return Err(Refusal::new(words::APPOINTMENT_NOT_HERE, "a root is appointed only on a vault rooted by the owner's key"));
         }
-        if handed.kit_anchor != Some(act.body.signer) {
+        if handed.kit_anchor.map(|k| k.id()) != Some(act.signer) {
             return Err(Refusal::new(words::NOT_THE_ANCHOR, "only the anchor in the owner's printed kit appoints a root"));
         }
         part.state = next;
         part.succession.push(Succession { act: id, from: None, to: appointed.to });
-        part.root = Some(RootKey { key: appointed.to, since: id });
+        part.root = Some(RootKey { key: appointed.to.id(), since: id });
         Ok(())
     } else if *kind == KIND_BRANCHES_JOINED {
         let _: BranchesJoined = read(act)?;
-        if act.body.parents.len() < 2 {
+        if act.parents.len() < 2 {
             return Err(Refusal::new(words::JOIN_MALFORMED, "a join of branches has two or more parents"));
         }
         Ok(())
@@ -290,7 +345,7 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
 /// is proved.
 pub fn end_spares_root(part: &VaultPart, taken: &[PublicKey]) -> Result<(), Refusal> {
     match part.root {
-        Some(root) if taken.contains(&root.key) => {
+        Some(root) if taken.iter().any(|k| k.id() == root.key) => {
             Err(Refusal::new(words::ROOT_STAYS, "an end does not take standing from the root's holder; the root is handed on"))
         }
         _ => Ok(()),
@@ -299,17 +354,17 @@ pub fn end_spares_root(part: &VaultPart, taken: &[PublicKey]) -> Result<(), Refu
 
 /// The signer is the root now, and the act that made it the root is among this act's ancestors
 /// (VA-11, for the one power Vault keeps: the root's).
-fn root_signs(part: &VaultPart, act: &SignedAct, ancestry: &Ancestry) -> Result<RootKey, Refusal> {
+fn root_signs(part: &VaultPart, act: &ActParts, ancestry: &Ancestry) -> Result<RootKey, Refusal> {
     let root = part.root.ok_or_else(|| Refusal::new(words::NOT_THE_ROOT, "the vault has no root key now"))?;
-    if root.key != act.body.signer {
+    if root.key != act.signer {
         return Err(Refusal::new(words::NOT_THE_ROOT, "the signer is not the root now"));
     }
-    if !ancestry.is_ancestor(&root.since, &act.id()) {
+    if !ancestry.is_ancestor(&root.since, &ActId(act.id)) {
         return Err(Refusal::new(words::NOT_ON_ROOT_CHAIN, "the act does not build on the act that made its signer the root"));
     }
     Ok(root)
 }
 
-fn read<T: for<'a> Deserialize<'a>>(act: &SignedAct) -> Result<T, Refusal> {
-    act.read::<T>().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload is not a {}", act.body.kind)))
+fn read<T: for<'a> Deserialize<'a>>(act: &ActParts) -> Result<T, Refusal> {
+    postcard::from_bytes(&act.payload).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload is not a {}", act.kind)))
 }

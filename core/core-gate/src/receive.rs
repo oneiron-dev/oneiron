@@ -192,7 +192,7 @@ fn receive_call(from: MachineId, seq: u64) -> CallId {
 /// same inside its `receive`, but the fold step must carry it, not a row commit).
 fn as_act(unit: Unit) -> Unit {
     match unit {
-        Unit::Row(c) if c.key.table == TABLE_ACT => match c.row.read::<SignedAct>() {
+        Unit::Row(c) if c.key.table == TABLE_ACT => match log::read_act(&c.row) {
             Some(act) => Unit::Act(act),
             None => Unit::Row(c),
         },

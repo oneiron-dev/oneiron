@@ -556,6 +556,77 @@ fn va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither() {
     assert_eq!(log::append(&m.view(), &h2).unwrap_err().word, words::SEQUENCE_REUSED);
 }
 
+/// TRIAL[vault-8], the case of card T2's "a hand-over of the root settles by VA-6", as the code holds it today: one
+/// root key on two copies signs two hand-overs that do not see each other. When the copies meet, each frame refuses
+/// the other's hand-over (the signer's number is used already), so the two never meet in one log: each copy keeps
+/// its own successor, an act of that successor waits for ever on the other copy, and VA-6's fence is never reached.
+/// The fold's rule for VA-6 is shown on the whole set in `va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither`.
+#[test]
+fn vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let (l, lp) = key(&mut ks);
+    let (_, np) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [12; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().id());
+    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f]);
+    let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f]);
+    let by_l = signed(&ks, &l, v, OTHER_KIND, &1u8, 1, vec![h1.id()]);
+    let (mut one, mut two) = (Machine::new(), Machine::new());
+    for m in [&mut one, &mut two] {
+        m.apply(chain.rooting_batch(&m.view()).unwrap());
+    }
+    one.receive(&h1).unwrap();
+    one.receive(&by_l).unwrap();
+    two.receive(&h2).unwrap();
+    // The copies meet: each refuses the other's hand-over, and the act built on it waits.
+    assert_eq!(log::append(&one.view(), &h2).unwrap_err().word, words::SEQUENCE_REUSED);
+    assert!(matches!(two.receive(&by_l).unwrap(), Arrival::HeldAside(_)));
+    assert_eq!(two.receive(&h1).unwrap_err().word, words::SEQUENCE_REUSED);
+    assert!(log::held(&two.view(), &by_l.id()).is_some(), "the successor's act on the other copy never lands");
+    // Each copy folds its own successor in: neither reads VA-6's fence, and they read two roots.
+    let (p1, _) = fold(&log::acts(&one.view()), None);
+    let (p2, _) = fold(&log::acts(&two.view()), None);
+    assert_eq!(p1.root().unwrap().key, lp);
+    assert_eq!(p2.root().unwrap().key, np);
+    assert!(p1.fenced().is_empty() && p2.fenced().is_empty());
+    assert_eq!(p1.state(), RootState::Rooted);
+}
+
+/// Card T1 and b07-9: Vault's rule is a `FoldRule` on an act's parts, which carry the signer by key id; the root is
+/// kept by key id, and the rule gives the same part as the fold of the whole signed act.
+#[test]
+fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
+    use core_rows::act::FoldRule;
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (_, lp) = key(&mut ks);
+    let (m, _) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [13; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().clone());
+    let h = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
+    let not_root = signed(&ks, &m, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: kp }, 1, vec![h.id()]);
+    let acts = [f.clone(), h.clone()];
+    let ancestry = Ancestry::of(&[f.clone(), h.clone(), not_root.clone()]);
+    let handed = Handed { ancestry: &ancestry, kit_anchor: None };
+    let mut by_parts = VaultPart::made();
+    for a in &acts {
+        let parts = fold_frame(&mut by_parts, a).unwrap();
+        assert_eq!(Some(&parts), a.parts().as_ref(), "the frame hands on the parts it verified");
+        assert!(VaultRule.kinds().contains(&a.body.kind));
+        VaultRule.fold_act(&mut by_parts, &parts, &handed).unwrap();
+    }
+    assert_eq!(by_parts.root_key(), Some(part::RootKey { key: lp.id(), since: h.id() }));
+    assert_eq!(by_parts.root().map(|r| r.key), Some(lp), "the join still gives the Gate the root's public key");
+    let before = by_parts.clone();
+    let refused = VaultRule.fold_act(&mut by_parts, &not_root.parts().unwrap(), &handed).unwrap_err();
+    assert_eq!(refused.word, words::NOT_THE_ROOT);
+    assert_eq!(by_parts, before, "a refusal leaves the part as it was");
+    let (by_act, _) = fold(&acts, None);
+    assert_eq!(by_act.root_key(), by_parts.root_key());
+    assert_eq!(by_act.succession(), by_parts.succession());
+}
+
 #[test]
 fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never_by_our_host() {
     let mut ks = Keystore::in_memory();
@@ -794,8 +865,17 @@ fn t2_a_counted_act_a_proved_end_had_not_seen_stays_in_the_log_as_a_proposal() {
     assert_eq!(log::verdict(&m.view(), &u), Some(Verdict::CountsForNothing(KIND_KEY_REMOVED)));
     assert!(log::in_log(&m.view(), &u), "the act is kept, as a proposal its writer can make again");
     assert!(log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap().is_empty(), "a second end changes nothing more");
-    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Counted), "a proved end holds");
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Proved), "a proved end has a verdict of its own");
     assert!(log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+    // A proved end holds: neither a fold made again nor a concurrent proved end that had not seen it takes it away.
+    let e3 = acts[3].id();
+    m.apply(log::record_proof(&m.view(), &e3, Verdict::Counted).unwrap());
+    assert!(log::record_reached(&m.view(), &e1, KIND_KEY_REMOVED).unwrap().is_empty());
+    assert!(log::record_verdict(&m.view(), &e1, Verdict::CountsForNothing(words::NOT_THE_ROOT)).unwrap().is_empty());
+    assert!(log::record_verdict(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+    assert!(log::record_proof(&m.view(), &e1, Verdict::CountsForNothing(words::NOT_THE_ROOT)).unwrap().is_empty());
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Proved));
+    assert_eq!(log::verdict(&m.view(), &e3), Some(Verdict::Proved));
 }
 
 #[test]
@@ -919,6 +999,35 @@ fn va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole() {
     assert!(back.verify());
 }
 
+/// b07-1: the act's row is in the stored form, and the bytes an act is signed over are what they were: the postcard
+/// bytes of its body, with the payload as a plain run of numbers.
+#[test]
+fn va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged() {
+    #[derive(serde::Serialize)]
+    struct BodyAsSigned<'a> {
+        vault: Option<VaultId>,
+        kind: &'a Name,
+        payload: &'a Vec<u8>,
+        signer: PublicKey,
+        seq: u64,
+        parents: &'a Vec<ActId>,
+        at: Moment,
+    }
+    let (ks, k, chain, _) = rooted();
+    let a = signed(&ks, &k, chain.vault(), OTHER_KIND, &[200u8, 7, 255], 2, vec![chain.first().id()]);
+    let b = &a.body;
+    let plain = BodyAsSigned { vault: b.vault, kind: &b.kind, payload: &b.payload, signer: b.signer, seq: b.seq, parents: &b.parents, at: b.at };
+    assert_eq!(postcard::to_allocvec(b).unwrap(), postcard::to_allocvec(&plain).unwrap());
+    assert!(a.verify());
+    let body = log::act_row_body(&a);
+    assert_eq!(body.first(), Some(&core_rows::form::FORM_V1));
+    let row = core_rows::store::Row { kind: log::KIND_SIGNED_ACT, place: log::log_place(), stamp: Stamp { who: a.id().0, when: Moment(1), basis: a.id().0, machine: a.id().0 }, body };
+    assert_eq!(log::read_act(&row), Some(a.clone()));
+    let mut moved = row.clone();
+    moved.body = postcard::to_allocvec(&a).unwrap();
+    assert_eq!(log::read_act(&moved), None, "a row in another form is not read as an act");
+}
+
 #[test]
 fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
     let (_, acts) = branches();
@@ -934,12 +1043,14 @@ fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
 fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() {
     let (_, acts) = branches();
     let full = fold_order(&acts, &BTreeSet::new()).acts;
+    let ancestry = Ancestry::of(&acts);
     for p in 0..=full.len() {
         let covered: BTreeSet<ActId> = full[..p].iter().copied().collect();
         assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
+        assert!(ancestry.covers_a_prefix(&covered), "prefix of {p}");
     }
     // Every set closed under ancestry: where Vault says it is a prefix, going on from it is the full replay's order.
-    let ancestry = Ancestry::of(&acts);
+    let mut not_prefixes = 0;
     let ids: Vec<ActId> = acts.iter().map(|a| a.id()).collect();
     for bits in 0u32..(1 << ids.len()) {
         let covered: BTreeSet<ActId> = (0..ids.len()).filter(|i| bits & (1 << i) != 0).map(|i| ids[i]).collect();
@@ -949,23 +1060,26 @@ fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() 
         let tail: Vec<ActId> = full.iter().filter(|a| !covered.contains(a)).copied().collect();
         if ancestry.covers_a_prefix(&covered) {
             assert_eq!(fold_order(&acts, &covered).acts, tail);
+        } else {
+            not_prefixes += 1;
         }
     }
+    assert!(not_prefixes > 0, "a checkpoint that a late act sorting before it makes no prefix is told apart");
 }
 
 #[test]
 fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     let mut m = Machine::new();
-    assert!(end::serves(&m.view()).is_ok());
+    assert!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).is_ok());
     m.apply(end::ask(&m.view(), EndAct::Delete, Moment(10)).unwrap());
-    assert!(end::serves(&m.view()).is_ok(), "while the end waits, the vault serves");
+    assert!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).is_ok(), "while the end waits, the vault serves");
     m.apply(end::land(&m.view(), Moment(10)).unwrap());
-    assert_eq!(end::serves(&m.view()).unwrap_err().word, words::DELETED);
+    assert_eq!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).unwrap_err().word, words::DELETED);
     let mut broken = Machine::new();
     let key = core_rows::store::RowKey::new(end::TABLE_END, b"vault".as_slice());
     let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9] };
     broken.apply(Batch::new().put(row));
-    assert_eq!(end::serves(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
+    assert_eq!(end::read_end(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
     assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
 }
 

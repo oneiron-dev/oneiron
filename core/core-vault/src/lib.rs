@@ -39,7 +39,7 @@ pub mod start;
 pub use life::INVARIANTS;
 pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
 pub use order::{Ancestry, Order, fold_order, refold_from};
-pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, end_spares_root, fold_act, fold_frame};
+pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame};
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
@@ -68,7 +68,9 @@ pub struct ActBody {
     pub vault: Option<VaultId>,
     /// The kind of act: a registered name, declared by the notion the kind is about.
     pub kind: Name,
-    /// The payload, in the form its kind declares. The frame does not read it.
+    /// The payload, in the form its kind declares. The frame does not read it. One binary in the stored form; the
+    /// postcard bytes the act is signed over are the same as a plain list's (a length, then the bytes).
+    #[serde(with = "core_rows::form::bytes")]
     pub payload: Vec<u8>,
     /// The key that signs.
     pub signer: PublicKey,
@@ -118,10 +120,12 @@ impl SignedAct {
     /// Card T1: this act as `core_rows`' one plain value, for every notion's `FoldRule`. `None` unless the signature
     /// is the signer's over the body: only Vault's verification hands an act on.
     pub fn parts(&self) -> Option<ActParts> {
-        if !self.verify() {
-            return None;
-        }
-        Some(ActParts {
+        self.verify().then(|| self.parts_as_framed())
+    }
+
+    /// The parts of an act the frame has verified already (`log::append`, `part::fold_frame`).
+    pub(crate) fn parts_as_framed(&self) -> ActParts {
+        ActParts {
             id: self.id().0,
             vault: self.body.vault.map(|v| VaultRef(v.0)),
             kind: self.body.kind.clone(),
@@ -130,7 +134,7 @@ impl SignedAct {
             parents: self.body.parents.iter().map(|p| ParentRef(p.0)).collect(),
             at: self.body.at,
             payload: self.body.payload.clone(),
-        })
+        }
     }
 
     /// Reads the payload as a value of the kind's declared form.

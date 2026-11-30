@@ -8,6 +8,7 @@
 //! older act descends from cannot make an older act ready sooner or later.
 
 use crate::{ActId, SignedAct};
+use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_secret::PublicKey;
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,9 +102,9 @@ impl Ancestry {
         a != b && !self.is_ancestor(a, b) && !self.is_ancestor(b, a)
     }
 
-    /// The acts of one kind signed by one key, in id order.
-    pub fn acts_of(&self, kind: &Name, signer: &PublicKey) -> Vec<ActId> {
-        self.acts.iter().filter(|(_, n)| &n.kind == kind && &n.signer == signer).map(|(id, _)| *id).collect()
+    /// The acts of one kind signed by one key (by the key's id), in id order.
+    pub fn acts_of(&self, kind: &Name, signer: &Id) -> Vec<ActId> {
+        self.acts.iter().filter(|(_, n)| &n.kind == kind && n.signer.id() == *signer).map(|(id, _)| *id).collect()
     }
 
     /// Card T2: an end of standing reaches `act` when it had not seen it: `act` is not among the end's
