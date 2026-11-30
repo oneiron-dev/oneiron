@@ -5,6 +5,27 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Core wave, run 4 (a record of a hand-over lands only as its next proved state; one door for every way in)
+
+check_s: 0.61 | test_s: 4.20 | rust_lines: 10742 (from `tools/crate_seconds.sh core-replica`, run on the build
+machine beside other builds, not on the measuring machine)
+
+- A record of a hand-over that arrives as a row (card T26) passes `copies::arriving_handover_holds`: it is taken only as a
+  later state of the record held here, by `HOME_LIFE`, and each step between carries its signed word (sealed: the old
+  home's seal over the id, the compare and the image; left: the old home's word; adopted or cancel taken: the next home's
+  word; a pick: Machine's part names the picked machine as the home). A record that differs from the held one at the same
+  step, names another offer under the same key, or lacks a word is refused. Several steps at once are taken when each is
+  proved: a peer sends a row as it stands, not each version it had. A cancel the old home made before its offer left has
+  no word and stays on that machine. Proved by `in_every_order_of_arrival_a_hand_over_row_is_taken_only_as_its_next_proved_state`
+  (every order, each record twice, every forged record against every state held: never two machines that serve).
+- One door, `receive::may_land`, on every way a row lands (a row, a row that travels with it, a catalogue row) and every
+  peer's mark: a roster row is refused, a record of a hand-over must prove its steps, and no peer's mark removes either.
+  One merge of an arrival, `receive::merge_arrival`, on the same three ways. Tests in `receive_door_tests.rs`.
+- The compare leaves out exactly the local kinds the Gate hands in (`point_at_home_leaving_out`,
+  `compare_with_home_leaving_out`, `HandOverOnCompare::local`; card T21); the old calls stay and hand an empty list.
+- One check of a machine's signed word (`copies::home::signed_by`, with its purpose) for the compare and the hand-over. A
+  cancel on the old home stands on the sealed record it holds, never on the caller's copy.
+
 ## Core wave, run 3 (a cancel the next home decides, receipts that travel compared, rosters never taken from a row)
 
 check_s: 0.53 | test_s: 2.21 | rust_lines: 10375 (from `tools/crate_seconds.sh core-replica`, run on the build
