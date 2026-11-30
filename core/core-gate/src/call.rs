@@ -332,6 +332,7 @@ fn unstored(refusal: Refusal) -> CallAnswer {
 /// The verb, the proof, the repeat. An `Err` is the whole answer.
 fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<Flight, CallAnswer> {
     let read = gate.read_state(times);
+    vault_serves(&read).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
         // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
         req.verb = job.clone();
@@ -380,6 +381,12 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
         return Err(repeat(gate, &read, &kept, &flight));
     }
     Ok(flight)
+}
+
+/// VA4: a deleted, gone or erased vault serves no act, and an end row that does not read fails
+/// closed; while an end waits or is held the vault still serves. Asked before the verb is looked up.
+fn vault_serves(read: &ReadState) -> Result<(), Refusal> {
+    core_vault::end::serves(core_vault::end::read_end(&read.snapshot)?.as_ref())
 }
 
 /// A job whose name is no verb of its pack.
@@ -818,10 +825,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     if let Err(r) = judged.audience.bind(&out.shown, times.authority) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    let output = match hooks::after(gate, judged, &f.input, out.output, &mut notes) {
-        Ok(output) => output,
-        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
-    };
+    // PK21: a hook after the verb refuses nothing and changes nothing of the result.
+    let output = hooks::after(gate, judged, &f.input, out.output, &mut notes);
     // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
     // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
@@ -1028,6 +1033,9 @@ pub(crate) fn resume_held_step(gate: &mut Gate, held: HeldId, clear: Vec<Marker>
 
 fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
+    if let Err(r) = vault_serves(&read) {
+        return unstored(r);
+    }
     let Some((row, version)) = read_held(&read.snapshot, &held) else {
         return unstored(Refusal::new(crate::words::HELD_ACT_GONE, "the held act is not there, or was admitted already"));
     };
