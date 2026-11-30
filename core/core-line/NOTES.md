@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: CHECK_S s | tests: TEST_S s | lines of Rust: 1,975 (code 1,233, tests 742)
+check after a warm one-line edit: 0.35 s | tests: 3.65 s | lines of Rust: 1,976 (code 1,234, tests 742)
 
 ## The core wave, run b14-line-1 (1 Dec 2026)
 
