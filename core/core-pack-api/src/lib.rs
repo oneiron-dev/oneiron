@@ -29,9 +29,9 @@ pub use body::{
     RecipientRole, SettingsInForce, check_outcomes, read_input,
 };
 pub use declaration::{
-    Access, ActorClass, AnswerOrigin, BodyForm, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
+    Access, ActorClass, AnswerOrigin, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, LeavesStore, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
-    PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
+    PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
 
