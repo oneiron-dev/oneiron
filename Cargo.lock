@@ -613,6 +613,7 @@ dependencies = [
  "core-rows",
  "core-scope",
  "core-store",
+ "leaf-analyzer",
  "postcard",
  "serde",
  "tempfile",

@@ -188,7 +188,7 @@ fn arriving_delete(marked: &RowKey, by_retention: bool, at: u64) -> (RowKey, Row
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: postcard::to_allocvec(mark).unwrap() };
+    let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: core_memory::stored::bytes(mark) };
     (mark_key_of(marked), row)
 }
 fn erase_case_of(reach: &[&RowKey]) -> Option<EraseCase> {
@@ -455,7 +455,7 @@ fn level_of_reads_a_row_of_any_of_memorys_tables() {
     assert_eq!(level(&d), Some(5));
     assert_eq!(level(&lineage_key(&d)), Some(5), "a lineage row has its row's level");
     assert_eq!(level(&mark_key_of(&src)), Some(0), "a mark has its row's level while the row is here");
-    let posting = view.scan(&index::TABLE_POSTING, b"").into_iter().find(|(_, r)| r.read::<index::Posting>().is_some_and(|p| p.of.row == entity_key(e))).unwrap();
+    let posting = view.scan(&index::TABLE_POSTING, b"").into_iter().find(|(_, r)| r.body::<index::Posting>().is_some_and(|p| p.of.row == entity_key(e))).unwrap();
     assert_eq!(level_of(&view, &RowKey::new(index::TABLE_POSTING, posting.0), &posting.1), Some(3), "an index entry has its row's level");
     let document = view.scan(&index::TABLE_DOCUMENT, b"").into_iter().next().unwrap();
     assert!(level_of(&view, &RowKey::new(index::TABLE_DOCUMENT, document.0), &document.1).is_some(), "a word document, the count of its row, has its row's level");

@@ -9,11 +9,13 @@
 //! it may see, derived rows included (step 2, 3.7 and 5.2 R4), and no writer has to read and
 //! expect a row that the rows of other writers share.
 
+use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
-use crate::lineage::{SourceMark, sources_admit};
+use crate::lineage::SourceMark;
+use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::scope::{Place, Window};
+use core_rows::scope::Place;
 use core_scope::ScopeValue;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -64,24 +66,22 @@ pub struct WordCount {
     pub length: u64,
 }
 
-/// The word rule, version 1: the text is cut into the longest runs of letters and digits
-/// (`char::is_alphanumeric`); everything else separates; each run is lowercased
-/// (`char::to_lowercase`). No stemming, no stop words. A change of this rule changes matching and
+/// The analyzer of the word index: the workspace's multilingual analyzer in its portable lanes,
+/// which read no dictionary and no file, so every machine cuts the same text into the same terms
+/// (ME28). A host that has dictionaries hands a fuller analyzer in with its manifest's hash; that
+/// port is not built.
+// TRIAL[memory-index-7]: one stream of terms (the analyzer's surface tokens and its CJK n-grams) scored as one channel; the old score weighs four channels (BM25F), and a dictionary analyzer is a port the host would fill.
+static ANALYZER: std::sync::LazyLock<MultilingualAnalyzer> = std::sync::LazyLock::new(MultilingualAnalyzer::portable);
+
+// PORTED FROM crates/oneiron/src/store/text_index/index.rs @ fc850abbb26
+/// The word rule, version 2: the terms of a text are the multilingual analyzer's surface tokens
+/// and, for text written without spaces (Japanese, Chinese, Korean), its character n-grams. The
+/// same rule cuts a row's text and a query's words. A change of this rule changes matching and
 /// means every word index is made again.
 pub fn tokenise(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            current.extend(c.to_lowercase());
-        } else if !current.is_empty() {
-            out.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
+    let mut tokens = Vec::new();
+    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
+    tokens.into_iter().filter(|t| matches!(t.channel, AnalyzerChannel::Surface | AnalyzerChannel::CjkNgram)).map(|t| t.term.into()).collect()
 }
 
 /// Each term of the text with how often it stands there.
@@ -146,29 +146,6 @@ pub fn document_key(of: &IndexedRow, row: &[u8]) -> RowKey {
     RowKey::new(super::TABLE_DOCUMENT, key)
 }
 
-/// How a reader's sights meet one partition.
-pub(super) enum Admission {
-    /// A sight holds the place and the level for all time: every document of it is admitted.
-    Whole,
-    /// A sight holds the place and the level, but only for a window: count document by document.
-    InPart,
-    Nothing,
-}
-
-pub(super) fn admission(scope: &ScopeValue, count: &WordCount) -> Admission {
-    // Every source's place, moment and level is the same for every row of the partition, so the
-    // sources admit the whole partition or none of it.
-    if !sources_admit(scope, &count.sources) {
-        return Admission::Nothing;
-    }
-    let (place, level) = (&count.place, count.level);
-    let mut holding = scope.sights.iter().filter(|s| place.is_inside(&s.place) && level <= s.floor).peekable();
-    if holding.peek().is_none() {
-        return Admission::Nothing;
-    }
-    if holding.any(|s| s.window == Window::ALWAYS) { Admission::Whole } else { Admission::InPart }
-}
-
 /// The rows of `table` under `prefix`, for every table of `tables` (empty: every table) whose
 /// encoded row keys follow the prefix.
 pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables: &BTreeSet<Name>) -> Vec<Row> {
@@ -191,7 +168,7 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
 fn corpus(view: &dyn View, scope: &ScopeValue, tables: &BTreeSet<Name>) -> (u64, u64) {
     let (mut documents, mut length) = (0u64, 0u64);
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         if doc.of.admitted(scope) {
             documents = documents.saturating_add(1);
             length = length.saturating_add(u64::from(doc.length));
@@ -206,7 +183,7 @@ fn corpus(view: &dyn View, scope: &ScopeValue, tables: &BTreeSet<Name>) -> (u64,
 fn corpus_given(view: &dyn View, tables: &BTreeSet<Name>) -> (u64, u64) {
     let (mut documents, mut length) = (0u64, 0u64);
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         documents = documents.saturating_add(1);
         length = length.saturating_add(u64::from(doc.length));
     }
@@ -219,7 +196,7 @@ fn corpus_given(view: &dyn View, tables: &BTreeSet<Name>) -> (u64, u64) {
 pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
     let mut by_partition: BTreeMap<Vec<u8>, WordCount> = BTreeMap::new();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         let of = &doc.of;
         let count = by_partition.entry(partition_key_of(of)).or_insert_with(|| WordCount {
             table: of.row.table.clone(),
@@ -263,13 +240,16 @@ pub(super) fn score(
     for term in &terms {
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
-            .filter_map(|row| row.read::<Posting>())
+            .filter_map(|row| row.body::<Posting>())
             .filter(|p| narrowing.admits(&p.of))
             .collect();
         if postings.is_empty() {
             continue;
         }
         let df = postings.len() as f64;
+        // PORTED FROM crates/oneiron/src/bm25/scoring.rs @ fc850abbb26: the corpus is never taken as smaller than the
+        // rows a term is found in, so a count that fell behind its postings gives a low weight, never one below zero.
+        let n = n.max(df);
         let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
         for p in postings {
             let tf = f64::from(p.frequency);

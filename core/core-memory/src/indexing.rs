@@ -9,9 +9,10 @@
 //! and the marks of every source of the words indexed. Then `index::search` narrows exactly, and
 //! `crate::plain_search` may hand it the cut.
 
+use crate::stored::Body;
 use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
 use crate::life::{ApprovalState, PresenceState};
-use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_of};
+use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_carried};
 use crate::marks::presence;
 use crate::moves::{document_edits, splice};
 use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, entity_key};
@@ -38,7 +39,7 @@ pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
 /// word document, the vector when it has a text entry, the graph when it has edges. `None` when
 /// nothing of it is indexed.
 fn indexed_before(view: &dyn View, key: &RowKey) -> Option<Indexed> {
-    let list: RowEntries = view.get(&RowKey::new(TABLE_ROW, encode_row_key(key)))?.read()?;
+    let list: RowEntries = view.get(&RowKey::new(TABLE_ROW, encode_row_key(key)))?.body()?;
     Some(Indexed { words: list.length.is_some(), vector: list.text, graph: !list.edges.is_empty() })
 }
 
@@ -93,9 +94,7 @@ pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: 
     let mut marks = lineage_marks(own);
     for (key, row, _) in document_edits(view, entity) {
         marks.push(SourceMark::Seen { place: row.place, written: row.stamp.when, level });
-        if let Some(l) = lineage_of(view, &key) {
-            marks.extend(lineage_marks(&l));
-        }
+        marks.extend(lineage_marks(&lineage_carried(view, &key)));
     }
     if let Some(p) = pending {
         marks.push(SourceMark::Seen { place: p.place, written: p.at, level });
@@ -113,27 +112,27 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     if presence(view, key) != Some(PresenceState::Shown) {
         return None;
     }
-    let lineage = lineage_of(view, key).unwrap_or_default();
+    let lineage = lineage_carried(view, key);
     let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, 0);
     doc.sources = lineage_marks(&lineage);
     let t = &key.table;
     if *t == TABLE_RECORD {
-        let b = row.read::<RecordBody>()?;
+        let b = row.body::<RecordBody>()?;
         (doc.level, doc.text) = (b.level, Some(b.text));
     } else if *t == TABLE_CLAIM {
-        let b = row.read::<ClaimBody>()?;
+        let b = row.body::<ClaimBody>()?;
         if b.approval != ApprovalState::Approved {
             return None;
         }
         (doc.level, doc.text) = (b.level, Some(b.value));
     } else if *t == TABLE_ENTITY {
-        let b = row.read::<EntityBody>()?;
+        let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
         doc.level = b.level;
         doc.text = Some(entity_text(view, id, &b, None));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {
-        let b = row.read::<EdgeBody>()?;
+        let b = row.body::<EdgeBody>()?;
         doc.level = b.level;
         doc.edges = vec![(b.from.0, b.to.0, b.weight)];
     } else {
@@ -179,7 +178,7 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
 /// entity's; any other row its own. `None` for an edit that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        return view.get(row).and_then(|r| r.read::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
+        return view.get(row).and_then(|r| r.body::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
     }
     Some(row.clone())
 }

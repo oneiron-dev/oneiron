@@ -67,6 +67,7 @@ pub mod moves;
 pub mod narrowed;
 pub mod read;
 pub mod shapes;
+pub mod stored;
 pub mod words;
 
 #[cfg(test)]
@@ -75,7 +76,7 @@ mod tests_second_pass;
 pub use arrived::{Arrived, MarkLanding, delete_arrived, erase_arrived, redaction_arrived};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
-pub use erase_steps::{EraseProgress, EraseStep, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step};
+pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
 pub use indexing::{index_arrived, index_arrived_many};
 pub use keys::{
     document_key_parts, entities_of_part, entity_of_document_key, erase_marker_key, row_of_archive_key, row_of_erase_marker,
@@ -87,13 +88,14 @@ pub use life::{
     PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
-    erase_statement, lineage_for, lineage_key, lineage_of, parts_of, seal_arrival, sources_admit,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
+    erase_statement, lineage_for, lineage_held, lineage_key, lineage_of, parts_of, seal_arrival,
 };
-pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here};
+pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
+pub use narrowed::ReaderScope;
 pub use moves::{
     DeleteCause, DocumentChange, NewClaim, NewEdge, NewRecord, WayIn, accept_claim, admit_way_in, archive,
-    close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, purge,
+    close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, erase_taken, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
     sweep_done, withdraw_claim,
 };
@@ -101,6 +103,7 @@ pub use read::{
     Filter, Found, Seen, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_claim, read_document, read_entity_seen, read_record, read_row, read_rows,
 };
+pub use stored::Body;
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext, Writer, WriterClass,
     claim_id, claim_key, document_key, edge_key, entity_id, entity_key, level_of, record_id, record_key,

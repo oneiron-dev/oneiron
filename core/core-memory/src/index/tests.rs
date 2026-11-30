@@ -1,6 +1,7 @@
 //! Tests of the index kernels. Each applies batches as the Gate would: `Change::from_batch` on a
 //! store opened in memory, the vector markers drained with the clear of the token taken.
 
+use crate::stored::Body;
 use super::*;
 use core_base::fingerprint::Purpose;
 use core_base::register::Refusal;
@@ -112,19 +113,19 @@ fn index_rows(view: &Snapshot) -> BTreeMap<RowKey, Vec<u8>> {
 /// The indexed row that an index row names, read with its table's body type.
 fn names(table: &Name, row: &Row) -> Option<RowKey> {
     if table == &TABLE_ROW {
-        row.read::<RowEntries>().map(|e| e.of.row)
+        row.body::<RowEntries>().map(|e| e.of.row)
     } else if table == &TABLE_POSTING {
-        row.read::<Posting>().map(|e| e.of.row)
+        row.body::<Posting>().map(|e| e.of.row)
     } else if table == &TABLE_DOCUMENT {
-        row.read::<WordDocument>().map(|e| e.of.row)
+        row.body::<WordDocument>().map(|e| e.of.row)
     } else if table == &TABLE_EDGE {
-        row.read::<EdgeEntry>().map(|e| e.of.row)
+        row.body::<EdgeEntry>().map(|e| e.of.row)
     } else if table == &TABLE_TEXT {
-        row.read::<TextEntry>().map(|e| e.of.row)
+        row.body::<TextEntry>().map(|e| e.of.row)
     } else if table == &TABLE_VECTOR {
-        row.read::<VectorEntry>().map(|e| e.of.row)
+        row.body::<VectorEntry>().map(|e| e.of.row)
     } else {
-        assert!(row.read::<WordCount>().is_some(), "every index table is named here");
+        assert!(row.body::<WordCount>().is_some(), "every index table is named here");
         None
     }
 }
@@ -282,6 +283,71 @@ fn a_rewrite_with_the_same_text_keeps_the_vector_and_owes_no_fill() {
     assert_eq!((vector.of.place, vector.of.written, vector.of.level), (room("b"), Moment(130), 2), "it carries the new version's place");
 }
 
+/// The token rule of the old engine's pending-embedding marker (ME29, ST-4): a vector is kept
+/// only in the embedding space it was made in. A fill by an embedder of the same space owes
+/// nothing; after the move of a change of space every row's vector is made again in the new one.
+#[test]
+fn me_29_a_vector_is_kept_only_in_the_embedding_space_it_was_made_in() {
+    struct Doubled;
+    impl Embedder for Doubled {
+        fn embed(&self, text: &str) -> Option<Vec<f32>> {
+            Letters.embed(text).map(|v| v.into_iter().map(|x| x * 2.0 + 1.0).collect())
+        }
+        fn space(&self) -> Id {
+            id("another model")
+        }
+    }
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "abc", &[]));
+    drain_vectors(&store, &mut w, &Letters);
+    let entry = |store: &Store| -> VectorEntry { store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap().read().unwrap() };
+    let first = entry(&store);
+    assert_eq!(first.space, unnamed_space());
+    let marker_key = encode_row_key(&r);
+    assert_eq!(vector_fill(&store.snapshot(), &marker_key, &Letters), VectorFill::NothingOwed, "the same space owes nothing");
+    assert!(matches!(vector_fill(&store.snapshot(), &marker_key, &Doubled), VectorFill::Filled(_)), "another space owes the vector again");
+    apply(&mut w, owe_vectors_again(&store.snapshot())).expect("the move of a change of space applies");
+    assert_eq!(store.markers(&WORK_VECTOR).len(), 1, "every row with text is owed again");
+    drain_vectors(&store, &mut w, &Doubled);
+    let second = entry(&store);
+    assert_eq!(second.space, id("another model"));
+    assert_ne!(second.vector, first.vector, "the vector of the old space is replaced");
+    assert!(store.markers(&WORK_VECTOR).is_empty());
+}
+
+/// The guard of the old score (`crates/oneiron/src/bm25/scoring.rs`, RT22): a term found in more
+/// rows than the corpus counts (a word document was lost) still scores above zero, so a damaged
+/// count never turns a hit into no hit.
+#[test]
+fn rt_22_a_term_found_in_more_rows_than_the_corpus_counts_still_scores_above_zero() {
+    let (store, mut w) = Store::open_in_memory();
+    let (a, b) = (key(&NOTE, "a"), key(&NOTE, "b"));
+    let first = doc(&a, room("a"), 100, 0, "river stones", &[]);
+    index(&store, &mut w, &first);
+    index(&store, &mut w, &doc(&b, room("a"), 101, 0, "river reeds", &[]));
+    apply(&mut w, Batch::new().delete(document_key(&IndexedRow::of(&first), &encode_row_key(&a)))).expect("a word document is lost");
+    let hits = search(&store.snapshot(), &sees_all(), &Query { words: Some("river".into()), limit: 10, ..Query::default() });
+    assert_eq!(hits.len(), 2, "both rows are still found");
+    assert!(hits.iter().all(|h| h.score > 0.0 && h.score.is_finite()));
+}
+
+/// The word rule on the analyzer (ME28, RT22): text written without spaces is cut into terms, so
+/// a word inside a Japanese sentence finds its row; text with spaces is cut as before.
+#[test]
+fn me_28_text_written_without_spaces_is_cut_into_terms_and_found_by_a_word_of_it() {
+    assert_eq!(tokenise("The River, rose-2 times"), ["the", "river", "rose", "2", "times"]);
+    assert!(tokenise("今日は川へ行きました").len() > 3, "a sentence without spaces is more than one term");
+    let (store, mut w) = Store::open_in_memory();
+    let (a, b) = (key(&NOTE, "a"), key(&NOTE, "b"));
+    index(&store, &mut w, &doc(&a, room("a"), 100, 0, "今日は川へ行きました", &[]));
+    index(&store, &mut w, &doc(&b, room("a"), 101, 0, "明日は山に登ります", &[]));
+    let found = |words: &str| search(&store.snapshot(), &sees_all(), &Query { words: Some(words.into()), limit: 10, ..Query::default() }).into_iter().map(|h| h.row).collect::<Vec<_>>();
+    assert_eq!(found("行きました").first(), Some(&a), "the row that holds the words ranks first");
+    assert_eq!(found("登ります").first(), Some(&b));
+    assert!(found("海").is_empty(), "a word in neither row finds nothing");
+}
+
 #[test]
 fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let (store, mut w) = Store::open_in_memory();
@@ -437,7 +503,9 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
 
 #[test]
 fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
-    assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river", "s", "mill", "2", "ärger"]);
+    // The condition changed with the word rule's version 2 (the analyzer of `leaf-analyzer`, which brief 08 names as
+    // Memory's analyzer): a word with an apostrophe inside stays one term, as in the old engine's index.
+    assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river's", "mill", "2", "ärger"]);
     assert!(tokenise(" ,.; ").is_empty());
     let f = term_frequencies("a b a");
     assert_eq!((f["a"], f["b"]), (2, 1));

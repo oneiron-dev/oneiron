@@ -17,8 +17,16 @@
 //!   #10215): a leak of what exists;
 //! - handed a view that gives no index row (G3 as built, gate-g3-27), the search finds nothing.
 
-// TRIAL[memory-21]: a body is handed no scope value; this door trusts the view, and the search is exact only if the Gate's view gives index rows by `index::entry_admitted`.
+//!
+//! Card T13 decided the other way round, and [`scoped`] is that door: a body is handed the
+//! reader's scope SEALED ([`ReaderScope`]) and Memory's reads and search take it with the query,
+//! so every row and every index entry is admitted by that one value, whatever the view gives. The
+//! functions of this module's root that take no scope stay until the pack contract hands the
+//! sealed value over (`MemoryCalls`), then go.
 
+// TRIAL[join-T13]: the view-trusting reads below stay only until `MemoryCalls` takes the sealed scope; then `scoped` is this module and they go (with `index::search_narrowed`, `graph_walk_narrowed` and `Narrowing::View`).
+
+use crate::stored::Body;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
 use crate::marks::presence;
@@ -28,8 +36,64 @@ use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_rows::scope::{Place, Window};
+use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window, level};
 use core_rows::store::{KindDecl, Row, RowKey, View};
+
+/// The reader's scope as a body holds it: sealed. The Gate makes the reader once for each call
+/// from proved facts and seals it into what the body gets (design chapter 2, "one moment's view
+/// ... the reader's scope comes with it, sealed"). A body can hand it back to Memory and can ask
+/// for less of it; it cannot make one, read one or widen one: the value has no public field and
+/// gives no sight out.
+// TRIAL[seam-1]: stands in for the sealed scope value that `ActContext` and `MemoryCalls` must carry (a seam of `core-rows`); a pack cannot name this crate, so the type moves there unchanged.
+#[derive(Clone)]
+pub struct ReaderScope(ScopeValue);
+
+/// A sealed scope prints as nothing: a body that formats it learns no sight of its reader.
+impl std::fmt::Debug for ReaderScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReaderScope(sealed)")
+    }
+}
+
+impl ReaderScope {
+    /// Seals the value the Gate made (`core_scope::reader::reader_scope`, met with everyone the
+    /// answer reaches). Called by the Gate alone: no crate a pack may name offers it.
+    pub fn sealed(made_by_the_gate: ScopeValue) -> ReaderScope {
+        ReaderScope(made_by_the_gate)
+    }
+    /// Less of this scope: only rows inside `place`, written at or after `from`. It is the meet of
+    /// the two (Scope's `met_into_one`), so asking for a wider place or an earlier start changes nothing.
+    pub fn less(&self, place: Place, from: Option<Moment>) -> ReaderScope {
+        let asked = Sight { place, window: Window { from, until: None }, floor: level::SEALED };
+        let asked = ScopeValue { reader: self.0.reader, at: self.0.at, sights: vec![asked] };
+        ReaderScope(core_scope::reader::met_into_one(&self.0, &[asked]))
+    }
+}
+
+/// Memory's reads and its one search for a body, by the reader's sealed scope: the scoped read
+/// (`crate::read`) and the one search, asked with the value the Gate sealed. Two readers at one
+/// place with different sight get different rows, hits, scores and counts from the same body.
+// CHOICE[T13]: a body's read and search are admitted by the sealed scope the Gate filled, never by a scope the body built.
+pub mod scoped {
+    use super::ReaderScope;
+    use crate::index::Query;
+    use crate::read::{self, Filter, Found, Seen};
+    use core_base::register::Name;
+    use core_rows::store::{Row, RowKey, View};
+
+    pub fn read_row(view: &dyn View, reader: &ReaderScope, key: &RowKey) -> Option<Row> {
+        read::read_row(view, &reader.0, key)
+    }
+    pub fn read_rows(view: &dyn View, reader: &ReaderScope, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+        read::read_rows(view, &reader.0, table, filter, limit)
+    }
+    pub fn count_rows(view: &dyn View, reader: &ReaderScope, table: &Name, filter: &Filter) -> usize {
+        read::count_rows(view, &reader.0, table, filter)
+    }
+    pub fn plain_search(view: &dyn View, reader: &ReaderScope, query: &Query) -> Vec<Found> {
+        read::plain_search(view, &reader.0, query)
+    }
+}
 
 /// True when the view gave this row and it is shown here (not archived, deleted, erased or
 /// sealed). Whether the reader may see it is the view's.
@@ -82,14 +146,14 @@ pub fn read_by_time(view: &dyn View, table: &Name, written: Window, limit: usize
 /// A record.
 pub fn read_record(view: &dyn View, id: RecordId) -> Option<(Row, RecordBody)> {
     let row = read_row(view, &record_key(id))?;
-    let body = row.read::<RecordBody>()?;
+    let body = row.body::<RecordBody>()?;
     Some((row, body))
 }
 
 /// An entity.
 pub fn read_entity_seen(view: &dyn View, id: EntityId) -> Option<(Row, EntityBody)> {
     let row = read_row(view, &RowKey::by_id(TABLE_ENTITY, id.0))?;
-    let body = row.read::<EntityBody>()?;
+    let body = row.body::<EntityBody>()?;
     Some((row, body))
 }
 
@@ -110,7 +174,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
                 return None;
             }
             let id = Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.read::<ClaimBody>()?))
+            Some((ClaimId(id), row.body::<ClaimBody>()?))
         })
         .collect()
 }
@@ -136,6 +200,37 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 /// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`).
 pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
     index::graph_walk_narrowed(view, seeds, steps)
+}
+
+/// What a pack's body may ask of Memory for ONE call, by the reader's sealed scope: the Gate makes
+/// one per call (`ScopedMemory::for_reader`) and hands it to the body as `&dyn MemoryCalls`. The
+/// body holds no scope at all: every read and the search go through [`scoped`] with the value
+/// sealed in here, and the two record moves are Memory's own, as in [`NarrowedMemory`].
+// CHOICE[T13]: until `ActContext` carries the sealed value (seam-1), it travels inside the `MemoryCalls` the Gate hands over; the contract's signatures stay as they are.
+pub struct ScopedMemory(ReaderScope);
+
+impl ScopedMemory {
+    pub fn for_reader(reader: ReaderScope) -> ScopedMemory {
+        ScopedMemory(reader)
+    }
+}
+
+impl core_rows::memory::MemoryCalls for ScopedMemory {
+    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewRecord) -> Result<(RecordId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::moves::put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::moves::archive(view, cx, key)
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+        scoped::read_row(view, &self.0, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+        scoped::read_rows(view, &self.0, table, filter, limit)
+    }
+    fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
+        scoped::plain_search(view, &self.0, query)
+    }
 }
 
 /// What a pack's body may ask of Memory, as the pack contract hands it over (`core_rows::memory::MemoryCalls`):

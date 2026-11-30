@@ -100,7 +100,7 @@ fn entity(v: &mut Vault, at: u64, label: &str) -> EntityId {
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: whole(), stamp: sender, body: postcard::to_allocvec(mark).unwrap() };
+    let row = Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) };
     (mark_key_of(marked), row)
 }
 fn arriving_erase(marked: &RowKey, case: &RowKey, detail: Option<Vec<&RowKey>>, at: u64) -> (RowKey, Row) {
@@ -234,7 +234,7 @@ fn two_erases_whose_reaches_overlap_end_in_the_same_rows_in_either_order_and_eac
                     (MarkLanding::InBatch, _) => Vec::new(),
                     (MarkLanding::ByCaller, Some(Mark::Erased { case, .. })) => {
                         let marked = row_of_mark_key(mk).unwrap();
-                        let Some(Mark::Erased { case: new, .. }) = mrow.read::<Mark>() else { panic!("an erase mark") };
+                        let Some(Mark::Erased { case: new, .. }) = mrow.body::<Mark>() else { panic!("an erase mark") };
                         if case_kept(&marked, &case, &new) == &new { vec![(mk.clone(), mrow.clone())] } else { Vec::new() }
                     }
                     (MarkLanding::ByCaller, _) => vec![(mk.clone(), mrow.clone())],
@@ -447,4 +447,179 @@ fn memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows() {
     let counts = index::counts_in(&view, &BTreeSet::new());
     println!("memory-25: counts_in over 10,000 word documents: {:?} (debug build)", started.elapsed());
     assert_eq!((counts.len(), counts[0].documents), (1, 10_000));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The core wave: the sealed reader scope (card T13), the sealed band and unproved sources (the
+// ruling "a sealed row is sealed from everyone else, and the Owner opens it"), gate G1's property
+// ---------------------------------------------------------------------------------------------
+
+fn in_project(from: Option<u64>, floor: u8) -> ScopeValue {
+    ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: project("p"), window: Window { from: from.map(Moment), until: None }, floor }] }
+}
+/// One body: it is handed Memory's calls and a view, and holds no scope. What it gets: the hits
+/// of a search with their scores, and how many records it can list.
+fn one_body(view: &dyn View, memory: &dyn core_rows::memory::MemoryCalls) -> (Vec<(RowKey, u32)>, usize) {
+    let hits = memory.plain_search(view, &words_query("river"));
+    (hits.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect(), memory.read_rows(view, &TABLE_RECORD, &Filter::default(), 0).len())
+}
+fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory {
+    narrowed::ScopedMemory::for_reader(reader.clone())
+}
+
+/// Card T13's test on Memory's side: the promise that a body's search finds and counts only what
+/// its reader may see, by the scope the Gate sealed.
+#[test]
+fn t13_two_readers_at_one_place_with_different_sight_get_different_hits_and_counts_from_the_same_body() {
+    let (mut v, mut twin) = (Vault::new(), Vault::new());
+    record(&mut v, &human(10), project("p"), "an old letter about the river", vec![], "act-10/1");
+    for vault in [&mut v, &mut twin] {
+        record(vault, &human(60), project("p"), "a later letter about the river and the mill", vec![], "act-60/1");
+    }
+    let view = v.view();
+    let whole_history = ReaderScope::sealed(in_project(None, 9));
+    let since_joining = ReaderScope::sealed(in_project(Some(50), 9));
+    let (early, late) = (one_body(&view, &for_reader(&whole_history)), one_body(&view, &for_reader(&since_joining)));
+    assert_eq!(late.1, narrowed::scoped::count_rows(&view, &since_joining, &TABLE_RECORD, &Filter::default()), "the count is the list's length");
+    assert_eq!((early.0.len(), early.1), (2, 2), "the reader of the whole history finds and counts both");
+    assert_eq!((late.0.len(), late.1), (1, 1), "the reader who joined later finds and counts one");
+    assert_eq!(late, one_body(&twin.view(), &for_reader(&since_joining)), "narrow before any count: as in a vault that never held the old letter");
+    assert_ne!(early.0.iter().find(|h| h.0 == late.0[0].0).map(|h| h.1), Some(late.0[0].1), "and the row both find is scored over two corpora");
+    // A body can ask for less of its scope; asking for more changes nothing.
+    assert_eq!(one_body(&view, &for_reader(&whole_history.less(project("p"), Some(Moment(50))))), late);
+    assert_eq!(one_body(&view, &for_reader(&since_joining.less(whole(), None))), late);
+    assert_eq!(one_body(&view, &for_reader(&whole_history.less(project("another"), None))), (vec![], 0));
+    assert_eq!(format!("{since_joining:?}"), "ReaderScope(sealed)", "a body cannot read the scope it holds");
+    // The door that trusts the view gives the same body every row of the whole view: why it goes.
+    assert_eq!(one_body(&view, &narrowed::NarrowedMemory).1, 2);
+}
+
+/// The Owner's ruling and SC26, at Memory's read and in its index: a sealed row goes to the reader
+/// rule at the sealed band, which only the Owner's scope reaches; a row whose lineage cannot be
+/// read is unproved, and nobody is shown it, the Owner included.
+#[test]
+fn a_sealed_row_is_opened_by_the_owner_alone_and_a_lineage_that_cannot_be_read_admits_no_one() {
+    let mut v = Vault::new();
+    let source = record(&mut v, &human(10), project("p"), "the memo about the river", vec![], "act-10/1");
+    let sealed = record(&mut v, &agent(11), project("p"), "a summary of the memo", vec![source.clone()], "act-11/1");
+    let unproved = record(&mut v, &agent(12), project("p"), "another summary of the memo", vec![source.clone()], "act-12/1");
+    let b = redact(&v.view(), &kind(KIND_RECORD), &human(20), &source, "the memo, redacted".into()).expect("the source is redacted");
+    v.apply(20, b);
+    // The second summary's lineage row is damaged in the store: it is there and does not read.
+    let damaged = Row { body: vec![0xff, 0xff, 0xff], ..v.view().get(&lineage_key(&unproved)).expect("a lineage row") };
+    v.land(21, Batch::new(), vec![(lineage_key(&unproved), damaged)]);
+    let view = v.view();
+    assert_eq!(presence(&view, &sealed), Some(PresenceState::Sealed));
+    assert_eq!(lineage_held(&view, &unproved), Held::Unreadable);
+    assert_eq!(lineage_held(&view, &source), Held::Ground);
+    let owner = core_scope::reader::reader_scope(id("owner"), Moment(1000), core_scope::reader::Proved::Owner { worlds: &[id("world")] });
+    let admin = in_project(None, core_rows::scope::level::RESTRICTED);
+    assert!(read_row(&view, &owner, &sealed).is_some(), "the Owner opens the sealed row");
+    assert!(read_row(&view, &admin, &sealed).is_none(), "nobody else does");
+    assert_eq!(count_rows(&view, &admin, &TABLE_RECORD, &Filter::default()), 1, "and it adds to no count of theirs");
+    for reader in [&owner, &admin] {
+        assert!(read_row(&view, reader, &source).is_some());
+        assert!(read_row(&view, reader, &unproved).is_none(), "unproved sources are refused before any band");
+    }
+    assert_eq!(count_rows(&view, &owner, &TABLE_RECORD, &Filter::default()), 2);
+    // An index entry made for a row whose lineage cannot be read carries an unknown source.
+    let mut again = Vault::new();
+    again.land(1, Batch::new(), every_row(&view).into_iter().filter(|(k, _)| !k.table.is_under(&index::INDEX_PREFIX)).collect());
+    let mut register = core_base::register::RegisterBuilder::new("kind");
+    for k in kinds() {
+        register.declare(&Name::new("memory"), k.name.clone(), k).expect("a kind of Memory is declared once");
+    }
+    let owed = index_arrived(&again.view(), &unproved, &register.close());
+    again.apply(2, owed);
+    assert!(again.view().get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(&unproved))).is_some(), "the row has its index entries");
+    assert!(index::search(&again.view(), &owner, &words_query("another summary")).is_empty(), "the index does not give it to the Owner either, before any read back");
+}
+
+/// Gate G1's property, on Memory's side first: two records in one batch, and two writes one after
+/// the other at one place and level, are all found and all counted, with the scores of a vault
+/// where each was written alone.
+#[test]
+fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_are_found_and_counted() {
+    let texts = [("the river rose", "act-100/1"), ("the river fell", "act-100/2"), ("the river froze", "act-101/1"), ("the river thawed again", "act-102/1")];
+    let (ana, _) = writer("ana", 0);
+    let mut v = Vault::new();
+    let snap = v.view();
+    v.apply(100, put_for(&snap, &ana, texts[0].0, texts[0].1).and(put_for(&snap, &ana, texts[1].0, texts[1].1)));
+    let mut one_by_one = Vault::new();
+    for (text, origin) in &texts[..2] {
+        let b = put_for(&one_by_one.view(), &ana, text, origin);
+        one_by_one.apply(100, b);
+    }
+    for vault in [&mut v, &mut one_by_one] {
+        for (text, origin) in &texts[2..] {
+            let b = put_for(&vault.view(), &ana, text, origin);
+            vault.apply(100, b);
+        }
+    }
+    let view = v.view();
+    let found = plain_search(&view, &sees_all(), &words_query("river"));
+    assert_eq!(found.len(), 4, "every record is found");
+    assert_eq!(count_rows(&view, &sees_all(), &TABLE_RECORD, &Filter::default()), 4, "and counted");
+    assert_eq!(index::counts_in(&view, &BTreeSet::from([TABLE_RECORD])).iter().map(|c| c.documents).sum::<u64>(), 4, "in the index too");
+    let scores = |f: Vec<Found>| f.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect::<Vec<_>>();
+    assert_eq!(scores(found), scores(plain_search(&one_by_one.view(), &sees_all(), &words_query("river"))));
+    assert_eq!(every_row_unstamped(&view), every_row_unstamped(&one_by_one.view()), "one batch or two commits: the same rows");
+}
+
+/// Card T11's first state, TAKEN: in the erase's first commit the mark is written and the live
+/// rows, their lineage and their index entries are gone, so no read on this machine gives a
+/// reached row, the Owner's included; what the commit leaves holds no content; and it ends in the
+/// rows of the two commits it replaces.
+#[test]
+fn t11_an_erase_is_taken_in_its_first_commit_and_no_read_gives_a_reached_row_after_it() {
+    let filled = || {
+        let mut v = Vault::new();
+        let memo = record(&mut v, &human(10), project("p"), "the memo about the harbour", vec![], "act-10/1");
+        let summary = record(&mut v, &agent(11), project("p"), "a summary of the harbour memo", vec![memo.clone()], "act-11/1");
+        let other = record(&mut v, &human(12), project("p"), "a letter about the mill", vec![], "act-12/1");
+        (v, memo, summary, other)
+    };
+    let (mut v, memo, summary, other) = filled();
+    let (statement, taken) = erase_taken(&v.view(), &human(20), &memo).expect("the erase is taken");
+    assert_eq!(statement.keys(), vec![memo.clone(), summary.clone()], "the asked row and what was derived from it");
+    let (_, built_on_the_same_moment) = erase_taken(&v.view(), &human(20), &memo).expect("a second erase built on the same moment");
+    let owed: Vec<Name> = taken.wants.iter().filter_map(|w| if let Want::Owe { work, .. } = w { Some(work.clone()) } else { None }).collect();
+    assert_eq!(owed, [w::WORK_ERASE_SWEEP, w::WORK_ERASE_CARRY], "the sweep and the carry are owed by the same commit; no purge is owed");
+    v.apply(20, taken);
+    assert!(v.handle.apply(Change::from_batch(built_on_the_same_moment, &stamp(Moment(20)))).is_err(), "the second is refused as stale");
+    let view = v.view();
+    let owner = core_scope::reader::reader_scope(id("owner"), Moment(1000), core_scope::reader::Proved::Owner { worlds: &[id("world")] });
+    for gone in [&memo, &summary] {
+        assert_eq!(presence(&view, gone), Some(PresenceState::ErasedSweepOwed));
+        assert!(view.get(gone).is_none() && view.get(&lineage_key(gone)).is_none(), "the live row and its lineage are gone");
+        assert!(read_row(&view, &owner, gone).is_none());
+    }
+    assert!(index::search(&view, &owner, &words_query("harbour memo summary")).is_empty(), "no index entry of a reached row is left");
+    assert_eq!(count_rows(&view, &owner, &TABLE_RECORD, &Filter::default()), 1);
+    assert!(read_row(&view, &owner, &other).is_some(), "a row the erase does not reach stays");
+    let left = every_row(&view);
+    for word in ["harbour", "summary"] {
+        assert!(left.values().all(|r| !r.body.windows(word.len()).any(|w| w == word.as_bytes())), "what the commit leaves holds no content ({word})");
+    }
+    let progress = erase_progress(&view, &memo).expect("the erase was taken here");
+    assert!(progress.purged && !progress.swept_here && !progress.complete);
+    assert_eq!(progress.state, Some(Erased::Taken));
+    // ERASED HERE: only after this machine's scrub, and the report names what the scrub left.
+    let sweep = core_rows::store::Marker { work: w::WORK_ERASE_SWEEP, key: erase_marker_key(&memo), token: id("token") };
+    let left = ["freed blocks of the file system".to_string()];
+    let step = sweep_step_scrubbed(&view, &human(30), &sweep, &left).expect("the sweep's step");
+    assert!(matches!(step.needs, Needs::StoreImageThrough(_)) && step.confirm_here && step.done, "it is committed after the scrub, and this machine confirms after it");
+    let mut swept = Vault::new();
+    swept.land(1, Batch::new(), every_row(&view).into_iter().collect());
+    swept.apply(30, step.batch);
+    let progress = erase_progress(&swept.view(), &memo).expect("the erase");
+    assert_eq!((progress.state, progress.left, progress.complete), (Some(Erased::Here), left.to_vec(), false), "erased here is not yet erased in the vault");
+    assert!(erase_taken(&view, &human(21), &memo).is_err(), "an erase is taken once");
+    // The same rows as the two commits it replaces (the erase begun, then its purge).
+    let (mut two, memo, _, _) = filled();
+    let (_, begun) = erase_begin(&two.view(), &human(20), &memo).expect("the erase begins");
+    two.apply(20, begun);
+    let purged = purge(&two.view(), &human(20), &memo).expect("the purge");
+    two.apply(20, purged);
+    assert_eq!(every_row_unstamped(&view), every_row_unstamped(&two.view()));
 }

@@ -5,6 +5,7 @@
 //! any later change that arrives, and its mark is kept for good"). A mark holds the row's key, the
 //! moment and the erase's case; never the row's content, place or kind.
 
+use crate::stored::Body;
 use crate::life::PresenceState;
 use crate::lineage::lineage_of;
 use crate::shapes::{
@@ -94,7 +95,7 @@ pub fn archive_key_of(row: &RowKey) -> RowKey {
 
 /// The mark of a row, if one stands.
 pub fn mark_of(view: &dyn View, row: &RowKey) -> Option<Mark> {
-    view.get(&mark_key(row))?.read::<Mark>()
+    view.get(&mark_key(row))?.body::<Mark>()
 }
 
 pub(crate) fn mark_row(view: &dyn View, row: &RowKey) -> Option<Row> {
@@ -142,7 +143,7 @@ pub(crate) fn mark_draft(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) 
             _ => {}
         }
     }
-    Some(Draft::of(mark_key(row), mark.kind(), Place::whole_world(world), mark))
+    Some(crate::stored::draft(mark_key(row), mark.kind(), Place::whole_world(world), mark))
 }
 
 /// The world a row sits in, read from the row, else from its mark, else from its lineage row.
@@ -196,7 +197,7 @@ pub struct ArchiveMark {
 }
 
 pub(crate) fn archive_draft(row: &RowKey, place: Place, at: Moment) -> Draft {
-    Draft::of(archive_key(row), KIND_ARCHIVE_MARK, place, &ArchiveMark { at })
+    crate::stored::draft(archive_key(row), KIND_ARCHIVE_MARK, place, &ArchiveMark { at })
 }
 
 /// The body of the record that this machine swept its old carriers for one erase (third pass).
@@ -205,6 +206,10 @@ pub(crate) fn archive_draft(row: &RowKey, place: Place, at: Moment) -> Draft {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweptHere {
     pub at: Moment,
+    /// What the Store's scrub could not reach on this machine (freed blocks, snapshots of the file
+    /// system, the Owner's own backups of the folder), as the Store names them: the erase's report
+    /// says it plainly (card T11). Names of carriers, never content.
+    pub left: Vec<String>,
 }
 
 /// The key of the record of an erase's sweep on this machine, by the row the erase was asked for.
@@ -212,8 +217,13 @@ pub(crate) fn swept_key(asked: &RowKey) -> RowKey {
     RowKey::new(TABLE_ERASE_SWEPT, key_bytes(asked))
 }
 
-pub(crate) fn swept_draft(asked: &RowKey, world: Id, at: Moment) -> Draft {
-    Draft::of(swept_key(asked), KIND_ERASE_SWEPT, Place::whole_world(world), &SweptHere { at })
+pub(crate) fn swept_draft(asked: &RowKey, world: Id, at: Moment, left: &[String]) -> Draft {
+    crate::stored::draft(swept_key(asked), KIND_ERASE_SWEPT, Place::whole_world(world), &SweptHere { at, left: left.to_vec() })
+}
+
+/// The record of this machine's sweep for the erase asked of `asked`, when it has swept.
+pub fn swept_record(view: &dyn View, asked: &RowKey) -> Option<SweptHere> {
+    view.get(&swept_key(asked))?.body::<SweptHere>()
 }
 
 /// True when this machine swept its old carriers for the erase asked of `asked`.

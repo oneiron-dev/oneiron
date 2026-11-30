@@ -19,7 +19,7 @@
 //!   keeps it (`NoAnswer`); [`fill_vector`] stays as it was (TRIAL[memory-index-6]).
 //! - [`IndexDoc::sources`]: the marks of a derived row's sources. Every entry carries them in
 //!   [`IndexedRow`], so [`search`] and [`graph_walk`] drop an entry by the same rule as the scoped
-//!   read (`crate::lineage::sources_admit`) before any count, score or cut.
+//!   read (Scope's reader rule, through `crate::lineage`) before any count, score or cut.
 //!
 //! How the entries are laid out (every key starts so that a prefix scan reaches what a step needs):
 //! - [`TABLE_ROW`], keyed by the indexed row's key: the per-row list of what was indexed for it.
@@ -43,19 +43,20 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
 pub use upkeep::{RowEntries, Upkeep};
-pub use vector::{PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, cosine, text_fingerprint, text_key, vector_fill, vector_key};
+pub use vector::{PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_fill, vector_key};
 pub use words::{
     BM25_B, BM25_K1, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, document_key, partition_key, partition_key_of,
     posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
 };
 
+use crate::stored::Body;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
-use core_scope::{ScopeValue, ScopeValueRules};
+use core_scope::ScopeValue;
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
 use core_rows::store::{Batch, Indexed, RowKey, View};
-use crate::lineage::{SourceMark, canonical_marks, sources_admit};
+use crate::lineage::{SourceMark, canonical_marks, proved, reader_admits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,7 +94,7 @@ pub const INDEX_TABLES: &[Name] =
     &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR];
 
 /// The purposes this module declares (the Gate's `open` checks them against every other).
-pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES];
+pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES, PURPOSE_SPACE];
 
 /// The kinds of the index tables, one per table, named as the table.
 ///
@@ -168,9 +169,9 @@ impl IndexedRow {
         }
     }
     /// True when the reader may see the indexed row: by the row's own place, moment and level, and
-    /// by every source, the same rule as the scoped read (seam 7).
+    /// by every source: the reader rule, asked as the scoped read asks it (seam 7).
     pub fn admitted(&self, scope: &ScopeValue) -> bool {
-        scope.admits(&self.place, self.written, self.level) && sources_admit(scope, &self.sources)
+        reader_admits(scope, self.place, self.written, self.level, proved(&self.sources))
     }
 }
 
@@ -289,20 +290,22 @@ impl Narrowing<'_> {
 }
 
 /// What an index row of one indexed row carries of it: every index table but the shared counts.
-fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
+/// THE reader of an index row's body: a crate that judges an index row (the Gate's view, its
+/// commit check) calls this and decodes no entry type itself.
+pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
     let t = &key.table;
     if *t == TABLE_ROW {
-        row.read::<RowEntries>().map(|e| e.of)
+        row.body::<RowEntries>().map(|e| e.of)
     } else if *t == TABLE_POSTING {
-        row.read::<Posting>().map(|e| e.of)
+        row.body::<Posting>().map(|e| e.of)
     } else if *t == TABLE_DOCUMENT {
-        row.read::<WordDocument>().map(|e| e.of)
+        row.body::<WordDocument>().map(|e| e.of)
     } else if *t == TABLE_EDGE {
-        row.read::<EdgeEntry>().map(|e| e.of)
+        row.body::<EdgeEntry>().map(|e| e.of)
     } else if *t == TABLE_TEXT {
-        row.read::<TextEntry>().map(|e| e.of)
+        row.body::<TextEntry>().map(|e| e.of)
     } else if *t == TABLE_VECTOR {
-        row.read::<VectorEntry>().map(|e| e.of)
+        row.body::<VectorEntry>().map(|e| e.of)
     } else {
         None
     }
@@ -311,20 +314,16 @@ fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
 /// Whether a view that narrows a body's reads may give one index row to a reader (third pass,
 /// item 6; gate-g3-27, notes-2): an entry of one row only where the reader may see that row, by
 /// the marks the entry carries (the row's place, moment and level, and its sources'), the rule of
-/// the scoped read; a shared count only where the reader may see every row of its partition, so a
-/// count handed out never counts a row the reader may not see. A view that gives index rows by
-/// this rule, for every reader, lets [`search_narrowed`] narrow before any count, exactly.
+/// the scoped read. A row of [`TABLE_COUNT`] is given to no one: Memory has written none since the
+/// fourth pass, and no search reads one.
 pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::Row) -> bool {
-    if key.table == TABLE_COUNT {
-        return row.read::<WordCount>().is_some_and(|c| matches!(words::admission(scope, &c), words::Admission::Whole));
-    }
-    entry_of(key, row).is_some_and(|of| of.admitted(scope))
+    key.table != TABLE_COUNT && entry_of(key, row).is_some_and(|of| of.admitted(scope))
 }
 
 /// The level an index row carries: the indexed row's, or a shared count's partition's.
 pub(crate) fn level_of_entry(key: &RowKey, row: &core_rows::store::Row) -> Option<u8> {
     if key.table == TABLE_COUNT {
-        return row.read::<WordCount>().map(|c| c.level);
+        return row.body::<WordCount>().map(|c| c.level);
     }
     entry_of(key, row).map(|of| of.level)
 }
@@ -334,6 +333,13 @@ pub(crate) fn level_of_entry(key: &RowKey, row: &core_rows::store::Row) -> Optio
 // CHOICE[C74]: the embedder is a port with a working empty state.
 pub trait Embedder {
     fn embed(&self, text: &str) -> Option<Vec<f32>>;
+    /// The embedding space this embedder's vectors are in: the id of the resolved model and its
+    /// transform, never of an alias. A vector is kept only while the embedder that fills is of the
+    /// space it was made in ([`vector_fill`]); a change of space is the move [`owe_vectors_again`].
+    // TRIAL[join-space]: a default, so that an embedder written before the space had a name still compiles; a host's embedder names its own.
+    fn space(&self) -> Id {
+        vector::unnamed_space()
+    }
 }
 
 /// Fills the vector of one row from its marker (drained at `tick`). `None` when the row is gone

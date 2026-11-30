@@ -4,6 +4,7 @@
 //! contact is not a person: People keeps the people of the vault. The scope the owner gave a
 //! contact is Scope's, keyed by the contact's id.
 
+use crate::stored::Body;
 use crate::life::{ApprovalState, BeliefState, PresenceState};
 use crate::marks::presence;
 use crate::moves::{NewClaim, claim_row};
@@ -89,7 +90,7 @@ pub fn contacts_for_address(view: &dyn View, address: &str) -> Vec<EntityId> {
         .scan(&TABLE_CLAIM, b"")
         .into_iter()
         .filter_map(|(k, row)| {
-            let c = row.read::<ClaimBody>()?;
+            let c = row.body::<ClaimBody>()?;
             let key = RowKey::new(TABLE_CLAIM, k);
             let stands = c.predicate == PREDICATE_ADDRESS
                 && c.value == address

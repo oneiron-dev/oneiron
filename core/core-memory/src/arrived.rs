@@ -16,6 +16,7 @@
 //! ([`redaction_arrived`]; R5, ME-13).
 
 use crate::index::Upkeep;
+use crate::stored::Body;
 use crate::keys::{erase_marker_key, row_of_mark_key};
 use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met, parts_of};
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
@@ -116,7 +117,7 @@ fn overlap_marks(view: &dyn View, mark: &Mark, met: &[RowKey], named: &[RowKey],
 // TRIAL[memory-20]: where bytes were taken out, the sweep of THIS machine's carriers is owed under its own marker, which moves no stage of the travelling mark.
 pub fn erase_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
-    let arrived: Mark = mark_row.read().ok_or_else(not_a_mark)?;
+    let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Erased { at, case, stage, detail } = &arrived else { return Err(not_a_mark()) };
     let world = mark_row.place.world;
     let (statement, met) = erase_statement_met(view, &marked, DERIVED_ON_ERASE);
@@ -151,7 +152,7 @@ pub fn erase_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing
 /// is owed. Where an erase mark already stands for the row, nothing changes (ME-10).
 pub fn delete_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
-    let arrived: Mark = mark_row.read().ok_or_else(not_a_mark)?;
+    let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     let Mark::Deleted { at, by_retention, parts: sent } = &arrived else { return Err(not_a_mark()) };
     let nothing = || Arrived { batch: Batch::new(), reach: Vec::new(), sealed: Vec::new(), retire: Vec::new() };
     if matches!(mark_of(view, &marked), Some(Mark::Erased { .. })) {
@@ -195,7 +196,7 @@ pub fn delete_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landin
 // TRIAL[memory-24]: a row derived from the redacted words is sealed, never derived again here: ME-13 names "sealed or withdrawn", and nothing below the Gate can run the deriving pack.
 pub fn redaction_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
-    let arrived: Mark = mark_row.read().ok_or_else(not_a_mark)?;
+    let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
     if !matches!(arrived, Mark::Redacted { .. }) {
         return Err(not_a_mark());
     }

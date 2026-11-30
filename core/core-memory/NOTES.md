@@ -1,5 +1,35 @@
 # core-memory: notes of the builders
 
+`cargo check -p core-memory` after a warm one-line edit: 0.48 s | `cargo test -p core-memory`: 6.00 s | 8,009 lines of Rust (4,784 of code, 3,225 of tests)
+
+## Core wave, first run: the join with Scope's reader rule, the sealed reader scope, the erase taken in one commit
+
+One line per point: `id | kind | weight | one line`. Cards are named by their id (T11, T13); the design by chapter.
+
+- cw-1 | CROSS-NOTION | heavy | The reader rule is asked in ONE place of Memory, `lineage::reader_admits`, which calls `core_scope::reader::readable`. The scoped read (`lineage::admits`) and every index entry (`index::IndexedRow::admitted`) go through it. Three hand copies went: the two comparisons, and the count rows' own admission in `index/words.rs`.
+- cw-2 | SILENT | heavy | `lineage_of` gave `None` both for "no lineage" and for "a lineage row that does not read", and the read took `None` as ground truth. `lineage_held` tells the two apart: an unreadable lineage is Scope's `Sources::Unproved` (no reader passes, the Owner included), and a later write or an index entry made from it carries one unknown source (`lineage_carried`).
+- cw-3 | CONTRADICTION | medium | Ruling of 1 Dec 2026, "a sealed row is sealed from everyone else, and the Owner opens it": a sealed row goes to the reader rule at `core_rows::scope::level::SEALED` (design chapter 6, "The reader rule in full"). Before, a sealed row was withheld from everyone. A row sealed because its source was erased or dropped by retention also holds that source as unknown, so it stays closed to all; the index holds no entry of a sealed row, so the Owner reads one by key or by list and finds none by search.
+- cw-4 | TYPE-GAP | heavy | Card T13: `narrowed::ReaderScope` stands in for the sealed scope value of the pack contract (TRIAL[seam-1]): no public field, no sight given out, `less` asks for a place under it or a later start. `narrowed::scoped::*` are the reads and the search by that value; `narrowed::ScopedMemory` is `MemoryCalls` for one reader with the value inside, so a body holds no scope. The functions that trust the view stay beside them until the Gate hands `ScopedMemory` over (TRIAL[join-T13]); `TRIAL[memory-21]` is answered by the card.
+- cw-5 | TABLE-GAP | heavy | Card T11: `erase_taken` is the erase's first commit with the purge in it (the mark, the live rows, their lineage and index entries gone, the sweep and the carry owed). Step 3's table 1.5 has no row from "shown" to "erased, sweep owed" in one step: the code takes the two rows of the table in one batch. The state "erase begun" is reached only by the two-commit path kept for the present erase verb (TRIAL[join-T11]).
+- cw-6 | CONTRACT-GAP | medium | Card T11: "erased here" is recorded by `sweep_step_scrubbed` with the names of what the Store's scrub left; `erase_progress` gives the state (`Erased::Taken`, `Here`, `InVault`) and `left`. Memory cannot see that the keys of kept copies were retired (that is Secret's), so `Erased::Here` says "swept here": the Gate retires the keys before it lets the machine confirm.
+- cw-7 | TYPE-GAP | medium | `KindDecl` has no "can be erased" yet (TRIAL[seam-2], was memory-15): the check on ids made from content still runs for every kind of the three shapes.
+- cw-8 | CROSS-NOTION | light | The vector scan calls `leaf_analyzer::distance::cosine_similarity` (one cosine in the workspace; `f32`) in place of Memory's own `f64` loop. Memory is the first core crate that names a leaf. The old graph kernel (`crates/oneiron/src/hnsw/`) is not ported: the scan stays exact (TRIAL[memory-index-3]).
+- cw-9 | DOCS-DIFFER | light | Card T11, "a read's answer is not kept": Memory keeps none. No table of Memory holds the answer of a read; the index rows are made from stored rows and go in the erase's first commit.
+- cw-10 | ORDER | heavy | Row bodies are still positional, and the place that decides it is one file now: `stored.rs` (`draft`, `bytes`, `Body::body`); every body of Memory is written and read through it. The move to the stored form is two lines there. It waits for the decoders outside this crate (the Gate's view and commit check, Replica, People, the notes pack, and the seam's `entity_draft` and `read_entity`), which read Memory's bodies by hand: they call `Body::body` first, then the encoding changes. Tried: every body type round-trips through `core_rows::form`; a record's body is 98 bytes there against 40, a lineage 240 against 91. `index::entry_of` is public for the first such join. Key material (`shapes::key_bytes`, the partition key and the sources' id in `index/words.rs`) still names `postcard` directly: 4 places.
+- cw-12 | SILENT | medium | PORT of the old marker token's rule (`crates/oneiron/src/store/pending_embedding.rs`): the trial bound a vector to its text and row, not to the embedding space, so a vector made by an older model was kept and scored for good. Now an entry carries `space` (`Embedder::space`), a fill by another space replaces it, and `index::owe_vectors_again` is the move of a change of space. Not built: the scan cannot yet leave out vectors of another space (the search's `Query` names none), and the old space is not served until the backfill is whole (ME29).
+- cw-13 | CONTRACT-GAP | heavy | The word rule is version 2: terms are the surface tokens and the CJK n-grams of the multilingual analyzer (`leaf-analyzer`, its portable lanes: no dictionary and no file, so every machine cuts alike). Before, `index::tokenise` cut at anything that is not a letter or a digit, and text written without spaces (Japanese, Chinese) was one term per run. Still not the old engine's kernel (`crates/oneiron/src/bm25/scoring.rs`, `crates/oneiron-store/src/config/bm25.rs`): one stream of terms and plain Okapi BM25 where the old score is BM25F over four channels (TRIAL[memory-index-7]), and an analyzer with dictionaries is a port not built. Ported from the old score: the corpus is never taken as smaller than the rows a term is found in.
+- cw-11 | FAULT | light | Found while testing: a mark's row holds the table name `memory.record`, so a test that looks for erased words in what an erase leaves must not look for a word inside a table's name.
+
+### Where a stopwatch or a counter of the engine will hang (none is built)
+
+- `moves::put_record` and `index::Upkeep::finish`: seconds and index entries per write.
+- `read::plain_search` (through `index::search_by`): milliseconds to retrieve, rows scored; `index/words.rs` `corpus`: word documents scanned per search (the cost of having no shared count row).
+- `lineage::reader_admits`: rows asked of the reader rule and rows withheld, per read.
+- `lineage::derived_from`: lineage rows scanned per erase, redaction or retention drop (TRIAL[memory-8]).
+- `index::vector_fill`: seconds per embedding, markers kept for a later tick; `index::owe_vectors_again`: rows owed per change of space.
+- `moves::erase_taken`: rows reached per erase; `erase_steps::sweep_step_scrubbed`: time from taken to erased here.
+
+
 Notion 7, Memory. First wave: two builders, the rows (this file) and the index kernels (`src/index/NOTES.md`), who met only
 through a fixed interface. Second pass (wave 3, one builder): the two halves joined; this file covers the whole crate now, and
 its part "Second pass" says what changed. Third pass (wave 5, one builder, copy `build/w5/memory-3/core`): what the builders
@@ -67,7 +97,7 @@ The design, in ten lines:
 9. The documents stay on one machine and are made again on each, like every index row but the vector. Nothing is merged.
 10. Cost per search: a scan of the word documents of the queried tables, one decode and one `admits` each.
 
-Measured (`memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows`, 10,000 rows of one partition, debug build, sel
+Measured (`memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows`, 10,000 rows of one partition, debug build, a shared build machine
 under fleet load, mean of 5):
 - 82 ms per search for a reader who sees the place for all time. Before, this reader read one count row.
 - 131 ms for a reader whose sight has a window. Before, this reader scanned the same documents (`Admission::InPart`).
@@ -736,6 +766,6 @@ After the fourth pass: code 4,680 lines, tests 2,968 lines, 84 tests and 2 docte
 Whole crate after the third pass, `wc -l`: code 4,618 lines (`src/` 3,481 with the new `arrived.rs` 148, `erase_steps.rs`
 224, `keys.rs` 108, `narrowed.rs` 139; `src/index/` 1,137); tests 2,512 lines (`tests/rows.rs` 572, `tests/second_pass.rs`
 528, `tests/third_pass.rs` 829, `src/index/tests.rs` 518, `src/tests_second_pass.rs` 65). After the second pass: code 3,661
-(2,624 + 1,037; its note said 3,761, a slip), tests 1,678. First pass: code 3,167 (2,208 + 959), tests 1,015. Last runs on sel
+(2,624 + 1,037; its note said 3,761, a slip), tests 1,678. First pass: code 3,167 (2,208 + 959), tests 1,015. Last runs on a shared build machine
 after a touch of `lib.rs`: `nice -n 10 cargo check -p core-memory` 6.5 s wall (cargo: 5.2 s); `nice -n 10 cargo test -p
 core-memory` 10.8 s wall, the tests themselves under 0.2 s (76 tests, 2 doctests).

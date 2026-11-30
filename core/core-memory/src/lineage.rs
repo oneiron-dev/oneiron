@@ -9,6 +9,7 @@
 //! every source admit it, by the reader's [`ScopeValue`] alone (step 2, 4.1: "the one value it is
 //! handed is the reader's scope value").
 
+use crate::stored::Body;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
     ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
@@ -18,8 +19,10 @@ use crate::words;
 use crate::life::ApprovalState;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Moment, Place};
-use core_scope::{ScopeValue, ScopeValueRules};
+use core_rows::scope::{Moment, Place, level};
+use core_scope::ScopeValue;
+use core_scope::audience::Shown;
+use core_scope::reader::{Asked, Sources, readable};
 use core_rows::store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,7 +69,7 @@ impl Lineage {
         self.sealed = self.sealed.max(Some(cause));
     }
     /// The marks of every source, each once, in order: what an index entry of the row carries so
-    /// that the index narrows by the same rule as the read ([`sources_admit`]).
+    /// that the index narrows by the same rule as the read ([`reader_admits`]).
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
     }
@@ -87,13 +90,47 @@ pub fn lineage_key(row: &RowKey) -> RowKey {
     RowKey::new(TABLE_LINEAGE, key_bytes(row))
 }
 
-/// The lineage of a row; `None` for ground truth (a row that names no source).
+/// A row's lineage as a read finds it. "No lineage" and "a lineage that cannot be read" are two
+/// answers: the first is ground truth, the second is a row whose sources nobody can prove.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Ground truth: the row names no source.
+    Ground,
+    Lineage(Lineage),
+    /// A lineage row is there and does not read: the row's sources are unproved.
+    Unreadable,
+}
+
+/// The lineage of a row, for a judgement of who may read it.
+pub fn lineage_held(view: &dyn View, row: &RowKey) -> Held {
+    match view.get(&lineage_key(row)) {
+        None => Held::Ground,
+        Some(stored) => stored.body::<Lineage>().map_or(Held::Unreadable, Held::Lineage),
+    }
+}
+
+/// The lineage of a row where it reads; `None` for ground truth AND for a lineage that cannot be
+/// read. A judgement of a reader calls [`lineage_held`], which tells the two apart.
 pub fn lineage_of(view: &dyn View, row: &RowKey) -> Option<Lineage> {
-    view.get(&lineage_key(row))?.read::<Lineage>()
+    match lineage_held(view, row) {
+        Held::Lineage(lineage) => Some(lineage),
+        Held::Ground | Held::Unreadable => None,
+    }
+}
+
+/// The lineage a later write or an index entry of the row is made from: the row's own, the empty
+/// one of ground truth, and for a lineage that cannot be read one unknown source, so that nothing
+/// made from it (an index entry, a joined lineage) admits anyone.
+pub(crate) fn lineage_carried(view: &dyn View, row: &RowKey) -> Lineage {
+    match lineage_held(view, row) {
+        Held::Lineage(lineage) => lineage,
+        Held::Ground => Lineage::default(),
+        Held::Unreadable => Lineage { sources: BTreeMap::from([(row.clone(), SourceMark::Unknown)]), ..Lineage::default() },
+    }
 }
 
 pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Draft {
-    Draft::of(lineage_key(row), KIND_LINEAGE, place, lineage)
+    crate::stored::draft(lineage_key(row), KIND_LINEAGE, place, lineage)
 }
 
 /// The lineage of a row about to be written from `written_from`, read through the writer's view.
@@ -129,7 +166,7 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
             continue;
         };
         if key.table == TABLE_CLAIM {
-            let approved = row.read::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
+            let approved = row.body::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
             if !approved {
                 return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
             }
@@ -157,26 +194,46 @@ pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Ve
     set.into_iter().collect()
 }
 
-/// The half of seam 7's rule that is about sources: every source admits the reader, by the
-/// place, written moment and level it had when the row was written. An unknown source admits no
-/// one. The scoped read ([`admits`]) and the index (`index::IndexedRow::admitted`) both call
-/// this, so the two narrow by one rule.
-pub fn sources_admit<'a>(scope: &ScopeValue, marks: impl IntoIterator<Item = &'a SourceMark>) -> bool {
-    marks.into_iter().all(|m| match m {
-        SourceMark::Seen { place, written, level } => scope.admits(place, *written, *level),
-        SourceMark::Unknown => false,
-    })
+/// Scope's `Shown` names a row by an id that the reader rule never compares, and the marks
+/// Memory keeps of a source hold none: every `Shown` made here carries this one.
+static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
+
+fn shown(place: Place, written: Moment, level: u8) -> Shown {
+    Shown { row: *UNNAMED, place, written, level }
+}
+
+/// The marks of a row's sources as Scope's reader rule takes them. One unknown source and the
+/// sources are unproved: a failed proof is no band, and no reader passes it, the Owner included.
+pub(crate) fn proved<'a>(marks: impl IntoIterator<Item = &'a SourceMark>) -> Sources {
+    let sources: Option<Vec<Shown>> = marks
+        .into_iter()
+        .map(|m| match m {
+            SourceMark::Seen { place, written, level } => Some(shown(*place, *written, *level)),
+            SourceMark::Unknown => None,
+        })
+        .collect();
+    sources.map_or(Sources::Unproved, Sources::Proved)
+}
+
+/// THE question Memory asks of who may read: one row and its sources, put to Scope's reader rule
+/// (`core_scope::reader::readable`, the one place the rule lives). The scoped read ([`admits`])
+/// and every index entry (`index::IndexedRow::admitted`) call this, so the two narrow by one rule.
+pub(crate) fn reader_admits(scope: &ScopeValue, place: Place, written: Moment, level: u8, sources: Sources) -> bool {
+    !readable(scope, [Asked { row: shown(place, written, level), sources, body: () }]).is_empty()
 }
 
 /// The rule of seam 7: a row is shown to a reader only where the row itself and every source of
-/// its lineage admit the reader. A sealed row admits no one.
-// CHOICE[C11]: who may read a derived row is Memory's alone; Scope gives only the comparison.
-pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: Option<&Lineage>) -> bool {
-    if !scope.admits(&row.place, row.stamp.when, level) {
-        return false;
-    }
-    let Some(lineage) = lineage else { return true };
-    lineage.sealed.is_none() && sources_admit(scope, lineage.sources.values())
+/// its lineage admit the reader. A sealed row is handed in at the sealed band, which the Owner's
+/// scope alone reaches ("a sealed row is sealed from everyone else, and the Owner opens it"); a
+/// lineage that cannot be read is unproved, and admits no one.
+// CHOICE[C11]: what a derived row's band and sources are is Memory's alone; the rule that judges them is Scope's `readable`, asked here and nowhere else in Memory.
+pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
+    let (level, sources) = match lineage {
+        Held::Ground => (level, Sources::Proved(Vec::new())),
+        Held::Lineage(l) => (if l.sealed.is_some() { level::SEALED } else { level }, proved(l.sources.values())),
+        Held::Unreadable => (level, Sources::Unproved),
+    };
+    reader_admits(scope, row.place, row.stamp.when, level, sources)
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
@@ -186,7 +243,7 @@ pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> 
     view.scan(&TABLE_LINEAGE, b"")
         .into_iter()
         .filter_map(|(k, row)| {
-            let l = row.read::<Lineage>()?;
+            let l = row.body::<Lineage>()?;
             l.sources.keys().any(|s| sources.contains(s)).then(|| key_from_bytes(&k)).flatten()
         })
         .collect()

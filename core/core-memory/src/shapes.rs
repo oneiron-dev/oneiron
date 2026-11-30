@@ -7,6 +7,7 @@
 //! no default, so a write that omits one cannot be expressed; what it came from is the row's
 //! [`crate::Lineage`], kept beside the row (ARCH-0099 1.3: "In the side table, not in the row's body").
 
+use crate::stored::Body;
 use crate::life::{ApprovalState, BeliefState};
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -179,7 +180,7 @@ pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
 pub const CONTENT_IN_ORIGIN_MIN: usize = 8;
 
 /// True when rows of a kind can be erased, so that the rule of ids binds them.
-// TRIAL[memory-15]: KindDecl has no field that declares a kind erasable; every kind of Memory's three shapes is taken as erasable (table 1.5: erase from any state).
+// TRIAL[seam-2]: KindDecl has no field "can be erased" yet (card T11); until the Pack's builder adds it, every kind of Memory's three shapes is taken as erasable (table 1.5: erase from any state).
 pub(crate) fn erasable(kind: &KindDecl) -> bool {
     matches!(kind.shape, Shape::Record | Shape::Claim | Shape::Entity { .. })
 }
@@ -265,18 +266,18 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
         return crate::index::level_of_entry(key, row);
     }
     if *t == TABLE_ENTITY {
-        row.read::<EntityBody>().map(|b| b.level)
+        row.body::<EntityBody>().map(|b| b.level)
     } else if *t == TABLE_RECORD {
-        row.read::<RecordBody>().map(|b| b.level)
+        row.body::<RecordBody>().map(|b| b.level)
     } else if *t == TABLE_CLAIM {
-        row.read::<ClaimBody>().map(|b| b.level)
+        row.body::<ClaimBody>().map(|b| b.level)
     } else if *t == TABLE_EDGE {
-        row.read::<EdgeBody>().map(|b| b.level)
+        row.body::<EdgeBody>().map(|b| b.level)
     } else if *t == TABLE_DOCUMENT {
         // An edit has the level of its entity.
-        let edit = row.read::<DocumentEdit>()?;
+        let edit = row.body::<DocumentEdit>()?;
         let entity = view.get(&entity_key(edit.entity))?;
-        entity.read::<EntityBody>().map(|b| b.level)
+        entity.body::<EntityBody>().map(|b| b.level)
     } else {
         None
     }
