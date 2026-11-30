@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/authority/checkpoint_image/mod.rs @ fc850abbb26 (the head comment as specification; the quorum policy as data: test a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum)
 //! The container of a checkpoint (step 2, 3.3) and the checks a joining machine runs (step 2,
 //! 4.5, "A machine that joins later").
 //!

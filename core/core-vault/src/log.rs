@@ -1,3 +1,6 @@
+// PORTED FROM crates/oneiron-authority/src/authority/log_entry_op.rs @ fc850abbb26 (the frame's shape checks; no bound on the parents beyond the act's bytes, FIX 8527: test va18)
+// PORTED FROM crates/oneiron/src/batch/authority_log.rs @ fc850abbb26 (an act's row is keyed by its id and never replaced: tests a_replay_of_an_act_in_the_log_changes_nothing, va7, va12)
+// PORTED FROM crates/oneiron/src/authority/ancestor_index.rs @ fc850abbb26 (an act waits until every parent is here, then lands in every arrival order: tests va_10_*, t2_every_arrival_order_*)
 //! The authority log as rows, and the frame's checks (step 2, 3.3: "the form every signed act has
 //! (its hash, its signer's sequence, its parents, its signatures)").
 //!
@@ -50,7 +53,7 @@ const PURPOSE_OVERLAY: Purpose = Purpose::new("vault.overlay");
 const IDENTITY_KEY: &[u8] = b"vault";
 
 /// The place of every row of the log.
-// TRIAL[vault-7]: Scope has no place for "the whole vault"; a signed act belongs to no world, so the log sits in a world of its own id.
+// TRIAL[vault-7]: a signed act belongs to no world; `core_rows::scope::Location::Vault` names the vault (card T5), but the Store still wants a Place on every row (seam-T5), so the log sits in a world of its own id.
 pub fn log_place() -> Place {
     Place::whole_world(Id::of(PURPOSE_LOG_PLACE, &[]))
 }
@@ -137,8 +140,27 @@ fn wait_key(waited: Id, held: ActId) -> RowKey {
     k.extend_from_slice(&held.0.to_stored());
     RowKey::new(TABLE_HELD_WAIT, k)
 }
+/// A row of the log in the stored form (`core_rows::form`): fields by name, read back by [`read`] alone.
 fn draft<T: Serialize>(key: RowKey, kind: Name, value: &T) -> Draft {
+    Draft::in_form(key, kind, log_place(), value).expect("a row of the log has a stored form")
+}
+/// The one reader of a row of the log written by [`draft`].
+fn read<T: Serialize + serde::de::DeserializeOwned>(row: Row) -> Option<T> {
+    row.read_in_form().ok()
+}
+// TRIAL[join-b07-rows]: the signed act's row and the verdict's row are still read raw outside this crate (core-gate
+// `receive.rs`, `commit.rs::verdict_word`; core-replica `copies/image.rs`), so their bodies stay positional until those
+// callers read through `read_act` and `read_verdict`; then both helpers become `draft` and `read`.
+fn draft_read_outside<T: Serialize>(key: RowKey, kind: Name, value: &T) -> Draft {
     Draft::of(key, kind, log_place(), value)
+}
+/// The one reader of a signed act's row (`TABLE_ACT`), for every crate that reads the log's rows.
+pub fn read_act(row: &Row) -> Option<SignedAct> {
+    row.read()
+}
+/// The one reader of a verdict's body (`TABLE_VERDICT`), for every crate that reads a verdict row or draft.
+pub fn read_verdict(body: &[u8]) -> Option<Verdict> {
+    postcard::from_bytes(body).ok()
 }
 fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
     let is = view.get(key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
@@ -150,32 +172,32 @@ fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
 // ---------------------------------------------------------------------------------------------
 
 pub fn identity(view: &dyn View) -> Option<Identity> {
-    view.get(&identity_key())?.read()
+    read(view.get(&identity_key())?)
 }
 pub fn act(view: &dyn View, id: &ActId) -> Option<SignedAct> {
-    view.get(&key_of(TABLE_ACT, *id))?.read()
+    read_act(&view.get(&key_of(TABLE_ACT, *id))?)
 }
 pub fn in_log(view: &dyn View, id: &ActId) -> bool {
     view.get(&key_of(TABLE_ACT, *id)).is_some()
 }
 /// Every act of the log, in id order.
 pub fn acts(view: &dyn View) -> Vec<SignedAct> {
-    view.scan(&TABLE_ACT, b"").into_iter().filter_map(|(_, r)| r.read()).collect()
+    view.scan(&TABLE_ACT, b"").into_iter().filter_map(|(_, r)| read_act(&r)).collect()
 }
 /// The heads of the log on this machine, in id order: the parents of this machine's next act.
 pub fn heads(view: &dyn View) -> Vec<ActId> {
     view.scan(&TABLE_HEAD, b"").into_iter().filter_map(|(k, _)| Id::from_stored(&k).map(ActId)).collect()
 }
 pub fn signer_seq(view: &dyn View, signer: &PublicKey) -> Option<SignerSeq> {
-    view.get(&seq_key(signer))?.read()
+    read(view.get(&seq_key(signer))?)
 }
 pub fn held(view: &dyn View, id: &ActId) -> Option<HeldAside> {
-    view.get(&key_of(TABLE_HELD, *id))?.read()
+    read(view.get(&key_of(TABLE_HELD, *id))?)
 }
 pub fn held_all(view: &dyn View) -> Vec<(ActId, HeldAside)> {
     view.scan(&TABLE_HELD, b"")
         .into_iter()
-        .filter_map(|(k, r)| Some((ActId(Id::from_stored(&k)?), r.read()?)))
+        .filter_map(|(k, r)| Some((ActId(Id::from_stored(&k)?), read(r)?)))
         .collect()
 }
 /// The held acts that wait for `waited`: an act id, the vault id (for the first act), or a
@@ -187,7 +209,7 @@ pub fn waiting_for(view: &dyn View, waited: Id) -> Vec<ActId> {
         .collect()
 }
 pub fn verdict(view: &dyn View, id: &ActId) -> Option<Verdict> {
-    view.get(&key_of(TABLE_VERDICT, *id))?.read()
+    read_verdict(&view.get(&key_of(TABLE_VERDICT, *id))?.body)
 }
 
 /// True when `ancestor` is among the ancestors of an act whose parents are `parents`, walking
@@ -273,7 +295,7 @@ pub fn append(view: &dyn View, act: &SignedAct) -> Result<Appended, Refusal> {
         Ok(None) => {
             ACT_LIFE.go(from, by, ActState::Framed)?;
             batch = expect_as_now(batch, view, &key_of(TABLE_ACT, id))
-                .put(draft(key_of(TABLE_ACT, id), KIND_SIGNED_ACT, act));
+                .put(draft_read_outside(key_of(TABLE_ACT, id), KIND_SIGNED_ACT, act));
             for p in &act.body.parents {
                 batch = batch.delete(key_of(TABLE_HEAD, *p));
             }
@@ -356,7 +378,35 @@ pub fn record_verdict(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, 
     if from != to {
         ACT_LIFE.go(from, by, to)?;
     }
-    Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+    Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+}
+
+/// Card T2: the Gate has tried to prove an end of standing on its own branch (its signer's standing among the end's
+/// own ancestors, `Ancestry::branch_of`). `Counted` writes it proved: it then holds whichever branch wins, and no
+/// later arrival changes this verdict. `CountsForNothing` keeps it in the log as a proposal.
+pub fn record_proof(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
+    let to = match v {
+        Verdict::Counted => ActState::Proved,
+        Verdict::CountsForNothing(_) => ActState::CountsForNothing,
+    };
+    if verdict(view, id).as_ref() == Some(&v) {
+        return Ok(Batch::new());
+    }
+    ACT_LIFE.go(ActState::Framed, ActMove::Prove, to)?;
+    Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+}
+
+/// Card T2: a proved end arrives that had not seen this counted act (`Ancestry::reaches`). The act counts for
+/// nothing from now on, with the end's word, and stays in the log as a proposal its writer can make again.
+pub fn record_reached(view: &dyn View, id: &ActId, word: Name) -> Result<Batch, Refusal> {
+    let from = match verdict(view, id) {
+        Some(Verdict::Counted) => ActState::Counted,
+        Some(Verdict::CountsForNothing(_)) => return Ok(Batch::new()),
+        None => ActState::Framed,
+    };
+    ACT_LIFE.go(from, ActMove::ProvedEndArrives, ActState::CountsForNothing)?;
+    let v = Verdict::CountsForNothing(word);
+    Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
 }
 
 /// Appends several acts in one batch, each framed against the log as the acts before it leave

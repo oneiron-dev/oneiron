@@ -106,6 +106,37 @@ impl Ancestry {
         self.acts.iter().filter(|(_, n)| &n.kind == kind && &n.signer == signer).map(|(id, _)| *id).collect()
     }
 
+    /// Card T2: an end of standing reaches `act` when it had not seen it: `act` is not among the end's
+    /// ancestors (it is of the same moment, or written after the end). An end never reaches itself.
+    /// VA-11, with T2's "proved": a power is live for an act only when every proved end of it held
+    /// here does NOT reach the act.
+    pub fn reaches(&self, end: &ActId, act: &ActId) -> bool {
+        end != act && !self.is_ancestor(act, end)
+    }
+
+    /// Card T2: the acts held here that `end` reaches, in id order: the acts whose verdict the Gate
+    /// judges again when a proved end arrives that had not seen them (step 3, table 1.4).
+    pub fn reached_by(&self, end: &ActId) -> Vec<ActId> {
+        let seen = self.ancestors(end);
+        self.acts.keys().filter(|a| *a != end && !seen.contains(a)).copied().collect()
+    }
+
+    /// Card T2: the branch an end is proved on: the end's own ancestors and nothing else. The Gate
+    /// folds `branch_of(end).order(covered)` and judges the end's signer against that fold alone.
+    pub fn branch_of(&self, end: &ActId) -> Ancestry {
+        let seen = self.ancestors(end);
+        Ancestry { acts: self.acts.iter().filter(|(id, _)| seen.contains(id)).map(|(id, n)| (*id, n.clone())).collect() }
+    }
+
+    /// VA10 (card T4): true when the acts a checkpoint covers are the first acts of Vault's order over everything this
+    /// ancestry holds. Then the fold that goes on from the checkpoint places the other acts exactly as a full replay
+    /// does; when an act that arrived later sorts before a covered one, it is false and the Gate folds again from the
+    /// log. The covered acts must be in this ancestry.
+    pub fn covers_a_prefix(&self, covered: &BTreeSet<ActId>) -> bool {
+        let full = self.order(&BTreeSet::new()).acts;
+        full.len() >= covered.len() && full[..covered.len()].iter().all(|a| covered.contains(a))
+    }
+
     /// The fold order of the acts this ancestry holds (see [`fold_order`]).
     pub fn order(&self, covered: &BTreeSet<ActId>) -> Order {
         order_of(self.acts.iter().map(|(id, n)| (*id, n.parents.as_slice())), covered)
@@ -122,7 +153,10 @@ pub struct Order {
     pub unresolved: Vec<ActId>,
 }
 
-// TRIAL[vault-14]: today's fold puts revocations of People's kinds first; the frame cannot name them, and VA-11 makes that priority unneeded.
+// PORTED FROM crates/oneiron/src/authority/fold_schedule.rs @ fc850abbb26 (next ready act by id; a waiting act woken when its parents land).
+// CHOICE[T2]: the order stays parents first, ties by act id. An end of standing goes first by no order rule: the Gate proves it on
+// its own branch (`Ancestry::branch_of`) and judges every other act against every proved end (`Ancestry::reaches`). The old
+// revoke-first pick (`fold_schedule.rs:35-47`) is not brought.
 /// The one total order of a fold over `acts`: every act after its parents, ties broken by act id
 /// (the smallest ready act goes first). `covered` is the set a checkpoint covers: a parent there
 /// counts as already folded and is not placed again. The same act given twice counts once.

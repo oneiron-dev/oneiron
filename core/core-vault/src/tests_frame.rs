@@ -696,3 +696,332 @@ fn va_8_a_restore_never_rolls_back_the_log() {
     assert!(act.travels());
     assert_eq!(act.over_live, OverLive::Live);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Card T2: an end of standing, proved on its own branch
+// ---------------------------------------------------------------------------------------------
+
+const KIND_KEY_REMOVED: Name = Name::new("people.key_removed");
+
+fn every_order(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for rest in every_order(n - 1) {
+        for at in 0..=rest.len() {
+            let mut o = rest.clone();
+            o.insert(at, n - 1);
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// A small log: the first act f (root key k); u, an act of key u on f; e1, an end signed by k on f; e2, an end signed
+/// by k on e1 (it waits on its parent when it comes first); e3, an end signed by key j on f (e1 and e3 are two ends
+/// of one moment).
+fn a_log_with_ends() -> (Chain, [SignedAct; 4], [PublicKey; 3]) {
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (u, up) = key(&mut ks);
+    let (j, jp) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [7; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().id());
+    let act_u = signed(&ks, &u, v, OTHER_KIND, &1u8, 1, vec![f]);
+    let e1 = signed(&ks, &k, v, KIND_KEY_REMOVED, &up, 2, vec![f]);
+    let e2 = signed(&ks, &k, v, KIND_KEY_REMOVED, &jp, 3, vec![e1.id()]);
+    let e3 = signed(&ks, &j, v, KIND_KEY_REMOVED, &kp, 1, vec![f]);
+    (chain, [act_u, e1, e2, e3], [kp, up, jp])
+}
+
+#[test]
+fn t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach() {
+    let (chain, acts, _) = a_log_with_ends();
+    let [u, e1, e2, e3] = acts.clone().map(|a| a.id());
+    let mut seen: Option<(Vec<ActId>, Ancestry)> = None;
+    for order in every_order(acts.len()) {
+        let mut m = Machine::new();
+        m.apply(chain.rooting_batch(&m.view()).unwrap());
+        for &i in &order {
+            let arrival = m.receive(&acts[i]).unwrap();
+            if i == 2 && !log::in_log(&m.view(), &e1) {
+                assert!(matches!(arrival, Arrival::HeldAside(_)), "an end that comes before its parent waits for it");
+            }
+        }
+        let view = m.view();
+        assert!(log::held_all(&view).is_empty(), "nothing stays held once every parent is here ({order:?})");
+        let held = log::acts(&view);
+        let ancestry = Ancestry::of(&held);
+        let fold = ancestry.order(&BTreeSet::new()).acts;
+        match &seen {
+            None => seen = Some((fold, ancestry)),
+            Some((f0, a0)) => {
+                assert_eq!(&fold, f0, "Vault's order is the same in every arrival order ({order:?})");
+                assert_eq!(&ancestry, a0, "the ancestry is the same in every arrival order ({order:?})");
+            }
+        }
+    }
+    let (_, a) = seen.unwrap();
+    // An end reaches the act of its moment it had not seen; two ends of one moment reach each other, in both id orders.
+    assert!(a.reaches(&e1, &u) && a.reaches(&e3, &u));
+    assert!(a.reaches(&e1, &e3) && a.reaches(&e3, &e1));
+    // An end does not reach what it had seen, nor itself.
+    assert!(!a.reaches(&e2, &e1) && !a.reaches(&e1, &e1) && !a.reaches(&e1, &chain.first().id()));
+    // Each end is proved on its own branch: its ancestors, and nothing of the other branches.
+    let b2 = a.branch_of(&e2);
+    assert!(b2.contains(&e1) && b2.contains(&chain.first().id()));
+    assert!(!b2.contains(&u) && !b2.contains(&e3) && !b2.contains(&e2));
+    assert_eq!(a.branch_of(&e3).len(), 1, "e3's branch is the first act alone");
+    assert_eq!(a.reached_by(&e1), { let mut v = vec![u, e2, e3]; v.sort(); v });
+}
+
+#[test]
+fn t2_a_counted_act_a_proved_end_had_not_seen_stays_in_the_log_as_a_proposal() {
+    let (chain, acts, _) = a_log_with_ends();
+    let mut m = Machine::new();
+    m.apply(chain.rooting_batch(&m.view()).unwrap());
+    for a in &acts {
+        m.receive(a).unwrap();
+    }
+    let (u, e1) = (acts[0].id(), acts[1].id());
+    let b = log::record_verdict(&m.view(), &u, Verdict::Counted).unwrap();
+    m.apply(b);
+    let b = log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap();
+    m.apply(b);
+    let b = log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap();
+    m.apply(b);
+    assert_eq!(log::verdict(&m.view(), &u), Some(Verdict::CountsForNothing(KIND_KEY_REMOVED)));
+    assert!(log::in_log(&m.view(), &u), "the act is kept, as a proposal its writer can make again");
+    assert!(log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap().is_empty(), "a second end changes nothing more");
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Counted), "a proved end holds");
+    assert!(log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+}
+
+#[test]
+fn the_holder_of_the_root_always_stays_when_two_owners_remove_each_other() {
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (j, jp) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [9; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().clone());
+    // Two Owners of one moment: k (the root's holder) puts j out, j puts k out.
+    let k_takes_j = signed(&ks, &k, v, KIND_KEY_REMOVED, &jp, 2, vec![f.id()]);
+    let j_takes_k = signed(&ks, &j, v, KIND_KEY_REMOVED, &kp, 1, vec![f.id()]);
+    let takes = |id: ActId| if id == k_takes_j.id() { jp } else { kp };
+    for order in every_order(2) {
+        let two = [&k_takes_j, &j_takes_k];
+        let mut log = vec![f.clone()];
+        log.extend(order.iter().map(|&i| two[i].clone()));
+        let (part, verdicts) = fold(&log, None);
+        assert!(verdicts.iter().all(|(_, r)| r.is_ok()));
+        assert_eq!(part.root().map(|r| r.key), Some(kp));
+        for (id, _) in verdicts.iter().skip(1) {
+            let r = end_spares_root(&part, &[takes(*id)]);
+            if takes(*id) == kp {
+                assert_eq!(r.unwrap_err().word, words::ROOT_STAYS, "the root's holder stays ({order:?})");
+            } else {
+                assert!(r.is_ok(), "the other Owner's end holds ({order:?})");
+            }
+        }
+    }
+    // Once the root is handed on to j, the root's holder is j.
+    let handed = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: jp }, 2, vec![f.id()]);
+    let (part, _) = fold(&[f, handed], None);
+    assert_eq!(end_spares_root(&part, &[jp]).unwrap_err().word, words::ROOT_STAYS);
+    assert!(end_spares_root(&part, &[kp]).is_ok());
+}
+
+#[test]
+fn t1_vault_hands_on_the_parts_of_a_verified_act_only() {
+    let (chain, acts, _) = a_log_with_ends();
+    let parts = acts[1].parts().expect("a verified act has parts");
+    assert_eq!(parts.id, acts[1].id().0);
+    assert_eq!(parts.vault.map(|v| v.0), Some(chain.vault().0));
+    assert_eq!(parts.signer, acts[1].body.signer.id());
+    assert_eq!(parts.parents.iter().map(|p| ActId(p.0)).collect::<Vec<_>>(), acts[1].body.parents);
+    assert_eq!((parts.seq, &parts.kind, &parts.payload), (2, &KIND_KEY_REMOVED, &acts[1].body.payload));
+    let mut forged = acts[1].clone();
+    forged.body.seq = 9;
+    assert!(forged.parts().is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The old engine's fixes, as properties (brief 07's table: VA2, VA7, VA10, VA12, VA18)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number() {
+    let (mut ks, k, chain, m) = rooted();
+    let (u, up) = key(&mut ks);
+    let f = chain.first().id();
+    let act = signed(&ks, &u, chain.vault(), OTHER_KIND, &1u8, 1, vec![f]);
+    let a = log::append(&m.view(), &act).unwrap();
+    let mut touched: Vec<(Name, Vec<u8>)> = a
+        .batch
+        .wants
+        .iter()
+        .filter_map(|w| match w {
+            core_rows::store::Want::Put(d) => Some((d.key.table.clone(), d.key.key.clone())),
+            core_rows::store::Want::Delete(k) => Some((k.table.clone(), k.key.clone())),
+            core_rows::store::Want::Owe { .. } => None,
+        })
+        .collect();
+    touched.sort();
+    let mut want = vec![
+        (log::TABLE_ACT, act.id().0.to_stored().to_vec()),
+        (log::TABLE_HEAD, f.0.to_stored().to_vec()),
+        (log::TABLE_HEAD, act.id().0.to_stored().to_vec()),
+        (log::TABLE_SIGNER_SEQ, up.id().to_stored().to_vec()),
+    ];
+    want.sort();
+    assert_eq!(touched, want, "no other row, and no other signer's number, is touched");
+    let kp = ks.public(&k).unwrap();
+    let mut m = m;
+    m.apply(a.batch);
+    assert_eq!(log::signer_seq(&m.view(), &kp).map(|s| s.last), Some(1), "the root's number is unchanged");
+}
+
+#[test]
+fn va18_an_act_names_as_many_parents_as_there_are_heads_and_a_join_keeps_every_ancestor() {
+    let (mut ks, k, chain, mut m) = rooted();
+    let f = chain.first().id();
+    let mut heads = Vec::new();
+    for n in 0..40u8 {
+        let (h, _) = key(&mut ks);
+        let a = signed(&ks, &h, chain.vault(), OTHER_KIND, &n, 1, vec![f]);
+        assert_eq!(m.receive(&a).unwrap(), Arrival::Framed);
+        heads.push(a.id());
+    }
+    assert_eq!(log::heads(&m.view()).len(), 40, "no head is dropped for their count");
+    let join = signed(&ks, &k, chain.vault(), part::KIND_BRANCHES_JOINED, &BranchesJoined, 2, heads.clone());
+    assert_eq!(m.receive(&join).unwrap(), Arrival::Framed, "no bound on the parents beyond the act's own bytes");
+    assert_eq!(log::heads(&m.view()), vec![join.id()]);
+    let ancestry = Ancestry::of(&log::acts(&m.view()));
+    assert_eq!(ancestry.ancestors(&join.id()).len(), 41, "the join keeps every branch and the first act");
+}
+
+#[test]
+fn va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole() {
+    let (mut ks, _, chain, m1) = rooted();
+    let mut m2 = Machine::new();
+    m2.apply(chain.rooting_batch(&m2.view()).unwrap());
+    let (u, _) = key(&mut ks);
+    let act = signed(&ks, &u, chain.vault(), OTHER_KIND, &5u8, 1, vec![chain.first().id()]);
+    let mut m1 = m1;
+    m1.receive(&act).unwrap();
+    m2.receive(&act).unwrap();
+    let key = core_rows::store::RowKey::by_id(log::TABLE_ACT, act.id().0);
+    use core_rows::store::View;
+    assert_eq!(m1.view().get(&key).unwrap().body, m2.view().get(&key).unwrap().body);
+    let back = log::act(&m1.view(), &act.id()).unwrap();
+    assert_eq!((back.id(), &back), (act.id(), &act));
+    assert!(back.verify());
+}
+
+#[test]
+fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
+    let (_, acts) = branches();
+    let (before, _) = fold(&acts[..5], None);
+    let (after, verdicts) = fold(&acts, None);
+    assert!(verdicts.iter().all(|(_, r)| r.is_ok()));
+    assert_eq!((before.state(), before.root(), before.succession(), before.fenced()), (after.state(), after.root(), after.succession(), after.fenced()));
+    let joiner = acts[5].body.signer;
+    assert_eq!(after.seq_of(&joiner).map(|(n, _)| n), Some(3));
+}
+
+#[test]
+fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() {
+    let (_, acts) = branches();
+    let full = fold_order(&acts, &BTreeSet::new()).acts;
+    for p in 0..=full.len() {
+        let covered: BTreeSet<ActId> = full[..p].iter().copied().collect();
+        assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
+    }
+    // Every set closed under ancestry: where Vault says it is a prefix, going on from it is the full replay's order.
+    let ancestry = Ancestry::of(&acts);
+    let ids: Vec<ActId> = acts.iter().map(|a| a.id()).collect();
+    for bits in 0u32..(1 << ids.len()) {
+        let covered: BTreeSet<ActId> = (0..ids.len()).filter(|i| bits & (1 << i) != 0).map(|i| ids[i]).collect();
+        if !covered.iter().all(|c| ancestry.ancestors(c).is_subset(&covered)) {
+            continue;
+        }
+        let tail: Vec<ActId> = full.iter().filter(|a| !covered.contains(a)).copied().collect();
+        if ancestry.covers_a_prefix(&covered) {
+            assert_eq!(fold_order(&acts, &covered).acts, tail);
+        }
+    }
+}
+
+#[test]
+fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
+    let mut m = Machine::new();
+    assert!(end::serves(&m.view()).is_ok());
+    m.apply(end::ask(&m.view(), EndAct::Delete, Moment(10)).unwrap());
+    assert!(end::serves(&m.view()).is_ok(), "while the end waits, the vault serves");
+    m.apply(end::land(&m.view(), Moment(10)).unwrap());
+    assert_eq!(end::serves(&m.view()).unwrap_err().word, words::DELETED);
+    let mut broken = Machine::new();
+    let key = core_rows::store::RowKey::new(end::TABLE_END, b"vault".as_slice());
+    let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9] };
+    broken.apply(Batch::new().put(row));
+    assert_eq!(end::serves(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
+    assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
+}
+
+#[test]
+fn own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let (_, lp) = key(&mut ks);
+    let (_, np) = key(&mut ks);
+    let (_, anchor) = key(&mut ks);
+    for start_b in [false, true] {
+        let chain = if start_b { start::start_b(&ks, &k, [12; 32], Moment(1)) } else { start::start_a(&ks, &k, [12; 32], Moment(1)) }.unwrap();
+        let (v, f) = (chain.vault(), chain.first().clone());
+        let (made, _) = fold(&[f.clone()], None);
+        assert!(made.root_way_remains(None).is_ok(), "a rooted vault with its root key");
+        // Two hand-overs of one moment fence each other (VA-6): no root key is left.
+        let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
+        let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f.id()]);
+        let set = [f.clone(), h1, h2];
+        let ancestry = Ancestry::of(&set);
+        let handed = Handed { ancestry: &ancestry, kit_anchor: None };
+        let mut part = VaultPart::made();
+        for id in ancestry.order(&BTreeSet::new()).acts {
+            let _ = fold_act(&mut part, set.iter().find(|a| a.id() == id).unwrap(), &handed); // the rival counts for nothing
+            if start_b && id == f.id() {
+                part.owner_key_enrolled().unwrap();
+            }
+        }
+        assert!(part.root().is_none());
+        assert_eq!(part.root_way_remains(None).unwrap_err().word, words::NO_ROOT_WAY, "no root key and no kit");
+        let with_kit = part.root_way_remains(Some(anchor));
+        if start_b {
+            assert_eq!(with_kit.unwrap_err().word, words::NO_ROOT_WAY, "our host's root is never appointed by a kit");
+        } else {
+            assert!(with_kit.is_ok(), "the owner's kit can appoint a root");
+        }
+    }
+    assert!(VaultPart::made().root_way_remains(None).is_ok(), "a vault not yet rooted is one machine");
+}
+
+#[test]
+fn va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew() {
+    let mut ks = Keystore::in_memory();
+    let (r1, p1) = key(&mut ks);
+    let (_, p2) = key(&mut ks);
+    let (_, acts) = branches();
+    let covered: BTreeSet<ActId> = acts.iter().map(|a| a.id()).collect();
+    let vault = acts[1].body.vault.unwrap();
+    let seal = |q: QuorumPolicy| checkpoint::seal(vault, vec![acts[5].id()], covered.clone(), q, b"state".to_vec());
+    let head = seal(QuorumPolicy::owner_roots([p1]));
+    // Built again over the same state and policy: the head's id, so nothing new is kept and nothing more is owed.
+    assert_eq!(seal(QuorumPolicy::owner_roots([p1])).header.id(), head.header.id());
+    let attested = [checkpoint::attest(&ks, &r1, &head.header).unwrap()];
+    assert!(head.header.quorum.is_met(&head.header, &attested));
+    // The root policy moved, the coverage did not: a new checkpoint, which the old attestations do not carry.
+    let moved = seal(QuorumPolicy::owner_roots([p1, p2]).at_least(2));
+    assert_ne!(moved.header.id(), head.header.id());
+    assert!(!moved.header.quorum.is_met(&moved.header, &attested));
+}

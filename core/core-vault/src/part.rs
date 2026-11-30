@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-authority/src/authority/root_appointment.rs @ fc850abbb26 and crates/oneiron/src/authority/host_re_root.rs @ fc850abbb26 (a root moves only from its holder, on its chain; an appointment only by the kit's anchor: tests the_root_is_handed_on_by_the_root_alone, va_11_*, va_7_*)
 //! Vault's own kinds of signed act and its part of the folded state (step 2, 3.3; step 3, 1.4:
 //! "Vault: the first act, a move of the root, an appointed root, a join of branches").
 //!
@@ -24,7 +25,8 @@ pub const KIND_ROOT_APPOINTED: Name = Name::new("vault.root_appointed");
 /// A join of branches: an act whose parents are several heads, that changes nothing else.
 pub const KIND_BRANCHES_JOINED: Name = Name::new("vault.branches_joined");
 
-/// Vault's own kinds of signed act.
+/// Vault's own kinds of signed act. None of the four is an end of standing (card T2): each makes, moves or keeps the
+/// root, or joins branches; a hand-over takes the root from one key only to give it to another.
 // CHOICE[C7]: Vault holds the frame and these four kinds; every other kind's rule is its notion's, and the Gate folds.
 // CHOICE[C24]: Vault does not answer "is this an owner's proof"; Grant does, with People.
 pub const ACT_KINDS: &[Name] = &[KIND_FIRST_ACT, KIND_ROOT_HANDED_ON, KIND_ROOT_APPOINTED, KIND_BRANCHES_JOINED];
@@ -95,7 +97,7 @@ pub struct VaultPart {
 }
 
 /// What the Gate hands to Vault's rule (step 2, 4.1 rule 2).
-// TRIAL[vault-10]: the frame cannot judge the signer's standing; the Gate hands this ancestry to People, Machine and Grant for VA-11.
+// CHOICE[T2]: the frame judges no standing; the Gate proves each end on its own branch (`Ancestry::branch_of`) and judges every other act against the proved ends (`Ancestry::reaches`), with the ancestry of the whole log.
 #[derive(Clone, Copy, Debug)]
 pub struct Handed<'a> {
     /// The ancestry of the WHOLE log this machine holds, not only of the acts folded so far:
@@ -159,6 +161,18 @@ impl VaultPart {
     /// The signer's last sequence number in the fold, and its act.
     pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {
         self.seqs.get(signer).copied()
+    }
+
+    /// OWN-OPEN (VA-3), Vault's share: after a change, the vault keeps a root key, or the anchor of the owner's printed
+    /// kit can appoint one (a vault rooted by the owner's key, `RootAppointed`). The Gate runs it beside People's,
+    /// Grant's and Secret's shares in the commit of a change of keys, owners or recovery (choice C25): it is a check
+    /// of the commit, never a rule of the fold. A vault not yet rooted is one machine and passes.
+    pub fn root_way_remains(&self, kit_anchor: Option<PublicKey>) -> Result<(), Refusal> {
+        let appointable = self.rooted_by == Some(RootedBy::OwnerKey) && kit_anchor.is_some();
+        if !self.is_rooted() || self.root.is_some() || appointable {
+            return Ok(());
+        }
+        Err(Refusal::new(words::NO_ROOT_WAY, "after this change the vault has no root key and no kit's anchor can appoint one"))
     }
 
     /// The owner's first key is enrolled and bound (People's two acts of start B counted): from
@@ -266,6 +280,20 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
         Ok(())
     } else {
         Err(Refusal::new(words::NOT_VAULT_KIND, format!("{kind} is not a kind of Vault's")))
+    }
+}
+
+/// The owner's ruling of 1 Dec 2026: the holder of the root always stays. An end of standing (card T2) that would
+/// take standing from the key that is the root now counts for nothing: the root leaves only by a hand-over, which
+/// settles by VA-6. So two Owners removing each other never leave the vault without an Owner: the root's holder
+/// stays, in every arrival order. The Gate asks this with the keys an end would take standing from, before the end
+/// is proved.
+pub fn end_spares_root(part: &VaultPart, taken: &[PublicKey]) -> Result<(), Refusal> {
+    match part.root {
+        Some(root) if taken.contains(&root.key) => {
+            Err(Refusal::new(words::ROOT_STAYS, "an end does not take standing from the root's holder; the root is handed on"))
+        }
+        _ => Ok(()),
     }
 }
 

@@ -1,4 +1,47 @@
-# core-vault: notes of the trial build (notion 6, Vault)
+# core-vault: notes (notion 6, Vault)
+
+Check after a one-line edit: 0.31 s | tests: 2.22 s | lines of Rust: 3,102 (2,032 code, 1,070 tests)
+(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026; the whole workspace checks again in 3.73 s.)
+
+## Core wave, first run (1 Dec 2026): points, one per line
+
+b07-1 | CONTRACT-GAP | heavy | Card T2 is decided: Vault's order stays (parents first, ties by act id); the Gate proves an end on `Ancestry::branch_of(end)` and judges acts with `Ancestry::reaches`/`reached_by`; `log::record_proof` and `log::record_reached` are the two new rows of step 3, table 1.4.
+b07-2 | CROSS-NOTION | heavy | Which standing a kind of act ends belongs in the declaration of the kind (`core_rows::act::FoldRule`), a seam: asked of the lead. None of Vault's four kinds is an end.
+b07-3 | CROSS-NOTION | medium | The owner's ruling "the holder of the root always stays": `end_spares_root` refuses (`vault.root_stays`) an end that takes standing from the root's key; the root leaves only by a hand-over (VA-6).
+b07-4 | CONTRACT-GAP | heavy | The signed act's row and the verdict's row stay positional (`TRIAL[join-b07-rows]`) until the Gate and Replica read them through `log::read_act`/`log::read_verdict`; every other row of Vault is in the stored form (`Draft::in_form`, one reader).
+b07-5 | SILENT | medium | Card T4 / VA10: the order from a checkpoint equals the tail of the full order only when the covered set is a prefix of the full order (tested); an act that arrives later and sorts before covered acts needs a refold from the log. `Ancestry::covers_a_prefix` tells the Gate which case it is in; the design does not say what the Gate does on a machine that no longer holds the covered acts.
+b07-6 | CONTRADICTION | heavy | `TRIAL[vault-8]` stands beside card T2: "a hand-over of the root settles by VA-6", yet the frame refuses a second act of one signer's number, so two hand-overs by one root key on two copies never meet in one log. The design must say whether the frame keeps such an act as fork evidence.
+b07-7 | SILENT | light | The signed transcript of an act is the postcard bytes of `ActBody` under the purpose `vault.act_signature`; its id is rule 1 over (those bytes, the signature's postcard bytes). The design names no form for it (ARCH-0091 puts signed-transcript domains in a later stage). It is not changed.
+b07-8 | TYPE-GAP | light | A checkpoint's header is no row of Vault's: it travels in Replica's image, and its postcard bytes are what roots attest. It is not changed.
+b07-9 | FAULT | medium | VA4: an end row that does not read made the vault look not deleted (`end()` gave `None`). Now `read_end` and `serves` refuse (`vault.end_unreadable`) and every move of the end refuses over such a row.
+b07-10 | CROSS-NOTION | medium | OWN-OPEN, Vault's share: `VaultPart::root_way_remains(kit_anchor)` (a root key stands, or the kit's anchor can appoint one); the Gate's `check_ways_remain` runs People's share only and must add this one when Vault's part changed.
+b07-11 | SILENT | light | One act's signature is checked up to three times on its way (`append`'s frame, `fold_frame`, `parts`); card T2 asks for once: a verified value handed from `append` to the fold is a join with the Gate.
+b07-14 | CONTRACT-GAP | medium | Vault's own rule stays `part::fold_act(part, &SignedAct, handed)`, not `core_rows::act::FoldRule`: `ActParts` carries the signer by its key's id, and Vault's root is a key (the first act's signer becomes it). Moving onto `FoldRule` needs the root kept by key id (a join with the Gate's readers of `VaultPart::root`) or the key in `ActParts` (a seam).
+b07-12 | CROSS-NOTION | medium | P-256 and passkey signatures (old `crates/oneiron-authority/src/authority/crypto.rs`) have no format in `core-secret` (format 1 is Ed25519); Secret adds a format beside it, and Vault, which verifies only through `core_secret::verify`, needs no change. The old vectors belong with that format.
+b07-13 | TYPE-GAP | light | `TRIAL[vault-7]` waits on seam-T5: `Location::Vault` exists (card T5), the Store still keeps every row at a Place.
+
+## Old fixes of brief 07, as properties
+
+Held by a test of this crate:
+- VA1: `a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum`.
+- VA2: `va2_a_join_of_branches_changes_nothing_but_its_signers_number` (FIX 7908: a join grants and withdraws nothing).
+- VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the row's first-seen stamp stays).
+- VA4: `va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed`.
+- VA6: `t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach`, `va_9_*`, `va_10_*` (an act waits for its parents, then lands, in every arrival order).
+- VA7: `va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole`.
+- VA8: `va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew` (FIX 2795, 4882 of `crates/oneiron/src/authority/checkpoint.rs`; the trial's header has no parent link, so "every byte but the parent" is the whole header).
+- VA10, Vault's share: `va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order` (with `Ancestry::covers_a_prefix`).
+- VA12: `va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number`.
+- VA14: `the_root_is_handed_on_by_the_root_alone`, `va_11_*` (the chain back to the pin: `a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin`).
+- VA15: `a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin` (a foreign first act is refused, nothing is written, the pin stays).
+- VA18: `va18_an_act_names_as_many_parents_as_there_are_heads_and_a_join_keeps_every_ancestor` (FIX 8527).
+- The owner's ruling on two Owners: `the_holder_of_the_root_always_stays_when_two_owners_remove_each_other`. OWN-OPEN, Vault's share: `own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change`.
+
+The Gate's, with a value Vault hands it: VA9 (reuse of verified results), VA11 (continue a checkpoint: `covers_a_prefix`, `Order::unresolved`), VA13 (standing at the parents: `Ancestry::branch_of`).
+Not Vault's: VA5 (the host's backups and their hold), VA16 and VA17 (a request of a root change and its wait: the Gate's verb `vault.hand_root_on`; the hand-over itself is signed by the root alone), VA19, VA20, VA21 (the kit and the way back in: People's and Secret's, `TRIAL[vault-5]`).
+Fallen away: VA22 (a signer-count threshold in the frame): no cap is named by the brief or the design (00-COMMON, "Every guard is a default").
+
+## The trial build (Sun 29 Nov 2026)
 
 Builder: Claude Opus 5.5, Sun 29 Nov 2026. Copy: `build/w1/vault/core`, crate folder `crates/vault/`.
 
@@ -71,7 +114,7 @@ The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, 
   second act of one number as fork evidence (in the log, counting for nothing) so both machines hold both.
 - **TRIAL[vault-9]** The task's `append(view, act) -> Result<Batch, Refusal>` cannot tell the Gate whether the act was framed or
   held aside (a held act must not be folded). Built: `Result<Appended, Refusal>` with `arrival` beside the `batch`.
-- **TRIAL[vault-10]** Trial point "standing as the fold stood at the act's parents": the frame cannot check it; it cannot name
+- **vault-10, resolved by card T2 (1 Dec 2026): the Gate's two passes** Trial point "standing as the fold stood at the act's parents": the frame cannot check it; it cannot name
   People, Machine or Grant. What it gives is the `Ancestry`. VA-11 then needs no state "as at the parents": a power is live for
   act X when its start is among X's ancestors and every end held here has X among its ancestors. So the Gate must hand
   People, Machine and Grant (all lean on Vault) the `Ancestry` of the WHOLE log, and each part must record the act id of every
@@ -84,7 +127,7 @@ The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, 
 - **TRIAL[vault-13]** The fixed `ActBody`/`SignedAct` has one signature. The engine's frame has co-signatures (a quorum of roots,
   an owner's cosign), and the identity hub has two signatures per root attestation (8 Oct 2026 ruling: hash-based and
   classical). Neither fits the fixed frame. Built: one signature; checkpoint attestations are a list beside the header.
-- **TRIAL[vault-14]** Today's fold picks revocations of People's kinds before other ready acts (`fold_schedule.rs:35`). The frame
+- **vault-14, resolved by card T2 (1 Dec 2026)** Today's fold picks revocations of People's kinds before other ready acts (`fold_schedule.rs:35`). The frame
   cannot name People's kinds. Under VA-11 a concurrent revocation already wins, so the priority is not needed. Built: ties by
   act id only. If step 4 keeps the priority, it comes in as data (kinds that go first), declared by People.
 - Trial point "a first act with `vault: None` and the vault id as its fingerprint": it works for all three starts (tested). The
