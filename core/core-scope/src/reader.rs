@@ -58,6 +58,27 @@ pub fn met_into_one(caller: &ScopeValue, others: &[ScopeValue]) -> ScopeValue {
     ScopeValue { reader: caller.reader, at: caller.at, sights: canonical(sights) }
 }
 
+// PORTED FROM crates/oneiron/src/claim/scoped_read/receipt.rs @ fc850abbb26
+/// The receipt of a read: what the caller asked under, whose scope bounded it, and what it was
+/// read under. It names readers and places, never a row, and it carries no count of what was
+/// withheld: a count of hidden rows is no declared release (design chapter 6, "The releases").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadReceipt {
+    pub requested: ScopeValue,
+    /// Every other reader the answer reaches, sorted.
+    pub ceilings: Vec<Id>,
+    /// The meet: [`met_into_one`] of the two.
+    pub read_under: ScopeValue,
+}
+
+/// The receipt of the read that [`met_into_one`] of the same values bounds.
+pub fn read_receipt(caller: &ScopeValue, others: &[ScopeValue]) -> ReadReceipt {
+    let mut ceilings: Vec<Id> = others.iter().map(|v| v.reader).collect();
+    ceilings.sort();
+    ceilings.dedup();
+    ReadReceipt { requested: caller.clone(), ceilings, read_under: met_into_one(caller, others) }
+}
+
 fn canonical(mut sights: Vec<Sight>) -> Vec<Sight> {
     sights.retain(|s| s.window.meet(&Window::ALWAYS).is_some());
     sights.sort_by_key(|s| (s.place, s.window.from, s.window.until, s.floor));
@@ -103,41 +124,12 @@ pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Axis;
-    use core_base::fingerprint::Purpose;
+    use crate::test_values::{id, shown, sight, value};
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    const P: Purpose = Purpose::new("test.scope.reader");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-    fn axis(kind: &str, n: u8) -> Axis {
-        if n == 0 { Axis::Whole } else { Axis::One(id(&format!("{kind}{n}"))) }
-    }
-    fn place() -> impl Strategy<Value = Place> {
-        (0..2u8, 0..2u8, 0..2u8, 0..3u8).prop_map(|(w, f, r, p)| Place {
-            world: id(&format!("w{w}")),
-            facet: axis("f", f),
-            relationship: axis("r", r),
-            project: axis("p", p),
-        })
-    }
-    fn band() -> impl Strategy<Value = u8> {
-        prop_oneof![0..=level::RESTRICTED, Just(SEALED)]
-    }
-    fn sight() -> impl Strategy<Value = Sight> {
-        (place(), proptest::option::of(0..40u64), proptest::option::of(0..40u64), band())
-            .prop_map(|(place, from, until, floor)| Sight { place, window: Window { from: from.map(Moment), until: until.map(Moment) }, floor })
-    }
-    fn shown() -> impl Strategy<Value = Shown> {
-        (0..1000u32, place(), 0..40u64, band()).prop_map(|(n, place, written, level)| Shown { row: id(&format!("row{n}")), place, written: Moment(written), level })
-    }
     fn asked() -> impl Strategy<Value = (Shown, Vec<Shown>)> {
         (shown(), vec(shown(), 0..3))
-    }
-    fn value(who: &str, sights: &[Sight]) -> ScopeValue {
-        reader_scope(id(who), Moment(50), Proved::Sights(sights))
     }
 
     proptest! {
@@ -179,13 +171,16 @@ mod tests {
             prop_assert_eq!(met.reader, caller.reader);
             let raw = ScopeValue { reader: caller.reader, at: caller.at, sights: a.clone() };
             prop_assert_eq!(admits(&caller), row.level != SEALED && admits(&raw), "the value admits what the proved sights admit, below the sealed band");
+            let receipt = read_receipt(&caller, &[audience.clone(), machine.clone()]);
+            prop_assert_eq!((&receipt.requested, &receipt.read_under), (&caller, &met), "the receipt says what was asked and what was read under");
+            prop_assert_eq!(receipt.ceilings.len(), 2);
             let backwards: Vec<Sight> = a.iter().rev().copied().collect();
             prop_assert_eq!(value("caller", &backwards), caller);
         }
     }
 
     proptest! {
-        /// SP-1, SC1 and SC6: what a turn in a room may draw on, and what the audience rule lets be
+        /// SP-1, SC1 and SC6: the scope of a room's audience, and what the audience rule lets be
         /// shown there, are one rule: a member without a value or with a narrower one narrows both,
         /// and one who left counts in neither.
         #[test]
@@ -204,8 +199,8 @@ mod tests {
             };
             let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights)).collect();
             let may_be_shown = judge_audience(&[row], &roster, &[], &values, at).is_ok();
-            let drawn_on = audience_scope(&caller, &roster, &[], &values, at);
-            prop_assert_eq!(drawn_on.admits(&row.place, row.written, row.level), caller.admits(&row.place, row.written, row.level) && may_be_shown);
+            let scope = audience_scope(&caller, &roster, &[], &values, at);
+            prop_assert_eq!(scope.admits(&row.place, row.written, row.level), caller.admits(&row.place, row.written, row.level) && may_be_shown);
         }
     }
 

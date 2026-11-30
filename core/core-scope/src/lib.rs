@@ -21,6 +21,7 @@
 //! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
 //!   rule NI-1 ([`reader`]);
 //! - the one comparison of places along a project's ancestry, card T6 ([`ancestry`]);
+//! - what a turn may draw on by who is present, the Owner or not ([`disclosure`]);
 //! - the sensitivity bands a [`Sight::floor`] is compared with ([`level`]).
 //!
 //! Scope reads no clock and starts nothing; moments are handed in.
@@ -29,6 +30,7 @@
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
+pub mod disclosure;
 pub mod log;
 pub mod reader;
 pub mod roles;
@@ -36,6 +38,9 @@ pub mod room;
 pub mod route;
 pub mod stricter;
 pub mod thread;
+
+#[cfg(test)]
+mod test_values;
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;

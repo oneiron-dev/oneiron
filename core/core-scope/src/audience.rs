@@ -155,11 +155,12 @@ fn readers_of(destination: &Roster, contacts: &[Id], at: Moment) -> BTreeSet<Id>
     destination.members.iter().filter(|m| m.window.contains(at)).map(|m| m.who).chain(contacts.iter().copied()).collect()
 }
 
-/// What a turn at the destination may draw on (SP-1, SC1, SC6): the caller's scope met with the
-/// scope of every reader there, worked out from the roster at each call. It admits a row exactly
+/// What may be shown at the destination, as one scope (SP-1, SC1, SC6): the caller's scope met with
+/// the scope of every reader there, worked out from the roster at each call. It admits a row exactly
 /// when the caller may read it and [`judge_audience`] would let it be shown, so a body that reads
 /// through it finds nothing it could not show. No reader is left out of the meet: one the Gate
-/// handed no value for sees nothing, and then nothing may be drawn on.
+/// handed no value for sees nothing, and then nothing may be shown. (What a turn may draw on while
+/// the Owner is present is [`crate::disclosure::Clamp`].)
 pub fn audience_scope(caller: &ScopeValue, destination: &Roster, contacts: &[Id], values: &[ScopeValue], at: Moment) -> ScopeValue {
     let others: Vec<ScopeValue> = readers_of(destination, contacts, at)
         .into_iter()
