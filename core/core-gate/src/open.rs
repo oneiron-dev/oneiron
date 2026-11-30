@@ -43,6 +43,8 @@ mod overlay;
 mod rooting;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod witness;
 
 use crate::folded::{FoldContext, Folded};
 use crate::tables::{CoreRow, core_decl, jobs_for_schedule, kinds_for_store, open_tables_from};
@@ -439,13 +441,17 @@ impl Gate {
         let core = core_decl()?;
 
         // 2. Secret, then the Store. The one write handle moves into the commit door.
-        let (store, handle) = match &at {
+        let (store, mut handle) = match &at {
             StoreAt::InMemory => Store::open_in_memory(),
             StoreAt::Folder(folder) => {
                 let key = file_key_for(&mut keystore, folder)?;
                 Store::open(folder, key, FORMAT_STAMP)?
             }
         };
+        // Card T27: the Store's one writer takes the keystore's witness key before anything is committed, so
+        // every proof of a commit carries its witness and Secret gives a lent or revealed value, and retires a
+        // key, only against a commit this writer made. The key names this open of this store.
+        handle.take_witness_key(keystore.commit_witness_key(Id::of(PURPOSE_FRESH, &[&fresh_bytes(b"witnessed store")]))?);
         let view = store.snapshot();
         let empty = view.seq() == 0;
 
