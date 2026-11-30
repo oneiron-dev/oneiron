@@ -1569,16 +1569,25 @@ mod tests {
     }
 
     /// The log folded again, as at `open`. "Anything faster must equal it": the fold with the
-    /// chain's shorter way is compared here, on every log a test opens, with the reference alone,
-    /// by the state and by the word on every act.
+    /// chain's shorter way is compared here with the reference alone, by the state and by the word
+    /// on every act.
     fn opened(m: &TestMachine) -> Folded {
+        opened_as(m, true)
+    }
+
+    /// The log folded again, as at `open`, by the way the Gate folds; `with_reference`: compared
+    /// with the reference alone. The reference is a function of the acts a log holds, never of the
+    /// order they arrived in: one comparison holds for every arrival order of the same acts.
+    fn opened_as(m: &TestMachine, with_reference: bool) -> Folded {
         let read = m.read();
         let cx = FoldContext::of(&read);
         let (f, words) = fold_log(&read.snapshot, &cx).expect("the log folds at open");
-        let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
-        assert_same(&reference, &f);
-        let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
-        assert_eq!(plain(reference_words), plain(words), "the words on the acts");
+        if with_reference {
+            let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
+            assert_same(&reference, &f);
+            let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
+            assert_eq!(plain(reference_words), plain(words), "the words on the acts");
+        }
         f
     }
 
@@ -1931,7 +1940,7 @@ mod tests {
                     m.tick();
                 }
             }
-            assert_same(&opened(&m), &m.folded);
+            assert_same(&opened_as(&m, first.is_none()), &m.folded);
             match &first {
                 Some(f) => {
                     assert_same(&f.folded, &m.folded);
