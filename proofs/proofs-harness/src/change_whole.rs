@@ -18,6 +18,7 @@ const H6: &str = "H6 change equals whole";
 pub trait Sent {
     /// The view's value for one reader: the narrowed whole.
     type Whole: Clone + PartialEq + Debug;
+    // CHOICE[T8]: a row that leaves a reader's sight (erased, its kind no longer known, moved by place or level) is a step like a remove: the change tells it, or the reader gets a gap.
     /// One step of the source: a row put or removed, a change of what the reader may read.
     type Step: Clone + Debug;
     /// What is sent: the whole, or a change from one version to the next.

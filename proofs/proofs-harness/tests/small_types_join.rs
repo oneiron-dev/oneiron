@@ -486,9 +486,10 @@ enum ListMessage {
     Change { from: BTreeSet<u8>, put: Vec<u8>, removed: Vec<u8> },
 }
 
-/// `CHECKS_FROM`: whether the reader takes a change only on the whole it starts from.
-struct ReceiptList<const CHECKS_FROM: bool>;
-impl<const CHECKS_FROM: bool> change_whole::Sent for ReceiptList<CHECKS_FROM> {
+/// `CHECKS_FROM`: whether the reader takes a change only on the whole it starts from. `TELLS_LEAVES`: whether a
+/// change tells the receipts that left the reader's list (erased, or moved out of the reader's sight).
+struct ReceiptList<const CHECKS_FROM: bool, const TELLS_LEAVES: bool>;
+impl<const CHECKS_FROM: bool, const TELLS_LEAVES: bool> change_whole::Sent for ReceiptList<CHECKS_FROM, TELLS_LEAVES> {
     type Whole = BTreeSet<u8>;
     type Step = (bool, u8);
     type Message = ListMessage;
@@ -508,7 +509,8 @@ impl<const CHECKS_FROM: bool> change_whole::Sent for ReceiptList<CHECKS_FROM> {
         ListMessage::Whole(now.clone())
     }
     fn change(from: &BTreeSet<u8>, to: &BTreeSet<u8>) -> ListMessage {
-        ListMessage::Change { from: from.clone(), put: to.difference(from).copied().collect(), removed: from.difference(to).copied().collect() }
+        let removed = if TELLS_LEAVES { from.difference(to).copied().collect() } else { Vec::new() };
+        ListMessage::Change { from: from.clone(), put: to.difference(from).copied().collect(), removed }
     }
     fn reader() -> Option<BTreeSet<u8>> {
         None
@@ -529,11 +531,13 @@ impl<const CHECKS_FROM: bool> change_whole::Sent for ReceiptList<CHECKS_FROM> {
     }
 }
 
-join!(h6_receipt_list: change_whole::equals::<ReceiptList<true>>());
+join!(h6_receipt_list: change_whole::equals::<ReceiptList<true, true>>());
 
 #[test]
-fn h6_finds_a_planted_fault() {
-    found(change_whole::equals::<ReceiptList<false>>(), "the reader");
+fn h6_finds_planted_faults() {
+    found(change_whole::equals::<ReceiptList<false, true>>(), "the reader");
+    // The fault the Store's pilot found (PF-1, card T8): a reader is not told that a row left its sight.
+    found(change_whole::equals::<ReceiptList<true, false>>(), "old whole plus change is not the new whole");
 }
 
 // ---------------------------------------------------------------------------------------------
