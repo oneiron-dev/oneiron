@@ -66,12 +66,12 @@ pub trait OpenSealedHere {
 }
 
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
-/// not know), and not a record of a hand-over, which each side writes at its own moment. The
-/// declarations the Gate hands in decide and no kind is left out by name: a receipt that travels is
-/// compared, and a receipt of an arrival is left out because its kind (card T21,
-/// `gate.receipt_of_arrival`) is declared to stay on one machine.
-fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
+/// not know), not one of the kinds the Gate hands in as written here for this machine alone
+/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), and not a record
+/// of a hand-over, which each side writes at its own moment. No kind is left out by name here: a
+/// receipt of an act travels and is compared.
+fn compared(kinds: &[KindDecl], local: &[Name], key: &RowKey, kind: &Name) -> bool {
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && !local.contains(kind) && key.table != TABLE_HOME_HANDOVER
 }
 
 /// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
@@ -113,7 +113,13 @@ impl HomePoint {
 /// On the home, frozen: the id of every row of a kind that travels, with what travels of it, at
 /// this commit.
 pub fn point_at_home(view: &dyn WholeView, kinds: &[KindDecl], home: MachineId, at: Moment) -> HomePoint {
-    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, k, &r.kind)).map(|(k, r)| (k, travelling_version(&r))).collect();
+    point_at_home_leaving_out(view, kinds, &[], home, at)
+}
+
+/// [`point_at_home`], leaving out exactly the `local` kinds the Gate hands in: rows each machine
+/// writes for itself though their kind is declared to travel (card T21).
+pub fn point_at_home_leaving_out(view: &dyn WholeView, kinds: &[KindDecl], local: &[Name], home: MachineId, at: Moment) -> HomePoint {
+    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, local, k, &r.kind)).map(|(k, r)| (k, travelling_version(&r))).collect();
     HomePoint { home, seq: view.seq(), at, rows }
 }
 
@@ -168,8 +174,22 @@ pub fn compare_with_home(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Result<CompareRecord, Refusal> {
+    compare_with_home_leaving_out(view, kinds, &[], point, me, keystore, key)
+}
+
+/// [`compare_with_home`], leaving out the same `local` kinds the home's point left out
+/// ([`point_at_home_leaving_out`]).
+pub fn compare_with_home_leaving_out(
+    view: &dyn WholeView,
+    kinds: &[KindDecl],
+    local: &[Name],
+    point: &HomePoint,
+    me: MachineId,
+    keystore: &Keystore,
+    key: &KeyHandle,
+) -> Result<CompareRecord, Refusal> {
     level_may_become_home(crate::holding::holding_of(view, me).map(|h| h.level))?;
-    let here = point_at_home(view, kinds, me, point.at).rows;
+    let here = point_at_home_leaving_out(view, kinds, local, me, point.at).rows;
     let lacks: Vec<&RowKey> = point.rows.iter().filter(|(k, v)| here.get(*k) != Some(*v)).map(|(k, _)| k).collect();
     if let Some(first) = lacks.first() {
         return Err(refuse(
@@ -355,6 +375,9 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
 /// What the Gate hands to a hand-over (card T26: the Gate runs the compare; the owner names only `to`).
 pub struct HandOverOnCompare<'a> {
     pub kinds: &'a [KindDecl],
+    /// The kinds the Gate writes for this machine alone though declared to travel, left out of the
+    /// compare exactly ([`point_at_home_leaving_out`]); the same list the compare was made with.
+    pub local: &'a [Name],
     pub machines: &'a MachinePart,
     /// The machine this copy is.
     pub me: MachineId,
@@ -415,7 +438,7 @@ pub fn hand_over_on_compare(
     may_hand_over(view, facts.machines, facts.me)?;
     compare_names(facts.compare, facts.me, facts.to)?;
     judge_compare(view, facts.machines, facts.compare)?;
-    if point_at_home(view, facts.kinds, facts.me, now).listing() != facts.compare.compared.listing {
+    if point_at_home_leaving_out(view, facts.kinds, facts.local, facts.me, now).listing() != facts.compare.compared.listing {
         return Err(refuse(words::NOT_A_FULL_COPY, "this home holds other rows than at the compare: freeze and compare again"));
     }
     let id = handover_id(facts.me, facts.to, now);

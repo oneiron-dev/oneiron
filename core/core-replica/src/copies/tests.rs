@@ -682,7 +682,7 @@ fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
     put(&mut t.awh, row(NOTE, "new", &"only on a".to_string()));
     let point = point_at_home(&t.a.snapshot(), &kinds, t.ma, Moment(6));
     assert_eq!(compare_with_home(&t.b.snapshot(), &kinds, &point, t.mb, &t.ks, &t.kb).unwrap_err().word, words::NOT_A_FULL_COPY);
-    let stale = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let stale = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     assert_eq!(
         hand_over_on_compare(&t.a.snapshot(), &stale, &t.seal(), &t.ks, &t.ka, Moment(7)).unwrap_err().word,
         words::NOT_A_FULL_COPY,
@@ -693,14 +693,14 @@ fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
     let mut removed = t.machines.clone();
     removed.remove(&t.mb);
     assert_eq!(judge_compare(&t.a.snapshot(), &removed, &record).unwrap_err().word, words::MACHINE_NOT_IN);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(8)).expect("hand over");
     assert_eq!(
         tables_touched(&handed.batch),
         [TABLE_HOME_HANDOVER, TABLE_COMPARE_WITH_HOME].into_iter().collect(),
         "no key, no root, no act of the log"
     );
-    let not_home = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.mb, to: t.ma, compare: &record };
+    let not_home = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.mb, to: t.ma, compare: &record };
     assert_eq!(hand_over_on_compare(&t.b.snapshot(), &not_home, &t.seal(), &t.ks, &t.kb, Moment(8)).unwrap_err().word, words::NOT_THE_HOME);
 }
 
@@ -710,7 +710,7 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     let kinds = kinds_here();
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma));
     let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
     apply(&mut t.awh, handed.batch.clone());
     assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a is frozen before the image is sent");
@@ -739,7 +739,7 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
 
     let mut u = two_machines();
     let record = u.compare((&u.a, u.ma), (&u.b, u.mb), 5);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &u.machines, me: u.ma, to: u.mb, compare: &record };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &u.machines, me: u.ma, to: u.mb, compare: &record };
     let handed = hand_over_on_compare(&u.a.snapshot(), &facts, &u.seal(), &u.ks, &u.ka, Moment(7)).expect("hand over");
     apply(&mut u.awh, handed.batch.clone());
     apply(&mut u.bwh, handed.batch);
@@ -749,7 +749,7 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     assert!(home_work_allowed(&u.a.snapshot(), &u.machines, u.ma), "a serves again");
     assert!(!home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is shut out");
 
-    let picked = pick_another(&u.b.snapshot(), &HandOverOnCompare { kinds: &kinds, machines: &u.machines, me: u.mb, to: u.mb, compare: &record }, u.ma, Moment(20))
+    let picked = pick_another(&u.b.snapshot(), &HandOverOnCompare { kinds: &kinds, local: &[], machines: &u.machines, me: u.mb, to: u.mb, compare: &record }, u.ma, Moment(20))
         .expect("the owner picks b while a is away");
     apply(&mut u.bwh, picked.1);
     assert!(home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is home");
@@ -791,7 +791,7 @@ fn the_home_goes_from_a_to_b_and_back() {
         t.machines.set_home(from);
         let (home, copy) = if from == t.ma { (&t.a, &t.b) } else { (&t.b, &t.a) };
         let record = t.compare((home, from), (copy, to), at);
-        let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: from, to, compare: &record };
+        let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: from, to, compare: &record };
         let handed = hand_over_on_compare(&home.snapshot(), &facts, &t.seal(), &t.ks, t.key_of(from), Moment(at + 1)).expect("hand over");
         apply(&mut t.awh, handed.batch.clone());
         apply(&mut t.bwh, handed.batch.clone());
@@ -830,7 +830,7 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let queued = Name::new("test.queued_work");
     apply(&mut t.awh, Batch::new().owe(queued.clone(), b"owed before the freeze".to_vec()));
     let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
     apply(&mut t.awh, handed.batch.clone());
     let (offer, left) = offer_leaves(&t.a.snapshot(), &handed.record, &t.ks, &t.ka).expect("the offer leaves");
@@ -855,7 +855,7 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
     assert_eq!(t.a.markers(&queued).len(), 1, "the work queued before the freeze is still owed");
     let again = t.compare((&t.a, t.ma), (&t.b, t.mb), 10);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &again };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &again };
     hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(11)).expect("a may hand over anew");
 }
 
@@ -869,7 +869,7 @@ fn a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet()
     apply(&mut t.bwh, keep_compare(&record));
     put(&mut t.awh, row(NOTE, "written by a while away", &"later".to_string()));
     let kept = last_compare(&t.b.snapshot(), t.mb, t.ma).expect("b keeps its proof");
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.mb, to: t.mb, compare: &kept };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.mb, to: t.mb, compare: &kept };
     let (picked, batch) = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20)).expect("the owner picks b while a is away");
     assert_eq!(picked.compare, record.id(), "full as of that compare");
     apply(&mut t.bwh, batch);

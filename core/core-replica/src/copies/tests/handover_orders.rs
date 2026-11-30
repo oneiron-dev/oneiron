@@ -34,7 +34,7 @@ fn stage() -> Stage {
     let t = two_machines();
     let kinds = kinds_here();
     let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
-    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
     Stage { t, kinds, handed }
 }

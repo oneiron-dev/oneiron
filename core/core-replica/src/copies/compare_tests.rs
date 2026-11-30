@@ -125,6 +125,29 @@ fn a_copy_that_lacks_a_receipt_that_travels_is_not_full() {
     assert_eq!(lacking.word, words::NOT_A_FULL_COPY, "the copy lacks a receipt that travels");
 }
 
+/// Card T21: a kind the Gate writes for each machine alone though it is declared to travel (a
+/// receipt of an arrival before it has its own kind) is left out of the compare exactly when the
+/// Gate hands it in as local; a receipt of an act is compared all the same.
+#[test]
+fn the_compare_leaves_out_exactly_the_local_kinds_handed_in() {
+    const ARRIVAL_AS_TRAVELLING: Name = Name::new("test.receipt_of_arrival_under_a_travelling_kind");
+    let mut ks = Keystore::in_memory();
+    let (mut a, b, _) = two_in_step(&mut ks);
+    let k = kinds();
+    let local = [ARRIVAL_AS_TRAVELLING];
+    let compare = |a: &Copy, local: &[Name]| {
+        let point = point_at_home_leaving_out(&a.store.snapshot(), &k, local, a.machine, Moment(9));
+        compare_with_home_leaving_out(&b.store.snapshot(), &k, local, &point, b.machine, &ks, &b.key)
+    };
+    let arrival = Draft::of(RowKey::new(ARRIVAL_AS_TRAVELLING, b"arrival".to_vec()), ARRIVAL_AS_TRAVELLING, place(), &1u8);
+    land(&mut a.wh, Batch::new().put(arrival), &stamp_of("a", 4));
+    assert_eq!(compare(&a, &[]).unwrap_err().word, words::NOT_A_FULL_COPY, "not handed in: it is compared");
+    compare(&a, &local).expect("handed in as local: left out");
+    let receipt = Draft::of(RowKey::new(RECEIPT, b"of an act".to_vec()), RECEIPT, place(), &1u8);
+    land(&mut a.wh, Batch::new().put(receipt), &stamp_of("a", 5));
+    assert_eq!(compare(&a, &local).unwrap_err().word, words::NOT_A_FULL_COPY, "only the kinds handed in are left out");
+}
+
 /// Two machines in step, both in the vault, `a` the home.
 fn two_in_step(ks: &mut Keystore) -> (Copy, Copy, MachinePart) {
     let act = signed_act(ks);
@@ -159,7 +182,7 @@ fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare(
         land(&mut b.wh, keep_compare(r), &stamp_of("b", 20));
     }
     let pick = |r: &CompareRecord| {
-        let facts = HandOverOnCompare { kinds: &k, machines: &machines, me: b.machine, to: b.machine, compare: r };
+        let facts = HandOverOnCompare { kinds: &k, local: &[], machines: &machines, me: b.machine, to: b.machine, compare: r };
         pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30)).map(|(record, _)| record)
     };
     assert_eq!(pick(&older).unwrap_err().word, words::COMPARE_NOT_SIGNED, "an older record, though both signed it");
