@@ -99,6 +99,19 @@ pub enum Verdict {
     Counted,
     /// Counts for nothing, with the word of the rule that said so.
     CountsForNothing(Name),
+    /// Card T2: an end of standing proved on its own branch. It counts, and it holds whichever branch wins: no later
+    /// fold, refold or arrival changes this verdict (the act's life has no move out of `Proved`).
+    Proved,
+}
+
+impl Verdict {
+    fn state(&self) -> ActState {
+        match self {
+            Verdict::Counted => ActState::Counted,
+            Verdict::CountsForNothing(_) => ActState::CountsForNothing,
+            Verdict::Proved => ActState::Proved,
+        }
+    }
 }
 
 /// What an arrival came to.
@@ -362,46 +375,46 @@ pub fn wake_for_signer(view: &dyn View, signer: &PublicKey) -> Batch {
 }
 
 /// The fold's verdict on an act, written by the Gate in the commit that folds it (VA-10). The
-/// act may be in this same batch, so the view need not hold it yet.
+/// act may be in this same batch, so the view need not hold it yet. A proved end is left as it is:
+/// a fold made again does not take its verdict away (card T2), so the batch is empty.
 pub fn record_verdict(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
-    let state_of = |v: &Verdict| match v {
-        Verdict::Counted => ActState::Counted,
-        Verdict::CountsForNothing(_) => ActState::CountsForNothing,
-    };
     let before = verdict(view, id);
-    let from = before.as_ref().map(state_of).unwrap_or(ActState::Framed);
-    let to = state_of(&v);
-    if before.as_ref() == Some(&v) {
+    if before == Some(v.clone()) || before == Some(Verdict::Proved) {
         return Ok(Batch::new());
     }
+    let from = before.as_ref().map(Verdict::state).unwrap_or(ActState::Framed);
     let by = if from == ActState::Framed { ActMove::Fold } else { ActMove::Refold };
-    if from != to {
-        ACT_LIFE.go(from, by, to)?;
+    if from != v.state() {
+        ACT_LIFE.go(from, by, v.state())?;
     }
     Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
 }
 
 /// Card T2: the Gate has tried to prove an end of standing on its own branch (its signer's standing among the end's
-/// own ancestors, `Ancestry::branch_of`). `Counted` writes it proved: it then holds whichever branch wins, and no
-/// later arrival changes this verdict. `CountsForNothing` keeps it in the log as a proposal.
+/// own ancestors, `Ancestry::branch_of`). `Counted` writes it [`Verdict::Proved`]: it then holds whichever branch
+/// wins, and no later arrival changes this verdict. `CountsForNothing` keeps it in the log as a proposal. A proof is
+/// made once, on a framed act: its branch never changes, so a second proof writes nothing.
 pub fn record_proof(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
     let to = match v {
-        Verdict::Counted => ActState::Proved,
-        Verdict::CountsForNothing(_) => ActState::CountsForNothing,
+        Verdict::Counted | Verdict::Proved => Verdict::Proved,
+        Verdict::CountsForNothing(w) => Verdict::CountsForNothing(w),
     };
-    if verdict(view, id).as_ref() == Some(&v) {
+    let before = verdict(view, id);
+    if before.as_ref() == Some(&to) || before == Some(Verdict::Proved) {
         return Ok(Batch::new());
     }
-    ACT_LIFE.go(ActState::Framed, ActMove::Prove, to)?;
-    Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+    let from = before.as_ref().map(Verdict::state).unwrap_or(ActState::Framed);
+    ACT_LIFE.go(from, ActMove::Prove, to.state())?;
+    Ok(Batch::new().put(draft_read_outside(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &to)))
 }
 
 /// Card T2: a proved end arrives that had not seen this counted act (`Ancestry::reaches`). The act counts for
-/// nothing from now on, with the end's word, and stays in the log as a proposal its writer can make again.
+/// nothing from now on, with the end's word, and stays in the log as a proposal its writer can make again. A
+/// proved end is not reached: it holds (between two Owners the fixed order of Q2 decides, in the Gate).
 pub fn record_reached(view: &dyn View, id: &ActId, word: Name) -> Result<Batch, Refusal> {
     let from = match verdict(view, id) {
         Some(Verdict::Counted) => ActState::Counted,
-        Some(Verdict::CountsForNothing(_)) => return Ok(Batch::new()),
+        Some(Verdict::CountsForNothing(_)) | Some(Verdict::Proved) => return Ok(Batch::new()),
         None => ActState::Framed,
     };
     ACT_LIFE.go(from, ActMove::ProvedEndArrives, ActState::CountsForNothing)?;

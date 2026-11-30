@@ -794,8 +794,17 @@ fn t2_a_counted_act_a_proved_end_had_not_seen_stays_in_the_log_as_a_proposal() {
     assert_eq!(log::verdict(&m.view(), &u), Some(Verdict::CountsForNothing(KIND_KEY_REMOVED)));
     assert!(log::in_log(&m.view(), &u), "the act is kept, as a proposal its writer can make again");
     assert!(log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap().is_empty(), "a second end changes nothing more");
-    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Counted), "a proved end holds");
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Proved), "a proved end has a verdict of its own");
     assert!(log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+    // A proved end holds: neither a fold made again nor a concurrent proved end that had not seen it takes it away.
+    let e3 = acts[3].id();
+    m.apply(log::record_proof(&m.view(), &e3, Verdict::Counted).unwrap());
+    assert!(log::record_reached(&m.view(), &e1, KIND_KEY_REMOVED).unwrap().is_empty());
+    assert!(log::record_verdict(&m.view(), &e1, Verdict::CountsForNothing(words::NOT_THE_ROOT)).unwrap().is_empty());
+    assert!(log::record_verdict(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+    assert!(log::record_proof(&m.view(), &e1, Verdict::CountsForNothing(words::NOT_THE_ROOT)).unwrap().is_empty());
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Proved));
+    assert_eq!(log::verdict(&m.view(), &e3), Some(Verdict::Proved));
 }
 
 #[test]
