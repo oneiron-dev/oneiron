@@ -636,3 +636,24 @@ fn pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history
     assert!(f.quarantined.iter().any(|(id, _)| *id == add_eve.id()), "the revision is listed with its word");
     assert!(history(&a.view(), x).iter().any(|r| r.id() == add_eve.id()), "the row stays as history");
 }
+
+/// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision
+/// whose predecessor is not held is set aside and changes nothing; once the link arrives, both count.
+#[test]
+fn pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives() {
+    let v = Vault::new();
+    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+    let root = rooted(&v, &mut [&mut a, &mut b]);
+    let x = start(&v, &mut [&mut a, &mut b], plan("x", &[root], None, &["bob"], &["mia"]));
+    let first = change(&v, &a, x, "bob", |r| r.seats.members.push(person("dan")));
+    a.apply(revise(&a.view(), &first, &v.handed()).expect("the board adds dan"));
+    let second = change(&v, &a, x, "bob", |r| r.seats.members.push(person("eve")));
+    a.apply(revise(&a.view(), &second, &v.handed()).expect("the board adds eve"));
+
+    b.apply(receive(&b.view(), &second, &v.handed()).expect("its form holds"));
+    let f = read_in_force(&b.view(), x).expect("in force");
+    assert_eq!(f.held_aside, vec![second.id()], "the missing link is reported");
+    assert_eq!(f.seats.members, people_of(&["mia"]), "the incomplete chain is not accepted");
+    b.apply(receive(&b.view(), &first, &v.handed()).expect("the link arrives"));
+    assert_eq!(read_seats(&b.view(), &x).expect("in force").members, people_of(&["dan", "eve", "mia"]));
+}
