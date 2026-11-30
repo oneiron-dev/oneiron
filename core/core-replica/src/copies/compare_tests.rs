@@ -143,3 +143,30 @@ fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare(
     assert_eq!(pick(&older).unwrap_err().word, words::COMPARE_NOT_SIGNED, "an older record, though both signed it");
     assert_eq!(pick(&last).expect("the last compare").compare, last.id());
 }
+
+/// The old mark path, kept while the Gate's present `hand_over_step` calls it (`TRIAL[join-t26-gate]`;
+/// the second reader on the baselines rp_8 and rp_9, whose condition moved to the compare): a mark
+/// signed by another machine's key is refused, a copy that lacks a row the home holds is refused,
+/// only the home hands over, and the home freezes once and refuses a second hand-over.
+#[test]
+fn the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_hand_over() {
+    let mut ks = Keystore::in_memory();
+    let (mut a, mut b, machines) = two_in_step(&mut ks);
+    let k = kinds();
+    let mark = |b: &Copy, key: &KeyHandle| mark_full_copy(&b.store.snapshot(), &k, b.machine, &ks, key, Moment(9)).expect("marked");
+    judge_full_copy(&a.store.snapshot(), &k, &machines, &mark(&b, &b.key)).expect("b holds what a holds");
+    assert_eq!(judge_full_copy(&a.store.snapshot(), &k, &machines, &mark(&b, &a.key)).unwrap_err().word, words::MARK_NOT_SIGNED);
+    let more = Draft::of(RowKey::new(NOTE, b"more".to_vec()), NOTE, place(), &"only on a".to_string());
+    land(&mut a.wh, Batch::new().put(more.clone()), &stamp_of("a", 5));
+    assert_eq!(judge_full_copy(&a.store.snapshot(), &k, &machines, &mark(&b, &b.key)).unwrap_err().word, words::NOT_A_FULL_COPY);
+    land(&mut b.wh, Batch::new().put(more), &stamp_of("b", 5));
+    let b_mark = mark(&b, &b.key);
+    let file_key = core_secret::FileKey::generate();
+    let from_b = HandOverFacts { kinds: &k, machines: &machines, me: b.machine, to: a.machine, mark: &b_mark };
+    assert_eq!(hand_over(&b.store.snapshot(), &from_b, &file_key, &ks, &b.key, Moment(10)).unwrap_err().word, words::NOT_THE_HOME);
+    let facts = HandOverFacts { kinds: &k, machines: &machines, me: a.machine, to: b.machine, mark: &b_mark };
+    let handed = hand_over(&a.store.snapshot(), &facts, &file_key, &ks, &a.key, Moment(10)).expect("a hands over");
+    land(&mut a.wh, handed.batch, &stamp_of("a", 10));
+    assert!(!home_work_allowed(&a.store.snapshot(), &machines, a.machine), "frozen");
+    assert_eq!(hand_over(&a.store.snapshot(), &facts, &file_key, &ks, &a.key, Moment(11)).unwrap_err().word, words::HANDOVER_STATE);
+}
