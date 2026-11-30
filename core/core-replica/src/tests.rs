@@ -420,6 +420,31 @@ fn rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing() {
     assert_eq!(then, vec![Then::Fold(foreign.id())], "standing is the fold's; sync judges none");
 }
 
+/// Property RP14 of brief 16 (the old engine's fixes): work waits until its exact prerequisite is
+/// here, and independent work is not blocked by it. An act whose parent has not arrived waits; a
+/// row that needs nothing of it lands at once; when the parent arrives, a retry of the waiting act
+/// is owed, and it lands.
+#[test]
+fn rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on() {
+    let v = Vault::of(&["a", "b"]);
+    let mut ks = Keystore::in_memory();
+    let owner = ks.generate();
+    let mut chain = core_vault::start::start_a(&ks, &owner, [7; 32], Moment(1)).expect("a vault is rooted");
+    let first = chain.first().clone();
+    let second = chain.sign_next(&ks, &owner, Name::new("people.test_act"), &1u8, Moment(2)).unwrap().clone();
+    let mut b = Copy::new("b", true, false);
+    let pin = core_vault::log::pin(&b.view(), chain.vault()).unwrap();
+    b.write(1, pin);
+    assert_eq!(b.take(&v, mid("a"), &Unit::Act(second.clone())).unwrap().0, Outcome::Waiting);
+    assert_eq!(b.take(&v, mid("a"), &note_unit("a", 3, "n1", "independent")).unwrap().0, Outcome::Applied, "not blocked by the waiting act");
+    assert!(b.view().get(&note_key("n1")).is_some());
+    assert!(b.store.markers(&core_vault::log::WORK_RETRY_HELD).is_empty(), "nothing it waits for has come");
+    assert_eq!(b.take(&v, mid("a"), &Unit::Act(first)).unwrap().0, Outcome::Applied);
+    assert_eq!(b.store.markers(&core_vault::log::WORK_RETRY_HELD).len(), 1, "its exact prerequisite came: a retry is owed");
+    let taken = retry_held(&b.view(), &second.id()).unwrap();
+    assert_eq!(taken.then, vec![Then::Fold(second.id())]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // RP-2: any order, twice, the same rows and the same marks
 // ---------------------------------------------------------------------------------------------

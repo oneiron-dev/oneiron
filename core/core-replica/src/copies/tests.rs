@@ -790,11 +790,14 @@ fn the_home_goes_from_a_to_b_and_back() {
 }
 
 /// Card T26, its tests: a cancel before the adopt. B is shut out and cannot adopt what was sealed
-/// for it; A serves again and may hand over anew.
+/// for it; A serves again and may hand over anew. Property RP28 of brief 16: the freeze pauses
+/// home work and discards no queued work.
 #[test]
 fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let mut t = two_machines();
     let kinds = kinds_here();
+    let queued = Name::new("test.queued_work");
+    apply(&mut t.awh, Batch::new().owe(queued.clone(), b"owed before the freeze".to_vec()));
     let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
     let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
@@ -812,6 +815,7 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     );
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a serves again");
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
+    assert_eq!(t.a.markers(&queued).len(), 1, "the work queued before the freeze is still owed");
     let again = t.compare((&t.a, t.ma), (&t.b, t.mb), 10);
     let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &again };
     hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(11)).expect("a may hand over anew");
