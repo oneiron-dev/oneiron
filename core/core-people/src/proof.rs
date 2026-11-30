@@ -122,6 +122,12 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
             let rec = part.key_record(key);
             let class = rec.map_or(KeyClass::Device, |r| r.class);
             let limited = rec.is_some_and(|r| r.limited);
+            // Card T24: one signature by a recovery root's authority key is what the recovery box
+            // released after the sign-in and the PIN. The data and ordinary use come back at once;
+            // it never counts for owning, and never where a key of the person's own is asked for.
+            if part.recovery_root_holder(key).is_some_and(|p| part.kit_anchor_of(&p).is_some()) {
+                return Ok(Proved { person, kind: ProofKind::Key { key: *key, class }, strength: Strength::HostWord, owner_grade: false });
+            }
             Ok(Proved {
                 person,
                 kind: ProofKind::Key { key: *key, class },

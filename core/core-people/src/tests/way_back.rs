@@ -51,6 +51,12 @@ fn t24_the_boxs_key_enrols_nothing_removes_nothing_and_proves_nobody() {
     let give = signed(&mut v.w, &rh, ActDraft::of(Name::new("grant.give"), &7u8), vec![], 0);
     let ancestry = Ancestry::new();
     assert_eq!(whom_signer_proves(&v.part, &v.rooting, &SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &give.body, &ancestry) }), None);
+    // As a caller it proves its person for use only: never for owning, never where a key is asked for.
+    let ch = challenge(41);
+    let as_caller = prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&rh, &ch)).unwrap();
+    assert_eq!((as_caller.person, as_caller.strength, as_caller.owner_grade), (v.first, Strength::HostWord, false));
+    assert_eq!(as_caller.at_least(Strength::LimitedKey).unwrap_err().word, words::PROOF_TOO_WEAK);
+    assert!(prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&dh, &ch)).unwrap().owner_grade, "the owner's device key still does");
     // The same key with the seed's second signature is the kit, and proves the owner.
     let kit_give = v.w.sign_kit_on(&rh, ActDraft::of(Name::new("grant.give"), &7u8), vec![], 0);
     let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &kit_give.body, &ancestry) };
