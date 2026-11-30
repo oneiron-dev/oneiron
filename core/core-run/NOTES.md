@@ -1,9 +1,9 @@
 # core-run: the builder's notes (notion 16, Run)
 
-Three numbers (core wave, fourth run, Tue 1 Dec 2026, 4 jobs, on a machine shared with other builds, read from the
-crate's own test run and not from `tools/crate_seconds.sh`, which this run had no time to call): `cargo test -p core-run`
-2.4 s to build after an edit and 0.7 s to run; the check after a warm one-line edit was 0.57 s in the third run and was not
-measured again; 6,454 lines of Rust (4,405 of code, 2,049 of tests; 71 tests). Under both budgets (10 s, 40,000 lines).
+Three numbers (core wave, fourth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
+other builds): `cargo check -p core-run` after a warm one-line edit 0.32 s (the workspace's check after such an edit
+1.76 s); `cargo test -p core-run` 2.73 s (build and run; the property of the owed outcome is about 1.2 s of it);
+6,719 lines of Rust (4,416 of code, 2,303 of tests; 74 tests). Under both budgets (10 s, 40,000 lines).
 
 Six passes: the first two are the trial's (below, unchanged); the last four are the parts "Core wave", "Core wave,
 second run", "Core wave, third run" and "Core wave, fourth run" at the end.
@@ -685,7 +685,11 @@ Builder: Claude Fable 5.2. Five items; every public signature the Gate uses is u
   index). `outcome_no_longer_owed` is the end for a pack that was removed and for a holder who let it go (the work is
   cancelled, a running delivery is asked to stop, the entry leaves the index). The owed work is of the kind
   `run.tell_the_pack`, which may be taken again: the delivery writes only into this vault, so a try that did not land
-  delivered nothing.
+  delivered nothing. `outcome_delivered` passes the fence check of an effect outside first (`fence_check`, RN-13): the
+  executor's lease and the claim's lease are live by this machine's clock. `end` alone does not ask that, and without it
+  an executor whose lease ran out, and that has not yet seen the machine that took the work over, would deliver a second
+  time. The machine that records the outcome is always named for the delivery, so `owe_outcome` refuses no new outcome
+  (the record of an outcome never waits for a pack).
 - **A settlement's one call** (`tries.rs`, `settled_in(view, hold, batch)`): the batch that settles a hold comes back
   with every try that carries the hold out of the index `run.done_with_a_hold`: an entry in the view is deleted, and the
   entry that this same batch would write (the close and the settlement in one commit) is taken out of the batch.
@@ -702,19 +706,42 @@ run-49 | CONTRACT-GAP | medium | `outcome_no_longer_owed` on a machine that is n
 run-50 | CONTRACT-GAP | light | A stopping delivery (let go while it ran) is closed by `stop_confirmed`, as for any cancelled work; until then its try reads "stopping" and cannot end done.
 run-51 | SILENT | light | `waking_by_commit` falls back to the page's reading for a wait whose row has no commit number (a view that keeps none); a Store that lost the number for one row would be read the old way for that row, silently.
 run-52 | CONTRACT-GAP | light | `settled_in` reads every entry of the index and the try of each to find the tries of one hold; the index holds only tries that ended done with a hold not yet settled.
+run-54 | CONTRACT-GAP | heavy | "One outcome, one delivery" holds while a machine that takes the owed work judges on the current row and waits the take-over's wait, and a judged delivery lands within less than that wait (the model of `tests/owed_property.rs`). It does not hold for two machines that each take the work on a row the other has changed and have not met: `take_again` on the old executor after `take_over` on another machine gives two executors at one fence number until `settle` stands one down, and each can deliver in its own Store before that. The same is true of every work in Run; for an effect outside the far side's request key answers it (GA-5), for an entry inside the vault the two commits meet as rows. The design does not say what then happens to the pack's two entries.
+run-55 | CONTRACT-GAP | light | Not taken from card T12's wording: `unknown.rs` still says "idempotent" where the card now says "an operation of a port declared safe to repeat"; the flag is handed in by the Gate, so the name changes with the Gate's call.
 run-53 | FAULT | light | Not taken from the second reader: the two findings about a store written before the index and before the new kind existed (no vault holds such rows), and the two about the fixture of the third run's tests beyond sharing `paid_running`.
 
 ### Meter places added
 
 - `waking_by_commit`: waits looked up per entry of the page; waits answered by the fall-back.
-- `outcomes_owed`: entries of the index per tick; `owe_outcome` to `outcome_delivered`: the time an outcome stays owed, and the tries one delivery took.
+- `outcomes_owed`: entries of the index per tick; `owe_outcome` to `outcome_delivered`: the time an outcome stays owed, and the tries one delivery took; deliveries refused at the fence check.
 - `settled_in`: index entries read per settlement.
+
+### Tests added (each proves a promise or a door)
+
+- `rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_after_its_own_commit`: the door of the old mark run-46, with the commit number the Store gives.
+- `rn_8_over_the_stores_own_pages_a_park_is_woken_by_the_page_that_holds_its_release_and_by_no_earlier_one`: the same over the Store's feed read in capped pages; it also shows that the reading without commit numbers wakes too early there.
+- `a_settlement_takes_every_try_that_carries_its_hold_out_of_the_index_also_the_try_its_own_batch_closes`: a settled hold is not read again at a tick.
+- `one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor`: card T12's property on one path, with the stale delivery, the stood-down executor and the second end.
+- `an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_take_over`: the lease door of a delivery.
+- `an_owed_outcome_ends_when_the_pack_is_removed_or_a_holder_lets_it_go_and_no_delivery_lands_after`: the two other ends.
+- `one_outcome_is_delivered_at_most_once_whatever_the_order_of_restarts_take_overs_and_deliveries` (`tests/owed_property.rs`, proptest): the same property over random orders of eight moves of two machines, and that an outcome still owed is delivered once in the end.
+- `a_refusal_for_a_row_that_does_not_read_names_the_kind_of_row_and_nothing_of_its_content`: three readers and the one writer.
+
+Each rule was broken once on purpose (eight changes, one at a time: no fence check before a delivery; the commit read
+from the page; the pending put kept; no delete of an earlier entry; the decoder's text in a refusal; no index entry for
+owed work; a let-go that cancels nothing; a delivery that leaves its entry) and each time a test above failed. The
+property test alone did not find the missing fence check (the path needs eight moves in one order), so that door has a
+test of its own.
 
 ### Marks
 
-`TRIAL` marks of the crate: 16 at the start, 15 now. Resolved: `run-46`. Kept, each with its one line at the mark, on the
-third run's check (not checked again in this run): run-1, run-6, run-7, run-8, run-9, run-10, run-11, run-14, run-15, run-16,
-run-17, run-19, run-22, and of the core wave run-23 and join-run-25.
+`TRIAL` marks of the crate: 16 at the start, 15 now. Resolved: `run-46`. Kept, each with its one line at the mark. Checked
+again in this run against the seams, the Gate and the design text, and still gaps: run-6 (nothing in the Gate reads
+`owned_rows`), run-7 (`JobDecl` has no list of causes), run-8 (`Expected` is absent, present or a whole row's version),
+run-9 (`KindDecl` has no merge rule), run-10 (the design names no boot id), run-16 (the due row keeps `started_at`),
+run-17 (the design gives the lease no key and no default), run-19 (the Gate's mark gate-g7-tick-18 stands), join-run-25
+(the Gate's tick still hands `paid: false`; its mark gate-g7-tick-17 stands). Kept on the earlier runs' reading, not
+checked again: run-1, run-11, run-14, run-15, run-22, run-23.
 
 ### The old-fix properties of brief 17, one table
 
@@ -723,7 +750,7 @@ RN1 | `rn_2_of_two_claims_built_from_one_view_exactly_one_lands`, `rn_1_rn_2_cla
 RN2 | `rn_3_a_move_that_names_another_fence_or_a_stood_down_fence_changes_nothing` |
 RN3 | `rn_4_an_unconfirmed_try_blocks_the_next_try_until_an_owners_write_off`, `rn_4_a_late_receipt_closes_an_unconfirmed_try` |
 RN4 | `rn_5_only_a_kind_declared_may_be_taken_again_gets_a_next_try_without_a_person` |
-RN5 | `rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_after_its_own_commit`, `rn_8_a_park_is_woken_only_by_a_change_after_its_own_commit_...`, `rn_8_a_parked_try_wakes_only_on_its_signal_and_once` | exact once the tick calls `waking_by_commit`
+RN5 | `rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_after_its_own_commit`, `rn_8_over_the_stores_own_pages_...`, `rn_8_a_park_is_woken_only_by_a_change_after_its_own_commit_...`, `rn_8_a_parked_try_wakes_only_on_its_signal_and_once` | exact once the tick calls `waking_by_commit`
 RN6 | `rn_1_a_try_starts_at_most_once_and_a_closed_try_stays_closed`, `rn_9_a_try_found_started_after_a_restart_is_not_started_again` |
 RN7 | `rn_10_a_start_whose_grant_is_gone_...`, `rn_10_a_grant_taken_back_...`, `rn_10_a_claim_under_a_grant_that_does_not_stand_...` |
 RN8 | `a_stop_asked_of_a_running_try_leaves_its_lease_end_as_it_was_...` |
@@ -734,7 +761,7 @@ RN12 | `rn_12_the_late_settlement_of_a_hold_...`, `a_settlement_takes_every_try_
 RN13 | `rn_7_the_line_of_tries_is_walked_once_each_in_the_order_of_its_links_however_long_it_is` |
 RN14 | `rn_9_a_parked_try_woken_after_a_reopen_goes_on_as_the_same_try_...` |
 RN15 | in part: the act and the Grant are bound at the first try and used again | other bindings of an executor are a pack's
-RN16 | the five tests of `tests/read_coverage.rs` | through the Gate only once it calls `record_served` and hands what was asked
+RN16 | the tests of `tests/read_coverage.rs` | through the Gate only once it calls `record_served` and hands what was asked
 RN17 | `rn_1_a_claim_that_lapsed_before_its_start_goes_back_to_ready`, `a_journal_entry_is_written_once_...` |
 RN18 | `rn_6_a_try_ends_only_on_the_machine_that_ran_it`, `rn_6_an_end_is_carried_by_the_signature_...`, `a_child_runs_under_its_roots_fence_...` |
 RN19 | `enqueue_and_start_makes_a_send_two_commits`, `rn_1_rn_2_claim_and_start_is_one_batch_...` |
@@ -742,9 +769,9 @@ RN20 | `rn_2_try_n_plus_1_is_made_only_after_try_n_is_closed`, `rn_7_a_take_over
 RN21 | fell away | `OPEN[B2-01]`, chapter 2: a cutoff per attempt is not decided (run-40)
 RN22 | fell away | a ration over `ready`, off by default, is a pack's policy (run-39)
 RN23 | `a_missing_try_and_a_try_that_does_not_read_are_told_apart_and_neither_is_run`, `a_refusal_for_a_row_that_does_not_read_names_the_kind_of_row_and_nothing_of_its_content` |
-RN24 | `rn_3_...`, `rn_13_no_effect_outside_without_the_standing_fence_and_a_live_lease`, `one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor` |
+RN24 | `rn_3_...`, `rn_13_no_effect_outside_without_the_standing_fence_and_a_live_lease`, `an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_take_over`, `one_outcome_is_delivered_at_most_once_...` |
 RN25 | `runs_keys_are_valid_declarations_that_refuse_no_work_and_the_home_goes_first` |
 RN26 | fell away | `OPEN[B18]`, chapter 8 (run-41)
 
-The names with `...` are cut here as in the third run's list; the mapping of each id to its tests is the third run's, with
-this run's five tests added. It was not checked again name by name in this run.
+The names with `...` are cut. Every name in the table was looked up in the crate's tests in this run and exists; which
+old fix each test holds is the third run's mapping, with this run's tests added.
