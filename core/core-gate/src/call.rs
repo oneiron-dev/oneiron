@@ -48,6 +48,8 @@ mod waiting;
 mod tests;
 #[cfg(test)]
 mod tests_joins;
+#[cfg(test)]
+mod tests_round3;
 
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
@@ -359,10 +361,7 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
         _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?,
     };
     let request = commit::request_digest(&req, &actor.holder());
-    if let Some(kept) = commit::find_call(&read.snapshot, &req.call) {
-        return Err(repeat(&read, &kept, request));
-    }
-    Ok(Flight {
+    let flight = Flight {
         call: req.call,
         row,
         origin,
@@ -376,7 +375,11 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
         clear: Vec::new(),
         waited: None,
         notes: Vec::new(),
-    })
+    };
+    if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
+        return Err(repeat(gate, &read, &kept, &flight));
+    }
+    Ok(flight)
 }
 
 /// A job whose name is no verb of its pack.
@@ -401,8 +404,8 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// intent gives its stage); the same id with another request is refused. A refusal is never kept,
 /// so a refused request finds no key and runs again.
 // CHOICE[C33]: a repeat of an applied act gets its first answer; a refusal is not kept as an answer.
-fn repeat(read: &ReadState, kept: &KeptCall, request: Id) -> CallAnswer {
-    if kept.request != request {
+fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> CallAnswer {
+    if kept.request != f.request {
         return unstored(Refusal::new(crate::words::CALL_ID_REUSED, "the call id was used for another request"));
     }
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
@@ -410,9 +413,36 @@ fn repeat(read: &ReadState, kept: &KeptCall, request: Id) -> CallAnswer {
     };
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt },
-        // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat.
-        _ => CallAnswer::Done { output: kept.answer.clone().unwrap_or_default(), receipt },
+        // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
+        // kept answer the caller may not read today.
+        _ => CallAnswer::Done { output: kept_answer_now(gate, read, kept, f).unwrap_or_default(), receipt },
     }
+}
+
+/// SC17: a kept answer is one output, given again only when the caller may read, NOW, every row the
+/// act's view served and every source of each; else it is withheld whole. The rows are the keys the
+/// act's measurement row recorded; the reader is the caller judged again on today's state (a caller
+/// whose power ended reads nothing); each row is read again through today's narrowed view, so a row
+/// erased, moved out of the caller's sight or left with an unproved source withholds the answer.
+/// An act with no such record was served no row: its answer was made from its input alone.
+fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Option<Vec<u8>> {
+    use core_scope::reader::{Asked, Sources, kept_result};
+    let answer = kept.answer.clone()?;
+    let recorded = read_measurement(&read.snapshot, &kept.call).map(|m| m.served).unwrap_or_default();
+    if recorded.is_empty() {
+        return Some(answer);
+    }
+    let judged = judge_flight(gate, read, f, false).ok()?;
+    let view = judged.view(read);
+    if recorded.iter().any(|key| view.get(key).is_none()) {
+        return None;
+    }
+    let proved = matches!(view.sources(), Sources::Proved(_));
+    let shown = view.shown();
+    let worlds = shown.iter().map(|s| s.place.world).collect();
+    let reader = judged.readers.first()?.value_over(&worlds);
+    let asked = shown.into_iter().map(|row| Asked { row, sources: if proved { Sources::Proved(Vec::new()) } else { Sources::Unproved }, body: () });
+    kept_result(&reader, asked, answer).map(|r| r.into_body())
 }
 
 /// The judgement of one act after its proof: G3's steps (a), (c) to (i) in G3's order, with the
@@ -807,7 +837,10 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
-    let mut batch = out.batch.and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served));
+    // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
+    let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
+    let keeps = !read_only && !judged.verb.answer_not_kept && !matches!(out.after, hands::After::ForHost(_));
+    let mut batch = out.batch.and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -865,12 +898,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // `gate.call` keeps what it showed, and a repeat reads again. A read resumed from "held" ends its
     // open key with no answer.
     // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; it still leaves a receipt (the core does not yet list the kinds that leave none).
-    let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
-    let keep_answer = match &out.after {
-        hands::After::ForHost(_) => None,
-        _ if read_only => None,
-        _ => (!judged.verb.answer_not_kept).then(|| output.clone()),
-    };
+    let keep_answer = keeps.then(|| output.clone());
     let after = out.after;
     let plan = CommitPlan { header, end, word: None, batch, arrived: Vec::new(), acts: out.acts, clear: f.clear.clone(), keep_answer };
     let committed = if read_only && !f.went_on_before() {
@@ -930,7 +958,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
         header: f.header(place, under),
         end: ReceiptEnd::Refused,
         word: Some(refusal.word.clone()),
-        batch: give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[])),
+        batch: give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[], false)),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear: f.cleared_by_a_refusal(),

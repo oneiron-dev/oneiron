@@ -3,7 +3,9 @@
 //! added, each with its hook and how long the hook took, and the keys of the rows the act's view
 //! served (a note is free text, so the row names what the act read). The row is written in the
 //! act's own commit, beside its receipt, on the applied path and on a refusal's; it stays on the
-//! machine that measured. An act none of whose hooks added a note writes no row.
+//! machine that measured. The served keys are also what a repeat of the call proves again before
+//! the act's kept answer is given (SC17), so an act that keeps an answer and was served a row
+//! writes the row too. Any other act none of whose hooks added a note writes no row.
 
 use super::Flight;
 use crate::kinds::{KIND_MEASUREMENT, TABLE_MEASUREMENT};
@@ -45,14 +47,15 @@ pub fn measurement_key(call: &CallId) -> RowKey {
     RowKey::by_id(TABLE_MEASUREMENT, call.0)
 }
 
-/// The measurement row of the act `call`, when a hook of it added a note.
+/// The measurement row of the act `call`, when it wrote one.
 pub fn read_measurement(view: &dyn View, call: &CallId) -> Option<Measurement> {
     view.get(&measurement_key(call))?.read()
 }
 
-/// The row for the commit that ends `f`: nothing when no hook added a note.
-pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[ServedRow]) -> Batch {
-    if notes.is_empty() {
+/// The row for the commit that ends `f`: nothing when no hook added a note and no kept answer
+/// (`keeps`) was made with a row of the view.
+pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], served: &[ServedRow], keeps: bool) -> Batch {
+    if notes.is_empty() && !(keeps && !served.is_empty()) {
         return Batch::new();
     }
     let body = Measurement {

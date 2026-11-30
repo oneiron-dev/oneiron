@@ -244,7 +244,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let signer = super::sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
     let input = &f.input;
-    match route.step {
+    // Every row the step read through the view is recorded with the act, as a body's are.
+    let out = (|| match route.step {
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link {
@@ -423,8 +424,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), view.shown()))
         }
-
-    }
+    })()?;
+    Ok(BodyOut { served: view.served(), ..out })
 }
 
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's
