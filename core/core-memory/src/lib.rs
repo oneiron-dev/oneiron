@@ -94,7 +94,7 @@ pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_cas
 pub use narrowed::ReaderScope;
 pub use moves::{
     DeleteCause, DocumentChange, NewClaim, NewEdge, NewRecord, WayIn, accept_claim, admit_way_in, archive,
-    close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, purge,
+    close_erase_case, confirm_erase, delete, document_text, drop_by_retention, edit_document, erase_begin, erase_taken, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
     sweep_done, withdraw_claim,
 };

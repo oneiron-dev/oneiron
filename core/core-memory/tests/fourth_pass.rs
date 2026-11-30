@@ -558,3 +558,48 @@ fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_a
     assert_eq!(scores(found), scores(plain_search(&one_by_one.view(), &sees_all(), &words_query("river"))));
     assert_eq!(every_row_unstamped(&view), every_row_unstamped(&one_by_one.view()), "one batch or two commits: the same rows");
 }
+
+/// Card T11's first state, TAKEN: in the erase's first commit the mark is written and the live
+/// rows, their lineage and their index entries are gone, so no read on this machine gives a
+/// reached row, the Owner's included; what the commit leaves holds no content; and it ends in the
+/// rows of the two commits it replaces.
+#[test]
+fn t11_an_erase_is_taken_in_its_first_commit_and_no_read_gives_a_reached_row_after_it() {
+    let filled = || {
+        let mut v = Vault::new();
+        let memo = record(&mut v, &human(10), project("p"), "the memo about the harbour", vec![], "act-10/1");
+        let summary = record(&mut v, &agent(11), project("p"), "a summary of the harbour memo", vec![memo.clone()], "act-11/1");
+        let other = record(&mut v, &human(12), project("p"), "a letter about the mill", vec![], "act-12/1");
+        (v, memo, summary, other)
+    };
+    let (mut v, memo, summary, other) = filled();
+    let (statement, taken) = erase_taken(&v.view(), &human(20), &memo).expect("the erase is taken");
+    assert_eq!(statement.keys(), vec![memo.clone(), summary.clone()], "the asked row and what was derived from it");
+    let owed: Vec<Name> = taken.wants.iter().filter_map(|w| if let Want::Owe { work, .. } = w { Some(work.clone()) } else { None }).collect();
+    assert_eq!(owed, [w::WORK_ERASE_SWEEP, w::WORK_ERASE_CARRY], "the sweep and the carry are owed by the same commit; no purge is owed");
+    v.apply(20, taken);
+    let view = v.view();
+    let owner = core_scope::reader::reader_scope(id("owner"), Moment(1000), core_scope::reader::Proved::Owner { worlds: &[id("world")] });
+    for gone in [&memo, &summary] {
+        assert_eq!(presence(&view, gone), Some(PresenceState::ErasedSweepOwed));
+        assert!(view.get(gone).is_none() && view.get(&lineage_key(gone)).is_none(), "the live row and its lineage are gone");
+        assert!(read_row(&view, &owner, gone).is_none());
+    }
+    assert!(index::search(&view, &owner, &words_query("harbour memo summary")).is_empty(), "no index entry of a reached row is left");
+    assert_eq!(count_rows(&view, &owner, &TABLE_RECORD, &Filter::default()), 1);
+    assert!(read_row(&view, &owner, &other).is_some(), "a row the erase does not reach stays");
+    let left = every_row(&view);
+    for word in ["harbour", "summary"] {
+        assert!(left.values().all(|r| !r.body.windows(word.len()).any(|w| w == word.as_bytes())), "what the commit leaves holds no content ({word})");
+    }
+    let progress = erase_progress(&view, &memo).expect("the erase was taken here");
+    assert!(progress.purged && !progress.swept_here && !progress.complete);
+    assert!(erase_taken(&view, &human(21), &memo).is_err(), "an erase is taken once");
+    // The same rows as the two commits it replaces (the erase begun, then its purge).
+    let (mut two, memo, _, _) = filled();
+    let (_, begun) = erase_begin(&two.view(), &human(20), &memo).expect("the erase begins");
+    two.apply(20, begun);
+    let purged = purge(&two.view(), &human(20), &memo).expect("the purge");
+    two.apply(20, purged);
+    assert_eq!(every_row_unstamped(&view), every_row_unstamped(&two.view()));
+}

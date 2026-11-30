@@ -756,17 +756,43 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
     Ok((statement, batch.and(ix.finish()).owe(words::WORK_ERASE_PURGE, key_bytes(key))))
 }
 
-/// The purge, in the same call as the first commit, and again at `open` and `tick` until it lands
-/// (ME-12). One batch: the live rows, their lineage and every index entry gone, the
-/// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
-/// (ME-3, ME-5, ME-8). A purge that already landed changes nothing.
+/// The erase TAKEN, in one commit (card T11's first state): for every row the statement reaches
+/// the permanent mark is written and the live row, its lineage, its archive mark and every index
+/// entry are gone; the sweep of this machine's old carriers and the carry to the other holders
+/// are owed by markers of the same commit. After it no read on this machine gives a reached row.
+/// What the commit leaves here: the marks (row keys, the case's reach, the moment; no content) and
+/// the two markers. The Gate joins the carrier's record and the sweep's due row to this batch.
+// CHOICE[T11]: an erase asked here is taken in its first commit (mark, purge and the owed sweep and carry in one batch); "erase begun" is then a stage only of the two-commit path kept below.
+pub fn erase_taken(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    let from = presence(view, key).ok_or_else(no_such_row)?;
+    if from.is_erase() {
+        return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
+    }
+    PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
+    PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
+    let statement = erase_statement_by(view, key, DERIVED_ON_ERASE);
+    let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
+    Ok((statement, purge_batch(view, cx, key, &case)))
+}
+
+/// The purge of an erase begun by [`erase_begin`], tried again at `open` and `tick` until it
+/// lands (ME-12): [`erase_taken`]'s batch for a case already written. A purge that already landed
+/// changes nothing.
 // CHOICE[C36]: an owed purge is tried again at open and at tick until it lands; the Gate drains the marker.
+// TRIAL[join-T11]: `erase_begin` and this second commit stay until the Gate's erase verb answers with `erase_taken`; then both and the marker `memory.erase.purge` go.
 pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch, Refusal> {
     let (stage, case) = erase_case(view, asked).ok_or_else(|| Refusal::new(words::NO_SUCH_ERASE, "no erase was begun for this row"))?;
     if stage != PS::EraseBegun {
         return Ok(Batch::new());
     }
     PRESENCE_LIFE.go(stage, PM::Purge, PS::ErasedSweepOwed)?;
+    Ok(purge_batch(view, cx, asked, &case))
+}
+
+/// One batch: the live rows of the case's reach, their lineage and every index entry gone, the
+/// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
+/// (ME-3, ME-5, ME-8).
+fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
     let mut batch = Batch::new();
     let mut ix = Upkeep::new(view);
     for k in &case.reach {
@@ -774,9 +800,8 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
     }
-    batch = batch.and(ix.finish());
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.
-    Ok(batch.owe(words::WORK_ERASE_SWEEP, key_bytes(asked)).owe(words::WORK_ERASE_CARRY, key_bytes(asked)))
+    batch.and(ix.finish()).owe(words::WORK_ERASE_SWEEP, key_bytes(asked)).owe(words::WORK_ERASE_CARRY, key_bytes(asked))
 }
 
 /// Rewrites the case on the asked row's mark, expecting the mark as it was read: two rewrites
