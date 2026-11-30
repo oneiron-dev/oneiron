@@ -143,8 +143,13 @@ impl CompiledBody for Body {
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
             }
             "gatecase.outcome" => {
-                let (_act, number, _port, answer): (Id, u32, Name, Vec<u8>) = read(input)?;
-                wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(number, answer))))
+                let told: core_pack_api::OutcomeTold = read(input)?;
+                let heard = match told.outcome {
+                    core_pack_api::OutsideOutcome::Sent { answer } => answer,
+                    core_pack_api::OutsideOutcome::Failed { word } => word.as_str().as_bytes().to_vec(),
+                    core_pack_api::OutsideOutcome::NotConfirmed => b"not confirmed".to_vec(),
+                };
+                wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(told.request, heard))))
             }
             "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
             "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
@@ -450,6 +455,8 @@ fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
 #[derive(Default)]
 struct Wire {
     sends: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// The far side says every request failed.
+    fails: bool,
 }
 
 impl Wire {
@@ -462,6 +469,9 @@ impl crate::effect::OutsidePort for Wire {
     fn send(&self, _act: Id, request: &[u8]) -> crate::effect::SendOutcome {
         if let Ok(mut sends) = self.sends.lock() {
             sends.push(request.to_vec());
+        }
+        if self.fails {
+            return crate::effect::SendOutcome::Failed { why: "the far side refused it".into() };
         }
         crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
     }
@@ -514,8 +524,32 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     let _ = call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(3_400));
     let _ = gate.tick(at(3_500), TickBudget::default());
     assert_eq!(wire.sends() + after.sends(), 1, "a repeat of the act sends nothing");
-    let claim = (Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), 0u32, WIRE, b"sent".to_vec());
+    let claim = core_pack_api::OutcomeTold { act: Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), request: 0, port: WIRE, outcome: core_pack_api::OutsideOutcome::Sent { answer: b"sent".to_vec() } };
     assert_eq!(refused(call(&mut gate, "claim sent", OUTCOME.as_str(), &claim, home(), at(3_600))).word, crate::words::NO_SUCH_VERB, "no caller can claim an outcome");
+}
+
+/// Card T12, the other outcomes: a request the far side refused is recorded as failed and owed to the
+/// pack as a sent one is; the pack hears it once, with the word it failed with, and the mark leaves in
+/// the entry's own commit (the tick makes no commit of its own to clear it).
+#[test]
+fn g1_3_the_pack_hears_a_failed_outcome_once_and_the_mark_leaves_with_the_entrys_commit() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire { fails: true, ..Wire::default() });
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(2_000)));
+    for t in [2_100, 2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 1, "sent once");
+    let heard: (u32, Vec<u8>) = gate.store.snapshot().get(&mark_key("outcome")).and_then(|r| r.read()).expect("the pack heard the failed outcome");
+    assert_eq!(heard, (0, crate::effect::words::SEND_FAILED.as_str().as_bytes().to_vec()), "the request's number and the word it failed with");
+    let all = receipts(&gate);
+    let told: Vec<&Receipt> = all.iter().filter(|r| r.verb == OUTCOME).collect();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!(told[0].end, ReceiptEnd::Applied);
+    assert!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the mark is cleared");
+    assert!(!all.iter().any(|r| r.verb == crate::kinds::WORK_OUTCOME_OWED), "by the entry's own commit: the tick made none of its own to clear it");
 }
 
 /// The vault of the held call: a second person, Bob, calls the outer act; its inner act is held for

@@ -229,6 +229,12 @@ impl Flight {
         self.waited.as_ref().map(waiting::Waited::ends).unwrap_or_default()
     }
 
+    /// A resumed act refused with a receipt is over: its settled marker goes with the receipt. An outcome
+    /// its pack's entry refused stays owed.
+    fn cleared_by_a_refusal(&self) -> Vec<Marker> {
+        if matches!(self.origin, Origin::Outcome { .. }) { Vec::new() } else { self.clear.clone() }
+    }
+
     fn as_request(&self) -> CallReq {
         CallReq {
             call: self.call,
@@ -286,6 +292,19 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
         },
     };
     (answer, asked)
+}
+
+/// [`run`] for an act the tick starts from a marker (an outcome told to its pack, card T12): the commit
+/// that ends the act clears `clear` with it, so a stop between the two cannot tell the pack twice. A
+/// refusal clears nothing ([`Flight::cleared_by_a_refusal`]): what is owed stays owed.
+pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear: Vec<Marker>, times: Times) -> CallAnswer {
+    match admit(gate, req, origin, times) {
+        Ok(mut flight) => {
+            flight.clear = clear;
+            go_on(gate, flight, times, &mut Vec::new())
+        }
+        Err(answer) => answer,
+    }
 }
 
 /// A refusal that writes nothing: no proved actor to name, or nothing changed (GA-3).
@@ -785,7 +804,7 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
     let receipt = match commit::receipt_only(plan, crate::words::STALE) {
         Ok(mut only) => {
             only.batch = give_back(gate, f, times).and(f.ends_the_wait());
-            only.clear = f.clear.clone();
+            only.clear = f.cleared_by_a_refusal();
             land_refusal(gate, f, only, times)
         }
         Err(_) => None,
@@ -818,8 +837,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
         batch: give_back(gate, f, times).and(f.ends_the_wait()),
         arrived: Vec::new(),
         acts: Vec::new(),
-        // A resumed act refused with a receipt is over: its settled marker goes with the receipt.
-        clear: f.clear.clone(),
+        clear: f.cleared_by_a_refusal(),
         keep_answer: None,
     };
     let receipt = land_refusal(gate, f, plan, times);

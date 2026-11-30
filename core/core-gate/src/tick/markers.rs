@@ -641,13 +641,17 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "an outcome is owed for an intent that is not in the store"));
             continue;
         };
-        let Some(crate::effect::IntentOutcome::Sent { answer }) = intent.outcome.clone() else { continue };
+        let outcome = match intent.outcome.clone() {
+            Some(crate::effect::IntentOutcome::Sent { answer }) => core_pack_api::OutsideOutcome::Sent { answer },
+            Some(crate::effect::IntentOutcome::Failed { word, .. }) => core_pack_api::OutsideOutcome::Failed { word },
+            Some(crate::effect::IntentOutcome::NotConfirmed) => core_pack_api::OutsideOutcome::NotConfirmed,
+            None => continue,
+        };
         let Some((owner, entry)) = gate.verbs.get(&intent.verb).and_then(|v| Some((v.owner.clone(), v.entry.decl.on_outcome.clone()?))) else { continue };
         if !pass.take() {
             return;
         }
-        // TRIAL[seam-outcome-told]: the seam's `OutsideAnswer` has no stored form, so the entry's frame carries its fields as one tuple: the act, the request's number within it, the port, the far side's answer.
-        let told = (intent.key.call.0, u32::from(intent.key.number), intent.port.clone(), answer);
+        let told = core_pack_api::OutcomeTold { act: intent.key.call.0, request: u32::from(intent.key.number), port: intent.port.clone(), outcome };
         let args = postcard::to_allocvec(&told).expect("an answer encodes: plain data");
         let req = CallReq {
             call: CallId::of(&[b"outcome told".as_slice(), marker.key.as_slice()]),
@@ -657,15 +661,17 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
             for_whom: None,
             place: intent.place,
         };
-        match crate::call::run_step(gate, req, Origin::Outcome { pack: owner }, pass.times).0 {
+        // The mark is cleared in the entry's own commit. An entry found applied already (its commit landed
+        // and the mark was owed again) answers by its kept call and commits nothing: the mark then goes alone.
+        match crate::call::run_clearing(gate, req, Origin::Outcome { pack: owner }, vec![marker.clone()], pass.times) {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
-                match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
-                    Ok(done) => {
-                        pass.landed(done);
-                        pass.drained(1);
+                pass.drained(1);
+                if gate.store.markers(&work).contains(&marker) {
+                    match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
+                        Ok(done) => pass.landed(done),
+                        Err(r) => pass.refuse(r),
                     }
-                    Err(r) => pass.refuse(r),
                 }
             }
             CallAnswer::Refused { refusal, .. } => pass.refuse(refusal),
