@@ -496,6 +496,10 @@ fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
         Ok(Change::from_batch(put("y", "1"), &stamp()))
     });
     assert_eq!(two.unwrap().seq, one.seq + 1);
+    // The proved form gives the proof of the judged commit, listing the body it put (card T27's second phase takes it).
+    let proof = w.apply_judged_proved(|_| Ok(Change::from_batch(put("z", "1"), &stamp()))).unwrap();
+    assert_eq!(proof.committed().seq, store.snapshot().seq());
+    assert_eq!(proof.bodies().count(), 1);
 }
 
 /// The files of a store that refuse their n-th write, as a proof hands them in (wave 0's boundary):

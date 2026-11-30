@@ -409,10 +409,21 @@ impl WriteHandle {
     /// The time the writer is held is from the read of the newest moment here to the publication
     /// in `commit` (ST29); the meter of the hold hangs on this function.
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
-        let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
-        let change = judge(&newest)?;
-        drop(newest);
+        let change = self.judge_at_the_newest_moment(judge)?;
         self.apply(change)
+    }
+
+    /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
+    /// [`WriteHandle::apply_proved`] (cards T20 and T27): a move of custody prepares before this
+    /// call and finishes after it, against the proof, with the writer free.
+    pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
+        let change = self.judge_at_the_newest_moment(judge)?;
+        self.apply_proved(change)
+    }
+
+    fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
+        let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
+        judge(&newest)
     }
 
     /// Applies a change as [`WriteHandle::apply`] does, and gives the proof that it landed: a
