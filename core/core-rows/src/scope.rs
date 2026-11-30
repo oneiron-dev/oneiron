@@ -224,6 +224,10 @@ pub mod level {
     pub const RESTRICTED: u8 = 3;
     /// The band of a row with no stamp: "the unstamped floor, band 2" (SAFETY-PACK = A, B4).
     pub const UNSTAMPED: u8 = SENSITIVE;
+    /// The band of a sealed row: above every band a Grant, a seat, a room or a given scope clears.
+    /// "A sealed row is sealed from everyone else, and the Owner opens it" (ruling of 1 Dec 2026):
+    /// the notion that owns a row stamps it; only the scope Scope makes for a proved Owner reaches it.
+    pub const SEALED: u8 = u8::MAX;
 }
 
 #[cfg(test)]
@@ -250,6 +254,14 @@ mod tests {
         let stored = crate::form::encode(&late).unwrap();
         assert_eq!(crate::form::decode::<ScopeValue>(&stored), Ok(late.clone()));
         assert_eq!(postcard::from_bytes::<ScopeValue>(&postcard::to_allocvec(&late).unwrap()), Ok(late));
+    }
+
+    #[test]
+    fn the_sealed_band_is_above_every_band_a_sight_of_someone_else_clears() {
+        for band in [level::PUBLIC, level::PRIVATE, level::SENSITIVE, level::UNSTAMPED, level::RESTRICTED] {
+            assert!(band < level::SEALED, "band {band} is below the sealed one");
+        }
+        assert_eq!(level::SEALED, u8::MAX, "no band is above the sealed one");
     }
 
     #[test]
