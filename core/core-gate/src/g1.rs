@@ -41,6 +41,7 @@ const COUNT: Name = Name::new("gatecase.count");
 const SWEEP: Name = Name::new("gatecase.sweep");
 const BUY: Name = Name::new("gatecase.buy");
 const UNIT: Name = Name::new("gatecase.credit");
+const OUTER: Name = Name::new("gatecase.outer");
 const ASK_OUT: Name = Name::new("gatecase.ask_out");
 const OUTCOME: Name = Name::new("gatecase.outcome");
 const WIRE: Name = Name::new("gatecase.wire");
@@ -65,7 +66,11 @@ fn declaration() -> Declaration {
     let mut ask_out = write(ASK_OUT, Undo::OneWay);
     ask_out.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
+    // A verb whose body calls another verb of the pack: of another class, so that a policy row can
+    // hold the inner act and not the outer one.
+    let outer = VerbDecl::write(OUTER, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]);
     d.verbs = vec![
+        outer,
         ask_out,
         outcome,
         write(PAIR, Undo::ByVerb { verb: PAIR }),
@@ -80,6 +85,8 @@ fn declaration() -> Declaration {
     d.jobs = vec![sweep];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.insert(OUTCOME);
+    // A call from the pack's own body is judged under every holder on the way, the pack among them.
+    d.grant_asked.powers.insert(WRITE);
     d
 }
 
@@ -126,6 +133,11 @@ impl CompiledBody for Body {
                 let counted = core.memory().read_rows(view, &TABLE_RECORD, &all, 0).len();
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
             }
+            "gatecase.outer" => match core.call_verb(&WRITE, input) {
+                core_pack_api::InnerCall::Done(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
+                core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
+                core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+            },
             "gatecase.ask_out" => {
                 let number = core.send_outside(&WIRE, read::<String>(input)?.as_bytes(), None)?;
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
@@ -410,4 +422,60 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     assert_eq!(wire.sends() + after.sends(), 1, "a repeat of the act sends nothing");
     let claim = (Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), 0u32, WIRE, b"sent".to_vec());
     assert_eq!(refused(call(&mut gate, "claim sent", OUTCOME.as_str(), &claim, home(), at(3_600))).word, crate::words::NO_SUCH_VERB, "no caller can claim an outcome");
+}
+
+/// A vault where the Owner's reversible work in the home world asks, and the outer act called once:
+/// its body's inner call is held. The inner act's call id and the outer act's answer.
+fn outer_called_with_its_inner_act_held(dir: &tempfile::TempDir) -> (Gate, CallId, CallAnswer) {
+    use crate::core_body::part_b::checkin::ModeChange;
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+    let mut gate = installed(dir);
+    // The Owner's own policy row. The inner verb is reversible work in the home world; the outer verb
+    // is of another class.
+    let ann = gate.folded.people.first_person().expect("the first person");
+    let (about, whom, author, reach) = (Subject::Class(core_checkin::classes::REVERSIBLE_WORK), Whom::Person(ann), Author::PolicyHolder(ann), core_grant::Reach::At(home()));
+    let row = ModeRow { id: core_checkin::mode_row_id(&about, &reach, &whom, &author), about, at: reach, whom, mode: Mode::AlwaysAsk, author };
+    done(call(&mut gate, "always ask", "checkin.write_mode_row", &ModeChange::Put(row), crate::open::vault_place(), at(2_000)));
+    let first = call(&mut gate, "outer", OUTER.as_str(), &"inner harbor".to_string(), home(), at(2_100));
+    let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == crate::types::ReceiptEnd::Held).collect();
+    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {first:?}");
+    (gate, held[0].call, first)
+}
+
+/// G1 case 3, the held call, its first half: an inner act that is held keeps its identity. The body
+/// is told the held act's id (`InnerCall::Held`), the outer act names it, and nothing of the outer
+/// act is applied.
+#[test]
+fn g1_3_a_held_inner_call_tells_the_outer_act_which_act_it_waits_on() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, inner, first) = outer_called_with_its_inner_act_held(&dir);
+    let waiting = refused(first);
+    assert!(waiting.why.contains(&judge::held_of(inner).0.to_string()), "the outer act names the held inner act: {}", waiting.why);
+    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_some(), "the inner act waits as a row");
+    assert_eq!(found_and_counted(&mut gate, "count", at(2_200)), (0, 0), "nothing is written while it waits");
+}
+
+/// G1 case 3, the held call, its second half: after the go the tick resumes the inner act, and the
+/// outer act, run again, is given the SAME inner act, done: one inner act was started and one applied.
+/// The go must come from another person than the opener (Check-in: nobody settles their own ask); the
+/// vault of this module has one person, so the next run adds the second (or a job of the pack as the
+/// first caller) with the join.
+#[test]
+#[ignore = "core-gate/src/call.rs:584 (TRIAL[seam-inner-call]): a body that answers waits_on ends refused gate.nested_act_held; the Gate must keep the outer act waiting on the held inner act and run its body again when that act is decided"]
+fn g1_3_a_held_inner_call_resumes_as_the_same_act() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, inner, _) = outer_called_with_its_inner_act_held(&dir);
+    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
+    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, crate::open::vault_place(), at(2_300)));
+    let report = gate.tick(at(2_400), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let outer: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == OUTER && r.end == ReceiptEnd::Applied).collect();
+    assert_eq!(outer.len(), 1, "the tick ran the outer act's body again and it is done, with no second call of the host");
+    let inner_acts: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE).collect();
+    assert!(inner_acts.iter().all(|r| r.call == inner), "every receipt of the inner verb is the same act: {inner_acts:?}");
+    assert_eq!(inner_acts.iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "applied once");
+    assert_eq!(found_and_counted(&mut gate, "count", at(2_600)), (1, 1), "one record, written once");
 }
