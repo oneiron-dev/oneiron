@@ -10,7 +10,7 @@ use crate::tests::{Copy, Vault, mid, note_unit, thread_units};
 use crate::unit::{CarriedRow, Unit};
 use crate::{MergeRule, words};
 use core_base::register::Name;
-use core_rows::store::{RowKey, View};
+use core_rows::store::{Batch, Draft, RowKey, View};
 
 /// A roster the Gate reads is made on every machine from counted acts (Scope's signed fold). A
 /// roster row that travelled is neither installed where none is held nor merged into one.
@@ -19,10 +19,15 @@ fn a_roster_row_that_arrives_is_neither_installed_nor_merged() {
     let v = Vault::of(&["a", "b", "c"]);
     let mut b = Copy::new("b", true, false);
     let (from_a, from_c) = thread_units();
+    // A roster made here (by Scope's fold) is held under the key the arrivals name.
+    let Unit::Row(arriving) = &from_a else { unreachable!() };
+    b.write(1, Batch::new().put(Draft::of(arriving.key.clone(), arriving.row.kind.clone(), arriving.row.place, &"made here".to_string())));
+    let made_here = b.view().get(&arriving.key).expect("held");
     for unit in [&from_a, &from_c, &from_a] {
         assert_eq!(b.take(&v, mid("a"), unit).unwrap_err().word, words::LOCAL_AUTHORITY);
     }
-    assert!(b.view().scan(&core_scope::TABLE_THREAD, b"").is_empty(), "no roster stands here from a row that arrived");
+    assert_eq!(b.view().get(&arriving.key), Some(made_here), "the roster made here stands, unmerged");
+    assert_eq!(b.view().scan(&core_scope::TABLE_THREAD, b"").len(), 1, "no other roster stands here from a row that arrived");
     let Unit::Row(note) = note_unit("a", 11, "n1", "x") else { unreachable!() };
     let room = CarriedRow::new(RowKey::new(core_scope::TABLE_ROOM, b"room".to_vec()), note.row, MergeRule::LaterStamp, Vec::new());
     assert_eq!(b.take(&v, mid("a"), &Unit::Row(room)).unwrap_err().word, words::LOCAL_AUTHORITY, "a room's roster as a thread's");
