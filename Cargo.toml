@@ -3,10 +3,11 @@
 # leaves/  three leaf crates copied from the old engine as they are
 # packs/   packs; a pack names `core-pack-api` and nothing else of the core
 # proofs/  the harnesses and the Store pilot
+# hosts/   the base host: the one program that carries calls to the Gate
 # tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)
 [workspace]
 resolver = "3"
-members = ["core/*", "leaves/*", "packs/*", "proofs/*"]
+members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*"]
 
 [workspace.package]
 version = "0.0.1"
@@ -39,6 +40,7 @@ core-gate-read = { path = "core/core-gate-read" }
 core-gate-bodies = { path = "core/core-gate-bodies" }
 core-gate = { path = "core/core-gate" }
 proofs-harness = { path = "proofs/proofs-harness" }
+host-node = { path = "hosts/node" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }

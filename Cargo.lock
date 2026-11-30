@@ -1406,6 +1406,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-node"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-gate",
+ "core-grant",
+ "core-machine",
+ "core-pack-api",
+ "core-people",
+ "core-replica",
+ "core-rows",
+ "core-secret",
+ "core-vault",
+ "getrandom 0.2.17",
+ "postcard",
+ "tempfile",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

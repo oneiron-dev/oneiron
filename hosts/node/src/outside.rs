@@ -1,0 +1,71 @@
+//! The values through which the engine reaches outside itself. Each is made here, in the host, and handed to the Gate at
+//! open: this file is the only place of the workspace that reads a clock or a random number, and the only one that would
+//! open a socket.
+
+use core_base::register::Refusal;
+use core_gate::open::FreshSource;
+use core_gate::types::{Clock, Times};
+use core_machine::MachineId;
+use core_replica::path::Port;
+use core_rows::scope::Moment;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// This machine's clock.
+// TRIAL[host-3]: the design keeps two clocks (chapter 3, "two clocks": the recording clock and the authority clock) and does not say where a host reads the second; both are this machine's one wall clock here. Brief 22 (the Gate's entries) says what the authority clock is.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Times {
+        let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = Moment(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX));
+        Times { recording: now, authority: now }
+    }
+}
+
+/// The operating system's random numbers.
+pub struct OsRandom;
+
+impl FreshSource for OsRandom {
+    fn draw(&self, _usage: &[u8]) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        getrandom::getrandom(&mut bytes).expect("the operating system gives random bytes");
+        bytes
+    }
+}
+
+/// The path of a host that reaches no other machine: a send is refused with Replica's word, and nothing arrives.
+// TRIAL[host-2]: brief 16 (Replica's path port) builds the driver between machines; until then the base host is handed this path, which says with Replica's own word that it reaches nobody.
+pub struct NoPath;
+
+impl Port for NoPath {
+    fn send(&mut self, _from: MachineId, to: MachineId, _units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, format!("this host has no path to the machine {to}")))
+    }
+    fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
+        Vec::new()
+    }
+}
+
+/// One path held twice: the Gate sends through it at `tick`, the host takes from it what arrived and hands that to
+/// `receive`. Two hosts of one process that share a driver in memory hold the same path.
+#[derive(Clone)]
+pub struct SharedPath(Arc<Mutex<dyn Port + Send>>);
+
+impl SharedPath {
+    pub fn new(port: impl Port + Send + 'static) -> SharedPath {
+        SharedPath(Arc::new(Mutex::new(port)))
+    }
+    fn port(&self) -> MutexGuard<'_, dyn Port + Send + 'static> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Port for SharedPath {
+    fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        self.port().send(from, to, units)
+    }
+    fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
+        self.port().take(at)
+    }
+}

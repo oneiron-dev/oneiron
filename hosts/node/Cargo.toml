@@ -1,0 +1,26 @@
+[package]
+name = "host-node"
+description = "The base host: the one program that carries calls to the Gate. It reads the clock, the random numbers, the folders on disk and the path between machines, and hands each to the Gate as a value at open."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+[dependencies]
+core-base = { workspace = true }
+core-gate = { workspace = true }
+core-machine = { workspace = true }
+core-pack-api = { workspace = true }
+core-people = { workspace = true }
+core-replica = { workspace = true }
+core-rows = { workspace = true }
+core-secret = { workspace = true }
+getrandom = { workspace = true }
+
+[dev-dependencies]
+core-grant = { workspace = true }
+core-vault = { workspace = true }
+postcard = { workspace = true }
+tempfile = { workspace = true }
