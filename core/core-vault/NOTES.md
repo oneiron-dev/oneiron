@@ -19,7 +19,24 @@ b07-11 | SILENT | light | One act's signature is checked up to three times on it
 
 ## Old fixes of brief 07, as properties
 
-VA2: `va2_a_join_of_branches_changes_nothing_but_its_signers_number`. VA4: `va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed`. VA6: `t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach`, `va_9_*`. VA7: `va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole`. VA10 (Vault's share): `va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order`. VA12: `va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number`. VA18: `va18_an_act_names_as_many_parents_as_there_are_heads_and_a_join_keeps_every_ancestor`. VA1: `a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum`. VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the first-seen stamp stays). VA14: `the_root_is_handed_on_by_the_root_alone`, `va_11_*`. VA13 and VA9: the Gate's fold (Vault hands `branch_of`). VA8 (FIX 2795, 4882 of `crates/oneiron/src/authority/checkpoint.rs`; the trial's header has no parent link, so "every byte but the parent" is the whole header): `va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew`. VA4 also: `serves`. Not held here: VA5 (the host's backups), VA11 (T4; Vault gives `covers_a_prefix`), VA15, VA16, VA17, VA19, VA20, VA21 (the way back in and the kit: People's and Secret's, `TRIAL[vault-5]`), VA22 (no signer-count check in the frame).
+Held by a test of this crate:
+- VA1: `a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum`.
+- VA2: `va2_a_join_of_branches_changes_nothing_but_its_signers_number` (FIX 7908: a join grants and withdraws nothing).
+- VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the row's first-seen stamp stays).
+- VA4: `va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed`.
+- VA6: `t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach`, `va_9_*`, `va_10_*` (an act waits for its parents, then lands, in every arrival order).
+- VA7: `va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole`.
+- VA8: `va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew` (FIX 2795, 4882 of `crates/oneiron/src/authority/checkpoint.rs`; the trial's header has no parent link, so "every byte but the parent" is the whole header).
+- VA10, Vault's share: `va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order` (with `Ancestry::covers_a_prefix`).
+- VA12: `va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number`.
+- VA14: `the_root_is_handed_on_by_the_root_alone`, `va_11_*` (the chain back to the pin: `a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin`).
+- VA15: `a_joining_machine_takes_the_first_act_only_if_it_fingerprints_to_the_pin` (a foreign first act is refused, nothing is written, the pin stays).
+- VA18: `va18_an_act_names_as_many_parents_as_there_are_heads_and_a_join_keeps_every_ancestor` (FIX 8527).
+- The owner's ruling on two Owners: `the_holder_of_the_root_always_stays_when_two_owners_remove_each_other`. OWN-OPEN, Vault's share: `own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change`.
+
+The Gate's, with a value Vault hands it: VA9 (reuse of verified results), VA11 (continue a checkpoint: `covers_a_prefix`, `Order::unresolved`), VA13 (standing at the parents: `Ancestry::branch_of`).
+Not Vault's: VA5 (the host's backups and their hold), VA16 and VA17 (a request of a root change and its wait: the Gate's verb `vault.hand_root_on`; the hand-over itself is signed by the root alone), VA19, VA20, VA21 (the kit and the way back in: People's and Secret's, `TRIAL[vault-5]`).
+Fallen away: VA22 (a signer-count threshold in the frame): no cap is named by the brief or the design (00-COMMON, "Every guard is a default").
 
 ## The trial build (Sun 29 Nov 2026)
 
