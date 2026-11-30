@@ -43,6 +43,9 @@ pub mod effects {
     pub const SECRETS_OUT_IN_BULK: Name = Name::new("checkin.effect.secrets_out_in_bulk");
     pub const PROTECTED_REF_MOVE_OR_DELETE: Name = Name::new("checkin.effect.protected_ref_move_or_delete");
     pub const WORLD_WIDENING: Name = Name::new("checkin.effect.world_widening");
+    /// Not a guarded effect, and not in [`ALL`]: the name an export's verb declares, so that the door can know the
+    /// Owner's own export, which takes no confirm (card T10).
+    pub const EXPORT: Name = Name::new("checkin.effect.export");
 
     /// The one list of the guarded effects.
     pub const ALL: &[Name] = &[
