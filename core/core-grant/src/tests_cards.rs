@@ -138,3 +138,24 @@ fn gr20_a_take_back_needs_the_giver_or_the_power_over_it_and_a_holder_gives_up_o
     v.fold(&up).unwrap();
     assert_eq!(v.part.end_of(&grant_of(&to_bob)).map(|e| e.cause), Some(crate::EndCause::GivenUp));
 }
+
+#[test]
+fn gr15_deferred_work_runs_only_under_its_exact_admitted_grant_and_a_child_under_its_parents() {
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let work = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
+    let invite = v.give("alice", bob, None, &[powers::INVITE], vec![work.id()]);
+    let t = v.table();
+    let under = |v: &Log, g: GrantId, p: &Name| judge_under(g, &bob, p, &Reach::Vault, &v.part, t.as_ref(), &v.people, &no_chain(), Moment(50));
+    assert!(v.judge_now(&bob, &powers::INVITE).is_yes(), "bob holds the power through another Grant");
+    assert!(under(&v, grant_of(&work), &powers::WORK).is_yes());
+    assert_eq!(word_of(under(&v, grant_of(&work), &powers::INVITE)), words::MISSING_POWER, "never under another Grant it holds");
+    let child = admitted_grant(None, grant_of(&work));
+    assert_eq!(child, grant_of(&work), "a child with no Grant of its own runs under its parent's");
+    assert_eq!(admitted_grant(Some(grant_of(&invite)), grant_of(&work)), grant_of(&invite));
+    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&work) }), vec![invite.id()]);
+    v.fold(&take).unwrap();
+    assert_eq!(word_of(under(&v, child, &powers::WORK)), words::MISSING_POWER, "taken back: the work's power ends at once");
+    let alice_owner = v.part.standing_of(&v.holder("alice"))[0].id;
+    assert_eq!(word_of(under(&v, alice_owner, &powers::WORK)), words::MISSING_POWER, "another holder's Grant is not the actor's");
+}

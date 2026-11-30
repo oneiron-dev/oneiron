@@ -475,6 +475,46 @@ pub fn judge_at(
     }
 }
 
+/// The judgement of deferred work (GR15): `actor` may use `power` at `at` now under EXACTLY the
+/// Grant its work was admitted under, and under no other Grant it holds. The Grant must be the
+/// actor's and stand now (a take-back ends the work's power at once); an Owner's Grant still holds
+/// every power. A child with no Grant of its own runs under its parent's ([`admitted_grant`]).
+// PORTED FROM crates/oneiron/src/task_authority/mod.rs (the exact admitted Grant of deferred work; its facts are the Grant's id, kept by the work).
+#[allow(clippy::too_many_arguments)]
+pub fn judge_under(
+    admitted: GrantId,
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    let refused = || Verdict::No(Refusal::new(words::MISSING_POWER, format!("the Grant this work was admitted under does not give {power} here now")));
+    if actor.as_person().is_some_and(|p| !people.is_in(&p)) {
+        return Verdict::No(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
+    }
+    let Some((g, _)) = part.grant(&admitted) else { return refused() };
+    if g.holder != *actor || !part.standing_of(actor).iter().any(|s| s.id == admitted) {
+        return refused();
+    }
+    if is_owner_grant(g) {
+        return Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Owner(admitted) }], line_maxima: BTreeMap::new() });
+    }
+    match grant_gives(part, admitted, power, at, table, people, chain, now, false, 0, None) {
+        Ok(Some(line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Grant(admitted) }], line_maxima }),
+        Ok(None) => refused(),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// The Grant a piece of deferred work runs under: its own, else its parent's (GR15).
+pub fn admitted_grant(own: Option<GrantId>, parent: GrantId) -> GrantId {
+    own.unwrap_or(parent)
+}
+
 /// The judgement of one act with every end the Gate's first pass proved (card T2): the Grants as
 /// they stood for this act, read by [`stands_for`]. A Grant counts only when the act that started
 /// it is among the act's ancestors and every proved end of it held here has the act among its own
