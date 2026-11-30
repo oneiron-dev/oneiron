@@ -113,6 +113,7 @@ fn the_table_of_1_12_has_no_faults_and_names_every_invariant() {
     assert_eq!(ids, ["SC-1", "SC-2", "SC-3", "SC-4", "SC-5", "SC-6", "SC-7", "SC-8", "SC-9"]);
 }
 
+/// SC3 (brief 15): a due row and its place in the due index are written in the one batch of the move that changes its trigger state.
 #[test]
 fn sc_1_a_row_and_its_place_in_the_due_index_change_together() {
     let mut b = Bench::new();
@@ -160,6 +161,7 @@ fn sc_2_a_repeating_job_that_missed_five_periods_runs_once_then_counts_on_from_n
     assert_eq!(b.tick(60, &here()).len(), 1);
 }
 
+/// SC13 (brief 15): an occurrence keeps the deadline of its recorded trigger however late it is processed.
 #[test]
 fn sc_3_a_one_time_deadline_in_the_past_still_fires_late_in_due_order() {
     let mut b = Bench::new();
@@ -205,6 +207,7 @@ fn sc_3_an_occurrence_past_its_window_lapses_and_never_runs() {
     assert_eq!(b.row(&sweep_key).unwrap().next_due(), m(40));
 }
 
+/// SC4 (brief 15): after a restore the next wake is the earliest committed due time: no missed repeat run, the deadline stands.
 #[test]
 fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     let mut b = Bench::new();
@@ -231,6 +234,7 @@ fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     assert_eq!(items[0].key.job, rung.name, "the deadline stands, and fires late");
 }
 
+/// SC10 (brief 15): a due row starts only on the machine that armed it; a copy that has not joined starts none from the image.
 #[test]
 fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     let mut b = Bench::new();
@@ -253,6 +257,7 @@ fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     assert_eq!(due(&b.view(), m(60_000), &joined).len(), 2);
 }
 
+/// SC6 (brief 15): an armed deadline stays in `due` from its due time on, with no hook or traffic, until it is started or lapses.
 #[test]
 fn sc_6_the_schedule_starts_nothing_due_is_an_answer_that_writes_nothing() {
     let mut b = Bench::new();
@@ -268,6 +273,7 @@ fn sc_6_the_schedule_starts_nothing_due_is_an_answer_that_writes_nothing() {
     assert_eq!(first[0].work_key(), due(&view, m(0), &here())[0].work_key(), "one occurrence, one piece of work");
 }
 
+/// SC2 (brief 15): a firing carries the recorded armer to the tick; one whose armer lost the power is refused and the row stays.
 #[test]
 fn sc_7_a_firing_whose_armer_lost_the_power_is_refused_noticed_once_and_the_row_stays() {
     let mut b = Bench::new();
@@ -296,6 +302,7 @@ fn sc_7_a_firing_whose_armer_lost_the_power_is_refused_noticed_once_and_the_row_
     assert_eq!(b.row(&key).unwrap().failures(), 3);
 }
 
+/// SC9 (brief 15): nothing is due before its due time, a retry's included, and a clock set back starts nothing again.
 #[test]
 fn sc_8_nothing_fires_before_its_due_time_and_a_clock_set_back_fires_nothing_again() {
     let mut b = Bench::new();
@@ -319,6 +326,7 @@ fn sc_8_nothing_fires_before_its_due_time_and_a_clock_set_back_fires_nothing_aga
     assert!(due(&b.view(), m(109), &here()).is_empty());
 }
 
+/// SC12 (brief 15): a failed firing stays pending at its own later due time, counted by the back-off from when the failure is seen.
 #[test]
 fn sc_9_a_failure_or_a_start_cut_short_makes_the_next_due_time_later() {
     let mut b = Bench::new();
@@ -410,6 +418,7 @@ fn a_cadence_changed_while_the_vault_was_down_runs_once_whichever_comes_first() 
     assert_eq!(first_change.row(&key).unwrap().next_due(), m(120));
 }
 
+/// SC12 (brief 15): a retry stays pending as one row at its own later due time, each failure later by the back-off from when it is seen.
 #[test]
 fn a_retry_is_a_one_time_due_row_with_its_reason_and_count_of_tries() {
     let mut b = Bench::new();
@@ -478,6 +487,7 @@ fn a_row_armed_by_one_armer_is_not_armed_again_by_another() {
     assert_eq!(err.word, words::ARMED_BY_ANOTHER);
 }
 
+/// SC13 (brief 15): the deadline after downtime is derived from the recorded trigger, not from how long the vault was down.
 #[test]
 fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
     let mut b = Bench::new();
@@ -507,6 +517,7 @@ fn a_job_wanted_once_in_the_vault_is_armed_on_the_home_machine_only_and_may_be_t
     assert_eq!(b.rows(), 2);
 }
 
+/// SC4 (brief 15): the published next wake of a stopped vault is the earliest due row of a job that wakes it.
 #[test]
 fn a_stopped_vault_is_woken_only_for_a_job_that_wakes_it() {
     let mut b = Bench::new();
@@ -536,6 +547,7 @@ fn a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused() {
     }
 }
 
+/// SC10 (brief 15): neither the due row nor its index entry travels, so a row fires only on the machine that armed it.
 #[test]
 fn the_due_row_stays_on_one_machine() {
     let kinds = kinds();

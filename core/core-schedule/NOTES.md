@@ -153,6 +153,21 @@ join" would be where such a list goes; not built, since the design adds no excep
 `OPEN[B2-02]` (lib.rs, `kinds`); `CHOICE[C12]` (declaration.rs `check`; moves.rs `start`); `CHOICE[C35]` (moves.rs
 `refuse`); `CHOICE[C55]` (row.rs `floor`). TRIAL ids schedule-1 to schedule-10 as above.
 
+## Old-fix properties
+
+The ids of brief 15's table (the formal pass), not the design's SC-1 to SC-9. A test that holds one names it in its doc
+comment: SC2, SC3, SC4, SC6, SC9, SC10, SC12 and SC13 (`src/tests.rs`). These fell away from this crate:
+- SC1 (passes rotate among ready sources): held by the Gate's tick (`core-gate`, `src/tick/`); the Schedule hands back
+  `due` in due order and nothing about sources.
+- SC5 (a drain commits nonempty bounded batches): held by the Gate's tick (`core-gate`, `src/tick/`); each move here
+  returns one batch for one row.
+- SC7 (a firing uses the Settings in force at its start): held by Run (`core-run`), which resolves Settings when a run
+  starts; the Schedule copies only the cadence and the lapse window into the row at arming.
+- SC8 (a trigger is satisfied by a durably queued Run): held by Run (`core-run`) and the Gate's tick, which queue the
+  Run; the Schedule gives one `work_key` per occurrence.
+- SC11 (a paused or stopping host starts nothing new): held by the Gate's tick (`core-gate`), which owns the host's
+  state; the Schedule has none.
+
 ## Invariants not tested here
 
 - SC-6, its second half (`tick` claims each as a Run and passes it through `call`): the Gate's and Run's.
