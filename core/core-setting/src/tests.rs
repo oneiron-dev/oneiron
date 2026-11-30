@@ -904,9 +904,10 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let rule = SettingFold;
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[] };
+    let none_before = |_: &Id| false;
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
     let other = SettingHanded { signer_is_owner: false, ..owner };
-    let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }.encode());
+    let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let mut part = SettingPart::new();
     assert_eq!(rule.fold_act(&mut part, &relax, &other).unwrap_err().word, words::MARK_NEEDS_OWNER);
     assert_eq!(part, SettingPart::new(), "a refused move leaves the part as it was");
@@ -920,14 +921,17 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap(), SetBy::Normal);
     assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the row already is what the fold gives");
     // Two Owners' moves that did not see each other: risky, whatever the order of arrival.
-    let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![] }.encode());
-    let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky, seen: vec![] }.encode());
-    let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![id("back"), id("apart")] }.encode());
+    // The moves a move saw are its ancestors as the Gate proves them, never a list in its payload.
+    let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
+    let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky }.encode());
+    let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
+    let both_before = |a: &Id| *a == id("back") || *a == id("apart");
+    let after_both = SettingHanded { ancestor: &both_before, ..owner };
     for order in [[&back, &apart], [&apart, &back]] {
         let mut p = SettingPart::new();
         order.iter().for_each(|a| rule.fold_act(&mut p, a, &owner).unwrap());
         assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Risky));
-        rule.fold_act(&mut p, &after, &owner).unwrap();
+        rule.fold_act(&mut p, &after, &after_both).unwrap();
         assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Normal), "a move that saw both decides");
     }
     // A write of a value goes through the same one call.
@@ -956,7 +960,7 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let (store, mut w, keys) = marked();
     apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &self::owner()).unwrap(), "relax");
     assert_eq!(SettingPart::from_rows(&store.snapshot()).mark(&GUARD), Some(SetBy::Normal));
-    assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }]);
+    assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal }]);
 }
 
 /// A pack's proposed default is kept and changes nothing until accepted; the Owner accepts it, or a pack-trust Grant
@@ -988,6 +992,12 @@ fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_cl
     let risky = [POWER_ACCEPT_DEFAULT_RISKY];
     let moved = accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &Acceptor::PackTrust { grant: id("trust"), powers: &risky });
     assert_eq!(moved.unwrap_err().word, words::PROPOSAL_MOVED);
+    // An acceptance judged while the key was normal does not land after the Owner moved its mark to risky.
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &WAIT, Value::Int(30)).unwrap(), "proposed for a normal key");
+    let judged = accept_proposed(&store.snapshot(), &keys, &mail, &WAIT, &trust).unwrap();
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &WAIT, SetBy::Risky, &owner()).unwrap(), "the mark moves to risky");
+    assert!(w.apply(Change::from_batch(judged, &stamp("late acceptance"))).is_err(), "the mark it was judged on moved");
+    assert_eq!(may_accept_default(&WAIT, SetBy::Risky, &trust).unwrap_err().word, words::DEFAULT_NEEDS_OWNER);
 }
 
 /// A value fitted from runs (old FIX 6038): a project's fit is its own and never the vault's; a fit with no runs is no
@@ -1068,6 +1078,26 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
     assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
+    // A chain: A <= B <= C with 8, 10, 5. B reads 5 by the second rule, and the first is judged again against it.
+    let (a, b, c) = (Name::new("test.chain.a"), Name::new("test.chain.b"), Name::new("test.chain.c"));
+    let mut all = decls();
+    for k in [&a, &b, &c] {
+        all.push((CORE, KeyDecl::new(k.clone(), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
+    }
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    for (k, v) in [(&a, 8), (&b, 10), (&c, 5)] {
+        set_now(&store, &mut w, &keys, k, SettingPlace::Vault, Value::Int(v));
+    }
+    let chain = [
+        RuleAcrossKeys { name: Name::new("test.a_within_b"), rule: AcrossKeys::NoWiderThan { key: a.clone(), than: b.clone() } },
+        RuleAcrossKeys { name: Name::new("test.b_within_c"), rule: AcrossKeys::NoWiderThan { key: b.clone(), than: c.clone() } },
+    ];
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &chain).unwrap();
+    let read: Vec<Value> = [&a, &b, &c].iter().map(|k| values[*k].value.clone()).collect();
+    assert_eq!(read, vec![Value::Int(5), Value::Int(5), Value::Int(5)], "every rule holds on the values read");
+    assert_eq!(broken.len(), 2);
 }
 
 /// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
@@ -1167,4 +1197,74 @@ mod order_properties {
             }
         }
     }
+}
+
+/// Two Owners set a key with no order on two machines, and no value is below both: the vault's row stays, reads
+/// "in conflict", and the key's strictest value is in force, never the default (a cap switched on twice never reads
+/// as no cap).
+#[test]
+fn a_conflict_with_no_common_value_keeps_its_row_and_reads_the_strictest() {
+    let (store, mut w, keys) = opened();
+    let acts = [
+        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![])]),
+        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![])]),
+    ];
+    let mut part = SettingPart::new();
+    for a in &acts {
+        fold(&mut part, a, &owner_proofs(), &keys).unwrap();
+    }
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
+    assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
+}
+
+/// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
+/// stands relaxed only when the Owner moves its mark to normal.
+#[test]
+fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
+    let mut all = decls();
+    all.retain(|(_, d)| d.name != MODEL);
+    all.push((CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let of = value_change(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, Some(&text("remote"))).unwrap();
+    assert!(matches!(of, ChangeOf::Value { direction: Direction::Changed, .. }), "the list says changed");
+    set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("remote"));
+    assert!(relaxed_risky(&store.snapshot(), &keys).is_empty(), "nothing on the taint line");
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &MODEL, SetBy::Normal, &owner()).unwrap(), "relax the mark");
+    let relaxed = relaxed_risky(&store.snapshot(), &keys);
+    assert_eq!(relaxed.iter().map(|r| (r.key.clone(), r.mark_now_normal, r.value_looser)).collect::<Vec<_>>(), vec![(MODEL, true, false)]);
+}
+
+/// Card T2 (a Setting is never an end): a write of a risky key is judged against the key's mark among its own
+/// ancestors. The Owner's move of the guard to normal, made at the same moment on another machine, does not make a
+/// holder's write count, in either order of the fold; a write that saw the move counts by its proofs.
+#[test]
+fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_the_fold() {
+    use core_rows::act::FoldRule;
+    let (_, _, keys) = marked();
+    let proofs = owner_proofs();
+    let none_before = |_: &Id| false;
+    let saw_move = |a: &Id| *a == id("guard to normal");
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
+    let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
+    let holder_after = SettingHanded { signer_is_owner: false, ancestor: &saw_move, ..owner };
+    let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
+    let off = act("guard off", vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
+    let off = parts("guard off", off.kind, off.payload);
+    let empty = SlotRead::Value(Value::Bool(true));
+    let standing = |p: &SettingPart| p.read(&vault_slot(&GUARD), &keys, &empty).map(|r| r.1);
+    let mut move_first = SettingPart::new();
+    SettingFold.fold_act(&mut move_first, &relax, &owner).unwrap();
+    SettingFold.fold_act(&mut move_first, &off, &holder_blind).unwrap();
+    let mut write_first = SettingPart::new();
+    SettingFold.fold_act(&mut write_first, &off, &holder_blind).unwrap();
+    SettingFold.fold_act(&mut write_first, &relax, &owner).unwrap();
+    assert_eq!(move_first, write_first, "the same part in either order");
+    assert_eq!(standing(&move_first), Some(SlotStanding::Pending), "a proposal: the move was not among its parents");
+    let mut saw = SettingPart::new();
+    SettingFold.fold_act(&mut saw, &relax, &owner).unwrap();
+    SettingFold.fold_act(&mut saw, &off, &holder_after).unwrap();
+    assert_eq!(saw.read(&vault_slot(&GUARD), &keys, &empty), Some((SlotRead::Value(Value::Bool(false)), SlotStanding::Settled)));
 }

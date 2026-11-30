@@ -122,7 +122,7 @@ pub enum DefaultRead {
     Unreadable,
 }
 
-const PURPOSE_VAULT_PLACE: Purpose = Purpose::new("setting.vault_place");
+pub(crate) const PURPOSE_VAULT_PLACE: Purpose = Purpose::new("setting.vault_place");
 
 /// The `core_rows::scope::Place` a Setting row carries in the Store: its [`SettingPlace::location`].
 // TRIAL[setting-2]: a project's world is not handed in, and a Draft takes a Place, not a Location: a vault-level row carries a stand-in world until the Draft carries a Location (seam T5).

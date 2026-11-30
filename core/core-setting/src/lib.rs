@@ -48,7 +48,8 @@ pub use change::{
 };
 pub use compare::{Direction, direction, meet, no_wider, value_fits};
 pub use core_decls::setting::{
-    Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, SetBy, Sync, Value, ValueType,
+    AcrossKeys, Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys, SetBy, Sync,
+    Value, ValueType,
     WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
@@ -58,7 +59,7 @@ pub use mark::{
     may_change, move_mark, relaxation, rooting_mark_moves,
 };
 pub use pack_default::{
-    Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, power_to_accept_default,
+    Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, may_accept_default, power_to_accept_default,
     propose_default, proposed_row_key,
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
@@ -67,7 +68,7 @@ pub use row::{
     accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
     slot_of_row_key, store_place, value_row_key,
 };
-pub use rules::{AcrossKeys, RuleAcrossKeys, values_under_rules};
+pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingAct, SettingActPayload,
     SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, fold_act, projection,
@@ -225,6 +226,11 @@ pub fn words() -> Vec<Name> {
         NO_PROPOSAL,
         PROPOSAL_MOVED,
     ]
+}
+
+/// Every purpose of an id Setting fingerprints, for the Gate's list of purposes.
+pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
+    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE]
 }
 
 #[cfg(test)]

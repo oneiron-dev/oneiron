@@ -188,7 +188,8 @@ pub(crate) fn resolve(
     if *read == SlotRead::Unreadable {
         return InForce { value: strictest(), source: Source::Unreadable(Some(place)), standing: SlotStanding::Unreadable };
     }
-    // TRIAL[setting-5]: two parents at one distance that disagree on a key with no order read the strictest, as ARCH-0086 1.6 reads a `custom` key with no value no wider than every other.
+    // Two parents at one distance that disagree on a key with no order are a conflict, read as a conflict in a slot
+    // with no common value is: the key's strictest is in force (`slot.rs`, `agreed`).
     if rows.iter().any(|(_, other, _)| *other != read) {
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
     }

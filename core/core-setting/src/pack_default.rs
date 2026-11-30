@@ -7,6 +7,7 @@
 //! way to set the vault's value, and no override, pin or vote follows from the Grant.
 
 use crate::key::KeyTable;
+use crate::mark::mark_row_key;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, accept_default, default_row_key, expect_as_seen, fits, store_place};
 use crate::{KIND_PROPOSED, TABLE_PROPOSED, Value, words};
@@ -67,21 +68,28 @@ pub fn propose_default(view: &dyn View, keys: &KeyTable, pack: &Name, key: &Name
     Ok(expect_as_seen(view, &rk, Batch::new()).put(draft))
 }
 
+/// Who may accept a new default of a key whose mark in force is `class`: values in, a verdict out. The Owner always;
+/// a pack-trust Grant only with the power for that class.
+pub fn may_accept_default(key: &Name, class: SetBy, by: &Acceptor) -> Result<(), Refusal> {
+    let Acceptor::PackTrust { powers, .. } = by else { return Ok(()) };
+    let power = power_to_accept_default(class);
+    if powers.contains(&power) {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        words::DEFAULT_NEEDS_OWNER,
+        format!("a new default of the setting key {key} is accepted by the Owner or under a Grant of {power}"),
+    ))
+}
+
 /// Accepts a pack's proposal: the accepted default becomes the proposed value and the proposal row goes, in one batch.
-/// Refused when the acceptor is neither the Owner nor a pack-trust Grant with the power for the key's class, when no
-/// such proposal is kept, and when the accepted default moved since the proposal (old `checked_accept_in_txn`: "a row
-/// that moved since the proposal"; SG7).
+/// Refused when the acceptor may not accept a default of the key's class ([`may_accept_default`]), when no such
+/// proposal is kept, and when the accepted default moved since the proposal (old `checked_accept_in_txn`: "a row that
+/// moved since the proposal"; SG7). The batch expects the mark's row as judged, so an acceptance judged while the key
+/// was normal does not land after the Owner moved it to risky.
 pub fn accept_proposed(view: &dyn View, keys: &KeyTable, pack: &Name, key: &Name, by: &Acceptor) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
-    if let Acceptor::PackTrust { powers, .. } = by {
-        let power = power_to_accept_default(read_mark(view, decl));
-        if !powers.contains(&power) {
-            return Err(Refusal::new(
-                words::DEFAULT_NEEDS_OWNER,
-                format!("a new default of the setting key {key} is accepted by the Owner or under a Grant of {power}"),
-            ));
-        }
-    }
+    may_accept_default(key, read_mark(view, decl), by)?;
     let rk = proposed_row_key(key, pack);
     let proposal = view
         .get(&rk)
@@ -94,6 +102,6 @@ pub fn accept_proposed(view: &dyn View, keys: &KeyTable, pack: &Name, key: &Name
             format!("the default of {key} moved since the pack {pack} proposed; the pack proposes again"),
         ));
     }
-    let batch = accept_default(view, keys, key, proposal.value)?;
+    let batch = expect_as_seen(view, &mark_row_key(key), accept_default(view, keys, key, proposal.value)?);
     Ok(expect_as_seen(view, &rk, batch).delete(rk))
 }

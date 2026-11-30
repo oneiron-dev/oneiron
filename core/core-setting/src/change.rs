@@ -185,7 +185,7 @@ pub struct ChangeRow {
     pub under: Option<Id>,
 }
 
-const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
+pub(crate) const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
 
 /// The entry of the list of changes for a change judged on this view, added to the change's own batch so that both
 /// land in one commit (SG8). Its key is named by what it changes, from which row and to what, so the same change made
@@ -209,7 +209,11 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
 pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>) -> Result<ChangeOf, Refusal> {
     let decl = keys.require(key)?;
     let (before, _) = read_slot(view, decl, &place);
-    let direction = classify_move(decl, &place, &before, after, &read_default(view, decl));
+    let direction = match classify_move(decl, &place, &before, after, &read_default(view, decl)) {
+        // A key with no order is not looser for another value: the list says "changed".
+        Direction::CannotCompare if !decl.rule.has_meet() => Direction::Changed,
+        d => d,
+    };
     let from = match before {
         SlotRead::Value(v) => Some(v),
         SlotRead::Unreadable => Some(decl.strictest.clone()),

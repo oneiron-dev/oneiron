@@ -10,38 +10,19 @@ use crate::slot::SlotStanding;
 use crate::Value;
 use core_base::register::{Name, Refusal};
 use core_rows::store::View;
-use serde::{Deserialize, Serialize};
+use core_decls::setting::{AcrossKeys, RuleAcrossKeys};
 use std::collections::BTreeMap;
 
-// TRIAL[seam-B10s2-a]: a rule across keys has no declared form in core-decls; it stands here until the seam carries it beside KeyDecl.
-/// What a rule across keys asks of their values in force.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AcrossKeys {
-    /// Of these keys (each a `Bool` whose `true` turns a thing on), at most one is on.
-    AtMostOneOn(Vec<Name>),
-    /// The first key's value is no wider than the second's, by the first key's rule.
-    NoWiderThan { key: Name, than: Name },
-}
-
-/// A rule across keys, by its name, as a pack or the core declares it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleAcrossKeys {
-    pub name: Name,
-    pub rule: AcrossKeys,
-}
-
-impl AcrossKeys {
-    /// The keys the rule reads.
-    pub fn keys(&self) -> Vec<Name> {
-        match self {
-            AcrossKeys::AtMostOneOn(ks) => ks.clone(),
-            AcrossKeys::NoWiderThan { key, than } => vec![key.clone(), than.clone()],
-        }
-    }
-
+/// The rule of a rule across keys (its form is `core_decls::setting::AcrossKeys`): what its keys read at when it is
+/// broken.
+pub trait AcrossKeysRules {
     /// The values the keys read at when the rule is broken, from the values in force: `None` when it holds. Pure.
     /// Two sources both on: every one of them reads its strictest. A key wider than its bound: the meet of the two.
-    pub fn repair(&self, keys: &KeyTable, values: &BTreeMap<Name, Value>) -> Option<BTreeMap<Name, Value>> {
+    fn repair(&self, keys: &KeyTable, values: &BTreeMap<Name, Value>) -> Option<BTreeMap<Name, Value>>;
+}
+
+impl AcrossKeysRules for AcrossKeys {
+    fn repair(&self, keys: &KeyTable, values: &BTreeMap<Name, Value>) -> Option<BTreeMap<Name, Value>> {
         match self {
             AcrossKeys::AtMostOneOn(ks) => {
                 let on = ks.iter().filter(|k| values.get(*k).and_then(Value::as_bool) == Some(true)).count();
@@ -75,19 +56,38 @@ pub fn values_under_rules(
             read.insert(key, in_force);
         }
     }
-    let values: BTreeMap<Name, Value> = read.iter().map(|(k, f)| (k.clone(), f.value.clone())).collect();
-    let mut broken = Vec::new();
-    for r in rules {
-        let Some(repair) = r.rule.repair(keys, &values) else { continue };
-        broken.push(r.name.clone());
-        for (k, v) in repair {
-            let (Some(f), Some(decl)) = (read.get_mut(&k), keys.get(&k)) else { continue };
-            // Two broken rules on one key: the stricter of their repairs.
-            let value = match f.source {
-                Source::BrokenRule => meet(decl.rule, &f.value, &v).unwrap_or_else(|| decl.strictest.clone()),
-                _ => v,
-            };
-            *f = InForce { value, source: Source::BrokenRule, standing: SlotStanding::Conflict };
+    let mut broken: Vec<Name> = Vec::new();
+    // A repair narrows a key that another rule reads (A <= B <= C with 8, 10, 5: B reads 5, and then A is wider than
+    // B), so the rules are judged again against the repaired values until none moves a value. A repair only narrows,
+    // so this ends; past the bound every key of a broken rule reads its strictest.
+    for _ in 0..=rules.len().saturating_mul(read.len()) {
+        let values: BTreeMap<Name, Value> = read.iter().map(|(k, f)| (k.clone(), f.value.clone())).collect();
+        let mut moved = false;
+        for r in rules {
+            let Some(repair) = r.rule.repair(keys, &values) else { continue };
+            if !broken.contains(&r.name) {
+                broken.push(r.name.clone());
+            }
+            for (k, v) in repair {
+                let (Some(f), Some(decl)) = (read.get_mut(&k), keys.get(&k)) else { continue };
+                // Two broken rules on one key: the stricter of their repairs.
+                let value = match f.source {
+                    Source::BrokenRule => meet(decl.rule, &f.value, &v).unwrap_or_else(|| decl.strictest.clone()),
+                    _ => v,
+                };
+                moved |= value != f.value || f.source != Source::BrokenRule;
+                *f = InForce { value, source: Source::BrokenRule, standing: SlotStanding::Conflict };
+            }
+        }
+        if !moved {
+            return Ok((read, broken));
+        }
+    }
+    for r in rules.iter().filter(|r| broken.contains(&r.name)) {
+        for k in r.rule.keys() {
+            if let (Some(f), Some(decl)) = (read.get_mut(&k), keys.get(&k)) {
+                *f = InForce { value: decl.strictest.clone(), source: Source::BrokenRule, standing: SlotStanding::Conflict };
+            }
         }
     }
     Ok((read, broken))

@@ -298,6 +298,34 @@ impl KeyDecl {
     }
 }
 
+/// What a rule across keys asks of their values in force (card T30). Each key is set, read and folded alone, so two
+/// acts that each were valid can break such a rule together; Setting reads a broken combination as the strictest
+/// (`core-setting`, `values_under_rules`), and the rule's repair stays there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AcrossKeys {
+    /// Of these keys (each a `Bool` whose `true` turns a thing on), at most one is on.
+    AtMostOneOn(Vec<Name>),
+    /// The first key's value is no wider than the second's, by the first key's rule.
+    NoWiderThan { key: Name, than: Name },
+}
+
+impl AcrossKeys {
+    /// The keys the rule reads.
+    pub fn keys(&self) -> Vec<Name> {
+        match self {
+            AcrossKeys::AtMostOneOn(ks) => ks.clone(),
+            AcrossKeys::NoWiderThan { key, than } => vec![key.clone(), than.clone()],
+        }
+    }
+}
+
+/// A rule across keys, by its name, as a pack or the core declares it beside its keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleAcrossKeys {
+    pub name: Name,
+    pub rule: AcrossKeys,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +359,20 @@ mod tests {
         assert!(bytes.windows(4).any(|w| w == b"Item"));
         assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), family);
         assert!(family.admits(PlaceKind::Item) && !family.admits(PlaceKind::Machine));
+    }
+
+    /// The door: a rule across keys has a stored form of its own; it reads back as written and names its keys. No
+    /// older form changes: the rule is a new type beside `KeyDecl`, not a field of it.
+    #[test]
+    fn a_rule_across_keys_reads_back_from_its_stored_form() {
+        let (a, b) = (Name::new("calendar.source.a"), Name::new("calendar.source.b"));
+        let rules = [
+            RuleAcrossKeys { name: Name::new("calendar.one_source"), rule: AcrossKeys::AtMostOneOn(vec![a.clone(), b.clone()]) },
+            RuleAcrossKeys { name: Name::new("line.within_vault"), rule: AcrossKeys::NoWiderThan { key: a.clone(), than: b.clone() } },
+        ];
+        for rule in rules {
+            assert_eq!(decode::<RuleAcrossKeys>(&encode(&rule).unwrap()).unwrap(), rule);
+            assert_eq!(rule.rule.keys(), vec![a.clone(), b.clone()]);
+        }
     }
 }

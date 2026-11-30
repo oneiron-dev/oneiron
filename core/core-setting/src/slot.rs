@@ -254,7 +254,7 @@ impl SettingPart {
     /// its acts are stored, inert, and count when the build learns the key.
     pub fn read(&self, slot: &SlotId, keys: &KeyTable, empty: &SlotRead) -> Option<(SlotRead, SlotStanding)> {
         let decl = keys.get(&slot.key)?;
-        Some(self.slots.get(slot).map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, empty)))
+        Some(self.slots.get(slot).map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, empty, &slot.place)))
     }
 
     /// With no root, the rows of this one machine are the state (step 2, 4.5, start C): each row
@@ -278,26 +278,36 @@ impl SettingPart {
     }
 }
 
+/// The heads of a set of acts, each with the acts it saw: the acts no other one saw. Setting's two folds (a slot's
+/// writes, a key's moves of its mark) both read their state from these.
+pub(crate) fn heads_of<'a>(acts: impl Iterator<Item = (Id, &'a [Id])> + Clone) -> Vec<Id> {
+    let seen: BTreeSet<&Id> = acts.clone().flat_map(|(_, s)| s.iter()).collect();
+    acts.map(|(id, _)| id).filter(|id| !seen.contains(id)).collect()
+}
+
 impl Slot {
     fn heads(&self) -> Vec<Id> {
-        let seen: BTreeSet<&Id> = self.acts.values().flat_map(|a| a.seen.iter()).collect();
-        self.acts.keys().filter(|id| !seen.contains(id)).copied().collect()
+        heads_of(self.acts.iter().map(|(id, a)| (*id, a.seen.as_slice())))
     }
 
-    fn read(&self, decl: &KeyDecl, empty: &SlotRead) -> (SlotRead, SlotStanding) {
+    fn read(&self, decl: &KeyDecl, empty: &SlotRead, place: &SettingPlace) -> (SlotRead, SlotStanding) {
         if self.acts.is_empty() {
             return (empty.clone(), SlotStanding::Empty);
         }
         let heads = self.heads();
-        let mut reading = Reading { slot: self, decl, empty, memo: BTreeMap::new() };
+        // A conflict with no value below every head: at the vault, the key's strictest (the empty vault slot is the
+        // accepted default, which may be the loosest value: a cap switched on twice must never read as no cap); below
+        // the vault, the empty slot, so the read walks on to the value above, which both heads replaced.
+        let apart = if *place == SettingPlace::Vault { SlotRead::Value(decl.strictest.clone()) } else { empty.clone() };
+        let mut reading = Reading { slot: self, decl, empty, apart, memo: BTreeMap::new() };
         let read = if heads.is_empty() { SlotRead::Unreadable } else { reading.combine(&heads, 0) };
         let standing = reading.standing(&heads, &read);
         (read, standing)
     }
 
     /// The standing as the fold sees it, before the projection knows the accepted default.
-    fn standing(&self, decl: &KeyDecl) -> SlotStanding {
-        self.read(decl, &SlotRead::NoRow).1
+    fn standing(&self, decl: &KeyDecl, place: &SettingPlace) -> SlotStanding {
+        self.read(decl, &SlotRead::NoRow, place).1
     }
 }
 
@@ -306,6 +316,8 @@ struct Reading<'a> {
     slot: &'a Slot,
     decl: &'a KeyDecl,
     empty: &'a SlotRead,
+    /// What a conflict whose heads share no earlier value gives.
+    apart: SlotRead,
     memo: BTreeMap<Id, SlotRead>,
 }
 
@@ -422,7 +434,9 @@ impl<'a> Reading<'a> {
             .filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c)))
             .copied()
             .collect();
-        if latest.is_empty() { self.empty.clone() } else { self.combine(&latest, depth + 1) }
+        // No value that every one of them descends from: `apart` (at the vault the key's strictest, so that the
+        // conflict is a row the reader sees, "in conflict", and never a fall back to the default).
+        if latest.is_empty() { self.apart.clone() } else { self.combine(&latest, depth + 1) }
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {
@@ -477,7 +491,7 @@ pub(crate) fn fold_act_per_key(
 ) -> Result<(), Refusal> {
     if *act.kind == crate::mark::ACT_MOVE_MARK {
         // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
-        return crate::mark::fold_mark_act(part, act.id, act.payload, false);
+        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &|_: &Id| false);
     }
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));
@@ -512,7 +526,7 @@ pub(crate) fn fold_act_per_key(
             continue;
         }
         let decl = keys.get(&w.key);
-        let before = decl.map(|d| slot.standing(d));
+        let before = decl.map(|d| slot.standing(d, &w.place));
         let saw_every_head = slot.heads().iter().all(|h| w.seen.contains(h));
         let value = match w.value {
             Written::Set(bytes) => ActValue::Bytes(bytes),
@@ -521,7 +535,7 @@ pub(crate) fn fold_act_per_key(
         slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts });
         if let (Some(decl), Some(from)) = (decl, before) {
             let by = if saw_every_head { SlotMove::ReplaceSeen } else { SlotMove::ArriveConcurrent };
-            SLOT_LIFE.go(from, by, slot.standing(decl))?;
+            SLOT_LIFE.go(from, by, slot.standing(decl, &w.place))?;
         }
     }
     *part = next;
@@ -539,13 +553,13 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
         }
         found = true;
         let decl = keys.get(&slot_id.key);
-        let before = decl.map(|d| slot.standing(d));
+        let before = decl.map(|d| slot.standing(d, &slot_id.place));
         let counts = counts_for(proofs, &SlotRef::Value { key: slot_id.key.clone(), place: slot_id.place });
         if let Some(held) = slot.acts.get_mut(act) {
             held.counts = counts;
         }
         if let (Some(decl), Some(from)) = (decl, before) {
-            SLOT_LIFE.go(from, SlotMove::Recount, slot.standing(decl))?;
+            SLOT_LIFE.go(from, SlotMove::Recount, slot.standing(decl, &slot_id.place))?;
         }
     }
     if !found {
@@ -597,9 +611,9 @@ pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch
         };
         // A slot whose heads give nothing of their own (a proposal on an empty slot, a clear)
         // writes no row, so that the read follows the accepted default as it changes.
-        let (read, standing) = match slot.read(decl, &SlotRead::NoRow) {
+        let (read, standing) = match slot.read(decl, &SlotRead::NoRow, &slot_id.place) {
             (SlotRead::NoRow, standing) => (SlotRead::NoRow, standing),
-            _ => slot.read(decl, &empty),
+            _ => slot.read(decl, &empty, &slot_id.place),
         };
         let want = match read {
             SlotRead::NoRow => None,
