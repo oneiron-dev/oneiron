@@ -5,6 +5,17 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Core wave, run 5 (an arrived vector through Memory's move; rosters out of the compare; a signed pick; a body's delete travels)
+
+check_s: 0.47 | test_s: 8.11 | rust_lines: 11002 (from `tools/crate_seconds.sh core-replica`, run on the build
+machine beside other builds, not on the measuring machine)
+
+cw5-1 | CROSS-NOTION | heavy | A vector entry that lands (`receive::take_row`, both landing paths) joins Memory's `index::vector_arrived_over` on the row held before: the node of the old space leaves its graph and the fill of the new one is owed. Test: `receive_vector_tests.rs`.
+cw5-2 | CONTRACT-GAP | medium | `receive::roster_made_here` is the one list of rosters: the receive's door refuses them and the point, the compare and the hand-over leave them out, though Scope declares their kinds to travel. Test: `the_compare_leaves_out_the_rosters_each_machine_makes_from_counted_acts`.
+cw5-3 | CONTRACT-GAP | medium | A pick made while the old home is away carries the picked machine's signed word on its id (two machines, moment) and its compare (`HandOverRecord::picked_by_to`, `PURPOSE_PICKED`); an arriving pick is taken only with it. Machine's part keeps no moment of its pick, so the pick's moment is the picked machine's word, not the counted act's. Test: `a_pick_that_arrives_is_taken_only_with_the_picked_machines_word_on_its_moment_and_compare`.
+cw5-4 | CONTRACT-GAP | light | `copies::arriving_handover_holds` takes the held record as a value; the receive reads it.
+cw5-5 | CROSS-NOTION | medium | `with_delete_marks(view, kinds, batch, at)` joins Replica's delete mark to every plain delete of a travelling row in a body's batch (Memory's tables and marks left to their own moves). Until the Gate's commit door calls it, a body's delete (Run's owed outcome among them) does not travel; TRIAL[replica-5] stays for that. Tests: `delete_marks_tests.rs`.
+
 ## Core wave, run 4 (a record of a hand-over lands only as its next proved state; one door for every way in)
 
 check_s: 0.61 | test_s: 4.20 | rust_lines: 10742 (from `tools/crate_seconds.sh core-replica`, run on the build
