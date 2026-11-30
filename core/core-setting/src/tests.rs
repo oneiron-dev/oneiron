@@ -1070,6 +1070,20 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
 }
 
+/// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
+/// refuses work and names its carrier refuses; a value within the bound is no crossing.
+#[test]
+fn sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing() {
+    let keys = table();
+    let wait = keys.require(&WAIT).unwrap();
+    assert_eq!(crossing(wait, &Value::Int(60), &Value::Int(90)), None, "a longer wait is within a LargerIsStricter bound");
+    let advisory = crossing(wait, &Value::Int(60), &Value::Int(10)).expect("a shorter wait crosses it");
+    assert!(!advisory.refuses, "no carrier, no refusal: reported only");
+    let cap = keys.require(&CAP).unwrap();
+    assert!(crossing(cap, &Value::Int(10), &Value::Int(11)).is_some_and(|c| c.refuses), "a cap with its carrier refuses");
+    assert_eq!(crossing(cap, &Value::Int(10), &Value::Int(10)), None);
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");

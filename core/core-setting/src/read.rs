@@ -224,3 +224,25 @@ pub fn relaxed_risky(view: &dyn View, keys: &KeyTable) -> Vec<RelaxedRisky> {
         })
         .collect()
 }
+
+/// An observed amount past the value in force of a key (SG14).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crossing {
+    pub key: Name,
+    pub bound: Value,
+    pub observed: Value,
+    /// True only for a key whose default refuses work and names its carrier (DESIGN.md 3.8 and part 5); every other
+    /// key is advisory: its crossing is reported and delays or refuses nothing.
+    pub refuses: bool,
+}
+
+/// Whether `observed` crosses the value in force `bound` of a key, by the key's rule: `None` when it stays within it.
+/// Pure: the Gate reports an advisory crossing and goes on, and refuses only where `refuses` is true.
+pub fn crossing(decl: &KeyDecl, bound: &Value, observed: &Value) -> Option<Crossing> {
+    crate::compare::direction(decl.rule, bound, observed).is_loose().then(|| Crossing {
+        key: decl.name.clone(),
+        bound: bound.clone(),
+        observed: observed.clone(),
+        refuses: decl.refuses_work.as_ref().is_some_and(|r| r.carrier.is_some()),
+    })
+}

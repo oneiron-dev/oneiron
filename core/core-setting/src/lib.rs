@@ -61,7 +61,7 @@ pub use pack_default::{
     Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, power_to_accept_default,
     propose_default, proposed_row_key,
 };
-pub use read::{InForce, ReadAt, Source, mark_in_force, relaxed_risky, value_in_force};
+pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
