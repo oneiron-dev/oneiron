@@ -1247,6 +1247,50 @@ fn a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused() {
     assert_eq!(ran(&g), 0, "the act never landed");
 }
 
+/// The owner's ruling "a Grant taken back ends a reserved job", for a job that WAITS ON A HELD INNER
+/// ACT (the row the call door keeps for it, its continuation owed by `gate.inner_decided`). The
+/// armer's Grant is taken back before the tick that would run the body again: the tick checks the
+/// revocation first, so the body does not run, the waiting row and the key of its call leave with
+/// the marker, and the firing's try is closed.
+#[test]
+fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant_was_taken_back() {
+    let d = disk();
+    let (mut g, grant, _, work, held_id, _) = held_firing_under_a_grant(&d);
+    let (row, _) = crate::call::read_held(&g.store.snapshot(), &held_id).expect("the firing's act");
+    let inner = HeldId(Id::of(PURPOSE_TICK, &[b"a held inner act"]));
+    let waiting = crate::call::WaitingAct {
+        call: row.call,
+        verb: row.verb.clone(),
+        input: row.input.clone(),
+        place: row.place,
+        at: row.place,
+        actor: row.actor.clone(),
+        for_whom: row.for_whom,
+        origin: row.origin.clone(),
+        request: row.request,
+        inner,
+        inner_dropped: None,
+    };
+    let call_key = RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0);
+    assert!(g.store.snapshot().get(&call_key).is_some(), "the key of the firing's call");
+    let batch = Batch::new()
+        .put(Draft::of(crate::call::waiting_key(&inner), crate::kinds::KIND_WAITING, row.place, &waiting))
+        .owe(crate::kinds::WORK_INNER_DECIDED, inner.0.to_stored().to_vec());
+    let c = CoreCommit::new(&g, VERB_TICK, b"the firing waits on an inner act").batch(batch);
+    land(&mut g, c, at(1_240)).expect("the waiting row and its owed continuation land");
+    done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_250)));
+    let report = g.tick(at(1_260), TickBudget::default());
+    assert_eq!(ran(&g), 0, "the body did not run again: {:?}", report.refused);
+    assert!(crate::call::read_waiting(&g.store.snapshot(), &inner).is_none(), "the waiting row is dropped");
+    assert!(g.store.snapshot().get(&call_key).is_none(), "with the key of its call");
+    assert!(g.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "and the marker that owed its continuation");
+    assert_eq!(latest_try(&g, work).state(), core_run::TryState::Closed, "the firing's try is over");
+    for t in [1_270, 1_280] {
+        g.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(ran(&g), 0, "the act never landed");
+}
+
 /// Line's late settlement, the door of `settle::settle_holds`: a hold still held whose try ended
 /// done (the effect is confirmed, and no commit of an outcome settled the hold) is settled at the
 /// tick, for the whole hold when no cost was reported (LN-3), and once.

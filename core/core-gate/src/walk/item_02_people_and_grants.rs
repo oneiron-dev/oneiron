@@ -316,15 +316,9 @@ fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     // The call is the recovery root's (the lost device's key is not used).
     let by_root = Caller::Key(KeyHandle(root.id()));
     let way = WayBackArgs { person: first, new_key, class: KeyClass::Device, possession, remove: vec![lost] };
-    // The start is applied, or (card T10) held for one confirm on the proof that asked it.
-    let start = call(&mut gate, by_root, "way back", "people.start_way_back", &way, vault_place(), at(2_000));
-    let told: Option<WayBackStarted> = if let crate::CallAnswer::Held { held, .. } = &start {
-        let confirmed = confirm_held(&mut gate, held, at(2_010), |gate, a, t| call(gate, by_root, "the confirm of the way back", "checkin.answer", a, vault_place(), t));
-        assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
-        None
-    } else {
-        Some(done_as(start))
-    };
+    // The opening of a hold takes no ask and no confirm: the box's key proves no Owner, the wait in
+    // force is the guard, and any owner key cancels (card T24).
+    let started: WayBackStarted = done_as(call(&mut gate, by_root, "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
     // The start's commit opens the hold and arms its landing at the hold's own end.
     let landing = core_schedule::DueKey::new(crate::tables::jobs::WAY_BACK_LANDING, None);
     let armed = core_schedule::due(&gate.store.snapshot(), core_rows::scope::Moment(u64::MAX), &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
@@ -334,7 +328,7 @@ fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     let hold = gate.folded.people.hold(&core_vault::ActId(armed.key.subject.expect("the landing names its hold"))).expect("the hold counts");
     assert_eq!((hold.settles, hold.ends_at), (gate.machine, armed.due_at), "the hold names this machine, the vault's root machine, and ends when its landing is due");
     let due = armed.due_at;
-    assert!(told.is_none_or(|started| started.due == due), "the start's answer names the hold's end");
+    assert_eq!(started.due, due, "the start's answer names the hold's end");
     assert_eq!(gate.folded.people.person_of_key(&new_key), None, "nothing lands before the wait ends");
     // After the wait, the tick lands it.
     let report = gate.tick(at(due.0 + 1), crate::tick::TickBudget::default());
