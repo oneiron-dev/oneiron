@@ -45,7 +45,7 @@ fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("ana"), class: WriterClass::Human }, at: Moment(at) }
+    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
@@ -147,7 +147,7 @@ fn every_row_carries_its_place_and_its_writer() {
 #[test]
 fn me_1_replacing_a_belief_never_rewrites_the_old_claim() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
     let (c1, k1) = claim(&mut v, &human(10), new_claim(e, "test.lives_in", "Kyoto", Source::UserStated, Stake::Ordinary, "c1"));
     let (c2, b) = supersede_claim(&v.view(), &kind(KIND_CLAIM), &human(20), c1, new_claim(e, "test.lives_in", "Osaka", Source::UserStated, Stake::Ordinary, "c2")).unwrap();
     v.apply(&human(20), b);
@@ -165,7 +165,7 @@ fn me_1_replacing_a_belief_never_rewrites_the_old_claim() {
 #[test]
 fn me_2_a_models_output_never_replaces_what_a_person_stated() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
     let (c1, _) = claim(&mut v, &human(10), new_claim(e, "test.lives_in", "Kyoto", Source::UserStated, Stake::Ordinary, "c1"));
     let over = supersede_claim(&v.view(), &kind(KIND_CLAIM), &agent(20), c1, new_claim(e, "test.lives_in", "Osaka", Source::Generated, Stake::Ordinary, "c2"));
     assert_eq!(over.unwrap_err().word, w::MODEL_OVER_PERSON);
@@ -201,7 +201,7 @@ fn content_trust_weighs_writer_source_and_stake_together() {
 #[test]
 fn a_held_replacement_closes_the_old_claim_only_when_accepted() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
     let (c1, k1) = claim(&mut v, &agent(10), new_claim(e, "test.role", "lead", Source::Generated, Stake::Ordinary, "c1"));
     let (c2, b) = supersede_claim(&v.view(), &kind(KIND_CLAIM), &agent(20), c1, new_claim(e, "test.role", "owner", Source::Generated, Stake::Critical, "c2")).unwrap();
     v.apply(&agent(20), b);
@@ -217,7 +217,7 @@ fn a_held_replacement_closes_the_old_claim_only_when_accepted() {
 #[test]
 fn a_proposed_claim_is_not_built_on() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
     let (c, k) = claim(&mut v, &agent(10), new_claim(e, "test.salary", "x", Source::Inferred, Stake::Critical, "c"));
     assert_eq!(body_of(&v, &k).approval, ApprovalState::Proposed);
     let built = put_record(&v.view(), &kind(KIND_RECORD), &agent(11), NewRecord {
@@ -390,14 +390,14 @@ fn me_10_a_delete_applied_twice_changes_nothing() {
 #[test]
 fn me_11_the_statement_names_every_row_the_erase_reaches_here() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
-    let f = entity(&mut v, &human(2), whole(), "Ben");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let f = entity(&mut v, &human(2), whole(), "Birch");
     let b = edit_document(&v.view(), &note_kind(), &human(3), e, DocumentChange { offset: 0, remove: 0, insert: "notes".into(), source: Source::UserStated, written_from: vec![] }).unwrap();
     v.apply(&human(3), b);
     let (_, c) = claim(&mut v, &human(4), new_claim(e, "test.lives_in", "Kyoto", Source::UserStated, Stake::Ordinary, "c"));
     let b = put_edge(&v.view(), &kind(KIND_EDGE), &human(5), NewEdge { from: f, to: e, relation: Name::new("test.knows"), weight: 1.0, place: whole(), level: 0, written_from: vec![] }).unwrap();
     v.apply(&human(5), b);
-    let d = record(&mut v, &agent(6), whole(), "Ana lives in Kyoto", vec![c.clone()], "d");
+    let d = record(&mut v, &agent(6), whole(), "Alder lives in Kyoto", vec![c.clone()], "d");
     let statement = erase_statement(&v.view(), &entity_key(e));
     let why = |k: &RowKey| statement.reach.iter().find(|r| &r.key == k).map(|r| r.why.clone());
     assert_eq!(why(&entity_key(e)), Some(Reach::Asked));
@@ -511,7 +511,7 @@ fn the_plain_search_reads_hits_back_through_the_narrowing() {
 fn an_entity_document_is_kept_as_stamped_edits() {
     let mut v = Vault::new();
     let (a, b) = (project("a"), project("b"));
-    let e = entity(&mut v, &human(1), a, "Ana");
+    let e = entity(&mut v, &human(1), a, "Alder");
     let edit = |offset, insert: &str, from: Vec<RowKey>| DocumentChange { offset, remove: 0, insert: insert.into(), source: Source::UserStated, written_from: from };
     let x = edit_document(&v.view(), &note_kind(), &human(2), e, edit(0, "hello", vec![])).unwrap();
     v.apply(&human(2), x);
@@ -528,8 +528,8 @@ fn an_entity_document_is_kept_as_stamped_edits() {
 #[test]
 fn an_edges_weight_is_written_in_place() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
-    let f = entity(&mut v, &human(2), whole(), "Ben");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let f = entity(&mut v, &human(2), whole(), "Birch");
     let new = NewEdge { from: e, to: f, relation: Name::new("test.knows"), weight: 0.5, place: whole(), level: 0, written_from: vec![] };
     let b = put_edge(&v.view(), &kind(KIND_EDGE), &human(3), new).unwrap();
     v.apply(&human(3), b);
@@ -543,7 +543,7 @@ fn an_edges_weight_is_written_in_place() {
 #[test]
 fn a_contact_is_a_kind_kept_here_and_not_a_person() {
     let mut v = Vault::new();
-    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"ana|mia@bank.example".to_vec() };
+    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"alder|mia@bank.example".to_vec() };
     let (c, b) = add_contact(&v.view(), &kind(KIND_CONTACT), &kind(KIND_CLAIM), &human(10), new).unwrap();
     v.apply(&human(10), b);
     assert_eq!(contacts_for_address(&v.view(), "mia@bank.example"), vec![c]);

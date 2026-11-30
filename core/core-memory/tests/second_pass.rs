@@ -34,7 +34,7 @@ impl Vault {
         self.store.snapshot()
     }
     fn stamp(at: Moment) -> Stamp {
-        Stamp { who: id("ana"), when: at, basis: id("act"), machine: id("machine") }
+        Stamp { who: id("alder"), when: at, basis: id("act"), machine: id("machine") }
     }
     fn apply(&mut self, cx: &WriteContext, batch: Batch) {
         self.handle.apply(Change::from_batch(batch, &Vault::stamp(cx.at))).expect("the batch applies");
@@ -81,7 +81,7 @@ fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("ana"), class: WriterClass::Human }, at: Moment(at) }
+    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
@@ -221,7 +221,7 @@ fn every_index_entry_admits_a_reader_only_where_the_read_shows_the_row() {
     let r = record(&mut v, &human(10), a, "a plain record", vec![], "act-10/1");
     let s = record(&mut v, &human(11), b, "a source in b", vec![], "act-11/1");
     record(&mut v, &agent(12), a, "derived from b", vec![s.clone()], "act-12/1");
-    let e = entity(&mut v, &human(13), whole(), "Ana");
+    let e = entity(&mut v, &human(13), whole(), "Alder");
     let (c1, _) = claim(&mut v, &human(14), new_claim(e, "test.lives_in", "Kyoto", "act-14/1"));
     // Closed at 50: the old claim is stamped again, and so are its entries.
     let (_, sup) = supersede_claim(&v.view(), &kind(KIND_CLAIM), &human(50), c1, new_claim(e, "test.lives_in", "Osaka", "act-50/1")).unwrap();
@@ -229,11 +229,11 @@ fn every_index_entry_admits_a_reader_only_where_the_read_shows_the_row() {
     let (c3, _) = claim(&mut v, &human(15), new_claim(e, "test.age", "forty", "act-15/1"));
     let wd = withdraw_claim(&v.view(), &human(55), e, c3).unwrap();
     v.apply(&human(55), wd);
-    // An edit of Ana's document from b's words: the entity's entry carries the edit and its source.
+    // An edit of Alder's document from b's words: the entity's entry carries the edit and its source.
     let edit = DocumentChange { offset: 0, remove: 0, insert: "notes".into(), source: Source::UserStated, written_from: vec![s.clone()] };
     let x = edit_document(&v.view(), &note_kind(), &human(16), e, edit).unwrap();
     v.apply(&human(16), x);
-    let f = entity(&mut v, &human(17), whole(), "Ben");
+    let f = entity(&mut v, &human(17), whole(), "Birch");
     let edge = NewEdge { from: e, to: f, relation: Name::new("test.knows"), weight: 1.0, place: a, level: 0, written_from: vec![] };
     let x = put_edge(&v.view(), &kind(KIND_EDGE), &human(18), edge).unwrap();
     v.apply(&human(18), x);
@@ -289,8 +289,8 @@ fn every_index_entry_admits_a_reader_only_where_the_read_shows_the_row() {
     // its label included, by a reader who sees it but not that source (TRIAL[memory-17]).
     let after_the_source = reader(vec![sight(whole(), Some(13), None)]);
     assert!(read_row(&view, &after_the_source, &entity_key(e)).is_some());
-    assert!(plain_search(&view, &after_the_source, &words("ana", 5)).is_empty());
-    assert_eq!(plain_search(&view, &sees(&[whole()]), &words("ana notes", 5))[0].hit.row, entity_key(e));
+    assert!(plain_search(&view, &after_the_source, &words("alder", 5)).is_empty());
+    assert_eq!(plain_search(&view, &sees(&[whole()]), &words("alder notes", 5))[0].hit.row, entity_key(e));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -300,13 +300,13 @@ fn every_index_entry_admits_a_reader_only_where_the_read_shows_the_row() {
 #[test]
 fn memory_index_1_a_delete_that_takes_two_rows_of_one_partition_out_counts_both() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(1), whole(), "Ana");
-    let f = entity(&mut v, &human(2), whole(), "Ben");
+    let e = entity(&mut v, &human(1), whole(), "Alder");
+    let f = entity(&mut v, &human(2), whole(), "Birch");
     claim(&mut v, &human(3), new_claim(e, "test.lives_in", "Kyoto", "act-3/1"));
     claim(&mut v, &human(4), new_claim(e, "test.age", "forty", "act-4/1"));
     claim(&mut v, &human(5), new_claim(f, "test.lives_in", "Nara", "act-5/1"));
     assert_eq!(counts(&v.view(), &TABLE_CLAIM)[0].documents, 3);
-    // One batch takes Ana and both of her claims out: both claims count.
+    // One batch takes Alder and both of her claims out: both claims count.
     let b = delete(&v.view(), &human(6), &entity_key(e), DeleteCause::Asked).unwrap();
     v.apply(&human(6), b);
     let left = counts(&v.view(), &TABLE_CLAIM);
@@ -382,7 +382,7 @@ fn index_arrived_makes_a_stored_rows_entries_from_its_key_alone() {
     let (pa, pb) = (project("a"), project("b"));
     let s = record(&mut a, &human(10), pb, "the source in b", vec![], "act-10/1");
     let d = record(&mut a, &agent(11), pa, "river words derived", vec![s.clone()], "act-11/1");
-    let e = entity(&mut a, &human(12), pa, "Ana");
+    let e = entity(&mut a, &human(12), pa, "Alder");
     let edit = DocumentChange { offset: 0, remove: 0, insert: "river notes".into(), source: Source::UserStated, written_from: vec![] };
     let x = edit_document(&a.view(), &note_kind(), &human(13), e, edit).unwrap();
     a.apply(&human(13), x);
@@ -515,19 +515,19 @@ fn an_id_made_from_the_rows_own_content_is_refused() {
     assert_eq!(refused(format!("sha:{hex}").into_bytes()), w::ID_FROM_CONTENT, "its hash as text");
     record(&mut v, &human(10), whole(), text, vec![], "act-10/1");
 
-    let e = entity(&mut v, &human(11), whole(), "Ana");
-    let held = state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.address", "ana@home.example", "ana@home.example"));
+    let e = entity(&mut v, &human(11), whole(), "Alder");
+    let held = state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.address", "alder@home.example", "alder@home.example"));
     assert_eq!(held.unwrap_err().word, w::ID_FROM_CONTENT, "a claim's value");
     assert!(state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.ok", "yes", "act-12/yes")).is_ok(), "short content inside an origin passes");
-    for id in [entity_id(&note_kind().name, b"Ben"), EntityId::of(&[b"Ben"])] {
-        let made = put_entity(&v.view(), &note_kind(), &human(13), id, whole(), &EntityBody::new(note_kind().name, "Ben"), &[]);
+    for id in [entity_id(&note_kind().name, b"Birch"), EntityId::of(&[b"Birch"])] {
+        let made = put_entity(&v.view(), &note_kind(), &human(13), id, whole(), &EntityBody::new(note_kind().name, "Birch"), &[]);
         assert_eq!(made.unwrap_err().word, w::ID_FROM_CONTENT, "an entity's label");
     }
     // A contact is keyed by the person and the address (ARCH-0002); its address claim by the
     // contact's id, so neither id holds its own row's content (TRIAL[memory-16]).
-    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"ana|mia@bank.example".to_vec() };
+    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"alder|mia@bank.example".to_vec() };
     let (c, b) = add_contact(&v.view(), &kind(KIND_CONTACT), &kind(KIND_CLAIM), &human(14), new).unwrap();
     v.apply(&human(14), b);
-    let address = core_memory::contact::address_claim(&v.view(), c, b"ana|mia@bank.example").unwrap();
+    let address = core_memory::contact::address_claim(&v.view(), c, b"alder|mia@bank.example").unwrap();
     assert_eq!(address.value, "mia@bank.example");
 }
