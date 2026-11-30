@@ -931,3 +931,27 @@ fn pk22_a_frame_over_the_limit_or_cut_short_is_refused_never_read_short() {
     flag[4] = 7;
     refused_with(organ::read_message(&flag, 4), words::ORGAN_FRAME);
 }
+
+// ---------------------------------------------------------------------------------------------
+// PACK-FILES: a file is served at the pin in force, by its declared path, with the pinned bytes only
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_with_its_pinned_bytes() {
+    let (store, mut w) = store_with_core();
+    let mut v1 = notes();
+    v1.files = vec![FileDecl::of("skills/notes/SKILL.md", b"# Notes v1\n")];
+    apply(&mut w, install(&store.snapshot(), &v1, place()).unwrap().1);
+    let file = file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md").expect("declared at the pin in force");
+    assert_eq!(file.pin, v1.pin(), "the reader learns which version it read (PK12)");
+    assert_eq!(serve(&file, Some(b"# Notes v1\n")), Ok(&b"# Notes v1\n"[..]));
+    // Bytes of another version, or none here: never served as the file.
+    refused_with(serve(&file, Some(b"# Notes v2\n")), words::FILE_BYTES_NOT_PINNED);
+    refused_with(serve(&file, None), words::FILE_BYTES_MISSING);
+    // A path the declaration does not list, as a repository path would be (PK14), and a pack not installed.
+    refused_with(file_in_force(&store.snapshot(), &n("notes"), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
+    refused_with(file_in_force(&store.snapshot(), &n("mail"), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
+    // A pack switched off serves nothing until it is on again.
+    apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
+    refused_with(file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
+}

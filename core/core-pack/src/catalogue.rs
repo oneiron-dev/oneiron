@@ -416,7 +416,7 @@ pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
     (rows, unreadable)
 }
 
-fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRow), Refusal> {
+pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRow), Refusal> {
     read_row(view, pack)?.ok_or_else(|| Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not installed in this vault")))
 }
 

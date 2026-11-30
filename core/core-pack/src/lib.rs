@@ -29,6 +29,7 @@
 
 pub mod build;
 pub mod catalogue;
+pub mod files;
 pub mod organ;
 pub mod outside;
 pub mod validate;
@@ -55,6 +56,7 @@ pub use declaration::{
     PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
+pub use files::{PackFile, file_in_force, serve};
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
 pub use outside::IntentOutcome;
 pub use validate::{is_reserved, own_prefixes, validate};
@@ -132,6 +134,12 @@ pub mod words {
     pub const OUTCOME_ENTRY: Name = Name::new("pack.outcome_entry");
     /// A verb calls a port operation the port does not declare (card T12).
     pub const NO_SUCH_OPERATION: Name = Name::new("pack.no_such_operation");
+    /// A pack's declaration in force lists no file at that path.
+    pub const FILE_NOT_DECLARED: Name = Name::new("pack.file_not_declared");
+    /// The bytes of a declared file are not on this machine.
+    pub const FILE_BYTES_MISSING: Name = Name::new("pack.file_bytes_missing");
+    /// The bytes found under a file's hash are not the ones its pin declares.
+    pub const FILE_BYTES_NOT_PINNED: Name = Name::new("pack.file_bytes_not_pinned");
     /// An organ's recipe does not hold together.
     pub const ORGAN_RECIPE: Name = Name::new("pack.organ_recipe");
     /// An organ was not started: no runner here, no build for this platform, or not the pinned recipe.
@@ -144,7 +152,7 @@ pub mod words {
         NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
-        ORGAN_NOT_STARTED, ORGAN_FRAME,
+        ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
     ];
 }
 
