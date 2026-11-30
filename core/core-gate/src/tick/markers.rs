@@ -16,7 +16,7 @@ use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
 use core_memory::index::{Embedder, VectorFill};
 use core_base::register::{Name, Refusal};
-use core_rows::store::{Marker, RowKey};
+use core_rows::store::{Batch, Expected, Marker, RowKey};
 
 /// One family of markers and the function that drains it.
 // The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
@@ -301,6 +301,24 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
             _ => None,
         });
+        // The ruling "a Grant taken back ends a reserved job", and Run's fence, BEFORE the body runs
+        // again (the resume itself judges the pack, not the armer): a firing whose try was revoked,
+        // whose armer's Grant was taken back since it waited, or whose try is no longer this machine's
+        // open one does not go on. Its waiting row and the key of its call leave with the marker in
+        // one commit, and its try ends failed with Run's word.
+        if let Some((work, held)) = firing
+            && let Some(word) = super::waits::firing_stopped(gate, work)
+        {
+            match drop_waiting(gate, &inner, marker, pass.times) {
+                Ok(done) => {
+                    pass.landed(done);
+                    pass.drained(1);
+                    super::due::end_held_firing(gate, pass, work, held, core_run::EndHow::Failed { cause: word }, &[]);
+                }
+                Err(r) => pass.refuse(r),
+            }
+            continue;
+        }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
@@ -336,6 +354,19 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             super::due::end_held_firing(gate, pass, work, held, how, &super::due::asked_of(told));
         }
     }
+}
+
+/// A waiting act that may not run again is dropped: its row (as read) and the key of its call
+/// leave, and the marker that owed its continuation is cleared, in ONE commit of the core.
+// TRIAL[join-waiting-drop]: the call door has a drop for a held act (`call::drop_held_clearing`, with a receipt of the act and its key at the stage "ended") and none for a waiting one; until it has, the tick deletes the two rows itself and the act gets no receipt of its own.
+fn drop_waiting(gate: &mut Gate, inner: &HeldId, marker: Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+    let mut batch = Batch::new();
+    if let Some((row, version)) = crate::call::read_waiting(&gate.store.snapshot(), inner) {
+        let key = RowKey::by_id(crate::kinds::TABLE_WAITING, inner.0);
+        batch = batch.expect(key.clone(), Expected::Version(version)).delete(key).delete(RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0));
+    }
+    let c = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, &marker.key).batch(batch).clear(marker);
+    land(gate, c, times)
 }
 
 /// One settled ask. First G7-effect's own asks (about a send whose outcome is unknown):
