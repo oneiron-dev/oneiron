@@ -66,7 +66,7 @@ use core_checkin::{GoBasis, Here};
 use core_base::fingerprint::Id;
 use core_decls::grant::{Holder, HolderKind};
 use core_grant::Allowed;
-use core_line::{HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
+use core_line::{CallerHoldAnswer, HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
 use core_machine::MachineId;
 use core_people::Challenge;
 use core_base::register::{Name, Refusal};
@@ -383,7 +383,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
     };
-    let money = judge::money(read, &verb, &input, &power)?;
+    let money = judge::money(read, &verb, &input, &f.actor, &power)?;
     Ok(Judged {
         call: f.call,
         verb,
@@ -464,7 +464,7 @@ fn here(gate: &Gate, times: Times) -> Here {
 /// commit, by the line's issuer (Line's notes, C37).
 // CHOICE[C37]: one hold per act, written before the act.
 fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<(), Refusal> {
-    let Money::Hold { line, amount, unit, cap, maximum, .. } = &judged.money else { return Ok(()) };
+    let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(()) };
     let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
     let request = HoldRequest {
         line: line.line,
@@ -472,7 +472,13 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
         unit: Unit::new(line.unit.class, unit.clone()),
         held_for: HeldFor::Act(f.call.0),
     };
-    match core_line::hold(&read.snapshot, &here, &request, cap.clone(), maximum.as_ref())? {
+    let permission = judge::payer_permission(&judged.power);
+    let answer = match core_line::hold_as(&read.snapshot, &here, &judge::payer_caller(*person, &permission, &judged.power), &request, cap.clone())? {
+        // The payer changed between the judgement and the hold: nothing is held.
+        CallerHoldAnswer::AskPayer(r) => return Err(judge::payer_must_be_asked(&r.payer, &line.line)),
+        CallerHoldAnswer::Answer(a) => a,
+    };
+    match answer {
         HoldAnswer::Exists(h) => {
             f.hold = Some(h.hold);
             Ok(())

@@ -41,7 +41,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::grant::powers;
 use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
-use core_line::{Cap, Charged, GrantMaximum, HoldNeed, LineId, LineRow, NoHoldBecause, cap_in_force, needs_hold, read_line};
+use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, PayerVerdict, cap_in_force, judge_payer, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
@@ -797,14 +797,34 @@ pub enum Money {
     None,
     /// Line says the quoted effect needs no hold.
     NoHold(NoHoldBecause),
-    /// A hold before the effect, by the line's issuer, with the cap in force and the Grant's maximum.
-    Hold { line: LineRow, amount: u64, unit: Name, capped: bool, cap: Cap, maximum: Option<GrantMaximum> },
+    /// A hold before the effect, by the line's issuer, with the cap in force, for the proved caller
+    /// `person` (Line judges the payer and the caller's maximum from it, [`payer_caller`]).
+    Hold { line: LineRow, amount: u64, unit: Name, cap: Cap, person: Id },
+}
+
+/// The payers' permission the Gate proved for one caller.
+// TRIAL[join-payer-permission]: Grant's `Allowed` does not say who gave the Grant that names a line, so no permission of another payer can be proved: the permission is "the caller is the line's payer" (Line's own first rule) and nothing else.
+pub fn payer_permission(_power: &Power) -> PayerPermission {
+    PayerPermission::new()
+}
+
+/// Line's caller for the hold of one act: the proved caller alone (an agent is its own person, a
+/// nested call's first caller), with the merged maxima of every holder on the way, which only tighten.
+pub fn payer_caller<'a>(person: Id, permission: &'a PayerPermission, power: &'a Power) -> Caller<'a> {
+    Caller { person, permission, maxima: &power.allowed.line_maxima }
+}
+
+/// The refusal of a hold on another payer's line: it names the payer to ask; nothing is held.
+// TRIAL[join-payer-rung]: Check-in's ladder takes the payer to ask (`LadderValues.pays`, `core_checkin::payer_to_ask`) once its second run is in this tree; until then the act ends refused with the payer named, and no ask is opened.
+pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
+    Refusal::new(core_line::words::PAYER_MUST_BE_ASKED, format!("the line {} is paid by {payer}: ask that payer; nothing is held", line.0))
 }
 
 /// Whether the quoted effect needs a hold at all (Line's `needs_hold`), and the values the hold
-/// needs: the cap in force (Line's `cap_in_force`) and the Grant's maximum on the line.
+/// needs: the cap in force (Line's `cap_in_force`) and the proved caller. A line of another payer
+/// whose permission does not stand is refused here, before anything is written (Line's `judge_payer`).
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
-pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power) -> Result<Money, Refusal> {
+pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Money, Refusal> {
     let Some(m) = &input.money else { return Ok(Money::None) };
     let line_id = match m.line {
         LineRead::Line(id) => LineId(id),
@@ -826,15 +846,14 @@ pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power
     };
     match needs_hold(line.unit.class, Charged::Payer(line.payer), verb.can_make_money_leave()) {
         HoldNeed::NoHold(why) => Ok(Money::NoHold(why)),
-        HoldNeed::Hold { capped } => {
+        HoldNeed::Hold { .. } => {
+            let person = actor.holder().id;
+            let permission = payer_permission(power);
+            if let PayerVerdict::AskPayer { payer } = judge_payer(&payer_caller(person, &permission, power), &line) {
+                return Err(payer_must_be_asked(&payer, &line.line));
+            }
             let cap = cap_in_force(&read.snapshot, &read.tables.keys, &line)?;
-            // TRIAL[gate-g3-21]: Grant's `Allowed` keeps the lowest maximum per line but not which Grant set it; the receipt names the first Grant the act ran under.
-            let under = power.allowed.under.iter().find_map(|u| u.basis.grant());
-            let maximum = match (under, power.allowed.line_maxima.get(&line.line.0)) {
-                (Some(grant), Some(max)) => Some(GrantMaximum { grant: grant.0, line: line.line, maximum: *max }),
-                _ => None,
-            };
-            Ok(Money::Hold { line, amount, unit: m.unit.clone(), capped, cap, maximum })
+            Ok(Money::Hold { line, amount, unit: m.unit.clone(), cap, person })
         }
     }
 }
@@ -935,7 +954,7 @@ pub(crate) fn judge_call(
         _ => None,
     };
     let wait = does_it_wait(read, &facts, &power, answer.as_ref())?;
-    let money = money(read, &verb, &input, &power)?;
+    let money = money(read, &verb, &input, &actor, &power)?;
     Ok(Judged {
         call: req.call,
         verb,
