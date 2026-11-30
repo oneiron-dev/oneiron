@@ -1,0 +1,56 @@
+//! The third round of the Gate, `receive`: a vault that serves nothing takes nothing in; a roster is never taken
+//! from a row that arrives, and is not sent.
+
+use super::tests::*;
+use super::*;
+use core_base::register::Name;
+use core_grant::Reach;
+use core_replica::{CarriedRow, MergeRule};
+use core_rows::scope::Moment;
+use core_rows::store::{Row, RowKey};
+use core_vault::end::{EndAct, KIND_END, TABLE_END, VaultEnd};
+use core_vault::life::EndState;
+
+/// VA-4, the door of `receive`: a deleted vault serves nothing, so what a peer sends it is refused with Vault's
+/// word before a unit is read, and no row lands.
+#[test]
+fn va_4_a_deleted_vault_takes_nothing_in() {
+    let mut f = fixture(true, Reach::Vault);
+    let note = put_note(&mut f.a, &f.o, "n1", "w1", "from A", 50);
+    let end = VaultEnd { act: EndAct::Delete, state: EndState::Deleted, wait_ends: Moment(0), objections: BTreeSet::new() };
+    let row = Draft::in_form(RowKey::new(TABLE_END, b"vault".to_vec()), KIND_END, core_vault::log::log_place(), &end).expect("the end row has a stored form");
+    write(&mut f.b, &f.o, "the vault is deleted here", Batch::new().put(row), 55);
+    let units = f.a.units_for(me(&f.b), t(60));
+    assert!(!units.is_empty(), "A has rows for B");
+    let report = f.b.receive(me(&f.a), units, t(61));
+    assert_eq!((report.taken, report.known, report.receipts.len()), (0, 0, 0), "nothing is taken and no commit is made");
+    assert_eq!(report.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![core_vault::words::DELETED]);
+    assert!(raw(&f.b, &note).is_none(), "the row did not land");
+}
+
+/// A roster (a room's, a private thread's) is made on every machine from counted acts. A row of one that arrives
+/// is refused as the unit's own row and as a row that lands with another, nothing of the unit lands, and a
+/// roster row this machine holds is not among what it sends.
+#[test]
+fn a_roster_row_is_never_taken_from_a_unit_that_arrives_and_is_not_sent() {
+    let mut f = fixture(true, Reach::Vault);
+    let note = put_note(&mut f.a, &f.o, "n1", "w1", "from A", 50);
+    let note_row = raw(&f.a, &note).expect("A holds its note");
+    let kind = Name::new("scope.room_roster");
+    for table in send::ROSTER_TABLES {
+        let key = RowKey::new(table.clone(), b"a roster".to_vec());
+        let roster = Row { kind: kind.clone(), body: vec![1, 2, 3], ..note_row.clone() };
+        let alone = Unit::Row(CarriedRow::new(key.clone(), roster.clone(), MergeRule::LaterStamp, Vec::new()));
+        let beside = Unit::Row(CarriedRow::new(note.clone(), note_row.clone(), MergeRule::LaterStamp, vec![(key.clone(), roster)]));
+        for unit in [alone, beside] {
+            let report = f.b.receive(me(&f.a), vec![core_replica::encode(&unit)], t(60));
+            assert_eq!(report.taken, 0, "nothing of a unit that carries a row of {table} is taken");
+            assert_eq!(report.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![core_replica::words::LOCAL_AUTHORITY]);
+            assert!(raw(&f.b, &key).is_none() && raw(&f.b, &note).is_none(), "no row of the unit landed");
+        }
+        // A roster row this machine holds stays here.
+        write(&mut f.a, &f.o, &format!("a roster row of {table}"), Batch::new().put(Draft::of(key.clone(), kind.clone(), world("w1"), &"a roster".to_string())), 70);
+        assert!(raw(&f.a, &key).is_some());
+        assert!(!decoded(&f.a.units_for(me(&f.b), t(71))).iter().any(send::carries_a_roster_row), "no row of {table} is sent");
+    }
+}

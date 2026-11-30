@@ -31,7 +31,23 @@ pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u
         _ => core_replica::units_for_peer(&snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
     let rooted = gate.folded.rooted;
-    in_sending_order(units).into_iter().filter(|u| !(rooted && is_view_of_the_fold(u))).map(|u| core_replica::encode(&u)).collect()
+    in_sending_order(units).into_iter().filter(|u| !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)).map(|u| core_replica::encode(&u)).collect()
+}
+
+/// Scope's two roster tables (a room's, a private thread's). A roster is made on every machine from counted acts,
+/// by Scope's signed fold: its rows are not sent, and no row of one is taken from a unit that arrives.
+pub(crate) const ROSTER_TABLES: &[core_base::register::Name] = &[core_scope::TABLE_ROOM, core_scope::TABLE_THREAD];
+
+/// True when a unit carries a row of a roster's table: as the row itself, as a row that lands with it, as a mark
+/// or as a catalogue row. Replica refuses the first; the Gate refuses every one of them before anything is judged.
+pub(crate) fn carries_a_roster_row(unit: &Unit) -> bool {
+    let roster = |table: &core_base::register::Name| ROSTER_TABLES.contains(table);
+    match unit {
+        Unit::Row(c) => roster(&c.key.table) || c.with.iter().any(|(key, _)| roster(&key.table)),
+        Unit::DeleteMark(m) | Unit::EraseMark(m) => roster(&m.key.table),
+        Unit::Catalogue(c) => roster(&c.key.table),
+        Unit::Act(_) => false,
+    }
 }
 
 /// The tables whose rows each machine of a rooted vault writes from its own fold of the log: a
