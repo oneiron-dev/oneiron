@@ -217,7 +217,7 @@ fn t27_an_archive_taken_out_and_brought_back_keeps_every_binding() {
         let kept = import_kept_value(&mut there, handle, custody.unwrap(), SecretValue::new(value.unwrap()), id("owner"), Moment(90)).unwrap();
         let was = all.iter().find(|r| r.handle() == handle).unwrap();
         assert_eq!((kept.record.id, &kept.record.bindings, &kept.record.placement, kept.record.paid, kept.record.place), (was.id, &was.bindings, &was.placement, was.paid, was.place));
-        assert_eq!(kept.record.state, ValueState::Kept);
+        assert!(kept.record.state == ValueState::Kept && there.is_saved(), "the key is saved before its row is given");
     }
     assert_eq!(there.mask_known_values(&vb), b.handle().text());
 

@@ -264,8 +264,10 @@ impl Keystore {
     pub fn receiving_key(&mut self) -> Result<ReceivingKey, Refusal> {
         if self.receiving.is_none() {
             self.receiving = Some(Secret32::fresh());
-            self.changed()?;
+            self.unsaved = true;
         }
+        // Saved before it is given, also when an earlier save failed: a profile may name it at once.
+        self.save_changes()?;
         Ok(ReceivingKey::of(&self.receiving_secret().expect("the seed was made just above")))
     }
 

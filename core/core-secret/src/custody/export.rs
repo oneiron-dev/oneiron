@@ -188,9 +188,16 @@ pub fn write_custody_handles(section: &mut dyn CustodySection, records: &[Custod
 }
 
 /// The way back in for one entry of a custody section: the value kept again under the id its
-/// handle names (version 1 here), with the bindings, placement and paid mark it had. The caller
-/// saves the keystore (`Keystore::save`) before a row names the key.
+/// handle names (version 1 here), with the bindings, placement and paid mark it had. The keystore
+/// is saved before the record is given back, so the row may name the key.
 pub fn import_kept_value(keystore: &mut Keystore, handle: Handle, custody: CarriedCustody, value: SecretValue, by: Id, now: Moment) -> Result<Kept, Refusal> {
+    let kept = import_unsaved(keystore, handle, custody, value, by, now)?;
+    keystore.save_changes()?;
+    Ok(kept)
+}
+
+/// One value kept again, the keystore not yet saved: the caller saves before any row names a key.
+fn import_unsaved(keystore: &mut Keystore, handle: Handle, custody: CarriedCustody, value: SecretValue, by: Id, now: Moment) -> Result<Kept, Refusal> {
     let ask = PutAsk { place: custody.place, bindings: custody.bindings, placement: custody.placement, paid: custody.paid, by: PutBy::Owner(by), now };
     put_as(keystore, handle.0, value, ask)
 }
@@ -317,7 +324,7 @@ pub fn import_values(keystore: &mut Keystore, values: &SealedValues, key: &Archi
             .and_then(|b| postcard::from_bytes(b).ok())
             .ok_or_else(|| unreadable("a value's custody does not read"))?;
         let value = r.bytes().ok_or_else(|| unreadable("a value's bytes do not read"))?;
-        kept.push(import_kept_value(keystore, Handle(secret), custody, SecretValue::new(value.to_vec()), ask.by, ask.now)?);
+        kept.push(import_unsaved(keystore, Handle(secret), custody, SecretValue::new(value.to_vec()), ask.by, ask.now)?);
     }
     if !r.is_done() {
         return Err(unreadable("the values hold bytes after their last value"));
