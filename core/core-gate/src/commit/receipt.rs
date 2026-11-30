@@ -178,6 +178,7 @@ mod tests {
     /// Card T21: a receipt's id names nothing a reader may not see. The same call ending the same way on
     /// the same machine has the same id whatever the Store's commit number is; a second receipt of that
     /// call and end is told apart from the first; another machine's receipt of the same call is another id.
+    /// GA15: each end of a call leaves a receipt of its own, so no stage's receipt stands in for another's.
     #[test]
     fn t21_a_receipts_id_does_not_count_the_stores_commits() {
         let machine = Id::of(Purpose::new("test.gate.receipt"), &[b"a machine"]);

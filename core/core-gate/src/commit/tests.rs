@@ -170,6 +170,7 @@ fn request(call: &str, input: &[u8]) -> CallReq {
 // GA-1
 // ---------------------------------------------------------------------------------------------
 
+/// GA1 (a Store effect lands with its receipt, in one commit) and GA11 (the receipt keeps ids and no content).
 #[test]
 fn ga_1_a_landed_act_has_its_receipt_in_the_same_commit() {
     let mut g = gate();
@@ -194,6 +195,7 @@ fn ga_1_a_landed_act_has_its_receipt_in_the_same_commit() {
     assert_eq!(g.writer.last_proof().map(|p| p.seq()), Some(done.committed.seq));
 }
 
+/// GA1: a refusal has a receipt of its own, and nothing the act asked for is applied.
 #[test]
 fn ga_1_a_refused_act_has_a_receipt_and_none_of_its_rows() {
     let mut g = gate();
@@ -307,6 +309,7 @@ fn ga_3_the_key_of_a_call_and_its_three_cases() {
 // GA-6
 // ---------------------------------------------------------------------------------------------
 
+/// GA6: a write whose expectations no longer match the store is refused whole; no part of it is applied or merged.
 #[test]
 fn ga_6_a_stale_batch_lands_nothing_not_even_the_receipt_of_applied() {
     let mut g = gate();
@@ -423,6 +426,7 @@ fn a_pack_writing_grant_grant_is_refused() {
     assert_eq!(refusal.word, gate_words::NOT_YOUR_TABLE);
 }
 
+/// GA21, its first half: the door classes a batch by what it does, whatever its verb declared.
 #[test]
 fn a_read_that_writes_is_refused() {
     let t = tables();
@@ -629,6 +633,8 @@ fn give_read(holder: Holder) -> (Name, Vec<u8>) {
     (core_grant::fold::act_kinds::GIVE, core_grant::fold::payload(&g))
 }
 
+/// A chain made in one plan counts whole. GA2 at its end: inside the committing write the door looks the Grants of
+/// the act up again in the folded state, and a write under a Grant that has ended is refused with nothing landed.
 #[test]
 fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_them() {
     let mut g = rooted();
@@ -666,6 +672,14 @@ fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_t
     assert!(g.folded.people.is_in(&p2), "the admission counts");
     assert_eq!(g.folded.grant.grant(&given).map(|(_, s)| s), Some(core_grant::GrantState::Ended), "the give counted, then its take-back");
     assert_eq!(g.folded.store_seq, g.seq());
+
+    // GA2: a write that runs under the Grant just taken back is refused at the door, and nothing of it lands.
+    let mut late = plan("late", ReceiptEnd::Applied, Batch::new().put(note("late", "under an ended Grant")));
+    late.header.under = vec![given.0];
+    let seq = g.seq();
+    let refusal = commit_at(&mut g, late, times(51)).expect_err("the Grant has ended");
+    assert_eq!(refusal.word, gate_words::POWER_ENDED);
+    assert_eq!(g.seq(), seq, "nothing landed");
 }
 
 #[test]
