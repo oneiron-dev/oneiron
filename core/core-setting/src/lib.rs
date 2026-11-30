@@ -17,6 +17,8 @@
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
 //!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
 //!   [`relaxation`], the pure classification);
+//! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
+//!   [`fitted_value`]);
 //! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
 //!   ([`propose_default`], [`accept_proposed`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
@@ -29,6 +31,7 @@
 
 mod change;
 mod compare;
+mod fit;
 mod key;
 mod mark;
 mod pack_default;
@@ -45,6 +48,7 @@ pub use core_decls::setting::{
     Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, SetBy, Sync, Value, ValueType,
     WorkBound,
 };
+pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
 pub use mark::{
     ACT_MOVE_MARK, Caller, MarkMove, MarkRow, MayChange, OwnerGrant, RelaxedRisky, SettingFold, SettingHanded, mark_row_key,
@@ -84,6 +88,9 @@ pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
 /// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
 pub const TABLE_MARK: Name = Name::new("setting.mark");
 pub const KIND_MARK: Name = Name::new("setting.mark");
+/// The table of the values fitted from runs, one row per slot (a cache of Learning's fit).
+pub const TABLE_FIT: Name = Name::new("setting.fit");
+pub const KIND_FIT: Name = Name::new("setting.fit");
 /// The table of the defaults packs propose, one row per key and pack, kept until accepted.
 pub const TABLE_PROPOSED: Name = Name::new("setting.proposed");
 pub const KIND_PROPOSED: Name = Name::new("setting.proposed");
@@ -123,6 +130,8 @@ pub fn kinds() -> Vec<KindDecl> {
         accepted,
         mark,
         proposed,
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_FIT, TABLE_FIT, Shape::Table) }
+            .stays_on_one_machine("a cache: each machine fits a value from the runs it holds"),
     ]
 }
 

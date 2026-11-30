@@ -972,6 +972,26 @@ fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_cl
     assert_eq!(moved.unwrap_err().word, words::PROPOSAL_MOVED);
 }
 
+/// A value fitted from runs (old FIX 6038): a project's fit is its own and never the vault's; a fit with no runs is no
+/// fit; a fit never widens what the rows allow; a key with no order uses its fit at the fit's own slot.
+#[test]
+fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
+    let (store, mut w, keys) = opened();
+    let in_a = SlotId { key: CAP, place: project("a") };
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(4), 3).unwrap(), "a fit in project a");
+    let reader = at(&[(0, "a")]);
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(4));
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, Value::Int(10), "never the vault's");
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(50), 3).unwrap(), "a wider fit");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10), "a fit never widens");
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a, Value::Int(1), 0).unwrap(), "no runs of its own");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10));
+    let model = SlotId { key: MODEL, place: SettingPlace::Vault };
+    apply(&mut w, record_fit(&store.snapshot(), &keys, model, text("small"), 2).unwrap(), "a fit with no order");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, text("small"));
+    assert_eq!(record_fit(&store.snapshot(), &keys, SlotId { key: CAP, place: SettingPlace::Vault }, text("x"), 1).unwrap_err().word, words::WRONG_TYPE);
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");
