@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/authority/slip_pairing/ @ fc850abbb26
 //! Pairing: how a computer joins (table 1.9, row "pair"; step 2, 4.5 "A machine that joins later").
 //!
 //! 1. On the owner's yes, a machine that is in shows a link: [`show_link`] writes the waiting row on
@@ -213,7 +214,7 @@ pub fn show_link(
 pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPin) -> Option<PairingAnswer> {
     let public = keystore.public(key)?;
     let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public);
-    let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &message)?;
+    let (_, possession) = crate::signature::sign_statement(keystore, key, PURPOSE_PAIRING_POSSESSION, &message)?;
     Some(PairingAnswer { link: offer.link, key: public, possession })
 }
 

@@ -41,6 +41,7 @@ pub mod pairing;
 pub mod removal;
 pub mod rows;
 pub mod settings;
+pub mod signature;
 
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub use pairing::{
     PairingLinkId, Redeemed, TemporaryUse,
 };
 pub use removal::{grants_ended_by_removal, job_end_drafts, removal_plan};
+pub use signature::{check_statement, sign_statement};
 pub use settings::{
     HomeCandidate, KEY_HOME_PICK, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, home_candidate,
     residence_draft, residence_from_setting, residence_within_grant,
@@ -568,6 +570,8 @@ pub mod words {
     pub const NOT_ITS_JOB: Name = Name::new("machine.not_its_job");
     /// The rooting signs the profile of the name the one machine already has (card T26, MA-6).
     pub const NOT_THE_ONE_MACHINE: Name = Name::new("machine.not_the_one_machine");
+    /// A statement's signature is not the named machine's.
+    pub const BAD_SIGNATURE: Name = Name::new("machine.bad_signature");
     /// The home machine keeps everything: its level is the full copy until the home is moved.
     pub const HOME_KEEPS_EVERYTHING: Name = Name::new("machine.home_keeps_everything");
 
@@ -578,6 +582,7 @@ pub mod words {
         GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
         SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
         NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
+        BAD_SIGNATURE,
     ];
 }
 

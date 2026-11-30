@@ -179,3 +179,22 @@ fn the_home_pick_is_the_risky_setting_and_the_picked_home_keeps_everything() {
     assert_eq!(word(lower), words::HOME_KEEPS_EVERYTHING);
     residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::FullCopy, Moment(1)).unwrap();
 }
+
+#[test]
+fn a_machines_statement_is_signed_and_checked_through_one_key_path() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let receipt = core_base::fingerprint::Purpose::new("test.machine.receipt");
+    let (named, signature) = sign_statement(&w.ks, &laptop_key, receipt, b"the job ended").unwrap();
+    assert_eq!(named, laptop, "the signer's name is its key's: a statement cannot name another machine");
+    check_statement(&w.part, &laptop, receipt, b"the job ended", &signature).unwrap();
+    // Another statement, another purpose, another machine: each fails against the record's key.
+    assert_eq!(word(check_statement(&w.part, &laptop, receipt, b"the job failed", &signature)), words::BAD_SIGNATURE);
+    assert_eq!(word(check_statement(&w.part, &laptop, PURPOSE_PAIRING_POSSESSION, b"the job ended", &signature)), words::BAD_SIGNATURE);
+    assert_eq!(word(check_statement(&w.part, &w.home, receipt, b"the job ended", &signature)), words::BAD_SIGNATURE);
+    assert_eq!(word(check_statement(&w.part, &MachineId::of(&[b"nobody"]), receipt, b"the job ended", &signature)), words::UNKNOWN_MACHINE);
+    // Checked against the part as it is now: a removed machine states nothing.
+    let end = w.sign_next(&w.owner_key.clone(), removal(laptop, RemovalReason::ByOwner));
+    w.fold(&end, PLAIN).unwrap();
+    assert_eq!(word(check_statement(&w.part, &laptop, receipt, b"the job ended", &signature)), words::REMOVED);
+}
