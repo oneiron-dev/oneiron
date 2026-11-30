@@ -210,6 +210,43 @@ impl ScopeValue {
     }
 }
 
+/// The reader's scope as a pack's body holds it: sealed. The Gate makes the reader once for each call from proved
+/// facts, and the notion that judges readers (Memory) seals it into this value (design chapter 2, "one moment's
+/// view ... the reader's scope comes with it, sealed"). A body can hold it, copy it and hand it back; it cannot
+/// read a sight out of it and cannot make one that reads.
+///
+/// It is opaque here: the value inside is of a type of the sealing notion that no pack can name, so
+/// [`ReaderScope::holding`] in a pack's hand makes only a value that the sealing notion opens as nothing.
+// CHOICE[T13]: the sealed scope is a box here, opened only by the notion that sealed it; a pack reaches every public item of this crate, so a constructor that takes a `ScopeValue` could not stand here.
+#[derive(Clone)]
+pub struct ReaderScope(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+impl ReaderScope {
+    /// Seals `inside`. For the notion that judges readers, with a type of its own.
+    pub fn holding<T: std::any::Any + Send + Sync>(inside: T) -> ReaderScope {
+        ReaderScope(std::sync::Arc::new(inside))
+    }
+    /// What is inside, for a caller that can name its type; `None` for every other.
+    pub fn held<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+/// A sealed scope prints as nothing: a body that formats it learns no sight of its reader.
+impl std::fmt::Debug for ReaderScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReaderScope(sealed)")
+    }
+}
+
+/// Two sealed scopes are equal when they are one sealing (a value and its copies).
+impl PartialEq for ReaderScope {
+    fn eq(&self, other: &ReaderScope) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ReaderScope {}
+
 /// The sensitivity bands a row carries and a [`Sight::floor`] is compared with: a sight shows a
 /// row when the row's band is at or below the floor, so the stricter of two floors is the lower.
 /// Values from the accepted rule [doc, DEC-0006 `#unstamped-claims`; code
@@ -254,6 +291,19 @@ mod tests {
         let stored = crate::form::encode(&late).unwrap();
         assert_eq!(crate::form::decode::<ScopeValue>(&stored), Ok(late.clone()));
         assert_eq!(postcard::from_bytes::<ScopeValue>(&postcard::to_allocvec(&late).unwrap()), Ok(late));
+    }
+
+    #[test]
+    fn t13_a_sealed_scope_opens_only_for_the_type_that_sealed_it_and_prints_as_nothing() {
+        struct OfTheSealingNotion(ScopeValue);
+        let value = ScopeValue { reader: id("reader"), at: Moment(100), sights: Vec::new() };
+        let sealed = ReaderScope::holding(OfTheSealingNotion(value.clone()));
+        assert_eq!(sealed.held::<OfTheSealingNotion>().map(|s| &s.0), Some(&value), "the sealing notion reads what it sealed");
+        assert!(sealed.held::<ScopeValue>().is_none(), "a caller that cannot name the sealing type reads nothing");
+        assert!(ReaderScope::holding(value.clone()).held::<OfTheSealingNotion>().is_none(), "a value a pack made opens as nothing");
+        assert_eq!(format!("{sealed:?}"), "ReaderScope(sealed)");
+        assert_eq!(sealed.clone(), sealed, "a copy is the same sealing");
+        assert_ne!(ReaderScope::holding(OfTheSealingNotion(value)), sealed, "a second sealing is another value");
     }
 
     #[test]

@@ -25,8 +25,11 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
-    if !matches!(presence(view, key), Some(PresenceState::Shown | PresenceState::Sealed)) {
-        return false;
+    match presence(view, key) {
+        Some(PresenceState::Shown) => {}
+        // A seal does not lift an archive mark: a sealed row that is archived stays out of every read.
+        Some(PresenceState::Sealed) if !crate::marks::is_archived(view, key) => {}
+        _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
     admits(scope, row, level, &lineage_held(view, key))
@@ -43,13 +46,40 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// (0: no cut). The narrowing comes first; the cut after it.
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
 pub fn read_rows(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
-    let seen = view
+    read_page(view, scope, table, filter, None, limit).0
+}
+
+/// Where a paged read stands: the table, and the key of the last row given. The one cursor of
+/// Memory's reads. It names a row its reader was shown and nothing else, and a caller hands it
+/// back as it got it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    table: Name,
+    after: Vec<u8>,
+}
+
+/// One page of [`read_rows`]: at most `limit` rows (0: no cut) after `after` (`None`: from the
+/// start), and the cursor of the next page when this reader has a further row. The narrowing comes
+/// before the cut: a page is never short because of rows the reader may not see, and no cursor
+/// names such a row. A cursor of another table gives an empty page.
+pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter, after: Option<&Cursor>, limit: usize) -> (Vec<Seen>, Option<Cursor>) {
+    if after.is_some_and(|cursor| cursor.table != *table) {
+        return (Vec::new(), None);
+    }
+    let cut = if limit == 0 { usize::MAX } else { limit };
+    let mut seen: Vec<Seen> = view
         .scan(table, b"")
         .into_iter()
+        .filter(|(k, _)| after.is_none_or(|cursor| k.as_slice() > cursor.after.as_slice()))
         .map(|(k, row)| (RowKey::new(table.clone(), k), row))
         .filter(|(key, row)| filter.selects(row) && shows(view, scope, key, row))
-        .map(|(key, row)| Seen { key, row });
-    if limit == 0 { seen.collect() } else { seen.take(limit).collect() }
+        .map(|(key, row)| Seen { key, row })
+        .take(cut.saturating_add(1))
+        .collect();
+    let more = seen.len() > cut;
+    seen.truncate(cut);
+    let next = seen.last().filter(|_| more).map(|last| Cursor { table: table.clone(), after: last.key.key.clone() });
+    (seen, next)
 }
 
 /// How many rows of a table the filter selects and the reader may see.
@@ -108,6 +138,50 @@ pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> V
             Some((ClaimId(id), row.body::<ClaimBody>()?))
         })
         .collect()
+}
+
+/// The claims about an entity that the vault believed at `at`, through the reader's scope: belief
+/// over time. The instant asked is capped at the trusted present, the moment the reader's scope was
+/// made (`scope.at`): a claim believed only from a later moment is not given as believed, whatever
+/// instant a caller names. Replaced and withdrawn claims are given for the instants they stood at.
+pub fn believed_about(view: &dyn View, scope: &ScopeValue, subject: EntityId, at: core_rows::scope::Moment) -> Vec<(ClaimId, ClaimBody)> {
+    let at = at.min(scope.at);
+    claims_about(view, scope, subject).into_iter().filter(|(_, claim)| claim.believed_at(at)).collect()
+}
+
+/// How the chain of replacements that starts at a claim ends for a reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEnd {
+    /// The last claim of the chain names no successor and none names it.
+    Last,
+    /// A claim names a successor that the reader is given no claim for: the chain is broken there.
+    Broken,
+    /// Two claims replace the same one (two machines replaced it apart), or the links run in a
+    /// circle: which claim stands is not decided by the links.
+    Ambiguous,
+}
+
+/// The chain of replacements from one claim on, through the reader's scope: the claims in order,
+/// the first included, and how the chain ends. A broken or ambiguous chain is reported, never
+/// walked past: the claims given are those up to the fault.
+pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: ClaimId) -> (Vec<ClaimId>, ChainEnd) {
+    let claims: std::collections::BTreeMap<ClaimId, ClaimBody> = claims_about(view, scope, subject).into_iter().collect();
+    let mut chain = Vec::new();
+    let mut at = from;
+    loop {
+        let Some(claim) = claims.get(&at) else { return (chain, ChainEnd::Broken) };
+        if chain.contains(&at) {
+            return (chain, ChainEnd::Ambiguous);
+        }
+        chain.push(at);
+        let mut next: Vec<ClaimId> = claims.iter().filter(|(_, c)| c.supersedes == Some(at)).map(|(id, _)| *id).collect();
+        next.extend(claim.replaced_by.filter(|named| !next.contains(named)));
+        match next.as_slice() {
+            [] => return (chain, ChainEnd::Last),
+            [one] => at = *one,
+            _ => return (chain, ChainEnd::Ambiguous),
+        }
+    }
 }
 
 /// The text document of an entity, through the reader's scope: shown only when the entity is,

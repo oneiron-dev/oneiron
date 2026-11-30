@@ -176,13 +176,18 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
             None => SourceMark::Unknown,
         };
         out.add(key.clone(), mark);
-        if let Some(theirs) = lineage_of(view, key) {
-            for (k, m) in theirs.sources {
-                out.add(k, m);
+        match lineage_held(view, key) {
+            Held::Ground => {}
+            Held::Lineage(theirs) => {
+                for (k, m) in theirs.sources {
+                    out.add(k, m);
+                }
+                if let Some(c) = theirs.sealed {
+                    out.seal(c);
+                }
             }
-            if let Some(c) = theirs.sealed {
-                out.seal(c);
-            }
+            // A source whose own lineage does not read is unproved, and so is what is built on it.
+            Held::Unreadable => out.add(key.clone(), SourceMark::Unknown),
         }
     }
     Ok(out)
@@ -232,7 +237,14 @@ pub(crate) fn reader_admits(scope: &ScopeValue, place: Place, written: Moment, l
 pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
     let (level, sources) = match lineage {
         Held::Ground => (level, Sources::Proved(Vec::new())),
-        Held::Lineage(l) => (if l.sealed.is_some() { level::SEALED } else { level }, proved(l.sources.values())),
+        Held::Lineage(l) => match l.sealed {
+            None => (level, proved(l.sources.values())),
+            // Sealed by a redaction: the source is still there, and the Owner opens the row.
+            Some(SealCause::SourceRedacted) => (level::SEALED, proved(l.sources.values())),
+            // Sealed because a source was erased or dropped by retention: the source is gone, so what the row
+            // says of it is proved by nothing, whatever marks the lineage carried when it arrived.
+            Some(SealCause::SourceErased | SealCause::SourceDropped) => (level::SEALED, Sources::Unproved),
+        },
         Held::Unreadable => (level, Sources::Unproved),
     };
     reader_admits(scope, row.place, row.stamp.when, level, sources)
@@ -385,3 +397,6 @@ pub fn seal_arrival(view: &dyn View, carried: &Lineage) -> Lineage {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

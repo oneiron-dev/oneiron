@@ -66,6 +66,17 @@ pub fn owe_vectors_again(view: &dyn View) -> Batch {
     view.scan(&TABLE_TEXT, b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.owe(super::WORK_VECTOR, key))
 }
 
+/// How many rows with a text entry have no vector of `space` yet: what is left of the backfill
+/// after a change of embedding space ([`owe_vectors_again`]). The host serves a new space, by
+/// naming it in its queries, only when this is 0: until then a search in the new space would miss
+/// the rows not yet filled, and a search in the old space still finds the vectors not yet replaced.
+pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
+    view.scan(&TABLE_TEXT, b"")
+        .into_iter()
+        .filter(|(key, _)| view.get(&vector_key(key)).and_then(|row| row.body::<VectorEntry>()).is_none_or(|have| have.space != space))
+        .count()
+}
+
 /// The key of a row's text entry.
 pub fn text_key(row: &[u8]) -> RowKey {
     RowKey::new(TABLE_TEXT, row)
@@ -118,24 +129,28 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     VectorFill::Filled(batch)
 }
 
-// TRIAL[memory-index-3]: an exact scan by cosine, not today's graph kernel (src/hnsw/), which cannot give the hits as if a hidden row did not exist.
-/// Adds the cosine similarity to `wanted` of every admitted vector of `tables`, where it is above
-/// zero, to `scores`. Each row's similarity depends on its own vector alone.
+// TRIAL[memory-index-3]: an exact scan by cosine, not the old graph kernel (`crates/oneiron/src/hnsw/`), which is one graph for every reader and so cannot give the hits as if a hidden row did not exist.
+/// Adds the cosine similarity to `wanted` of every admitted vector of `tables` that was made in
+/// `space`, where it is above zero, to `scores`. Each row's similarity depends on its own vector
+/// alone; a vector of another embedding space is never compared (two models' numbers share no
+/// meaning, whatever their length).
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
     tables: &BTreeSet<Name>,
     wanted: &[f32],
+    space: Id,
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
+    // The one cosine of the workspace, prepared once for the query (`leaf_analyzer::distance`); a
+    // vector of another length is as far as can be, and a similarity that is no number is above nothing.
+    let prepared = leaf_analyzer::distance::PreparedCosine::new(wanted);
     for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
         let Some(entry) = row.body::<VectorEntry>() else { continue };
-        if !narrowing.admits(&entry.of) {
+        if entry.space != space || !narrowing.admits(view, &entry.of) {
             continue;
         }
-        // The one cosine of the workspace (`leaf_analyzer::distance`); vectors of another length give 0, and
-        // a similarity that is no number is above nothing.
-        let similarity = f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector));
+        let similarity = f64::from(1.0 - prepared.distance(&entry.vector));
         if similarity > 0.0 {
             *scores.entry(entry.of.row).or_default() += similarity;
         }

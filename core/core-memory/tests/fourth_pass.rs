@@ -29,7 +29,7 @@ struct Vault {
 }
 
 fn stamp(at: Moment) -> Stamp {
-    Stamp { who: id("ana"), when: at, basis: id("act"), machine: id("this") }
+    Stamp { who: id("writer-a"), when: at, basis: id("act"), machine: id("this") }
 }
 
 impl Vault {
@@ -73,7 +73,7 @@ fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("ana"), class: WriterClass::Human }, at: Moment(at) }
+    WriteContext { writer: Writer { id: id("writer-a"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
@@ -130,8 +130,8 @@ fn three_stores() -> Vec<(Vault, RowKey)> {
     out.push((a, r));
     for deleted_first in [false, true] {
         let mut b = Vault::new();
-        let e = entity(&mut b, 10, "Ana");
-        let f = entity(&mut b, 11, "Ben");
+        let e = entity(&mut b, 10, "Alder");
+        let f = entity(&mut b, 11, "Birch");
         let new = NewClaim {
             subject: e,
             predicate: Name::new("test.lives_in"),
@@ -146,7 +146,7 @@ fn three_stores() -> Vec<(Vault, RowKey)> {
         };
         let (_, cb) = state_claim(&b.view(), &kind(shapes::KIND_CLAIM), &human(12), new).unwrap();
         b.apply(12, cb);
-        let change = DocumentChange { offset: 0, remove: 0, insert: "notes of ana".into(), source: Source::UserStated, written_from: vec![] };
+        let change = DocumentChange { offset: 0, remove: 0, insert: "notes of alder".into(), source: Source::UserStated, written_from: vec![] };
         let eb = edit_document(&b.view(), &note_kind(), &human(13), e, change).unwrap();
         b.apply(13, eb);
         let edge = NewEdge { from: e, to: f, relation: Name::new("test.knows"), weight: 1.0, place: whole(), level: 0, written_from: vec![] };
@@ -283,10 +283,10 @@ fn arriving_redaction(marked: &RowKey, at: u64) -> (RowKey, Row) {
 #[test]
 fn me_13_a_redaction_that_arrives_seals_what_was_derived_here_in_the_same_batch() {
     let mut v = Vault::new();
-    let r = record(&mut v, &human(10), whole(), "the memo of ana", vec![], "act-10/1");
-    let d = record(&mut v, &agent(11), whole(), "a summary quoting ana", vec![r.clone()], "act-11/1");
-    let d2 = record(&mut v, &agent(12), whole(), "a digest quoting ana again", vec![d.clone()], "act-12/1");
-    let other = record(&mut v, &human(13), whole(), "an unrelated note on ana", vec![], "act-13/1");
+    let r = record(&mut v, &human(10), whole(), "the memo of alder", vec![], "act-10/1");
+    let d = record(&mut v, &agent(11), whole(), "a summary quoting alder", vec![r.clone()], "act-11/1");
+    let d2 = record(&mut v, &agent(12), whole(), "a digest quoting alder again", vec![d.clone()], "act-12/1");
+    let other = record(&mut v, &human(13), whole(), "an unrelated note on alder", vec![], "act-13/1");
     let (mk, mrow) = arriving_redaction(&r, 20);
     let a = redaction_arrived(&v.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
     assert_eq!(a.sealed.iter().collect::<BTreeSet<_>>(), BTreeSet::from([&d, &d2]), "this machine's own reach, at any depth");
@@ -384,12 +384,12 @@ fn gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_e
         record(&mut v, &human(10), project("p"), "an old letter about the river", vec![], "act-10/1");
         record(&mut v, &human(60), project("p"), "a later letter about the mill", vec![], "act-60/1");
         let snap = v.view();
-        let (ana, ana_sees) = writer("ana", 50);
-        let (ben, ben_sees) = writer("ben", 80);
+        let (alder, ana_sees) = writer("writer-a", 50);
+        let (birch, ben_sees) = writer("writer-b", 80);
         let ana_view = Narrowed { inner: &snap, scope: ana_sees.clone() };
         let ben_view = Narrowed { inner: &snap, scope: ben_sees.clone() };
-        let ana_put = put_for(&ana_view, &ana, "ana writes of the river", "act-100/ana");
-        let ben_put = put_for(&ben_view, &ben, "ben writes of the mill", "act-100/ben");
+        let ana_put = put_for(&ana_view, &alder, "alder writes of the river", "act-100/alder");
+        let ben_put = put_for(&ben_view, &birch, "birch writes of the mill", "act-100/birch");
         // Neither expects a row its view hides: no refusal can tell it that a hidden row exists.
         for (put, view) in [(&ana_put, &ana_view), (&ben_put, &ben_view)] {
             assert!(put.expects.iter().all(|e| view.get(&e.key) == snap.get(&e.key)), "an expectation on a hidden row");
@@ -541,18 +541,18 @@ fn a_sealed_row_is_opened_by_the_owner_alone_and_a_lineage_that_cannot_be_read_a
 #[test]
 fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_are_found_and_counted() {
     let texts = [("the river rose", "act-100/1"), ("the river fell", "act-100/2"), ("the river froze", "act-101/1"), ("the river thawed again", "act-102/1")];
-    let (ana, _) = writer("ana", 0);
+    let (alder, _) = writer("writer-a", 0);
     let mut v = Vault::new();
     let snap = v.view();
-    v.apply(100, put_for(&snap, &ana, texts[0].0, texts[0].1).and(put_for(&snap, &ana, texts[1].0, texts[1].1)));
+    v.apply(100, put_for(&snap, &alder, texts[0].0, texts[0].1).and(put_for(&snap, &alder, texts[1].0, texts[1].1)));
     let mut one_by_one = Vault::new();
     for (text, origin) in &texts[..2] {
-        let b = put_for(&one_by_one.view(), &ana, text, origin);
+        let b = put_for(&one_by_one.view(), &alder, text, origin);
         one_by_one.apply(100, b);
     }
     for vault in [&mut v, &mut one_by_one] {
         for (text, origin) in &texts[2..] {
-            let b = put_for(&vault.view(), &ana, text, origin);
+            let b = put_for(&vault.view(), &alder, text, origin);
             vault.apply(100, b);
         }
     }

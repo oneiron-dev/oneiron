@@ -441,7 +441,7 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SearchQuery = args(&search_decl(), cx, input)?;
-    let query = Query { words: a.words, vector: a.vector, tables: a.tables, limit: limit(a.limit) };
+    let query = Query { words: a.words, vector: a.vector, vector_space: None, tables: a.tables, limit: limit(a.limit) };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &reader_scope(cx), &query)
         .into_iter()
         .map(|f| SearchHit { key: f.hit.row, score: f.hit.score, row: f.row })

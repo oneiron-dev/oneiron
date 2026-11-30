@@ -36,6 +36,7 @@
 mod graph;
 mod upkeep;
 mod vector;
+pub mod vector_graph;
 mod words;
 
 #[cfg(test)]
@@ -43,10 +44,10 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
 pub use upkeep::{RowEntries, Upkeep};
-pub use vector::{PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_fill, vector_key};
+pub use vector::{PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_fill, vector_key, vectors_owed_in};
 pub use words::{
-    BM25_B, BM25_K1, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, document_key, partition_key, partition_key_of,
-    posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
+    BM25_B, BM25_K1, ByChannel, CHANNELS, ChannelRule, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, channel_terms,
+    document_key, partition_key, partition_key_of, posting_key, sources_id, term_id, tokenise, counts_in,
 };
 
 use crate::stored::Body;
@@ -56,7 +57,7 @@ use core_rows::scope::{Moment, Place};
 use core_scope::ScopeValue;
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
 use core_rows::store::{Batch, Indexed, RowKey, View};
-use crate::lineage::{SourceMark, canonical_marks, proved, reader_admits};
+use crate::lineage::{Held, SourceMark, canonical_marks, lineage_held, proved, reader_admits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -248,7 +249,7 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         words::score(view, narrowing, &tables, text, &mut scores);
     }
     if let Some(wanted) = &query.vector {
-        vector::score(view, narrowing, &tables, wanted, &mut scores);
+        vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), &mut scores);
     }
     let mut hits: Vec<Hit> = scores
         .into_iter()
@@ -281,9 +282,13 @@ pub(crate) enum Narrowing<'a> {
 }
 
 impl Narrowing<'_> {
-    pub(crate) fn admits(&self, of: &IndexedRow) -> bool {
+    /// True when an entry of the indexed row `of` may be scored, counted or walked for this reader:
+    /// by the marks the entry was written with, and by the row's lineage as it stands NOW. An entry
+    /// keeps the marks of its write; a lineage that stopped reading after it leaves the row's sources
+    /// unproved, and the scoped read admits no one to such a row, so no entry of it counts either.
+    pub(crate) fn admits(&self, view: &dyn View, of: &IndexedRow) -> bool {
         match self {
-            Narrowing::Scope(scope) => of.admitted(scope),
+            Narrowing::Scope(scope) => of.admitted(scope) && !matches!(lineage_held(view, &of.row), Held::Unreadable),
             Narrowing::View => true,
         }
     }

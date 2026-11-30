@@ -10,6 +10,9 @@ use core_scope::Sight;
 use core_rows::store::{Change, Committed, Op, Row, Stamp, words as store_words};
 use core_store::{Snapshot, Store, WriteHandle};
 
+/// The kernels' rules ported from the old engine: the word score over channels, the space of a vector.
+mod kernel;
+
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
 const LETTER: Name = Name::new("test.letter");
@@ -200,6 +203,7 @@ fn a_reader_who_may_not_see_a_row_gets_the_hits_and_scores_as_if_it_did_not_exis
     let query = Query {
         words: Some("river mill north".to_string()),
         vector: Letters.embed("river mill"),
+        vector_space: None,
         tables: Vec::new(),
         limit: 10,
     };
@@ -249,7 +253,7 @@ fn entries_for_twice_for_a_changed_row_leaves_one_set_of_entries() {
 
     let postings: Vec<Posting> = view.scan(&TABLE_POSTING, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
     assert_eq!(postings.len(), 1);
-    assert_eq!((postings[0].frequency, postings[0].length, postings[0].of.place), (1, 1, room("b")));
+    assert_eq!((postings[0].frequency[0], postings[0].length[0], postings[0].of.place), (1, 1, room("b")), "counted in the surface channel");
     assert_eq!(view.scan(&TABLE_DOCUMENT, &[]).len(), 1);
     assert!(view.scan(&TABLE_COUNT, &[]).is_empty(), "no shared count row is written (fourth pass)");
     let counts = counts_in(&view, &BTreeSet::new());
@@ -365,8 +369,13 @@ fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     assert_eq!(first[0].0, id("n1"), "the seed holds the most");
     let rank = |n: &str| first.iter().position(|(x, _)| *x == id(n)).unwrap();
     assert!(rank("n4") < rank("n2"), "the heavier edge carries more");
-    let whole: f32 = first.iter().map(|(_, m)| m).sum();
-    assert!((whole - 1.0).abs() < 1e-4, "the walk keeps its mass");
+    // The condition changed with the port of the old engine's round maths (`crates/oneiron/src/ppr/walk.rs`): a
+    // node's weight is the mass that reached it over all rounds, so the weights no longer sum to the start's 1.
+    assert!(first[0].1 >= 1.0 && first.iter().all(|(_, m)| m.is_finite() && *m > 0.0), "the seed keeps its start, and every weight is a positive number");
+    let one_round = graph_walk(&view, &sees_all(), &[id("n1")], 1);
+    let weight = |n: &str| one_round.iter().find(|(x, _)| *x == id(n)).map(|(_, m)| *m).unwrap();
+    assert!((weight("n4") - 0.85 * 0.75).abs() < 1e-6 && (weight("n2") - 0.85 * 0.25).abs() < 1e-6, "one round sends 1 - RESTART along the edges, by weight");
+    assert!((weight("n1") - 1.15).abs() < 1e-6, "and RESTART of the round's mass back to the seed, on top of its start");
     assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
     assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");
@@ -487,6 +496,7 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
     let q = |words: &str, tables: &[Name], limit: usize| Query {
         words: Some(words.to_string()),
         vector: None,
+        vector_space: None,
         tables: tables.to_vec(),
         limit,
     };
@@ -507,8 +517,8 @@ fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
     // Memory's analyzer): a word with an apostrophe inside stays one term, as in the old engine's index.
     assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river's", "mill", "2", "ärger"]);
     assert!(tokenise(" ,.; ").is_empty());
-    let f = term_frequencies("a b a");
-    assert_eq!((f["a"], f["b"]), (2, 1));
+    let f = channel_terms("a b a").0;
+    assert_eq!((f["a"][0], f["b"][0]), (2, 1), "how often a term stands in the surface channel");
 }
 
 #[test]
@@ -561,7 +571,7 @@ fn a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_c
         (&from_100, derived(seen(room("a"), 50, 0))),
         (&from_100, derived(seen(room("z"), 120, 0))),
     ];
-    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), tables: Vec::new(), limit: 10 };
+    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), vector_space: None, tables: Vec::new(), limit: 10 };
     let build = |extra: Option<&IndexDoc>| {
         let (store, mut w) = Store::open_in_memory();
         for x in visible.iter().chain(extra) {

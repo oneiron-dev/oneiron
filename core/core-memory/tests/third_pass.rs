@@ -27,7 +27,7 @@ struct Vault {
 }
 
 fn stamp(at: Moment) -> Stamp {
-    Stamp { who: id("ana"), when: at, basis: id("act"), machine: id("this") }
+    Stamp { who: id("alder"), when: at, basis: id("act"), machine: id("this") }
 }
 
 impl Vault {
@@ -83,7 +83,7 @@ fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("ana"), class: WriterClass::Human }, at: Moment(at) }
+    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
@@ -240,14 +240,14 @@ fn first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_come
 #[test]
 fn first_proof_parts_written_here_go_with_an_entity_erase_that_arrives_and_late_parts_are_refused() {
     let mut b = Vault::new();
-    let e = entity(&mut b, &human(10), whole(), "Ana");
-    let f = entity(&mut b, &human(11), whole(), "Ben");
+    let e = entity(&mut b, &human(10), whole(), "Alder");
+    let f = entity(&mut b, &human(11), whole(), "Birch");
     let c = claim(&mut b, &human(12), new_claim(e, "test.lives_in", "Kyoto", "act-12/1"));
-    let x = edit(&mut b, &human(13), e, "notes of ana");
+    let x = edit(&mut b, &human(13), e, "notes of alder");
     let g = edge(&mut b, &human(14), e, f);
     assert!(has_entries(&b.view(), &entity_key(e)) && has_entries(&b.view(), &c) && has_entries(&b.view(), &g));
 
-    // A's erase of Ana names Ana alone; the claim, the edit and the edge were written here.
+    // A's erase of Alder names Alder alone; the claim, the edit and the edge were written here.
     let ek = entity_key(e);
     let (mk, mrow) = arriving_erase(&ek, &ek, PresenceState::ErasedCompleteOnMachine, erase_case_of(&[&ek]), 20);
     let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
@@ -261,7 +261,7 @@ fn first_proof_parts_written_here_go_with_an_entity_erase_that_arrives_and_late_
     assert!(has_entries(&view, &entity_key(f)));
 
     // Parts made on another machine before the erase, never here, so with no mark of their own.
-    let late_edit = document_key(e, 7, id("ben"));
+    let late_edit = document_key(e, 7, id("birch"));
     let late_claim = claim_key(e, claim_id(e, &Name::new("test.age"), b"act-99/1"));
     let late_edge = edge_key(f, e, &Name::new("test.knows"));
     for late in [&late_edit, &late_claim, &late_edge] {
@@ -305,8 +305,8 @@ fn a_mark_the_caller_lands_is_not_written_again_by_memorys_batch() {
 #[test]
 fn me_4_me_9_me_10_a_delete_that_arrives_takes_the_parts_written_here_once() {
     let mut b = Vault::new();
-    let e = entity(&mut b, &human(10), whole(), "Ana");
-    let f = entity(&mut b, &human(11), whole(), "Ben");
+    let e = entity(&mut b, &human(10), whole(), "Alder");
+    let f = entity(&mut b, &human(11), whole(), "Birch");
     let c = claim(&mut b, &human(12), new_claim(e, "test.lives_in", "Kyoto", "act-12/1"));
     let g = edge(&mut b, &human(13), e, f);
     let ek = entity_key(e);
@@ -325,7 +325,7 @@ fn me_4_me_9_me_10_a_delete_that_arrives_takes_the_parts_written_here_once() {
     // ME-10: the same delete again changes nothing.
     let again = delete_arrived(&view, &mk, &mrow, MarkLanding::InBatch).unwrap();
     assert!(again.batch.is_empty());
-    // ME-4 and ME-9: a late claim about Ana does not arrive, but may come back from a backup.
+    // ME-4 and ME-9: a late claim about Alder does not arrive, but may come back from a backup.
     let late = claim_key(e, claim_id(e, &Name::new("test.age"), b"act-99/1"));
     assert_eq!(admit_way_in(&view, &late, WayIn::Arrival).unwrap_err().word, w::ROW_DELETED);
     assert!(admit_way_in(&view, &late, WayIn::RestoreFromBackup).is_ok());
@@ -364,8 +364,8 @@ fn a_row_handed_in_as_a_mark_that_is_none_is_refused() {
 #[test]
 fn the_core_writes_no_content_and_a_machine_states_no_belief() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(10), whole(), "Ana");
-    let f = entity(&mut v, &human(11), whole(), "Ben");
+    let e = entity(&mut v, &human(10), whole(), "Alder");
+    let f = entity(&mut v, &human(11), whole(), "Birch");
     let rec = |source| NewRecord { place: whole(), text: "a log line".into(), fields: Default::default(), source, level: 0, written_from: vec![], origin: b"act-20/1".to_vec() };
     let refused = |r: Result<Batch, core_base::register::Refusal>| r.map(|_| ()).unwrap_err().word;
     for source in [Source::ToolOutput, Source::Imported, Source::Observed] {
@@ -401,8 +401,8 @@ fn the_core_writes_no_content_and_a_machine_states_no_belief() {
 #[test]
 fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
     let mut v = Vault::new();
-    let e = entity(&mut v, &human(10), whole(), "Ana");
-    let f = entity(&mut v, &human(11), whole(), "Ben");
+    let e = entity(&mut v, &human(10), whole(), "Alder");
+    let f = entity(&mut v, &human(11), whole(), "Birch");
     let r = record(&mut v, &human(12), whole(), "x", vec![], "act-12/1");
     let c = claim(&mut v, &human(13), new_claim(e, "test.lives_in", "Kyoto", "act-13/1"));
     let x = edit(&mut v, &human(14), e, "notes");
@@ -423,7 +423,7 @@ fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
     torn.key.push(0);
     assert_eq!(row_of_mark_key(&torn), None, "a key with a byte more fails closed");
     assert_eq!(row_of_erase_marker(b"not a row"), None);
-    assert_eq!(document_key_parts(&x), Some((e, 0, id("ana"))));
+    assert_eq!(document_key_parts(&x), Some((e, 0, id("alder"))));
     assert_eq!(entity_of_document_key(&x), Some(e));
     assert_eq!(entities_of_part(&c), vec![e]);
     assert_eq!(entities_of_part(&x), vec![e]);
@@ -435,9 +435,9 @@ fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
 #[test]
 fn level_of_reads_a_row_of_any_of_memorys_tables() {
     let mut v = Vault::new();
-    let mut body = EntityBody::new(note_kind().name, "Ana");
+    let mut body = EntityBody::new(note_kind().name, "Alder");
     body.level = 3;
-    let e = entity_id(&note_kind().name, b"act-1/Ana");
+    let e = entity_id(&note_kind().name, b"act-1/Alder");
     let b = put_entity(&v.view(), &note_kind(), &human(10), e, whole(), &body, &[]).unwrap();
     v.apply(&human(10), b);
     let x = edit(&mut v, &human(11), e, "notes");
@@ -483,8 +483,8 @@ fn index_arrived_many_counts_as_the_rows_indexed_one_commit_at_a_time() {
     }
     rows.push(record(&mut a, &agent(15), pa, "river words derived", vec![s.clone()], "act-15/1"));
     rows.push(record(&mut a, &agent(16), pa, "more river words derived", vec![s.clone()], "act-16/1"));
-    let e = entity(&mut a, &human(17), pa, "Ana");
-    let f = entity(&mut a, &human(18), pa, "Ben");
+    let e = entity(&mut a, &human(17), pa, "Alder");
+    let f = entity(&mut a, &human(18), pa, "Birch");
     rows.extend([edit(&mut a, &human(19), e, "river notes"), edit(&mut a, &human(20), e, "more "), entity_key(f)]);
     rows.push(edge(&mut a, &human(21), e, f));
     rows.push(rows[1].clone());
@@ -725,9 +725,9 @@ fn search_vault() -> (Vault, RowKey, RowKey) {
     record(&mut v, &human(12), a, "a quiet road by the mill", vec![], "act-12/1");
     let s = record(&mut v, &human(13), b, "notes from the mill in b", vec![], "act-13/1");
     let d = record(&mut v, &agent(20), a, "river river mill north mill", vec![s.clone()], "act-20/1");
-    let e = entity(&mut v, &human(21), a, "Ana");
-    let f = entity(&mut v, &human(22), a, "Ben");
-    edit(&mut v, &human(23), e, "river notes of ana");
+    let e = entity(&mut v, &human(21), a, "Alder");
+    let f = entity(&mut v, &human(22), a, "Birch");
+    edit(&mut v, &human(23), e, "river notes of alder");
     edge(&mut v, &human(24), e, f);
     claim(&mut v, &human(25), new_claim(e, "test.lives_in", "by the river mill", "act-25/1"));
     let red = record(&mut v, &human(26), a, "call the mill at 555", vec![], "act-26/1");

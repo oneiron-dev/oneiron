@@ -39,34 +39,36 @@ use core_base::register::Name;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window, level};
 use core_rows::store::{KindDecl, Row, RowKey, View};
 
-/// The reader's scope as a body holds it: sealed. The Gate makes the reader once for each call
-/// from proved facts and seals it into what the body gets (design chapter 2, "one moment's view
-/// ... the reader's scope comes with it, sealed"). A body can hand it back to Memory and can ask
-/// for less of it; it cannot make one, read one or widen one: the value has no public field and
-/// gives no sight out.
-// TRIAL[seam-1]: stands in for the sealed scope value that `ActContext` and `MemoryCalls` must carry (a seam of `core-rows`); a pack cannot name this crate, so the type moves there unchanged.
-#[derive(Clone)]
-pub struct ReaderScope(ScopeValue);
+pub use core_rows::scope::ReaderScope;
 
-/// A sealed scope prints as nothing: a body that formats it learns no sight of its reader.
-impl std::fmt::Debug for ReaderScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReaderScope(sealed)")
-    }
+/// What Memory seals into a [`ReaderScope`]: the value the Gate made, under a type no other crate can name. So a
+/// `ReaderScope` that Memory did not seal opens here as nothing, and no holder reads a sight out of one.
+struct Sealed(ScopeValue);
+
+/// The scope Memory sealed into `reader`; `None` for a value made anywhere else, which admits no row.
+fn opened(reader: &ReaderScope) -> Option<&ScopeValue> {
+    reader.held::<Sealed>().map(|sealed| &sealed.0)
 }
 
-impl ReaderScope {
-    /// Seals the value the Gate made (`core_scope::reader::reader_scope`, met with everyone the
-    /// answer reaches). Called by the Gate alone: no crate a pack may name offers it.
-    pub fn sealed(made_by_the_gate: ScopeValue) -> ReaderScope {
-        ReaderScope(made_by_the_gate)
+/// Memory's two moves on the seam's sealed scope. The Gate (which names this crate; a pack cannot) seals the
+/// reader it made from proved facts; anyone who holds a sealed scope may ask for less of it.
+pub trait ScopeSeal {
+    /// Seals the value the Gate made (`core_scope::reader::reader_scope`, met with everyone the answer reaches).
+    fn sealed(made_by_the_gate: ScopeValue) -> Self;
+    /// Less of this scope: only rows inside `place`, written at or after `from`. It is the meet of the two
+    /// (Scope's `met_into_one`), so asking for a wider place or an earlier start changes nothing.
+    fn less(&self, place: Place, from: Option<Moment>) -> Self;
+}
+
+impl ScopeSeal for ReaderScope {
+    fn sealed(made_by_the_gate: ScopeValue) -> ReaderScope {
+        ReaderScope::holding(Sealed(made_by_the_gate))
     }
-    /// Less of this scope: only rows inside `place`, written at or after `from`. It is the meet of
-    /// the two (Scope's `met_into_one`), so asking for a wider place or an earlier start changes nothing.
-    pub fn less(&self, place: Place, from: Option<Moment>) -> ReaderScope {
+    fn less(&self, place: Place, from: Option<Moment>) -> ReaderScope {
+        let Some(scope) = opened(self) else { return self.clone() };
         let asked = Sight { place, window: Window { from, until: None }, floor: level::SEALED };
-        let asked = ScopeValue { reader: self.0.reader, at: self.0.at, sights: vec![asked] };
-        ReaderScope(core_scope::reader::met_into_one(&self.0, &[asked]))
+        let asked = ScopeValue { reader: scope.reader, at: scope.at, sights: vec![asked] };
+        ReaderScope::holding(Sealed(core_scope::reader::met_into_one(scope, &[asked])))
     }
 }
 
@@ -75,23 +77,23 @@ impl ReaderScope {
 /// place with different sight get different rows, hits, scores and counts from the same body.
 // CHOICE[T13]: a body's read and search are admitted by the sealed scope the Gate filled, never by a scope the body built.
 pub mod scoped {
-    use super::ReaderScope;
+    use super::{ReaderScope, opened};
     use crate::index::Query;
     use crate::read::{self, Filter, Found, Seen};
     use core_base::register::Name;
     use core_rows::store::{Row, RowKey, View};
 
     pub fn read_row(view: &dyn View, reader: &ReaderScope, key: &RowKey) -> Option<Row> {
-        read::read_row(view, &reader.0, key)
+        read::read_row(view, opened(reader)?, key)
     }
     pub fn read_rows(view: &dyn View, reader: &ReaderScope, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
-        read::read_rows(view, &reader.0, table, filter, limit)
+        opened(reader).map(|scope| read::read_rows(view, scope, table, filter, limit)).unwrap_or_default()
     }
     pub fn count_rows(view: &dyn View, reader: &ReaderScope, table: &Name, filter: &Filter) -> usize {
-        read::count_rows(view, &reader.0, table, filter)
+        opened(reader).map_or(0, |scope| read::count_rows(view, scope, table, filter))
     }
     pub fn plain_search(view: &dyn View, reader: &ReaderScope, query: &Query) -> Vec<Found> {
-        read::plain_search(view, &reader.0, query)
+        opened(reader).map(|scope| read::plain_search(view, scope, query)).unwrap_or_default()
     }
 }
 
