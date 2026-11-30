@@ -38,8 +38,14 @@ impl MachineRow {
     /// The one reader of a machine row. Its body is the stored form (`core_rows::form`, fields by
     /// name); a body that does not read is an error, not an absent row.
     pub fn from_row(row: &Row) -> Result<MachineRow, FormError> {
+        of_kind(row, &KIND_MACHINE)?;
         row.read_in_form()
     }
+}
+
+/// A row of another kind is not read as this one, whatever its body holds.
+pub(crate) fn of_kind(row: &Row, kind: &Name) -> Result<(), FormError> {
+    if row.kind == *kind { Ok(()) } else { Err(FormError::Unreadable(format!("a row of kind {} is not a row of kind {kind}", row.kind))) }
 }
 
 pub(crate) fn profile_kind() -> KindDecl {

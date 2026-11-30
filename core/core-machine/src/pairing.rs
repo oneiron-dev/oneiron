@@ -27,7 +27,7 @@ use core_grant::{GrantKind, GrantPart, Reach};
 use core_people::{ActDraft, PersonId};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_secret::{KeyHandle, Keystore, PublicKey, ReceivingKey, Signature};
 use core_rows::form::FormError;
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_vault::checkpoint::PairingPin;
@@ -115,6 +115,7 @@ impl PairingLink {
     /// The one reader of a link's waiting row. Its body is the stored form (`core_rows::form`,
     /// fields by name).
     pub fn from_row(row: &Row) -> Result<PairingLink, FormError> {
+        crate::rows::of_kind(row, &KIND_LINK)?;
         row.read_in_form()
     }
     /// What the joining machine receives: the link's QR payload.
@@ -141,17 +142,12 @@ impl ChallengeBoundPin {
     }
 }
 
-/// The public half of the key a machine receives sealed things with (card T26: "two keys from its
-/// first commit, one to sign and one to receive what is sealed for it"). The old home seals what
-/// the next home lacks under a fresh key wrapped for this key, read from the next home's signed
-/// profile ([`MachinePart::receiving_key`]); a file key never travels (SE-10).
-// TRIAL[join-seal-key]: the key-agreement suite is Secret's and is not in this tree: these are the public key's bytes as Secret will write them, and Machine reads none of them. Secret's seal takes this value for `to`; its type replaces this one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceivingKey(#[serde(with = "core_rows::form::bytes")] pub Vec<u8>);
-
-/// The draft of `machine.receiving_key`: the machine states its receiving key. The Gate signs it
-/// with the machine's own signing key, which is the proof; the keystore holds both keys before
-/// the first commit.
+/// The draft of `machine.receiving_key`: the machine states the public half of the key it receives
+/// sealed things with (card T26: "two keys from its first commit, one to sign and one to receive
+/// what is sealed for it"; the key is Secret's `ReceivingKey`, from `Keystore::receiving_key`). The
+/// Gate signs it with the machine's own signing key, which is the proof; the keystore holds both
+/// keys before the first commit. A hand-over seals for it (`core_secret::seal_for_machine`), read
+/// from the signed profile by [`MachinePart::receiving_key`]; a file key never travels (SE-10).
 pub fn receiving_key_draft(machine: MachineId, key: ReceivingKey) -> ActDraft {
     ActDraft::of(crate::acts::KIND_RECEIVING_KEY, &crate::acts::ReceivingKeyStated { machine, key })
 }
