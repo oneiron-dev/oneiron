@@ -69,8 +69,9 @@ pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
     // the OS lock of this very folder itself (`LmdbEngine::map_lock`, a `WriterLock` on
     // `oneiron.lmdb/`) before this call and holds it for the whole life of the environment (it
     // closes the environment, `OwnedEnv`, before the lock goes), whatever lock the store's files
-    // handed in; so no other open store maps the file to write or replaces it by a copy. LMDB's
-    // own lock file orders its readers.
+    // handed in; so no other open store maps the file to write or replaces it by a copy. The
+    // folder of a copy (`COPY_FOLDER`) lies inside that folder, under the same lock. LMDB's own
+    // lock file orders its readers.
     unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))
 }
 
@@ -106,9 +107,34 @@ pub(crate) struct LmdbFile {
     meta: Database<Bytes, Bytes>,
 }
 
-/// The copy of the environment's file that a copy with compaction writes before it takes the
-/// file's place; one left by a stop is removed at open.
-const COPY_FILE: &str = "data.mdb.copy";
+/// The folder, inside the LMDB folder and so under the Store's own lock on it, where the copy
+/// without free pages is written before its file takes the place of the old one; one left by a
+/// stop is removed at open.
+const COPY_FOLDER: &str = "copy";
+
+/// Writes every record, the head and the image of `from` into a new environment in the folder
+/// `to`, in one durable transaction: a file written once holds no free page. It runs on the
+/// caller's thread. LMDB's own copy with compaction starts a writer thread of its own, and
+/// nothing below the host starts one (the third rule of the architecture).
+fn copy_without_free_pages(from: &LmdbFile, to: &Path) -> Result<(), Refusal> {
+    fs::create_dir_all(to).map_err(|e| io("make the folder of the LMDB copy", e))?;
+    let env = open_env(to)?;
+    let copied = (|| {
+        let reading = from.env.read_txn().map_err(|e| lmdb("read the LMDB file to copy it", e))?;
+        let mut txn = env.write_txn().map_err(|e| lmdb("begin the LMDB copy", e))?;
+        for (name, tree) in [("records", &from.records), ("meta", &from.meta)] {
+            let new: Database<Bytes, Bytes> =
+                env.create_database(&mut txn, Some(name)).map_err(|e| lmdb("make a tree of the LMDB copy", e))?;
+            for item in tree.iter(&reading).map_err(|e| lmdb("read the LMDB file to copy it", e))? {
+                let (key, value) = item.map_err(|e| lmdb("read the LMDB file to copy it", e))?;
+                new.put(&mut txn, key, value).map_err(|e| lmdb("write the LMDB copy", e))?;
+            }
+        }
+        txn.commit().map_err(|e| lmdb("commit the LMDB copy", e))
+    })();
+    env.prepare_for_closing().wait();
+    copied
+}
 
 /// Opens the environment of `env_path` again with its two trees (after a copy with compaction).
 fn reopen(env_path: &Path) -> Result<LmdbFile, Refusal> {
@@ -157,7 +183,7 @@ impl LmdbEngine {
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
         // Before anything maps or replaces the file: the Store's own lock on this folder.
         let map_lock = WriterLock::take(&env_path)?;
-        let _ = fs::remove_file(env_path.join(COPY_FILE));
+        let _ = fs::remove_dir_all(env_path.join(COPY_FOLDER));
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
 
@@ -288,33 +314,30 @@ impl Engine for LmdbEngine {
         self.log_bytes.load(Ordering::SeqCst)
     }
 
-    /// Card T11, store-23: the environment copied with compaction (no free page) to a new file,
-    /// flushed, and opened in place of the old one. Until the rename the old file stands and the
-    /// store goes on; from the rename on, a failure stops the store until it is opened again.
+    /// Card T11, store-23: the environment's trees copied to a new file with no free page
+    /// ([`copy_without_free_pages`]), which is opened in place of the old one. Until the rename
+    /// the old file stands and the store goes on; from the rename on, a failure stops the store
+    /// until it is opened again.
     fn copy_compact(&self) -> Result<bool, Refusal> {
         self.seam.alive()?;
         let env_path = self.folder.join(LMDB_FOLDER);
-        let copy = env_path.join(COPY_FILE);
+        let copy = env_path.join(COPY_FOLDER);
         let mut file = hold(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
-        let _ = fs::remove_file(&copy);
-        let written = f
-            .env
-            .copy_to_file(&copy, heed::CompactionOption::Enabled)
-            .map_err(|e| lmdb("copy the LMDB file with compaction", e))
-            .and_then(|w| w.sync_all().map_err(|e| io("flush the copy of the LMDB file", e)));
-        if let Err(refusal) = written {
-            let _ = fs::remove_file(&copy);
+        let _ = fs::remove_dir_all(&copy);
+        if let Err(refusal) = copy_without_free_pages(f, &copy) {
+            let _ = fs::remove_dir_all(&copy);
             return Err(refusal);
         }
         let old = file.take().expect("checked above");
         let closing = old.env.0.clone().prepare_for_closing();
         drop(old);
         closing.wait();
-        let switched = fs::rename(&copy, env_path.join("data.mdb"))
+        let switched = fs::rename(copy.join("data.mdb"), env_path.join("data.mdb"))
             .map_err(|e| io("put the copy of the LMDB file in place", e))
             .and_then(|()| fs::File::open(&env_path).and_then(|d| d.sync_all()).map_err(|e| io("flush the LMDB folder", e)))
             .and_then(|()| reopen(&env_path));
+        let _ = fs::remove_dir_all(&copy);
         match switched {
             Ok(reopened) => {
                 *file = Some(reopened);
