@@ -600,3 +600,7 @@ mod tests_replay;
 #[cfg(test)]
 #[path = "tests_share.rs"]
 mod tests_share;
+
+#[cfg(test)]
+#[path = "tests_forms.rs"]
+mod tests_forms;
