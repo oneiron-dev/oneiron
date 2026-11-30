@@ -17,7 +17,8 @@
 //!   [`on_unknown_outcome`], which writes nothing;
 //! - the cap as a Setting that nobody has switched on by default ([`cap_key`], [`cap_in_force`]),
 //!   the Grant's maximum as a value ([`GrantMaximum`]), and [`needs_hold`];
-//! - the caller and the payer judged as values ([`Caller`], [`judge_payer`], [`hold_as`]);
+//! - the caller and the payer judged as values ([`Caller`]: the payers' permission apart from the
+//!   maxima, which only tighten; [`judge_payer`], [`hold_as`], [`PayerRequest`]);
 //! - the issuer check from values handed in ([`issuer_is`], [`check_issuer`]) and the request
 //!   to the issuer as data ([`IssuerRequest`]).
 //!
@@ -41,7 +42,7 @@ mod rows;
 mod tests;
 
 pub use hold::{
-    HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, hold, hold_as, on_unknown_outcome, record_charge,
+    CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, hold, hold_as, on_unknown_outcome, record_charge,
     settle, settle_late, write_off,
 };
 pub use issuer::{
@@ -49,9 +50,9 @@ pub use issuer::{
     issuer_is, issuer_unreachable, move_issuer, open_line,
 };
 pub use line::{
-    Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_entry, cap_in_force, cap_key, needs_hold,
+    Cap, Charged, EVERY_LINE, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_entry, cap_in_force, cap_key, needs_hold,
 };
-pub use payer::{Caller, PayerVerdict, judge_payer};
+pub use payer::{Caller, PayerPermission, PayerRequest, PayerVerdict, judge_payer};
 pub use rows::{
     CountRow, HeldFor, HoldRow, KIND_COUNT, KIND_HOLD, KIND_LINE, KIND_WORK, LineCount, LineRow, NotHappened,
     TABLE_COUNT, TABLE_HOLD, TABLE_LINE, TABLE_WORK, Unit, UnitClass, WorkRow, count_key, hold_key, line_key,

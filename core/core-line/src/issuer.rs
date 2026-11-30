@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/gpu_line/claim/allocation.rs @ fc850abbb26 (REWRITE: the issuer named per line and its generation, LN1; allocation.rs carries no FIX comment).
 //! The issuer of a line: the one machine that writes the holds of one generation (step 3, 1.11,
 //! the last row and LN-1, LN-7; ARCH-0084 8.7; ARCH-0085 section 0, I7).
 //!

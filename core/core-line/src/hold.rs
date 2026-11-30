@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/gpu_line/claim/ @ fc850abbb26 (the hold reserved in one write and settled once: LN2, LN3, LN5 to LN9 in tests.rs; claim/ carries no FIX comment).
 //! A hold and its life (step 3, 1.11: held, spent, given back; LN-1 to LN-6).
 //!
 //! Every move is a function that answers with a `Batch`; the Gate applies it. Every move that
@@ -7,7 +8,7 @@
 
 use crate::issuer::{IssuerIs, IssuerRequest, ThisMachine, issuer_is, must_be_here};
 use crate::line::{Cap, GrantMaximum};
-use crate::payer::{Caller, judge_payer};
+use crate::payer::{Caller, PayerRequest, PayerVerdict, judge_payer};
 use crate::rows::{
     CountRow, HeldFor, HoldRow, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
     line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
@@ -85,6 +86,17 @@ pub enum HoldAnswer {
     AskIssuer(IssuerRequest),
 }
 
+/// The answer to a hold asked for a proved caller ([`hold_as`]).
+// TRIAL[join-payer]: once the Gate calls `hold_as` and the old `hold` goes, `AskPayer` joins `HoldAnswer` beside `AskIssuer` and this enum goes; kept apart so the Gate's match on `HoldAnswer` still compiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallerHoldAnswer {
+    /// The payer's word stands (the caller's own line, or the payer's permission): the hold's answer.
+    Answer(HoldAnswer),
+    /// The line is another payer's and its permission does not stand: ask that payer (the full id,
+    /// for Check-in's ladder). Nothing is held.
+    AskPayer(PayerRequest),
+}
+
 /// Holds the quoted amount on its line (the table's first row), with the maximum of the Grant
 /// handed in looked up by the line named.
 ///
@@ -100,29 +112,46 @@ pub fn hold(
     cap: Cap,
     grant: Option<&GrantMaximum>,
 ) -> Result<HoldAnswer, Refusal> {
-    hold_within(view, here, request, cap, |_| Ok(grant.filter(|g| g.line == request.line).map(|g| g.maximum)))
+    let maximum = grant.filter(|g| g.line == request.line).map(|g| g.maximum);
+    hold_within(view, here, request, cap, load_line(view, &request.line)?, maximum)
 }
 
-/// Holds the quoted amount on its line for `caller` (the table's first row): the caller and the
-/// line's payer are judged as values first ([`judge_payer`]). A line that is another payer's and
-/// that no Grant of the caller names is refused with the payer to ask, and nothing is held; a
-/// maximum the caller's Grants carry on the line bounds the hold, whoever pays.
+/// Holds the quoted amount on its line for `caller` (the table's first row). The payer is judged
+/// first ([`judge_payer`]) from the permission and the maxima the Gate hands in: a line of another
+/// payer whose permission does not stand answers [`CallerHoldAnswer::AskPayer`] and holds nothing; a
+/// maximum only tightens the hold, whoever pays.
+///
+/// The Gate's call: `hold_as(&snapshot, &ThisMachine { .. }, &Caller { person: <the proved actor>,
+/// permission: <lines whose payer, or one above it, gave the actor a Grant that stands now>, maxima:
+/// <the merged line maxima> }, &request, cap_in_force(..)?)`.
 // CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
 // CHOICE[C75]: a step that runs again as a new act takes a new hold and pays again, inside the cap.
-pub fn hold_as(view: &dyn View, here: &ThisMachine, caller: &Caller, request: &HoldRequest, cap: Cap) -> Result<HoldAnswer, Refusal> {
-    hold_within(view, here, request, cap, |line| judge_payer(caller, line).maximum())
+pub fn hold_as(
+    view: &dyn View,
+    here: &ThisMachine,
+    caller: &Caller,
+    request: &HoldRequest,
+    cap: Cap,
+) -> Result<CallerHoldAnswer, Refusal> {
+    let loaded = load_line(view, &request.line)?;
+    let maximum = match judge_payer(caller, &loaded.1) {
+        PayerVerdict::OwnLine { maximum } | PayerVerdict::Granted { maximum } => maximum,
+        PayerVerdict::AskPayer { payer } => {
+            return Ok(CallerHoldAnswer::AskPayer(PayerRequest { payer, hold: request.clone() }));
+        }
+    };
+    hold_within(view, here, request, cap, loaded, maximum).map(CallerHoldAnswer::Answer)
 }
 
-/// The first row of the table, once the maximum of one hold is known from the line.
+/// The first row of the table, once the line is loaded and the maximum of one hold is known.
 fn hold_within(
     view: &dyn View,
     here: &ThisMachine,
     request: &HoldRequest,
     cap: Cap,
-    maximum_on: impl FnOnce(&LineRow) -> Result<Option<u64>, Refusal>,
+    (line_seen, line): (core_rows::store::Row, LineRow),
+    maximum: Option<u64>,
 ) -> Result<HoldAnswer, Refusal> {
-    let (line_seen, line) = load_line(view, &request.line)?;
-    let maximum = maximum_on(&line)?;
     if request.unit != line.unit {
         return Err(Refusal::new(words::UNIT_MISMATCH, "the amount is quoted in another unit than the line's"));
     }
@@ -317,6 +346,7 @@ fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row:
     Ok(batch)
 }
 
+// PORTED FROM crates/oneiron/src/agent_dispatch/spend_record.rs and crates/oneiron/src/agent_dispatch/spend_lease/late_spend.rs @ fc850abbb26 (money that left by hand, LN10: counted once). spend_record.rs FIX 7766 (funding bound once at opening, never rebound) is LN14: a hold's line and payer are fixed when it is written; FIX 11777 (erase clears spend references) is LN22, not built (NOTES B14-6).
 /// An Owner records money that left outside the engine (the table's sixth row): a spent entry
 /// with no hold before it. It is not judged against the cap, since it already left; a line it
 /// puts over its cap holds nothing new (LN-2).

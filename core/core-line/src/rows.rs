@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/gpu_line/fold.rs, crates/oneiron/src/gpu_line/store.rs, crates/oneiron-contracts/src/wallet.rs @ fc850abbb26 (REWRITE: the line, its rows; wallet.rs FIX 7766 "a grant names one wallet that funds what it backs" is LN13, LN14: a hold names one line and keeps its payer).
 //! The rows of Line: the line, the count of each generation, the holds, and the one held hold of
 //! a piece of work. Every row carries the line's place. All of them travel: "Any replica reads
 //! status, because the rows sync" (ARCH-0084 8.7); a machine that is behind reads them and decides

@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/gpu_line/fold.rs @ fc850abbb26 (REWRITE: the cap counted against a line; the spend fold, periods and pools stay pack policy).
 //! The cap of a line (a Setting), the maximum a Grant carries on a line (a value handed in), and
 //! the one function that says whether a quoted effect needs a hold at all.
 
@@ -6,7 +7,7 @@ use crate::rows::{LineRow, UnitClass};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
-use core_setting::{KeyTable, ReadAt, Source, value_in_force};
+use core_setting::{KeyTable, ReadAt, SlotStanding, Source, value_in_force};
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,13 +16,21 @@ use std::collections::BTreeMap;
 /// in the line's unit. A line with no entry has no cap.
 pub const KEY_CAP: Name = Name::new("line.cap");
 
+/// The entry of [`KEY_CAP`] that stands for every line that has no entry of its own. Only the
+/// key's strictest value holds it (`{"*": 0}`), so every read that falls to the strictest (a lost
+/// default, a row that cannot be read, a conflict, a row the rooting signed as the strictest)
+/// caps every line at zero and never reads as "no cap".
+pub const EVERY_LINE: &str = "*";
+
 /// Line's one setting key (handle D3). Its default is the empty map: no line has a cap until
 /// somebody switches one on ("you should be able to set up some rationing regime if you wanted to
 /// but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the default refuses no
-/// work.
+/// work. The key is RISKY: it guards money leaving, so only the Owner, or a Grant of the Owner's
+/// that names it, changes it.
 // TRIAL[line-2]: a cap per line needs a key with one value per item (card T28; ARCH-0086 `item`); core-decls has no such form yet, so one Map key with no order is built.
 pub fn cap_key() -> KeyDecl {
-    KeyDecl::new(KEY_CAP, Value::Map(BTreeMap::new()), Value::Map(BTreeMap::new()), CompareRule::NotComparable)
+    let strictest = BTreeMap::from([(EVERY_LINE.to_string(), Value::Int(0))]);
+    KeyDecl::new(KEY_CAP, Value::Map(BTreeMap::new()), Value::Map(strictest), CompareRule::NotComparable).risky()
 }
 
 /// The cap in force on one line, as a value handed to [`crate::hold`].
@@ -39,18 +48,26 @@ pub fn cap_entry(line: &LineId) -> String {
 }
 
 /// Reads the cap in force on `line` from the Setting, at the vault (Line reads Setting itself:
-/// step 2, 4.3). No entry is no cap, for every unit. An entry that is there but is not a whole
-/// number, or a row of the Setting that cannot be read, gives zero: a cap somebody switched on
-/// is never read as off.
+/// step 2, 4.3). No entry is no cap, for every unit. An entry that cannot be read is zero: an
+/// entry that is not a whole number, a row of the Setting that cannot be read, a lost default, a
+/// conflict in the vault's slot. A cap somebody switched on is never read as off.
 pub fn cap_in_force(view: &dyn View, keys: &KeyTable, line: &LineRow) -> Result<Cap, Refusal> {
+    Ok(match cap_value_in_force(view, keys, &line.line)? {
+        None => Cap::Uncapped,
+        Some(value) => Cap::AtMost(value.as_int().and_then(|n| u64::try_from(n).ok()).unwrap_or(0)),
+    })
+}
+
+/// One line's value of [`KEY_CAP`] in force: `None` when no entry stands for it, zero when the
+/// Setting cannot say.
+// TRIAL[seam-family]: core-decls has no family of keys yet (one value per item, `PlaceKind::Item`, Setting's second run); one line's value is read as its entry of one Map key. With the family this reads the line's item, and the item's slot gives the same three answers.
+fn cap_value_in_force(view: &dyn View, keys: &KeyTable, line: &LineId) -> Result<Option<Value>, Refusal> {
+    let zero = Some(Value::Int(0));
     let in_force = value_in_force(view, keys, &KEY_CAP, &ReadAt::vault())?;
-    if matches!(in_force.source, Source::Unreadable(_) | Source::Conflict) {
-        return Ok(Cap::AtMost(0));
-    }
-    let Some(entry) = in_force.value.as_map().and_then(|m| m.get(&cap_entry(&line.line))) else {
-        return Ok(Cap::Uncapped);
-    };
-    Ok(Cap::AtMost(entry.as_int().and_then(|n| u64::try_from(n).ok()).unwrap_or(0)))
+    let cannot_say = matches!(in_force.source, Source::Unreadable(_) | Source::Conflict | Source::DefaultLost)
+        || matches!(in_force.standing, SlotStanding::Conflict | SlotStanding::Unreadable);
+    let Some(map) = in_force.value.as_map().filter(|_| !cannot_say) else { return Ok(zero) };
+    Ok(map.get(&cap_entry(line)).or_else(|| map.get(EVERY_LINE)).cloned())
 }
 
 /// A maximum the caller's Grant carries on a line: the line's id and a number (step 2, 4.2: "an
@@ -91,6 +108,7 @@ pub enum NoHoldBecause {
     OwnersOwnMachine,
 }
 
+// PORTED FROM crates/oneiron/src/gpu_line/doors_caller.rs and crates/oneiron/src/llm/run_admission/host.rs @ fc850abbb26 (the free route, LN16: declared, never inferred). host.rs FIX 7766 (an allocation records the wallet named for it) is the hold's payer; FIX 7767 (walletless allocations, resident shares) and FIX 11768 (route ids) are pack policy and Model's, not brought.
 /// Whether a quoted effect needs a hold at all, from who is charged and whether money can leave
 /// (the verb's declaration, D2). The free route is declared (`Charged::OwnersOwnMachine`), never
 /// inferred from the caller; free work on his own machines never meets this check (DESIGN.md

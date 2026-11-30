@@ -186,6 +186,7 @@ fn words_kinds_and_the_cap_key_are_declared_once() {
     let key = cap_key();
     assert!(key.check().is_ok());
     assert!(key.refuses_work.is_none(), "no line has a cap until somebody switches one on, so the default refuses no work");
+    assert_eq!(key.set_by, core_setting::SetBy::Risky, "the cap guards money leaving: only the Owner, or his Grant naming it, changes it");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -337,11 +338,12 @@ fn ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held() {
 
 #[test]
 fn ln_4_an_effect_that_can_make_money_leave_needs_a_hold() {
+    // Changed with the ruling on brakes (30 Nov 2026): this asserts whether a hold is needed; whether
+    // a cap binds is `ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely`'s (a configured credit cap).
     let payer = Charged::Payer(id("cloud account"));
-    assert_eq!(needs_hold(UnitClass::Cash, payer, true), HoldNeed::Hold { capped: true });
-    assert_eq!(needs_hold(UnitClass::ComputeSeconds, payer, true), HoldNeed::Hold { capped: true });
-    // Changed with the ruling on brakes (30 Nov 2026): a credit line may carry a cap someone switched on, as any line.
-    assert_eq!(needs_hold(UnitClass::Credit, payer, true), HoldNeed::Hold { capped: true });
+    for class in [UnitClass::Cash, UnitClass::ComputeSeconds, UnitClass::Credit] {
+        assert!(matches!(needs_hold(class, payer, true), HoldNeed::Hold { .. }), "{class:?} paid by a payer needs a hold");
+    }
     assert_eq!(
         needs_hold(UnitClass::ComputeSeconds, Charged::OwnersOwnMachine, true),
         HoldNeed::NoHold(NoHoldBecause::OwnersOwnMachine),
@@ -617,7 +619,9 @@ fn the_reads_give_the_hold_the_line_and_the_count() {
 
 use proptest::prelude::*;
 
-/// The judgement takes the caller and the payer as values, and nothing else.
+/// The judgement takes the caller, the payers' permission and the maxima as values, and nothing else.
+/// A maximum only tightens; the permission of the line's payer, and nothing else, opens another
+/// payer's line; a permission proved against another payer is no permission.
 #[test]
 fn the_payer_is_judged_from_the_caller_and_the_line_as_values() {
     let mut w = World::new();
@@ -626,28 +630,64 @@ fn the_payer_is_judged_from_the_caller_and_the_line_as_values() {
     let theirs = w.open_for(other, usd(), None);
     let view = w.view();
     let (mine, theirs) = (read_line(&view, &mine).unwrap(), read_line(&view, &theirs).unwrap());
-    let none = BTreeMap::new();
-    let caller = Caller { person: me, maxima: &none };
+    let (none, no_permission) = (BTreeMap::new(), PayerPermission::new());
+    let caller = Caller { person: me, permission: &no_permission, maxima: &none };
     assert_eq!(judge_payer(&caller, &mine), PayerVerdict::OwnLine { maximum: None });
     assert_eq!(judge_payer(&caller, &theirs), PayerVerdict::AskPayer { payer: other });
     let named: BTreeMap<Id, u64> = [(theirs.line.0, 7), (mine.line.0, 3)].into_iter().collect();
-    let caller = Caller { person: me, maxima: &named };
-    assert_eq!(judge_payer(&caller, &theirs), PayerVerdict::Granted { maximum: 7 });
+    let caller = Caller { person: me, permission: &no_permission, maxima: &named };
+    assert_eq!(judge_payer(&caller, &theirs), PayerVerdict::AskPayer { payer: other }, "a maximum is no permission");
     assert_eq!(judge_payer(&caller, &mine), PayerVerdict::OwnLine { maximum: Some(3) });
-    assert_eq!(judge_payer(&caller, &theirs).maximum(), Ok(Some(7)));
+    let permission = PayerPermission::from([(theirs.line, other)]);
+    let caller = Caller { person: me, permission: &permission, maxima: &named };
+    assert_eq!(judge_payer(&caller, &theirs), PayerVerdict::Granted { maximum: Some(7) });
+    let wrong = PayerPermission::from([(theirs.line, id("not the payer"))]);
+    let caller = Caller { person: me, permission: &wrong, maxima: &named };
+    assert_eq!(judge_payer(&caller, &theirs), PayerVerdict::AskPayer { payer: other }, "permission of another than the payer");
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// LN13: a caller pays only from a line whose payer it is or that its Grant names. Naming
-    /// another payer's line holds nothing on it, and the maximum the caller's Grants carry binds
-    /// whichever line it names: it is never slipped by naming a line the Grant does not carry.
+    /// LN13 (the second reader's finding on `hold_as`): no content of the maxima makes another
+    /// payer's line spendable. Whatever the maxima hold (an entry for that line, for the caller's
+    /// own, for lines that do not exist), and whatever permission stands for other lines or was
+    /// proved against another payer, a hold on another payer's line answers that payer's full id
+    /// to ask, holds nothing and spends nothing there.
+    #[test]
+    fn ln13_no_content_of_the_maxima_makes_another_payers_line_spendable(
+        amount in 1u64..2_000,
+        maxima_entries in proptest::collection::vec((0usize..4, 0u64..3_000), 0..6),
+        permission_case in 0usize..3,
+    ) {
+        let mut w = World::new();
+        let (me, other) = (id("me"), id("someone else"));
+        let mine = w.open_for(me, usd(), None);
+        let theirs = w.open_for(other, usd(), None);
+        let stray = [mine.0, theirs.0, id("no line"), other];
+        let maxima: BTreeMap<Id, u64> = maxima_entries.into_iter().map(|(k, m)| (stray[k], m)).collect();
+        let permission = match permission_case {
+            0 => PayerPermission::new(),
+            1 => PayerPermission::from([(mine, me)]),
+            _ => PayerPermission::from([(theirs, me)]),
+        };
+        let act = w.act();
+        let request = w.request(&theirs, amount, HeldFor::Act(act));
+        let caller = Caller { person: me, permission: &permission, maxima: &maxima };
+        let answer = w.with(w.a, |view, here| hold_as(view, here, &caller, &request, Cap::Uncapped));
+        prop_assert_eq!(answer, Ok(CallerHoldAnswer::AskPayer(PayerRequest { payer: other, hold: request })));
+        prop_assert!(read_hold_row(&w.view(), &HeldFor::Act(act).hold_id()).is_none(), "nothing is held");
+        prop_assert_eq!(w.count(&theirs), LineCount::default(), "nothing held or spent on the other payer's line");
+    }
+
+    /// LN13, LN14: with the payer's permission, or on its own line, the caller holds on the one line
+    /// it named, and the maximum its Grants carry there binds the hold: it is never slipped.
     #[test]
     fn ln13_naming_another_payers_line_neither_spends_from_it_nor_slips_the_callers_maximum(
         amount in 1u64..2_000,
         own_maximum in proptest::option::of(1u64..1_000),
-        granted_on_theirs in proptest::option::of(1u64..1_000),
+        maximum_on_theirs in proptest::option::of(1u64..1_000),
+        permitted in any::<bool>(),
         name_theirs in any::<bool>(),
         cap in proptest::option::of(0i64..3_000),
     ) {
@@ -661,36 +701,40 @@ proptest! {
         }
         let mut maxima = BTreeMap::new();
         if let Some(m) = own_maximum { maxima.insert(mine.0, m); }
-        if let Some(m) = granted_on_theirs { maxima.insert(theirs.0, m); }
+        if let Some(m) = maximum_on_theirs { maxima.insert(theirs.0, m); }
+        let permission = if permitted { PayerPermission::from([(theirs, other)]) } else { PayerPermission::new() };
         let named = if name_theirs { theirs } else { mine };
         let act = w.act();
         let request = w.request(&named, amount, HeldFor::Act(act));
         let cap_now = w.cap(&named);
-        let caller = Caller { person: me, maxima: &maxima };
+        let caller = Caller { person: me, permission: &permission, maxima: &maxima };
         let answer = w.with(w.a, |view, here| hold_as(view, here, &caller, &request, cap_now));
         let maximum = maxima.get(&named.0).copied();
+        let ask_payer = name_theirs && !permitted;
         match answer {
-            Ok(HoldAnswer::Held { batch, hold }) => {
-                prop_assert!(!name_theirs || granted_on_theirs.is_some(), "another payer's line held without its Grant");
+            Ok(CallerHoldAnswer::Answer(HoldAnswer::Held { batch, hold })) => {
+                prop_assert!(!ask_payer, "another payer's line held without its permission");
                 prop_assert!(maximum.is_none_or(|m| amount <= m), "the caller's maximum was slipped");
                 prop_assert_eq!(hold.payer, if name_theirs { other } else { me });
                 w.apply(batch, w.a).expect("lands");
             }
+            Ok(CallerHoldAnswer::AskPayer(asked)) => {
+                prop_assert!(ask_payer, "asked a payer whose word stands");
+                prop_assert_eq!(asked.payer, other);
+            }
             Ok(other_answer) => prop_assert!(false, "a first hold answered {:?}", other_answer),
             Err(r) => {
-                let refused_for_payer = name_theirs && granted_on_theirs.is_none();
                 let over_maximum = maximum.is_some_and(|m| amount > m);
                 let over_cap = cap.is_some_and(|c| amount > c as u64);
                 prop_assert!(
-                    (refused_for_payer && r.word == words::PAYER_MUST_BE_ASKED)
-                        || (!refused_for_payer && over_maximum && r.word == words::OVER_GRANT_MAXIMUM)
-                        || (!refused_for_payer && !over_maximum && over_cap && r.word == words::OVER_CAP),
+                    (!ask_payer && over_maximum && r.word == words::OVER_GRANT_MAXIMUM)
+                        || (!ask_payer && !over_maximum && over_cap && r.word == words::OVER_CAP),
                     "refused with {:?}", r
                 );
                 prop_assert!(read_hold_row(&w.view(), &HeldFor::Act(act).hold_id()).is_none(), "a refusal holds nothing");
             }
         }
-        if !name_theirs || granted_on_theirs.is_none() {
+        if ask_payer || !name_theirs {
             prop_assert_eq!(w.count(&theirs), LineCount::default(), "nothing held or spent on the other payer's line");
         }
     }
@@ -739,4 +783,100 @@ fn a_cap_switched_on_below_what_is_held_keeps_held_money_held() {
     let batch = set(&view, &w.keys, &KEY_CAP, SettingPlace::Vault, Value::Map(map)).expect("set");
     w.apply(batch, a).expect("lands");
     assert_eq!(w.cap(&line), Cap::AtMost(0), "a cap switched on that cannot be read as a number is zero, never off");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A cap somebody switched on that cannot be read is zero, never "no cap" (no cap by default)
+// ---------------------------------------------------------------------------------------------
+
+/// A cap switched on at zero refuses every hold on its line: zero is a cap, not "no cap".
+#[test]
+fn a_cap_switched_on_at_zero_refuses_every_hold() {
+    let mut w = World::new();
+    let line = w.open(credit(), None);
+    w.set_cap(&line, 0);
+    assert_eq!(w.cap(&line), Cap::AtMost(0));
+    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+}
+
+/// Folds signed acts on the vault's slot of the cap through Setting's own fold, and lands the rows
+/// its projection writes. Each act is (name, value, the acts it saw).
+fn fold_cap_acts(w: &mut World, acts: &[(&str, Value, &[&str])]) {
+    use core_setting::{ACT_SET, ActProofs, Actor, Doubt, Kin, SettingAct, SettingActPayload, SettingPart, SlotWrite, fold_act, projection};
+    let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
+    let mut part = SettingPart::new();
+    for (name, value, seen) in acts {
+        let seen = seen.iter().map(|s| id(s)).collect();
+        let payload = SettingActPayload { writes: vec![SlotWrite::set(KEY_CAP, SettingPlace::Vault, value, seen)] }.encode();
+        fold_act(&mut part, &SettingAct { id: id(name), kind: &ACT_SET, payload: &payload }, &proofs, &w.keys).expect("folds");
+    }
+    let batch = projection(&w.view(), &part, &w.keys);
+    let a = w.a;
+    w.apply(batch, a).expect("the projection lands");
+}
+
+fn caps(entries: &[(&LineId, i64)]) -> Value {
+    Value::Map(entries.iter().map(|(l, c)| (cap_entry(l), Value::Int(*c))).collect())
+}
+
+/// Two Owners switch on two caps on two machines that did not see each other: the vault's slot is
+/// in conflict, and the last value both saw has no entry for the line. Zero, never "no cap".
+#[test]
+fn a_conflict_in_the_vaults_slot_reads_zero_never_no_cap() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    fold_cap_acts(&mut w, &[("m0", caps(&[]), &[]), ("m1", caps(&[(&line, 50)]), &["m0"]), ("m2", caps(&[(&line, 20)]), &["m0"])]);
+    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::vault()).expect("reads");
+    assert_eq!(in_force.standing, core_setting::SlotStanding::Conflict, "Setting keeps the conflict's standing");
+    assert_eq!(w.cap(&line), Cap::AtMost(0));
+    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+}
+
+/// The same conflict when the two acts share no earlier value: Setting's projection writes no row,
+/// so the read falls to the default and cannot see the conflict.
+#[test]
+#[ignore = "CROSS-NOTION: core-setting's projection drops the vault row of a conflict with no common value (slot.rs `agreed` gives the empty read), so the read falls to the default; it waits for Setting to keep the conflict's standing"]
+fn a_conflict_with_no_common_value_reads_zero_never_no_cap() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    fold_cap_acts(&mut w, &[("m1", caps(&[(&line, 50)]), &[]), ("m2", caps(&[(&line, 20)]), &[])]);
+    assert_eq!(w.cap(&line), Cap::AtMost(0));
+}
+
+/// The accepted default of the cap is lost and no row stands at the vault: every line reads zero.
+#[test]
+fn a_lost_default_reads_zero_never_no_cap() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    let a = w.a;
+    w.apply(Batch::new().delete(core_setting::default_row_key(&KEY_CAP)), a).expect("the default row is lost");
+    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::vault()).expect("reads");
+    assert_eq!(in_force.source, core_setting::Source::DefaultLost);
+    assert_eq!(w.cap(&line), Cap::AtMost(0));
+}
+
+/// The vault's row of the cap cannot be read (it does not decode, or the fold marked it so), or
+/// the rooting signed it as the key's strictest value: every line reads zero.
+#[test]
+fn an_unreadable_row_reads_zero_never_no_cap() {
+    use core_setting::{RowValue, SlotStanding, ValueRow};
+    let vault = SettingPlace::Vault;
+    let rows = [
+        ("a row that does not decode", vault_cap_row(&"not a row of Setting")),
+        ("a row the fold marks unreadable", vault_cap_row(&ValueRow { key: KEY_CAP, place: vault, value: RowValue::Unreadable, standing: SlotStanding::Unreadable })),
+        ("the strictest value the rooting signs", vault_cap_row(&ValueRow { key: KEY_CAP, place: vault, value: RowValue::Set(cap_key().strictest), standing: SlotStanding::Settled })),
+    ];
+    for (what, row) in rows {
+        let mut w = World::new();
+        let line = w.open(usd(), None);
+        let a = w.a;
+        w.apply(Batch::new().put(row), a).expect("lands");
+        assert_eq!(w.cap(&line), Cap::AtMost(0), "{what}");
+    }
+}
+
+/// A row of Setting's table at the vault's slot of the cap, with any body.
+fn vault_cap_row<T: serde::Serialize>(body: &T) -> core_rows::store::Draft {
+    let vault = SettingPlace::Vault;
+    core_rows::store::Draft::of(core_setting::value_row_key(&KEY_CAP, &vault), core_setting::KIND_VALUE, core_setting::store_place(&vault), body)
 }
