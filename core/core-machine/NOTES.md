@@ -1,0 +1,365 @@
+# core-machine: notes of the builder (notion 11, Machine)
+
+## Second pass (wave 6)
+
+Job core-trial-build, wave w6, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w6/machine-2/core`, crate
+`crates/machine/` only. Read for it: the walk (`crates/gate/NOTES-WALK.md` rows 4.1 to 4.8, "the five that matter most"),
+J3 (`crates/gate/NOTES-J3.md`, j3-1, j3-2, j3-4, j3-13), `NOTES-G6-OPEN.md`, Replica's second pass item 5, Line's line-8;
+DESIGN.md 3.4 and part 5; step 2 3.3, 4.2, 4.4, 4.5; step 3 1.9; CROSS-ARCH-0024 `#my-network`, `#path-e-residence`,
+`#predicted-level`; ARCH-0023b `#partial-sync`; ARCH-0086 1.5 and 1.6; the identity hub `#machine-profile-built`.
+
+**What stayed.** No public name, signature or behaviour of the first pass changed or went; no enum got a variant; no struct
+others build with a literal got a field (`MachineRecord`, `Removal`, `Paired`, `ProfileAnswer`, `TemporaryUse` unchanged).
+Behaviour differs only where new values reach it: `is_in`, `home`, `everyone_in`, `show_link` and `fold_act` differ only
+on a part made by `MachinePart::one_machine`; `MachineRecord.residence` changes only when the Gate calls
+`MachinePart::follow_setting`. `removal_drafts` gives the same drafts (its loop moved to `removal::take_backs`).
+Added beside: 1 kind of signed act (`machine.job_ended`, 10 now), 3 words (33 now), 2 modules (`answers`, `removal`).
+
+### What was added, by item, and for whom
+
+1. **The residence levels, right** (for Replica, the Gate and every reader of the record).
+   - `settings::RESIDENCE_LEVELS: &[ResidenceLevelRow]` (number, level, the page's name, what a machine at that level holds,
+     whether it may become the home), in the page's order: 1 thin, 2 shallow (the default), 3 follow worlds, 4 recent N
+     months, 5 predicted, 6 full copy; only the full copy may become home. Anchors quoted in the code: CROSS-ARCH-0024
+     `#my-network` items 02 and 04, `#path-e-residence`, ARCH-0023b `#partial-sync`, `#predicted-level`. The words are
+     Replica's `RESIDENCE_LEVELS` word for word (the page says nothing of what thin holds; that line is Replica's reading).
+     The brief's `RESIDENCE: &[ResidenceLevel]` would clash with the enum `ResidenceLevel` the Gate and Replica already use,
+     so the row type and the constant carry Replica's two names: one name per concept. `ResidenceLevel::row()`.
+   - The fixed `Residence` comment now says 5 predicted, 6 full copy, and that the numbers name levels (the old
+     TRIAL[machine-9] mark on it is gone; its other half stays on `ResidenceLevel`). DESIGN.md 3.13's "The sixth residence
+     level predicts" needs the same correction (Replica's notes).
+   - The record's level: `MachinePart::follow_setting(&SettingPart) -> Vec<MachineId>` writes each record's `residence` from
+     the Setting `machine.residence` at the machine's slot (`settings::residence_from_setting`: no act, shallow; a value that
+     does not read, thin; otherwise what Setting's own slot read gives). It is a function of Setting's part, so the same in
+     every order (SG-1). `MachinePart::level_in_force(machine, grants, now)` caps it by the Grant.
+   - Which carrier: DESIGN.md 3.4 and step 2, 4.2 make the level a Setting on a machine, and machine-13's reason for an act of
+     Machine's (a rule across slots: one machine only is the home) does not hold for the level. So the level stays Setting's
+     signed act and Machine reads Setting's part (Setting sits below Machine). No Machine act kind carries it.
+   - `settings::residence_draft(part, setting, grants, machine, level, now) -> ActDraft`: the `setting.set` act at the
+     machine's slot, naming the slot's heads as seen, after `residence_within_grant` and "the machine is in". This is the
+     verb gate-j3-4 lacked: a paired machine's level as a signed act.
+   - Tests: `the_six_residence_levels_are_the_pages_in_its_order_and_only_a_full_copy_may_become_home`,
+     `the_record_follows_the_level_the_machines_setting_says`.
+
+2. **machine-14 again: a machine's level as the owner's choice.** The answer, in one paragraph for the owner:
+   Setting as built can say it, so the design's sentence ("The home pick and the residence level are Settings on a Machine,
+   capped by its Grant") stands on the design's own Setting. A key with no order (ARCH-0086 1.5, `none`) is read by "the
+   narrowest row decides, else the vault's row, else the default", so a key declared at the machine only and with no order
+   gives each machine its own row as it is: "full copy" reads as full copy, a machine with no row reads the accepted
+   default "shallow", and nothing at the vault narrows it (tested on both reads, the fold's slot and the rows'
+   `value_in_force`). It is also the form the page itself gives such a key: an order is lawful only where a stricter value
+   gives the consumer a bound that is no looser, and the dial has none across its middle levels (machine-9), so by
+   ARCH-0086's own test the key is `none`; "Sync-all stays a per-machine choice beside the shallow default" (CROSS-ARCH-0024
+   `#my-network`). The cap by the Grant cannot be Setting's (Setting sits below Grant); it is Machine's check, which "capped
+   by its Grant" allows. What machine-14 called a cost is the page's rule for such a key ("A key with no order has no safe
+   moves. Only its holders move it"): only the owner or a holder changes a level, a machine cannot lower its own level by
+   itself (its own act counts for what it replaced, tested), and two levels set apart conflict until a later act settles
+   them (tested). Setting lacks a rule only if the owner wants the key to have an order, so that a machine could lower its
+   own level freely: then a machine's wider choice needs the pin of ARCH-0086 1.5 ("A pin is the owner's explicit word at a
+   named scope. It releases the value rows wider than itself ... A pin is not capped at the vault's value"), which Setting
+   lists under "Left to build"; with an order and no pin, "full copy" meets the default and reads "shallow" (tested).
+   machine-14 is closed by this reading; its code mark is gone, the keys are as the first pass declared them. Test:
+   `machine_14_a_machines_level_is_the_owners_choice_and_full_copy_reads_as_full_copy`.
+
+3. **The owner's yes given later** (for the Gate's verbs; walk 4.3). Table 1.9 has the row ("paired | say whose it is and
+   what it is for | an Owner | a signed profile | answered; or held"), and its act kind exists (`machine.profile`); what was
+   missing was the move. Built in `answers.rs`: `answer_later(part, machine, owner, class)` (a paired or held machine; the
+   revision one above every answer the part holds; an answered machine is refused `machine.already_answered`, since a new
+   answer there is "change its role" or "settle"), and the held row's two moves, `confirm_held` and `let_drop`, which had
+   payloads and no move. Each passes `MACHINE_LIFE.go` and gives the draft for an Owner's key. Tests:
+   `a_machine_paired_with_no_answer_is_answered_later_by_the_owner`,
+   `a_held_answer_is_confirmed_answered_over_or_let_drop_by_the_moves`.
+
+4. **A removed machine's Grants** (for the Gate's fold and judgement). `removal_drafts` (first pass) already gives, for an
+   Owner's removal, the removal then one take-back per standing Grant read from Grant's part. Added in `removal.rs`:
+   `removal_plan(part, grants, machine, reason)` (checks the machine is in and the table's row, then `ByOwner`: those
+   drafts; `GaveUp`: the removal alone, for the machine's own key) and `grants_ended_by_removal(part, grants)`, the standing
+   Grants of removed machines. Which rule is the design's: the fold's. Step 2, 4.4 ("the revocation of a key, the removal of
+   a machine: standing ends from that act on"), DESIGN.md 3.4 ("Pairing gives the machine a Grant, so a machine's standing
+   is not a second system") and MA-2 (the removal "holds whichever branch of the log wins", so it cannot wait on a second
+   act) say the removal alone ends them. The take-backs in an Owner's removal are what the split of the log costs (Grant
+   cannot see Machine, grant-1): they make Grant's part agree with the standing, and only a person can sign them. A machine
+   that gives itself up is supported as designed: its own removal counts, its Grants end by the fold's rule (the Gate's
+   `removed_machine_grants` is the same list; `holder_stands` is its check), and Grant's part keeps listing them until an
+   Owner signs the take-backs (machine-15, restated). Test:
+   `a_removal_ends_the_machines_grants_and_a_machine_that_gives_itself_up_signs_its_removal_alone`.
+
+5. **One machine with no root** (for Line and Run; line-8; step 2, 4.5 start C). `MachinePart::one_machine(storage_id)`: the
+   one machine is in, is the home and is everyone in; it has no record, no class and no state of table 1.9 ("it has no
+   profile"); `show_link` refuses on it (`machine.no_root`); the first act Machine folds in a rooted vault ends it (VA-12).
+   `the_one_machine()` and `this_one_machine(part, machine) -> bool` ("is this machine the vault's one machine"). What Line
+   must call: nothing new. The Gate hands `ThisMachine { machine: <storage id>, machines: &MachinePart::one_machine(<storage
+   id>) }` on a vault with no root; `issuer_is` then passes for the one machine and `open_line` takes it as the default
+   issuer (the home), so TRIAL[line-8] can go. Line may ask `this_one_machine` where it wants to say so. Run's empty-part
+   rules (`executor::machine_in`, `due::is_home`: "everyone_in is empty") are no longer needed with that part: `is_in` and
+   `home` answer them. Test: `the_one_machine_of_a_vault_with_no_root_is_in_is_the_home_and_pairs_nothing`.
+
+6. **A temporary machine ends with its job** (for `tick`; machine-7). New kind `machine.job_ended` (`JobEnded { machine,
+   job, closed_try }`, the try's id a plain value), signed by the machine itself or an Owner; the fold refuses a machine
+   not paired for a job (`machine.not_temporary`) or another job (`machine.not_its_job`), removes the machine for good
+   (table 1.9 "remove") and keeps the act as the end (`MachinePart::job_ended`, `standing_acts`). `removal::job_end_drafts(
+   part, grants, machine, job, closed_try, reason)`: the end alone when the machine signs (`GaveUp`), the end and the
+   take-backs when an Owner does (`ByOwner`). So "ends with its job" is a fact of the log; the compute permit's cutoff stays
+   the latest bound. Test (MA-2 in both fold orders against a concurrent change of class):
+   `a_temporary_machine_ends_with_its_job_as_a_fact_of_the_log`.
+
+7. **What a pairing costs, and why** (for the owner). Table 1.9's "pair" row writes "the machine's signed identity for this
+   vault; pairing gives the machine its Grant; the link's waiting row is removed in the same commit": one move and one
+   commit; "say whose it is" is a second move from a second state, signed by an Owner. The table demands no number of acts.
+   The number comes from the frame and seam 3: an act has one kind and one payload (`core_vault::ActBody`), and "each
+   notion keeps the rule of its own kinds of signed act, and its own part of the folded state" (step 2, 3.3), so a commit
+   that changes the parts of n notions holds at least n acts. A pairing changes three parts: Machine's (the identity),
+   Grant's (the give of `machine.hold`) and Setting's (the level, without which a machine at "shallow" is sent no content,
+   gate-g7r-11): **3 acts is the floor**, as J3 counted. The owner's answer is Machine's own kind and could ride the
+   identity act (the rooting's `machine.first_machine` already carries owner and class in one act), so the link that
+   carries it costs 4 as built and 3 at best. The profile, the Grant and the answer cannot be ONE act with three parts:
+   Machine's rule would have to fold Grant's part, which seam 3 forbids, and the frame has no act of several kinds. The
+   rooting changes five parts (Vault, People, Grant, Machine, Setting): its floor is 5, built 7 because People writes three
+   kinds there. Each act costs an Owner's signature, a fold step and two rows of the log (the act and its verdict): a pairing
+   writes 6 log rows, the rooting 14. Test: `a_pairing_costs_three_signed_acts_one_per_notion_whose_part_it_changes`.
+
+### What the Gate must call (its builders read this at the merge)
+
+- `fold.rs`, at the end of `fold_setting` and of `fold_machine`: `f.machine.follow_setting(&f.setting);` (then
+  `rewrite_rows` carries the level into the machine rows).
+- `fold.rs`, `removed_machine_grants`: `core_machine::grants_ended_by_removal(&f.machine, &f.grant)`.
+- `Folded` from rows on a vault with no root (`Folded::at_open`, start C): `machine: MachinePart::one_machine(<storage id>)`;
+  mind machine-17 at `Gate::root`.
+- Part B, `machine.set_residence`, in a rooted vault: answer `core_machine::residence_draft(&folded.machine,
+  &folded.setting, &folded.grant, m, level, at)` as an act (gate-j3-4); with no root, `core_setting::set` as now.
+- New verbs: the owner's later answer (`answer_later`; the walk's 4.3 test calls it `machine.answer` with a machine only:
+  its input needs the owner and the class), confirm and let drop (`confirm_held`, `let_drop`).
+- `machine.remove` may call `removal_plan(.., ByOwner)` (same drafts, with the checks). A machine giving itself up:
+  `removal_plan(.., GaveUp)` signed with this machine's own key, never the Owner's (verbs-b-10: a signer per draft).
+- `tick`: when Run closes the try that ends a temporary machine's job: `job_end_drafts(.., GaveUp)` signed by that machine,
+  or `ByOwner` on an Owner's machine.
+- A Gate test that `core_machine::RESIDENCE_LEVELS` and `core_replica::residence::RESIDENCE_LEVELS` agree row by row (number,
+  name, holds, may become home): only the Gate sees both.
+- Readers of a machine's Grants from Grant's part (the Gate's `receive/handed.rs` `carriage_of`) leave out
+  `grants_ended_by_removal`, or ask `is_in` as Replica does.
+
+### Not built as designed: new TRIAL points, and the ones this pass changed
+
+- **TRIAL[machine-17]** The one machine's name changes at the rooting. Step 2, 4.5 start C: "its storage id names it for a
+  Run's claim"; after the rooting the first machine is named by its key (`MachineId::of_key`, the profile). Rows written
+  before (a line's issuer, a try's machine, a stamp's machine) then name a machine that is not in: a line opened on a
+  rootless vault stops until an Owner moves its issuer (Line's `IssuerRemoved` basis allows it). The design gives no link
+  between the two names. Built: nothing maps them. A mend: the rooting's `machine.first_machine` names the storage id it
+  replaces, and the part reads that id as the same machine.
+- **TRIAL[machine-18]** "A Machine whose Grant ends with its job" (DESIGN.md 3.4). No kind of Grant ends by an event (Grant's
+  kinds end by time). Built: the machine's own end at the job's end (`machine.job_ended`), and its Grant ends because a
+  removed machine's standing ends (step 2, 4.4), not by a rule of Grant's. The permit's cutoff stays the latest bound.
+- **TRIAL[machine-19]** The cap by the Grant on a dial that is no one order. `residence_ceiling` (first pass) gives
+  "predicted" (5) as the highest level for a machine whose Grant reaches less than the vault, so a full copy of one world
+  reads as predicted. The page caps worlds, not levels ("A machine holds only the worlds its grant admits"): a full copy
+  under a world Grant is every row of that world, and only its becoming the home is barred. Kept, since it sends less, never
+  more; the faithful cap is "the level chosen, over the worlds the Grant admits".
+- **TRIAL[machine-20]** The pairing's count (item 7): at least three signed acts, one per notion whose part it changes.
+- Changed: **machine-7** (the job's end before its cutoff is now Machine's act, machine-18; the C65 point stays);
+  **machine-9** (the `Residence` comment is fixed; the levels are still not one order); **machine-10** (the residence half
+  is closed: the record follows the Setting; the class half stays); **machine-14** (closed, item 2); **machine-15** (the
+  design's rule named: the fold's, `grants_ended_by_removal`; the take-backs are the split's cost).
+
+### The trial points, plainly
+
+- **Item 2.** The paragraph in item 2: Setting as built says it (`none`, at the machine only); the design's sentence stands;
+  the pin is what Setting would lack only for an ordered key.
+- **Are the six levels one order?** No. Thin, then shallow, hold less than each middle level and the full copy holds most,
+  but follow worlds, recent N months and predicted cut along three axes (worlds, time, the home machine's walk) and two of
+  them carry a parameter (which worlds, which N). It is a partial order with a bottom chain, a top and three incomparable
+  middle levels. Hence: the key has no order (item 2), the Grant's cap as a minimum of numbers is a stand-in (machine-19),
+  and the numbers 1 to 6 are names in the page's list.
+- **What a second machine costs in signed acts.** 10 before it holds a first row (J3): 7 at the rooting (first act,
+  admission, first Grants with the first machine's line, owner key, recovery root, the first machine's profile, the Setting
+  batch with its level) and 3 at the pairing (`machine.paired`, the give of `machine.hold`, its level), 11 when the link
+  carries the owner's answer. Why, as a number the owner can weigh: one kind per act and one notion per kind put a floor of
+  one act per notion whose part changes, 5 at the rooting and 3 at the pairing, 8 in all; the 2 above it are People's three
+  kinds at the rooting. This is the price of the log's split (seam 3), paid in signatures and in 2 log rows per act.
+
+### Invariants not tested here (second pass)
+
+- That the record follows the Setting on a real vault: the Gate must call `follow_setting` after each Setting and Machine
+  fold step. Tested here with Setting's own `fold_act` and `projection`.
+- MA-2 for `machine.job_ended` across two real machines: tested with two fold orders in one process.
+- The one machine with Line and Run: tested here (`is_in`, `home`, `everyone_in`, `show_link`, the end at the rooting);
+  Line's and Run's own tests are unchanged.
+- That Machine's and Replica's residence tables agree: Replica sits above Machine; the Gate can compare them.
+
+### Size (second pass)
+
+- Code: 2,076 lines (`lib.rs` 535, `acts.rs` 661, `pairing.rs` 320, `settings.rs` 295, `rows.rs` 89, `removal.rs` 88,
+  `answers.rs` 56, `naming.rs` 32), 410 more than the first pass. Tests: 1,092 lines (`tests.rs` 716, harness made visible
+  to the new file; `tests_second_pass.rs` 376), 31 tests (21 + 10), all passing.
+- Last `nice -n 10 cargo check -p core-machine` after a touch of `lib.rs`: 4.9 s (cargo's count; 11 s wall). Last
+  `nice -n 10 cargo test -p core-machine` after a touch: 4.7 s wall, the 31 tests in 0.22 s. No warning.
+- Outside crates added: none. Lifted: nothing.
+
+# The first pass (wave 2)
+
+Unchanged below, except where the second pass says a point changed (machine-7, 9, 10, 14, 15).
+
+Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w2/machine/core`, crate `crates/machine/`.
+
+### Built
+
+- **The fixed surface is kept** (`MachineId`, `MachineClass`, `Residence`, `MachineStanding`, `MachineRecord`, `MachinePart` with
+  `record`, `is_in`, `home`, `admit`, `remove`, `set_home`, `everyone_in`). `MachinePart` gained private fields: the acts behind
+  each record (the act that started and the act that ended its standing, as vault's NOTES ask, vault-10), every answer about
+  the machine, the pairing links used, the act of the home pick, the namings for agents. A machine's id is made from its key
+  (`MachineId::of_key`): one key names one machine for good, so a removed key never pairs again.
+- **Table 1.9 as `MACHINE_LIFE`** (states new, paired, held, answered, conflict = "two different profiles at one revision",
+  removed; 19 rows, 8 of the table and 11 it lacks, TRIAL[machine-1]). Every change of state passes `go`. The state is DERIVED
+  from the set of answers and what each act saw (`MachinePart::state`), so it is the same in every order of folding.
+  `INVARIANTS`: MA-1 to MA-5, and GR-8 as far as Machine carries it.
+- **Pairing** (`pairing.rs`). `show_link` writes the waiting link row on the machine that is in (the owner's yes through
+  `call`; the challenge handed in). `ChallengeBoundPin` is what the joining machine receives: `core_vault::checkpoint::PairingPin`
+  (vault id, checkpoint, eligible roots, quorum) with the link's challenge. `answer_pin` is the joining machine's side: its key
+  and its signature over the link, the challenge, the pin's fingerprint and the key. `redeem` (on the showing machine only)
+  checks it, removes the link row in the same batch expecting it exactly as read (MA-5), and gives the drafts the Gate signs with
+  the Owner's key and folds in that commit: `machine.paired`, **Grant's give with `HolderKind::Machine`** (`pairing_give`, powers
+  `PAIRING_GIVES` = `machine.hold` only, no role, no line maximum), and the owner's answer when the link carried one.
+  `check_pairing_give` is MA-4 as a check. `PAIRING_DOES_NOT_GIVE` says in data what pairing never gives: running work, a
+  class, the home machine, a naming for an agent, spending on a line, any other power. `check_own_pairing` is the joining
+  machine's check of the `machine.paired` act that arrives.
+- **Machine's kinds of signed act** (`acts.rs`, `ACT_KINDS`, 9): `machine.first_machine` (the rooting commit's machine, signed by
+  the root key; on our host only class hosted), `machine.paired`, `machine.profile` (answer, change of class, settle; signed by an
+  Owner, or carried by the machine itself or our host and then held), `machine.answer_confirmed`, `machine.answer_dropped`,
+  `machine.removed`, `machine.home_picked`, `machine.restored_copy_joined`, `machine.agent_named`. `fold_act(part, act, &Handed)`;
+  a refused act leaves the part unchanged. `Handed` follows People's form: Vault's rooting, People's and Grant's parts at the
+  act's parents (Machine sits above both, so it asks them who signed and whether that person is an Owner), the whole log's
+  `Ancestry`, Grant's judgement of the named power as `core_people::Power`, Replica's "the signer's copy has joined".
+- **Profile rows as a view** (`rows.rs`): `rewrite_rows(view, part, vault_place)` puts one `machine.machine` row per machine where
+  it differs, expecting each as seen; `machine_row`, `read_machine_row`. No `part_from_rows`: with no root there is no profile.
+- **The two Settings on a machine** (`settings.rs`): `machine.residence` and `machine.home_pick`, declared with
+  `core_setting::KeyDecl` at `PlaceKind::Machine` (`setting_keys()`). `ResidenceLevel` (thin 1 to full copy 6, shallow the
+  default). The pure checks: `residence_within_grant` (a full copy needs a Grant on the whole vault; any other level a Grant to
+  hold anything; none with no Grant), `residence_ceiling`, `residence_in_force` (the Setting's value capped by the Grant;
+  unreadable reads as thin). The home pick: Machine checks the machine is in, answered, and its Grant reaches the whole vault;
+  `home_candidate` is the value Replica needs at the hand-over; `home_pick_value` is the Setting's value from the part.
+- **A temporary machine**: a link with `TemporaryUse { job, cutoff }`; its Grant is `GrantKind::ComputePermit { ends: cutoff }`
+  (TRIAL[machine-7]); it may give itself up (`machine.removed`, reason `GaveUp`).
+- **GR-8** (`naming.rs`): `machine.agent_named` (by an Owner or a holder of `machine.name_agent`; a move act ends the naming it
+  moves from) and `agent_reach(part, people, rooting, actor, machine) -> Acts | Proposes`, the value the Gate hands to the
+  judgement (ARCH-0093 1.6: where the answer is no, "the agent's reach on that machine is 'propose'"). A human needs no naming;
+  with no root every agent is named by definition; a removed machine names nobody.
+- **The removal**: `removal_drafts` gives the removal and a take-back of every standing Grant of the machine, for one commit;
+  `holder_stands` says a machine holder counts only while it is in. `MachinePart::stood_at` is the standing of a machine at an
+  act (VA-11), for People's `signer_is_machine`.
+- `kinds()` (both stay on one machine, `over_live: NotImaged`), `words()` (30), `purposes()`, `powers`.
+- Tests: 21, all passing, named after MA-1 to MA-5 and GR-8, plus the held answer, the first machine on our host, no root, the
+  removal's take-backs, the temporary machine, the full copy's cap, the two Settings, the home pick, a restored copy, standing at
+  an act, the joining machine's check, the rows, the declarations.
+
+### Not built as designed
+
+- **TRIAL[machine-1]** Table 1.9 (step 3) lacks rows the fold needs: the rooting commit's machine (start A or B item 3, step 2
+  4.5) has no pairing; a restored copy's join is named in 1.9's head but has no row; an Owner's answer over a held one; dropping
+  one of two held answers; the moves INTO "two profiles at one revision" (the state exists, nothing leads to it); removing a
+  machine that has no class (paired, held, or in conflict). All added as rows.
+- **TRIAL[machine-2]** "let it drop ... nothing, and the machine stays paired": a folded state changes only by a signed act, so
+  writing nothing leaves the held answer confirmable for ever. Built as the act `machine.answer_dropped`, by an Owner.
+- **TRIAL[machine-3]** On a hosted vault before the owner holds a key, our host signs the owner's yes to a pairing ("owning rides
+  sign-in"). The frame does not say for whom our host signed (people-11). Built: our host's pairing counts only while People
+  says no owner key was ever bound; our host's answers about a machine are carried, so held.
+- **TRIAL[machine-4]** Table 1.9: "remove: an Owner". A temporary machine must be able to leave at the end of its job without
+  an Owner at hand. Built: the machine may also sign its own removal (reason `GaveUp`), a restriction only.
+- **TRIAL[machine-5]** Two picks of the home machine made apart: step 3 (RP-9) says two can act until they meet, not which pick
+  stands after. Built: the later in the fold's order, the same on every machine.
+- **TRIAL[machine-6]** ARCH-0093 1.6 names a machine for an agent "by the spawn that started it there". No notion declares a spawn
+  as a signed act. Built: the spawn's commit carries `machine.agent_named`, signed by the spawner.
+- **TRIAL[machine-7]** DESIGN.md 3.4: "a Machine whose Grant ends with its job". Grant's kinds end only by time, none by an event.
+  Built: the compute permit ending at the job's cutoff; an earlier end needs a take-back by a person. C65 puts that permit in
+  the compute pack (grant-6), so if C65 stands no kind of the core fits.
+- **TRIAL[machine-8]** VA-11 needs every end of a standing in the whole log. `stood_at` sees only the ends folded before the act;
+  a removal that is concurrent with a machine's act but later in the fold's order is not seen. `Ancestry` holds each act's kind
+  and signer, not which machine a removal ends. The Gate must refold, or Vault's ancestry must carry that.
+- **TRIAL[machine-9]** The fixed `Residence` comment says 6 is the predicted level; CROSS-ARCH-0024 `#my-network` lists full copy
+  last. Built: 6 is the full copy. Also the six levels are not one order of "how much": follow worlds and recent N months cut
+  along two axes, recent N months carries its N, and predicted is chosen by the home machine.
+- **TRIAL[machine-10]** The fixed `MachineRecord` has `class` with no "no class" (a paired, held or conflicting machine has none,
+  MA-3), and `residence`, which the design makes a Setting. Built: the record's class follows the answer in force and is
+  `Rented` before any; `class_in_force` is the reader; the record's residence stays the default.
+- **TRIAL[machine-11]** The challenge-bound pin. Vault's `PairingPin` has no challenge and nobody signs it; a joining machine has
+  no anchor to check a pin by, so the pin's trust rests on the channel the link was shown on. Built: the joining machine signs
+  the pin's fingerprint with the challenge and its key; every machine checks that signature in the fold; the joining machine
+  checks the arriving act with `check_own_pairing`. What the frame lacks: one act carries one signature, so the machine's proof
+  rides in the payload (vault-13); `core_vault::log::pin` stores only the vault id, so the joining machine has no row to keep
+  the checkpoint and quorum until the log arrives; the machine's encryption key of the profile (OF-570) has no format in Secret.
+- **TRIAL[machine-12]** A row of the whole vault has no `Place` (grant-2, vault-7); the Gate hands in `vault_place`.
+- **TRIAL[machine-13]** Step 2 says the home pick is a Setting on a machine; step 3 1.13 says "the pick, a signed act of
+  Machine's kind". A Setting has no rule that one machine only is true (a rule across slots, setting's first trial point). Built:
+  `machine.home_picked` carries the pick; the key `machine.home_pick` is its read side, written on each machine from its own fold
+  (`sync: install`).
+- **TRIAL[machine-14]** The main finding on Settings at a machine. For a key with an order, `value_in_force` starts at the vault's
+  accepted default and meets every row below, so a value at a machine can only be STRICTER than the default: "full copy" on one
+  machine reads as shallow, and the pick "true" reads as false (tested). Built: both keys with no order (the machine's row
+  decides), and the cap is Machine's check against the Grant. The cost: with no order no change is a safe move, so every change
+  of a residence needs a holder, and two different values made apart conflict.
+- **TRIAL[machine-15]** Machine sits above Grant, Grant's holder may be a machine, and Grant cannot see Machine (grant-1). So a
+  removal does not end the machine's Grants: the Owner who removes signs the take-backs in the same commit (`removal_drafts`).
+  A machine that gives itself up cannot sign them (its key is no person's), so until an Owner does, the Gate must ask
+  `holder_stands` before every judgement of a machine actor.
+- **TRIAL[machine-16]** A restored copy that joins through a machine is admitted by a machine's key, which cannot sign Grant's give.
+  The copy holds nothing until an Owner gives it a Grant.
+- **Not marked, smaller.** "Its owner keys, if any, are retired apart" (table 1.9 remove) is not built: Machine does not know
+  which owner keys sat on a machine (People's). The identity hub's other poisons (a key two machines share, a second install key
+  for one machine) are refused at pairing; a revision's list of seen world edits and the stale-roster window are not built.
+  Our host's key answers only for the first hosted machine; the docs' "a custodial key provisions a bootstrap node" is otherwise
+  held, not answered.
+
+### Open questions and choices marked
+
+`CHOICE[C7]` (step 2, 16: each notion rules its own kinds; the Gate folds), `CHOICE[C38]` (step 1, 15: pairing and trust in Machine,
+copies in Replica), `CHOICE[C41]` (step 1, 18: a temporary machine), `CHOICE[C49]` (step 2, 35: the first machine in the rooting
+commit), `CHOICE[C53]` (step 3, 6: a pairing link names its only machine). No OPEN mark: none of S1-Q1 to S3-Q2 or step 0's points
+changes this crate; B2-01 (whether a compute permit must always end) touches TRIAL[machine-7].
+
+### Invariants not tested here
+
+- MA-2 across two real machines: tested here with two fold orders in one process. A removal concurrent with the machine's own act
+  and later in the fold's order (machine-8) is the Gate's refold.
+- MA-5 between machines: that the link row never travels is its kind's travel class (Store, Replica); tested here: another
+  machine's id is refused, two redeems from one view leave one stale, a used link is refused in the log.
+- MA-1 "in one commit" with the give and the link's removal: the Gate signs and folds `redeem`'s drafts with its batch.
+- MA-4 in full: that Run claims no work for a machine pairing alone admitted is Run's and the compute pack's; tested here: the
+  pairing Grant gives `machine.hold` and nothing else.
+- GR-8 in the judgement: the Gate must call `agent_reach` and treat `Proposes`; tested here: the value.
+
+### Lifted
+
+Nothing. Read as the specification: the identity hub `#machine-profile-built` (what an entry binds, who may sign, the merge,
+"poison is derived, never stored"), ARCH-0085 2.4 and 2.6, ARCH-0093 1.6, CROSS-ARCH-0024 `#my-network`.
+
+### For the lead
+
+- The Gate folds Machine's acts with `Handed`: the rooting, People's and Grant's parts at the act's parents, the whole log's
+  `Ancestry`, `power` (Grant's judgement of `machine.name_agent` for `machine.agent_named`), `signer_joined` (Replica's). It fills
+  People's `signer_is_machine` with `MachinePart::stood_at`.
+- Pairing: `show_link` through `call` by an Owner, with a challenge the Gate makes; `redeem` on the showing machine; sign the
+  drafts with an Owner's key held there and fold them in the same commit; then `rewrite_rows`. Grant's give needs a PERSON's
+  signer, so the owner's key must be on the showing machine (or our host on a hosted vault with no owner key).
+- The joining machine must keep the whole `ChallengeBoundPin` until the log arrives (no row holds it), then run
+  `core_vault::checkpoint::check_first_act`, `check_checkpoint` and `check_own_pairing`.
+- Removal: `removal_drafts` signed by the removing Owner in one commit; `holder_stands` before judging a machine actor; People's
+  key removals for owner keys on that machine.
+- Settings: put `settings::setting_keys()` in the key table. Write `machine.home_pick` from `home_pick_value` on each machine
+  after a pick and refuse a `set` of it by any other path (Setting has no `set_by` yet). Check `residence_within_grant` before a
+  `set` of `machine.residence`; Replica reads `residence_in_force`.
+- Replica: `MachinePart::home()` is the owner's PICK; the machine that serves as the home now (after "adopted") is Replica's.
+  `home_candidate` is its input.
+- Fixed surface: `MachineRecord.class` and `.residence` (machine-10); the `Residence` comment (machine-9); `admit`, `remove` and
+  `set_home` skip every rule (harmless while only the Gate's fold makes the part).
+- Outside crates added: none.
+
+### Left to build
+
+- The machine's encryption key in the profile (needs Secret's hybrid format, OF-570).
+- The retirement of owner keys held on a removed machine (with People).
+- A naming's end other than a move or the machine's removal (no design text for it).
+
+### Size
+
+- Code: 1,666 lines (`lib.rs` 434, `acts.rs` 621, `pairing.rs` 320, `rows.rs` 89, `settings.rs` 170, `naming.rs` 32). Tests: 716
+  lines (`tests.rs`), 21 tests.
+- Last `nice -n 10 cargo check -p core-machine`: 0.42 s (after a touch; the first check of the copy took about 15 s). Last
+  `nice -n 10 cargo test -p core-machine`: 1.05 s, 21 tests in 0.11 s.

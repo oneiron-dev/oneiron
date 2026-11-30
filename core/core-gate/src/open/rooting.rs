@@ -1,0 +1,261 @@
+//! The rooting commit (step 2, 4.5 starts A and B; step 3, 1.4 "made, not rooted -> root it":
+//! "One commit: the first signed act, whose fingerprint is the vault's id; the first person bound
+//! to that key and the first way back in; this machine's profile; the default Grants and the
+//! Settings that travel, as signed acts, for the rows it holds. The Gate folds them in the same
+//! commit"). The same function roots a vault of start C later, over the rows it holds.
+//!
+//! The acts, in the order G4's fold needs them, each signed by the key that roots the vault, each
+//! the child of the one before:
+//! 1. Vault's first act (`core_vault::start::start_a` / `start_b`);
+//! 2. People's admissions of the persons the rows hold (`core_people::start::root_self_hosted` /
+//!    `root_hosted`, first part);
+//! 3. Grant's first Grants (`core_grant::fold::FirstGrants`): before the enrolment, because
+//!    People's rule for it is handed "the first person is an Owner", which only these make true;
+//!    with one line beside the build's defaults: this machine's Grant to hold the whole vault (the
+//!    power `machine.hold`, as pairing gives a later machine);
+//! 4. start A only: the owner key's enrolment, bound in the same write, and the first recovery
+//!    root (People's list, second part);
+//! 5. this machine's profile (`core_machine::pairing::first_machine_draft`);
+//! 6. Setting's batch act for the rows that travel (`core_setting::rooting_payload`), with this
+//!    machine's residence level: a full copy (it is the home, and the only copy);
+//!
+//! then, in the same commit, the views the fold step gives for them, an Owner's seal of every
+//! project whose history was unsigned (start A; Project's notes), and the Gate's local row with
+//! this machine's id. The acts go through the commit door (`CommitPlan::acts`), which folds them
+//! as one run; the rooting folds them once before, for the seals, which are made on the views.
+
+use super::first_commit::{default_grants, default_grants_digest};
+use super::overlay::Overlay;
+use super::{LocalRow, OpenExtra, RecoveryRoot, Start, VERB_ROOTING, local_batch, plan_of, read_local, words};
+use crate::fold::{FoldOutcome, fold_run};
+use crate::types::{Origin, Receipt, ReceiptEnd, Times};
+use crate::{CallId, Gate, commit};
+use core_grant::Holder;
+use core_grant::fold::{DefaultLine, FirstGrants, act_kinds as grant_kinds, payload as grant_payload};
+use core_machine::{KEY_RESIDENCE, MachineClass, MachineId, ResidenceLevel};
+use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_project::ProjectId;
+use core_register::{Name, Refusal};
+use core_secret::{KeyHandle, Keystore, PublicKey};
+use core_setting::{SettingPlace, SlotWrite};
+use core_store::{Batch, View};
+use core_vault::{ActBody, SignedAct};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Who roots the vault.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    OwnersKey,
+    OurHost,
+}
+
+fn no_key(what: &str) -> Refusal {
+    Refusal::new(crate::words::NO_KEY_HERE, format!("the keystore does not hold {what}"))
+}
+
+fn public_of(keystore: &Keystore, key: &KeyHandle, what: &str) -> Result<PublicKey, Refusal> {
+    keystore.public(key).ok_or_else(|| no_key(what))
+}
+
+pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtra) -> Result<Receipt, Refusal> {
+    let root = match start {
+        Start::OwnersKey => Root::OwnersKey,
+        Start::HostedFor { .. } => Root::OurHost,
+        Start::NoRootYet | Start::Joining => {
+            return Err(Refusal::new(words::START_ROOTS_NOTHING, "only start A (the owner's key) or start B (our host) roots a vault"));
+        }
+    };
+    let read = gate.read_state(times);
+    let view = &read.snapshot;
+    if read.folded.rooted || core_vault::log::identity(view).is_some() {
+        return Err(Refusal::new(words::ALREADY_ROOTED, "this vault has an authority root already"));
+    }
+    let Some(local) = read_local(view) else {
+        return Err(Refusal::new(words::NO_FIRST_PERSON, "this copy joins a vault made elsewhere; it makes no first signed act"));
+    };
+    // People's rows serve only to draft the rooting; its acts fold into empty parts (People's notes).
+    let rows = core_people::person::part_from_rows(view);
+    let first = rows
+        .first_person()
+        .ok_or_else(|| Refusal::new(words::NO_FIRST_PERSON, "the store holds no first person to root the vault for"))?;
+
+    // The keys: our host's may be handed in (start B), the recovery root may be one the keystore
+    // already holds (start A); the rest are made in the keystore handed in.
+    // TRIAL[gate-g6-9]: when no host key is handed in, start B's "our host's key" is made in the keystore handed in, which on our host is the host's own.
+    // TRIAL[gate-g6-10]: when no recovery root is handed in, it is made in the same keystore as the owner's key: a way back on the same disk as the key it recovers.
+    let ks = &mut gate.keystore;
+    let root_key = match (root, extra.host_key) {
+        (Root::OurHost, Some(k)) if ks.holds(&k) => k,
+        (Root::OurHost, Some(_)) => return Err(no_key("the host key handed in")),
+        _ => ks.generate(),
+    };
+    let machine_key = ks.generate();
+    let recovery_key = match (root, extra.recovery_root) {
+        (Root::OwnersKey, RecoveryRoot::MadeHere) => Some(ks.generate()),
+        (Root::OwnersKey, RecoveryRoot::Held(k)) if ks.holds(&k) => Some(k),
+        (Root::OwnersKey, RecoveryRoot::Held(_)) => return Err(no_key("the recovery root handed in")),
+        (Root::OurHost, _) => None,
+    };
+    let ks = &gate.keystore;
+    let root_pub = public_of(ks, &root_key, "the key that roots the vault")?;
+    let machine_pub = public_of(ks, &machine_key, "the key just made for this machine")?;
+    let machine = MachineId::of_key(&machine_pub);
+
+    // 1. Vault's first act: the vault's id is its fingerprint (VA-1: the nonce makes two vaults of
+    // one key two vaults).
+    let nonce = extra.fresh.draw(b"first act");
+    let chain = match root {
+        Root::OwnersKey => core_vault::start::start_a(ks, &root_key, nonce, times.authority)?,
+        Root::OurHost => core_vault::start::start_b(ks, &root_key, nonce, times.authority)?,
+    };
+    let vault = chain.vault();
+
+    // 2 and 4. People's acts: the admissions, then (start A) the enrolment and the recovery root.
+    let admissions = core_people::person::rooting_admissions(&rows).len();
+    let mut people = match (root, recovery_key) {
+        (Root::OwnersKey, Some(recovery)) => {
+            let recovery_pub = public_of(ks, &recovery, "the recovery root")?;
+            let message = possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot);
+            let possession = ks.sign(&recovery, PURPOSE_KEY_POSSESSION, &message).ok_or_else(|| no_key("the recovery root"))?;
+            core_people::start::root_self_hosted(&rows, root_pub, recovery_pub, possession)?
+        }
+        _ => core_people::start::root_hosted(&rows)?,
+    };
+    // TRIAL[gate-g6-11]: People's `root_self_hosted` gives the enrolment right after the admissions, but its rule needs "the first person is an Owner", which only Grant's first Grants make true; the Gate puts Grant's act between People's two parts.
+    let people_after = people.split_off(admissions);
+
+    // 3. Grant's first Grants: the build's default lines the first commit's rows were made from,
+    // and this machine's Grant to hold the vault. Without it the first machine carries nothing and
+    // every row it sends a peer is refused (NOTES-G7-RECEIVE, "What a two-machine test needed").
+    // "Whatever is 'on by default' is a line of the vault-creation batch" (ARCH-0093 1.5).
+    // TRIAL[gate-g6-12]: Grant's batch act names the first commit's Grants only (`FirstGrants`); Grants given on the one machine since (start C) have no signed form at the rooting and stay rows the fold does not hold.
+    // TRIAL[gate-j3-2]: step 2's rooting does not name the first machine's own Grant; built as a default line of the first Grants (a give signed by our host's key is refused by Grant in start B, `grant.signer_unknown`); the build table's digest covers the build's lines only.
+    let mut lines = default_grants();
+    let build_table = default_grants_digest(&lines);
+    let hold = core_machine::pairing::pairing_give(machine, core_grant::Reach::Vault, None);
+    lines.push(DefaultLine { holder: hold.holder, role: None, powers: hold.powers, reach: hold.reach });
+    let grants = grant_payload(&FirstGrants { first_person: first, defaults: lines, build_table });
+
+    // 5. This machine's profile; on our host the machine is a hosted one.
+    let class = match root {
+        Root::OwnersKey => MachineClass::Yours,
+        Root::OurHost => MachineClass::Hosted,
+    };
+    let profile = core_machine::pairing::first_machine_draft(ks, &machine_key, vault, first, class)
+        .ok_or_else(|| no_key("this machine's key"))?;
+
+    // 6. Setting's batch act for the rows that travel, with this machine's residence level. At the
+    // default level ("shallow") a peer is sent no content (gate-g7r-11), and the first machine is
+    // the home, which only a full copy can be (RP-8).
+    let mut settings = core_setting::rooting_payload(view, &read.tables.keys);
+    settings.writes.push(SlotWrite::set(KEY_RESIDENCE, SettingPlace::Machine(machine.0), &ResidenceLevel::FullCopy.value(), Vec::new()));
+
+    let mut drafts: Vec<(Name, Vec<u8>)> = people.into_iter().map(|d| (d.kind, d.payload)).collect();
+    drafts.push((grant_kinds::FIRST_GRANTS, grants));
+    drafts.extend(people_after.into_iter().map(|d| (d.kind, d.payload)));
+    drafts.push((profile.kind, profile.payload));
+    // The batch act is never empty now (the residence is in it): TRIAL[gate-g6-15] no longer bites.
+    drafts.push((core_setting::ACT_BATCH, settings.encode()));
+
+    // The chain: each act the child of the one before, the signer's number the next one.
+    // TRIAL[gate-g6-13]: Vault's `Chain::sign_next` encodes a payload it is handed, and every other notion hands its draft already encoded; the Gate frames the chain's bodies itself.
+    let mut acts: Vec<SignedAct> = vec![chain.first().clone()];
+    for (kind, payload) in drafts {
+        let parent = acts.last().expect("the chain starts with the first act").id();
+        let body = ActBody {
+            vault: Some(vault),
+            kind,
+            payload,
+            signer: root_pub,
+            seq: acts.len() as u64 + 1,
+            parents: vec![parent],
+            at: times.authority,
+        };
+        acts.push(SignedAct::sign(body, ks, &root_key).ok_or_else(|| no_key("the root's key"))?);
+    }
+
+    // The fold, once before the commit: the seals below are made on the views it gives, and a
+    // rooting that does not count whole ends here with open's own word. The commit door folds the
+    // same acts again, as one run, in the rooting's one commit (gate-g6-14 mended).
+    let steps = fold_run(&read, &acts)?;
+    for (step, act) in steps.iter().zip(&acts) {
+        if step.outcome != FoldOutcome::Counted {
+            let word = commit::verdict_word(step).map_or_else(|| format!("{:?}", step.outcome), |w| w.to_string());
+            return Err(Refusal::new(
+                words::ROOTING_NOT_COUNTED,
+                format!("the rooting's act {} did not count ({word}); nothing is written", act.body.kind),
+            ));
+        }
+    }
+    let after = steps.last().map(|s| s.next.clone()).expect("the rooting folds at least its first act");
+
+    // TRIAL[secret-3]: a key from `generate` is on disk before a row names it.
+    if !gate.keystore.is_saved() {
+        gate.keystore.save()?;
+    }
+
+    // The fold's rows laid over the view; what the rooting adds is made on them.
+    let mut laid = Overlay::new(view);
+    for s in steps {
+        laid.take_in(s.batch);
+    }
+    let mut batch = Batch::new();
+
+    // Project's share (Project's notes, TRIAL[project-2]): from the rooting on, an unsigned
+    // revision counts for nothing, so the fold's views leave the root project with no state in
+    // force; an Owner seals every project whose history was unsigned, in the same commit. A seal
+    // is signed by a person's key: in start B no key speaks for the first person yet.
+    // TRIAL[gate-g6-16]: in start B nobody can seal at the rooting (our host's key speaks for no person, Project's seal needs a person's), so a hosted vault's projects hold no state in force until the owner's first key seals them.
+    if root == Root::OwnersKey {
+        let handed = core_project::Handed {
+            people: &after.people,
+            owners: after.owners().iter().copied().collect(),
+            rooted: true,
+            through_parent: BTreeMap::new(),
+        };
+        let mut projects: BTreeSet<ProjectId> = core_project::read::links(&laid).into_keys().collect();
+        projects.extend(core_project::read::root_project(&laid));
+        for project in projects {
+            let body = core_project::moves::draft_seal(&laid, project, times.recording, &handed)?;
+            let signed = core_project::SignedRevision::sign(body, first, &gate.keystore, &root_key)
+                .ok_or_else(|| no_key("the root's key"))?;
+            let b = core_project::moves::seal(&laid, &signed, &handed)?;
+            batch = batch.and(laid.take_in(b));
+        }
+    }
+
+    // VA-12: from the rooting on every part is the log's. The first commit's Grant rows were the
+    // state of the one machine; the fold's views replace them, and a row of a Grant the fold does
+    // not hold goes (Grant's `rewrite_rows` writes the part's rows and never deletes).
+    // TRIAL[gate-j3-7]: G6's rooting left the first commit's Owner Grant row beside the fold's views (a Grant no machine's fold holds, sent to every peer); the rooting deletes the rows of Grants the fold does not hold.
+    for (k, row) in laid.scan(&core_grant::rows::TABLE_GRANT, b"") {
+        let Some(id) = core_fingerprint::Id::from_stored(&k) else { continue };
+        let g = core_grant::GrantId(id);
+        if after.grant.grant(&g).is_none() && after.grant.own_data_grant(&g).is_none() {
+            let key = core_store::RowKey::by_id(core_grant::rows::TABLE_GRANT, id);
+            let b = Batch::new().expect(key.clone(), core_store::Expected::Version(row.version())).delete(key);
+            batch = batch.and(laid.take_in(b));
+        }
+    }
+
+    let b = local_batch(&laid, &LocalRow { machine: Some(machine.0), ..local });
+    batch = batch.and(laid.take_in(b));
+    let call = CallId::of(&[b"rooting", &vault.0.to_stored()]);
+    let mut plan = plan_of(call, VERB_ROOTING, Holder::person(first), Origin::Rooting, ReceiptEnd::Applied, batch);
+    plan.acts = acts;
+
+    // The rows of the rooting are stamped by this machine, which the rooting gives a profile.
+    let before = gate.machine;
+    gate.machine = machine.0;
+    let done = match commit::commit_at(gate, plan, times) {
+        Ok(done) => done,
+        Err(refusal) => {
+            gate.machine = before;
+            return Err(refusal);
+        }
+    };
+    // The door moved the folded state with the commit; the copy and the key are this machine's.
+    gate.copy = core_replica::copies::copy_state(&gate.store.snapshot());
+    gate.signing_key = Some(root_key);
+    Ok(done.receipt)
+}

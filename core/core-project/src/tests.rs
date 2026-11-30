@@ -1,0 +1,579 @@
+//! Project's tests, through stores in memory as the Gate would apply the batches: one per invariant
+//! testable here (PJ-1 to PJ-7), the graph, and the trial points.
+
+use crate::fold::Handed;
+use crate::graph::{Link, Links, chain_from_links, check_no_cycle, inside_along};
+use crate::moves::*;
+use crate::read::*;
+use crate::revision::*;
+use crate::*;
+use core_fingerprint::{Id, Purpose};
+use core_grant::{GrantPart, RoleTable};
+use core_memory::{EntityId, WriteContext, Writer, WriterClass};
+use core_people::{PeoplePart, PersonId, PersonKind};
+use core_register::{Name, Refusal, RegisterBuilder};
+use core_scope::{Axis, Moment, ParentChain, Place};
+use core_secret::{KeyHandle, Keystore};
+use core_store::{Batch, Change, Draft, Snapshot, Stamp, Store, WriteHandle};
+use std::collections::{BTreeMap, BTreeSet};
+
+const P: Purpose = Purpose::new("test.project");
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+fn person(s: &str) -> PersonId {
+    PersonId::of(&[s.as_bytes()])
+}
+fn people_of(names: &[&str]) -> Vec<PersonId> {
+    let mut v: Vec<PersonId> = names.iter().map(|n| person(n)).collect();
+    v.sort();
+    v
+}
+fn world() -> Id {
+    id("world")
+}
+fn vault_place() -> Place {
+    Place::whole_world(world())
+}
+
+/// One machine: a store in memory and its one write handle, as the Gate holds them.
+struct Machine {
+    store: Store,
+    handle: WriteHandle,
+    name: &'static str,
+}
+
+impl Machine {
+    fn new(name: &'static str) -> Machine {
+        let (store, handle) = Store::open_in_memory();
+        Machine { store, handle, name }
+    }
+    fn view(&self) -> Snapshot {
+        self.store.snapshot()
+    }
+    fn stamp(&self) -> Stamp {
+        Stamp { who: id("gate"), when: Moment(1), basis: id("receipt"), machine: id(self.name) }
+    }
+    fn apply(&mut self, batch: Batch) {
+        let stamp = self.stamp();
+        self.apply_stamped(batch, &stamp);
+    }
+    fn apply_stamped(&mut self, batch: Batch, stamp: &Stamp) {
+        self.handle.apply(Change::from_batch(batch, stamp)).expect("the batch applies");
+    }
+}
+
+/// One commit on the first machine, and the same rows, stamp and all, on the others: what the
+/// others would hold after Replica carried them.
+fn apply_all(machines: &mut [&mut Machine], batch: Batch) {
+    let stamp = machines[0].stamp();
+    for m in machines.iter_mut() {
+        m.apply_stamped(batch.clone(), &stamp);
+    }
+}
+
+/// The people of the tests, each with a key bound, and Grant's part with ann as the one Owner.
+struct Vault {
+    keys: Keystore,
+    handles: BTreeMap<PersonId, KeyHandle>,
+    people: PeoplePart,
+    grant: GrantPart,
+    roles: Result<RoleTable, Refusal>,
+}
+
+impl Vault {
+    fn new() -> Vault {
+        let mut keys = Keystore::in_memory();
+        let mut handles = BTreeMap::new();
+        let mut people = PeoplePart::default();
+        let all = [("ann", PersonKind::Human), ("bob", PersonKind::Human), ("cat", PersonKind::Human), ("mia", PersonKind::Human),
+            ("nia", PersonKind::Human), ("dan", PersonKind::Human), ("eve", PersonKind::Human), ("lou", PersonKind::Agent)];
+        for (name, kind) in all {
+            let p = person(name);
+            people.admit(p, kind);
+            let h = keys.generate();
+            people.bind_key(p, keys.public(&h).expect("the key was just made"));
+            handles.insert(p, h);
+        }
+        let (grant, _) = core_grant::rows::first_commit(person("ann"), Vec::new(), [0; 32], &vault_place(), id("first"), &people)
+            .expect("the first Grants");
+        let roles = RoleTable::read(&core_grant::default_role_table());
+        Vault { keys, handles, people, grant, roles }
+    }
+    fn handed(&self) -> Handed<'_> {
+        Handed::from_grant(&self.people, &self.grant, true)
+    }
+    fn sign(&self, body: Revision, who: &str) -> SignedRevision {
+        let p = person(who);
+        SignedRevision::sign(body, p, &self.keys, &self.handles[&p]).expect("the keystore holds the key")
+    }
+    fn start_values(&self) -> StartValues<'_> {
+        StartValues { grant: &self.grant, role_table: self.roles.as_ref(), now: Moment(4) }
+    }
+}
+
+/// A rooted vault: the first commit, then the rooting's seal of the root project by ann.
+fn rooted(v: &Vault, machines: &mut [&mut Machine]) -> ProjectId {
+    let (root, batch) = first_commit(&machines[0].view(), person("ann"), PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    apply_all(machines, batch);
+    let body = draft_seal(&machines[0].view(), root, Moment(2), &v.handed()).expect("a seal's draft");
+    let batch = seal(&machines[0].view(), &v.sign(body, "ann"), &v.handed()).expect("the rooting seals the root");
+    apply_all(machines, batch);
+    root
+}
+
+fn plan(name: &str, parents: &[ProjectId], lead: Option<&str>, board: &[&str], members: &[&str]) -> NewCard {
+    NewCard {
+        name: name.to_string(),
+        goal: None,
+        lead: lead.map(person),
+        board: people_of(board),
+        members: people_of(members),
+        parents: parents.to_vec(),
+        world: world(),
+        slice: Slice::whole(),
+    }
+}
+
+/// Ann proposes a card for herself and confirms it.
+fn start(v: &Vault, machines: &mut [&mut Machine], card_plan: NewCard) -> ProjectId {
+    let (card_id, batch) = propose(&machines[0].view(), card_plan, person("ann"), person("ann"), false, &v.people, Moment(3)).expect("ann proposes");
+    apply_all(machines, batch);
+    let view = machines[0].view();
+    let birth = v.sign(birth_of(&card(&view, card_id).expect("the card")), "ann");
+    let done = confirm(&view, card_id, &birth, &v.start_values(), &v.handed()).expect("ann confirms");
+    apply_all(machines, done.batch);
+    done.project
+}
+
+/// A change drafted on `m` from the revision in force, edited, signed by `who`.
+fn change(v: &Vault, m: &Machine, project: ProjectId, who: &str, edit: impl FnOnce(&mut Revision)) -> SignedRevision {
+    let mut body = draft_change(&m.view(), project, Moment(10)).expect("a change's draft");
+    edit(&mut body);
+    body.seats = normalized(&body.seats);
+    v.sign(body, who)
+}
+
+fn powers_slice(powers: &[Name]) -> Slice {
+    Slice { places: None, powers: Some(powers.iter().cloned().collect()) }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_table_invariants_words_kinds_and_purposes_are_declared_once() {
+    assert!(PROJECT_LIFE.faults(INVARIANTS).is_empty());
+    let kept: BTreeSet<&str> = PROJECT_LIFE.rows.iter().flat_map(|r| r.keeps.iter().copied()).collect();
+    for i in INVARIANTS {
+        assert!(kept.contains(i.id), "{} is kept by a row of the table", i.id);
+    }
+    let project = Name::new("project");
+    let mut w = RegisterBuilder::new("word");
+    for word in words() {
+        assert!(word.is_under(&project));
+        w.declare(&project, word, ()).expect("each word once");
+    }
+    let mut k = RegisterBuilder::new("kind");
+    for d in kinds() {
+        assert!(d.name.is_under(&project));
+        assert!(d.table.is_under(&project) || d.table == core_memory::TABLE_ENTITY);
+        k.declare(&project, d.name, ()).expect("each kind once");
+    }
+    let mut all: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("project", p)).collect();
+    all.extend(core_secret::purposes().into_iter().map(|p| ("secret", p)));
+    all.extend([("people", PersonId::PURPOSE), ("memory", EntityId::PURPOSE)]);
+    core_fingerprint::check_purposes_distinct(&all).expect("no purpose declared twice");
+}
+
+#[test]
+fn pj_6_the_vault_is_the_root_project_from_its_first_commit() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let (root, batch) = first_commit(&m.view(), person("ann"), PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    m.apply(batch.and(core_people::person::first_person(person("ann"), PersonKind::Human, "ann", vault_place())));
+    assert_eq!(root_project(&m.view()), Some(root));
+    let seats = read_seats(&m.view(), &root).expect("the root is in force from the first commit");
+    assert_eq!(seats, Seats { lead: None, board: vec![person("ann")], members: vec![person("ann")], parents: Vec::new() });
+    assert_eq!(parent_chain(&m.view(), root).expect("the root's chain"), ParentChain::alone(vault_place()));
+    assert_eq!(roster(&m.view(), root).expect("a roster").of, home_room_of(root));
+    // The first commit cannot be written twice.
+    let (_, again) = first_commit(&m.view(), person("ann"), PersonKind::Human, vault_place(), Moment(5)).expect("a batch");
+    let stamp = m.stamp();
+    assert!(m.handle.apply(Change::from_batch(again, &stamp)).is_err());
+
+    // The birth is unsigned: it counts with no root, and not once the vault is rooted, until the
+    // rooting's seal brings the history in.
+    let from_rows = core_people::person::part_from_rows(&m.view());
+    let unrooted = Handed::new(&from_rows, [person("ann")], false);
+    m.apply(refresh(&m.view(), root, &unrooted).expect("a refresh"));
+    assert_eq!(read_seats(&m.view(), &root), Some(seats.clone()), "with no root, the rows of this one machine stand in");
+    m.apply(refresh(&m.view(), root, &v.handed()).expect("a refresh"));
+    assert_eq!(read_seats(&m.view(), &root), None, "an unsigned history counts only with no root");
+    let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("drafted from the unsigned history");
+    let sealed = v.sign(body, "ann");
+    assert_eq!(seal(&m.view(), &v.sign(draft_seal(&m.view(), root, Moment(2), &v.handed()).unwrap(), "bob"), &v.handed()).unwrap_err().word, words::SEAL_OWNER_ONLY);
+    m.apply(seal(&m.view(), &sealed, &v.handed()).expect("an Owner seals"));
+    let f = read_in_force(&m.view(), root).expect("in force again");
+    assert_eq!(f.head, Some(sealed.id()));
+    assert_eq!(f.seats, seats);
+}
+
+#[test]
+fn pj_1_a_project_has_one_lead_or_nobody_yet() {
+    let v = Vault::new();
+    let mut a = Machine::new("a");
+    let root = rooted(&v, &mut [&mut a]);
+    assert_eq!(read_seats(&a.view(), &root).expect("the root").lead, None, "on a bare node the lead is empty until one is named");
+    let name_lead = change(&v, &a, root, "ann", |r| r.seats.lead = Some(person("lou")));
+    a.apply(revise(&a.view(), &name_lead, &v.handed()).expect("the board names a lead"));
+    assert_eq!(read_seats(&a.view(), &root).expect("the root").lead, Some(person("lou")));
+
+    // Two board revisions that did not see each other name two leads: the meet keeps one or none.
+    let x = start(&v, &mut [&mut a], plan("x", &[root], Some("lou"), &["bob", "cat"], &["mia"]));
+    let to_eve = change(&v, &a, x, "bob", |r| r.seats.lead = Some(person("eve")));
+    let to_dan = change(&v, &a, x, "cat", |r| r.seats.lead = Some(person("dan")));
+    for r in [&to_eve, &to_dan] {
+        let b = receive(&a.view(), r, &v.handed()).expect("it arrives");
+        a.apply(b);
+    }
+    let f = read_in_force(&a.view(), x).expect("in force");
+    assert_eq!(f.state, ProjectState::Forked);
+    assert_eq!(f.seats.lead, None, "never two leads: a tie of leads leaves nobody until the board resolves");
+}
+
+#[test]
+fn pj_2_only_the_board_adds_a_member() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], Some("lou"), &["bob"], &["mia", "nia"]));
+
+    let add_by_lead = change(&v, &m, x, "lou", |r| r.seats.members.push(person("dan")));
+    assert_eq!(revise(&m.view(), &add_by_lead, &v.handed()).unwrap_err().word, words::ONLY_BOARD_ADDS);
+    // The same revision arriving from another machine is kept and does not count.
+    let b = receive(&m.view(), &add_by_lead, &v.handed()).expect("it arrives");
+    m.apply(b);
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert!(!f.seats.members.contains(&person("dan")));
+    assert!(f.quarantined.contains(&(add_by_lead.id(), words::ONLY_BOARD_ADDS)));
+
+    let remove_by_lead = change(&v, &m, x, "lou", |r| r.seats.members.retain(|p| *p != person("nia")));
+    m.apply(revise(&m.view(), &remove_by_lead, &v.handed()).expect("the lead may remove a member, as a narrowing"));
+    let board_seat_by_lead = change(&v, &m, x, "lou", |r| r.seats.board.push(person("lou")));
+    assert_eq!(revise(&m.view(), &board_seat_by_lead, &v.handed()).unwrap_err().word, words::LEAD_MAY_ONLY_REMOVE);
+    let add_by_board = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    m.apply(revise(&m.view(), &add_by_board, &v.handed()).expect("the board adds"));
+    assert_eq!(read_seats(&m.view(), &x).expect("in force").members, people_of(&["dan", "mia"]));
+    let by_nobody = change(&v, &m, x, "eve", |r| r.seats.members.push(person("eve")));
+    assert_eq!(revise(&m.view(), &by_nobody, &v.handed()).unwrap_err().word, words::HOLDS_NO_SEAT);
+}
+
+#[test]
+fn pj_3_a_sub_projects_slice_of_authority_is_no_wider_than_each_parents() {
+    use core_grant::powers::{READ, WORK};
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], NewCard { slice: powers_slice(&[READ, WORK]), ..plan("a", &[root], None, &["bob"], &[]) });
+    let b = start(&v, &mut [&mut m], NewCard { slice: powers_slice(&[READ]), ..plan("b", &[root], None, &["cat"], &[]) });
+
+    // A child of both may not hold WORK: b does not.
+    let wide = NewCard { slice: powers_slice(&[READ, WORK]), ..plan("wide", &[a, b], None, &["bob"], &[]) };
+    let (card_id, batch) = propose(&m.view(), wide, person("ann"), person("ann"), false, &v.people, Moment(3)).expect("a card gives nothing");
+    m.apply(batch);
+    let birth = v.sign(birth_of(&card(&m.view(), card_id).expect("the card")), "ann");
+    assert_eq!(confirm(&m.view(), card_id, &birth, &v.start_values(), &v.handed()).unwrap_err().word, words::SLICE_WIDER);
+    let c = start(&v, &mut [&mut m], NewCard { slice: powers_slice(&[READ]), ..plan("c", &[a, b], None, &["bob"], &[]) });
+    assert_eq!(effective_slice(&m.view(), c).expect("c's slice").powers, Some([READ].into_iter().collect()));
+
+    // The child cannot widen itself past a parent.
+    let widen = change(&v, &m, c, "bob", |r| r.slice = powers_slice(&[READ, WORK]));
+    assert_eq!(revise(&m.view(), &widen, &v.handed()).unwrap_err().word, words::SLICE_WIDER);
+    // A parent's narrowing removes the child's authority and never widens it.
+    let narrow = change(&v, &m, b, "cat", |r| r.slice = powers_slice(&[]));
+    m.apply(revise(&m.view(), &narrow, &v.handed()).expect("a parent narrows"));
+    assert!(effective_slice(&m.view(), c).expect("c's slice").is_empty());
+    assert_eq!(read_in_force(&m.view(), c).expect("c").slice, powers_slice(&[READ]), "the child's own slice is unchanged");
+}
+
+#[test]
+fn pj_4_the_boards_revision_outranks_the_leads_and_a_tie_widens_nothing() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], Some("lou"), &["bob", "cat"], &["mia", "nia"]));
+    let anchor = read_in_force(&m.view(), x).expect("in force").head.expect("a head");
+    // Three revisions of the same state, none seeing the others.
+    let by_lead = change(&v, &m, x, "lou", |r| r.seats.members.retain(|p| *p != person("mia")));
+    let by_bob = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    let by_cat = change(&v, &m, x, "cat", |r| {
+        r.seats.members.retain(|p| *p != person("nia"));
+        r.seats.members.push(person("eve"));
+    });
+    for r in [&by_lead, &by_bob] {
+        let b = receive(&m.view(), r, &v.handed()).expect("it arrives");
+        m.apply(b);
+    }
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert_eq!((f.state, f.head), (ProjectState::Started, Some(by_bob.id())), "the board's revision outranks the lead's");
+    assert_eq!(f.seats.members, people_of(&["dan", "mia", "nia"]));
+
+    let b = receive(&m.view(), &by_cat, &v.handed()).expect("it arrives");
+    m.apply(b);
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert_eq!((f.state, f.head), (ProjectState::Forked, None), "two board revisions tie");
+    assert!(f.seats.members.is_empty(), "the meet keeps only the shared seats: no add installs, every removal holds");
+    assert_eq!(f.seats.board, people_of(&["bob", "cat"]));
+    assert_eq!(f.fork.as_ref().expect("a fork").anchor, Some(anchor));
+    assert_eq!(revise(&m.view(), &by_bob, &v.handed()).unwrap_err().word, words::FORKED, "a forked project takes no change");
+
+    // The board resolves: it names the anchor and every branch, and its state is in force.
+    let mut body = draft_resolution(&m.view(), x, Moment(11)).expect("a resolution's draft");
+    body.seats.members = people_of(&["dan", "mia"]);
+    let resolution = v.sign(body.clone(), "bob");
+    let mut partial = body.clone();
+    partial.kind = RevisionKind::Resolution { seen: [by_bob.id()].into_iter().collect() };
+    assert_eq!(resolve(&m.view(), &v.sign(partial, "bob"), &v.handed()).unwrap_err().word, words::RESOLUTION_MUST_SEE_EVERY_BRANCH);
+    assert_eq!(resolve(&m.view(), &v.sign(body.clone(), "lou"), &v.handed()).unwrap_err().word, words::RESOLUTION_BOARD_ONLY);
+    let other = v.sign(Revision { seats: Seats { members: people_of(&["eve"]), ..body.seats.clone() }, ..body.clone() }, "cat");
+    m.apply(resolve(&m.view(), &resolution, &v.handed()).expect("the board resolves"));
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert_eq!((f.state, f.head), (ProjectState::Started, Some(resolution.id())));
+    assert_eq!(f.seats.members, people_of(&["dan", "mia"]));
+
+    // A second resolution that did not see the first: the two settle nothing.
+    let b = receive(&m.view(), &other, &v.handed()).expect("it arrives");
+    m.apply(b);
+    assert_eq!(read_in_force(&m.view(), x).expect("in force").state, ProjectState::Forked);
+    // An Owner's seal settles it.
+    let sealed = v.sign(draft_seal(&m.view(), x, Moment(12), &v.handed()).expect("a seal's draft"), "ann");
+    m.apply(seal(&m.view(), &sealed, &v.handed()).expect("the Owner seals"));
+    assert_eq!(read_in_force(&m.view(), x).expect("in force").head, Some(sealed.id()));
+}
+
+#[test]
+fn pj_4_two_revisions_made_at_once_on_two_machines_give_the_same_revision_in_force_on_both() {
+    let v = Vault::new();
+    let mut a = Machine::new("a");
+    let mut b = Machine::new("b");
+    let root = rooted(&v, &mut [&mut a, &mut b]);
+    let x = start(&v, &mut [&mut a, &mut b], plan("x", &[root], Some("lou"), &["bob", "cat"], &["mia", "nia"]));
+    let y = start(&v, &mut [&mut a, &mut b], plan("y", &[root], Some("lou"), &["bob"], &["mia", "nia"]));
+    assert_eq!(read_in_force(&a.view(), x), read_in_force(&b.view(), x));
+
+    // x: two board revisions at once. y: the lead's on one machine, the board's on the other.
+    let x_on_a = change(&v, &a, x, "bob", |r| r.seats.members.push(person("dan")));
+    let x_on_b = change(&v, &b, x, "cat", |r| {
+        r.seats.members.retain(|p| *p != person("nia"));
+        r.seats.lead = Some(person("eve"));
+    });
+    let y_on_a = change(&v, &a, y, "lou", |r| r.seats.members.retain(|p| *p != person("mia")));
+    let y_on_b = change(&v, &b, y, "bob", |r| r.seats.members.push(person("dan")));
+    for r in [&x_on_a, &y_on_a] {
+        let batch = revise(&a.view(), r, &v.handed()).expect("a revises");
+        a.apply(batch);
+    }
+    for r in [&x_on_b, &y_on_b] {
+        let batch = revise(&b.view(), r, &v.handed()).expect("b revises");
+        b.apply(batch);
+    }
+    // Each machine takes in the other's, in the other order.
+    for r in [&y_on_b, &x_on_b] {
+        let batch = receive(&a.view(), r, &v.handed()).expect("it arrives at a");
+        a.apply(batch);
+    }
+    for r in [&x_on_a, &y_on_a] {
+        let batch = receive(&b.view(), r, &v.handed()).expect("it arrives at b");
+        b.apply(batch);
+    }
+    let (xa, xb) = (read_in_force(&a.view(), x).expect("x on a"), read_in_force(&b.view(), x).expect("x on b"));
+    assert_eq!(xa, xb, "whichever arrives first, the same state in force");
+    assert_eq!((xa.state, xa.head, xa.seats.lead), (ProjectState::Forked, None, None));
+    assert_eq!(xa.seats.members, people_of(&["mia"]));
+    let (ya, yb) = (read_in_force(&a.view(), y).expect("y on a"), read_in_force(&b.view(), y).expect("y on b"));
+    assert_eq!(ya, yb);
+    assert_eq!(ya.head, Some(y_on_b.id()), "the board's revision is in force on both");
+    assert_eq!(ya.seats.members, people_of(&["dan", "mia", "nia"]));
+}
+
+#[test]
+fn pj_5_no_tap_no_project_and_a_confirm_sent_twice_makes_one_project() {
+    let v = Vault::new();
+    let mut a = Machine::new("a");
+    let mut b = Machine::new("b");
+    let root = rooted(&v, &mut [&mut a, &mut b]);
+    let (card_id, batch) = propose(&a.view(), plan("x", &[root], None, &["ann"], &["mia"]), person("ann"), person("ann"), false, &v.people, Moment(3))
+        .expect("ann proposes");
+    apply_all(&mut [&mut a, &mut b], batch);
+    let project = project_of_card(card_id);
+    assert_eq!(read_seats(&a.view(), &project), None, "no tap, no project");
+    assert!(!links(&a.view()).contains_key(&project));
+
+    let not_asked = propose(&a.view(), plan("y", &[root], None, &["ann"], &[]), person("ann"), person("lou"), false, &v.people, Moment(3));
+    assert_eq!(not_asked.unwrap_err().word, words::PROPOSER_NOT_ASKED);
+    let c = card(&a.view(), card_id).expect("the card");
+    let by_bob = v.sign(birth_of(&c), "bob");
+    assert_eq!(confirm(&a.view(), card_id, &by_bob, &v.start_values(), &v.handed()).unwrap_err().word, words::NOT_SHOWN_TO);
+
+    // The same confirm on two machines at once: the same bytes, one revision, one project.
+    let birth = v.sign(birth_of(&c), "ann");
+    assert_eq!(birth, v.sign(birth_of(&c), "ann"), "the birth is made from the card alone and signed the same way");
+    let on_a = confirm(&a.view(), card_id, &birth, &v.start_values(), &v.handed()).expect("confirmed on a");
+    let on_b = confirm(&b.view(), card_id, &birth, &v.start_values(), &v.handed()).expect("confirmed on b");
+    assert_eq!((on_a.project, on_b.project), (project, project));
+    a.apply(on_a.batch);
+    b.apply(on_b.batch);
+    let again = confirm(&a.view(), card_id, &birth, &v.start_values(), &v.handed()).expect("sent again");
+    assert_eq!(again.project, project);
+    assert!(again.batch.is_empty(), "a confirm sent again writes nothing");
+    assert!(receive(&a.view(), &birth, &v.handed()).expect("it arrives").is_empty());
+    let f = read_in_force(&a.view(), project).expect("started");
+    assert_eq!((f.state, f.head), (ProjectState::Started, Some(birth.id())));
+    assert_eq!(read_in_force(&b.view(), project), Some(f));
+
+    // Starting a project is Grant's judgement: bob holds no Grant to start one.
+    let (bobs, batch) = propose(&a.view(), plan("z", &[root], None, &["bob"], &[]), person("bob"), person("bob"), false, &v.people, Moment(3))
+        .expect("bob proposes for himself");
+    a.apply(batch);
+    let birth = v.sign(birth_of(&card(&a.view(), bobs).expect("the card")), "bob");
+    assert_eq!(confirm(&a.view(), bobs, &birth, &v.start_values(), &v.handed()).unwrap_err().word, core_grant::words::MISSING_POWER);
+}
+
+#[test]
+fn pj_7_a_projects_signed_history_outlives_its_row() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], Some("lou"), &["bob"], &["mia"]));
+    let r = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    m.apply(revise(&m.view(), &r, &v.handed()).expect("the board adds"));
+    let held = history(&m.view(), x).len();
+    let cx = WriteContext { writer: Writer { id: person("ann").0, class: WriterClass::Human }, at: Moment(20) };
+    m.apply(tear_down(&m.view(), x, TearDown::Delete, &cx).expect("torn down"));
+    assert!(core_memory::read_entity(&m.view(), &EntityId(x.0)).is_none(), "the row is gone");
+    assert_eq!(history(&m.view(), x).len(), held, "the signed history is kept");
+    assert_eq!(read_seats(&m.view(), &x), None);
+    assert_eq!(admit_peer_delete(&revision_key(x, r.id())).unwrap_err().word, words::HISTORY_IS_KEPT);
+    // A revision that arrives later is kept with the history and gives the torn-down project nothing.
+    let late = v.sign(Revision { follows: Some(r.id()), seats: Seats { members: people_of(&["dan", "eve", "mia"]), ..r.body.seats.clone() }, ..r.body.clone() }, "bob");
+    m.apply(receive(&m.view(), &late, &v.handed()).expect("it arrives"));
+    assert_eq!(history(&m.view(), x).len(), held + 1);
+    assert_eq!(read_seats(&m.view(), &x), None);
+}
+
+#[test]
+fn the_chain_of_parents_holds_every_ancestor_once_at_its_shortest_distance() {
+    let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
+    let link = |s: &str, parents: &[&str]| (p(s), Link { place: place_of(p(s), world()), parents: parents.iter().map(|q| p(q)).collect() });
+    let links: Links = [link("r", &[]), link("a", &["r"]), link("b", &["r"]), link("c", &["a", "b"]), link("d", &["c", "a"])].into_iter().collect();
+    let chain = chain_from_links(p("d"), &links).expect("a chain");
+    let at = |s: &str| chain.ancestors.iter().find(|(_, pl)| *pl == place_of(p(s), world())).map(|(d, _)| *d);
+    assert_eq!(chain.ancestors.len(), 5, "each ancestor once");
+    assert_eq!((at("d"), at("a"), at("c"), at("b"), at("r")), (Some(0), Some(1), Some(1), Some(2), Some(2)));
+    let mut sorted = chain.ancestors.clone();
+    sorted.sort();
+    assert_eq!(chain.ancestors, sorted, "ordered by distance, then by place: the same on every machine");
+    let reordered: Links = [link("r", &[]), link("a", &["r"]), link("b", &["r"]), link("c", &["b", "a"]), link("d", &["a", "c"])].into_iter().collect();
+    assert_eq!(chain_from_links(p("d"), &reordered).expect("a chain"), chain);
+
+    assert_eq!(check_no_cycle(&links, p("a"), &[p("d")]).unwrap_err().word, words::CYCLE);
+    assert_eq!(check_no_cycle(&links, p("a"), &[p("a")]).unwrap_err().word, words::CYCLE);
+    assert!(check_no_cycle(&links, p("d"), &[p("b")]).is_ok());
+    let mut cyclic = links.clone();
+    cyclic.insert(p("a"), Link { place: place_of(p("a"), world()), parents: vec![p("d")] });
+    assert_eq!(chain_from_links(p("d"), &cyclic).unwrap_err().word, words::CYCLE, "a cycle in force serves no authority");
+}
+
+#[test]
+fn a_new_link_that_makes_a_cycle_is_refused_and_a_parents_lead_sits_on_the_childs_board() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], plan("a", &[root], Some("lou"), &["bob"], &[]));
+    let c = start(&v, &mut [&mut m], plan("c", &[a], None, &["cat"], &["mia"]));
+    let loop_back = change(&v, &m, a, "bob", |r| r.seats.parents = vec![c]);
+    assert_eq!(revise(&m.view(), &loop_back, &v.handed()).unwrap_err().word, words::CYCLE);
+    let orphan = change(&v, &m, a, "bob", |r| r.seats.parents.clear());
+    assert_eq!(revise(&m.view(), &orphan, &v.handed()).unwrap_err().word, words::NO_PARENT);
+
+    // lou leads a and holds no seat of c, yet sits on c's board through its parent.
+    let add_by_parents_lead = change(&v, &m, c, "lou", |r| r.seats.members.push(person("dan")));
+    m.apply(revise(&m.view(), &add_by_parents_lead, &v.handed()).expect("a parent's lead ranks Board"));
+    assert!(read_seats(&m.view(), &c).expect("c").members.contains(&person("dan")));
+    assert_eq!(descendants(&m.view(), a), vec![c]);
+    let chain = parent_chain(&m.view(), c).expect("c's chain");
+    assert_eq!(chain.nearest_first(), vec![place_of(c, world()), place_of(a, world()), vault_place()]);
+}
+
+#[test]
+fn a_sub_project_is_inside_its_parent_only_along_the_chain() {
+    let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
+    let in_c = Place { facet: Axis::One(id("f1")), ..place_of(p("c"), world()) };
+    let a = place_of(p("a"), world());
+    let chain = ParentChain { ancestors: vec![(0, place_of(p("c"), world())), (1, a)] };
+    assert!(!in_c.is_inside(&a), "Scope's place alone cannot say it");
+    assert!(inside_along(&in_c, &a, &chain));
+    assert!(!inside_along(&in_c, &place_of(p("other"), world()), &chain));
+    assert!(!inside_along(&in_c, &Place { facet: Axis::One(id("f2")), ..a }, &chain));
+}
+
+#[test]
+fn two_parents_in_different_places_leave_the_child_no_place_that_fits_both() {
+    let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
+    let at = |proj: &str, facet: &str| Place { facet: Axis::One(id(facet)), ..place_of(p(proj), world()) };
+    let slice = |places: &[Place]| Slice { places: Some(places.iter().copied().collect()), powers: None };
+    let chain = ParentChain { ancestors: vec![(0, place_of(p("c"), world())), (1, place_of(p("a"), world())), (1, place_of(p("b"), world()))] };
+    let (under_a, under_b) = (slice(&[at("a", "f1")]), slice(&[at("b", "f2")]));
+    let child = slice(&[at("c", "f1")]);
+    assert!(child.fits_under(&under_a, &chain) && !child.fits_under(&under_b, &chain));
+    let whole_child = slice(&[place_of(p("c"), world())]);
+    assert!(!whole_child.fits_under(&under_a, &chain) && !whole_child.fits_under(&under_b, &chain));
+    assert!(under_a.meet(&under_b, &chain).is_empty(), "the meet of the two parents reaches nothing");
+    let both = slice(&[at("c", "f1"), at("c", "f2")]);
+    assert!(!both.fits_under(&under_a, &chain), "no wider than EACH parent: a place under one parent is wider than the other");
+    assert!(slice(&[]).fits_under(&under_a, &chain) && slice(&[]).fits_under(&under_b, &chain));
+}
+
+#[test]
+fn a_revision_held_but_not_folded_serves_no_authority() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], None, &["bob"], &["mia"]));
+    let r = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    m.apply(Batch::new().put(Draft::of(revision_key(x, r.id()), KIND_REVISION, r.body.place, &r)));
+    assert_eq!(read_seats(&m.view(), &x), None, "a machine that is behind decides nothing");
+    m.apply(refresh(&m.view(), x, &v.handed()).expect("folded again"));
+    assert!(read_seats(&m.view(), &x).expect("in force").members.contains(&person("dan")));
+}
+
+#[test]
+fn a_forged_revision_is_refused_and_one_signed_by_another_key_does_not_count() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], None, &["bob"], &["mia"]));
+    let mut forged = change(&v, &m, x, "bob", |r| r.seats.members.push(person("dan")));
+    forged.body.seats.members = people_of(&["dan", "eve", "mia"]);
+    assert_eq!(receive(&m.view(), &forged, &v.handed()).unwrap_err().word, words::BAD_SIGNATURE);
+    let mut body = draft_change(&m.view(), x, Moment(10)).expect("a draft");
+    body.seats.members = people_of(&["eve", "mia"]);
+    let misnamed = SignedRevision::sign(body, person("bob"), &v.keys, &v.handles[&person("dan")]).expect("dan's key signs");
+    m.apply(receive(&m.view(), &misnamed, &v.handed()).expect("its form holds"));
+    let f = read_in_force(&m.view(), x).expect("in force");
+    assert!(f.quarantined.contains(&(misnamed.id(), words::KEY_NOT_SIGNERS)));
+    assert_eq!(f.seats.members, people_of(&["mia"]));
+}
+
+#[test]
+fn the_home_rooms_roster_is_the_projects_seats() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let x = start(&v, &mut [&mut m], plan("x", &[root], Some("lou"), &["bob"], &["lou", "mia"]));
+    let r = roster(&m.view(), x).expect("a roster");
+    assert_eq!(r.of, home_room_of(x));
+    assert_eq!(r.members.len(), 3, "each person once");
+    let role = |s: &str| r.member(&person(s).0).and_then(|mm| mm.role.clone());
+    assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
+}

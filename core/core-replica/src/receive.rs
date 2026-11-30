@@ -1,0 +1,674 @@
+//! `receive`: the pure function the Gate's entry `receive` calls for each arriving unit (step 2,
+//! 4.4, picture 3, the table "what arrives / what it makes this machine do / the check it passes
+//! first"; step 3, 1.13, "a row that arrives").
+//!
+//! | What arrives | What this function answers | The check it passes first |
+//! |---|---|---|
+//! | an ordinary row | the row (stamp kept) and its lineage, sealed here when a source was erased; its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
+//! | a signed act | Vault's append, and [`Then::Fold`]: the Gate runs the fold step in the same commit; the views of it are rewritten there | Vault's frame (signature, parents, sequence); a vault with no root takes nothing in (VA-12). Standing is the fold's (RP-5) |
+//! | a signed Setting whose key has a hook | the same as a signed act: the hook is data the Gate applies when the act counts | the fold |
+//! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived`, `delete_arrived`: rows derived here, parts written here), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
+//! | the revocation of a key, the removal of a machine | a signed act: nothing is destroyed by the arrival | the fold |
+//! | a catalogue row | the row, and [`Then::RebuildTables`] | the plain hash of the declaration against its pin |
+//!
+//! It does not run the rules for content again (RP-1): no Grant of the writer is judged, no
+//! check of a verb is run. What it judges is what THIS machine may carry now, from the values the
+//! Gate hands down.
+
+use crate::copies::copy_state;
+use crate::copies::pending::Pending;
+use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
+use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
+use crate::merge::{AnyMark, MergeRule, Merged, merge_rows, rule_for};
+use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here, redaction_reach};
+use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit};
+use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
+use core_fingerprint::Id;
+use core_machine::{MachineId, MachinePart};
+use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::{Lineage, Mark, SealCause};
+use core_memory::{WayIn, index, index_arrived, seal_arrival};
+use core_register::{Name, Refusal, Register};
+use core_scope::{Moment, Place};
+use core_store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View};
+use core_vault::log::{Appended, Arrival, TABLE_ACT, append, log_place, may_take_in, retry};
+use core_vault::{ActId, SignedAct};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ArrivalMove as AM;
+use ArrivalState as AS;
+
+/// The values the Gate hands down for one arrival (step 2, 4.1 rule 2: values, not handles).
+#[derive(Clone, Copy)]
+pub struct Handed<'a> {
+    /// This machine.
+    pub this: MachineId,
+    /// The machine the unit came from, as the port's check of the peer proved it.
+    pub from: MachineId,
+    /// Machine's part of the folded state.
+    pub machines: &'a MachinePart,
+    /// What this machine may carry now, by its Grant ([`Carriage::of`] over `GrantPart`).
+    pub this_carries: &'a Carriage,
+    /// What the sending machine may carry, by its Grant.
+    pub sender_carries: &'a Carriage,
+    /// The table of kinds in force here.
+    pub kinds: &'a Register<KindDecl>,
+    /// Rows the engine holds under a hold of its own (ARCH-0038 `#held-version-purge`): a purge of
+    /// one is refused while the hold stands. The sealed copy for a legal order is not such a hold.
+    // TRIAL[replica-15]: no notion keeps such holds yet; the Gate hands in the held rows' keys.
+    pub under_hold: &'a BTreeSet<RowKey>,
+    /// Tables of rows the engine protects beside the authority log (receipts, a project's signed
+    /// revisions): a delete mark for one of them is kept as evidence and the row stays (RP-3).
+    pub protected: &'a [Name],
+    /// For each removed machine, the last recording moment of its rows that its remover saw (RP-13).
+    // TRIAL[replica-7]: "the point the remover saw" is handed as a moment of the recording clock, not as a point of the log's ancestry.
+    pub removed_through: &'a BTreeMap<MachineId, Moment>,
+    /// The content hash the fold pinned for each catalogue row.
+    pub pins: &'a BTreeMap<RowKey, [u8; 32]>,
+    /// The recording clock of this commit, for Replica's own rows.
+    pub at: Moment,
+}
+
+/// Where RP-13 cuts what a removed machine wrote ("believed only up to the point the remover
+/// saw"), in either of two forms (replica-7, gate-g7r-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemovalCut {
+    /// The last recording moment of its rows that its remover saw: the form [`receive`] reads from
+    /// [`Handed::removed_through`]. The Gate hands the removing act's moment, which is the signer's
+    /// clock: a skewed clock moves the cut.
+    Moment(Moment),
+    /// The point of the log the remover saw, as the Gate's verdict from the log's ancestry: the
+    /// bases (a row's [`Stamp::basis`]) of every write the removing act has in its past. A row of
+    /// the removed machine is believed only when its basis is among them; an empty set believes
+    /// nothing (the removing act is not here).
+    Seen(BTreeSet<Id>),
+}
+
+impl RemovalCut {
+    /// True when a row with this stamp was written before the cut, and so is believed.
+    pub fn believes(&self, stamp: &Stamp) -> bool {
+        match self {
+            RemovalCut::Moment(cut) => stamp.when <= *cut,
+            RemovalCut::Seen(bases) => bases.contains(&stamp.basis),
+        }
+    }
+}
+
+/// The cuts one arrival is judged by: the moments of [`Handed`], or the Gate's own map.
+#[derive(Clone, Copy)]
+enum Cuts<'a> {
+    Moments(&'a BTreeMap<MachineId, Moment>),
+    Given(&'a BTreeMap<MachineId, RemovalCut>),
+}
+
+impl Cuts<'_> {
+    /// False when the row's writer was removed and the row lies past the point its remover saw.
+    fn believes(&self, stamp: &Stamp) -> bool {
+        let writer = MachineId(stamp.machine);
+        match self {
+            Cuts::Moments(m) => m.get(&writer).is_none_or(|cut| RemovalCut::Moment(*cut).believes(stamp)),
+            Cuts::Given(c) => c.get(&writer).is_none_or(|cut| cut.believes(stamp)),
+        }
+    }
+}
+
+/// Where the arrival ended, in the table's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    /// An exact repeat, or a copy the held row already outranks: nothing of it is written.
+    Unchanged,
+    /// Held aside until what it needs arrives (a signed act whose parents are not here).
+    Waiting,
+    /// Kept apart for a person to re-link or drop.
+    SetAside,
+    /// A delete mark for a row the engine protects: the mark is kept as evidence, the row stays.
+    KeptAsEvidence,
+    /// Refused, with something to write: a held act whose frame now fails leaves the held rows.
+    /// Every other refusal writes nothing and is an `Err`.
+    Refused,
+}
+
+/// What the Gate must do next, in the same commit or after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// Run the fold step on this act in the same commit; the views of it (Grant rows, Setting rows,
+    /// machine profiles, a key's hook) are rewritten there. An act the fold cannot prove changes nothing.
+    Fold(ActId),
+    /// A catalogue row came in: build the tables of kinds again (and the table of verbs).
+    RebuildTables,
+    /// Retire the keys of what was erased (Secret).
+    RetireKeys(RowKey),
+    /// A machine confirmed the erase of the bytes it held: once this machine's sweep is done,
+    /// Memory's `confirm_erase` takes it (see [`crate::holding::next_memory_confirmation`]).
+    ConfirmErase { asked: RowKey, machine: MachineId },
+}
+
+/// The answer of [`receive`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken {
+    pub outcome: Outcome,
+    /// Rows as they arrived, with the stamps they carry: the Gate puts these ops in the commit as
+    /// they are.
+    // TRIAL[replica-1]: a `Batch` cannot carry a stamp, and an arriving row must keep its writer's stamp; such rows travel beside the batch as stamped ops.
+    pub carried: Vec<Op>,
+    /// This machine's own rows and removals: the Gate stamps them as for any batch.
+    pub batch: Batch,
+    pub then: Vec<Then>,
+}
+
+impl Taken {
+    fn unchanged() -> Taken {
+        Taken { outcome: Outcome::Unchanged, carried: Vec::new(), batch: Batch::new(), then: Vec::new() }
+    }
+    /// The one change the Gate applies: the carried ops, then its own batch stamped with `stamp`.
+    pub fn into_change(self, stamp: &Stamp) -> Change {
+        let mut change = Change::from_batch(self.batch, stamp);
+        let mut ops = self.carried;
+        ops.append(&mut change.ops);
+        change.ops = ops;
+        change
+    }
+    pub fn is_empty(&self) -> bool {
+        self.carried.is_empty() && self.batch.is_empty()
+    }
+}
+
+/// A unit set aside on this machine, kept whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAsideBody {
+    pub key: RowKey,
+    pub row: Row,
+    /// Why it was set aside.
+    pub why: Name,
+}
+
+fn set_aside_key(key: &RowKey, row: &Row) -> RowKey {
+    let mut k = postcard::to_allocvec(key).expect("a row key encodes");
+    k.extend_from_slice(&row.version().to_stored());
+    RowKey::new(TABLE_SET_ASIDE, k)
+}
+
+fn set_aside_draft(key: &RowKey, row: &Row, why: Name) -> Draft {
+    Draft::of(set_aside_key(key, row), KIND_SET_ASIDE, row.place, &SetAsideBody { key: key.clone(), row: row.clone(), why })
+}
+
+fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
+    let is = view.get(key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
+    batch.expect(key.clone(), is)
+}
+
+fn refuse(word: Name, why: impl Into<String>) -> Result<Taken, Refusal> {
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+    Err(Refusal::new(word, why))
+}
+
+fn set_aside(key: &RowKey, row: &Row, why: Name) -> Result<Taken, Refusal> {
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
+    Ok(Taken { outcome: Outcome::SetAside, carried: Vec::new(), batch: Batch::new().put(set_aside_draft(key, row, why)), then: Vec::new() })
+}
+
+/// A row of the whole vault (the authority log's place, where Replica's own travelling rows sit
+/// too): every machine of the vault carries it.
+fn vault_wide(place: &Place) -> bool {
+    *place == log_place()
+}
+
+/// The checks of carriage and of the sender, shared by every unit that carries a row.
+fn may_carry(place: &Place, stamp: &Stamp, h: &Handed<'_>, cuts: Cuts<'_>, mark: bool) -> Result<(), (Name, String)> {
+    if !h.machines.is_in(&h.from) {
+        return Err((words::SENDER_REMOVED, format!("the machine {} is not in the vault", h.from)));
+    }
+    // TRIAL[replica-14]: RP-13 makes sync cut a removed machine's rows, which is a judgement of standing that RP-5 and RP-1 keep out of sync; here the two cannot be told apart, so the cut is a value the fold hands in.
+    if !cuts.believes(stamp) {
+        return Err((words::WRITTEN_AFTER_REMOVAL, "the row was written by a removed machine after the point its remover saw".into()));
+    }
+    if vault_wide(place) {
+        return Ok(());
+    }
+    let admits = |c: &Carriage| if mark { c.admits_world(place.world) } else { c.admits(place) };
+    if !admits(h.sender_carries) {
+        return Err((words::SENDER_MAY_NOT_CARRY, "the sending machine's Grant does not admit the row's place".into()));
+    }
+    if !admits(h.this_carries) {
+        return Err((words::NOT_CARRIED_HERE, "this machine's Grant does not admit the row's place now".into()));
+    }
+    Ok(())
+}
+
+/// A table of rows that stay on one machine: some declared kind in it stays (#7793: a row of
+/// local authority is never replaced or removed by a peer).
+fn local_authority(kinds: &Register<KindDecl>, table: &Name, kind: Option<&Name>) -> bool {
+    if let Some(k) = kind.and_then(|k| kinds.get(k)) {
+        return !k.travels();
+    }
+    kinds.iter().any(|d| &d.what.table == table && !d.what.travels())
+}
+
+/// The one function the Gate calls for each arriving unit. `view` must be the raw snapshot
+/// (every row, of any kind), so that rows of kinds this machine does not know are merged too.
+// CHOICE[C58]: `receive` runs on a copy that has not joined: taking in what arrives is the join's own work (seam 11).
+pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Refusal> {
+    take(view, unit, h, Cuts::Moments(h.removed_through))
+}
+
+/// [`receive`], with RP-13's cut for each removed machine given by the Gate in either form
+/// ([`RemovalCut`]): the Gate holds the log's ancestry and can hand the point the remover saw as
+/// a verdict, where [`Handed::removed_through`] can only say a moment. `h.removed_through` is not
+/// read; a removed machine missing from `cuts` is believed in everything, as in [`receive`].
+pub fn receive_with_cuts(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: &BTreeMap<MachineId, RemovalCut>) -> Result<Taken, Refusal> {
+    take(view, unit, h, Cuts::Given(cuts))
+}
+
+fn take(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+    match unit {
+        Unit::Row(c) => take_row(view, c, h, cuts),
+        Unit::Act(act) => take_act(view, act),
+        Unit::DeleteMark(m) => take_mark(view, m, false, h, cuts),
+        Unit::EraseMark(m) => take_mark(view, m, true, h, cuts),
+        Unit::Catalogue(c) => take_catalogue(view, c, h),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// An ordinary row
+// ---------------------------------------------------------------------------------------------
+
+fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+    if !c.digest_holds() {
+        return set_aside(&c.key, &c.row, words::DIGEST_MISMATCH);
+    }
+    // A mark or an act sent as a plain row takes the path of its own unit.
+    if (c.key.table == TABLE_MARK || c.key.table == TABLE_DELETE_MARK)
+        && AnyMark::read(&c.row, &c.key.table).is_some_and(|m| m.keeps_out())
+    {
+        let m = MarkUnit::new(c.key.clone(), c.row.clone());
+        let erase = AnyMark::read(&c.row, &c.key.table).is_some_and(|m| m.is_erase());
+        return take_mark(view, &m, erase, h, cuts);
+    }
+    if c.key.table == TABLE_ACT {
+        return match c.row.read::<SignedAct>() {
+            Some(act) => take_act(view, &act),
+            None => set_aside(&c.key, &c.row, words::UNIT_UNREADABLE),
+        };
+    }
+    let kind = h.kinds.get(&c.row.kind);
+    if let Some(k) = kind
+        && k.table != c.key.table
+    {
+        return set_aside(&c.key, &c.row, words::WRONG_TABLE);
+    }
+    if local_authority(h.kinds, &c.key.table, Some(&c.row.kind)) {
+        return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never replaced by a peer");
+    }
+    // A redaction mark travels as a row (it keeps nothing out); like every mark it sits at the
+    // whole of its row's world and is carried by world.
+    if let Err((word, why)) = may_carry(&c.row.place, &c.row.stamp, h, cuts, is_mark_table(&c.key)) {
+        return refuse(word, why);
+    }
+    // A machine's word about what it follows is written by that machine alone (third pass, 5a).
+    if let Err((word, why)) = crate::holding::follows_written_by_its_machine(&c.key, &c.row) {
+        return refuse(word, why);
+    }
+    // Every arriving row, a vector entry included, passes Memory's `admit_way_in` (ME-4, ME-8).
+    if let Err(r) = keeps_out(view, &c.key) {
+        ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+        return Err(r);
+    }
+    for (k, _) in &c.with {
+        if let Err(r) = keeps_out(view, k) {
+            ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+            return Err(r);
+        }
+    }
+    let rule = rule_for(kind, &c.key.table, c.merge);
+    let mut taken = Taken::unchanged();
+    let mut landed = false;
+    match view.get(&c.key) {
+        None => {
+            taken.batch = taken.batch.expect(c.key.clone(), Expected::Absent);
+            taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
+            landed = true;
+        }
+        Some(held) => match merge_rows(rule, &c.key, &held, &c.row) {
+            Ok(Merged::Keep) => {}
+            Ok(Merged::Take(row)) => {
+                taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
+                taken.carried.push(Op::Put { key: c.key.clone(), row });
+                landed = true;
+            }
+            Ok(Merged::SetAside { stands, aside }) => {
+                ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
+                taken.outcome = Outcome::SetAside;
+                taken.batch = taken.batch.put(set_aside_draft(&c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY));
+                if stands != held {
+                    taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
+                    taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
+                    landed = true;
+                }
+                return Ok(with_index(view, taken, kind, &c.key, landed, h));
+            }
+            // Two copies that do not merge by their own rule (a roster whose roles differ):
+            // the arrival is set aside, the held row stays (RP-10).
+            Err(r) => return set_aside(&c.key, &c.row, r.word),
+        },
+    }
+    let mut lineage_changed = false;
+    for (k, r) in &c.with {
+        let before = taken.carried.len() + taken.batch.wants.len();
+        taken = take_companion(view, taken, k, r)?;
+        lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
+    }
+    if landed && c.key.table == TABLE_ERASE_CONFIRMATION
+        && let Some(conf) = c.row.read::<EraseConfirmation>()
+    {
+        taken.then.push(Then::ConfirmErase { asked: conf.asked, machine: conf.machine });
+    }
+    // A redaction that lands seals what was derived HERE from the redacted row (R5, ME-13): the
+    // sender's own seals do not name rows derived on this machine.
+    if landed
+        && c.key.table == TABLE_MARK
+        && let (Some(marked), Some(AnyMark::Memory(Mark::Redacted { .. }))) = (crate::unit::marked_by(&c.key), AnyMark::read(&c.row, &c.key.table))
+    {
+        let mut removal = Removal::new(view);
+        for d in redaction_reach(view, &marked) {
+            removal.seal(&d, SealCause::SourceRedacted);
+        }
+        taken.batch = taken.batch.and(removal.finish());
+    }
+    let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
+    taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
+    Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
+}
+
+/// A delete or an erase mark here keeps the row out, whatever arrives later (RP-3, ME-4).
+fn keeps_out(view: &dyn View, key: &RowKey) -> Result<(), Refusal> {
+    kept_out_here(view, key, WayIn::Arrival)
+}
+
+/// A row that travels with its row: its lineage, sealed here when a source was erased, redacted
+/// or dropped here (ME-7). A sealed lineage is this machine's own: it is written in the batch.
+// TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Result<Taken, Refusal> {
+    if key.table == TABLE_LINEAGE
+        && let Some(carried) = row.read::<Lineage>()
+    {
+        let sealed = seal_arrival(view, &carried);
+        if sealed != carried {
+            taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &sealed));
+            return Ok(taken);
+        }
+    }
+    match view.get(key) {
+        None => {
+            taken.batch = taken.batch.expect(key.clone(), Expected::Absent);
+            taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
+        }
+        Some(held) => {
+            if let Merged::Take(r) = merge_rows(MergeRule::LaterStamp, key, &held, row)? {
+                taken.batch = taken.batch.expect(key.clone(), Expected::Version(held.version()));
+                taken.carried.push(Op::Put { key: key.clone(), row: r });
+            }
+        }
+    }
+    Ok(taken)
+}
+
+/// True when this machine keeps indexes: its table of kinds declares Memory's index kinds.
+pub(crate) fn keeps_index(kinds: &Register<KindDecl>) -> bool {
+    kinds.get(&index::TABLE_ROW).is_some()
+}
+
+/// True when a row of this kind and table has index entries to make: a kind that declares an
+/// index, and an edit of an entity's document (its kind indexes nothing, but its entity's entry
+/// holds its words).
+pub(crate) fn owes_index(kind: Option<&KindDecl>, table: &Name) -> bool {
+    kind.is_some_and(|k| k.indexed.words || k.indexed.vector || k.indexed.graph) || *table == TABLE_DOCUMENT
+}
+
+/// "markers for the indexes" (step 2, 4.4), done in the same commit where the batch can carry it:
+/// one unit is one row with ONE index upkeep, and the row is carried with its own stamp, so its
+/// entries are made here with Memory's `index_arrived` over the store as it stands after this
+/// commit (the carried rows and this batch laid over the view). A row whose lineage was sealed
+/// here loses its entries the same way. A machine that keeps no index makes none.
+// TRIAL[replica-13]: the marker `replica.index_arrival` stays for a way in that lands many rows in one commit (a replacement): Memory's third pass gives `index_arrived_many` (one upkeep for many rows), but it needs the table of kinds, which the replacement's fixed signature does not take.
+fn with_index(view: &dyn View, mut taken: Taken, kind: Option<&KindDecl>, key: &RowKey, touched: bool, h: &Handed<'_>) -> Taken {
+    if !touched || !owes_index(kind, &key.table) || !keeps_index(h.kinds) {
+        return taken;
+    }
+    let mut after = Pending::stand_in(view, h.this.0, h.at);
+    after.take_ops(&taken.carried);
+    after.take(taken.batch.clone());
+    taken.batch = taken.batch.and(index_arrived(&after, key, h.kinds));
+    taken
+}
+
+/// The marker of an arriving row whose entries a later commit makes (a way in of many rows).
+pub(crate) fn index_marker(batch: Batch, key: &RowKey) -> Batch {
+    batch.owe(WORK_INDEX_ARRIVAL, index::encode_row_key(key))
+}
+
+// ---------------------------------------------------------------------------------------------
+// A signed act
+// ---------------------------------------------------------------------------------------------
+
+fn act_taken(appended: Appended, from: AS, by: AM) -> Result<Taken, Refusal> {
+    let (to, outcome, then) = match &appended.arrival {
+        Arrival::AlreadyInLog => (AS::Unchanged, Outcome::Unchanged, vec![]),
+        Arrival::Framed => (AS::Applied, Outcome::Applied, vec![Then::Fold(appended.id)]),
+        Arrival::HeldAside(_) | Arrival::StillHeld(_) => (AS::Waiting, Outcome::Waiting, vec![]),
+        Arrival::SetAside(_) => (AS::Refused, Outcome::Refused, vec![]),
+    };
+    // A repeat of an act already in the log is the row "an exact repeat"; from a retry it is the
+    // act that another arrival already framed.
+    let to = if from == AS::Waiting && to == AS::Unchanged { AS::Applied } else { to };
+    ARRIVAL_LIFE.go(from, by, to)?;
+    Ok(Taken { outcome, carried: Vec::new(), batch: appended.batch, then })
+}
+
+/// A signed act: Vault's frame only. Who may sign what is the fold's (RP-5); the revocation of a
+/// key or the removal of a machine destroys nothing by its arrival.
+fn take_act(view: &dyn View, act: &SignedAct) -> Result<Taken, Refusal> {
+    let appended = match may_take_in(view).and_then(|()| append(view, act)) {
+        Ok(a) => a,
+        Err(r) => {
+            ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+            return Err(r);
+        }
+    };
+    act_taken(appended, AS::Arrives, AM::TakeIn)
+}
+
+/// A held act tried again from Vault's marker `vault.retry_held` ("what it needs arrives").
+pub fn retry_held(view: &dyn View, id: &ActId) -> Result<Taken, Refusal> {
+    let appended = retry(view, id)?;
+    act_taken(appended, AS::Waiting, AM::NeedsArrive)
+}
+
+// ---------------------------------------------------------------------------------------------
+// A delete mark, an erase mark
+// ---------------------------------------------------------------------------------------------
+
+fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+    if !m.digest_holds() {
+        return set_aside(&m.key, &m.mark, words::DIGEST_MISMATCH);
+    }
+    let not_a_mark = || refuse(words::NOT_A_MARK, "the mark row is not a delete or an erase mark of a row");
+    if m.key.table != TABLE_MARK && m.key.table != TABLE_DELETE_MARK {
+        return not_a_mark();
+    }
+    let (Some(marked), Some(mark)) = (m.marked(), AnyMark::read(&m.mark, &m.key.table)) else { return not_a_mark() };
+    if !mark.keeps_out() || mark.is_erase() != erase {
+        return not_a_mark();
+    }
+    if let Err((word, why)) = may_carry(&m.mark.place, &m.mark.stamp, h, cuts, true) {
+        return refuse(word, why);
+    }
+    if marked.table == core_secret::custody::TABLE_CUSTODY {
+        return refuse(words::CUSTODY_NEEDS_ACT, "a secret's custody row is not revoked by a peer's marker alone");
+    }
+    if marked.table == TABLE_ACT || h.protected.contains(&marked.table) {
+        ARRIVAL_LIFE.go(AS::ProtectedMarkArrives, AM::RefuseMark, AS::Unchanged)?;
+        return Ok(Taken {
+            outcome: Outcome::KeptAsEvidence,
+            carried: Vec::new(),
+            batch: Batch::new().put(set_aside_draft(&m.key, &m.mark, words::ROW_PROTECTED)),
+            then: Vec::new(),
+        });
+    }
+    let held_kind = view.get(&marked).map(|r| r.kind);
+    if local_authority(h.kinds, &marked.table, held_kind.as_ref()) {
+        return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never removed by a peer");
+    }
+    if h.under_hold.contains(&marked) {
+        return refuse(words::PURGE_UNDER_HOLD, "the engine holds this row under a hold of its own; the purge waits until the hold ends");
+    }
+    // What the mark reaches on THIS machine besides the row it names: Memory's own move (third
+    // pass; replica-18 gone): rows derived here from it, its parts written here, each with its
+    // mark, under one index upkeep. A row under a hold makes the whole unit wait, as the row
+    // itself would; a row that must stay refuses it (Memory's reach names only Memory's rows, so
+    // this never meets one; the check stands for the day it would).
+    let arrived = match &mark {
+        AnyMark::Memory(_) => memory_mark_arrived(view, &m.key, &m.mark)?,
+        AnyMark::Replica(_) => None,
+    };
+    // TRIAL[replica-21]: a row of local authority derived here from the erased row is in this machine's reach and goes (Memory's rule of reach), though #7793 says a peer never removes such a row: the peer names only its own rows; this is the machine's own reach.
+    let stays = |k: &RowKey| k.table == TABLE_ACT || k.table == core_secret::custody::TABLE_CUSTODY || h.protected.contains(&k.table);
+    if let Some(a) = &arrived {
+        let reached: Vec<&RowKey> = a.reach.iter().map(|r| &r.key).chain(a.sealed.iter()).collect();
+        if reached.iter().any(|k| stays(k)) {
+            return refuse(words::ROW_PROTECTED, "a row this mark reaches here is one the engine protects; the mark is not taken in");
+        }
+        if reached.iter().any(|k| h.under_hold.contains(*k)) {
+            return refuse(words::PURGE_UNDER_HOLD, "a row this erase reaches here is under a hold of the engine's own; the purge waits until the hold ends");
+        }
+    }
+    let mut taken = Taken::unchanged();
+    match view.get(&m.key) {
+        None => {
+            taken.batch = taken.batch.expect(m.key.clone(), Expected::Absent);
+            taken.carried.push(Op::Put { key: m.key.clone(), row: m.mark.clone() });
+        }
+        Some(held) => {
+            if let Merged::Take(row) = merge_rows(MergeRule::StrongerMark, &m.key, &held, &m.mark)? {
+                taken.batch = taken.batch.expect(m.key.clone(), Expected::Version(held.version()));
+                taken.carried.push(Op::Put { key: m.key.clone(), row });
+            }
+        }
+    }
+    // The bytes go in the same commit as the mark (ME-3 on this machine: the mark lands with the
+    // purge), with every index entry (ME-8), and so do the rows of this machine's own reach. A
+    // machine that never held the row keeps the mark alone.
+    let mut sweep_owed = false;
+    match arrived {
+        Some(a) => {
+            sweep_owed = owes_sweep_here(&a.batch);
+            taken.batch = taken.batch.and(a.batch);
+            if erase {
+                taken.then.extend(a.retire.into_iter().map(Then::RetireKeys));
+            }
+        }
+        None => {
+            let mut removal = Removal::new(view);
+            removal.remove(&marked);
+            taken.batch = taken.batch.and(removal.finish());
+        }
+    }
+    // This machine's confirmation (memory-20): where bytes of the erase were taken out here, it
+    // comes after this machine's sweep of its old carriers (Memory's `sweep_step` says
+    // `confirm_here`; the Gate's tick then calls `crate::confirm_here`); where none were held,
+    // there is nothing to sweep and it comes now. A restored copy that has not joined takes the
+    // erase in (the join's own work) but never confirms it: its bytes came with an image, and its
+    // word would count for a machine of the vault (RP-12, seam 11).
+    let asked_here = matches!(&mark, AnyMark::Memory(Mark::Erased { case, .. }) if *case == marked);
+    let key = confirmation_key(&marked, h.this);
+    if erase && asked_here && !sweep_owed && copy_state(view).joined && view.get(&key).is_none() {
+        let conf = EraseConfirmation { asked: marked.clone(), machine: h.this, at: h.at };
+        taken.batch = taken.batch.expect(key, Expected::Absent).put(confirmation_draft(&conf));
+    }
+    let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
+    taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
+    Ok(taken)
+}
+
+// ---------------------------------------------------------------------------------------------
+// A catalogue row
+// ---------------------------------------------------------------------------------------------
+
+fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<Taken, Refusal> {
+    if !c.digest_holds() || h.pins.get(&c.key).is_some_and(|p| *p != c.pinned) {
+        return refuse(words::CATALOGUE_DIGEST, "the declaration is not the one its digest pins");
+    }
+    if !h.machines.is_in(&h.from) {
+        return refuse(words::SENDER_REMOVED, "the sending machine is not in the vault");
+    }
+    if let Err(r) = keeps_out(view, &c.key) {
+        ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
+        return Err(r);
+    }
+    let mut taken = Taken::unchanged();
+    match view.get(&c.key) {
+        None => {
+            taken.batch = taken.batch.expect(c.key.clone(), Expected::Absent);
+            taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
+        }
+        Some(held) => {
+            if let Merged::Take(row) = merge_rows(MergeRule::LaterStamp, &c.key, &held, &c.row)? {
+                taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
+                taken.carried.push(Op::Put { key: c.key.clone(), row });
+            }
+        }
+    }
+    let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
+    if to == AS::Applied {
+        taken.outcome = Outcome::Applied;
+        taken.then.push(Then::RebuildTables);
+    }
+    Ok(taken)
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a person does with a unit set aside
+// ---------------------------------------------------------------------------------------------
+
+fn read_set_aside(view: &dyn View, key: &RowKey) -> Result<(Row, SetAsideBody), Refusal> {
+    let row = view.get(key).filter(|_| key.table == TABLE_SET_ASIDE);
+    let row = row.ok_or_else(|| Refusal::new(words::NOTHING_SET_ASIDE, "no unit is set aside under this key"))?;
+    let body = row.read::<SetAsideBody>().ok_or_else(|| Refusal::new(words::NOTHING_SET_ASIDE, "the set-aside row does not read"))?;
+    Ok((row, body))
+}
+
+/// Re-links a unit set aside: it becomes the live row, with the stamp it carries, and the row it
+/// replaces is set aside in its place, so that neither is lost (RP-10). The receipt that names
+/// where it came from is the Gate's. A row deleted or erased here since it was set aside is not
+/// brought back by a re-link either (RP-3 by every way in): the set-aside row stays for a drop.
+pub fn relink(view: &dyn View, set_aside_key: &RowKey) -> Result<Taken, Refusal> {
+    let (row, body) = read_set_aside(view, set_aside_key)?;
+    keeps_out(view, &body.key)?;
+    ARRIVAL_LIFE.go(AS::SetAside, AM::Relink, AS::Applied)?;
+    let mut batch = Batch::new().expect(set_aside_key.clone(), Expected::Version(row.version())).delete(set_aside_key.clone());
+    batch = expect_as_now(batch, view, &body.key);
+    if let Some(live) = view.get(&body.key) {
+        batch = batch.put(set_aside_draft(&body.key, &live, words::RELINKED_OVER));
+    }
+    Ok(Taken { outcome: Outcome::Applied, carried: vec![Op::Put { key: body.key, row: body.row }], batch, then: Vec::new() })
+}
+
+/// Drops a unit set aside. The receipt that it was dropped is the Gate's.
+pub fn drop_set_aside(view: &dyn View, set_aside_key: &RowKey) -> Result<Batch, Refusal> {
+    let (row, _) = read_set_aside(view, set_aside_key)?;
+    ARRIVAL_LIFE.go(AS::SetAside, AM::Drop, AS::Refused)?;
+    Ok(Batch::new().expect(set_aside_key.clone(), Expected::Version(row.version())).delete(set_aside_key.clone()))
+}
+
+/// Every unit set aside on this machine, in key order.
+pub fn set_aside_rows(view: &dyn View) -> Vec<(RowKey, SetAsideBody)> {
+    view.scan(&TABLE_SET_ASIDE, b"")
+        .into_iter()
+        .filter_map(|(k, r)| Some((RowKey::new(TABLE_SET_ASIDE, k), r.read::<SetAsideBody>()?)))
+        .collect()
+}

@@ -1,0 +1,535 @@
+//! Notion 11: **Machine** (DESIGN.md 3.4; step 2, 5.1 row 11 and seam 3; step 3, 1.9).
+//!
+//! The one decision it hides: how a computer joins and how far it is trusted.
+//!
+//! FIXED SURFACE (other crates are built against it; extend, do not break): [`MachineId`],
+//! [`MachineClass`], [`Residence`], [`MachineStanding`], [`MachineRecord`], [`MachinePart`] with
+//! `record`, `is_in`, `home`, `admit`, `remove`, `set_home`, `everyone_in`.
+//!
+//! What this crate adds beside the fixed surface:
+//! - pairing ([`pairing`]): the link a machine that is in shows on the owner's yes, the
+//!   challenge-bound pin the joining machine receives, the joining machine's proof of its own key,
+//!   and the drafts of the commit that admits it, among them the draft of Grant's give with the
+//!   machine as holder (a machine's standing is a Grant, not a second system);
+//! - the rules of Machine's own kinds of signed act ([`acts`]): [`ACT_KINDS`], their payloads and
+//!   [`fold_act`], which fills [`MachinePart`]; who may sign is judged from values handed down
+//!   ([`Handed`]);
+//! - step 3's table 1.9 as [`MACHINE_LIFE`], with [`INVARIANTS`] MA-1 to MA-5;
+//! - the machine profile rows as a view of the part ([`rows`]);
+//! - the home pick and the residence level as Setting keys on a machine, and the pure check that a
+//!   residence level is within what the machine's Grant admits ([`settings`]);
+//! - the naming of a machine for an agent and the value the Gate hands to the judgement (GR-8,
+//!   [`naming`]).
+//!
+//! Added in the second pass (NOTES.md, "Second pass"): the six residence levels as data
+//! ([`RESIDENCE_LEVELS`]) and the record's level read from Setting's part
+//! ([`MachinePart::follow_setting`]); the owner's answer given after the pairing ([`answers`]); a
+//! removal, a machine that gives itself up and a temporary machine whose job has ended
+//! ([`removal`]); the one machine of a vault with no root ([`MachinePart::one_machine`],
+//! [`this_one_machine`]).
+//!
+//! What Machine does not do: it does not judge whether a machine may become the home machine (that
+//! is Replica's, at the hand-over, from the pick given here and a proved full copy); it does not
+//! run work (pairing never makes a machine run work, MA-4); it reads no clock and writes nothing
+//! itself: a move answers with a `core_store::Batch` and drafts of signed acts for the Gate.
+
+pub mod acts;
+pub mod answers;
+pub mod naming;
+pub mod pairing;
+pub mod removal;
+pub mod rows;
+pub mod settings;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_second_pass;
+
+pub use acts::{ACT_KINDS, Answer, AnswerProof, Handed, JobEnded, fold_act};
+pub use answers::{answer_later, confirm_held, let_drop};
+pub use naming::{AgentReach, agent_reach};
+pub use pairing::{
+    ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
+    PairingLinkId, Redeemed, TemporaryUse,
+};
+pub use removal::{grants_ended_by_removal, job_end_drafts, removal_plan};
+pub use settings::{
+    HomeCandidate, KEY_HOME_PICK, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, home_candidate,
+    residence_draft, residence_from_setting, residence_within_grant,
+};
+
+use core_fingerprint::{Id, Purpose};
+use core_grant::GrantPart;
+use core_people::PersonId;
+use core_register::{Invariant, Life, Name, Row};
+use core_scope::Moment;
+use core_secret::PublicKey;
+use core_setting::{SettingPart, Value};
+use core_store::KindDecl;
+use core_vault::{ActId, Ancestry};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+core_fingerprint::typed_id!(
+    /// The id of a machine of the vault.
+    pub MachineId, "machine.machine"
+);
+
+impl MachineId {
+    /// A machine's id is made from its own key: "A machine joins once. Enrolment never replaces an
+    /// enrolled machine's key" (identity hub `#machine-profile-built`), so one key names one machine
+    /// for good, and a removed key can never pair again (MA-2).
+    pub fn of_key(key: &PublicKey) -> MachineId {
+        MachineId::of(&[&key.id().to_stored()])
+    }
+}
+
+/// What a machine is to the owner (DESIGN.md 3.4: "a standing (yours, work, rented, hosted,
+/// execution node)"; called a class here because [`MachineStanding`] is in or out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineClass {
+    Yours,
+    Work,
+    Rented,
+    Hosted,
+    ExecutionNode,
+}
+
+/// How much of the vault a machine keeps: the number of one of the six residence levels, in the
+/// page's order (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default), follow
+/// worlds, recent N months, predicted, full copy"): 1 thin, 2 shallow, 3 follow worlds, 4 recent
+/// N months, 5 predicted (the home machine's walk picks what it holds), 6 full copy. Only a full
+/// copy can become the home machine; whether a copy is full is Replica's proof, not this number.
+/// The numbers name the levels; they are not one order of "how much" (NOTES.md, machine-9).
+/// The table of the six is [`RESIDENCE_LEVELS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Residence(pub u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineStanding {
+    In,
+    Removed,
+}
+
+/// What the folded state holds of one machine. Its `residence` is the level the Setting
+/// `machine.residence` at the machine's slot says (the owner's choice, not yet capped by the
+/// Grant), written by [`MachinePart::follow_setting`]; the level in force is
+/// [`MachinePart::level_in_force`].
+// TRIAL[machine-10]: the fixed record has a class but no "no class"; read `MachinePart::class_in_force` (the residence half of this point is closed in the second pass).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineRecord {
+    pub id: MachineId,
+    pub key: PublicKey,
+    pub class: MachineClass,
+    pub residence: Residence,
+    pub standing: MachineStanding,
+}
+
+/// The states of step 3's table 1.9, in its own words. `New` is "not a machine of this vault".
+/// `Conflict` is the table's "answered, two different profiles at one revision".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineState {
+    New,
+    /// "paired, not yet answered": the machine is in and has no class.
+    Paired,
+    /// "held until an owner's machine confirms": an answer carried without an Owner's key.
+    Held,
+    Answered,
+    /// Two different profiles at one revision: no class until a later act that saw both (MA-3).
+    Conflict,
+    /// "removed, for good" (MA-2).
+    Removed,
+}
+
+/// The moves of table 1.9. `Answer` is "say whose it is and what it is for"; `ChangeClass` is the
+/// table's "change its role" (a machine's role is called its class here, WORD-LIST: "role" is a
+/// ready-made set of powers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineMove {
+    Pair,
+    /// The machine of the rooting commit (step 2, 4.5, start A or B, item 3).
+    FirstMachine,
+    /// A restored copy joins as a machine (step 3, 1.9: "a restored machine's join"; 1.13).
+    JoinRestoredCopy,
+    Answer,
+    Confirm,
+    LetDrop,
+    ChangeClass,
+    /// An answer made without seeing another answer of the same machine.
+    ArriveConcurrent,
+    Settle,
+    Remove,
+}
+
+/// Step 3, 1.9, in the table's order, with the rows the table lacks marked.
+pub static MACHINE_LIFE: Life<MachineState, MachineMove> = Life {
+    of: "Machine, step 3 1.9",
+    rows: &[
+        Row { from: MachineState::New, by: MachineMove::Pair, to: MachineState::Paired, keeps: &["MA-1", "MA-4", "MA-5"] },
+        Row { from: MachineState::Paired, by: MachineMove::Answer, to: MachineState::Answered, keeps: &["MA-1"] },
+        Row { from: MachineState::Paired, by: MachineMove::Answer, to: MachineState::Held, keeps: &["MA-1"] },
+        Row { from: MachineState::Held, by: MachineMove::Confirm, to: MachineState::Answered, keeps: &["MA-1"] },
+        Row { from: MachineState::Held, by: MachineMove::LetDrop, to: MachineState::Paired, keeps: &[] },
+        Row { from: MachineState::Answered, by: MachineMove::ChangeClass, to: MachineState::Answered, keeps: &["MA-1"] },
+        Row { from: MachineState::Conflict, by: MachineMove::Settle, to: MachineState::Answered, keeps: &["MA-3"] },
+        Row { from: MachineState::Answered, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+        // TRIAL[machine-1]: rows the table lacks: the rooting commit's machine, a restored copy's join, an answer over a held one, a second held answer dropped, the moves INTO "two profiles at one revision", and a removal of a machine that has no class.
+        Row { from: MachineState::New, by: MachineMove::FirstMachine, to: MachineState::Answered, keeps: &["MA-1"] },
+        Row { from: MachineState::New, by: MachineMove::JoinRestoredCopy, to: MachineState::Paired, keeps: &["MA-1", "MA-4"] },
+        Row { from: MachineState::Held, by: MachineMove::Answer, to: MachineState::Answered, keeps: &["MA-1"] },
+        Row { from: MachineState::Held, by: MachineMove::Answer, to: MachineState::Held, keeps: &["MA-1"] },
+        Row { from: MachineState::Held, by: MachineMove::LetDrop, to: MachineState::Held, keeps: &[] },
+        Row { from: MachineState::Answered, by: MachineMove::ArriveConcurrent, to: MachineState::Conflict, keeps: &["MA-3"] },
+        Row { from: MachineState::Held, by: MachineMove::ArriveConcurrent, to: MachineState::Conflict, keeps: &["MA-3"] },
+        Row { from: MachineState::Conflict, by: MachineMove::ArriveConcurrent, to: MachineState::Conflict, keeps: &["MA-3"] },
+        Row { from: MachineState::Paired, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+        Row { from: MachineState::Held, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+        Row { from: MachineState::Conflict, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+    ],
+};
+
+/// The invariants of step 3, 1.9, and GR-8 of 1.8 as far as Machine carries it.
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant { id: "MA-1", says: "A machine joins only on the owner's yes" },
+    Invariant { id: "MA-2", says: "Removal is final, and it holds whichever branch of the log wins" },
+    Invariant { id: "MA-3", says: "Two different profiles at one revision leave the machine with no role until a later act that saw both settles it" },
+    Invariant { id: "MA-4", says: "Pairing alone never makes a machine run work" },
+    Invariant { id: "MA-5", says: "A pairing link works once, on the machine that showed it" },
+    Invariant { id: "GR-8", says: "An agent's Grant counts on a machine only where that machine is named for the agent" },
+];
+
+/// How a machine came into the part, and the act that started its standing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Admission {
+    /// The machine of the rooting commit, signed by the root key.
+    FirstMachine,
+    /// Paired through a link shown on `admitted_on`.
+    Paired { link: PairingLinkId, admitted_on: MachineId },
+    /// A restored copy, joined through a machine that is joined or on the owner's word.
+    RestoredCopy { image_of: Option<MachineId> },
+    /// Put in by the fixed `admit`, with no act (only a Gate building a part by hand does this).
+    ByHand,
+}
+
+/// What the part keeps beside a [`MachineRecord`]: the acts behind it (vault's NOTES, vault-10:
+/// each part records the act that started and the act that ended each standing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Facts {
+    pub(crate) admission: Admission,
+    pub(crate) started_by: Option<ActId>,
+    pub(crate) ended_by: Option<ActId>,
+    pub(crate) answers: Vec<Answer>,
+    pub(crate) temporary: Option<TemporaryUse>,
+    /// The end of a temporary machine's job, when `machine.job_ended` removed it.
+    pub(crate) job_ended: Option<JobEnded>,
+}
+
+impl Facts {
+    pub(crate) fn admitted(admission: Admission, started_by: ActId, answers: Vec<Answer>, temporary: Option<TemporaryUse>) -> Facts {
+        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None }
+    }
+    pub(crate) fn by_hand() -> Facts {
+        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None }
+    }
+}
+
+/// Machine's part of the folded state: the profiles and the pick of the home machine. With no
+/// root the vault is one machine by definition and has no profile (step 2, 4.5 start C): the
+/// Gate hands [`MachinePart::one_machine`] for it; the default part is empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MachinePart {
+    machines: BTreeMap<MachineId, MachineRecord>,
+    home: Option<MachineId>,
+    /// Beside the fixed fields: the acts behind each record.
+    facts: BTreeMap<MachineId, Facts>,
+    /// Every pairing link a `machine.paired` act has used, so a link works once in the log (MA-5).
+    used_links: BTreeSet<PairingLinkId>,
+    /// The act that made the pick of the home machine.
+    home_picked_by: Option<ActId>,
+    /// The namings of a machine for an agent (GR-8), with the act that made each.
+    named: BTreeMap<(PersonId, MachineId), ActId>,
+    first_done: bool,
+    /// The one machine of a vault with no root, named by its storage id (second pass, item 5).
+    one: Option<MachineId>,
+}
+
+impl MachinePart {
+    pub fn record(&self, machine: &MachineId) -> Option<&MachineRecord> {
+        self.machines.get(machine)
+    }
+    /// In: a machine whose record stands, or the one machine of a vault with no root.
+    pub fn is_in(&self, machine: &MachineId) -> bool {
+        self.one == Some(*machine) || self.record(machine).is_some_and(|r| r.standing == MachineStanding::In)
+    }
+    /// The home machine, if one is picked and still in. With no root the one machine keeps
+    /// everything, so it is the home.
+    pub fn home(&self) -> Option<MachineId> {
+        self.home.filter(|h| self.is_in(h)).or(self.one)
+    }
+    pub fn admit(&mut self, record: MachineRecord) {
+        self.facts.entry(record.id).or_insert_with(Facts::by_hand);
+        self.machines.insert(record.id, record);
+    }
+    pub fn remove(&mut self, machine: &MachineId) {
+        if let Some(r) = self.machines.get_mut(machine) {
+            r.standing = MachineStanding::Removed;
+        }
+    }
+    pub fn set_home(&mut self, machine: MachineId) {
+        self.home = Some(machine);
+    }
+    /// Every machine that is in, in id order.
+    pub fn everyone_in(&self) -> Vec<MachineId> {
+        let records = self.machines.values().filter(|r| r.standing == MachineStanding::In).map(|r| r.id);
+        let all: BTreeSet<MachineId> = records.chain(self.one).collect();
+        all.into_iter().collect()
+    }
+
+    // --- Added beside the fixed surface ------------------------------------------------------
+
+    /// The part of a vault with no root: "This copy is the one machine: it has no profile, and its
+    /// storage id names it for a Run's claim" (step 2, 4.5 start C). The one machine is in and is
+    /// the home, so Line can hold money and Run can claim work on it; it has no record, no class
+    /// and no state of table 1.9 (`state` gives `New` for it). The first signed act Machine folds
+    /// ends it: from the rooting on, the part is the log's (VA-12).
+    // TRIAL[machine-17]: the one machine is named by its storage id before the rooting and by its key (`MachineId::of_key`) after it, so a row written before (a line's issuer, a try's machine) names a machine that is not in afterwards; the design gives no link between the two names.
+    pub fn one_machine(storage_id: Id) -> MachinePart {
+        MachinePart { one: Some(MachineId(storage_id)), ..MachinePart::default() }
+    }
+
+    /// The one machine of a vault with no root, if this part is one.
+    pub fn the_one_machine(&self) -> Option<MachineId> {
+        self.one
+    }
+
+    /// Writes each record's level from Setting's part: the value of the Setting `machine.residence`
+    /// at the machine's slot ([`settings::residence_from_setting`]). The design makes the level a
+    /// Setting on a machine (DESIGN.md 3.4; step 2, 4.2), so the level travels as Setting's signed
+    /// act and this record is its read side. A function of Setting's part alone, so it is the same
+    /// in every order of folding (SG-1). The Gate calls it after every fold step of a Setting act or
+    /// of one of Machine's acts. Gives the machines whose level changed.
+    pub fn follow_setting(&mut self, setting: &SettingPart) -> Vec<MachineId> {
+        let mut changed = Vec::new();
+        for r in self.machines.values_mut() {
+            let level = settings::residence_from_setting(setting, &r.id).residence();
+            if r.residence != level {
+                r.residence = level;
+                changed.push(r.id);
+            }
+        }
+        changed
+    }
+
+    /// The level in force of a machine: its record's level (the owner's choice) capped by its
+    /// Grant now ([`settings::residence_in_force`]). `None`: no record, or no Grant to hold anything.
+    pub fn level_in_force(&self, machine: &MachineId, grants: &GrantPart, now: Moment) -> Option<ResidenceLevel> {
+        let record = self.record(machine)?;
+        settings::residence_in_force(&Value::Int(i64::from(record.residence.0)), grants, machine, now)
+    }
+
+    /// The end of a temporary machine's job, as the log says it (`machine.job_ended`).
+    pub fn job_ended(&self, machine: &MachineId) -> Option<&JobEnded> {
+        self.facts.get(machine).and_then(|f| f.job_ended.as_ref())
+    }
+
+    /// The machine's state in table 1.9, derived from its answers. It is a function of the set of
+    /// answers and what each saw, so it is the same in every order the acts are folded in
+    /// ("Poison is derived, never stored", identity hub `#machine-profile-built`).
+    pub fn state(&self, machine: &MachineId) -> MachineState {
+        let Some(record) = self.machines.get(machine) else { return MachineState::New };
+        if record.standing == MachineStanding::Removed {
+            return MachineState::Removed;
+        }
+        match self.facts.get(machine) {
+            None => MachineState::Paired,
+            Some(f) => acts::derive(&f.answers).0,
+        }
+    }
+
+    /// The class in force: only an answered machine has one (MA-3: "no role until ... settles it").
+    pub fn class_in_force(&self, machine: &MachineId) -> Option<MachineClass> {
+        if self.state(machine) != MachineState::Answered {
+            return None;
+        }
+        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.class)
+    }
+
+    /// Whose machine it is, by the answer in force.
+    pub fn owner_of(&self, machine: &MachineId) -> Option<PersonId> {
+        if self.state(machine) != MachineState::Answered {
+            return None;
+        }
+        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.owner)
+    }
+
+    /// The machine a key belongs to, in or removed.
+    pub fn machine_of_key(&self, key: &PublicKey) -> Option<MachineId> {
+        let id = MachineId::of_key(key);
+        self.machines.contains_key(&id).then_some(id)
+    }
+
+    /// The act that started the machine's standing, and the act that ended it.
+    pub fn standing_acts(&self, machine: &MachineId) -> (Option<ActId>, Option<ActId>) {
+        self.facts.get(machine).map(|f| (f.started_by, f.ended_by)).unwrap_or((None, None))
+    }
+
+    /// Whether a machine stood when an act with these parents was written (VA-11): the act that
+    /// started its standing is among the act's ancestors, and no end of it is held here. The Gate
+    /// fills People's `Handed::signer_is_machine` with this.
+    // TRIAL[machine-8]: only the ends folded before the act are seen; a removal later in the fold's order and concurrent with the act needs the set of every end in the whole log, and `Ancestry` names an act's kind and signer, not which machine a removal ends.
+    pub fn stood_at(&self, machine: &MachineId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let Some(f) = self.facts.get(machine) else { return false };
+        if f.ended_by.is_some() || !self.is_in(machine) {
+            return false;
+        }
+        match f.started_by {
+            Some(start) => acts::saw(parents, ancestry, &start),
+            None => true,
+        }
+    }
+
+    /// The pick of the home machine, with the act that made it, whether or not that machine is still in.
+    pub fn home_pick(&self) -> Option<(MachineId, Option<ActId>)> {
+        self.home.map(|h| (h, self.home_picked_by))
+    }
+
+    /// The temporary use a machine was paired for, if any.
+    pub fn temporary_use(&self, machine: &MachineId) -> Option<TemporaryUse> {
+        self.facts.get(machine).and_then(|f| f.temporary)
+    }
+
+    /// True when `agent` is named for `machine` and the machine is in.
+    pub fn is_named(&self, agent: &PersonId, machine: &MachineId) -> bool {
+        self.is_in(machine) && self.named.contains_key(&(*agent, *machine))
+    }
+
+    /// The machines named for an agent that are in, in id order.
+    pub fn named_for(&self, agent: &PersonId) -> Vec<MachineId> {
+        self.named.keys().filter(|(a, m)| a == agent && self.is_in(m)).map(|(_, m)| *m).collect()
+    }
+
+    /// Every machine the part holds, in or removed, in id order.
+    pub fn all_machines(&self) -> Vec<MachineId> {
+        self.machines.keys().copied().collect()
+    }
+
+    /// The answers about a machine, in the order they were folded.
+    pub fn answers(&self, machine: &MachineId) -> &[Answer] {
+        self.facts.get(machine).map(|f| f.answers.as_slice()).unwrap_or(&[])
+    }
+
+    pub(crate) fn facts(&self, machine: &MachineId) -> Option<&Facts> {
+        self.facts.get(machine)
+    }
+
+    /// From the rooting on, the vault is no longer one machine by definition.
+    pub(crate) fn end_one_machine(&mut self) {
+        self.one = None;
+    }
+}
+
+/// "Is this machine the vault's one machine": true only on the part of a vault with no root
+/// ([`MachinePart::one_machine`]) and for the machine its storage id names. Line and Run ask it
+/// where a vault with no root has no profile to read (line-8).
+pub fn this_one_machine(part: &MachinePart, machine: &MachineId) -> bool {
+    part.one == Some(*machine)
+}
+
+/// The powers Machine declares. A verb names the power it needs (grant-5).
+pub mod powers {
+    use core_register::Name;
+    /// Hold copies of the rows the Grant's reach admits: what pairing gives, and the only thing.
+    /// "A machine holds only the worlds its grant admits" (CROSS-ARCH-0024 `#my-network`, item 03).
+    pub const HOLD: Name = Name::new("machine.hold");
+    /// Name a machine for an agent by an explicit move act (ARCH-0093 1.6, AGENT-MACHINE-NAMING = A).
+    pub const NAME_AGENT: Name = Name::new("machine.name_agent");
+    pub const ALL: &[Name] = &[HOLD, NAME_AGENT];
+}
+
+/// The words a refusal of Machine can end in.
+pub mod words {
+    use core_register::Name;
+    /// A vault with no root is one machine: no machine pairs, and Machine folds no act.
+    pub const NO_ROOT: Name = Name::new("machine.no_root");
+    pub const NOT_MACHINE_KIND: Name = Name::new("machine.not_machine_kind");
+    pub const PAYLOAD_UNREADABLE: Name = Name::new("machine.payload_unreadable");
+    /// The act needs an Owner's key (MA-1; table 1.9, every row but the pair's proof).
+    pub const NOT_AN_OWNER: Name = Name::new("machine.not_an_owner");
+    pub const SIGNER_NOT_ALLOWED: Name = Name::new("machine.signer_not_allowed");
+    pub const FIRST_MACHINE_TWICE: Name = Name::new("machine.first_machine_twice");
+    pub const NOT_THE_ROOT: Name = Name::new("machine.not_the_root");
+    /// Our host's key answers only for a hosted machine ("never a key in the host's custody").
+    pub const CUSTODIAL_CLASS: Name = Name::new("machine.custodial_class");
+    /// A machine joins once; its key is not a person's key or another machine's.
+    pub const KNOWN_KEY: Name = Name::new("machine.known_key");
+    /// Removal is final (MA-2).
+    pub const REMOVED: Name = Name::new("machine.removed");
+    pub const UNKNOWN_MACHINE: Name = Name::new("machine.unknown_machine");
+    /// A pairing link works once (MA-5).
+    pub const LINK_USED: Name = Name::new("machine.link_used");
+    /// A pairing link is admitted only by the machine that showed it (MA-5).
+    pub const LINK_NOT_HERE: Name = Name::new("machine.link_not_here");
+    /// The joining machine did not prove its key over this link's challenge and pin.
+    pub const BAD_POSSESSION: Name = Name::new("machine.bad_possession");
+    /// A machine cannot say of itself that it is the owner's.
+    pub const CARRIED_OVER_ANSWER: Name = Name::new("machine.carried_over_answer");
+    pub const REVISION_NOT_HIGHER: Name = Name::new("machine.revision_not_higher");
+    pub const NOT_HELD: Name = Name::new("machine.not_held");
+    pub const OWNER_NOT_IN: Name = Name::new("machine.owner_not_in");
+    /// The machine has no class: paired, held, or two profiles at one revision.
+    pub const NO_CLASS: Name = Name::new("machine.no_class");
+    /// Only a machine whose Grant reaches the whole vault can hold a full copy.
+    pub const GRANT_NOT_WHOLE_VAULT: Name = Name::new("machine.grant_not_whole_vault");
+    /// The machine holds no standing Grant to hold anything.
+    pub const HOLDS_NOTHING: Name = Name::new("machine.holds_nothing");
+    pub const RESIDENCE_UNKNOWN: Name = Name::new("machine.residence_unknown");
+    pub const NOT_AN_AGENT: Name = Name::new("machine.not_an_agent");
+    pub const NOT_NAMED_THERE: Name = Name::new("machine.not_named_there");
+    pub const LACKS_POWER: Name = Name::new("machine.lacks_power");
+    /// A copy that has not joined vouches for no other (RP-15).
+    pub const SIGNER_NOT_JOINED: Name = Name::new("machine.signer_not_joined");
+    /// Two copies of one image cannot join each other (RP-15).
+    pub const SAME_IMAGE: Name = Name::new("machine.same_image");
+    /// A pairing gives only `PAIRING_GIVES` (MA-4).
+    pub const PAIRING_GIVES_ONLY: Name = Name::new("machine.pairing_gives_only");
+    /// The machine asked to show a link is not in.
+    pub const THIS_MACHINE_NOT_IN: Name = Name::new("machine.this_machine_not_in");
+    /// The pairing act that arrived on a joining machine is not the one it answered.
+    pub const PIN_MISMATCH: Name = Name::new("machine.pin_mismatch");
+    /// An Owner has answered for the machine: a new answer is "change its role" or "settle".
+    pub const ALREADY_ANSWERED: Name = Name::new("machine.already_answered");
+    /// The machine was not paired for one job (no `TemporaryUse`).
+    pub const NOT_TEMPORARY: Name = Name::new("machine.not_temporary");
+    /// The job named is not the job the temporary machine was paired for.
+    pub const NOT_ITS_JOB: Name = Name::new("machine.not_its_job");
+
+    pub const ALL: &[Name] = &[
+        NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
+        NOT_THE_ROOT, CUSTODIAL_CLASS, KNOWN_KEY, REMOVED, UNKNOWN_MACHINE, LINK_USED, LINK_NOT_HERE,
+        BAD_POSSESSION, CARRIED_OVER_ANSWER, REVISION_NOT_HIGHER, NOT_HELD, OWNER_NOT_IN, NO_CLASS,
+        GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
+        SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
+        NOT_TEMPORARY, NOT_ITS_JOB,
+    ];
+}
+
+/// Every word a refusal of Machine can end in.
+pub fn words() -> Vec<Name> {
+    words::ALL.to_vec()
+}
+
+/// Every purpose Machine declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+pub fn purposes() -> Vec<(&'static str, Purpose)> {
+    vec![
+        ("machine", MachineId::PURPOSE),
+        ("machine", PairingLinkId::PURPOSE),
+        ("machine", pairing::PURPOSE_PAIRING_POSSESSION),
+        ("machine", pairing::PURPOSE_PIN_PRINT),
+    ]
+}
+
+/// Machine's kinds of row: the profile rows (a view of the fold) and the pairing links.
+pub fn kinds() -> Vec<KindDecl> {
+    vec![rows::profile_kind(), rows::link_kind()]
+}

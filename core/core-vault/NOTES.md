@@ -1,0 +1,151 @@
+# core-vault: notes of the trial build (notion 6, Vault)
+
+Builder: Claude Opus 5.5, Sun 29 Nov 2026. Copy: `build/w1/vault/core`, crate folder `crates/vault/`.
+
+## Built
+
+The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, PURPOSE_ACT_SIGNATURE) is unchanged. Beside it:
+
+- **The log as rows** (`log.rs`). Tables: `vault.act` (the signed acts by act id; travels), `vault.head`, `vault.signer_seq`,
+  `vault.identity` (the vault id and its first act, or the id pinned at pairing), `vault.held` (acts held aside, whole, with
+  their reasons), `vault.held_wait` (what each held act waits for, keyed by the id waited for), `vault.verdict` (the fold's
+  verdict per act). All but `vault.act` stay on one machine, each with its reason in `kinds()`.
+  `append(view, act) -> Result<Appended, Refusal>` runs the frame's checks only: the signature verifies; parents ascending and
+  once each; the vault id matches, or is absent only in a first act (kind `vault.first_act`, number 1, no parents); every act
+  after the first has a parent; the signer's number is the next one AND its last act is among this act's ancestors (so one
+  signer's acts fold in number order in every topological order); every parent is in the log, else the act is HELD ASIDE. A
+  replay is `AlreadyInLog` with an empty batch. A second first act is refused, whatever its nonce. An act landing owes a
+  `vault.retry_held` marker for every held act that waited for it; `retry` tries it again. `append_many` frames a run of acts
+  against each other in one batch (the rooting commit). `pin` (a joining machine), `may_take_in` (VA-12),
+  `hold_signer_not_known` and `wake_for_signer` (the Gate's half of "its signer is not known yet"), `record_verdict`.
+- **The order of the fold** (`order.rs`). `fold_order(acts, covered) -> Order`: parents first, ties by the smallest act id;
+  acts that cannot be placed are listed as unresolved; acts a checkpoint covers are not placed again. `Ancestry` (parents, kind
+  and signer of every act held; `is_ancestor`, `concurrent`, `acts_of`) is the value the Gate hands to rules. `refold_from`
+  gives the first place two orders differ.
+- **Vault's kinds and part** (`part.rs`). `ACT_KINDS`: `vault.first_act`, `vault.root_handed_on`, `vault.root_appointed`,
+  `vault.branches_joined` (step 3, 1.4). `VaultPart`: the root key and since which act, its succession, the fenced hand-overs,
+  how the vault is rooted (owner's key, our host, not yet), each signer's number. `fold_frame` (every act, any kind) and
+  `fold_act` (Vault's kinds; values handed in as `Handed { ancestry, kit_anchor }`).
+- **The three starts** (`start.rs`). `start_a` (owner's key), `start_b` (our host's key), `start_c` (made, not rooted; no row,
+  no act). `Chain` signs the rooting commit's other acts on the first act (number +1, parent the act before, the new vault id)
+  and `rooting_batch` is Vault's share of that one commit. The nonce is handed in.
+- **The checkpoint** (`checkpoint.rs`). `CheckpointHeader` (vault, heads, fingerprint of the covered set, count, fold rule,
+  `QuorumPolicy` as data, fingerprint of the image), `SealedCheckpoint`, `Attestation`, `seal`, `attest`.
+  `QuorumPolicy::owner_roots` (1 signature for one or two roots, 2 from three on: CHECKPOINT QUORUM = C), `our_host`
+  (QUORUM-HOST-ROOT = C), `at_least`. A joining machine: `PairingPin`, `check_first_act` (the first act fingerprints to the
+  pinned id), `check_checkpoint` (the pin's policy is used; a header naming another policy is refused).
+- **The end of the vault** (`end.rs`): one travelling row `vault.end` and the moves ask, object, objections end, land, return,
+  kept time ends.
+- **Tables of step 3, 1.4** (`life.rs`): `ROOT_LIFE`, `ACT_LIFE`, `WAY_BACK_LIFE`, `END_LIFE`, and `INVARIANTS` VA-1 to VA-13.
+  Every function that changes a state calls `go` first.
+- **Tests**: 27, all pass. Named after invariants: va_1, va_4, va_5, va_6, va_7, va_8, va_9, va_10, va_11, va_12, va_13; and the
+  late arrival, the frame's refusals, the held act, the joining machine, the three starts, the checkpoint.
+
+## Not built as designed
+
+- **TRIAL[vault-1]** Step 3, 1.4, "From nothing to a root": "rooted → hand the root on → rooted, new root". A state of its own
+  would let the root be handed on once only (the table has no move out of it). Built: the move goes back to Rooted; the new
+  root is in `VaultPart::root`.
+- **TRIAL[vault-2]** The same table has the state "rooted, no root key left after a fork" and no move into it. Built: the row
+  Rooted → (two hand-overs fence each other, VA-6) → no root key.
+- **TRIAL[vault-3]** "One signed act in the frame": "waiting → what it needs arrives → as fold → counted; or set aside". The frame
+  (Vault) and the fold (Gate) are two steps in code, so a held act goes back to Framed (or to Refused when the frame now fails).
+- **TRIAL[vault-4]** That table has no row for a verdict that changes. VA-9 needs one: an act that arrives late can sit BEFORE
+  acts already folded in the one total order (`refold_from` finds where), so the Gate folds again from there and a verdict may
+  flip. Built: two Refold rows. Step 3 should say whether the fold is made again from that point (built for) or whether
+  every rule must commute for concurrent acts (then no row is needed).
+- **TRIAL[vault-5]** "The way back in" is in table 1.4 with Vault's ids VA-4, VA-5, VA-7, but DESIGN.md 3.1 says the way back
+  in "is kept with People", and step 2, 3.3 gives "the recovery root; the wait of a recovery" to People's kinds. Built: the
+  table as data (`WAY_BACK_LIFE`), with no move in Vault. The table and its ids belong in 1.6 (People).
+- **TRIAL[vault-6]** VA-6 has two sentences that pull apart: "install neither" and "A vault keeps the first one it settled". The
+  second makes two machines that settled different hand-overs disagree for good (against VA-9). Built: the identity hub's
+  "None installs its successor, and all their fences stay closed": the first of the two in fold order counts as closing the
+  fence (root none, state "no root key"), the other then counts for nothing. Same result in every arrival order (tested).
+- **TRIAL[vault-7]** Every row carries a Place, and Scope has none for "the whole vault": a signed act belongs to no world.
+  Built: the log's rows sit in a world whose id is a fixed fingerprint (`log_place`). Scope or the lead should name this place.
+- **TRIAL[vault-8]** The main finding on the frame. "The signer's sequence is the next one", with its last act among the
+  ancestors, means one key can never sign two concurrent acts into one log. A root key on two copies (a restore, a copied key)
+  that signs two hand-overs: each machine refuses the other's (`vault.sequence_reused`), so the two logs differ for good and the
+  vault is split; VA-6's "install neither" is never reached through the log (tested at the fold only). The engine keeps fork
+  evidence ("sequence/fork ... safety indexes", identity hub `#checkpoints`). The design must say whether the frame keeps a
+  second act of one number as fork evidence (in the log, counting for nothing) so both machines hold both.
+- **TRIAL[vault-9]** The task's `append(view, act) -> Result<Batch, Refusal>` cannot tell the Gate whether the act was framed or
+  held aside (a held act must not be folded). Built: `Result<Appended, Refusal>` with `arrival` beside the `batch`.
+- **TRIAL[vault-10]** Trial point "standing as the fold stood at the act's parents": the frame cannot check it; it cannot name
+  People, Machine or Grant. What it gives is the `Ancestry`. VA-11 then needs no state "as at the parents": a power is live for
+  act X when its start is among X's ancestors and every end held here has X among its ancestors. So the Gate must hand
+  People, Machine and Grant (all lean on Vault) the `Ancestry` of the WHOLE log, and each part must record the act id of every
+  start and every end of a power. `core_people::PeoplePart` does not (see For the lead). Vault does this for its one power,
+  the root (`root.since` must be an ancestor: `vault.not_on_root_chain`).
+- **TRIAL[vault-11]** The appointment of a root is Vault's kind, but the one who may sign it, the anchor in the owner's printed
+  kit, is People's (the recovery root). Built: the anchor key is handed in (`Handed::kit_anchor`).
+- **TRIAL[vault-12]** `core_store::OverLive` has no value for an append-only log ("keep both"). Built: `Live` for the acts, with
+  the rule that an act an image holds and the live log lacks comes in through `append`, never as a raw row (VA-8).
+- **TRIAL[vault-13]** The fixed `ActBody`/`SignedAct` has one signature. The engine's frame has co-signatures (a quorum of roots,
+  an owner's cosign), and the identity hub has two signatures per root attestation (8 Oct 2026 ruling: hash-based and
+  classical). Neither fits the fixed frame. Built: one signature; checkpoint attestations are a list beside the header.
+- **TRIAL[vault-14]** Today's fold picks revocations of People's kinds before other ready acts (`fold_schedule.rs:35`). The frame
+  cannot name People's kinds. Under VA-11 a concurrent revocation already wins, so the priority is not needed. Built: ties by
+  act id only. If step 4 keeps the priority, it comes in as data (kinds that go first), declared by People.
+- Trial point "a first act with `vault: None` and the vault id as its fingerprint": it works for all three starts (tested). The
+  fixed body has no nonce, so VA-1's nonce is in the first act's payload (`FirstAct { nonce, rooted_by }`); how the vault is
+  rooted is in it too, so starts A and B with the same key and nonce still make two vaults. Start C has no first act until it is
+  rooted, then it is A or B; the other notions' batch acts follow on the same chain and name the new id.
+- Trial point "what held aside needs as data": the act whole; each reason (missing parents by id, the first act not here, the
+  signer not known, by key); an index from the id waited for to the held act, so a landing act owes a retry by marker; when it
+  was held is the row's stamp. Not built, the design is silent: who sent it (to ask that machine for the missing parents; that
+  is Replica's), a bound on how many acts one sender may have held, and an end for an act whose parent never arrives (today's
+  fold calls such ancestry invalid at the end of a pass).
+- Things in table 1.4 that belong above Vault: the way back in (People, TRIAL[vault-5]); in "From nothing to a root", the
+  first person's binding, the profile, the default Grants and the Setting batch (People, Machine, Grant, Setting; Vault gives
+  the chain); "the owner's first key" (People's two acts; Vault only moves its state when the Gate says they counted:
+  `owner_key_enrolled`); in the end of the vault, who may ask and object (Grant, an Owner), the wait (a Setting, then a due row
+  of the Schedule, written by the Gate from `VaultEnd::wait_ends`), what is known of other copies (the Gate, ME-11), the erase
+  of bytes (Memory, Store, Replica, Secret).
+
+## Open questions and choices marked
+
+`OPEN[C-06]` (VA-2), `CHOICE[C7]` (step 2 choice 16), `CHOICE[C24]` (17), `CHOICE[C49]` (35). Choice 18 (C8) is Secret's;
+choice 19 (C25, the check of VA-3) is the Gate's and is not built here.
+
+## Invariants not tested here
+
+- VA-2 (an Owner always): the Owner is Grant's and People's (GR-5); Vault holds none. C-06 is his.
+- VA-3 (a way to own and a way to open remain): a check the Gate runs in the commit of a change of keys; it is no rule of the fold.
+- VA-10, first sentence (folded in the commit that stores it): only the Gate joins the append batch, the fold and the verdict in
+  one commit. Tested here: a held act is not in the log and gives nothing.
+- VA-4, VA-5, VA-7 are tested only as far as Vault's tables and kinds go (no fall-back row; a cancel is an end; no appointment
+  on our host's root, none but by the kit's anchor). Their moves are People's.
+- VA-8, second half (only the newest key store opens): Secret's.
+- VA-9 across two real machines through `receive`: tested here with two stores in one process.
+
+## Lifted
+
+Nothing was copied. Read as the specification: the frame's shape checks
+(`crates/oneiron-authority/src/authority/log_entry_op.rs:263-409`: genesis has no vault id and no parents; duplicate parents
+refused), the fold scheduler (`crates/oneiron/src/authority/fold_schedule.rs`: next ready act by id, a waiting act woken when a
+parent lands), the checkpoint image's head comment (`crates/oneiron/src/authority/checkpoint_image/mod.rs:1-36`).
+
+## For the lead
+
+- `core_people::PeoplePart` (fixed) keeps `key → person` and `person → standing` without the act that started or ended each.
+  VA-11 cannot be judged from it. It needs the act id of every binding, enrolment, revocation and putting out, and its
+  standing check needs `core_vault::Ancestry` handed in. The same holds for Grant's and Machine's parts.
+- Secret (row 4) and Setting (row 9, which does not lean on Vault) keep rules of their own kinds of signed act but cannot name
+  `SignedAct`. The Gate must hand their `fold_act` the act's id, kind, payload, signer and parents as plain values (or Setting
+  gets the lean on Vault).
+- The Gate's fold, in order, per act: `fold_frame`, then the standing (People, Machine, Grant, with the whole log's
+  `Ancestry`), then the kind's rule, then `log::record_verdict`, all in the commit that stores the act. If an arrival changes
+  the order before acts already folded (`refold_from`), fold again from there.
+- At `receive`, call `log::may_take_in` first (VA-12); on a joining machine, `log::pin` at pairing.
+- When People's rule counts an enrolment, apply `log::wake_for_signer` in the same commit; on a vault of start B, call
+  `VaultPart::owner_key_enrolled` when the owner's own binding counts.
+- A place for the whole vault in Scope (TRIAL[vault-7]); a union value in `OverLive` (TRIAL[vault-12]); co-signatures in the
+  frame (TRIAL[vault-13]); fork evidence in the frame (TRIAL[vault-8]).
+- Outside crates added: none.
+
+## Size
+
+Code 1,901 lines (`checkpoint.rs` 204, `end.rs` 127, `life.rs` 194, `log.rs` 536, `order.rs` 184, `part.rs` 287, `start.rs` 116,
+`lib.rs` 253 with its 45 lines of the earlier tests); tests 697 lines (`tests_frame.rs`). Last `cargo check -p core-vault`:
+0.5 s (a fresh check of the whole tree with dependencies: 8.9 s); last `cargo test -p core-vault`: 1.5 s, 27 tests in 0.45 s.

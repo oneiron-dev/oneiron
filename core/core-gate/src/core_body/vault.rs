@@ -1,0 +1,144 @@
+//! Vault's verbs (DESIGN.md 3.1; step 3, 1.4; "What a bare node can do" item 1): delete the vault
+//! and erase it (guarded effects: with two or more Owners they wait out the veto window; the
+//! declaration names the effect and Check-in does the rest); hand the root on; read the vault's
+//! identity and how it is rooted.
+
+use super::{draft, effects, needs_root, output, read, write};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::{classes, effects as guarded};
+use core_grant::powers;
+use core_pack::{ActContext, Undo};
+use core_register::{Name, Refusal};
+use core_secret::PublicKey;
+use core_setting::Loss;
+use core_store::{Batch, View};
+use core_vault::end::EndAct;
+use core_vault::{ActId, RootedBy, VaultId};
+use serde::{Deserialize, Serialize};
+
+pub const DELETE: Name = Name::new("vault.delete");
+pub const ERASE: Name = Name::new("vault.erase");
+pub const HAND_ROOT_ON: Name = Name::new("vault.hand_root_on");
+pub const READ: Name = Name::new("vault.read");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandRootOnArgs {
+    pub to: PublicKey,
+}
+
+/// `vault.read`: the vault's identity and how it is rooted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSeen {
+    pub vault: Option<VaultId>,
+    pub first: Option<ActId>,
+    pub rooted: bool,
+    pub rooted_by: Option<RootedBy>,
+    pub root: Option<PublicKey>,
+    pub state: core_vault::life::RootState,
+}
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    let gone = [Loss::DataWithNoCopy];
+    vec![
+        // "delete, fully delete. erase, meganuke" [his, 9 Oct 2026]. Check-in's classes carry the
+        // veto window with two or more Owners (`veto_window_with_two_owners`).
+        CoreVerb { decl: write(DELETE, "vault.nothing", "vault.nothing", classes::VAULT_DELETE, Undo::OneWay, &[effects::END, guarded::VAULT_DELETE], &gone, powers::VAULT_DELETE), run: delete },
+        CoreVerb { decl: write(ERASE, "vault.nothing", "vault.nothing", classes::ERASE, Undo::OneWay, &[effects::END, guarded::ERASE], &gone, ERASE), run: erase },
+        // Handing the root on hands over ownership and changes the vault's keys; one way to own
+        // and one way to open must both remain (DESIGN.md part 5: locked out).
+        CoreVerb {
+            decl: write(
+                HAND_ROOT_ON,
+                "vault.hand_root_on_args",
+                "vault.nothing",
+                classes::OWNERSHIP_TRANSFER,
+                Undo::OneWay,
+                &[effects::ROOT, guarded::OWNERSHIP_TRANSFER, guarded::KEYS_OR_RECOVERY_CHANGE],
+                &[Loss::OwnerLockedOut],
+                HAND_ROOT_ON,
+            ),
+            run: hand_root_on,
+        },
+        CoreVerb { decl: read(READ, "vault.nothing", "vault.vault_seen", powers::READ), run: read_vault },
+    ]
+}
+
+/// The end of the vault, asked. The body runs after Check-in let the act go: with two or more
+/// Owners after the veto window, with one at once. The vault's own wait therefore starts and ends
+/// at the act's moment; the Gate writes Schedule's due row at `VaultEnd::wait_ends` and lands it at
+/// `tick` (`core_vault::end::land`).
+// TRIAL[verbs-b-27]: the veto window and the Owners' objections are carried twice: by Check-in (the class's delay window, `object`, `end_objection`) and by Vault's own end row (`wait_ends`, `object`, `objections_end`, END_LIFE's Held). Built: Check-in carries them, and Vault's wait is zero; one of the two must go.
+fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refusal> {
+    let batch = core_vault::end::ask(view, act, cx.at)?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn delete(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    end(cx, view, EndAct::Delete)
+}
+
+fn erase(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    end(cx, view, EndAct::Erase)
+}
+
+/// Hand the root on (step 3, 1.4). Signed by the root key in force, not by the acting key:
+/// `call::sign` names that signer for this act kind (gate-ja-1).
+fn hand_root_on(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&HAND_ROOT_ON, facts)?;
+    let a: HandRootOnArgs = super::args(&HAND_ROOT_ON, input)?;
+    let payload = core_vault::part::RootHandedOn { to: a.to };
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(core_vault::part::KIND_ROOT_HANDED_ON, &payload)] })
+}
+
+fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let v = &facts.folded.vault;
+    let seen = VaultSeen {
+        vault: v.vault(),
+        first: v.first(),
+        rooted: facts.folded.rooted,
+        rooted_by: v.rooted_by(),
+        root: v.root().map(|r| r.key),
+        state: v.state(),
+    };
+    Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+
+    #[test]
+    fn deleting_and_erasing_ask_the_end_of_the_vault_once() {
+        let mut bed = Bed::with_owner("ann");
+        let asked_at = bed.at;
+        let a = bed.run(&verb("vault.erase"), person("ann"), "erase", &()).expect("the ask");
+        bed.apply(a.batch);
+        let e = core_vault::end::end(&bed.store.snapshot()).expect("the end row");
+        assert_eq!(e.act, EndAct::Erase);
+        assert_eq!(e.wait_ends.0, asked_at, "the act's moment: Check-in carried the veto window before the body ran");
+        // A second ask finds the end already asked.
+        assert!(bed.run(&verb("vault.delete"), person("ann"), "delete", &()).is_err());
+    }
+
+    #[test]
+    fn the_root_is_handed_on_only_in_a_rooted_vault() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let h = ks.generate();
+        let to = ks.public(&h).unwrap();
+        assert_eq!(word(bed.run(&verb("vault.hand_root_on"), person("ann"), "h", &HandRootOnArgs { to })), super::super::words::NEEDS_ROOT);
+        bed.folded.rooted = true;
+        let a = bed.run(&verb("vault.hand_root_on"), person("ann"), "h", &HandRootOnArgs { to }).unwrap();
+        assert_eq!(a.acts[0].kind, core_vault::part::KIND_ROOT_HANDED_ON);
+    }
+
+    #[test]
+    fn read_says_how_the_vault_is_rooted() {
+        let bed = Bed::with_owner("ann");
+        let a = bed.run(&verb("vault.read"), person("ann"), "r", &()).unwrap();
+        let seen: VaultSeen = postcard::from_bytes(&a.output).unwrap();
+        assert!(!seen.rooted);
+        assert_eq!(seen.root, None);
+    }
+}

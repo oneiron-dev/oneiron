@@ -1,0 +1,300 @@
+//! Project's verbs (DESIGN.md 3.3; step 3, 1.10; "What a bare node can do", item 3: "Start a
+//! project in a project, name its lead and its board, put people in it, write a goal or leave it
+//! empty"): propose a card, dismiss it, start the project from it, draft and make a revision of
+//! its seats, read the seats, read the chain of its parents.
+//!
+//! "A project's seats are signed revisions of the project's own row, not acts of the vault's log"
+//! (step 2, 4.2): Project signs them with Secret's one format under its own purpose, so they are
+//! no `ActDraft`, and a body cannot sign. What a body can do without a key: in a vault with no root
+//! it makes the revision unsigned (Project counts an unsigned revision only there); in a rooted
+//! vault it takes a revision the signer's own device signed and handed in with the input, and
+//! Project checks the signature and the seat. A revision names its signer, who must be the proved actor.
+
+use super::{answer, args, inside_act_place, person_of, read_answer, words};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::classes;
+use core_grant::{RoleTable, powers};
+use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_people::PersonId;
+use core_project::fold::Handed;
+use core_project::moves::{NewCard, StartValues};
+use core_project::{CardId, ProjectId, Revision, RevisionId, SignedRevision};
+use core_register::{Name, Refusal};
+use core_setting::ReadAt;
+use core_store::View;
+use serde::{Deserialize, Serialize};
+
+/// The effect of a change of who answers for a project.
+pub const EFFECT_SEATS: Name = Name::new("project.seats");
+
+pub const PROPOSE: Name = Name::new("project.propose");
+pub const DISMISS: Name = Name::new("project.dismiss");
+/// The verb is named like the power Project declares for it (a power is a verb's name).
+pub const START: Name = core_project::powers::START;
+pub const DRAFT_REVISION: Name = Name::new("project.draft_revision");
+pub const REVISE: Name = Name::new("project.revise");
+pub const READ_SEATS: Name = Name::new("project.read_seats");
+pub const READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
+
+const F_CARD_PROPOSAL: Name = Name::new("project.card_proposal");
+const F_CARD_ID: Name = Name::new("project.card_id");
+const F_START: Name = Name::new("project.start_input");
+const F_STARTED: Name = Name::new("project.started");
+const F_PROJECT_ID: Name = Name::new("project.project_id");
+const F_REVISION: Name = Name::new("project.revision");
+const F_REVISED: Name = Name::new("project.revised");
+const F_REVISION_ID: Name = Name::new("project.revision_id");
+const F_SEATS: Name = Name::new("project.seats");
+const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    vec![
+        CoreVerb { decl: propose_decl(), run: propose },
+        CoreVerb { decl: dismiss_decl(), run: dismiss },
+        CoreVerb { decl: start_decl(), run: start },
+        CoreVerb { decl: draft_revision_decl(), run: draft_revision },
+        CoreVerb { decl: revise_decl(), run: revise },
+        CoreVerb { decl: read_seats_decl(), run: read_seats },
+        CoreVerb { decl: read_parent_chain_decl(), run: read_parent_chain },
+    ]
+}
+
+fn read(name: Name, input: Name, output: Name) -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(name, input, output) }
+}
+
+fn propose_decl() -> VerbDecl {
+    // "A card gives nothing" (step 3, 1.10): reversible work, undone by its dismissal.
+    VerbDecl {
+        power: powers::WORK,
+        ..VerbDecl::write(PROPOSE, F_CARD_PROPOSAL, F_CARD_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: DISMISS }, &[EFFECT_SEATS])
+    }
+}
+fn dismiss_decl() -> VerbDecl {
+    VerbDecl { power: powers::WORK, ..VerbDecl::write(DISMISS, F_CARD_ID, F_CARD_ID, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_SEATS]) }
+}
+fn start_decl() -> VerbDecl {
+    // TRIAL[verbs-a-19]: Project's confirm judges the power `project.start` at every parent itself (project-10), so this body judges a power; a `VerbDecl` names one power at one place, and the Gate judges it at the act's place only.
+    // No tear-down verb is built, so a start cannot say how it is undone.
+    VerbDecl {
+        power: core_project::powers::START,
+        ..VerbDecl::write(START, F_START, F_STARTED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_SEATS])
+    }
+}
+fn draft_revision_decl() -> VerbDecl {
+    read(DRAFT_REVISION, F_PROJECT_ID, F_REVISION)
+}
+fn revise_decl() -> VerbDecl {
+    // TRIAL[verbs-a-20]: one revision may add, remove and change the lead at once; Check-in's table gives each its own class, and a verb names one; built as "member add". The seat check is Project's: the Grant floor is reversible work.
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(REVISE, F_REVISED, F_REVISION_ID, classes::MEMBER_ADD, Undo::ByVerb { verb: REVISE }, &[EFFECT_SEATS])
+    }
+}
+fn read_seats_decl() -> VerbDecl {
+    read(READ_SEATS, F_PROJECT_ID, F_SEATS)
+}
+fn read_parent_chain_decl() -> VerbDecl {
+    read(READ_PARENT_CHAIN, F_PROJECT_ID, F_PARENT_CHAIN)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardProposal {
+    pub card: NewCard,
+    /// The person the card is for: the proposer, or the person who asked an agent.
+    pub shown_to: PersonId,
+}
+
+/// The card to start from, and the birth revision signed on the confirmer's device (needed in a
+/// rooted vault; with no root the body makes it unsigned from the card).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartInput {
+    pub card: CardId,
+    pub signed: Option<SignedRevision>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub project: ProjectId,
+    pub home_room: core_fingerprint::Id,
+}
+
+/// A revision of the seats: unsigned (a vault with no root), or signed by the signer's device.
+// TRIAL[verbs-a-24]: a revision is signed under Project's own purpose and is no act of the log, so an `ActDraft` cannot carry it and the Gate's key (`CoreFacts::signer`) cannot sign it; in a rooted vault the signer's device signs and the input carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Revised {
+    Unsigned(Revision),
+    Signed(SignedRevision),
+}
+
+/// The values Project's fold is handed: People's part, the Owners by Grant's answer, the root.
+fn handed<'f>(facts: &CoreFacts<'f>) -> Handed<'f> {
+    Handed::from_grant(&facts.folded.people, &facts.folded.grant, facts.folded.rooted)
+}
+
+/// The revision as the move takes it: an unsigned one is the actor's; a signed one must name the actor.
+fn signed_by_actor(revised: Revised, actor: PersonId) -> Result<SignedRevision, Refusal> {
+    let signed = match revised {
+        Revised::Unsigned(body) => SignedRevision::unsigned(body, actor),
+        Revised::Signed(s) => s,
+    };
+    if signed.signer != actor {
+        return Err(Refusal::new(words::SIGNER_NOT_ACTOR, "the revision names another signer than the one who acts"));
+    }
+    Ok(signed)
+}
+
+// TRIAL[verbs-a-21]: "only the agent that was asked may propose" a person's card; whether an agent was asked is the Gate's knowledge and `CoreFacts` does not carry it, so an agent's card for someone else is refused.
+fn propose(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: CardProposal = args(&propose_decl(), cx, input)?;
+    let (proposer, _) = person_of(cx, facts)?;
+    let (card, batch) = core_project::moves::propose(view, a.card, a.shown_to, proposer, false, &facts.folded.people, cx.at)?;
+    Ok(answer(&card, batch))
+}
+
+fn dismiss(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let card: CardId = args(&dismiss_decl(), cx, input)?;
+    let (by, _) = person_of(cx, facts)?;
+    let batch = core_project::moves::dismiss(view, card, by, &facts.folded.people)?;
+    Ok(answer(&card, batch))
+}
+
+/// Start: the card confirmed by the human it was shown to, as a holder of the power to start a
+/// project at every parent (Project's own judgement, with the role table the Gate's Setting holds).
+// TRIAL[verbs-a-25]: Project's notes have the Gate make the home room with Scope's `RoomRoster::make` in this commit, and Scope's say a home room is not kept there (its roster is Project's); neither it nor the project's Grants are written here.
+fn start(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: StartInput = args(&start_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    let birth = match a.signed {
+        Some(signed) => signed_by_actor(Revised::Signed(signed), person)?,
+        None => {
+            let card = core_project::moves::card(view, a.card)
+                .ok_or_else(|| Refusal::new(core_project::words::CARD_MISSING, "no such card"))?;
+            SignedRevision::unsigned(core_project::moves::birth_of(&card), person)
+        }
+    };
+    let role_table = core_setting::value_in_force(view, &facts.tables.keys, &core_grant::KEY_ROLE_TABLE, &ReadAt::vault())
+        .ok()
+        .map(|f| f.value);
+    let table = RoleTable::read_in_force(role_table.as_ref());
+    let values = StartValues { grant: &facts.folded.grant, role_table: table.as_ref(), now: facts.times.authority };
+    let confirmed = core_project::moves::confirm(view, a.card, &birth, &values, &handed(facts))?;
+    Ok(answer(&Started { project: confirmed.project, home_room: confirmed.home_room }, confirmed.batch))
+}
+
+/// The body of the next change, from the revision in force: the caller edits it, signs it on its
+/// own device in a rooted vault, and sends it to `project.revise`.
+fn draft_revision(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(&draft_revision_decl(), cx, input)?;
+    Ok(read_answer(&core_project::moves::draft_change(view, project, cx.at)?))
+}
+
+fn revise(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let revised: Revised = args(&revise_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    let signed = signed_by_actor(revised, person)?;
+    inside_act_place(cx, &signed.body.place)?;
+    let batch = core_project::moves::revise(view, &signed, &handed(facts))?;
+    let id: RevisionId = signed.id();
+    Ok(answer(&id, batch))
+}
+
+fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(&read_seats_decl(), cx, input)?;
+    Ok(read_answer(&core_project::read_seats(view, &project)))
+}
+
+fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(&read_parent_chain_decl(), cx, input)?;
+    Ok(read_answer(&core_project::parent_chain(view, project)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{Bench, id, output, world};
+    use super::*;
+    use core_people::PersonKind;
+    use core_project::{GoalRecord, Seats, Slice};
+    use core_scope::ParentChain;
+
+    /// A bench with ana, a human Owner, and the root project of the first commit.
+    fn with_root() -> (Bench, core_grant::Holder, ProjectId) {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let person = ana.as_person().unwrap();
+        let (root, batch) = core_project::moves::first_commit(&b.view(), person, PersonKind::Human, world(), b.now()).unwrap();
+        b.apply(ana.id, batch).unwrap();
+        (b, ana, root)
+    }
+
+    fn card(root: ProjectId, lead: PersonId) -> NewCard {
+        NewCard {
+            name: "garden".into(),
+            goal: Some(GoalRecord { goal: "grow beans".into(), why: None }),
+            lead: Some(lead),
+            board: vec![lead],
+            members: vec![lead],
+            parents: vec![root],
+            world: id("world"),
+            slice: Slice::default(),
+        }
+    }
+
+    #[test]
+    fn a_project_is_proposed_started_revised_and_read_with_no_root() {
+        let (mut b, ana, root) = with_root();
+        let bob = b.person("bob", PersonKind::Human);
+        let person = ana.as_person().unwrap();
+        let proposal = CardProposal { card: card(root, person), shown_to: person };
+        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
+        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
+        let seats: Option<Seats> = output(&b.call(&READ_SEATS, ana, world(), &started.project).unwrap());
+        assert_eq!(seats.as_ref().and_then(|s| s.lead), Some(person));
+
+        let mut next: Revision = output(&b.call(&DRAFT_REVISION, ana, world(), &started.project).unwrap());
+        next.seats.members.push(bob.as_person().unwrap());
+        next.seats = core_project::normalized(&next.seats);
+        let place = next.place;
+        b.call(&REVISE, ana, place, &Revised::Unsigned(next)).unwrap();
+        let seats: Option<Seats> = output(&b.call(&READ_SEATS, ana, world(), &started.project).unwrap());
+        assert!(seats.unwrap().members.contains(&bob.as_person().unwrap()), "the board added a member (PJ-2)");
+
+        let chain: ParentChain = output(&b.call(&READ_PARENT_CHAIN, ana, world(), &started.project).unwrap());
+        assert_eq!(chain.ancestors.len(), 2, "the project and the root above it");
+    }
+
+    #[test]
+    fn a_revision_cannot_be_made_unsigned_in_a_rooted_vault_nor_for_another_signer() {
+        let (mut b, ana, root) = with_root();
+        let bob = b.person("bob", PersonKind::Human);
+        let person = ana.as_person().unwrap();
+        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &CardProposal { card: card(root, person), shown_to: person }).unwrap());
+        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
+        let next: Revision = output(&b.call(&DRAFT_REVISION, ana, world(), &started.project).unwrap());
+        let place = next.place;
+        let someone_else = Revised::Signed(SignedRevision::unsigned(next.clone(), bob.as_person().unwrap()));
+        assert_eq!(b.call(&REVISE, ana, place, &someone_else).unwrap_err().word, words::SIGNER_NOT_ACTOR);
+        b.folded.rooted = true;
+        let mut changed = next;
+        changed.goal = None;
+        let refused = b.call(&REVISE, ana, place, &Revised::Unsigned(changed)).unwrap_err();
+        assert_eq!(refused.word, core_project::words::UNSIGNED_IN_ROOTED_VAULT, "with a root the body cannot sign, and Project counts no unsigned revision");
+    }
+
+    #[test]
+    fn an_agent_cannot_propose_a_card_for_someone_else_nor_confirm_one() {
+        let (mut b, ana, root) = with_root();
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let person = ana.as_person().unwrap();
+        let for_ana = CardProposal { card: card(root, person), shown_to: person };
+        assert_eq!(b.call(&PROPOSE, dreamer, world(), &for_ana).unwrap_err().word, core_project::words::PROPOSER_NOT_ASKED);
+        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &for_ana).unwrap());
+        let refused = b.call(&START, dreamer, world(), &StartInput { card: card_id, signed: None }).unwrap_err();
+        assert_eq!(refused.word, core_project::words::NOT_SHOWN_TO);
+        b.call(&DISMISS, ana, world(), &card_id).unwrap();
+        let closed = b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap_err();
+        assert_eq!(closed.word, core_project::words::CARD_CLOSED);
+    }
+}

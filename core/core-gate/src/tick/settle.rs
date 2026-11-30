@@ -1,0 +1,157 @@
+//! Step 6 of the tick: Line, Grant and Secret, each by its own move (step 2, 4.4: "Line (settle a
+//! hold whose effect is confirmed)"; Grant's `lapse_due`, grant-10; Secret's cutoff of a lend).
+
+use super::waits::tries_here;
+use super::{CoreCommit, Pass, land};
+use crate::Gate;
+use core_grant::{GrantId, GrantState};
+use core_line::{HoldId, HoldStage};
+use core_machine::MachineId;
+use core_register::Refusal;
+use core_run::{ClosedAs, EndHow};
+use core_scope::Moment;
+use core_secret::custody::{EndReason, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP};
+use core_secret::{CustodyRecord, KeyHandle, LendRecord};
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_vault::{ActBody, SignedAct};
+
+/// Line: a hold still held whose try ended done (its effect is confirmed) is settled at `tick`
+/// ("settle in the commit of the outcome, or at `tick`"), for the whole hold when no cost was
+/// reported (LN-3). Only the issuer of the hold's generation settles it; on another machine Line
+/// refuses and the report says so.
+// TRIAL[gate-g7-tick-12]: nothing records that a try's effect was unknown before it was confirmed, so the late settle cannot be told from the plain one; built: `settle_late` (the brief's) for every held hold whose try ended done.
+pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let view = gate.store.snapshot();
+    let holds: Vec<HoldId> = tries_here(gate)
+        .into_iter()
+        .filter(|tr| tr.closed_as() == Some(&ClosedAs::Ended(EndHow::Done)))
+        .filter_map(|tr| tr.record().hold)
+        .filter(|h| core_line::read_hold_row(&view, h).is_some_and(|row| row.stage == HoldStage::Held))
+        .collect();
+    drop(view);
+    for hold in holds {
+        if !pass.take() {
+            return;
+        }
+        let batch = {
+            let here = core_line::ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine };
+            core_line::settle_late(&gate.store.snapshot(), &here, &hold, None)
+        };
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let c = CoreCommit::new(gate, core_line::KIND_HOLD, &hold.0.to_stored()).batch(batch);
+        match land(gate, c, pass.times) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// Grant: a Grant that ends by time and whose end this machine's clock has passed gets its lapse
+/// entry, a signed act of this machine (ARCH-0086 1.6: "A lapse is an entry"; grant-10), folded in
+/// its commit. Until it lands the judgement refuses the Grant at `now >= end` already.
+pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.now();
+    let part = &gate.folded.grant;
+    let due: Vec<GrantId> = part
+        .all()
+        .filter(|(g, s)| *s == GrantState::Standing && core_grant::lapse_due(part, &g.id, now))
+        .map(|(g, _)| g.id)
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    if gate.signing_key.is_none() {
+        pass.refuse(Refusal::new(crate::words::NO_KEY_HERE, "a Grant ran out and this machine holds no key to sign its lapse"));
+        return;
+    }
+    for grant in due {
+        if !pass.take() {
+            return;
+        }
+        let payload = postcard::to_allocvec(&core_grant::fold::Lapse { grant }).expect("a lapse's payload is plain data");
+        let act = match core_act(gate, core_grant::act_kinds::LAPSE, payload, now) {
+            Ok(act) => act,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let mut c = CoreCommit::new(gate, core_grant::act_kinds::LAPSE, &grant.0.to_stored());
+        c.acts.push(act);
+        match land(gate, c, pass.times) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// A signed act of the core's own upkeep (a Grant's lapse entry, a way back's landing), signed by
+/// this machine's key after every head of the log, to be folded in its commit.
+pub(super) fn core_act(gate: &Gate, kind: core_register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+    let no_key = || Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore");
+    let key: KeyHandle = gate.signing_key.ok_or_else(no_key)?;
+    let view = gate.store.snapshot();
+    let identity = core_vault::log::identity(&view)
+        .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this store holds no vault to sign an act in"))?;
+    let signer = gate.keystore.public(&key).ok_or_else(no_key)?;
+    let seq = core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1);
+    let mut parents = core_vault::log::heads(&view);
+    parents.sort();
+    let body = ActBody { vault: Some(identity.vault), kind, payload, signer, seq, parents, at };
+    SignedAct::sign(body, &gate.keystore, &key).ok_or_else(no_key)
+}
+
+/// Secret: an open lend whose cutoff has passed is ended by the core (step 3, 1.2, the row "end";
+/// "an open lend whose bytes never left ends at its cutoff (`tick`)"), its custody record and lend
+/// rewritten from Secret's `end`, and its clean-up owed by a marker in the same commit.
+// TRIAL[gate-g7-tick-13]: the custody rows' keys are made in `core_body/secret.rs`, privately; the tick makes them again by the same rule (`RowKey::by_id` of the table and the id).
+pub(super) fn end_lends_at_cutoff(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.now();
+    let view = gate.store.snapshot();
+    let ending: Vec<LendRecord> = view
+        .scan(&TABLE_LEND, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<LendRecord>())
+        .filter(|lend| lend.cutoff_passed(now))
+        .collect();
+    drop(view);
+    for lend in ending {
+        if !pass.take() {
+            return;
+        }
+        let batch = match end_lend(&gate.store.snapshot(), &lend) {
+            Ok(batch) => batch,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let c = CoreCommit::new(gate, KIND_LEND, &lend.id.0.to_stored()).batch(batch);
+        match land(gate, c, pass.times) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+fn end_lend(view: &dyn View, lend: &LendRecord) -> Result<Batch, Refusal> {
+    let missing = |what: &str| Refusal::new(core_secret::words::LEND_NOT_OPEN, format!("{what} is not on this machine"));
+    let lend_key = RowKey::by_id(TABLE_LEND, lend.id.0);
+    let record_key = RowKey::by_id(TABLE_CUSTODY, lend.secret.0);
+    let lend_row = view.get(&lend_key).ok_or_else(|| missing("the lend's row"))?;
+    let record_row = view.get(&record_key).ok_or_else(|| missing("the lent value's custody record"))?;
+    let record = record_row.read::<CustodyRecord>().ok_or_else(|| missing("a readable custody record"))?;
+    let (record, ended, _receipt) = core_secret::custody::end(&record, lend, EndReason::Cutoff)?;
+    Ok(Batch::new()
+        .expect(record_key.clone(), Expected::Version(record_row.version()))
+        .put(Draft::of(record_key, KIND_CUSTODY_RECORD, record.place, &record))
+        .expect(lend_key.clone(), Expected::Version(lend_row.version()))
+        .put(Draft::of(lend_key, KIND_LEND, lend_row.place, &ended))
+        .owe(WORK_LEND_CLEANUP, lend.id.0.to_stored().to_vec()))
+}

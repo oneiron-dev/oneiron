@@ -1,0 +1,729 @@
+//! G6-open: `Gate::open` (step 2, 4.4 `open` and 4.5): Secret (the key for the files) -> Store
+//! (open, check the format stamp) -> the catalogue rows -> the tables of declarations, handed to
+//! each notion -> the fold step over the log -> the table of verbs for the bodies this machine
+//! has. On an empty store it writes the first commit, and the rooting commit of the start given.
+//!
+//! SEAM (keep the names and signatures): [`StoreAt`], [`Start`], [`OpenArgs`], [`Gate::open`],
+//! [`Gate::root`], [`rebuild_tables`].
+//!
+//! The order of `open` (step 2, 4.4 and 4.5; the second design, C.1):
+//! 1. the build: the core's own declaration, checked (`tables::core_decl`);
+//! 2. Secret gives the key for the files (`Keystore::file_key`), the Store opens (writer lock,
+//!    format stamp; a second open of a folder is refused with the Store's word);
+//! 3. the catalogue rows -> the tables of declarations (`tables::open_tables_from`: an installed
+//!    pack that clashes is left out and the vault still opens) -> the table of verbs;
+//! 4. on an empty store only: the first commit ([`first_commit`]), the same in every start;
+//! 5. the tables and the table of verbs again from the catalogue as it is now, each notion handed
+//!    its table (`commit::set_kinds`): [`rebuild_tables`];
+//! 6. the folded state (`Folded::at_open`: from the log when the store holds a vault id, else from
+//!    the rows), the copy state (`core_replica::copies::copy_state`), this machine and its key;
+//! 7. on a store that was not empty: what Setting and Schedule ask of every later open
+//!    (`keys_new_in_build`, `arm_jobs_in_force`), in one commit, only when it writes something;
+//! 8. on an empty store with start A or B: the rooting commit ([`Gate::root`]).
+//!
+//! For the builders of `call`, `tick` and `receive` (all `pub(crate)` unless said):
+//! - [`rebuild_tables`]: after the marker `pack.rebuild_verb_table` (an install, a switch, a removal);
+//! - [`vault_place`]: the one place of the vault's own rows (TRIAL[gate-g4-10]);
+//! - [`fresh_bytes`]: 32 bytes no one can foresee, drawn through Secret;
+//! - [`read_local`], [`LocalRow`]: the Gate's own row of this copy (storage id, how it was made,
+//!   the account of start B, this machine's id once it has a profile);
+//! - [`Gate::open_report`] (`pub`): what the tables of this open left out, and how the vault stands.
+//!
+//! Beside the seam (J3, `pub`): [`OpenArgs::new`] and its builder methods; what `OpenArgs` lacks
+//! (a source of fresh bytes, the first person's kind, our host's key, the recovery root) through
+//! [`OpenExtra`] and [`OpenRequest`] (a struct literal of `OpenArgs` keeps building), opened with
+//! [`Gate::open_request`]; [`Gate::answer_pairing`]: the joining machine's side of a pairing.
+//! Beside it (join B, `pub`): `Gate::bring_in_archive` (`open/bring_in.rs`), the owner's archive
+//! brought into an empty copy; and for `receive` (`pub(crate)`): [`arm_jobs_here`].
+//! At every later open Run's `after_restart` runs (RN-9), each try in a commit of its own.
+
+mod bring_in;
+mod first_commit;
+mod overlay;
+mod rooting;
+#[cfg(test)]
+mod tests;
+
+use crate::folded::{FoldContext, Folded};
+use crate::tables::{CoreRow, core_decl, jobs_for_schedule, kinds_for_store, open_tables_from};
+use crate::types::{ActHeader, CommitPlan, Origin, Ports, Receipt, ReceiptEnd, Times};
+use crate::verbs::build_verb_table;
+use crate::{CallId, Gate, PURPOSE_BOOT, commit};
+use core_fingerprint::{Id, Purpose};
+use core_grant::Holder;
+use core_machine::MachineId;
+use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
+use core_people::PersonKind;
+use core_pack::Pin;
+use core_register::{Name, Refusal};
+use core_scope::Place;
+use core_secret::{FileKey, KeyHandle, Keystore};
+use core_store::{Batch, Draft, Expected, RowKey, Store, View};
+use core_vault::VaultId;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Where the store of this vault is on this machine.
+pub enum StoreAt {
+    /// A store that lives as long as the process (tests, the bare host's trial mode).
+    InMemory,
+    /// A folder on this machine's own disk.
+    Folder(PathBuf),
+}
+
+/// How a vault starts on an empty store (step 2, 4.5: three starts the accepted pages keep), and
+/// the start of a machine that joins later.
+// CHOICE[C49]: three starts, one with no root yet; the first commit's rows are written together unsigned, and the rooting is one commit.
+pub enum Start {
+    /// Start C: no root yet. The first commit alone; one machine by definition.
+    NoRootYet,
+    /// Start A: the owner's own machine, with the owner's key (made in the keystore here).
+    OwnersKey,
+    /// Start B: our host, for an Owner who holds no key yet. `account` names the sign-up.
+    HostedFor { account: core_fingerprint::Id },
+    /// A machine that joins a vault made elsewhere: the first commit only as far as its own store
+    /// row; it never makes a first signed act. The pairing's pin comes after the open
+    /// ([`Gate::answer_pairing`]).
+    Joining,
+}
+
+/// What a host hands to `open`.
+pub struct OpenArgs {
+    pub store: StoreAt,
+    /// The machine's keystore (outside the Store).
+    pub keystore: core_secret::Keystore,
+    /// The declarations and the bodies of the packs compiled into this build.
+    pub compiled: Vec<core_pack::Declaration>,
+    pub bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>,
+    pub ports: Ports,
+    /// Used only when the store is empty.
+    pub start: Start,
+    /// The name shown for the first person (used only when the store is empty).
+    pub first_person: String,
+    pub times: Times,
+}
+
+/// A source of bytes no one can foresee, handed in by the host (ARCHITECTURE.md rule 3:
+/// "Randomness is handed in too"): a storage id, the first act's nonce (VA-1), the first person's
+/// id, the boot number.
+pub trait FreshSource: Send + Sync {
+    /// 32 bytes no one can foresee, for `usage`.
+    fn draw(&self, usage: &[u8]) -> [u8; 32];
+}
+
+/// The draw when a host hands no source: through Secret ([`fresh_bytes`], TRIAL[gate-g6-1]).
+pub struct SecretFresh;
+
+impl FreshSource for SecretFresh {
+    fn draw(&self, usage: &[u8]) -> [u8; 32] {
+        fresh_bytes(usage)
+    }
+}
+
+/// Where the first recovery root's key comes from (start A, "the first way back in").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryRoot {
+    /// Made in the keystore handed in, beside the owner's key (TRIAL[gate-g6-10]).
+    MadeHere,
+    /// A key the keystore handed in already holds (a printed kit's key put there before the open).
+    /// Its proof of possession names the vault, so it must be signed here, after the first act.
+    Held(KeyHandle),
+}
+
+/// What `open` takes besides [`OpenArgs`] (NOTES-G6-OPEN, "OpenArgs lacks": g6-1, g6-7, g6-9,
+/// g6-10). Every field has a default: Secret's draw, a human, a host key made here, a recovery
+/// root made here.
+// TRIAL[gate-j3-8]: `OpenArgs` is built as a struct literal by the other builders (the walk's bench), so a field added to it breaks their code; the values `OpenArgs` lacks travel beside it in `OpenRequest`.
+pub struct OpenExtra {
+    pub fresh: Arc<dyn FreshSource>,
+    /// The first person's kind (DESIGN.md, "What a bare node can do", item 1: a human or an agent).
+    pub first_person_kind: PersonKind,
+    /// Our host's key in start B, a key the keystore handed in holds; `None`: made here. Not read
+    /// in the other starts.
+    pub host_key: Option<KeyHandle>,
+    /// The first recovery root in start A; not read in the other starts.
+    pub recovery_root: RecoveryRoot,
+}
+
+impl Default for OpenExtra {
+    fn default() -> OpenExtra {
+        OpenExtra { fresh: Arc::new(SecretFresh), first_person_kind: PersonKind::Human, host_key: None, recovery_root: RecoveryRoot::MadeHere }
+    }
+}
+
+/// [`OpenArgs`] with the values it lacks.
+pub struct OpenRequest {
+    pub args: OpenArgs,
+    pub extra: OpenExtra,
+}
+
+impl From<OpenArgs> for OpenRequest {
+    fn from(args: OpenArgs) -> OpenRequest {
+        OpenRequest { args, extra: OpenExtra::default() }
+    }
+}
+
+impl OpenArgs {
+    /// The arguments of an open with every other value at its default: no compiled pack, no body,
+    /// the empty ports, start C, no name for the first person.
+    pub fn new(store: StoreAt, keystore: core_secret::Keystore, times: Times) -> OpenArgs {
+        OpenArgs {
+            store,
+            keystore,
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::NoRootYet,
+            first_person: String::new(),
+            times,
+        }
+    }
+    pub fn compiled(mut self, compiled: Vec<core_pack::Declaration>) -> OpenArgs {
+        self.compiled = compiled;
+        self
+    }
+    pub fn bodies(mut self, bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>) -> OpenArgs {
+        self.bodies = bodies;
+        self
+    }
+    pub fn ports(mut self, ports: Ports) -> OpenArgs {
+        self.ports = ports;
+        self
+    }
+    pub fn start(mut self, start: Start) -> OpenArgs {
+        self.start = start;
+        self
+    }
+    pub fn first_person(mut self, name: impl Into<String>) -> OpenArgs {
+        self.first_person = name.into();
+        self
+    }
+    pub fn fresh(self, source: Arc<dyn FreshSource>) -> OpenRequest {
+        OpenRequest::from(self).fresh(source)
+    }
+    pub fn first_person_kind(self, kind: PersonKind) -> OpenRequest {
+        OpenRequest::from(self).first_person_kind(kind)
+    }
+    pub fn host_key(self, key: KeyHandle) -> OpenRequest {
+        OpenRequest::from(self).host_key(key)
+    }
+    pub fn recovery_root(self, root: RecoveryRoot) -> OpenRequest {
+        OpenRequest::from(self).recovery_root(root)
+    }
+    pub fn open(self) -> Result<Gate, Refusal> {
+        Gate::open(self)
+    }
+}
+
+impl OpenRequest {
+    pub fn fresh(mut self, source: Arc<dyn FreshSource>) -> OpenRequest {
+        self.extra.fresh = source;
+        self
+    }
+    pub fn first_person_kind(mut self, kind: PersonKind) -> OpenRequest {
+        self.extra.first_person_kind = kind;
+        self
+    }
+    pub fn host_key(mut self, key: KeyHandle) -> OpenRequest {
+        self.extra.host_key = Some(key);
+        self
+    }
+    pub fn recovery_root(mut self, root: RecoveryRoot) -> OpenRequest {
+        self.extra.recovery_root = root;
+        self
+    }
+    pub fn open(self) -> Result<Gate, Refusal> {
+        Gate::open_request(self)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Words, purposes, the names receipts of `open` carry, the format stamp
+// ---------------------------------------------------------------------------------------------
+
+/// The words a refusal of `open` and `root` can end in.
+pub mod words {
+    use core_register::Name;
+    /// The vault has an authority root already: it is rooted once (VA-1).
+    pub const ALREADY_ROOTED: Name = Name::new("gate.already_rooted");
+    /// `root` was handed a start that roots nothing (start C, a machine that joins later).
+    pub const START_ROOTS_NOTHING: Name = Name::new("gate.start_roots_nothing");
+    /// The store holds no first person: it is a copy that joins a vault made elsewhere, and a
+    /// copy that joins never makes a first signed act (step 2, 4.5).
+    pub const NO_FIRST_PERSON: Name = Name::new("gate.no_first_person");
+    /// An act of the rooting commit did not count in the fold; nothing of the rooting is written
+    /// (step 3, 1.4: "it is one commit, so the vault is rooted or it is not").
+    pub const ROOTING_NOT_COUNTED: Name = Name::new("gate.rooting_not_counted");
+    /// A pairing is answered only by a copy that joins later, before it holds a vault.
+    pub const NOT_A_JOINING_COPY: Name = Name::new("gate.not_a_joining_copy");
+
+    pub fn words() -> Vec<Name> {
+        use super::bring_in::words as bring_in;
+        vec![
+            ALREADY_ROOTED,
+            START_ROOTS_NOTHING,
+            NO_FIRST_PERSON,
+            ROOTING_NOT_COUNTED,
+            NOT_A_JOINING_COPY,
+            bring_in::NOT_THE_OWNERS_ARCHIVE,
+            bring_in::PROOF_NOT_A_KEY,
+            bring_in::ARCHIVE_CARRIES_VALUES,
+        ]
+    }
+}
+
+pub use words::words;
+
+/// The verb a receipt of the first commit names.
+pub const VERB_FIRST_COMMIT: Name = Name::new("gate.first_commit");
+/// The verb a receipt of the rooting commit names.
+pub const VERB_ROOTING: Name = Name::new("gate.rooting");
+/// The verb a receipt of what a later open writes (new keys of the build, jobs armed) names.
+pub const VERB_OPEN: Name = Name::new("gate.open");
+/// The verb a receipt of the joining machine's answer to a pairing names.
+pub const VERB_PAIRING_ANSWERED: Name = Name::new("gate.pairing_answered");
+/// The verb a receipt of Run's `after_restart` for one try names.
+pub const VERB_AFTER_RESTART: Name = Name::new("gate.after_restart");
+/// The verb a receipt of the jobs armed on a machine that became the home names.
+pub const VERB_HOME_JOBS_ARMED: Name = Name::new("gate.home_jobs_armed");
+
+/// The names the receipts of `open` carry as their verb: none is a verb of the table of verbs.
+pub fn receipt_words() -> Vec<Name> {
+    vec![VERB_FIRST_COMMIT, VERB_ROOTING, VERB_OPEN, VERB_PAIRING_ANSWERED, VERB_AFTER_RESTART, VERB_HOME_JOBS_ARMED]
+}
+
+/// The purpose of the fingerprint that turns a piece sealed under a new file key into fresh bytes.
+pub const PURPOSE_FRESH: Purpose = Purpose::new("gate.fresh");
+/// The purpose of the id a store's file key is asked under: the store's folder.
+pub const PURPOSE_STORE_FOLDER: Purpose = Purpose::new("gate.store_folder");
+/// The purpose of a new copy's storage id.
+pub const PURPOSE_STORAGE_ID: Purpose = Purpose::new("gate.storage_id");
+/// The purpose of the digest of the build's table of default Grants (`FirstGrants::build_table`).
+pub const PURPOSE_DEFAULT_GRANTS: Purpose = Purpose::new("gate.default_grants");
+/// The purpose of the first person's id, made from fresh bytes.
+pub const PURPOSE_FIRST_PERSON: Purpose = Purpose::new("gate.first_person");
+
+/// The purposes `open` makes ids under (joined into the core's purposes by `tables.rs`).
+pub fn purposes() -> Vec<Purpose> {
+    vec![PURPOSE_FRESH, PURPOSE_STORE_FOLDER, PURPOSE_STORAGE_ID, PURPOSE_DEFAULT_GRANTS, PURPOSE_FIRST_PERSON, overlay::PURPOSE_OVERLAY]
+}
+
+/// This build's format stamp, checked by the Store against the folder's stamp (ST-4).
+// TRIAL[gate-g6-3]: the design does not say what a build's format stamp is or when it changes; built one fixed line that names the core's version.
+pub const FORMAT_STAMP: &str = "oneiron core trial, core 0.0.1";
+
+// ---------------------------------------------------------------------------------------------
+// Values `open` makes and the other entries use
+// ---------------------------------------------------------------------------------------------
+
+/// The one place of the vault's own rows: the first commit's rows, the rooting's, the views of the
+/// fold. No notion makes the first world, and Scope has no place for the whole vault.
+// TRIAL[gate-g6-4]: no notion makes the world of the first place (the second design makes it from the nonce); every row of the first commit sits at Vault's log place, the place G4's views and part B's bodies already use (TRIAL[gate-g4-10]).
+pub(crate) fn vault_place() -> Place {
+    core_vault::log::log_place()
+}
+
+/// 32 bytes no one can foresee, for a storage id, a nonce, a first person's id, a boot number.
+/// Rule 3 lets only Secret draw randomness, and Secret's only public draw is a new file key, whose
+/// bytes never leave it: a piece sealed under a new file key carries a fresh nonce and a tag no one
+/// can foresee, and its fingerprint is the bytes.
+// TRIAL[gate-g6-1]: no lower crate hands the Gate random bytes (Secret's draw is crate-private, the design says "randomness is handed in" and OpenArgs holds none); drawn as the fingerprint of a piece sealed under a new file key.
+pub(crate) fn fresh_bytes(usage: &[u8]) -> [u8; 32] {
+    // Secret's second pass: `Keystore::random`, the one door to the machine's randomness
+    // (gate-g6-1 closed); the usage is bound in so two draws for two uses never meet.
+    *Id::of(PURPOSE_FRESH, &[&Keystore::random(32), usage]).as_bytes()
+}
+
+/// The key for the files of the store in `folder` (step 2, 4.4: "Secret (the key for the files)"):
+/// Secret's `file_key_for_folder`, found by the name Secret keeps beside the store before it opens,
+/// so a moved store still opens (gate-g6-2 closed; Secret's own mark is TRIAL[secret-19]).
+fn file_key_for(keystore: &mut Keystore, folder: &Path) -> Result<FileKey, Refusal> {
+    keystore.file_key_for_folder(folder).map(|(_, key)| key)
+}
+
+/// How the store of this copy was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MadeWith {
+    NoRootYet,
+    OwnersKey,
+    HostedFor,
+    /// A copy that joins a vault made elsewhere, from the pairing it answered.
+    Joining,
+}
+
+/// The Gate's own row of this one copy (`gate.local`, it stays on this machine): its storage id,
+/// how it was made, the account of start B (no lower notion keeps it), and this machine's id once
+/// the rooting gave it a profile (so that `open` folds the log as this machine).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRow {
+    pub storage: Id,
+    pub made_with: MadeWith,
+    // TRIAL[gate-g6-17]: no lower notion keeps the account a hosted first person signs in with (People's person row holds a label, the first act's payload a nonce); it is kept here, on this one machine only.
+    pub account: Option<Id>,
+    pub machine: Option<Id>,
+    /// On a copy that joins: the challenge-bound pin it answered, kept until the log arrives, so
+    /// that the first act and the act that pairs it are checked against it (Machine's notes, "For
+    /// the lead"; no row of a lower notion holds it).
+    pub pairing: Option<core_machine::pairing::ChallengeBoundPin>,
+}
+
+fn local_key() -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LOCAL, b"this_copy")
+}
+
+/// The Gate's row of this copy; `None` on a copy that joins later (its first commit is its store
+/// row alone).
+pub(crate) fn read_local(view: &dyn View) -> Option<LocalRow> {
+    view.get(&local_key())?.read()
+}
+
+/// This copy's state (GA-10b): Replica's, except that a copy made to join a vault made elsewhere
+/// (`Start::Joining`: no local row yet, or one made with `MadeWith::Joining`) is NOT joined until
+/// its pairing was answered and it has taken the vault's log in (the vault id is in its store).
+/// Replica's own "not joined" is a restored image's row; a plain joining copy has no row, which
+/// Replica reads as joined.
+// TRIAL[gate-b2-1]: Replica gives no public draft of its copy-state row for a plain joining copy (`copy_state_draft` is crate-private, and `CopyStateRow` names an image), so the Gate reads "not joined" from its own local row and the absent log instead of writing Replica's row.
+pub(crate) fn copy_state_here(view: &dyn View) -> core_replica::CopyState {
+    let copy = core_replica::copies::copy_state(view);
+    let joining = read_local(view).is_none_or(|l| l.made_with == MadeWith::Joining);
+    let no_row = core_replica::copies::copy_state_row(view).is_none();
+    if no_row && joining && core_vault::log::identity(view).is_none() {
+        core_replica::CopyState { joined: false, ..copy }
+    } else {
+        copy
+    }
+}
+
+/// The local row written, expecting the row as `view` holds it.
+pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
+    let key = local_key();
+    let is = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(key.clone(), is).put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), row))
+}
+
+/// The plan of one of `open`'s own commits: no Grant, no signed act passed to the door.
+pub(crate) fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
+    CommitPlan {
+        header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin },
+        end,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The entries
+// ---------------------------------------------------------------------------------------------
+
+impl Gate {
+    /// Opens the vault in this store; on an empty store, makes it (the first commit, then the
+    /// rooting commit of `start`). The values `OpenArgs` lacks are at their defaults
+    /// ([`OpenExtra::default`]).
+    pub fn open(args: OpenArgs) -> Result<Gate, Refusal> {
+        Gate::open_request(OpenRequest::from(args))
+    }
+
+    /// [`Gate::open`] with the values `OpenArgs` lacks handed in.
+    pub fn open_request(request: OpenRequest) -> Result<Gate, Refusal> {
+        let OpenRequest { args, extra } = request;
+        let OpenArgs { store: at, mut keystore, compiled, bodies, ports, start, first_person, times } = args;
+
+        // 1. The build. A core that declares a name twice, or a compiled pack that clashes with
+        // it, ends `open` here (step 2, 4.5 "Before any vault: the build").
+        let core = core_decl()?;
+
+        // 2. Secret, then the Store. The one write handle moves into the commit door.
+        let (store, handle) = match &at {
+            StoreAt::InMemory => Store::open_in_memory(),
+            StoreAt::Folder(folder) => {
+                let key = file_key_for(&mut keystore, folder)?;
+                Store::open(folder, key, FORMAT_STAMP)?
+            }
+        };
+        let view = store.snapshot();
+        let empty = view.seq() == 0;
+
+        // 3. The tables from the catalogue as it is (on an empty store: the build alone), and the
+        // table of verbs for the bodies this machine has.
+        let tables = open_tables_from(&core, &compiled, &view)?.tables;
+        let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
+        let copy = copy_state_here(&view);
+        let mut gate = Gate::from_parts(
+            store,
+            handle,
+            keystore,
+            Folded::empty(),
+            Arc::new(tables),
+            Arc::new(verbs),
+            copy.storage,
+            copy,
+            ports,
+        );
+        gate.compiled = compiled;
+        gate.bodies = bodies;
+        // A number of this process (Run's journal tells this boot's tries from an earlier one's).
+        gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
+
+        // 4. The first commit, the same in all three starts.
+        if empty {
+            first_commit::write(&mut gate, &core, &start, &first_person, &extra, times)?;
+        }
+
+        // 5. The tables again from the catalogue as it is now, handed to each notion.
+        rebuild_with(&mut gate, &core)?;
+
+        // 6. Everything read back: the folded state, the copy, this machine and its key.
+        read_back(&mut gate, times)?;
+
+        // 7. What Setting and Schedule ask of every later open, then Run's: a try an earlier boot
+        // of this machine held and did not end is not started again (RN-9).
+        if !empty {
+            upkeep(&mut gate, times)?;
+            after_restart(&mut gate, times)?;
+        }
+
+        // 8. The rooting commit of start A or B, in the same open.
+        if empty && matches!(start, Start::OwnersKey | Start::HostedFor { .. }) {
+            rooting::root(&mut gate, start, times, &extra)?;
+        }
+        Ok(gate)
+    }
+
+    /// Roots a vault that was started with no root (start C), in one commit: "the install that
+    /// roots it signs one batch act for the rows it holds".
+    pub fn root(&mut self, start: Start, times: Times) -> Result<Receipt, Refusal> {
+        rooting::root(self, start, times, &OpenExtra::default())
+    }
+
+    /// The joining machine's side of a pairing (step 2, 4.5 "A machine that joins later", step 1:
+    /// "Pairing, on the owner's yes, gives the new machine the vault's id"): this machine's own key
+    /// is made in its keystore, it answers the challenge-bound pin with it (Machine's
+    /// `answer_pin`), and ONE commit keeps the vault's id from the pin (Vault's `pin`: VA-12 lets
+    /// the log in only after it) and the Gate's local row with this machine's id and the pin itself.
+    /// The answer goes back to the machine that showed the link, which redeems it.
+    pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin, times: Times) -> Result<PairingAnswer, Refusal> {
+        let view = self.store.snapshot();
+        let local = read_local(&view);
+        let joining = local.as_ref().is_none_or(|l| l.made_with == MadeWith::Joining);
+        if !joining || self.folded.rooted || core_people::person::part_from_rows(&view).first_person().is_some() {
+            return Err(Refusal::new(words::NOT_A_JOINING_COPY, "only a copy that joins later, before it holds a vault, answers a pairing"));
+        }
+        // A second answer (a link lost, shown again) keeps the key, so the machine keeps its id.
+        let kept = local.as_ref().and_then(|l| l.machine).and(self.signing_key).filter(|k| self.keystore.holds(k));
+        let key = kept.unwrap_or_else(|| self.keystore.generate());
+        // TRIAL[secret-3]: a key from `generate` is on disk before a row names it.
+        if !self.keystore.is_saved() {
+            self.keystore.save()?;
+        }
+        let public = self.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept"))?;
+        let answer = core_machine::pairing::answer_pin(&self.keystore, &key, offer)
+            .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the pairing's answer"))?;
+        let machine = MachineId::of_key(&public);
+        let storage = self.copy.storage;
+        let row = LocalRow { storage, made_with: MadeWith::Joining, account: None, machine: Some(machine.0), pairing: Some(offer.clone()) };
+        let batch = core_vault::log::pin(&view, offer.pin.vault)?.and(local_batch(&view, &row));
+        let call = CallId::of(&[b"pairing answered", &offer.link.0.to_stored()]);
+        let plan = plan_of(call, VERB_PAIRING_ANSWERED, Holder::machine(machine.0), Origin::FirstCommit, ReceiptEnd::Applied, batch);
+        let before = self.machine;
+        self.machine = machine.0;
+        if let Err(refusal) = commit::commit_at(self, plan, times) {
+            self.machine = before;
+            return Err(refusal);
+        }
+        self.signing_key = Some(key);
+        Ok(answer)
+    }
+}
+
+/// Builds the tables of declarations and the table of verbs again from the catalogue as it is
+/// now (after an install, a switch, a removal: the marker `pack.rebuild_verb_table`), hands each
+/// notion its table (`commit::set_kinds`), and keeps both on the Gate.
+#[allow(dead_code)] // a seam for tick.rs (the marker `pack.rebuild_verb_table`) and call.rs (an install), built beside this
+pub(crate) fn rebuild_tables(gate: &mut Gate, _times: Times) -> Result<(), Refusal> {
+    rebuild_with(gate, &core_decl()?)
+}
+
+fn rebuild_with(gate: &mut Gate, core: &core_pack::Declaration) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    let tables = open_tables_from(core, &gate.compiled, &view)?.tables;
+    let verbs = build_verb_table(&tables, &crate::core_body::all(), &gate.bodies, &view)?;
+    commit::set_kinds(gate, kinds_for_store(&tables))?;
+    gate.tables = Arc::new(tables);
+    gate.verbs = Arc::new(verbs);
+    Ok(())
+}
+
+/// The folded state and this copy's facts, read back from the store as it is.
+fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    let copy = copy_state_here(&view);
+    let machine = read_local(&view).and_then(|l| l.machine).unwrap_or(copy.storage);
+    let folded = Folded::at_open(&view, &FoldContext { tables: &gate.tables, times, machine, copy: &copy })?;
+    gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
+    gate.folded = folded;
+    gate.copy = copy;
+    gate.machine = machine;
+    Ok(())
+}
+
+/// The key this machine signs with, if the keystore here holds one: the key that roots the vault
+/// (the owner's in start A, our host's in start B), else this machine's own key.
+fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option<KeyHandle> {
+    let held = |key: core_secret::PublicKey| {
+        let handle = KeyHandle(key.id());
+        keystore.holds(&handle).then_some(handle)
+    };
+    let root = folded.vault.root().and_then(|r| held(r.key));
+    root.or_else(|| folded.machine.record(&core_machine::MachineId(machine)).and_then(|r| held(r.key)))
+}
+
+/// What Setting asks of every later open (the default rows of keys new in this build) and what
+/// Schedule asks (the jobs in force armed, a job armed already left as it is), in one commit when
+/// it writes anything. A copy that joins later holds no vault yet and is left as it is.
+fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    match read_local(&view) {
+        None => return Ok(()),
+        // A copy that joined writes the defaults of its build only once its log is in.
+        Some(l) if l.made_with == MadeWith::Joining && !gate.folded.rooted => return Ok(()),
+        Some(_) => {}
+    }
+    let keys = &gate.tables.keys;
+    let mut batch = match core_setting::keys_new_in_build(&view, keys) {
+        Ok(b) => b,
+        // Setting's notes: with the accepted list lost the vault still opens and nothing is written again.
+        Err(r) if r.word == core_setting::words::ACCEPTED_LIST_LOST => Batch::new(),
+        Err(r) => return Err(r),
+    };
+    let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
+    let in_force = in_force_at_vault(&view, keys, &jobs)?;
+    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
+    batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?);
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let call = CallId::of(&[b"open", &gate.boot.to_stored()]);
+    let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+    commit::commit_at(gate, plan, times)?;
+    Ok(())
+}
+
+/// The jobs in force armed on this machine as the home it now is (Schedule's `arm_jobs_in_force`,
+/// a job armed already left as it is), in one commit when it arms anything. A job wanted once in
+/// the vault has its row on the home machine only and a due row never travels (step 3, 1.12), so
+/// the machine an arriving pick makes the home arms it here: `receive` calls this after the
+/// commit of the acts that moved the home (join B; before, only `open` and the rebuild of the
+/// tables armed jobs, so a home-only job ran on no machine until the new home was opened again).
+// TRIAL[gate-jb-7]: step 3, 1.12 arms "in the commit that makes the job due"; the pick arrives in the commit of its acts and the arming is the next commit of the same receive; the old home's row is not disarmed (Run refuses its claim there: `run.home_machine_only`).
+pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Receipt>, Refusal> {
+    let view = gate.store.snapshot();
+    let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
+    let in_force = in_force_at_vault(&view, &gate.tables.keys, &jobs)?;
+    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
+    let batch = core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?;
+    if batch.is_empty() {
+        return Ok(None);
+    }
+    let call = CallId::of(&[b"home jobs armed", &gate.machine.to_stored(), &view.seq().to_le_bytes()]);
+    let plan = plan_of(call, VERB_HOME_JOBS_ARMED, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+    Ok(Some(commit::commit_at(gate, plan, times)?.receipt))
+}
+
+/// Run's ask of every later open (RN-9): each try of this machine that a worker of an earlier boot
+/// held and that has no end is handled as a lease that is over, in a commit of its own, made again
+/// on the store as the commit before left it. A try Run refuses to lapse is left as it is (the next
+/// tick finds it again); the refusal does not stop the open.
+fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
+    let first = core_run::after_restart(&gate.store.snapshot(), &run_here(gate, times), gate.boot);
+    for _ in 0..first.len() {
+        let view = gate.store.snapshot();
+        let found = core_run::after_restart(&view, &run_here(gate, times), gate.boot);
+        let Some((try_id, batch)) = found.into_iter().find_map(|(t, r)| r.ok().map(|(_, b)| (t, b))) else { return Ok(()) };
+        let call = CallId::of(&[b"after restart", &try_id.0.to_stored(), &gate.boot.to_stored()]);
+        let plan = plan_of(call, VERB_AFTER_RESTART, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
+        commit::commit_at(gate, plan, times)?;
+    }
+    Ok(())
+}
+
+/// Where and when a move of Run's is made at `open`.
+fn run_here(gate: &Gate, times: Times) -> core_run::Here {
+    core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.recording }
+}
+
+/// The values in force at the vault of the keys the jobs name, for an arming at `open`. A key
+/// the table does not declare is left out; Schedule refuses the job that needs it.
+fn in_force_at_vault(
+    view: &dyn View,
+    keys: &core_setting::KeyTable,
+    jobs: &core_register::Register<core_schedule::JobDecl>,
+) -> Result<core_schedule::InForce, Refusal> {
+    let mut named = Vec::new();
+    for job in jobs.iter() {
+        if let core_schedule::When::Setting(k) = &job.what.when {
+            named.push(k.clone());
+        }
+        if let core_schedule::Late::Lapse(core_schedule::LapseAfter::Setting(k)) = &job.what.late {
+            named.push(k.clone());
+        }
+    }
+    let mut out = core_schedule::InForce::new();
+    for key in named {
+        if keys.get(&key).is_some() {
+            let v = core_setting::value_in_force(view, keys, &key, &core_setting::ReadAt::vault())?;
+            out.insert(key, v.value);
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// What `open` learned, for a host
+// ---------------------------------------------------------------------------------------------
+
+/// What the tables of this open left out, and how the vault stands on this copy.
+#[derive(Clone, Debug)]
+pub struct OpenReport {
+    pub vault: Option<VaultId>,
+    pub storage: Id,
+    pub joined: bool,
+    pub rooted: bool,
+    /// `None` on a copy that joins later.
+    pub made_with: Option<MadeWith>,
+    /// The core's catalogue row against this build's core (G2: `Other` after any change of the
+    /// core, and no move of Pack's mends it).
+    pub core_row: CoreRow,
+    /// Installed declarations left out, with their refusals (PK-5).
+    pub left_out: Vec<(Pin, Refusal)>,
+    pub unreadable: Vec<RowKey>,
+    pub no_pin_in_force: Vec<Name>,
+    /// The verbs this machine can run or pass on.
+    pub verbs: usize,
+}
+
+impl Gate {
+    /// What the tables of the catalogue as it is now leave out, and how the vault stands.
+    pub fn open_report(&self) -> Result<OpenReport, Refusal> {
+        let view = self.store.snapshot();
+        let opened = open_tables_from(&core_decl()?, &self.compiled, &view)?;
+        Ok(OpenReport {
+            vault: core_vault::log::identity(&view).map(|i| i.vault),
+            storage: self.copy.storage,
+            joined: self.copy.joined,
+            rooted: self.folded.rooted,
+            made_with: read_local(&view).map(|l| l.made_with),
+            core_row: opened.core_row,
+            left_out: opened.left_out,
+            unreadable: opened.unreadable,
+            no_pin_in_force: opened.no_pin_in_force,
+            verbs: self.verbs.len(),
+        })
+    }
+}

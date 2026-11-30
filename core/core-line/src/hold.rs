@@ -1,0 +1,336 @@
+//! A hold and its life (step 3, 1.11: held, spent, given back; LN-1 to LN-6).
+//!
+//! Every move is a function that answers with a `Batch`; the Gate applies it. Every move that
+//! changes the count expects the count row as this view saw it, so of two requests at once on one
+//! Store exactly one lands and the other is refused as stale (`store.stale`) and may be tried again
+//! on a fresh view (LN-1). A replay that would change nothing answers an empty batch.
+
+use crate::issuer::{IssuerIs, IssuerRequest, ThisMachine, issuer_is, must_be_here};
+use crate::line::{Cap, GrantMaximum};
+use crate::rows::{
+    CountRow, HeldFor, HoldRow, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
+    line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
+};
+use crate::{HoldId, HoldSummary, LineId, Unit, words};
+use core_fingerprint::Id;
+use core_register::{Life, Refusal, Row};
+use core_scope::Moment;
+use core_store::{Batch, Expected, View};
+use serde::{Deserialize, Serialize};
+
+/// The states of step 3's table 1.11 for a hold. [`crate::HoldState`] (the fixed summary) has
+/// three of them; a stored hold is `Held`, `Spent`, `GivenBack` or `WrittenOff`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldStage {
+    NoHold,
+    Held,
+    /// "held, the outcome is not known": a held hold whose effect the Gate holds as unknown. It
+    /// is not stored apart from `Held`; the Gate says which applies by the move it asks for.
+    HeldOutcomeUnknown,
+    Spent,
+    GivenBack,
+    WrittenOff,
+}
+
+/// The moves of step 3's table 1.11 for a hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldMove {
+    Hold,
+    Settle,
+    GiveBack,
+    /// The table's "(nothing)": the hold stays.
+    Wait,
+    LateReceipt,
+    WriteOff,
+    RecordCharge,
+}
+
+/// The life of a hold, row by row in the table's order.
+// TRIAL[line-4]: the table's fifth row holds two moves with two ends ("a late receipt; or write off"); written as two rows.
+pub static HOLD_LIFE: Life<HoldStage, HoldMove> = Life {
+    of: "Line, step 3 1.11 (a hold)",
+    rows: &[
+        Row { from: HoldStage::NoHold, by: HoldMove::Hold, to: HoldStage::Held, keeps: &["LN-1", "LN-2", "LN-4", "LN-6", "LN-7"] },
+        Row { from: HoldStage::Held, by: HoldMove::Settle, to: HoldStage::Spent, keeps: &["LN-1", "LN-3"] },
+        Row { from: HoldStage::Held, by: HoldMove::GiveBack, to: HoldStage::GivenBack, keeps: &["LN-1", "LN-3", "LN-5"] },
+        Row { from: HoldStage::HeldOutcomeUnknown, by: HoldMove::Wait, to: HoldStage::Held, keeps: &["LN-5"] },
+        Row { from: HoldStage::HeldOutcomeUnknown, by: HoldMove::LateReceipt, to: HoldStage::Spent, keeps: &["LN-1", "LN-3", "LN-5"] },
+        Row { from: HoldStage::HeldOutcomeUnknown, by: HoldMove::WriteOff, to: HoldStage::WrittenOff, keeps: &["LN-1", "LN-3", "LN-5"] },
+        Row { from: HoldStage::NoHold, by: HoldMove::RecordCharge, to: HoldStage::Spent, keeps: &["LN-1", "LN-2"] },
+    ],
+};
+
+/// A hold the Gate asks for before an effect that can make money leave. The verb's declaration
+/// says how the amount is quoted and which line pays (D2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldRequest {
+    pub line: LineId,
+    /// The quoted amount, in `unit`.
+    pub amount: u64,
+    /// The unit the amount was quoted in; it must be the line's.
+    pub unit: Unit,
+    pub held_for: HeldFor,
+}
+
+/// The answer to a hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldAnswer {
+    /// This machine is the issuer: the batch writes the hold, in a commit of its own before the
+    /// act's (C37).
+    Held { batch: Batch, hold: HoldSummary },
+    /// The act or the try already has this hold: a replay returns it and writes nothing (GA-3).
+    Exists(HoldSummary),
+    /// Another machine is the issuer: ask it, and wait for its answer.
+    AskIssuer(IssuerRequest),
+}
+
+/// Holds the quoted amount on its line (the table's first row).
+///
+/// Refused when held plus spent plus the amount would pass the cap in force (handed in, read by
+/// [`crate::cap_in_force`]), when the amount passes the maximum the caller's Grant carries on this
+/// line, when this act already has another hold, or when this piece of work has a hold that is
+/// held (LN-2, LN-6). A line whose issuer is not in the vault starts nothing (LN-7).
+// CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
+// CHOICE[C75]: a step that runs again as a new act takes a new hold and pays again, inside the cap.
+pub fn hold(
+    view: &dyn View,
+    here: &ThisMachine,
+    request: &HoldRequest,
+    cap: Cap,
+    grant: Option<&GrantMaximum>,
+) -> Result<HoldAnswer, Refusal> {
+    let (line_seen, line) = load_line(view, &request.line)?;
+    if request.unit != line.unit {
+        return Err(Refusal::new(words::UNIT_MISMATCH, "the amount is quoted in another unit than the line's"));
+    }
+    if request.amount == 0 {
+        return Err(Refusal::new(words::ZERO_AMOUNT, "a hold of nothing is not a hold"));
+    }
+    let id = request.held_for.hold_id();
+    if let Some(seen) = view.get(&hold_key(&id)) {
+        let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the hold of this act"))?;
+        if existing.line == request.line && existing.amount == request.amount && existing.held_for == request.held_for {
+            return Ok(HoldAnswer::Exists(existing.summary()));
+        }
+        return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
+    }
+    if let IssuerIs::Another(issuer) = issuer_is(line.issuer, here)? {
+        return Ok(HoldAnswer::AskIssuer(IssuerRequest { issuer, generation: line.generation, hold: request.clone() }));
+    }
+    // TRIAL[line-12]: one held hold per piece of work is checked on the issuer's own store; two tries of one work on two lines with two issuers both pass.
+    let work_seen = match request.held_for.work() {
+        Some(work) => {
+            let seen = view.get(&work_key(&work));
+            if seen.is_some() {
+                return Err(Refusal::new(words::WORK_HAS_A_HELD_HOLD, "this piece of work already has a hold that is held (LN-6)"));
+            }
+            Some((work, seen))
+        }
+        None => None,
+    };
+    if let Some(g) = grant.filter(|g| g.line == request.line) {
+        // TRIAL[line-3]: the Grant's maximum bounds one hold (today's per-job maximum), a second check beside the cap.
+        if request.amount > g.maximum {
+            return Err(Refusal::new(
+                words::OVER_GRANT_MAXIMUM,
+                format!("the amount {} passes the maximum of {} the caller's Grant carries on this line", request.amount, g.maximum),
+            ));
+        }
+    }
+    check_room(view, &line, request.amount, cap)?;
+    HOLD_LIFE.go(HoldStage::NoHold, HoldMove::Hold, HoldStage::Held)?;
+
+    let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
+    count.held = count.held.checked_add(request.amount).ok_or_else(overflow)?;
+    count.out.insert(id);
+    let row = HoldRow {
+        hold: id,
+        line: line.line,
+        generation: line.generation,
+        amount: request.amount,
+        held_for: request.held_for,
+        payer: line.payer,
+        stage: HoldStage::Held,
+        charged: 0,
+        reported: None,
+        given_back: None,
+    };
+    let mut batch = Batch::new()
+        .expect(line_key(&line.line), as_seen(Some(&line_seen)))
+        .expect(count_key(&line.line, line.generation), as_seen(Some(&count_seen)))
+        .expect(hold_key(&id), Expected::Absent)
+        .put(count_draft(&count, line.place))
+        .put(hold_draft(&row, line.place));
+    if let Some((work, seen)) = work_seen {
+        batch = batch.expect(work_key(&work), as_seen(seen.as_ref())).put(work_draft(&WorkRow { work, hold: id }, line.place));
+    }
+    Ok(HoldAnswer::Held { batch, hold: row.summary() })
+}
+
+/// LN-2: held plus spent plus the amount within the cap as it stands at this commit. Held counts
+/// as neither spent nor free: it is in the sum until it is settled or given back.
+fn check_room(view: &dyn View, line: &LineRow, amount: u64, cap: Cap) -> Result<(), Refusal> {
+    let cap = match cap {
+        Cap::Uncapped if line.unit.is_capped() => {
+            return Err(Refusal::new(words::CAP_MISSING, "this line has a cap and none was read"));
+        }
+        Cap::Uncapped => return Ok(()),
+        Cap::AtMost(cap) => cap,
+    };
+    let count = read_line_count(view, &line.line)?;
+    let after = count.held.checked_add(count.spent).and_then(|s| s.checked_add(amount));
+    match after {
+        Some(after) if after <= cap => Ok(()),
+        _ => Err(Refusal::new(
+            words::OVER_CAP,
+            format!("held {} plus spent {} plus {amount} would pass the line's cap of {cap}", count.held, count.spent),
+        )),
+    }
+}
+
+/// Settles a hold once its effect is confirmed (the table's second row): the issuer of its
+/// generation, in the commit of the outcome or when the outcome's row reaches it, or at `tick`.
+/// `cost` is what the effect really cost when known; with none ("a reply that reports no usage")
+/// the hold's whole amount is paid, never zero. The charge never passes what was held (LN-3).
+pub fn settle(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>) -> Result<Batch, Refusal> {
+    charge(view, here, hold, cost, HoldStage::Held, HoldMove::Settle)
+}
+
+/// A receipt that arrives for a hold whose outcome was not known (the table's fifth row). The
+/// same charge as [`settle`]; after a write-off it is evidence and charges nothing.
+pub fn settle_late(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>) -> Result<Batch, Refusal> {
+    charge(view, here, hold, cost, HoldStage::HeldOutcomeUnknown, HoldMove::LateReceipt)
+}
+
+fn charge(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>, from: HoldStage, by: HoldMove) -> Result<Batch, Refusal> {
+    let (seen, mut row) = load_hold(view, hold)?;
+    // TRIAL[line-7]: the charge is capped at the hold; a cost above it is kept as `reported` evidence and the count does not show it.
+    let charged = cost.unwrap_or(row.amount).min(row.amount);
+    match row.stage {
+        HoldStage::Held => {}
+        HoldStage::Spent if row.charged == charged => return Ok(Batch::new()),
+        HoldStage::WrittenOff => return Ok(Batch::new()),
+        _ => return Err(already_closed()),
+    }
+    HOLD_LIFE.go(from, by, HoldStage::Spent)?;
+    row.stage = HoldStage::Spent;
+    row.charged = charged;
+    row.reported = cost;
+    close(view, here, &seen, row, charged)
+}
+
+/// Gives a hold back: the effect is known not to have happened (the table's third row).
+pub fn give_back(view: &dyn View, here: &ThisMachine, hold: &HoldId, why: NotHappened) -> Result<Batch, Refusal> {
+    let (seen, mut row) = load_hold(view, hold)?;
+    match row.stage {
+        HoldStage::Held => {}
+        HoldStage::GivenBack if row.given_back == Some(why) => return Ok(Batch::new()),
+        _ => return Err(already_closed()),
+    }
+    HOLD_LIFE.go(HoldStage::Held, HoldMove::GiveBack, HoldStage::GivenBack)?;
+    row.stage = HoldStage::GivenBack;
+    row.given_back = Some(why);
+    close(view, here, &seen, row, 0)
+}
+
+/// What the table says of a hold whose effect is not known (the fourth row): nothing is written
+/// and the hold stays held; unknown is never zero and never given back (LN-5).
+pub fn on_unknown_outcome(view: &dyn View, hold: &HoldId) -> Result<HoldSummary, Refusal> {
+    let (_, row) = load_hold(view, hold)?;
+    if row.stage != HoldStage::Held {
+        return Err(Refusal::new(words::NOT_HELD, "the hold is not held"));
+    }
+    HOLD_LIFE.go(HoldStage::HeldOutcomeUnknown, HoldMove::Wait, HoldStage::Held)?;
+    Ok(row.summary())
+}
+
+/// An Owner writes off a hold whose outcome is not known, after the bound the pack sets
+/// (`bound`, in ms after the hold was written, handed in): the hold is closed at zero (the fifth
+/// row). Refused before the bound (LN-5).
+pub fn write_off(view: &dyn View, here: &ThisMachine, hold: &HoldId, now: Moment, bound: u64) -> Result<Batch, Refusal> {
+    let (seen, mut row) = load_hold(view, hold)?;
+    match row.stage {
+        HoldStage::Held => {}
+        HoldStage::WrittenOff => return Ok(Batch::new()),
+        _ => return Err(already_closed()),
+    }
+    let due = seen.stamp.when.0.checked_add(bound).ok_or_else(overflow)?;
+    if now.0 < due {
+        return Err(Refusal::new(
+            words::BOUND_NOT_REACHED,
+            "the bound after which an unconfirmed hold may be written off has not passed",
+        ));
+    }
+    HOLD_LIFE.go(HoldStage::HeldOutcomeUnknown, HoldMove::WriteOff, HoldStage::WrittenOff)?;
+    row.stage = HoldStage::WrittenOff;
+    close(view, here, &seen, row, 0)
+}
+
+/// Closes a held hold: the hold row as given, the count of its generation (the amount leaves
+/// held, the charge enters spent), and the work's row. Written by the generation's issuer.
+fn close(view: &dyn View, here: &ThisMachine, seen: &core_store::Row, row: HoldRow, charged: u64) -> Result<Batch, Refusal> {
+    let (count_seen, mut count): (core_store::Row, CountRow) = load_count(view, &row.line, row.generation)?;
+    must_be_here(count.issuer, here)?;
+    if !count.out.remove(&row.hold) {
+        return Err(unreadable("the count does not list the hold; the count"));
+    }
+    count.held = count.held.checked_sub(row.amount).ok_or_else(|| unreadable("the count of the hold's generation"))?;
+    count.spent = count.spent.checked_add(charged).ok_or_else(overflow)?;
+    let place = seen.place;
+    let mut batch = Batch::new()
+        .expect(hold_key(&row.hold), as_seen(Some(seen)))
+        .expect(count_key(&row.line, row.generation), as_seen(Some(&count_seen)))
+        .put(count_draft(&count, place))
+        .put(hold_draft(&row, place));
+    if let Some(work) = row.held_for.work() {
+        let key = work_key(&work);
+        if let Some(work_seen) = view.get(&key) {
+            if work_seen.read::<WorkRow>().is_some_and(|w| w.hold == row.hold) {
+                batch = batch.expect(key.clone(), as_seen(Some(&work_seen))).delete(key);
+            }
+        }
+    }
+    Ok(batch)
+}
+
+/// An Owner records money that left outside the engine (the table's sixth row): a spent entry
+/// with no hold before it. It is not judged against the cap, since it already left; a line it
+/// puts over its cap holds nothing new (LN-2).
+pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount: u64, act: Id) -> Result<Batch, Refusal> {
+    let (line_seen, line) = load_line(view, line)?;
+    let held_for = HeldFor::Act(act);
+    let id = held_for.hold_id();
+    if let Some(seen) = view.get(&hold_key(&id)) {
+        let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the entry of this act"))?;
+        if existing.line == line.line && existing.stage == HoldStage::Spent && existing.charged == amount {
+            return Ok(Batch::new());
+        }
+        return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act already has another hold (LN-6)"));
+    }
+    must_be_here(line.issuer, here)?;
+    HOLD_LIFE.go(HoldStage::NoHold, HoldMove::RecordCharge, HoldStage::Spent)?;
+    let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
+    count.spent = count.spent.checked_add(amount).ok_or_else(overflow)?;
+    let row = HoldRow {
+        hold: id,
+        line: line.line,
+        generation: line.generation,
+        amount,
+        held_for,
+        payer: line.payer,
+        stage: HoldStage::Spent,
+        charged: amount,
+        reported: Some(amount),
+        given_back: None,
+    };
+    Ok(Batch::new()
+        .expect(line_key(&line.line), as_seen(Some(&line_seen)))
+        .expect(count_key(&line.line, line.generation), as_seen(Some(&count_seen)))
+        .expect(hold_key(&id), Expected::Absent)
+        .put(count_draft(&count, line.place))
+        .put(hold_draft(&row, line.place)))
+}
+
+fn already_closed() -> Refusal {
+    Refusal::new(words::ALREADY_CLOSED, "the hold was already settled, given back or written off (LN-3)")
+}

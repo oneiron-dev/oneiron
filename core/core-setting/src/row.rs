@@ -1,0 +1,364 @@
+//! The rows of Setting: a value of a key at a place, the default the vault accepted for each key,
+//! and the list of keys whose default it accepted. Every move here answers with a `Batch`; the
+//! Gate applies it (step 2, 4.1 rule 1).
+
+use crate::compare::value_fits;
+use crate::key::{KeyDecl, KeyTable, PlaceKind, Restore};
+use crate::slot::SlotStanding;
+use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
+use crate::{Value, words};
+use core_fingerprint::{Id, Purpose};
+use core_register::{Name, Refusal};
+use core_scope::{Axis, Place};
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Where a value of a key sits (DESIGN.md 3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SettingPlace {
+    Vault,
+    Project(Id),
+    Person(Id),
+    Machine(Id),
+}
+
+impl SettingPlace {
+    pub fn kind(&self) -> PlaceKind {
+        match self {
+            SettingPlace::Vault => PlaceKind::Vault,
+            SettingPlace::Project(_) => PlaceKind::Project,
+            SettingPlace::Person(_) => PlaceKind::Person,
+            SettingPlace::Machine(_) => PlaceKind::Machine,
+        }
+    }
+    fn tag(&self) -> u8 {
+        match self {
+            SettingPlace::Vault => 0,
+            SettingPlace::Project(_) => 1,
+            SettingPlace::Person(_) => 2,
+            SettingPlace::Machine(_) => 3,
+        }
+    }
+    fn id(&self) -> Option<Id> {
+        match self {
+            SettingPlace::Vault => None,
+            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) => Some(*i),
+        }
+    }
+}
+
+/// One stored key at one place: the unit a row and a signed act write.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SlotId {
+    pub key: Name,
+    pub place: SettingPlace,
+}
+
+/// The value a row holds. `Unreadable` is written by the projection for a slot whose signed value
+/// cannot be read here, so that the read gives the strictest value and not the default (SG-2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RowValue {
+    Set(Value),
+    Unreadable,
+}
+
+// CHOICE[C13]: a stored choice has no table of states; only a signed slot has a standing (step 3, 1.7).
+/// The body of a row of `setting.value`: a value of a key at a place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueRow {
+    pub key: Name,
+    pub place: SettingPlace,
+    pub value: RowValue,
+    /// `Settled` on a vault with no root; in a rooted vault, what the fold says of the slot.
+    pub standing: SlotStanding,
+}
+
+/// The body of a row of `setting.default`: the default the vault accepted for one key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultRow {
+    pub key: Name,
+    pub value: Value,
+}
+
+/// The body of the one row of `setting.accepted`: the keys whose default this vault accepted.
+/// It tells a key that is new in a build from a key whose accepted default was lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedKeys {
+    pub keys: BTreeSet<Name>,
+}
+
+/// What one slot's row says, as read here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotRead {
+    NoRow,
+    Value(Value),
+    Unreadable,
+}
+
+/// What the accepted default of a key is, as read here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultRead {
+    Accepted(Value),
+    /// No row: the accepted default was lost (or the open under this build has not written it).
+    Lost,
+    /// A row that does not decode, names another key, or holds a value of the wrong type.
+    Unreadable,
+}
+
+const PURPOSE_VAULT_PLACE: Purpose = Purpose::new("setting.vault_place");
+
+/// The `core_scope::Place` a Setting row carries in the Store.
+// TRIAL[setting-2]: Scope's Place has no axis for the vault, a person or a machine; rows carry a stand-in world.
+pub fn store_place(place: &SettingPlace) -> Place {
+    let whole = Place::whole_world(Id::of(PURPOSE_VAULT_PLACE, &[b"vault"]));
+    match place {
+        SettingPlace::Project(p) => Place { project: Axis::One(*p), ..whole },
+        _ => whole,
+    }
+}
+
+fn key_prefix(key: &Name) -> Vec<u8> {
+    let mut k = key.as_str().as_bytes().to_vec();
+    k.push(0);
+    k
+}
+
+/// The key of the row of `setting.value` for one slot. A name has no zero byte, so the prefix
+/// `name 0x00` holds exactly the rows of one key.
+pub fn value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
+    let mut k = key_prefix(key);
+    k.push(place.tag());
+    if let Some(id) = place.id() {
+        k.extend_from_slice(&id.to_stored());
+    }
+    RowKey::new(TABLE_VALUE, k)
+}
+
+/// The slot a row of `setting.value` is for, read from its key: a feed entry names a row by its
+/// key, so a pack or the Gate learns from it which key changed (DESIGN.md 4.3 item 6).
+pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
+    if row_key.table != TABLE_VALUE {
+        return None;
+    }
+    let zero = row_key.key.iter().position(|b| *b == 0)?;
+    let key = Name::parse(std::str::from_utf8(&row_key.key[..zero]).ok()?).ok()?;
+    let rest = &row_key.key[zero + 1..];
+    let (tag, id) = rest.split_first()?;
+    let place = match (tag, id.is_empty()) {
+        (0, true) => SettingPlace::Vault,
+        (1, false) => SettingPlace::Project(Id::from_stored(id)?),
+        (2, false) => SettingPlace::Person(Id::from_stored(id)?),
+        (3, false) => SettingPlace::Machine(Id::from_stored(id)?),
+        _ => return None,
+    };
+    Some(SlotId { key, place })
+}
+
+pub fn default_row_key(key: &Name) -> RowKey {
+    RowKey::new(TABLE_DEFAULT, key.as_str().as_bytes().to_vec())
+}
+
+pub fn accepted_row_key() -> RowKey {
+    RowKey::new(TABLE_ACCEPTED, b"keys".to_vec())
+}
+
+/// The kind of a key's value rows: one kind per restore class, because a kind of row has one.
+pub(crate) fn value_kind(decl: &KeyDecl) -> Name {
+    match decl.restore {
+        Restore::Live => KIND_VALUE,
+        Restore::Content => KIND_VALUE_CONTENT,
+    }
+}
+
+/// Reads the row of one slot. A row that does not decode, names another slot or holds a value
+/// that does not fit the key reads `Unreadable`.
+pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -> (SlotRead, SlotStanding) {
+    let Some(row) = view.get(&value_row_key(&decl.name, place)) else {
+        return (SlotRead::NoRow, SlotStanding::Empty);
+    };
+    match row.read::<ValueRow>() {
+        Some(body) if body.key == decl.name && body.place == *place => match body.value {
+            RowValue::Set(v) if value_fits(decl, &v) => (SlotRead::Value(v), body.standing),
+            _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
+        },
+        _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
+    }
+}
+
+pub(crate) fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
+    match view.get(&default_row_key(&decl.name)) {
+        None => DefaultRead::Lost,
+        Some(row) => match row.read::<DefaultRow>() {
+            Some(d) if d.key == decl.name && value_fits(decl, &d.value) => DefaultRead::Accepted(d.value),
+            _ => DefaultRead::Unreadable,
+        },
+    }
+}
+
+fn read_accepted(view: &dyn View) -> Option<AcceptedKeys> {
+    view.get(&accepted_row_key())?.read::<AcceptedKeys>()
+}
+
+/// Adds an expectation that the row is still as this view saw it: a batch judged on one moment
+/// is refused when the row moved before it lands (SG-3).
+pub(crate) fn expect_as_seen(view: &dyn View, key: &RowKey, batch: Batch) -> Batch {
+    match view.get(key) {
+        Some(row) => batch.expect(key.clone(), Expected::Version(row.version())),
+        None => batch.expect(key.clone(), Expected::Absent),
+    }
+}
+
+fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
+    if decl.admits(place.kind()) {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            words::PLACE_NOT_ADMITTED,
+            format!("the setting key {} admits no value at a {:?}", decl.name, place.kind()),
+        ))
+    }
+}
+
+fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
+    if value_fits(decl, value) {
+        Ok(())
+    } else {
+        Err(Refusal::new(words::WRONG_TYPE, format!("the setting key {} takes a {:?}", decl.name, decl.value_type)))
+    }
+}
+
+pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
+    Draft::of(value_row_key(&body.key, &body.place), value_kind(decl), store_place(&body.place), body)
+}
+
+/// Sets a key's value at a place: a new row, or a new value in the row there.
+///
+/// This is the write of a vault with no root, and of a `sync: install` key in any vault. In a
+/// rooted vault a `sync: vault` key changes by a signed act; the Gate folds it and writes the rows
+/// with [`crate::projection`]. Who may make the change, and whether it waits, is judged by the Gate
+/// before it applies this batch, with [`crate::classify_change`].
+pub fn set(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) -> Result<Batch, Refusal> {
+    let decl = keys.require(key)?;
+    admit(decl, &place)?;
+    fits(decl, &value)?;
+    let body = ValueRow { key: key.clone(), place, value: RowValue::Set(value), standing: SlotStanding::Settled };
+    let draft = value_draft(decl, &body);
+    Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
+}
+
+/// Clears a key's row at a place. With no row there, the batch changes nothing and still expects
+/// the slot to be empty when it lands.
+pub fn clear(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace) -> Result<Batch, Refusal> {
+    let decl = keys.require(key)?;
+    admit(decl, &place)?;
+    let rk = value_row_key(key, &place);
+    let present = view.get(&rk).is_some();
+    let batch = expect_as_seen(view, &rk, Batch::new());
+    Ok(if present { batch.delete(rk) } else { batch })
+}
+
+/// Writes the default the vault accepts for a key that exists. The pack door uses it after the
+/// Gate judged the change of a default ([`crate::classify_default_change`]).
+pub fn accept_default(view: &dyn View, keys: &KeyTable, key: &Name, value: Value) -> Result<Batch, Refusal> {
+    let decl = keys.require(key)?;
+    fits(decl, &value)?;
+    let mut accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
+    let rk = default_row_key(key);
+    let mut batch = expect_as_seen(view, &rk, Batch::new())
+        .put(Draft::of(rk, KIND_DEFAULT, store_place(&SettingPlace::Vault), &DefaultRow { key: key.clone(), value }));
+    if accepted.keys.insert(key.clone()) {
+        batch = put_accepted(view, batch, accepted);
+    }
+    Ok(batch)
+}
+
+fn put_accepted(view: &dyn View, batch: Batch, accepted: AcceptedKeys) -> Batch {
+    let rk = accepted_row_key();
+    expect_as_seen(view, &rk, batch).put(Draft::of(rk, KIND_ACCEPTED, store_place(&SettingPlace::Vault), &accepted))
+}
+
+fn accepted_list_lost() -> Refusal {
+    Refusal::new(
+        words::ACCEPTED_LIST_LOST,
+        "the list of keys whose default this vault accepted is lost; no default is written again until a holder sets it",
+    )
+}
+
+/// The first commit's rows (step 2, 4.5): one row per declared key with its default ("It writes
+/// one row per key when a vault is made", ARCH-0086 5.1), and the list of the keys accepted. Every
+/// row expects to be absent: the first commit lands on an empty store only.
+pub fn first_commit(keys: &KeyTable) -> Batch {
+    let vault = store_place(&SettingPlace::Vault);
+    let mut batch = Batch::new();
+    for decl in keys.iter() {
+        let rk = default_row_key(&decl.name);
+        batch = batch.expect(rk.clone(), Expected::Absent).put(Draft::of(
+            rk,
+            KIND_DEFAULT,
+            vault,
+            &DefaultRow { key: decl.name.clone(), value: decl.default.clone() },
+        ));
+    }
+    let accepted = AcceptedKeys { keys: keys.iter().map(|d| d.name.clone()).collect() };
+    let rk = accepted_row_key();
+    batch.expect(rk.clone(), Expected::Absent).put(Draft::of(rk, KIND_ACCEPTED, vault, &accepted))
+}
+
+/// At an open under a new build: the default rows of the keys this build declares that the vault
+/// has not accepted yet ("A new key exists only when a new engine build declares it", ARCH-0086
+/// 1.5). A key the vault accepted whose row is gone is NOT written again: a lost default reads as
+/// the strictest until a holder sets it (SG-2). With the list itself lost, nothing is written.
+pub fn keys_new_in_build(view: &dyn View, keys: &KeyTable) -> Result<Batch, Refusal> {
+    let mut accepted = read_accepted(view).ok_or_else(accepted_list_lost)?;
+    let vault = store_place(&SettingPlace::Vault);
+    let mut batch = Batch::new();
+    let mut any = false;
+    for decl in keys.iter() {
+        if accepted.keys.insert(decl.name.clone()) {
+            any = true;
+            let rk = default_row_key(&decl.name);
+            batch = batch.expect(rk.clone(), Expected::Absent).put(Draft::of(
+                rk,
+                KIND_DEFAULT,
+                vault,
+                &DefaultRow { key: decl.name.clone(), value: decl.default.clone() },
+            ));
+        }
+    }
+    Ok(if any { put_accepted(view, batch, accepted) } else { batch })
+}
+
+/// The check for a pack installed while the vault runs (DESIGN.md 3.8, "Keys arrive with a
+/// build"): it brings values for keys that exist and no new key. A key it declares must be the
+/// build's own declaration, unchanged; every value it brings must be for a key of this build and
+/// fit it. The values themselves are proposed defaults; the Gate judges each change.
+pub fn check_pack_install(keys: &KeyTable, declared: &[KeyDecl], values: &[(Name, Value)]) -> Result<(), Refusal> {
+    for decl in declared {
+        match keys.get(&decl.name) {
+            None => {
+                return Err(Refusal::new(
+                    words::NEW_KEY_WHILE_RUNNING,
+                    format!("the setting key {} is not in this build; a pack installed while the vault runs brings no new key", decl.name),
+                ));
+            }
+            Some(ours) if ours != decl => {
+                return Err(Refusal::new(
+                    words::DECLARATION_INVALID,
+                    format!("the setting key {} is declared otherwise than in this build", decl.name),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for (key, value) in values {
+        let decl = keys.get(key).ok_or_else(|| {
+            Refusal::new(
+                words::NEW_KEY_WHILE_RUNNING,
+                format!("a value for {key}, a key this build does not declare; a pack installed while the vault runs brings no new key"),
+            )
+        })?;
+        fits(decl, value)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,716 @@
+//! Memory's verbs (DESIGN.md 3.5; "What a bare node can do", item 5): keep a record, an entity and
+//! a claim with their sources; read them back by id, kind, place and time and by the one plain
+//! search, seeing only what the reader may see; change a belief by a newer claim; archive and
+//! delete; erase after the ask (the first of Memory's two commits); redact.
+//!
+//! The writer's class is People's answer for the proved actor, never the input's (memory-1). A
+//! new row lands at the act's place, which its verb reads from the frame; a move on a row that is
+//! there names a row inside that place.
+
+use super::{answer, args, inside_act_place, kind_decl, read_answer, reader_scope, write_context};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::{classes, effects as guarded};
+use core_grant::powers;
+use core_memory::index::Query;
+use core_memory::{
+    ClaimId, DocumentChange, EntityBody, EntityId, NewClaim, NewRecord, Source, Stake, claim_key, entity_key, record_key,
+};
+use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_register::{Name, Refusal};
+use core_scope::Window;
+use core_setting::Loss;
+use core_store::{Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The effect every write of Memory reaches: the vault's remembered content changes.
+pub const EFFECT_CONTENT: Name = Name::new("memory.content");
+
+pub const PUT_RECORD: Name = Name::new("memory.put_record");
+pub const PUT_ENTITY: Name = Name::new("memory.put_entity");
+pub const EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
+pub const STATE_CLAIM: Name = Name::new("memory.state_claim");
+pub const SUPERSEDE_CLAIM: Name = Name::new("memory.supersede_claim");
+pub const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
+pub const READ_ROW: Name = Name::new("memory.read_row");
+pub const READ_BY_KIND: Name = Name::new("memory.read_by_kind");
+pub const READ_BY_PLACE: Name = Name::new("memory.read_by_place");
+pub const READ_BY_TIME: Name = Name::new("memory.read_by_time");
+pub const READ_DOCUMENT: Name = Name::new("memory.read_document");
+pub const SEARCH: Name = Name::new("memory.search");
+/// The verbs named like the powers Grant's role table gives for them (a power is a verb's name).
+pub const ARCHIVE: Name = powers::ARCHIVE;
+pub const RESTORE: Name = Name::new("memory.restore");
+pub const DELETE: Name = powers::DELETE;
+pub const DELETE_OWN: Name = powers::DELETE_OWN;
+pub const ERASE: Name = powers::ERASE;
+pub const REDACT: Name = Name::new("memory.redact");
+pub const READ_ERASE: Name = Name::new("memory.read_erase");
+
+// The names of the forms.
+const F_NEW_RECORD: Name = Name::new("memory.new_record");
+const F_NEW_ENTITY: Name = Name::new("memory.new_entity");
+const F_DOCUMENT_EDIT: Name = Name::new("memory.document_edit");
+const F_NEW_CLAIM: Name = Name::new("memory.new_claim");
+const F_NEWER_CLAIM: Name = Name::new("memory.newer_claim");
+const F_CLAIM_REF: Name = Name::new("memory.claim_ref");
+const F_ROW_KEY: Name = Name::new("memory.row_key");
+const F_SEEN_ROW: Name = Name::new("memory.seen_row");
+const F_SEEN_ROWS: Name = Name::new("memory.seen_rows");
+const F_KIND_SELECTION: Name = Name::new("memory.kind_selection");
+const F_TABLE_SELECTION: Name = Name::new("memory.table_selection");
+const F_TIME_SELECTION: Name = Name::new("memory.time_selection");
+const F_ENTITY_ID: Name = Name::new("memory.entity_id");
+const F_DOCUMENT_TEXT: Name = Name::new("memory.document_text");
+const F_SEARCH_QUERY: Name = Name::new("memory.search_query");
+const F_SEARCH_HITS: Name = Name::new("memory.search_hits");
+const F_REDACTION: Name = Name::new("memory.redaction");
+const F_ERASE_STATEMENT: Name = Name::new("memory.erase_statement");
+const F_ERASE_REPORT: Name = Name::new("memory.erase_report");
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    vec![
+        CoreVerb { decl: put_record_decl(), run: put_record },
+        CoreVerb { decl: put_entity_decl(), run: put_entity },
+        CoreVerb { decl: edit_document_decl(), run: edit_document },
+        CoreVerb { decl: state_claim_decl(), run: state_claim },
+        CoreVerb { decl: supersede_claim_decl(), run: supersede_claim },
+        CoreVerb { decl: withdraw_claim_decl(), run: withdraw_claim },
+        CoreVerb { decl: read_row_decl(), run: read_row },
+        CoreVerb { decl: read_by_kind_decl(), run: read_by_kind },
+        CoreVerb { decl: read_by_place_decl(), run: read_by_place },
+        CoreVerb { decl: read_by_time_decl(), run: read_by_time },
+        CoreVerb { decl: read_document_decl(), run: read_document },
+        CoreVerb { decl: search_decl(), run: search },
+        CoreVerb { decl: archive_decl(), run: archive },
+        CoreVerb { decl: restore_decl(), run: restore },
+        CoreVerb { decl: delete_decl(), run: delete },
+        CoreVerb { decl: delete_own_decl(), run: delete_own },
+        CoreVerb { decl: erase_decl(), run: erase },
+        CoreVerb { decl: redact_decl(), run: redact },
+        CoreVerb { decl: read_erase_decl(), run: read_erase },
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// The declarations
+// ---------------------------------------------------------------------------------------------
+
+/// A write of remembered content at the place its frame names, under a power of Grant's table.
+fn write(name: Name, input: Name, output: Name, class: Name, undo: Undo, power: Name) -> VerbDecl {
+    VerbDecl { place: PlaceFrom::Input, power, ..VerbDecl::write(name, input, output, class, undo, &[EFFECT_CONTENT]) }
+}
+
+/// A read under the power to read, at the call's place.
+fn read(name: Name, input: Name, output: Name) -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(name, input, output) }
+}
+
+fn put_record_decl() -> VerbDecl {
+    write(PUT_RECORD, F_NEW_RECORD, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: DELETE_OWN }, powers::WORK)
+}
+fn put_entity_decl() -> VerbDecl {
+    // TRIAL[verbs-a-5]: an entity's fields are rewritten in place with no history (Memory's notes), so the put of an entity cannot say how it is undone.
+    write(PUT_ENTITY, F_NEW_ENTITY, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::Unstated, powers::WORK)
+}
+fn edit_document_decl() -> VerbDecl {
+    write(EDIT_DOCUMENT, F_DOCUMENT_EDIT, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: EDIT_DOCUMENT }, powers::WORK)
+}
+fn state_claim_decl() -> VerbDecl {
+    write(STATE_CLAIM, F_NEW_CLAIM, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: WITHDRAW_CLAIM }, powers::WORK)
+}
+fn supersede_claim_decl() -> VerbDecl {
+    write(SUPERSEDE_CLAIM, F_NEWER_CLAIM, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SUPERSEDE_CLAIM }, powers::WORK)
+}
+fn withdraw_claim_decl() -> VerbDecl {
+    write(WITHDRAW_CLAIM, F_CLAIM_REF, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: STATE_CLAIM }, powers::WORK)
+}
+fn read_row_decl() -> VerbDecl {
+    read(READ_ROW, F_ROW_KEY, F_SEEN_ROW)
+}
+fn read_by_kind_decl() -> VerbDecl {
+    read(READ_BY_KIND, F_KIND_SELECTION, F_SEEN_ROWS)
+}
+fn read_by_place_decl() -> VerbDecl {
+    VerbDecl { place: PlaceFrom::Input, ..read(READ_BY_PLACE, F_TABLE_SELECTION, F_SEEN_ROWS) }
+}
+fn read_by_time_decl() -> VerbDecl {
+    read(READ_BY_TIME, F_TIME_SELECTION, F_SEEN_ROWS)
+}
+fn read_document_decl() -> VerbDecl {
+    read(READ_DOCUMENT, F_ENTITY_ID, F_DOCUMENT_TEXT)
+}
+// CHOICE[C71]: the one plain search narrows before any cut, count or score (Memory's `plain_search`); a pack ranks only what it is handed.
+// OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and this verb becomes a pack's.
+fn search_decl() -> VerbDecl {
+    read(SEARCH, F_SEARCH_QUERY, F_SEARCH_HITS)
+}
+fn archive_decl() -> VerbDecl {
+    write(ARCHIVE, F_ROW_KEY, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RESTORE }, powers::ARCHIVE)
+}
+fn restore_decl() -> VerbDecl {
+    write(RESTORE, F_ROW_KEY, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ARCHIVE }, powers::ARCHIVE)
+}
+/// A delete, an erase and a redaction reach the loss of data with no copy.
+fn losing(decl: VerbDecl) -> VerbDecl {
+    VerbDecl { losses: vec![Loss::DataWithNoCopy], ..decl }
+}
+fn delete_decl() -> VerbDecl {
+    // TRIAL[verbs-a-6]: a delete is "backup-only, 90 days" (ARCH-0082); the way back is a restore of a backup, which is no verb, so `ByVerbWithin` cannot name it and the delete says it is one-way.
+    losing(write(DELETE, F_ROW_KEY, F_ROW_KEY, classes::DELETE_ITEMS, Undo::OneWay, powers::DELETE))
+}
+fn delete_own_decl() -> VerbDecl {
+    losing(write(DELETE_OWN, F_ROW_KEY, F_ROW_KEY, classes::DELETE_ITEMS, Undo::OneWay, powers::DELETE_OWN))
+}
+fn erase_decl() -> VerbDecl {
+    let d = losing(write(ERASE, F_ROW_KEY, F_ERASE_STATEMENT, classes::ERASE, Undo::OneWay, powers::ERASE));
+    VerbDecl { effects: vec![EFFECT_CONTENT, guarded::ERASE], ..d }
+}
+fn redact_decl() -> VerbDecl {
+    // TRIAL[verbs-a-7]: Check-in's act table has no class for a redaction and Grant's role table no power; built as a deletion of items (the old words go for good).
+    losing(write(REDACT, F_REDACTION, F_ROW_KEY, classes::DELETE_ITEMS, Undo::OneWay, powers::DELETE))
+}
+
+/// How far an erase has come: read by whoever may erase, since the case names every row it reached.
+fn read_erase_decl() -> VerbDecl {
+    VerbDecl { power: powers::ERASE, ..VerbDecl::read(READ_ERASE, F_ROW_KEY, F_ERASE_REPORT) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The forms
+// ---------------------------------------------------------------------------------------------
+
+/// A record to keep. Its place is the act's; its id comes from its kind and its origin (the act's
+/// id when the origin is empty), never from its content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutRecordInput {
+    pub kind: Name,
+    pub text: String,
+    pub fields: BTreeMap<String, String>,
+    pub source: Source,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
+    pub origin: Vec<u8>,
+}
+
+/// An entity to put, or whose own small facts to rewrite. Its id is made from its kind and origin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutEntityInput {
+    pub kind: Name,
+    pub origin: Vec<u8>,
+    pub label: String,
+    pub fields: BTreeMap<String, String>,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditDocumentInput {
+    pub entity: EntityId,
+    pub offset: usize,
+    pub remove: usize,
+    pub insert: String,
+    pub source: Source,
+    pub written_from: Vec<RowKey>,
+}
+
+/// A claim to state at the act's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateClaimInput {
+    pub kind: Name,
+    pub subject: EntityId,
+    pub predicate: Name,
+    pub value: String,
+    pub holds: Window,
+    pub source: Source,
+    // TRIAL[verbs-a-8]: "which claims are critical is the kind's or the Setting's to say"; neither holds it, so the stake is the input's, which the writer fills itself.
+    pub stake: Stake,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
+    pub origin: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupersedeClaimInput {
+    pub old: ClaimId,
+    pub claim: StateClaimInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRef {
+    pub subject: EntityId,
+    pub id: ClaimId,
+}
+
+/// A row the reader may see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenRow {
+    pub key: RowKey,
+    pub row: Row,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindSelection {
+    pub kind: Name,
+    /// 0: no cut.
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableSelection {
+    pub table: Name,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeSelection {
+    pub table: Name,
+    pub written: Window,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchQuery {
+    pub words: Option<String>,
+    pub vector: Option<Vec<f32>>,
+    pub tables: Vec<Name>,
+    /// 0: no cut.
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub key: RowKey,
+    pub score: f32,
+    pub row: Row,
+}
+
+/// An erase as it is reported: its stage, and complete only when every machine that held the
+/// bytes has confirmed, or the case was closed naming those that never did (DESIGN.md "What a bare
+/// node can do", item 5; ME-6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EraseReport {
+    pub stage: core_memory::PresenceState,
+    pub complete_in_vault: bool,
+    pub case: core_memory::EraseCase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redaction {
+    pub key: RowKey,
+    pub text: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bodies
+// ---------------------------------------------------------------------------------------------
+
+/// What makes a row one of its own: the origin the input gives, or the act's id.
+fn origin_or_act(origin: Vec<u8>, cx: &ActContext) -> Vec<u8> {
+    if origin.is_empty() { cx.act.to_stored().to_vec() } else { origin }
+}
+
+/// A row that is there, inside the act's place.
+fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
+    let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
+    inside_act_place(cx, &row.place)?;
+    Ok(row)
+}
+
+fn new_claim(a: StateClaimInput, cx: &ActContext) -> NewClaim {
+    NewClaim {
+        subject: a.subject,
+        predicate: a.predicate,
+        value: a.value,
+        holds: a.holds,
+        place: cx.place,
+        source: a.source,
+        stake: a.stake,
+        level: a.level,
+        written_from: a.written_from,
+        origin: origin_or_act(a.origin, cx),
+    }
+}
+
+fn limit(n: u32) -> usize {
+    n as usize
+}
+
+fn seen(rows: Vec<core_memory::Seen>) -> Vec<SeenRow> {
+    rows.into_iter().map(|s| SeenRow { key: s.key, row: s.row }).collect()
+}
+
+fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: PutRecordInput = args(&put_record_decl(), cx, input)?;
+    let kind = kind_decl(facts, &a.kind)?;
+    let wcx = write_context(cx, facts)?;
+    let new = NewRecord {
+        place: cx.place,
+        text: a.text,
+        fields: a.fields,
+        source: a.source,
+        level: a.level,
+        written_from: a.written_from,
+        origin: origin_or_act(a.origin, cx),
+    };
+    let (id, batch) = core_memory::put_record(view, kind, &wcx, new)?;
+    Ok(answer(&record_key(id), batch))
+}
+
+fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: PutEntityInput = args(&put_entity_decl(), cx, input)?;
+    let kind = kind_decl(facts, &a.kind)?;
+    let wcx = write_context(cx, facts)?;
+    let id = EntityId::of(&[a.kind.as_str().as_bytes(), &origin_or_act(a.origin, cx)]);
+    // Rewriting an entity that is there moves it to the act's place: it must sit inside it now.
+    if let Some(old) = view.get(&entity_key(id)) {
+        inside_act_place(cx, &old.place)?;
+    }
+    let mut body = EntityBody::new(a.kind, a.label);
+    body.fields = a.fields;
+    body.level = a.level;
+    let batch = core_memory::put_entity(view, kind, &wcx, id, cx.place, &body, &a.written_from)?;
+    Ok(answer(&entity_key(id), batch))
+}
+
+fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: EditDocumentInput = args(&edit_document_decl(), cx, input)?;
+    let key = entity_key(a.entity);
+    let row = row_inside(view, cx, &key)?;
+    let entity: EntityBody =
+        row.read().ok_or_else(|| Refusal::new(core_memory::words::WRONG_SHAPE, "the row named is not an entity"))?;
+    let kind = kind_decl(facts, &entity.kind)?;
+    let wcx = write_context(cx, facts)?;
+    let change = DocumentChange { offset: a.offset, remove: a.remove, insert: a.insert, source: a.source, written_from: a.written_from };
+    let batch = core_memory::edit_document(view, kind, &wcx, a.entity, change)?;
+    Ok(answer(&key, batch))
+}
+
+fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: StateClaimInput = args(&state_claim_decl(), cx, input)?;
+    let kind = kind_decl(facts, &a.kind)?;
+    let wcx = write_context(cx, facts)?;
+    let subject = a.subject;
+    let (id, batch) = core_memory::state_claim(view, kind, &wcx, new_claim(a, cx))?;
+    Ok(answer(&claim_key(subject, id), batch))
+}
+
+fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: SupersedeClaimInput = args(&supersede_claim_decl(), cx, input)?;
+    row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    let kind = kind_decl(facts, &a.claim.kind)?;
+    let wcx = write_context(cx, facts)?;
+    let subject = a.claim.subject;
+    let (id, batch) = core_memory::supersede_claim(view, kind, &wcx, a.old, new_claim(a.claim, cx))?;
+    Ok(answer(&claim_key(subject, id), batch))
+}
+
+fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ClaimRef = args(&withdraw_claim_decl(), cx, input)?;
+    let key = claim_key(a.subject, a.id);
+    row_inside(view, cx, &key)?;
+    let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
+    Ok(answer(&key, batch))
+}
+
+fn read_row(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&read_row_decl(), cx, input)?;
+    let row = core_memory::read_row(view, &reader_scope(cx), &key);
+    Ok(read_answer(&row.map(|row| SeenRow { key, row })))
+}
+
+fn read_by_kind(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: KindSelection = args(&read_by_kind_decl(), cx, input)?;
+    let kind = kind_decl(facts, &a.kind)?;
+    Ok(read_answer(&seen(core_memory::read_by_kind(view, &reader_scope(cx), kind, limit(a.limit)))))
+}
+
+fn read_by_place(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: TableSelection = args(&read_by_place_decl(), cx, input)?;
+    Ok(read_answer(&seen(core_memory::read_by_place(view, &reader_scope(cx), &a.table, cx.place, limit(a.limit)))))
+}
+
+fn read_by_time(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: TimeSelection = args(&read_by_time_decl(), cx, input)?;
+    Ok(read_answer(&seen(core_memory::read_by_time(view, &reader_scope(cx), &a.table, a.written, limit(a.limit)))))
+}
+
+fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let entity: EntityId = args(&read_document_decl(), cx, input)?;
+    Ok(read_answer(&core_memory::read_document(view, &reader_scope(cx), entity)))
+}
+
+fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: SearchQuery = args(&search_decl(), cx, input)?;
+    let query = Query { words: a.words, vector: a.vector, tables: a.tables, limit: limit(a.limit) };
+    let hits: Vec<SearchHit> = core_memory::plain_search(view, &reader_scope(cx), &query)
+        .into_iter()
+        .map(|f| SearchHit { key: f.hit.row, score: f.hit.score, row: f.row })
+        .collect();
+    Ok(read_answer(&hits))
+}
+
+fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&archive_decl(), cx, input)?;
+    row_inside(view, cx, &key)?;
+    let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
+    Ok(answer(&key, batch))
+}
+
+fn restore(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&restore_decl(), cx, input)?;
+    row_inside(view, cx, &key)?;
+    let batch = core_memory::restore(view, &key)?;
+    Ok(answer(&key, batch))
+}
+
+fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey) -> Result<CoreAnswer, Refusal> {
+    let batch = core_memory::delete(view, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
+    Ok(answer(&key, batch))
+}
+
+fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&delete_decl(), cx, input)?;
+    row_inside(view, cx, &key)?;
+    delete_row(cx, view, facts, key)
+}
+
+/// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
+// TRIAL[verbs-a-10]: a `VerbDecl` names one power, so "delete" and "delete one's own" are two verbs; whether a row is one's own is read from the stamp by the body.
+fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&delete_own_decl(), cx, input)?;
+    let row = row_inside(view, cx, &key)?;
+    if row.stamp.who != cx.actor.id {
+        return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
+    }
+    delete_row(cx, view, facts, key)
+}
+
+/// The first commit of Memory's erase: the soft marks and emptied bodies on every row reached, the
+/// case, and the marker of the purge owed. Its output is the erase statement: Memory's half of what
+/// the erase reaches (Replica's half, who else holds the bytes, is not here).
+fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: RowKey = args(&erase_decl(), cx, input)?;
+    // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
+    if let Some(row) = view.get(&key) {
+        inside_act_place(cx, &row.place)?;
+    }
+    let (statement, batch) = core_memory::erase_begin(view, &write_context(cx, facts)?, &key)?;
+    Ok(answer(&statement, batch))
+}
+
+fn redact(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: Redaction = args(&redact_decl(), cx, input)?;
+    let row = row_inside(view, cx, &a.key)?;
+    let kind = kind_decl(facts, &row.kind)?;
+    let batch = core_memory::redact(view, kind, &write_context(cx, facts)?, &a.key, a.text)?;
+    Ok(answer(&a.key, batch))
+}
+
+fn read_erase(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    use core_memory::PresenceState as S;
+    let key: RowKey = args(&read_erase_decl(), cx, input)?;
+    let report = core_memory::erase_case(view, &key).map(|(stage, case)| EraseReport {
+        stage,
+        complete_in_vault: matches!(stage, S::ErasedCompleteInVault | S::ErasedClosedWithRemovedMachine),
+        case,
+    });
+    Ok(read_answer(&report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{Bench, KIND_NOTE, id, output, world};
+    use super::*;
+    use core_memory::shapes::KIND_CLAIM;
+    use core_memory::{BeliefState, ClaimBody, EraseStatement, PresenceState, RecordBody, presence};
+    use core_people::PersonKind;
+    use core_scope::{Axis, Moment, Place};
+
+    fn record_input(text: &str, source: Source) -> PutRecordInput {
+        PutRecordInput {
+            kind: core_memory::shapes::KIND_RECORD,
+            text: text.into(),
+            fields: BTreeMap::new(),
+            source,
+            level: 0,
+            written_from: Vec::new(),
+            // An origin of its own, never the content (Memory's rule of ids): the text's bytes, each moved by one.
+            origin: text.bytes().map(|b| b.wrapping_add(1)).collect(),
+        }
+    }
+
+    fn project(name: &str) -> Place {
+        Place { project: Axis::One(id(name)), ..world() }
+    }
+
+    #[test]
+    fn a_record_is_kept_and_read_back_by_id_kind_place_time_and_search() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let put = b.call(&PUT_RECORD, ana, project("garden"), &record_input("tomatoes ripen in july", Source::UserStated)).unwrap();
+        let key: RowKey = output(&put);
+        // The row as Memory's own tests expect it: the body, the writer from the actor, the place of the act.
+        let row = b.view().get(&key).expect("the record is in the store");
+        let body: RecordBody = row.read().unwrap();
+        assert_eq!(body.writer.id, ana.id);
+        assert_eq!(body.writer.class, core_memory::WriterClass::Human);
+        assert_eq!(row.place, project("garden"));
+        assert_eq!(row.stamp.who, ana.id, "the writer is the stamp's who (memory-1)");
+
+        let by_id: Option<SeenRow> = output(&b.call(&READ_ROW, ana, project("garden"), &key).unwrap());
+        assert_eq!(by_id.map(|s| s.key), Some(key.clone()));
+        let kind = KindSelection { kind: core_memory::shapes::KIND_RECORD, limit: 0 };
+        let by_kind: Vec<SeenRow> = output(&b.call(&READ_BY_KIND, ana, project("garden"), &kind).unwrap());
+        assert_eq!(by_kind.len(), 1);
+        let table = TableSelection { table: core_memory::shapes::TABLE_RECORD, limit: 0 };
+        let by_place: Vec<SeenRow> = output(&b.call(&READ_BY_PLACE, ana, project("garden"), &table).unwrap());
+        assert_eq!(by_place.len(), 1);
+        let elsewhere: Vec<SeenRow> = output(&b.call(&READ_BY_PLACE, ana, project("kitchen"), &table).unwrap());
+        assert!(elsewhere.is_empty(), "a read at another place sees nothing of this one");
+        let time = TimeSelection { table: core_memory::shapes::TABLE_RECORD, written: Window { from: Some(Moment(100)), until: None }, limit: 0 };
+        let later: Vec<SeenRow> = output(&b.call(&READ_BY_TIME, ana, project("garden"), &time).unwrap());
+        assert!(later.is_empty(), "nothing was written after moment 100");
+        let query = SearchQuery { words: Some("tomatoes".into()), vector: None, tables: Vec::new(), limit: 5 };
+        let hits: Vec<SearchHit> = output(&b.call(&SEARCH, ana, project("garden"), &query).unwrap());
+        assert_eq!(hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![key]);
+    }
+
+    #[test]
+    fn the_writers_class_is_the_actors_never_the_inputs() {
+        let mut b = Bench::new();
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        // An agent may not label its words as a person's statement: Memory refuses it from the class the Gate proved.
+        let refused = b.call(&PUT_RECORD, dreamer, world(), &record_input("ana said so", Source::UserStated)).unwrap_err();
+        assert_eq!(refused.word, core_memory::words::SOURCE_NOT_THE_WRITERS);
+        let put = b.call(&PUT_RECORD, dreamer, world(), &record_input("i generated this", Source::Generated)).unwrap();
+        let body: RecordBody = b.view().get(&output::<RowKey>(&put)).unwrap().read().unwrap();
+        assert_eq!(body.writer.class, core_memory::WriterClass::Agent);
+    }
+
+    #[test]
+    fn an_entity_and_its_document_are_kept_and_read_back() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let new = PutEntityInput {
+            kind: KIND_NOTE,
+            origin: b"origin-1".to_vec(),
+            label: "plan".into(),
+            fields: BTreeMap::new(),
+            level: 0,
+            written_from: Vec::new(),
+        };
+        let key: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &new).unwrap());
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-1"]);
+        assert_eq!(key, entity_key(entity));
+        let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: "sow beans".into(), source: Source::UserStated, written_from: Vec::new() };
+        b.call(&EDIT_DOCUMENT, ana, world(), &edit).unwrap();
+        let text: Option<String> = output(&b.call(&READ_DOCUMENT, ana, world(), &entity).unwrap());
+        assert_eq!(text.as_deref(), Some("sow beans"));
+    }
+
+    #[test]
+    fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let new = PutEntityInput { kind: KIND_NOTE, origin: b"origin-2".to_vec(), label: "bob".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
+        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
+        let bob = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-2"]);
+        let claim = |value: &str, origin: &str| StateClaimInput {
+            kind: KIND_CLAIM,
+            subject: bob,
+            predicate: Name::new("memory.trial_lives_in"),
+            value: value.into(),
+            holds: Window::ALWAYS,
+            source: Source::UserStated,
+            stake: Stake::Ordinary,
+            level: 0,
+            written_from: Vec::new(),
+            origin: origin.as_bytes().to_vec(),
+        };
+        let old_key: RowKey = output(&b.call(&STATE_CLAIM, ana, world(), &claim("lisbon", "first")).unwrap());
+        let old_id = core_memory::claim_id(bob, &Name::new("memory.trial_lives_in"), b"first");
+        let newer = SupersedeClaimInput { old: old_id, claim: claim("porto", "second") };
+        let new_key: RowKey = output(&b.call(&SUPERSEDE_CLAIM, ana, world(), &newer).unwrap());
+        let old: ClaimBody = b.view().get(&old_key).unwrap().read().unwrap();
+        let new: ClaimBody = b.view().get(&new_key).unwrap().read().unwrap();
+        assert_eq!(old.belief, BeliefState::Replaced, "the old claim is closed in place (ME-1)");
+        assert_eq!(old.value, "lisbon", "and keeps its content");
+        assert_eq!(new.supersedes, Some(old_id));
+        let withdraw = ClaimRef { subject: bob, id: core_memory::claim_id(bob, &Name::new("memory.trial_lives_in"), b"second") };
+        b.call(&WITHDRAW_CLAIM, ana, world(), &withdraw).unwrap();
+        let withdrawn: ClaimBody = b.view().get(&new_key).unwrap().read().unwrap();
+        assert_eq!(withdrawn.belief, BeliefState::Withdrawn);
+    }
+
+    #[test]
+    fn archive_restore_and_delete_move_a_row_as_memory_says() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let key: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("a note", Source::Observed)).unwrap());
+        b.call(&ARCHIVE, ana, world(), &key).unwrap();
+        assert_eq!(presence(&b.view(), &key), Some(PresenceState::Archived));
+        let hidden: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &key).unwrap());
+        assert!(hidden.is_none(), "an archived row is not shown");
+        b.call(&RESTORE, ana, world(), &key).unwrap();
+        assert_eq!(presence(&b.view(), &key), Some(PresenceState::Shown));
+        assert_eq!(b.call(&DELETE_OWN, dreamer, world(), &key).unwrap_err().word, super::super::words::NOT_OWN_ROW);
+        b.call(&DELETE_OWN, ana, world(), &key).unwrap();
+        assert_eq!(presence(&b.view(), &key), Some(PresenceState::Deleted));
+        assert!(b.view().get(&key).is_none());
+    }
+
+    #[test]
+    fn a_move_on_a_row_outside_the_acts_place_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let key: RowKey = output(&b.call(&PUT_RECORD, ana, project("garden"), &record_input("a note", Source::Observed)).unwrap());
+        // The Gate judged the power at the kitchen; the row sits in the garden.
+        let refused = b.call(&DELETE, ana, project("kitchen"), &key).unwrap_err();
+        assert_eq!(refused.word, super::super::words::OUTSIDE_THE_PLACE);
+        // At the whole world the garden is inside.
+        b.call(&DELETE, ana, world(), &key).unwrap();
+    }
+
+    #[test]
+    fn erase_gives_the_first_commit_and_the_statement() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let source: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("secret", Source::Observed)).unwrap());
+        let mut derived = record_input("summary of secret", Source::Inferred);
+        derived.written_from = vec![source.clone()];
+        let derived: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &derived).unwrap());
+        let answer = b.call(&ERASE, ana, world(), &source).unwrap();
+        let statement: EraseStatement = output(&answer);
+        assert_eq!(statement.asked, source);
+        assert!(statement.keys().contains(&derived), "the row derived from it is in the reach");
+        assert_eq!(presence(&b.view(), &source), Some(PresenceState::EraseBegun));
+        assert_eq!(b.store.markers(&core_memory::words::WORK_ERASE_PURGE).len(), 1, "the purge is owed, not done");
+        assert!(b.store.markers(&core_memory::words::WORK_ERASE_SWEEP).is_empty(), "no sweep is owed before the purge (ME-5)");
+        let report: Option<EraseReport> = output(&b.call(&READ_ERASE, ana, world(), &source).unwrap());
+        let report = report.expect("the erase has a case");
+        assert_eq!(report.stage, PresenceState::EraseBegun);
+        assert!(!report.complete_in_vault, "begun is not complete");
+        assert_eq!(report.case.reach, statement.keys());
+    }
+
+    #[test]
+    fn a_redaction_replaces_the_words_in_place() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let key: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("call 555 0101", Source::Observed)).unwrap());
+        b.call(&REDACT, ana, world(), &Redaction { key: key.clone(), text: "call [redacted]".into() }).unwrap();
+        let body: RecordBody = b.view().get(&key).unwrap().read().unwrap();
+        assert_eq!(body.text, "call [redacted]");
+    }
+
+    #[test]
+    fn a_kind_the_vault_does_not_declare_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let mut input = record_input("x", Source::Observed);
+        input.kind = Name::new("mail.message");
+        assert_eq!(b.call(&PUT_RECORD, ana, world(), &input).unwrap_err().word, super::super::words::UNKNOWN_KIND);
+    }
+}

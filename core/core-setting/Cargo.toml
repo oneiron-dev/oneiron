@@ -1,0 +1,17 @@
+[package]
+name = "core-setting"
+description = "Notion 9, Setting: how a choice is stored, layered and read. Leans on Scope, Store, Register."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-store = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

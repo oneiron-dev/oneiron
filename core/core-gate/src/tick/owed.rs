@@ -1,0 +1,161 @@
+//! Three markers of work owed whose carriers are a port or a holder outside the Store (step 2,
+//! 4.4: "a marker, not a callback"): a lend's clean-up (Secret), a stop asked of a running try's
+//! holder (Run), a notice of a refused firing (Schedule). Each is drained as far as this build's
+//! ports allow; what no port can do stays, and `NOTES-J2.md` says which.
+
+use super::due::run_here;
+use super::{CoreCommit, Pass, land, words};
+use crate::Gate;
+use core_fingerprint::Id;
+use core_register::Refusal;
+use core_run::{TryId, TryState};
+use core_schedule::{DueKey, DueRow};
+use core_secret::LendRecord;
+use core_secret::custody::{TABLE_LEND, WORK_LEND_CLEANUP};
+use core_store::{Batch, Marker, RowKey, View};
+
+/// One marker cleared, with a batch, in one commit of its own.
+fn clear_with(gate: &mut Gate, pass: &mut Pass<'_>, marker: &Marker, batch: Batch) {
+    let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch).clear(marker.clone());
+    match land(gate, c, pass.times) {
+        Ok(done) => {
+            pass.landed(done);
+            pass.drained(1);
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// secret.lend_cleanup
+// ---------------------------------------------------------------------------------------------
+
+/// `secret.lend_cleanup` (step 3, 1.2: "tried again until it is seen done"). A marker whose lend
+/// needs no clean-up (no row here, not ended, seen done already) is cleared. A clean-up owed
+/// stays: only a sandbox or the file's host can say it was done, and `Ports` has no such port.
+// TRIAL[gate-j2-7]: `Ports` holds no sandbox port, so `cleanup_seen_done` is never called and an ended lend's row and its marker stay for good; only markers that need no clean-up are drained.
+pub(super) fn lend_cleanups(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&WORK_LEND_CLEANUP) {
+        let Some(id) = Id::from_stored(&marker.key) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a lend's clean-up marker names no lend"));
+            continue;
+        };
+        let lend = gate.store.snapshot().get(&RowKey::by_id(TABLE_LEND, id)).and_then(|r| r.read::<LendRecord>());
+        if lend.as_ref().is_some_and(LendRecord::cleanup_owed) {
+            continue;
+        }
+        if !pass.take() {
+            return;
+        }
+        clear_with(gate, pass, &marker, Batch::new());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// secret.retire_keys
+// ---------------------------------------------------------------------------------------------
+
+/// `secret.retire_keys` (Secret's two-phase erase): the erase's commit owes the retire of its
+/// value's keys. Secret's `resume_erases` retires them (0 when the erase's own step after the
+/// commit did) for every record that reads erased; each such marker is cleared. A marker whose
+/// record does not read erased stays (`resume_erases` acts on no other shape, secret-12).
+pub(super) fn keys_to_retire(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let markers = gate.store.markers(&core_secret::custody::WORK_RETIRE_KEYS);
+    if markers.is_empty() {
+        return;
+    }
+    let snapshot = gate.store.snapshot();
+    let mut records = Vec::new();
+    for marker in &markers {
+        let Some(id) = Id::from_stored(&marker.key) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a retire marker names no secret"));
+            continue;
+        };
+        if let Some(r) = snapshot.get(&RowKey::by_id(core_secret::custody::TABLE_CUSTODY, id)).and_then(|r| r.read::<core_secret::CustodyRecord>()) {
+            records.push((marker.clone(), r));
+        }
+    }
+    let list: Vec<core_secret::CustodyRecord> = records.iter().map(|(_, r)| r.clone()).collect();
+    let done = match core_secret::custody::resume_erases(&mut gate.keystore, &list) {
+        Ok(done) => done,
+        Err(r) => return pass.refuse(r),
+    };
+    for (marker, record) in records {
+        if !done.iter().any(|k| k.secret == record.id) || !pass.take() {
+            continue;
+        }
+        clear_with(gate, pass, &marker, Batch::new());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// run.ask_stop
+// ---------------------------------------------------------------------------------------------
+
+/// `run.ask_stop` (a cancel, a revoke, a stand-down of a running try). The core runs every try it
+/// holds to its end inside the entry that starts it: between two entries of the Gate no code of
+/// this process runs for any try. So a stop asked of a holder of this process is seen at once: a
+/// try still stopping is closed by Run's `stop_confirmed` with its holder; a try already closed
+/// (a revoke, a stand-down close it themselves) needs nothing. A try of an earlier process is
+/// stopped already (the process ended; `after_restart` and the lease settle it). The marker goes
+/// in each case.
+// TRIAL[gate-j2-8]: Run asks the holder to stop and the design names no port to a worker; built: the tick stands for every holder of this process, which holds no running code between two entries; a worker outside the core (an organ, a model session) would need that port.
+pub(super) fn stops_asked(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&core_run::WORK_ASK_STOP) {
+        let Some(try_id) = Id::from_stored(&marker.key).map(TryId) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a stop's marker names no try"));
+            continue;
+        };
+        if !pass.take() {
+            return;
+        }
+        let view = gate.store.snapshot();
+        let tr = core_run::read_try(&view, try_id);
+        let batch = match tr.filter(|t| t.state() == TryState::Stopping) {
+            Some(t) => match t.holder().filter(|h| h.boot == gate.boot) {
+                Some(holder) => {
+                    let here = run_here(gate, pass.now());
+                    match core_run::stop_confirmed(&view, &here, t.reference(), &holder) {
+                        Ok(batch) => batch,
+                        Err(r) => {
+                            pass.refuse(r);
+                            continue;
+                        }
+                    }
+                }
+                None => Batch::new(),
+            },
+            None => Batch::new(),
+        };
+        drop(view);
+        clear_with(gate, pass, &marker, batch);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// schedule.notice_firing_refused
+// ---------------------------------------------------------------------------------------------
+
+/// `schedule.notice_firing_refused` (SC-7, C35: "tell the armer and the lead once"). The notifier
+/// port carries Check-in's notice of an ask only, so the notice is the tick's report: one line
+/// naming the job, its subject and the armer; the marker goes. The due row keeps its failure and
+/// stays until someone disarms it.
+// TRIAL[gate-j2-9]: the notifier takes only `core_checkin::Notice`, which names an ask; a refused firing has no notice form; built: one line in `TickReport.refused` (word `gate.firing_refused`) for the host to show.
+pub(super) fn refused_firings(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&core_schedule::WORK_NOTICE_FIRING_REFUSED) {
+        let Some(key) = DueKey::parse(&marker.key) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a refused firing's marker names no due row"));
+            continue;
+        };
+        if !pass.take() {
+            return;
+        }
+        let row = gate.store.snapshot().get(&key.row_key()).and_then(|r| r.read::<DueRow>());
+        let armer = row.and_then(|r| r.armed_by()).map_or_else(|| "the core".to_string(), |a| a.who.to_string());
+        pass.refuse(Refusal::new(
+            words::FIRING_REFUSED,
+            format!("a firing of {} was refused: its armer {armer} no longer holds the power; tell the armer and the project's lead", key.job),
+        ));
+        clear_with(gate, pass, &marker, Batch::new());
+    }
+}

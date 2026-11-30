@@ -1,0 +1,566 @@
+//! G3: the narrowed view a body reads through, and the list of rows it served (DESIGN.md 4.3
+//! item 4; step 2, 5.2 R4 and R5, seams 6 and 7).
+//!
+//! A body is handed `&dyn core_store::View`. The Gate hands it a [`NarrowedView`]: over the
+//! Store's `shown()` moment (a row of a kind this machine does not know is never given, ST-7),
+//! it gives a pack's body only
+//! - a row of one of Memory's tables where every reader may be shown it, by Memory's own read
+//!   rule (`core_memory::read_row`, `core_memory::read_document`) with the reader's scope value;
+//!   the caller is a reader, and when the act shows something to others, so is each of them;
+//! - an index row of Memory's where every reader passes `core_memory::index::entry_admitted`
+//!   (J7-C: Memory's rule for a body's view; a count only to a reader who sees its partition whole);
+//! - a row of the pack's own plain tables;
+//! - nothing of another pack's tables or of the core's own tables.
+//!
+//! A core verb's body gets the whole shown view. Every `get`, `scan` and `scan_range` narrows
+//! BEFORE it returns or cuts (R4: "the core narrows before any cut, count or score"), and every
+//! row it gives out is recorded (R4: "the core records what the view served").
+//!
+//! For the builders of `call`, `tick` and `effect` (next wave):
+//! - [`NarrowedView::new`] with a [`BodyOf`], the caller's [`Reader`] (from
+//!   `judge::scope_of`) and the audience's readers (`judge::Audience::readers`);
+//! - [`NarrowedView::served`] after the body ran: the fixed [`ServedRow`]s, for the receipt, the
+//!   run's record and the readers of a derived row;
+//! - [`NarrowedView::shown`] after the body ran: the same rows and every source of their words,
+//!   as Scope's `Shown`, for `judge::Audience::bind` (the audience rule) and the route check.
+
+use crate::types::{ReadState, ServedRow};
+use core_fingerprint::{Id, Purpose};
+use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
+use core_memory::{ClaimBody, DocumentEdit, EdgeBody, EntityBody, EntityId, RecordBody, SourceMark};
+use core_pack::Tables;
+use core_register::Name;
+use core_scope::audience::Shown;
+use core_scope::{Moment, Place, ScopeValue, Sight, Window, level};
+use core_store::{Row, RowKey, Snapshot, View};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// The prefix of every table of Memory.
+const MEMORY: Name = Name::new("memory");
+/// Memory's tables of remembered content that its read rule answers for row by row.
+const CONTENT: [Name; 4] = [core_memory::TABLE_ENTITY, core_memory::shapes::TABLE_RECORD, core_memory::shapes::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
+
+/// The purpose of the id a served row carries in Scope's `Shown` (its table and key).
+pub const PURPOSE_SHOWN_ROW: Purpose = Purpose::new("gate.shown_row");
+
+/// Whose body reads through the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyOf {
+    /// One of the core's own verbs: the whole shown view.
+    // TRIAL[gate-g3-25]: a core verb's body gets the whole shown view, and `CoreFacts` carries no scope value of the caller, so a core verb that reads Memory for a caller cannot narrow it.
+    Core,
+    /// A pack's body, by the pack's name.
+    Pack(Name),
+}
+
+/// One reader the view is narrowed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// An Owner. ILDF2 pin P1: the Owner adds no term, so it sees every world at every band. A
+    /// `Place` names one world and no notion lists the worlds of a vault, so no one `ScopeValue`
+    /// can say "everything"; the view makes one for each row from the worlds the row and its
+    /// sources sit in, and then still asks Memory's rule (a sealed, archived or deleted row stays
+    /// withheld from the Owner too).
+    // TRIAL[gate-g3-1]: "the Owner sees everything" does not fit ScopeValue (one world per Sight, no list of the vault's worlds); built as a reader whose value is made per row from the row's and its sources' worlds.
+    Everything { reader: Id, at: Moment },
+    /// Everyone else: the value `judge::scope_of` made at one moment.
+    Value(ScopeValue),
+}
+
+impl Reader {
+    pub fn id(&self) -> Id {
+        match self {
+            Reader::Everything { reader, .. } => *reader,
+            Reader::Value(v) => v.reader,
+        }
+    }
+
+    /// The scope value of this reader for rows in `worlds`. For a [`Reader::Value`] it is the value
+    /// itself; `worlds` is read only for an Owner.
+    pub fn value_over(&self, worlds: &BTreeSet<Id>) -> ScopeValue {
+        match self {
+            Reader::Value(v) => v.clone(),
+            Reader::Everything { reader, at } => ScopeValue {
+                reader: *reader,
+                at: *at,
+                sights: worlds.iter().map(|w| Sight { place: Place::whole_world(*w), window: Window::ALWAYS, floor: u8::MAX }).collect(),
+            },
+        }
+    }
+}
+
+/// The view a body reads through. It records every row it gives out; interior mutability, since
+/// `View` reads through `&self`. It is made for one body run and dropped after it.
+pub struct NarrowedView {
+    base: Snapshot,
+    tables: Arc<Tables>,
+    body: BodyOf,
+    /// The caller first, then each of the audience. Never empty.
+    readers: Vec<Reader>,
+    served: RefCell<BTreeMap<RowKey, ServedRow>>,
+}
+
+impl NarrowedView {
+    /// The view over `read`'s snapshot, shown (rows of unknown kinds hidden), for `body`, narrowed
+    /// to `caller` and to every reader of `audience`.
+    pub fn new(read: &ReadState, body: BodyOf, caller: Reader, audience: Vec<Reader>) -> NarrowedView {
+        let mut readers = vec![caller];
+        readers.extend(audience);
+        NarrowedView {
+            base: read.snapshot.clone().shown(),
+            tables: read.tables.clone(),
+            body,
+            readers,
+            served: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// Every row the view gave out, once each, in key order (R4).
+    pub fn served(&self) -> Vec<ServedRow> {
+        self.served.borrow().values().cloned().collect()
+    }
+
+    /// The rows served and every source their words came from, as Scope's `Shown`, once each: what
+    /// the audience rule and the route check judge (R5: "the readers of a derived row and the
+    /// audience of a send take their floor from what the view served, not from a list the body
+    /// hands in"). A source that could not be read at its write is given band `u8::MAX`, which no
+    /// reader but an Owner is cleared for.
+    pub fn shown(&self) -> Vec<Shown> {
+        let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
+        for s in self.served.borrow().values() {
+            let level = self.base.get(&s.key).map_or(u8::MAX, |row| level_of(&self.base, &s.key, &row));
+            let id = shown_id(&s.key);
+            out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
+            if let Some(lineage) = core_memory::lineage_of(&self.base, &s.key) {
+                for (source, mark) in &lineage.sources {
+                    let id = shown_id(source);
+                    let shown = match mark {
+                        SourceMark::Seen { place, written, level } => Shown { row: id, place: *place, written: *written, level: *level },
+                        SourceMark::Unknown => Shown { row: id, place: s.place, written: s.written, level: u8::MAX },
+                    };
+                    out.insert(id, shown);
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    fn record(&self, key: &RowKey, row: &Row) {
+        self.served.borrow_mut().entry(key.clone()).or_insert_with(|| ServedRow {
+            key: key.clone(),
+            version: row.version(),
+            place: row.place,
+            written: row.stamp.when,
+        });
+    }
+
+    /// True when the body may be given this row.
+    fn gives(&self, key: &RowKey, row: &Row) -> bool {
+        match &self.body {
+            BodyOf::Core => true,
+            BodyOf::Pack(pack) => {
+                if key.table.is_under(&MEMORY) {
+                    !self.readers.is_empty() && self.readers.iter().all(|r| self.memory_admits(r, key, row))
+                } else {
+                    // TRIAL[gate-g3-26]: a pack's plain rows carry a place but no band, and no rule says who of its callers may see which; they are given to the pack's body unnarrowed.
+                    self.tables.kinds.owner_of(&row.kind) == Some(pack) && key.table.is_under(pack)
+                }
+            }
+        }
+    }
+
+    /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
+    /// mark, its archive mark) are given where the row they are about is given, because Memory's
+    /// own moves read them through the view the body hands on (`lineage_for` reads a source's
+    /// lineage and marks). An index row is given by Memory's own rule for a body's view,
+    /// `core_memory::index::entry_admitted`: an entry of one row where the reader may see that row
+    /// by the marks the entry carries, a shared count only where the reader sees its whole
+    /// partition (memory-21). So `narrowed::plain_search` is exact for the body, and Memory's index
+    /// upkeep, which reads the count through this view and expects it as read, sees the count it
+    /// will write over (notes-19, notes-21).
+    // TRIAL[gate-j7c-1]: a count is withheld from a writer who sees its partition only through a window (Memory's rule), so that writer's upkeep expects it absent and every later put in the partition is refused `gate.stale`, which also tells him a hidden count exists; who keeps a shared count for such a writer is open.
+    // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
+    fn memory_admits(&self, reader: &Reader, key: &RowKey, row: &Row) -> bool {
+        let t = &key.table;
+        if CONTENT.contains(t) {
+            let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
+            return core_memory::read_row(&self.base, &scope, key).is_some();
+        }
+        if *t == core_memory::shapes::TABLE_DOCUMENT {
+            let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
+            let scope = reader.value_over(&self.worlds_of_document(reader, entity));
+            return core_memory::read_document(&self.base, &scope, entity).is_some();
+        }
+        if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
+            let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
+            if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
+                return false;
+            }
+            let Some(about_row) = self.base.get(&about) else { return false };
+            return self.memory_admits(reader, &about, &about_row);
+        }
+        if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
+            let worlds = match reader {
+                Reader::Everything { .. } => match worlds_of_entry(key, row) {
+                    Some(worlds) => worlds,
+                    None => return false,
+                },
+                Reader::Value(_) => BTreeSet::new(),
+            };
+            return core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
+        }
+        false
+    }
+
+    fn worlds_of_row(&self, reader: &Reader, key: &RowKey, row: &Row) -> BTreeSet<Id> {
+        let mut worlds = BTreeSet::new();
+        if matches!(reader, Reader::Everything { .. }) {
+            worlds.insert(row.place.world);
+            add_source_worlds(&self.base, key, &mut worlds);
+        }
+        worlds
+    }
+
+    fn worlds_of_document(&self, reader: &Reader, entity: EntityId) -> BTreeSet<Id> {
+        let mut worlds = BTreeSet::new();
+        if matches!(reader, Reader::Everything { .. }) {
+            let ekey = RowKey::by_id(core_memory::TABLE_ENTITY, entity.0);
+            if let Some(row) = self.base.get(&ekey) {
+                worlds.insert(row.place.world);
+                add_source_worlds(&self.base, &ekey, &mut worlds);
+            }
+            for (k, edit) in self.base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+                worlds.insert(edit.place.world);
+                add_source_worlds(&self.base, &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), &mut worlds);
+            }
+        }
+        worlds
+    }
+}
+
+impl View for NarrowedView {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        let row = self.base.get(key)?;
+        if !self.gives(key, &row) {
+            return None;
+        }
+        self.record(key, &row);
+        Some(row)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let out: Vec<(Vec<u8>, Row)> = self
+            .base
+            .scan(table, prefix)
+            .into_iter()
+            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
+            .collect();
+        for (k, row) in &out {
+            self.record(&RowKey::new(table.clone(), k.clone()), row);
+        }
+        out
+    }
+
+    /// The range is read whole, narrowed, and only then cut at `limit`, so a withheld row never
+    /// takes the place of a row the body may see.
+    fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
+        let out: Vec<(Vec<u8>, Row)> = self
+            .base
+            .scan_range(table, from, to, usize::MAX)
+            .into_iter()
+            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
+            .take(limit)
+            .collect();
+        for (k, row) in &out {
+            self.record(&RowKey::new(table.clone(), k.clone()), row);
+        }
+        out
+    }
+
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+}
+
+/// The id a row carries in Scope's `Shown`: its table and key.
+pub fn shown_id(key: &RowKey) -> Id {
+    Id::of(PURPOSE_SHOWN_ROW, &[key.table.as_str().as_bytes(), &key.key])
+}
+
+fn add_source_worlds(base: &Snapshot, key: &RowKey, into: &mut BTreeSet<Id>) {
+    if let Some(lineage) = core_memory::lineage_of(base, key) {
+        for mark in lineage.sources.values() {
+            if let SourceMark::Seen { place, .. } = mark {
+                into.insert(place.world);
+            }
+        }
+    }
+}
+
+/// The worlds an index row's marks name (its row's or partition's place and every seen source),
+/// for an Owner's value made per row. `None` when the row does not read as the index row its table
+/// holds: Memory's rule would not admit it either.
+fn worlds_of_entry(key: &RowKey, row: &Row) -> Option<BTreeSet<Id>> {
+    use core_memory::index::{self as ix, EdgeEntry, RowEntries, TextEntry, VectorEntry, WordCount};
+    let t = &key.table;
+    let (place, sources) = if *t == ix::TABLE_COUNT {
+        row.read::<WordCount>().map(|c| (c.place, c.sources))?
+    } else {
+        let of = if *t == ix::TABLE_ROW {
+            row.read::<RowEntries>().map(|e| e.of)
+        } else if *t == ix::TABLE_POSTING {
+            row.read::<ix::Posting>().map(|e| e.of)
+        } else if *t == ix::TABLE_DOCUMENT {
+            row.read::<ix::WordDocument>().map(|e| e.of)
+        } else if *t == ix::TABLE_EDGE {
+            row.read::<EdgeEntry>().map(|e| e.of)
+        } else if *t == ix::TABLE_TEXT {
+            row.read::<TextEntry>().map(|e| e.of)
+        } else if *t == ix::TABLE_VECTOR {
+            row.read::<VectorEntry>().map(|e| e.of)
+        } else {
+            None
+        }?;
+        (of.place, of.sources)
+    };
+    let mut worlds: BTreeSet<Id> = BTreeSet::from([place.world]);
+    worlds.extend(sources.iter().filter_map(|s| match s {
+        SourceMark::Seen { place, .. } => Some(place.world),
+        SourceMark::Unknown => None,
+    }));
+    Some(worlds)
+}
+
+/// The band of a served row, for Scope's `Shown`. A row of a pack's plain table carries none and is
+/// handed in at the unstamped band ("absence never reads public"); a body of Memory that does not
+/// decode at the strictest.
+// TRIAL[gate-g3-3]: Memory's `level_of` is private to Memory; the view reads the band from Memory's public body types itself.
+fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
+    let t = &key.table;
+    let read = if *t == core_memory::TABLE_ENTITY {
+        row.read::<EntityBody>().map(|b| b.level)
+    } else if *t == core_memory::shapes::TABLE_RECORD {
+        row.read::<RecordBody>().map(|b| b.level)
+    } else if *t == core_memory::shapes::TABLE_CLAIM {
+        row.read::<ClaimBody>().map(|b| b.level)
+    } else if *t == core_memory::shapes::TABLE_EDGE {
+        row.read::<EdgeBody>().map(|b| b.level)
+    } else if *t == core_memory::shapes::TABLE_DOCUMENT {
+        row.read::<DocumentEdit>()
+            .and_then(|e| base.get(&RowKey::by_id(core_memory::TABLE_ENTITY, e.entity.0)))
+            .and_then(|r| r.read::<EntityBody>())
+            .map(|b| b.level)
+    } else {
+        return level::UNSTAMPED;
+    };
+    read.unwrap_or(u8::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    //! J7-C: the index rows a pack's body is given (notes-19, notes-21, memory-21). The rows are
+    //! written as a pack's body writes them: Memory's `put_record` over a [`NarrowedView`], its
+    //! batch applied whole, so a stale expectation is refused as at the commit (GA-6).
+    use super::*;
+    use crate::folded::Folded;
+    use crate::types::Times;
+    use crate::verbs::VerbTable;
+    use core_memory::index::{self as ix, Query};
+    use core_memory::narrowed;
+    use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+    use core_pack::{BodyForm, Declaration, Version, put_together};
+    use core_register::Refusal;
+    use core_replica::CopyState;
+    use core_store::{Change, Indexed, KindDecl, Shape, Stamp, Store, WriteHandle};
+
+    const P: Purpose = Purpose::new("test.gate.view");
+    const NOTES: Name = Name::new("notes");
+    const NOTE: Name = Name::new("notes.note");
+
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+    fn world(s: &str) -> Place {
+        Place::whole_world(id(s))
+    }
+
+    fn tables() -> Arc<Tables> {
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let mut note = KindDecl::new(NOTE, core_memory::shapes::TABLE_RECORD, Shape::Record);
+        note.indexed = Indexed { words: true, vector: false, graph: false };
+        notes.kinds = vec![note];
+        Arc::new(put_together(&core, &[notes]).expect("the test build puts together"))
+    }
+
+    struct Vault {
+        store: Store,
+        write: WriteHandle,
+        tables: Arc<Tables>,
+    }
+
+    fn vault() -> Vault {
+        let tables = tables();
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("the kinds are set");
+        Vault { store, write, tables }
+    }
+
+    fn read(v: &Vault) -> ReadState {
+        ReadState {
+            snapshot: v.store.snapshot(),
+            folded: Folded::empty(),
+            tables: v.tables.clone(),
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState { storage: id("copy"), joined: true },
+            machine: id("this machine"),
+            times: Times { recording: Moment(100), authority: Moment(100) },
+        }
+    }
+
+    fn owner() -> Reader {
+        Reader::Everything { reader: id("owner"), at: Moment(100) }
+    }
+    /// A person who sees `places` for all time, up to `floor`.
+    fn person(name: &str, places: &[Place], floor: u8) -> Reader {
+        Reader::Value(ScopeValue {
+            reader: id(name),
+            at: Moment(100),
+            sights: places.iter().map(|p| Sight { place: *p, window: Window::ALWAYS, floor }).collect(),
+        })
+    }
+
+    fn view(v: &Vault, caller: Reader) -> NarrowedView {
+        NarrowedView::new(&read(v), BodyOf::Pack(NOTES), caller, Vec::new())
+    }
+
+    /// A note put as the notes pack's body puts it, through the view for `caller`, and applied.
+    fn put(v: &mut Vault, caller: Reader, place: Place, level: u8, text: &str, origin: &str) -> Result<RowKey, Refusal> {
+        let kind = v.tables.kinds.get(&NOTE).expect("the note kind is declared").clone();
+        let writer = caller.id();
+        let cx = WriteContext { writer: Writer { id: writer, class: WriterClass::Human }, at: Moment(50) };
+        let new = NewRecord {
+            place,
+            text: text.into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level,
+            written_from: Vec::new(),
+            origin: origin.as_bytes().to_vec(),
+        };
+        let (rid, batch) = core_memory::put_record(&view(v, caller), &kind, &cx, new)?;
+        let stamp = Stamp { who: writer, when: Moment(50), basis: id("receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(batch, &stamp))?;
+        Ok(RowKey::by_id(core_memory::shapes::TABLE_RECORD, rid.0))
+    }
+
+    fn search(view: &NarrowedView, words: &str) -> Vec<(RowKey, u32)> {
+        let query = Query { words: Some(words.into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 10 };
+        narrowed::plain_search(view, &query).into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect()
+    }
+
+    /// Every index row the view gives, by table, key and body: what a body can learn of the index.
+    fn index_given(view: &NarrowedView) -> Vec<(Name, Vec<u8>, Vec<u8>)> {
+        ix::INDEX_TABLES
+            .iter()
+            .flat_map(|t| view.scan(t, b"").into_iter().map(move |(k, row)| (t.clone(), k, row.body)))
+            .collect()
+    }
+
+    #[test]
+    fn a_packs_body_finds_its_row_by_words_through_the_view() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour lights at dusk", "n1").expect("the note lands");
+        let found = search(&view(&v, owner()), "harbour");
+        assert_eq!(found.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), vec![key.clone()]);
+        let ann = person("ann", &[world("a")], level::PRIVATE);
+        assert_eq!(search(&view(&v, ann), "harbour").len(), 1, "a person who sees the place finds it too");
+    }
+
+    #[test]
+    fn notes_21_a_second_and_third_note_at_one_place_and_level_land_through_the_view() {
+        let mut v = vault();
+        for (n, text) in ["first harbour", "second harbour", "third harbour"].iter().enumerate() {
+            put(&mut v, owner(), world("a"), level::PRIVATE, text, &format!("o{n}")).expect("each note of the Owner lands");
+        }
+        let ann = person("ann", &[world("a")], level::PRIVATE);
+        for (n, text) in ["ann's harbour", "ann's second harbour"].iter().enumerate() {
+            put(&mut v, ann.clone(), world("a"), level::PRIVATE, text, &format!("a{n}")).expect("each note of a person lands");
+        }
+        // Since Memory's fourth pass no shared count row is written: each row's own word document
+        // is its count, and a search sums the documents the reader may see.
+        let tables = std::collections::BTreeSet::from([core_memory::shapes::TABLE_RECORD]);
+        let documents: u64 = ix::counts_in(&v.store.snapshot(), &tables).iter().map(|c| c.documents).sum();
+        assert_eq!(documents, 5, "every note was counted once");
+        assert!(v.store.snapshot().scan(&ix::TABLE_COUNT, b"").is_empty(), "no shared count row");
+        assert_eq!(search(&view(&v, ann), "harbour").len(), 5);
+    }
+
+    #[test]
+    fn two_callers_who_see_different_places_each_land_two_notes() {
+        let mut v = vault();
+        let ann = person("ann", &[world("a")], level::PRIVATE);
+        let ben = person("ben", &[world("b")], level::PRIVATE);
+        put(&mut v, ann.clone(), world("a"), level::PRIVATE, "ann harbour one", "a1").expect("ann's first");
+        put(&mut v, ben.clone(), world("b"), level::PRIVATE, "ben harbour one", "b1").expect("ben's first");
+        put(&mut v, ann.clone(), world("a"), level::PRIVATE, "ann harbour two", "a2").expect("ann's second");
+        put(&mut v, ben.clone(), world("b"), level::PRIVATE, "ben harbour two", "b2").expect("ben's second");
+        assert_eq!(search(&view(&v, ann), "harbour").len(), 2, "ann finds only her place's notes");
+        assert_eq!(search(&view(&v, ben), "harbour").len(), 2, "ben finds only his");
+        assert_eq!(search(&view(&v, owner()), "harbour").len(), 4);
+    }
+
+    /// Two vaults, written alike, the second without the rows `ann` may not see (another world, and
+    /// her world at a level above her floor): through her view every index row, every hit and every
+    /// score is the same, bit for bit, so a row she may not see adds nothing to a hit, a count or a
+    /// score, and a count row she may not see cannot be told from an absent one.
+    #[test]
+    fn a_row_the_caller_may_not_see_adds_nothing_to_a_hit_a_count_or_a_score() {
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+        let shown = [("the harbour lights", "s1"), ("harbour cranes and harbour gulls", "s2"), ("a quiet street", "s3")];
+        let mut with = vault();
+        let mut without = vault();
+        for v in [&mut with, &mut without] {
+            for (text, origin) in shown {
+                put(v, owner(), world("a"), level::PRIVATE, text, origin).expect("a row ann sees");
+            }
+        }
+        let other = put(&mut with, owner(), world("b"), level::PRIVATE, "harbour of another world", "h1").expect("another world");
+        put(&mut with, owner(), world("a"), level::RESTRICTED, "harbour above her floor", "h2").expect("above her floor");
+        put(&mut with, owner(), world("a"), level::RESTRICTED, "a second harbour above her floor", "h3").expect("a second one");
+
+        let (seen_with, seen_without) = (view(&with, ann()), view(&without, ann()));
+        assert_eq!(search(&seen_with, "harbour"), search(&seen_without, "harbour"), "hits and scores, bit for bit");
+        assert_eq!(search(&seen_with, "harbour street"), search(&seen_without, "harbour street"));
+        assert_eq!(index_given(&seen_with), index_given(&seen_without), "every index row she is given, counts included");
+        // No shared count row exists any more (Memory's fourth pass), so there is no count that
+        // could read as absent or tell of a hidden row: the comparisons above are the whole proof.
+        assert!(with.store.snapshot().scan(&ix::TABLE_COUNT, b"").is_empty(), "no shared count row");
+        assert_eq!(search(&view(&with, owner()), "harbour").len(), 5, "the Owner counts every row");
+        assert!(search(&view(&with, owner()), "harbour").iter().any(|(k, _)| *k == other));
+    }
+
+    #[test]
+    fn a_body_cannot_read_an_index_row_of_a_place_it_may_not_see() {
+        let mut v = vault();
+        let hidden = put(&mut v, owner(), world("b"), level::PRIVATE, "harbour of world b", "b1").expect("world b");
+        put(&mut v, owner(), world("a"), level::PRIVATE, "harbour of world a", "a1").expect("world a");
+        let ann = view(&v, person("ann", &[world("a")], level::PRIVATE));
+        let encoded = ix::encode_row_key(&hidden);
+        assert_eq!(ann.get(&ix::posting_key(&ix::term_id("harbour"), &encoded)), None, "no posting of it");
+        assert_eq!(ann.get(&RowKey::new(ix::TABLE_ROW, encoded.clone())), None, "no list of its entries");
+        assert!(ann.get(&hidden).is_none(), "nor the row");
+        for (table, key, _) in index_given(&ann) {
+            assert!(!key.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{table} gave an entry of the hidden row");
+        }
+        let given = index_given(&ann);
+        assert!(given.iter().any(|(t, _, _)| *t == ix::TABLE_DOCUMENT), "her own rows' word documents (their counts) are given");
+        assert!(ann.served().iter().all(|s| s.place.world == id("a")), "everything served sits in her world");
+        let owner_view = view(&v, owner());
+        assert!(owner_view.get(&ix::posting_key(&ix::term_id("harbour"), &encoded)).is_some(), "the Owner is given it");
+    }
+}

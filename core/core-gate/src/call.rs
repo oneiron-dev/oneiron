@@ -1,0 +1,837 @@
+//! G6-call: `Gate::call` (step 2, 4.4 `call`; step 3, 1.17): the life of one act from "called"
+//! to refused, held, applied, or intent written.
+//!
+//! SEAM (keep the names and signatures): [`Gate::call`], [`run`], [`resume_held`],
+//! [`drop_held`].
+//!
+//! The order `run` keeps (`NOTES-G6-CALL.md` sets it beside the design's order, with why):
+//! 1. the verb in the table of verbs, then the caller proved against a challenge made for this
+//!    call ([`Gate::challenge_for`]); a refusal here writes nothing (no proved actor to name);
+//! 2. the repeat (GA-3), after the proof: the digest of a request names the proved actor;
+//! 3. the judgement, G3's steps in G3's order but Check-in's: the copy (GA-10), the frame, the
+//!    power, the Settings, the readers, the audience; then the hooks before the verb (a rewrite is
+//!    judged again); then Check-in (GA-8: a read never waits) and Line;
+//! 4. a wait: ONE commit of the held act and its ask ([`held`]);
+//! 5. money: the hold in a commit of its own before the act's;
+//! 6. the body, with no lock held: a core verb with [`CoreFacts`]; a pack's body through the
+//!    narrowed view with [`nested::GateCalls`] as its `CoreCalls`; the verbs whose step needs the
+//!    Gate's hands are routed by [`hands`];
+//! 7. after the body: the batch checked, the audience bound, the hooks after the verb, the drafts
+//!    signed ([`sign`], each by the key its kind names);
+//! 8. the write: judged again on the newest state (GA-2), the rows read pinned, one commit, whose
+//!    door folds the signed acts as one run and refuses the whole plan when one does not count; a
+//!    paid act whose effect is inside the Store settles its hold in that commit (LN-3); a stale
+//!    batch is followed by a commit of the refusal's receipt alone (GA-6);
+//! 9. after the commit: the folded state made again from rows in a vault with no root; the tables
+//!    built again when the catalogue changed.
+//!
+//! For the builders of `tick` and `effect`: [`run`] (a due job: `Origin::Job`), [`resume_held`]
+//! and [`drop_held`] (from Check-in's `checkin.settled` marker; [`resume_held_clearing`] and
+//! [`drop_held_clearing`] clear that marker in the act's own commit), [`held::HeldAct`],
+//! [`held::held_key`], [`held::read_held`], [`words()`] and [`purposes`] (for `tables.rs`).
+//!
+//! The joins of wave 5 (`NOTES-J1.md`): the 15 verbs that need the Gate's hands run through
+//! [`hands`]; an act whose body collected outside requests commits them with
+//! `effect::journal_with` and ends "intent written" (`CallAnswer::Done` with that receipt end:
+//! the fixed `CallAnswer` has no variant for it); a due job enters [`run`] as `Origin::Job`, its
+//! verb the job's own name, its actor the pack under its own Grant.
+
+mod hands;
+mod held;
+mod hooks;
+pub(crate) mod invitee;
+mod nested;
+mod sign;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_joins;
+
+pub use hands::HandedValue;
+pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
+
+use crate::commit::{self, KeptCall};
+use crate::judge::{self, Judged, Money, ProvedActor, Waits};
+use crate::effect::{Carried, CarriedRow, JournalFacts};
+use crate::life::{ActMove, ActState, GATE_LIFE};
+use crate::types::{
+    ActHeader, CallAnswer, CallId, CallReq, CommitDone, CommitPlan, CoreFacts, HeldId, Origin, ReadState, Receipt, ReceiptEnd,
+    Times,
+};
+use crate::verbs::{VerbBody, VerbRow};
+use crate::Gate;
+use core_checkin::port::{DecisionModel, sureness_question};
+use core_checkin::{GoBasis, Here};
+use core_fingerprint::Id;
+use core_grant::{Allowed, Holder, HolderKind};
+use core_line::{HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
+use core_machine::MachineId;
+use core_people::Challenge;
+use core_register::{Name, Refusal};
+use core_scope::Place;
+use core_setting::SettingPlace;
+use core_store::{Batch, Expected, Marker, RowKey, View};
+use core_vault::SignedAct;
+
+/// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
+pub mod words {
+    use core_register::Name;
+    /// The inner act of a body's call waits for an ask: the body cannot have its answer now.
+    pub const NESTED_ACT_HELD: Name = Name::new("gate.nested_act_held");
+    /// A body's call of another verb would pass the bound on calls inside calls.
+    pub const NESTED_TOO_DEEP: Name = Name::new("gate.nested_too_deep");
+    /// The Gate's step for a verb that needs its hands (a keystore, a ticket, a whole view, a
+    /// signed act first) is not built for this verb; the reason names what is missing.
+    pub const HANDS_NOT_BUILT: Name = Name::new("gate.hands_not_built");
+    /// A secret's value travels in the input; an act that carries one is never held (verbs-b-14).
+    pub const VALUE_NEVER_HELD: Name = Name::new("gate.value_never_held");
+    /// A due job's firing is judged as the pack's verb of the job's name, and there is none.
+    pub const JOB_NOT_A_VERB: Name = Name::new("gate.job_not_a_verb");
+    /// A due job names a pack that does not declare it, or a verb of another pack.
+    pub const JOB_NOT_THE_PACKS: Name = Name::new("gate.job_not_the_packs");
+    /// A hook before the verb said to skip it; the caller gets its reason.
+    pub const SKIPPED_BY_HOOK: Name = Name::new("gate.skipped_by_hook");
+    /// The key of a call names a receipt this machine does not hold.
+    pub const KEPT_RECEIPT_MISSING: Name = Name::new("gate.kept_receipt_missing");
+
+    pub fn words() -> Vec<Name> {
+        vec![
+            NESTED_ACT_HELD,
+            NESTED_TOO_DEEP,
+            HANDS_NOT_BUILT,
+            VALUE_NEVER_HELD,
+            JOB_NOT_A_VERB,
+            JOB_NOT_THE_PACKS,
+            SKIPPED_BY_HOOK,
+            KEPT_RECEIPT_MISSING,
+        ]
+    }
+}
+
+/// The words of this module, for `tables::gate_word_lists` (see `NOTES-J1.md`, "For the owners").
+#[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"))]
+pub(crate) fn words() -> Vec<Name> {
+    words::words()
+}
+
+/// The purposes this module makes ids under. `call` makes ids only under purposes declared
+/// elsewhere (`CallId`'s for a nested call, G3's for a pack's holder and an effect, G5's for a
+/// request); none of its own.
+#[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"))]
+pub(crate) fn purposes() -> Vec<core_fingerprint::Purpose> {
+    Vec::new()
+}
+
+impl Gate {
+    /// One call of a verb by a host, for a person or a machine.
+    ///
+    /// A host names a core verb's input and output forms by their Rust types in
+    /// `core_body::part_a::<notion>` and `core_body::part_b::<notion>`; the declaration carries only
+    /// the form's name (`VerbDecl::input`, here `people.invite_args`), so the host must know which
+    /// type that name stands for.
+    ///
+    /// ```
+    /// use core_gate::core_body::part_b::people::{InviteArgs, Invited, INVITE};
+    /// use core_gate::open::{OpenArgs, Start, StoreAt};
+    /// use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Times};
+    ///
+    /// let times = Times { recording: core_scope::Moment(1_000), authority: core_scope::Moment(1_000) };
+    /// let mut gate = Gate::open(OpenArgs {
+    ///     store: StoreAt::InMemory,
+    ///     keystore: core_secret::Keystore::in_memory(),
+    ///     compiled: Vec::new(),
+    ///     bodies: Vec::new(),
+    ///     ports: Ports::default(),
+    ///     start: Start::OwnersKey,
+    ///     first_person: "Ann".into(),
+    ///     times,
+    /// })
+    /// .expect("a vault of start A");
+    /// let call = CallId::of(&[b"the host's first invite"]);
+    /// let presented = gate.present_signing_key(call, times).expect("the owner's key is on this machine");
+    /// let args = InviteArgs { kind: core_people::PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: false };
+    /// let input = core_pack::ActInput { args: postcard::to_allocvec(&args).unwrap(), ..Default::default() }.encode();
+    /// let req = CallReq { call, verb: INVITE, input, presented, for_whom: None, place: core_vault::log::log_place() };
+    /// match gate.call(req, times) {
+    ///     CallAnswer::Done { output, .. } => {
+    ///         let invited: Invited = postcard::from_bytes(&output).unwrap();
+    ///         assert_ne!(invited.person.0, invited.invitation.0);
+    ///     }
+    ///     other => panic!("the Owner invites: {other:?}"),
+    /// }
+    /// ```
+    // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
+    pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
+        run(self, req, Origin::Host, times)
+    }
+
+    /// The proof the key this machine signs with gives for the call `call` at `times`: its
+    /// signature over [`Gate::challenge_for`] under People's caller-proof purpose. In start A that
+    /// key is the owner's, made by `open` inside the keystore the host handed over. `None` when this
+    /// machine keeps no signing key (start C).
+    // TRIAL[gate-j1-12]: `open` makes the owner's key inside the keystore the host hands over and gives neither its handle nor a signing back, so a host outside the crate could prove nobody in a vault of start A; built: the Gate signs its own challenge with the key it signs with, for the host that holds it.
+    pub fn present_signing_key(&self, call: CallId, times: Times) -> Option<core_people::Presented> {
+        let key = self.signing_key?;
+        let public = self.keystore.public(&key)?;
+        let message = self.challenge_for(call, times).message();
+        let signature = self.keystore.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message)?;
+        Some(core_people::Presented::Key { key: public, signature })
+    }
+
+    /// The challenge a caller's key signs for the call `call` at `times` (People: "the challenge of
+    /// a proof is the Gate's"). A host asks for it, has the key sign `challenge.message()` under
+    /// People's caller-proof purpose, and sends the call.
+    // TRIAL[gate-g6-1]: the fixed `CallReq` carries no challenge and the Gate keeps no state between a host's two steps, so the challenge is made from what both know: the vault, this machine, the call's id (the nonce) and the authority moment; a replayed proof is stopped by GA-3 (the same id gives the first answer), not by a fresh nonce.
+    pub fn challenge_for(&self, call: CallId, times: Times) -> Challenge {
+        let stored = call.0.to_stored();
+        let mut nonce = [0u8; 32];
+        nonce.copy_from_slice(&stored[1..]);
+        Challenge { vault: self.folded.vault.vault(), machine: self.machine, nonce, at: times.authority }
+    }
+}
+
+/// An act on its way through `run`: what was proved and what the judgement is made from.
+pub(crate) struct Flight {
+    pub(crate) call: CallId,
+    pub(crate) row: VerbRow,
+    pub(crate) origin: Origin,
+    pub(crate) actor: ProvedActor,
+    /// The digest of the request as it was called (GA-3); a hook's rewrite does not change it.
+    pub(crate) request: Id,
+    /// The input bytes the body will run with (the host's, or a hook's rewrite).
+    pub(crate) input: Vec<u8>,
+    /// The place the call was made at.
+    pub(crate) place: Place,
+    pub(crate) for_whom: Option<Holder>,
+    /// A held act that is resumed: its row as read and the row's version.
+    pub(crate) resumed: Option<(HeldAct, Id)>,
+    /// The hold on a line this act took before its commit.
+    pub(crate) hold: Option<HoldId>,
+    /// The markers the commit that ends this act clears (a resumed act's `checkin.settled`).
+    pub(crate) clear: Vec<Marker>,
+}
+
+impl Flight {
+    fn as_request(&self) -> CallReq {
+        CallReq {
+            call: self.call,
+            verb: self.row.entry.decl.name.clone(),
+            input: self.input.clone(),
+            presented: core_people::Presented::OneMachine,
+            for_whom: self.for_whom,
+            place: self.place,
+        }
+    }
+
+    fn header(&self, place: Place, under: Vec<Id>) -> ActHeader {
+        let actor = self.actor.holder();
+        ActHeader {
+            call: self.call,
+            verb: self.row.entry.decl.name.clone(),
+            actor,
+            for_whom: self.for_whom.unwrap_or(actor),
+            place,
+            under,
+            origin: self.origin.clone(),
+        }
+    }
+}
+
+/// Where in the life of the act a refusal comes, for the move it passes in `GATE_LIFE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// "called: prove and judge", or a resumed act that the vault no longer allows.
+    Judging,
+    /// The body refused, or what it answered failed the checks after it.
+    Body,
+    /// The write: the power ended (GA-2) or the batch is stale (GA-6).
+    Write,
+}
+
+/// One act, whoever started it: a host's call, a due job (`Origin::Job`, from `tick`), a call of
+/// one pack's body into another pack's verb (`Origin::Nested`).
+pub(crate) fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
+    if let Origin::HeldResume(held) = origin {
+        return resume_held(gate, held, times);
+    }
+    match admit(gate, req, origin, times) {
+        Ok(flight) => go_on(gate, flight, times),
+        Err(answer) => answer,
+    }
+}
+
+/// A refusal that writes nothing: no proved actor to name, or nothing changed (GA-3).
+fn unstored(refusal: Refusal) -> CallAnswer {
+    CallAnswer::Refused { refusal, receipt: None }
+}
+
+/// The verb, the proof, the repeat. An `Err` is the whole answer.
+fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<Flight, CallAnswer> {
+    let read = gate.read_state(times);
+    if let Origin::Job { job, .. } = &origin {
+        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
+        req.verb = job.clone();
+    }
+    let Some(row) = read.verbs.get(&req.verb).cloned() else {
+        if let Origin::Job { pack, job, .. } = &origin {
+            return Err(unstored(job_not_a_verb(pack, job)));
+        }
+        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("no verb {} is in the table of verbs", req.verb))));
+    };
+    if let Origin::Job { pack, job, .. } = &origin {
+        job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
+    }
+    let challenge = gate.challenge_for(req.call, times);
+    let actor = match &origin {
+        // The core's own job acts as this machine (tick-2); the core declares no job that is a
+        // verb today, so this is reached by no job `tick` fires.
+        Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
+        // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
+        _ => judge::prove_actor(&read, &req, &origin, &challenge).map_err(unstored)?,
+    };
+    let request = commit::request_digest(&req, &actor.holder());
+    if let Some(kept) = commit::find_call(&read.snapshot, &req.call) {
+        return Err(repeat(&read, &kept, request));
+    }
+    Ok(Flight {
+        call: req.call,
+        row,
+        origin,
+        actor,
+        request,
+        input: req.input,
+        place: req.place,
+        for_whom: req.for_whom,
+        resumed: None,
+        hold: None,
+        clear: Vec::new(),
+    })
+}
+
+/// A job whose name is no verb of its pack.
+// TRIAL[gate-j1-1]: a `JobDecl` names no power, no class, no effects and no input form, so a firing cannot be judged by the job alone; built: the job is judged and run as the verb of the same name its pack declares (Muse C.3 step 6, "call for the job verb"), and a job with no such verb is refused.
+fn job_not_a_verb(pack: &Name, job: &Name) -> Refusal {
+    Refusal::new(
+        words::JOB_NOT_A_VERB,
+        format!("the job {job} of {pack} is judged as the pack's verb of the same name, and the table of verbs holds none (a job declares no power, class or effect of its own)"),
+    )
+}
+
+/// A due job is the named pack's own: it declares the job, and the verb of that name is its.
+fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) -> Result<(), Refusal> {
+    let declared = read.tables.jobs.declared(job).is_some_and(|d| &d.owner == pack);
+    if !declared || &row.owner != pack {
+        return Err(Refusal::new(words::JOB_NOT_THE_PACKS, format!("{pack} does not declare both a job and a verb named {job}")));
+    }
+    Ok(())
+}
+
+/// GA-3: the same request again gives the first answer and writes nothing (a held act or an
+/// intent gives its stage); the same id with another request is refused. A refusal is never kept,
+/// so a refused request finds no key and runs again.
+// CHOICE[C33]: a repeat of an applied act gets its first answer; a refusal is not kept as an answer.
+fn repeat(read: &ReadState, kept: &KeptCall, request: Id) -> CallAnswer {
+    if kept.request != request {
+        return unstored(Refusal::new(crate::words::CALL_ID_REUSED, "the call id was used for another request"));
+    }
+    let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
+        return unstored(Refusal::new(words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine"));
+    };
+    match kept.end {
+        ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt },
+        // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat.
+        _ => CallAnswer::Done { output: kept.answer.clone().unwrap_or_default(), receipt },
+    }
+}
+
+/// The judgement of one act after its proof: G3's steps (a), (c) to (i) in G3's order, with the
+/// hooks' place left between the audience and Check-in. `decide_wait` is false for a resumed act:
+/// its wait was settled by the ask it is resumed on.
+pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wait: bool) -> Result<Judged, Refusal> {
+    let verb = f.row.entry.decl.clone();
+    judge::copy_may_act(read, &verb)?;
+    let input = judge::read_input(&verb, &f.as_request())?;
+    let power = judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?;
+    let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
+    let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
+    let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
+    let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).collect();
+    // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
+    let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
+    let wait = if !verb.is_write() {
+        // GA-8: a read never waits; Check-in is not asked.
+        Waits::Go(GoBasis::Read)
+    } else if decide_wait {
+        let facts = judge::wait_facts(read, f.call, &verb, &f.input, &f.actor, &power);
+        let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
+        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+        judge::does_it_wait(read, &facts, &power, answer.as_ref())?
+    } else {
+        // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
+        Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
+    };
+    let money = judge::money(read, &verb, &input, &power)?;
+    Ok(Judged {
+        call: f.call,
+        verb,
+        owner: f.row.owner.clone(),
+        actor: f.actor.clone(),
+        for_whom,
+        input,
+        power,
+        settings,
+        readers,
+        audience,
+        wait,
+        money,
+        times: read.times,
+        seq: read.snapshot.seq(),
+    })
+}
+
+/// From the judgement to the end: hooks, the wait, the hold, the body, the write.
+fn go_on(gate: &mut Gate, mut f: Flight, times: Times) -> CallAnswer {
+    let read = gate.read_state(times);
+    let mut judged = match judge_flight(gate, &read, &f, f.resumed.is_none()) {
+        Ok(j) => j,
+        Err(r) => {
+            let stage = if f.resumed.is_some() { Stage::Write } else { Stage::Judging };
+            return refuse(gate, &f, None, r, stage, times);
+        }
+    };
+    let mut notes = Vec::new();
+    if f.resumed.is_none() {
+        // The hooks ran before the act was held; a resumed act runs the frozen (rewritten) input.
+        if let Err(r) = hooks::before(gate, &read, &mut f, &mut judged, &mut notes) {
+            return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+        }
+        if let Waits::Ask { plan, ladder } = &judged.wait {
+            if let VerbBody::Core(_) = &f.row.body
+                && hands::route_of(&judged.verb.name, read.folded.rooted).is_some_and(hands::carries_a_value)
+            {
+                let r = Refusal::new(words::VALUE_NEVER_HELD, format!("{} carries a secret's value in its input and would wait for an ask; it is never held", judged.verb.name));
+                return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+            }
+            return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
+        }
+    } else if let Some((held, _)) = &f.resumed {
+        // GA-4: only for the exact effect that was asked about.
+        let effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
+        if effect != held.effect {
+            let r = Refusal::new(core_checkin::words::OTHER_EFFECT, "the held act's frozen input is not the effect that was asked about");
+            return refuse(gate, &f, Some(&judged), r, Stage::Write, times);
+        }
+    }
+    if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {
+        return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+    }
+    if f.resumed.is_none()
+        && let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Go)
+    {
+        return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+    }
+    let out = match run_body(gate, &f, &judged, times) {
+        Ok(out) => out,
+        Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
+    };
+    write(gate, &f, &judged, out, notes, times)
+}
+
+/// Where and when a move of Check-in is made.
+fn here(gate: &Gate, times: Times) -> Here {
+    Here { machine: gate.machine, copy: gate.copy.storage, now: times.authority }
+}
+
+/// Line: when the judged money says a hold is needed, the hold is committed BEFORE the act's own
+/// commit, by the line's issuer (Line's notes, C37).
+// CHOICE[C37]: one hold per act, written before the act.
+fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<(), Refusal> {
+    let Money::Hold { line, amount, unit, cap, maximum, .. } = &judged.money else { return Ok(()) };
+    let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
+    let request = HoldRequest {
+        line: line.line,
+        amount: *amount,
+        unit: Unit::new(line.unit.class, unit.clone()),
+        held_for: HeldFor::Act(f.call.0),
+    };
+    match core_line::hold(&read.snapshot, &here, &request, cap.clone(), maximum.as_ref())? {
+        HoldAnswer::Exists(h) => {
+            f.hold = Some(h.hold);
+            Ok(())
+        }
+        // TRIAL[gate-g6-4]: passing the hold to the issuer on another machine (the path between machines) is not built; refused with Line's word.
+        HoldAnswer::AskIssuer(r) => Err(core_line::issuer_unreachable(&r)),
+        HoldAnswer::Held { batch, hold } => {
+            // TRIAL[gate-g6-5]: `ReceiptEnd` has no end for "a hold before the act"; its commit leaves a receipt ending "applied" under the act's call, whose `changed` names the hold's rows.
+            let plan = CommitPlan {
+                header: f.header(judged.input.place, judged.under()),
+                end: ReceiptEnd::Applied,
+                word: None,
+                batch,
+                arrived: Vec::new(),
+                acts: Vec::new(),
+                clear: Vec::new(),
+                keep_answer: None,
+            };
+            commit::commit_at(gate, plan, times)?;
+            f.hold = Some(hold.hold);
+            Ok(())
+        }
+    }
+}
+
+/// What a body answered, with what the Gate made of it.
+pub(crate) struct BodyOut {
+    output: Vec<u8>,
+    batch: Batch,
+    /// The core verb's drafts, signed in order, each chained to the one before.
+    acts: Vec<SignedAct>,
+    /// The outside requests a pack's body collected through `call_port`, or the Gate's step of a
+    /// core verb made (a secret's use).
+    outside: Vec<crate::effect::OutsideRequest>,
+    shown: Vec<core_scope::audience::Shown>,
+    /// What the Gate does once the commit landed (a ticket spent against its proof).
+    after: hands::After,
+}
+
+/// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
+/// that a pack's body can enter `call` again through its `CoreCalls`.
+fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<BodyOut, Refusal> {
+    let read = gate.read_state(times);
+    let view = judged.view(&read);
+    let cx = judged.context();
+    let verb = &judged.verb.name;
+    match &f.row.body {
+        // TRIAL[gate-g6-6]: DESIGN.md 4.3 item 12 passes a verb whose body is not here to a machine that has it; passing on is not built, so it is reported as not available here.
+        VerbBody::NotHere => Err(Refusal::new(
+            crate::words::NOT_AVAILABLE_HERE,
+            format!("the body of {verb} is not on this machine; passing the act to a machine that has it is not built"),
+        )),
+        VerbBody::Core(body) => {
+            if let Some(route) = hands::route_of(verb, read.folded.rooted) {
+                return hands::run(gate, route, *body, &read, judged, f, times);
+            }
+            let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
+            let answer = body(&cx, &view, &f.input, &facts)?;
+            let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), after: hands::After::Nothing })
+        }
+        VerbBody::Pack(body) => {
+            let body = body.clone();
+            // The limits of the first caller and of every pack on the way travel with the call (A16).
+            let mut chain = judged.power.holders.clone();
+            let this_pack = judge::pack_holder(&judged.owner);
+            if !chain.contains(&this_pack) {
+                chain.push(this_pack);
+            }
+            let calls = nested::GateCalls::new(gate, f.call, chain, f.for_whom, f.place, times);
+            let answer = body.call(verb, &cx, &view, &f.input, &calls);
+            let outside = calls.finish();
+            let answer = answer?;
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), after: hands::After::Nothing })
+        }
+    }
+}
+
+/// The rows the judgement read, pinned as expectations of the write (GA-2, the part the Store
+/// can check under its lock): the rows of the Grants the act runs under and the role table's rows.
+fn pins(read: &ReadState, allowed: &Allowed) -> Batch {
+    let mut batch = Batch::new();
+    for grant in allowed.under.iter().filter_map(|u| u.basis.grant()) {
+        let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, grant.0);
+        if let Some(row) = read.snapshot.get(&key) {
+            batch = batch.expect(key, Expected::Version(row.version()));
+        }
+    }
+    let role = core_grant::KEY_ROLE_TABLE;
+    for key in [core_setting::default_row_key(&role), core_setting::value_row_key(&role, &SettingPlace::Vault)] {
+        let is = read.snapshot.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        batch = batch.expect(key, is);
+    }
+    batch
+}
+
+/// After the body: the checks, the judgement again on the newest state, the plan, one commit.
+fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: Vec<String>, times: Times) -> CallAnswer {
+    let place = judged.input.place;
+    // The check reads the store too (join C): the kind of a row that is already there, so that a
+    // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
+    let seen = gate.store.snapshot();
+    if let Err(r) = commit::check_side_rows_over(&seen, &judged.owner, &judged.verb, &out.batch, &gate.tables) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    if !judged.verb.is_write() && !out.outside.is_empty() {
+        let r = Refusal::new(crate::words::READ_WROTE, format!("the read {} asked for a request that leaves the vault", judged.verb.name));
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
+    if let Err(r) = judged.audience.bind(&out.shown, times.authority) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    let output = match hooks::after(gate, judged, &f.input, out.output, &mut notes) {
+        Ok(output) => output,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
+    // TRIAL[gate-g6-7]: neither the fixed `Receipt` nor `CallAnswer` has a field for a note or an annotation, so what the hooks added is not kept.
+    drop(notes);
+
+    // GA-2: a NEW read state, judged again; nothing can land between it and the commit, because
+    // every entry holds `&mut Gate` and the commit door is the one writer.
+    let read = gate.read_state(times);
+    let allowed = match judge::judge_again(&read, judged) {
+        Ok(a) => a,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
+    let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
+    let mut batch = out.batch.and(pins(&read, &allowed));
+    if let Some((held, version)) = &f.resumed {
+        let key = held_key(&held.id);
+        let here = here(gate, times);
+        // CHOICE[C28]: only the Gate spends a settled answer and keeps the held act.
+        // CHOICE[C29]: for an effect that leaves the Store the answer is bound in the commit of the intent, and spent with the outcome.
+        // GA-4, GA-9: the answer is spent in this commit, expecting the ask exactly as read; the
+        // held row goes with it. Of two resumes, one lands. For an effect that leaves the Store,
+        // `effect::journal_with` binds it (under `Origin::HeldResume`) and the outcome spends it.
+        if out.outside.is_empty() {
+            match core_checkin::spend(&read.snapshot, held.ask, held.id.0, held.effect, &here) {
+                Ok(b) => batch = batch.and(b),
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+            }
+        }
+        batch = batch.expect(key.clone(), Expected::Version(*version)).delete(key);
+    }
+    // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
+    // so its hold is settled in it (Line: "settle in the commit of the outcome"); an effect that
+    // leaves has its hold settled with the outcome the journal records.
+    if out.outside.is_empty()
+        && let Some(hold) = &f.hold
+    {
+        let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
+        match core_line::settle(&read.snapshot, &here, hold, None) {
+            Ok(b) => batch = batch.and(b),
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+        }
+    }
+    let header = f.header(place, under);
+    let (end, from, by, to) = if out.outside.is_empty() {
+        (ReceiptEnd::Applied, ActState::Go, ActMove::ApplyBatch, ActState::Applied)
+    } else {
+        // The seam's header names where the act came from: a resumed act is journalled under
+        // `Origin::HeldResume`, the one origin `journal_with` binds a held act's answer for.
+        // TRIAL[gate-j1-2]: G6-call bound a resumed act's answer itself and froze the act's first origin, while G7-effect binds it only for `Origin::HeldResume`: both readings bind; the design (C29, step 3 1.17 "bind and journal") gives the bind to the journal step, so `call` hands that origin and binds nothing itself; a resumed nested act's intent then names no outer act.
+        let journal_header = match &f.resumed {
+            Some((held, _)) => ActHeader { origin: Origin::HeldResume(held.id), ..header.clone() },
+            None => header.clone(),
+        };
+        let carried = judged.audience.route.clone().map(|route| Carried { route, rows: out.shown.iter().map(CarriedRow::from_shown).collect() });
+        let facts = JournalFacts { idempotent_outside: Some(judged.verb.idempotent_outside), carried };
+        match crate::effect::journal_with(&read.snapshot, &journal_header, &out.outside, f.hold, &facts, times) {
+            Ok(b) => batch = batch.and(b),
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+        }
+        (ReceiptEnd::IntentWritten, ActState::Go, ActMove::BindAndJournal, ActState::IntentWritten)
+    };
+    if let Err(r) = GATE_LIFE.go(from, by, to) {
+        return refuse(gate, f, Some(judged), r, Stage::Write, times);
+    }
+    // An archive or an image is not kept as the act's answer (C74: a repeat gives nothing); a
+    // lend's or a reveal's kept answer is the body's own, without the bytes.
+    // A read applies nothing, so it has no key of a call (GA-3 keeps the first answer of an act that
+    // was applied; DESIGN.md 5 lists "a plain read" among the kinds that leave none): no row of
+    // `gate.call` keeps what it showed, and a repeat reads again. A read resumed from "held" ends its
+    // open key with no answer.
+    // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; it still leaves a receipt (the core does not yet list the kinds that leave none).
+    let read_only = matches!(judged.verb.access, core_pack::Access::Read);
+    let keep_answer = match &out.after {
+        hands::After::ForHost(_) => None,
+        _ if read_only => None,
+        _ => (!judged.verb.answer_not_kept).then(|| output.clone()),
+    };
+    let after = out.after;
+    let plan = CommitPlan { header, end, word: None, batch, arrived: Vec::new(), acts: out.acts, clear: f.clear.clone(), keep_answer };
+    let committed = if read_only && f.resumed.is_none() {
+        commit::commit_at(gate, plan.clone(), times)
+    } else {
+        commit::commit_call_at(gate, plan.clone(), times, f.request)
+    };
+    match committed {
+        Ok(done) => {
+            after_commit(gate, &done, times);
+            // SE-7, SE-1: a ticket is spent only now, against the proof of this commit.
+            match hands::after_commit(gate, after, output) {
+                Ok(output) => CallAnswer::Done { output, receipt: done.receipt },
+                // The act stands; its bytes did not leave (an open lend ends at its cutoff).
+                Err(refusal) => CallAnswer::Refused { refusal, receipt: Some(done.receipt) },
+            }
+        }
+        Err(r) if r.word == crate::words::STALE => stale(gate, f, &plan, r, times),
+        Err(r) => refuse(gate, f, Some(judged), r, Stage::Write, times),
+    }
+}
+
+/// GA-6: the stale plan landed nothing; a second, small commit leaves the refusal's receipt. The
+/// caller may call again (a refusal is not kept as the act's answer).
+fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times: Times) -> CallAnswer {
+    let refusal = Refusal::new(crate::words::STALE, format!("the vault changed under the act; call it again ({})", refusal.why));
+    let receipt = match commit::receipt_only(plan, crate::words::STALE) {
+        Ok(mut only) => {
+            only.batch = give_back(gate, f, times);
+            only.clear = f.clear.clone();
+            land_refusal(gate, f, only, times)
+        }
+        Err(_) => None,
+    };
+    CallAnswer::Refused { refusal, receipt }
+}
+
+/// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
+/// of the hold given back). It is not kept as the act's answer. A resumed act stays held.
+fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
+    let moved = match stage {
+        Stage::Judging if f.resumed.is_none() => GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Refused),
+        // TRIAL[gate-g6-8]: step 3's table has no row from "go" to "refused" for a body that refuses or answers a batch that fails the checks; such a refusal is written with no move of the table.
+        Stage::Judging | Stage::Body => Ok(ActState::Refused),
+        // The power that ended between the call and the write (GA-2) is the vault changing under
+        // the act, as a stale batch is: the rows "apply: stale" and "stale: refuse".
+        Stage::Write => GATE_LIFE
+            .go(ActState::Go, ActMove::ApplyBatch, ActState::Stale)
+            .and_then(|_| GATE_LIFE.go(ActState::Stale, ActMove::RefuseStale, ActState::Refused)),
+    };
+    if let Err(r) = moved {
+        return unstored(r);
+    }
+    let place = judged.map_or(f.place, |j| j.input.place);
+    let under = judged.map(Judged::under).unwrap_or_default();
+    let plan = CommitPlan {
+        header: f.header(place, under),
+        end: ReceiptEnd::Refused,
+        word: Some(refusal.word.clone()),
+        batch: give_back(gate, f, times),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        // A resumed act refused with a receipt is over: its settled marker goes with the receipt.
+        clear: f.clear.clone(),
+        keep_answer: None,
+    };
+    let receipt = land_refusal(gate, f, plan, times);
+    CallAnswer::Refused { refusal, receipt }
+}
+
+/// The hold of a refused act, given back in the refusal's commit (the effect is known not to have
+/// happened). A hold that cannot be given back stays held; Line's `tick` settles it late.
+fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
+    let Some(hold) = f.hold else { return Batch::new() };
+    let read = gate.read_state(times);
+    let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
+    core_line::give_back(&read.snapshot, &here, &hold, NotHappened::RefusedBeforeSent).unwrap_or_default()
+}
+
+/// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
+/// same request ends with it); a resumed act without, so its key stays "held" with its held row.
+fn land_refusal(gate: &mut Gate, f: &Flight, plan: CommitPlan, times: Times) -> Option<Receipt> {
+    let landed = if f.resumed.is_some() { commit::commit_at(gate, plan, times) } else { commit::commit_call_at(gate, plan, times, f.request) };
+    landed.ok().map(|done| done.receipt)
+}
+
+/// After the commit landed: with no root, the folded state is made again from the rows (they ARE
+/// the state); when the catalogue changed, the tables are built again.
+fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
+    let changed = |prefix: &Name| done.receipt.changed.iter().any(|k| k.table.is_under(prefix));
+    // TRIAL[gate-g6-9]: with no root the parts are made from rows, and the commit door moves the folded state only through signed acts; so after a commit that touched a part's rows the Gate makes every part again from rows (a scan of Memory's entities, Grant's, Setting's tables).
+    let parts = [Name::new("grant"), Name::new("setting"), Name::new("machine"), core_memory::TABLE_ENTITY];
+    if !gate.folded.rooted && parts.iter().any(changed) {
+        let read = gate.read_state(times);
+        let cx = crate::folded::FoldContext::of(&read);
+        if let Ok(next) = crate::folded::Folded::from_rows(&read.snapshot, &cx) {
+            gate.folded = next;
+        }
+    }
+    if changed(&core_pack::TABLE_CATALOGUE) {
+        // A stub in this copy (`gate.not_built`): ignored, as the brief says.
+        let _ = crate::open::rebuild_tables(gate, times);
+    }
+}
+
+/// A held act whose ask settled with a go: the act goes on from "go" (GA-4: admitted at most
+/// once, for the exact effect that was asked about; the answer is spent in the act's commit).
+#[cfg_attr(not(test), allow(dead_code, reason = "the fixed seam; tick resumes through resume_held_clearing"))]
+pub(crate) fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
+    resume_held_clearing(gate, held, Vec::new(), times)
+}
+
+/// [`resume_held`], with the markers that settled it (Check-in's `checkin.settled`) cleared in the
+/// commit that ends the act: the answer's spend, the act's rows and the marker's clear are one
+/// commit (tick-4). A marker written again meanwhile is no longer the one taken: the Store refuses
+/// that commit whole and the next tick resumes again (ST-3).
+pub(crate) fn resume_held_clearing(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times) -> CallAnswer {
+    let read = gate.read_state(times);
+    let Some((row, version)) = read_held(&read.snapshot, &held) else {
+        return unstored(Refusal::new(crate::words::HELD_ACT_GONE, "the held act is not there, or was admitted already"));
+    };
+    let Some(verb) = read.verbs.get(&row.verb).cloned() else {
+        return unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("the held act's verb {} is no longer in the table of verbs", row.verb)));
+    };
+    // Settled with a go, for exactly this act and this effect: Check-in's own check, on the ask's
+    // row as read now (its batch is made again on the newest state at the write).
+    if let Err(r) = core_checkin::spend(&read.snapshot, row.ask, row.id.0, row.effect, &here(gate, times)) {
+        return unstored(r);
+    }
+    if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
+        return unstored(r);
+    }
+    let flight = Flight {
+        call: row.call,
+        row: verb,
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input.clone(),
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: Some((row, version)),
+        hold: None,
+        clear,
+    };
+    go_on(gate, flight, times)
+}
+
+/// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its
+/// pack switched off): dropped with a receipt, the held row gone, the ask closed.
+#[cfg_attr(not(test), allow(dead_code, reason = "the fixed seam; tick drops through drop_held_clearing"))]
+pub(crate) fn drop_held(gate: &mut Gate, held: HeldId, word: Name, times: Times) -> Result<Receipt, Refusal> {
+    drop_held_clearing(gate, held, word, Vec::new(), times)
+}
+
+/// [`drop_held`], with the markers that settled it cleared in the drop's own commit.
+pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clear: Vec<Marker>, times: Times) -> Result<Receipt, Refusal> {
+    let read = gate.read_state(times);
+    let (row, version) = read_held(&read.snapshot, &held)
+        .ok_or_else(|| Refusal::new(crate::words::HELD_ACT_GONE, "the held act is not there, or was admitted already"))?;
+    GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped)?;
+    let close = held::close_ask(&read, &row, &here(gate, times))?;
+    let key = held_key(&row.id);
+    let actor = row.actor.thaw().holder();
+    let header = ActHeader {
+        call: row.call,
+        verb: row.verb.clone(),
+        actor,
+        for_whom: row.for_whom.unwrap_or(actor),
+        place: row.place,
+        under: row.under.clone(),
+        origin: row.origin.thaw(),
+    };
+    let plan = CommitPlan {
+        header,
+        end: ReceiptEnd::Dropped,
+        word: Some(word),
+        batch: close.expect(key.clone(), Expected::Version(version)).delete(key),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear,
+        keep_answer: None,
+    };
+    // The key of the call ends with the drop (an open stage of the same request): the same request
+    // may then be called again and ask again.
+    commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)
+}

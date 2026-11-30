@@ -1,0 +1,689 @@
+use super::*;
+use core_fingerprint::{Id, Purpose};
+use core_register::{Name, Refusal};
+use core_schedule::{JobDecl, When};
+use core_scope::{Moment, Place};
+use core_secret::broker::{RequestClass, RequestShape};
+use core_setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
+use core_store::{Batch, Change, KindDecl, Shape, Stamp, Store, View, WriteHandle};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const WORLD: Purpose = Purpose::new("test.world");
+
+fn place() -> Place {
+    Place::whole_world(Id::of(WORLD, &[]))
+}
+fn stamp() -> Stamp {
+    let x = Id::of(WORLD, &[b"x"]);
+    Stamp { who: x, when: Moment(1), basis: x, machine: x }
+}
+fn apply(w: &mut WriteHandle, b: Batch) {
+    w.apply(Change::from_batch(b, &stamp())).expect("the batch applies");
+}
+fn n(s: &'static str) -> Name {
+    Name::new(s)
+}
+
+/// The core's own declaration for the tests: Pack's part, a key, and a word of Setting's notion.
+fn core() -> Declaration {
+    let mut d = declaration_part();
+    d.keys.push(KeyDecl::new(n("setting.test_cadence"), Value::Int(60_000), Value::Int(60_000), CompareRule::LargerIsStricter));
+    d
+}
+
+/// A pack that carries compiled code and declares one of everything.
+fn mail(version: Version) -> Declaration {
+    let mut d = Declaration::new(n("mail"), version);
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(n("mail.message"), n("mail.message"), Shape::Table)];
+    d.effects = vec![EffectDecl { name: n("mail.send"), guarded: false }];
+    let mut send = VerbDecl::write(
+        n("mail.message.send"),
+        n("mail.draft"),
+        n("mail.receipt"),
+        n("checkin.outbound_send"),
+        Undo::ByVerbWithin { verb: n("mail.message.recall"), window: n("mail.undo_window") },
+        &[n("mail.send")],
+    );
+    send.losses = vec![Loss::MoneyLeaving, Loss::SecretLeaving];
+    send.money = Some(MoneyOut { quote: Quote::Setting { key: n("mail.price"), unit: n("credit") }, payer: PayerLine::Input });
+    send.place = PlaceFrom::Input;
+    send.shows_to = ShownTo::Input { people: true, contacts: true };
+    let recall = VerbDecl::write(n("mail.message.recall"), n("mail.receipt"), n("mail.receipt"), n("checkin.reversible_work"), Undo::Unstated, &[n("mail.send")]);
+    d.verbs = vec![send, recall, VerbDecl::read(n("mail.message.list"), n("mail.query"), n("mail.list"))];
+    d.keys = vec![
+        KeyDecl::new(n("mail.undo_window"), Value::Int(30_000), Value::Int(0), CompareRule::SmallerIsStricter),
+        KeyDecl::new(n("mail.price"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter),
+    ];
+    d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.test_cadence")))];
+    d.hooks = vec![HookDecl {
+        name: n("mail.audit"),
+        at: HookAt::After(VerbSelector { verbs: vec![VerbPattern::Under(n("mail"))], keys: vec![] }),
+        actors: vec![],
+        priority: 0,
+        outcomes: vec![OutcomeKind::Annotate],
+    }];
+    d.words = Words {
+        purposes: vec![n("mail.message_id")],
+        receipt_words: vec![n("mail.sent")],
+        error_words: vec![n("mail.bounced")],
+        role_presets: vec![RolePreset { role: n("member"), powers: vec![n("mail.message.list")] }],
+    };
+    d.grant_asked.powers = [n("mail.message.list")].into_iter().collect();
+    d.hears = vec![n("mail.message")];
+    d.files = vec![FileDecl::of("skills/mail/SKILL.md", b"# Mail\n")];
+    d.requests.shapes = vec![RequestShape { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), class: RequestClass::Send }];
+    d
+}
+
+/// A pack of words and data only.
+fn notes() -> Declaration {
+    let mut d = Declaration::new(n("notes"), Version::new(1, 0, 0));
+    d.kinds = vec![KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table)];
+    d.words.error_words = vec![n("notes.too_long")];
+    d
+}
+
+fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
+    match r {
+        Err(e) => {
+            assert_eq!(e.word, word, "refused with {e}");
+            e
+        }
+        Ok(v) => panic!("expected a refusal ending in {word}, got {v:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The table
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn pack_life_has_no_faults_and_names_every_invariant_it_keeps() {
+    assert!(PACK_LIFE.faults(INVARIANTS).is_empty(), "{:?}", PACK_LIFE.faults(INVARIANTS));
+    assert!(!PACK_LIFE.is_end(PackState::Absent));
+    assert_eq!(PACK_LIFE.ends(PackState::Absent, PackMove::Install), vec![PackState::Active, PackState::Candidate]);
+}
+
+#[test]
+fn words_kinds_and_the_part_of_the_core_hold_together() {
+    assert!(words().iter().all(|w| w.is_under(&NOTION)));
+    assert_eq!(words().iter().collect::<BTreeSet<_>>().len(), words().len());
+    assert!(kinds().iter().all(KindDecl::travels), "every machine holds the catalogue");
+    validate(&declaration_part()).expect("Pack's part of the core's declaration is valid");
+    assert!(put_together(&core(), &[]).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The declaration, its canonical form and its hash
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_declaration_has_one_canonical_form_and_one_hash() {
+    let a = mail(Version::new(1, 0, 0));
+    let mut b = a.clone();
+    b.verbs.reverse();
+    b.keys.reverse();
+    b.words.receipt_words.push(n("mail.queued"));
+    b.words.receipt_words.reverse();
+    let mut a2 = a.clone();
+    a2.words.receipt_words.push(n("mail.queued"));
+    assert_eq!(a2.encode(), b.encode(), "the order of lists changes nothing");
+    assert_eq!(a2.content_hash(), b.content_hash());
+    assert_ne!(a.content_hash(), a2.content_hash(), "a new word is a new hash");
+    assert_eq!(a.content_hash(), ContentHash(core_fingerprint::file_hash(&a.encode())), "a plain hash of the canonical bytes");
+
+    let back = Declaration::decode(&a.encode()).expect("canonical bytes read back");
+    assert_eq!(back, a.canonical());
+    // Bytes that decode but are not the canonical form are refused: one declaration, one hash.
+    let mut out_of_order = a.canonical();
+    out_of_order.verbs.swap(0, 1);
+    let mut loose = vec![DECLARATION_FORMAT];
+    loose.extend(postcard::to_allocvec(&out_of_order).unwrap());
+    refused_with(Declaration::decode(&loose), words::DECLARATION_UNREADABLE);
+    refused_with(Declaration::decode(&[9, 1, 2]), words::DECLARATION_UNREADABLE);
+}
+
+/// The trial point: a declaration that holds `KindDecl`, `KeyDecl` and `JobDecl` in postcard
+/// cannot keep its hash when one of them gains a field, and its old bytes no longer read back.
+#[test]
+fn a_field_added_to_a_held_type_changes_the_hash_and_old_bytes_do_not_read_back() {
+    #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+    struct KindBefore {
+        name: Name,
+        table: Name,
+    }
+    #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+    struct KindAfter {
+        name: Name,
+        table: Name,
+        added: bool,
+    }
+    #[derive(Serialize, Deserialize)]
+    struct HolderBefore {
+        kinds: Vec<KindBefore>,
+        version: u32,
+    }
+    #[derive(Serialize, Deserialize, Debug)]
+    struct HolderAfter {
+        kinds: Vec<KindAfter>,
+        version: u32,
+    }
+    let before = HolderBefore { kinds: vec![KindBefore { name: n("mail.message"), table: n("mail.message") }], version: 7 };
+    let after = HolderAfter { kinds: vec![KindAfter { name: n("mail.message"), table: n("mail.message"), added: false }], version: 7 };
+    let b1 = postcard::to_allocvec(&before).unwrap();
+    let b2 = postcard::to_allocvec(&after).unwrap();
+    assert_ne!(core_fingerprint::file_hash(&b1), core_fingerprint::file_hash(&b2), "the same pack gets a new hash");
+    let read: Result<HolderAfter, _> = postcard::from_bytes(&b1);
+    assert!(read.map(|h| h.version != 7).unwrap_or(true), "old bytes do not read back as the new type");
+}
+
+// ---------------------------------------------------------------------------------------------
+// validate
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn validate_takes_a_pack_that_declares_one_of_everything() {
+    validate(&mail(Version::new(1, 0, 0))).expect("valid");
+    validate(&notes()).expect("valid");
+}
+
+#[test]
+fn validate_refuses_a_name_not_under_the_packs_own() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("calendar.event"), n("mail.event"), Shape::Table));
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
+
+    let mut d = mail(Version::new(1, 0, 0));
+    d.words.error_words.push(n("store.stale"));
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
+
+    // A verb's power is the pack's own, never a core power that people hold without this pack.
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[2].power = n("memory.read");
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
+
+    // A record of a pack lives in Memory's table for its shape (TRIAL pack-6).
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("mail.thread"), core_memory::shapes::TABLE_RECORD, Shape::Record));
+    validate(&d).expect("a pack's record kind in Memory's record table");
+}
+
+#[test]
+fn validate_refuses_a_name_declared_twice_inside_one_pack() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.words.error_words.push(n("mail.sent"));
+    refused_with(validate(&d), words::DECLARED_TWICE);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.files.push(FileDecl::of("skills/mail/SKILL.md", b"other"));
+    refused_with(validate(&d), words::DECLARED_TWICE);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[0].effects.push(n("mail.send"));
+    refused_with(validate(&d), words::DECLARED_TWICE);
+}
+
+#[test]
+fn validate_refuses_a_default_that_refuses_work_and_names_no_carrier() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.keys.push(KeyDecl::new(n("mail.daily_cap"), Value::Int(100), Value::Int(0), CompareRule::SmallerIsStricter).refuses_work(WorkBound::Cap, None));
+    refused_with(validate(&d), core_setting::words::DEFAULT_WITHOUT_CARRIER);
+    d.keys.last_mut().unwrap().refuses_work.as_mut().unwrap().carrier = Some(Carrier::Loss(Loss::MoneyLeaving));
+    validate(&d).expect("a carrier named");
+}
+
+#[test]
+fn validate_refuses_a_verb_that_can_make_money_leave_and_says_no_quote() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[0].money = None;
+    refused_with(validate(&d), words::MONEY_WITHOUT_QUOTE);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[0].losses.retain(|l| *l != Loss::MoneyLeaving);
+    refused_with(validate(&d), words::MONEY_WITHOUT_QUOTE);
+}
+
+#[test]
+fn validate_refuses_a_write_that_declares_itself_out_of_every_guarded_effect() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[1].effects.clear();
+    refused_with(validate(&d), words::WRITE_WITHOUT_EFFECT);
+}
+
+#[test]
+fn a_verb_that_names_no_way_to_be_undone_holds_on_silence_as_data() {
+    let d = mail(Version::new(1, 0, 0));
+    let t = put_together(&core(), &[d]).expect("a build");
+    let entry = |v: &'static str| t.verbs.get(&n(v)).expect("declared").holds_on_silence;
+    assert!(entry("mail.message.recall"), "unstated: holds on silence");
+    assert!(!entry("mail.message.send"), "undone within its window: goes ahead on silence");
+    assert!(!entry("mail.message.list"), "a read is never asked");
+}
+
+#[test]
+fn validate_refuses_hook_outcomes_their_point_does_not_allow() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.hooks[0].outcomes.push(OutcomeKind::Rewrite);
+    refused_with(validate(&d), words::HOOK_OUTCOME_NOT_ALLOWED);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.hooks[0].at = HookAt::Host { moment: HostMoment::Compact, phase: Phase::Before };
+    d.hooks[0].outcomes = vec![OutcomeKind::Skip];
+    refused_with(validate(&d), words::HOOK_OUTCOME_NOT_ALLOWED);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.hooks[0].at = HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(n("setting.set"))], keys: vec![n("grant.role_scope")] });
+    d.hooks[0].outcomes = vec![OutcomeKind::Ask];
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
+}
+
+#[test]
+fn a_pack_with_no_body_declares_nothing_to_run_and_a_file_path_is_plain() {
+    let mut d = notes();
+    d.verbs.push(VerbDecl::read(n("notes.list"), n("notes.query"), n("notes.list")));
+    refused_with(validate(&d), words::NOTHING_RUNS_IT);
+    let mut d = notes();
+    d.files.push(FileDecl::of("../etc/passwd", b""));
+    refused_with(validate(&d), words::FILE_PATH);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Putting a build together
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_build_is_the_same_in_any_order_and_gives_each_notion_its_part() {
+    let m = mail(Version::new(1, 0, 0));
+    let a = put_together(&core(), &[m.clone(), notes()]).expect("a build");
+    let b = put_together(&core(), &[notes(), m.clone()]).expect("a build");
+    assert_eq!(a.pins, b.pins);
+    assert_eq!(a.verbs.iter().map(|d| d.name.clone()).collect::<Vec<_>>(), b.verbs.iter().map(|d| d.name.clone()).collect::<Vec<_>>());
+    // Store and Memory: kinds; Setting: keys; Schedule: jobs; the Gate: verbs, effects, hooks.
+    assert!(a.kinds.contains(&n("mail.message")) && a.kinds.contains(&n("notes.note")) && a.kinds.contains(&KIND_CATALOGUE));
+    assert_eq!(a.keys.owner_of(&n("mail.price")), Some(&n("mail")));
+    assert!(a.jobs.contains(&n("mail.sweep")));
+    assert_eq!(a.verbs.owner_of(&verbs::INSTALL), Some(&CORE));
+    assert_eq!(a.verbs_of(&n("mail")).count(), 3);
+    assert!(a.effects.contains(&n("mail.send")) && a.words.contains(&n("notes.too_long")) && a.purposes.contains(&n("mail.message_id")));
+    assert_eq!(a.hooks_on(&n("mail.message.send"), Phase::After).count(), 1);
+    assert_eq!(a.hooks_on(&n("mail.message.send"), Phase::Before).count(), 0);
+    assert!(a.requests.contains_key(&n("mail")));
+}
+
+#[test]
+fn pk_5_a_name_declared_by_two_packs_is_refused_naming_both() {
+    // Every name sits under its pack's own name, so two packs can declare one name only when one
+    // pack's name is, or sits under, the other's. That is refused, naming both.
+    let e = refused_with(put_together(&core(), &[notes(), notes()]), words::DECLARED_TWICE);
+    assert!(e.why.contains("the pack notes and the pack notes"), "{e}");
+    let mut a = Declaration::new(n("a"), Version::new(1, 0, 0));
+    a.words.error_words = vec![n("a.b.x")];
+    let mut b = Declaration::new(n("a.b"), Version::new(1, 0, 0));
+    b.words.error_words = vec![n("a.b.x")];
+    let e = refused_with(put_together(&core(), &[b, a.clone()]), words::DECLARED_TWICE);
+    assert!(e.why.contains("the pack a.b and the pack a "), "{e}");
+    // No pack takes a notion's name, so none can declare a name of the core's.
+    let mut memory = Declaration::new(n("memory"), Version::new(1, 0, 0));
+    memory.words.error_words = vec![n("memory.mine")];
+    refused_with(put_together(&core(), &[memory]), words::RESERVED_NAME);
+    let mut c = core();
+    c.words.receipt_words.push(n("pack.row_unreadable"));
+    refused_with(put_together(&c, &[a]), words::DECLARED_TWICE);
+}
+
+#[test]
+fn pk_5_a_clashing_install_is_left_out_and_the_vault_still_opens() {
+    let compiled = [mail(Version::new(1, 0, 0))];
+    let mut bad = notes();
+    bad.name = n("mail.extra");
+    bad.kinds = vec![KindDecl::new(n("mail.extra.k"), n("mail.extra.k"), Shape::Table)];
+    bad.words.error_words = vec![];
+    let (tables, left_out) = open_tables(&core(), &compiled, &[notes(), bad.clone()]).expect("the vault opens");
+    assert_eq!(left_out.len(), 1);
+    assert_eq!(left_out[0].0.name, bad.name);
+    assert_eq!(left_out[0].1.word, words::DECLARED_TWICE);
+    assert!(tables.kinds.contains(&n("notes.note")) && !tables.kinds.contains(&n("mail.extra.k")), "left out whole");
+}
+
+#[test]
+fn a_reference_nobody_declares_is_refused() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.verbs[1].effects = vec![n("mail.nowhere")];
+    refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.missing")))];
+    refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
+    let mut d = mail(Version::new(1, 0, 0));
+    d.hears.push(n("notes.note"));
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
+}
+
+#[test]
+fn an_install_while_the_vault_runs_brings_values_not_keys() {
+    let tables = put_together(&core(), &[mail(Version::new(1, 0, 0))]).expect("a build");
+    let mut fresh = notes();
+    fresh.name = n("calendar");
+    fresh.kinds = vec![KindDecl::new(n("calendar.event"), n("calendar.event"), Shape::Table)];
+    fresh.words.error_words = vec![];
+    check_install(&tables, &fresh).expect("words and data install");
+    let mut with_key = fresh.clone();
+    with_key.keys.push(KeyDecl::new(n("calendar.step"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter));
+    refused_with(check_install(&tables, &with_key), core_setting::words::NEW_KEY_WHILE_RUNNING);
+    // A newer version of an installed pack is an upgrade, not a clash.
+    check_install(&tables, &mail(Version::new(1, 1, 0))).expect("an upgrade of mail");
+    let mut takes = fresh.clone();
+    takes.kinds.push(KindDecl::new(n("calendar.message"), n("calendar.message"), Shape::Table));
+    takes.verbs = vec![];
+    check_install(&tables, &takes).expect("still its own names");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The catalogue
+// ---------------------------------------------------------------------------------------------
+
+fn store_with_core() -> (Store, WriteHandle) {
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&core(), place()).expect("the first commit"));
+    (store, w)
+}
+
+#[test]
+fn the_first_commit_holds_the_cores_own_row() {
+    let (store, _w) = store_with_core();
+    let (_, row) = read_row(&store.snapshot(), &CORE).unwrap().expect("the core's row");
+    assert_eq!(row.state, PackState::Active);
+    assert_eq!(row.choice.pin, core().pin());
+    assert_eq!(store.markers(&WORK_REBUILD_VERB_TABLE).len(), 1);
+}
+
+#[test]
+fn pk_3_install_asks_nothing_and_lands_active_or_as_a_candidate() {
+    let (store, mut w) = store_with_core();
+    let (row, b) = install(&store.snapshot(), &notes(), place()).expect("installs");
+    assert_eq!(row.state, PackState::Active, "no code: active at once");
+    assert!(b.wants.iter().any(|x| matches!(x, core_store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)));
+    apply(&mut w, b);
+    let (row, b) = install(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()).expect("installs");
+    assert_eq!(row.state, PackState::Candidate, "code lands as a candidate");
+    apply(&mut w, b);
+    refused_with(install(&store.snapshot(), &mail(Version::new(1, 1, 0)), place()), words::ALREADY_INSTALLED);
+    refused_with(install(&store.snapshot(), &core(), place()), words::RESERVED_NAME);
+}
+
+#[test]
+fn pk_2_a_verdict_belongs_to_one_content_hash() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    let (_, b) = install(&store.snapshot(), &m1, place()).unwrap();
+    apply(&mut w, b);
+    // A replay of the same install is the same row and writes nothing.
+    let (_, again) = install(&store.snapshot(), &m1, place()).unwrap();
+    assert!(again.is_empty());
+    // A verdict for another hash is refused.
+    let other = Verdict { hash: notes().content_hash(), passed: true };
+    refused_with(record_verdict(&store.snapshot(), &n("mail"), other, place()), words::VERDICT_FOR_OTHER_HASH);
+    // It fails: the candidate stays, refused, and does not run.
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: false }, place()).unwrap());
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.state, PackState::RefusedCandidate);
+    assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m1.version, hash: m1.content_hash() }]), Here::Candidate);
+    // A new hash starts again as a candidate, with no verdict.
+    let mut m1b = m1.clone();
+    m1b.words.receipt_words.push(n("mail.retried"));
+    let (row, b) = replace(&store.snapshot(), &m1b, place()).unwrap();
+    assert_eq!((row.state, row.verdict), (PackState::Candidate, None));
+    apply(&mut w, b);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1b.content_hash(), passed: true }, place()).unwrap());
+    assert_eq!(read_row(&store.snapshot(), &n("mail")).unwrap().unwrap().1.state, PackState::Active);
+}
+
+#[test]
+fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+
+    let mut m2 = mail(Version::new(1, 1, 0));
+    m2.grant_asked.powers.insert(n("mail.message.send"));
+    m2.trust_asked.setting_classes.insert(n("setting.class.mail"));
+    refused_with(upgrade(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()), words::VERSION_NOT_NEWER);
+    let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
+    assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
+    assert_eq!(wider.setting_classes.len(), 1);
+    assert!(!b.wants.iter().any(|x| matches!(x, core_store::Want::Owe { .. })), "nothing in force changes");
+    apply(&mut w, b);
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
+
+    // Its test passes; still nothing changes until the ask is answered.
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m2.content_hash(), passed: true }, place()).unwrap());
+    refused_with(accept_upgrade(&store.snapshot(), &n("mail"), false, place()), words::UPGRADE_WAITS);
+    apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), true, place()).unwrap());
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.pin_in_force(), Some(m2.pin()));
+    assert!(row.choice.saw.contains(&m1.pin()));
+
+    // An upgrade that wants nothing new lands by policy, once its test passed.
+    let m3 = { let mut d = m2.clone(); d.version = Version::new(1, 2, 0); d };
+    let (wider, b) = upgrade(&store.snapshot(), &m3, place()).unwrap();
+    assert!(wider.is_empty());
+    apply(&mut w, b);
+    refused_with(accept_upgrade(&store.snapshot(), &n("mail"), false, place()), words::UPGRADE_WAITS);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m3.content_hash(), passed: true }, place()).unwrap());
+    apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), false, place()).unwrap());
+}
+
+#[test]
+fn the_comparison_of_two_declarations_names_each_new_power() {
+    let old = mail(Version::new(1, 0, 0));
+    let mut new = mail(Version::new(2, 0, 0));
+    new.verbs[2].losses.push(Loss::DataWithNoCopy);
+    new.words.role_presets[0].powers.push(n("mail.message.send"));
+    new.requests.shapes.push(RequestShape { host: "pay.example".into(), method: "POST".into(), path: "/charge".into(), class: RequestClass::Pay });
+    new.hooks[0].outcomes.push(OutcomeKind::Redact);
+    let w = widening(&old, &new);
+    assert_eq!(w.losses, vec![(n("mail.message.list"), Loss::DataWithNoCopy)]);
+    assert_eq!(w.presets, [(n("member"), n("mail.message.send"))].into_iter().collect());
+    assert_eq!(w.requests.len(), 1);
+    assert_eq!(w.hooks, [(n("mail.audit"), OutcomeKind::Redact)].into_iter().collect());
+    assert!(widening(&old, &old).is_empty());
+}
+
+#[test]
+fn pk_4_a_pack_runs_here_only_when_installed_on_and_its_body_matches_the_pin() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    let row = || read_row(&store.snapshot(), &n("mail")).unwrap().unwrap().1;
+    let body = BodyHere { name: n("mail"), version: m1.version, hash: m1.content_hash() };
+    assert_eq!(here(&row(), &[body.clone()]), Here::Candidate);
+    apply(&mut w, lift_hold(&store.snapshot(), &n("mail"), place()).unwrap());
+    assert_eq!(here(&row(), &[body.clone()]), Here::Active);
+    assert!(here(&row(), &[body.clone()]).runs_here());
+    let old_body = BodyHere { hash: notes().content_hash(), ..body.clone() };
+    assert_eq!(here(&row(), &[old_body]), Here::PassedOn, "a body of another hash: passed on");
+    assert_eq!(here(&row(), &[]), Here::PassedOn, "no body here: its verbs are passed on");
+    apply(&mut w, switch_off(&store.snapshot(), &n("mail"), place()).unwrap());
+    assert_eq!(here(&row(), &[body.clone()]), Here::Off);
+    refused_with(switch_off(&store.snapshot(), &n("mail"), place()), core_register::WORD_NO_SUCH_MOVE);
+    apply(&mut w, switch_on(&store.snapshot(), &n("mail"), place()).unwrap());
+    assert_eq!(here(&row(), &[body]), Here::Active);
+    // A pack with no body needs none.
+    apply(&mut w, install(&store.snapshot(), &notes(), place()).unwrap().1);
+    assert_eq!(here(&read_row(&store.snapshot(), &n("notes")).unwrap().unwrap().1, &[]), Here::Active);
+}
+
+#[test]
+fn pk_1_a_removed_declaration_stays_while_rows_of_its_kinds_remain() {
+    let (store, mut w) = store_with_core();
+    let d = notes();
+    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
+    let note = core_store::RowKey::new(n("notes.note"), b"n1".to_vec());
+    apply(&mut w, Batch::new().put(core_store::Draft::of(note.clone(), n("notes.note"), place(), &"hello".to_string())));
+    apply(&mut w, remove(&store.snapshot(), &n("notes"), place()).unwrap());
+    let (_, row) = read_row(&store.snapshot(), &n("notes")).unwrap().unwrap();
+    assert_eq!(row.state, PackState::Removed);
+    assert_eq!(row.declaration(&d.content_hash()).unwrap().kinds[0].name, n("notes.note"), "the declaration stays");
+    assert_eq!(here(&row, &[]), Here::Removed);
+    refused_with(forget(&store.snapshot(), &n("notes")), words::ROWS_REMAIN);
+    apply(&mut w, Batch::new().delete(note));
+    apply(&mut w, forget(&store.snapshot(), &n("notes")).unwrap());
+    assert!(read_row(&store.snapshot(), &n("notes")).unwrap().is_none());
+}
+
+#[test]
+fn pk_1_a_removed_pack_may_be_installed_again_and_keeps_what_it_held() {
+    let (store, mut w) = store_with_core();
+    let d = notes();
+    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
+    apply(&mut w, remove(&store.snapshot(), &n("notes"), place()).unwrap());
+    let mut d2 = notes();
+    d2.version = Version::new(2, 0, 0);
+    d2.kinds = vec![KindDecl::new(n("notes.page"), n("notes.page"), Shape::Table)];
+    let (row, b) = install(&store.snapshot(), &d2, place()).unwrap();
+    apply(&mut w, b);
+    assert_eq!(row.state, PackState::Active);
+    assert!(row.held.contains_key(&d.content_hash()), "the old declaration is still held for its kinds");
+}
+
+#[test]
+fn pk_7_a_catalogue_row_is_proved_by_the_install_act_that_names_its_hash() {
+    let (store, mut w) = store_with_core();
+    let d = notes();
+    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
+    let (_, row) = read_row(&store.snapshot(), &n("notes")).unwrap().unwrap();
+    check_proof(&row, &InstallAct { pin: d.pin() }).expect("proved by its act");
+    let mut other = d.clone();
+    other.words.error_words.push(n("notes.other"));
+    refused_with(check_proof(&row, &InstallAct { pin: other.pin() }), words::NOT_PROVED);
+    // A machine that sends a row whose bytes were changed under the same pin proves nothing.
+    let mut forged = row.clone();
+    forged.held.insert(d.content_hash(), other.encode());
+    refused_with(check_proof(&forged, &InstallAct { pin: d.pin() }), words::NOT_PROVED);
+}
+
+#[test]
+fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
+    let v = |major| mail(Version::new(major, 0, 0)).pin();
+    let base = PinChoice::first(v(1));
+    let ours = base.then(v(2));
+    let theirs = base.then(v(3));
+    for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
+        assert_eq!(meet(a, b), PinsMeet::Apart { in_force: Some(v(1)) }, "the pin both saw, from either side");
+    }
+    // Neither saw any pin: nothing is in force, neither version runs.
+    assert_eq!(meet(&PinChoice::first(v(2)), &PinChoice::first(v(3))), PinsMeet::Apart { in_force: None });
+    // One saw the other: the later stands.
+    let later = ours.then(v(4));
+    assert_eq!(meet(&later, &ours), PinsMeet::Ours(later.clone()));
+    assert_eq!(meet(&ours, &later), PinsMeet::Theirs(later.clone()));
+    // An act that saw both picks one; it stands against either.
+    let picked = pick(&v(3), &ours, &theirs).unwrap();
+    assert!(matches!(meet(&picked, &ours), PinsMeet::Ours(_)));
+    assert!(matches!(meet(&ours, &picked), PinsMeet::Theirs(_)));
+    assert!(matches!(meet(&theirs, &picked), PinsMeet::Same(c) if c.pin == v(3) && c.saw.contains(&v(2))));
+    refused_with(pick(&v(9), &ours, &theirs), words::NOT_PROVED);
+    // On a row: while apart, the pin both saw is the one in force, so neither new body runs.
+    let m2 = mail(Version::new(2, 0, 0));
+    let mut row = CatalogueRow {
+        choice: ours.clone(),
+        apart: Some(theirs.clone()),
+        held: [(m2.content_hash(), m2.encode())].into_iter().collect(),
+        state: PackState::Active,
+        verdict: None,
+        upgrade: None,
+    };
+    assert_eq!(row.pin_in_force(), Some(v(1)));
+    assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m2.version, hash: m2.content_hash() }]), Here::PassedOn);
+    row.apart = Some(PinChoice::first(v(3)));
+    assert_eq!(here(&row, &[]), Here::NoPinInForce);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The body
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_core_reads_place_audience_and_money_from_the_frame_only() {
+    let d = mail(Version::new(1, 0, 0));
+    let send = &d.verbs[0];
+    let elsewhere = Place::whole_world(Id::of(WORLD, &[b"other"]));
+    let line = Id::of(WORLD, &[b"line"]);
+    let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
+    let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
+    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec() };
+    let read = read_input(send, &place(), &frame.encode()).expect("reads");
+    assert_eq!(read.place, elsewhere);
+    assert_eq!(read.audience, vec![alice, shop]);
+    assert_eq!(read.money, Some(MoneyRead { amount: Amount::Setting(n("mail.price")), unit: n("credit"), line: LineRead::Line(line) }));
+    assert_eq!(read.args, b"opaque");
+    // What the declaration reads must be there, and what it does not read must not be.
+    refused_with(read_input(send, &place(), &ActInput { payer: None, ..frame.clone() }.encode()), words::INPUT_FRAME);
+    refused_with(read_input(send, &place(), &ActInput { amount: Some(5), ..frame.clone() }.encode()), words::INPUT_FRAME);
+    let list = &d.verbs[2];
+    refused_with(read_input(list, &place(), &ActInput { audience: vec![shop], ..ActInput::default() }.encode()), words::INPUT_FRAME);
+    assert_eq!(read_input(list, &place(), &ActInput::default().encode()).unwrap().place, place());
+    let mut people_only = send.clone();
+    people_only.shows_to = ShownTo::Input { people: true, contacts: false };
+    refused_with(read_input(&people_only, &place(), &frame.encode()), words::INPUT_FRAME);
+    refused_with(read_input(send, &place(), b"\xff\xff"), words::INPUT_FRAME);
+}
+
+#[test]
+fn a_hook_returns_only_the_outcomes_it_declared_and_none_grants() {
+    let d = mail(Version::new(1, 0, 0));
+    let hook = &d.hooks[0];
+    check_outcomes(hook, &[HookOutcome::Annotate("sent".into())]).expect("declared");
+    refused_with(check_outcomes(hook, &[HookOutcome::Redact { fields: vec!["to".into()] }]), words::HOOK_OUTCOME_NOT_ALLOWED);
+    refused_with(check_outcomes(hook, &[HookOutcome::Rewrite(vec![])]), words::HOOK_OUTCOME_NOT_ALLOWED);
+    let ends = [HookEnd::Failed { why: "panicked".into() }, HookEnd::CouldNotStart { why: "no runner".into() }];
+    assert_ne!(ends[0], ends[1], "could not start is apart from failed");
+}
+
+/// A compiled body for the tests: it reads one row through its view and answers with a batch.
+struct MailBody;
+
+impl CompiledBody for MailBody {
+    fn pin(&self) -> Pin {
+        mail(Version::new(1, 0, 0)).pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name != &n("mail.message.send") {
+            return Err(Refusal::new(n("mail.bounced"), "no such verb in this body"));
+        }
+        let seen = view.scan(&n("mail.message"), b"").len() as u8;
+        let note = core.call_port(&n("notes.render"), input)?;
+        let key = core_store::RowKey::by_id(n("mail.message"), cx.act);
+        let batch = Batch::new().expect(key.clone(), core_store::Expected::Absent).put(core_store::Draft::of(key, n("mail.message"), cx.place, &note));
+        Ok(Answer { output: vec![seen], batch })
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::Annotate(format!("{} ran", point.verb))])
+    }
+}
+
+struct FakeGate;
+
+impl CoreCalls for FakeGate {
+    fn call_verb(&self, verb: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(words::NOT_INSTALLED, format!("{verb} is not here")))
+    }
+    fn call_port(&self, _port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        Ok(input.to_vec())
+    }
+}
+
+#[test]
+fn a_compiled_body_answers_with_bytes_and_a_batch_and_writes_nothing() {
+    let (store, _w) = store_with_core();
+    let before = store.snapshot().seq();
+    let who = core_grant::Holder { kind: core_grant::HolderKind::Person, id: Id::of(WORLD, &[b"alice"]) };
+    let cx = ActContext { actor: who, for_whom: who, place: place(), settings: Default::default(), at: Moment(5), act: Id::of(WORLD, &[b"act"]) };
+    let body = MailBody;
+    let answer = body.call(&n("mail.message.send"), &cx, &store.snapshot(), b"hi", &FakeGate).expect("answers");
+    assert_eq!(answer.output, vec![0]);
+    assert_eq!(answer.batch.wants.len(), 1);
+    assert_eq!(store.snapshot().seq(), before, "the body wrote nothing; only the Gate applies its batch");
+    let outcomes = body.hook(&n("mail.audit"), &cx, &store.snapshot(), &HookPoint { verb: n("mail.message.send"), phase: Phase::After, args: vec![], result: Some(vec![]) }).unwrap();
+    check_outcomes(&mail(Version::new(1, 0, 0)).hooks[0], &outcomes).expect("declared outcomes only");
+    assert_eq!(body.pin(), mail(Version::new(1, 0, 0)).pin());
+}

@@ -1,0 +1,468 @@
+//! Scope's verbs (DESIGN.md 3.11; step 3, 1.1): make a room; add to it, set a role in it, remove
+//! from it, leave it; start a private thread in a room, add to it, remove from it, leave it; give a
+//! contact its scope.
+//!
+//! Scope sits below the Store and cannot name it: it gives row bodies and pure moves, and its rows
+//! are written HERE (Scope's notes, "For the lead"): one row per room in `scope.room`, one per
+//! thread in `scope.thread`, one per contact in `scope.contact`, each the roster after the move.
+//! Who may move inside a room is the room's own roles (Scope's), read from the roster; the actor's
+//! kind (human or agent) is People's answer, handed to Scope as a value. An agent never adds itself.
+// OPEN[S1-Q1]: under A how talk behaves is the talk pack's and it calls these verbs; under B they stay as they are.
+
+use super::{answer, args, inside_act_place, person_of, words};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::{classes, effects as guarded};
+use core_fingerprint::{Id, Purpose};
+use core_grant::powers;
+use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_register::{Name, Refusal};
+use core_scope::contact::{ContactScope, Giver};
+use core_scope::log::History;
+use core_scope::roles::RoomRoles;
+use core_scope::room::{RoomRoster, RoomState};
+use core_scope::thread::PrivateThread;
+use core_scope::{Actor, ActorKind, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD};
+use core_store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
+use serde::{Deserialize, Serialize};
+
+/// The effect of a move on a room's or a thread's roster.
+pub const EFFECT_ROSTER: Name = Name::new("scope.roster");
+/// The effect of giving an outside reader its scope.
+pub const EFFECT_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
+
+/// The purposes of the ids of a room and a thread: made from the act that makes them, so a repeat
+/// of the same act makes the same room.
+pub const PURPOSE_ROOM: Purpose = Purpose::new("gate.room_id");
+pub const PURPOSE_THREAD: Purpose = Purpose::new("gate.thread_id");
+
+pub const MAKE_ROOM: Name = Name::new("scope.make_room");
+pub const ADD_TO_ROOM: Name = Name::new("scope.add_to_room");
+pub const SET_ROOM_ROLE: Name = Name::new("scope.set_room_role");
+pub const REMOVE_FROM_ROOM: Name = Name::new("scope.remove_from_room");
+pub const LEAVE_ROOM: Name = Name::new("scope.leave_room");
+pub const START_THREAD: Name = Name::new("scope.start_thread");
+pub const ADD_TO_THREAD: Name = Name::new("scope.add_to_thread");
+pub const REMOVE_FROM_THREAD: Name = Name::new("scope.remove_from_thread");
+pub const LEAVE_THREAD: Name = Name::new("scope.leave_thread");
+pub const GIVE_CONTACT_SCOPE: Name = Name::new("scope.give_contact_scope");
+
+const F_NOTHING: Name = Name::new("scope.nothing");
+const F_ROOM_ID: Name = Name::new("scope.room_id");
+const F_THREAD_ID: Name = Name::new("scope.thread_id");
+const F_ROOM_ADD: Name = Name::new("scope.room_add");
+const F_ROOM_ROLE: Name = Name::new("scope.room_role");
+const F_ROOM_MEMBER: Name = Name::new("scope.room_member");
+const F_THREAD_ADD: Name = Name::new("scope.thread_add");
+const F_THREAD_MEMBER: Name = Name::new("scope.thread_member");
+const F_ROSTER: Name = Name::new("scope.roster");
+const F_CONTACT_SIGHTS: Name = Name::new("scope.contact_sights");
+const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    vec![
+        CoreVerb { decl: make_room_decl(), run: make_room },
+        CoreVerb { decl: add_to_room_decl(), run: add_to_room },
+        CoreVerb { decl: set_room_role_decl(), run: set_room_role },
+        CoreVerb { decl: remove_from_room_decl(), run: remove_from_room },
+        CoreVerb { decl: leave_room_decl(), run: leave_room },
+        CoreVerb { decl: start_thread_decl(), run: start_thread },
+        CoreVerb { decl: add_to_thread_decl(), run: add_to_thread },
+        CoreVerb { decl: remove_from_thread_decl(), run: remove_from_thread },
+        CoreVerb { decl: leave_thread_decl(), run: leave_thread },
+        CoreVerb { decl: give_contact_scope_decl(), run: give_contact_scope },
+    ]
+}
+
+/// Scope's kinds as the Store's `KindDecl`: Scope names its kinds and tables and cannot name the
+/// Store's type. All of them travel: two machines change one roster at once and their logs merge.
+pub(crate) fn kinds() -> Vec<KindDecl> {
+    core_scope::kinds()
+        .into_iter()
+        .map(|k| {
+            let decl = KindDecl::new(k.kind, k.table, Shape::Table);
+            match k.stays_on_one_machine {
+                Some(reason) => decl.stays_on_one_machine(reason),
+                None => decl,
+            }
+        })
+        .collect()
+}
+
+/// The kind of the rows of one of Scope's tables, as Scope names it.
+fn kind_of(table: &Name) -> Name {
+    core_scope::kinds().into_iter().find(|k| &k.table == table).map(|k| k.kind).expect("Scope names one kind for each of its three tables")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The declarations
+// ---------------------------------------------------------------------------------------------
+
+/// A move on a roster, at the place its frame names (the roster's own place), under the power to
+/// do reversible work: who may move inside a room is the room's roles, Scope's.
+// TRIAL[verbs-a-12]: Grant's role table has no power for a move inside a room, and the class "member add" names the vault's invite; the Grant floor of a roster move is reversible work, and the room's roles decide.
+fn roster_move(name: Name, input: Name, class: Name, undo: Undo) -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(name, input, F_ROSTER, class, undo, &[EFFECT_ROSTER])
+    }
+}
+
+fn make_room_decl() -> VerbDecl {
+    VerbDecl { output: F_ROOM_ID, ..roster_move(MAKE_ROOM, F_NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated) }
+}
+fn add_to_room_decl() -> VerbDecl {
+    roster_move(ADD_TO_ROOM, F_ROOM_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_ROOM })
+}
+fn set_room_role_decl() -> VerbDecl {
+    roster_move(SET_ROOM_ROLE, F_ROOM_ROLE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_ROOM_ROLE })
+}
+fn remove_from_room_decl() -> VerbDecl {
+    roster_move(REMOVE_FROM_ROOM, F_ROOM_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_ROOM })
+}
+fn leave_room_decl() -> VerbDecl {
+    roster_move(LEAVE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_ROOM })
+}
+fn start_thread_decl() -> VerbDecl {
+    VerbDecl { output: F_THREAD_ID, ..roster_move(START_THREAD, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::Unstated) }
+}
+fn add_to_thread_decl() -> VerbDecl {
+    roster_move(ADD_TO_THREAD, F_THREAD_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_THREAD })
+}
+fn remove_from_thread_decl() -> VerbDecl {
+    roster_move(REMOVE_FROM_THREAD, F_THREAD_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_THREAD })
+}
+fn leave_thread_decl() -> VerbDecl {
+    roster_move(LEAVE_THREAD, F_THREAD_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_THREAD })
+}
+fn give_contact_scope_decl() -> VerbDecl {
+    // An agent's widening of what an outside reader sees of a world meets the guarded row (Check-in counts it for an agent only).
+    VerbDecl {
+        power: powers::GIVE,
+        ..VerbDecl::write(
+            GIVE_CONTACT_SCOPE,
+            F_CONTACT_SIGHTS,
+            F_CONTACT_SCOPE,
+            classes::WIDEN_OTHERS_GRANT,
+            Undo::ByVerb { verb: GIVE_CONTACT_SCOPE },
+            &[EFFECT_CONTACT_SCOPE, guarded::WORLD_WIDENING],
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The forms
+// ---------------------------------------------------------------------------------------------
+
+/// The input of a verb that takes nothing but its frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nothing;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAdd {
+    pub room: Id,
+    pub who: Id,
+    pub history: History,
+    /// A role other than the one given on add needs the power to set roles in the room.
+    pub role: Option<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRole {
+    pub room: Id,
+    pub who: Id,
+    pub role: Name,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMember {
+    pub room: Id,
+    pub who: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadAdd {
+    pub thread: Id,
+    pub who: Id,
+    pub history: History,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMember {
+    pub thread: Id,
+    pub who: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactSights {
+    pub contact: Id,
+    pub sights: Vec<Sight>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rows, written here from Scope's pure moves
+// ---------------------------------------------------------------------------------------------
+
+/// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
+fn put_row(found: Option<&Row>, key: RowKey, table: &Name, place: core_scope::Place, body: Vec<u8>) -> Batch {
+    let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(key.clone(), is).put(Draft { key, kind: kind_of(table), place, body })
+}
+
+fn room_key(room: Id) -> RowKey {
+    RowKey::by_id(TABLE_ROOM, room)
+}
+fn thread_key(thread: Id) -> RowKey {
+    RowKey::by_id(TABLE_THREAD, thread)
+}
+
+fn no_roster(what: &str) -> Refusal {
+    Refusal::new(words::NO_SUCH_ROSTER, format!("no such {what}"))
+}
+
+/// A room's roster, inside the act's place.
+fn read_room(view: &dyn View, cx: &ActContext, room: Id) -> Result<(Row, RoomRoster), Refusal> {
+    let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
+    let roster = RoomRoster::from_bytes(&row.body)?;
+    inside_act_place(cx, roster.place())?;
+    Ok((row, roster))
+}
+
+fn read_thread(view: &dyn View, cx: &ActContext, thread: Id) -> Result<(Row, PrivateThread), Refusal> {
+    let row = view.get(&thread_key(thread)).ok_or_else(|| no_roster("private thread"))?;
+    let roster = PrivateThread::from_bytes(&row.body)?;
+    inside_act_place(cx, roster.place())?;
+    Ok((row, roster))
+}
+
+fn write_room(found: Option<&Row>, roster: &RoomRoster) -> CoreAnswer {
+    let batch = put_row(found, room_key(roster.room()), &TABLE_ROOM, *roster.place(), roster.to_bytes());
+    answer(&roster.roster(), batch)
+}
+
+fn write_thread(found: Option<&Row>, roster: &PrivateThread) -> CoreAnswer {
+    let batch = put_row(found, thread_key(roster.thread()), &TABLE_THREAD, *roster.place(), roster.to_bytes());
+    answer(&roster.roster(), batch)
+}
+
+/// The proved person as Scope's `Actor`: who, and whether a human or an agent (People's answer).
+fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
+    let (person, kind) = person_of(cx, facts)?;
+    let kind = match kind {
+        core_people::PersonKind::Human => ActorKind::Human,
+        core_people::PersonKind::Agent => ActorKind::Agent,
+    };
+    Ok(Actor { who: person.0, kind })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bodies
+// ---------------------------------------------------------------------------------------------
+
+/// A room at the act's place, with the shipped room roles; its maker is its first member.
+// TRIAL[scope-1]: the room's place is the act's, handed in when it is made; no axis of a place names a room.
+fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let Nothing = args(&make_room_decl(), cx, input)?;
+    let room = Id::of(PURPOSE_ROOM, &[&cx.act.to_stored()]);
+    let found = view.get(&room_key(room));
+    if found.is_some() {
+        // The same act again: the room it made is there.
+        return Ok(answer(&room, Batch::new()));
+    }
+    let made = RoomRoster::make(room, cx.place, RoomRoles::shipped(), &actor(cx, facts)?, cx.at)?;
+    let batch = put_row(None, room_key(room), &TABLE_ROOM, cx.place, made.roster.to_bytes());
+    Ok(answer(&room, batch))
+}
+
+fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
+    let (row, roster) = read_room(view, cx, a.room)?;
+    let changed = roster.add(&actor(cx, facts)?, a.who, a.history, a.role, cx.at)?;
+    Ok(write_room(Some(&row), &changed.roster))
+}
+
+fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
+    let (row, roster) = read_room(view, cx, a.room)?;
+    let changed = roster.set_role(&actor(cx, facts)?, a.who, a.role, cx.at)?;
+    Ok(write_room(Some(&row), &changed.roster))
+}
+
+fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
+    let (row, roster) = read_room(view, cx, a.room)?;
+    let changed = roster.remove(&actor(cx, facts)?, a.who, cx.at)?;
+    Ok(write_room(Some(&row), &changed.roster))
+}
+
+fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let room: Id = args(&leave_room_decl(), cx, input)?;
+    let (row, roster) = read_room(view, cx, room)?;
+    let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
+    Ok(write_room(Some(&row), &changed.roster))
+}
+
+/// A private thread in a room, at the act's place (apart from the room's). Its starter is in it.
+// TRIAL[verbs-a-13]: Scope's start does not check that the starter is in the room the thread hangs in; the body does, from the room's roster.
+fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let room: Id = args(&start_thread_decl(), cx, input)?;
+    let starter = actor(cx, facts)?;
+    let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
+    if RoomRoster::from_bytes(&row.body)?.state_of(&starter.who) != RoomState::In {
+        return Err(Refusal::new(core_scope::words::NOT_A_MEMBER, "a private thread is started by someone in its room"));
+    }
+    let thread = Id::of(PURPOSE_THREAD, &[&cx.act.to_stored()]);
+    if view.get(&thread_key(thread)).is_some() {
+        return Ok(answer(&thread, Batch::new()));
+    }
+    let started = PrivateThread::start(thread, room, cx.place, &starter, cx.at)?;
+    let batch = put_row(None, thread_key(thread), &TABLE_THREAD, cx.place, started.roster.to_bytes());
+    Ok(answer(&thread, batch))
+}
+
+fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
+    let (row, roster) = read_thread(view, cx, a.thread)?;
+    let changed = roster.add(&actor(cx, facts)?, a.who, a.history, cx.at)?;
+    Ok(write_thread(Some(&row), &changed.roster))
+}
+
+fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
+    let (row, roster) = read_thread(view, cx, a.thread)?;
+    let changed = roster.remove(&actor(cx, facts)?, a.who, cx.at)?;
+    Ok(write_thread(Some(&row), &changed.roster))
+}
+
+fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let thread: Id = args(&leave_thread_decl(), cx, input)?;
+    let (row, roster) = read_thread(view, cx, thread)?;
+    let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
+    Ok(write_thread(Some(&row), &changed.roster))
+}
+
+/// The owner gives a contact its scope; whether the giver is an Owner is Grant's answer.
+fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    let is_owner = core_grant::owners(&facts.folded.grant, &facts.folded.people).contains(&person);
+    let given = ContactScope::give(a.contact, a.sights, &Giver { who: person.0, is_owner }, cx.at)?;
+    let key = RowKey::by_id(TABLE_CONTACT, a.contact);
+    let found = view.get(&key);
+    let batch = put_row(found.as_ref(), key, &TABLE_CONTACT, cx.place, given.to_bytes());
+    Ok(answer(&given, batch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{Bench, id, output, world};
+    use super::*;
+    use core_people::PersonKind;
+    use core_scope::{Axis, Place, Roster, Window};
+
+    fn room_place() -> Place {
+        Place { relationship: Axis::One(id("kitchen talk")), ..world() }
+    }
+
+    fn stored_room(b: &Bench, room: Id) -> RoomRoster {
+        RoomRoster::from_bytes(&b.view().get(&room_key(room)).expect("the room's row").body).expect("the row reads")
+    }
+
+    #[test]
+    fn a_room_is_made_and_its_roster_moves_by_scopes_rules() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let bob = b.person("bob", PersonKind::Human);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        assert_eq!(stored_room(&b, room).roster().members.len(), 1, "the maker is its first member");
+        assert_eq!(b.view().get(&room_key(room)).unwrap().place, room_place());
+
+        let add = RoomAdd { room, who: dreamer.id, history: History::FromNow, role: None };
+        let roster: Roster = output(&b.call(&ADD_TO_ROOM, ana, room_place(), &add).unwrap());
+        assert!(roster.member(&dreamer.id).is_some());
+        assert_eq!(stored_room(&b, room).roster(), roster, "the row holds the roster the answer shows");
+
+        let role = RoomRole { room, who: dreamer.id, role: core_scope::roles::ADMIN };
+        b.call(&SET_ROOM_ROLE, ana, room_place(), &role).unwrap();
+        assert_eq!(stored_room(&b, room).role_of(&dreamer.id), Some(core_scope::roles::ADMIN));
+
+        let add_bob = RoomAdd { room, who: bob.id, history: History::Full, role: None };
+        b.call(&ADD_TO_ROOM, dreamer, room_place(), &add_bob).unwrap();
+        b.call(&REMOVE_FROM_ROOM, ana, room_place(), &RoomMember { room, who: bob.id }).unwrap();
+        assert_eq!(stored_room(&b, room).state_of(&bob.id), RoomState::Out);
+        b.call(&LEAVE_ROOM, dreamer, room_place(), &room).unwrap();
+        assert_eq!(stored_room(&b, room).state_of(&dreamer.id), RoomState::Out);
+    }
+
+    #[test]
+    fn an_agent_never_adds_itself() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let itself = RoomAdd { room, who: dreamer.id, history: History::Full, role: None };
+        assert_eq!(b.call(&ADD_TO_ROOM, dreamer, room_place(), &itself).unwrap_err().word, core_scope::words::AGENT_NEVER_JOINS_ALONE);
+    }
+
+    #[test]
+    fn a_move_on_a_room_outside_the_acts_place_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let elsewhere = Place { relationship: Axis::One(id("another room")), ..world() };
+        let add = RoomAdd { room, who: dreamer.id, history: History::Full, role: None };
+        assert_eq!(b.call(&ADD_TO_ROOM, ana, elsewhere, &add).unwrap_err().word, words::OUTSIDE_THE_PLACE);
+    }
+
+    #[test]
+    fn a_private_thread_is_started_in_a_room_and_its_audience_moves() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let cat = b.person("cat", PersonKind::Human);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place() };
+        assert_eq!(b.call(&START_THREAD, bob, thread_place, &room).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
+        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
+        let roster: Roster = output(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
+        assert!(roster.member(&bob.id).is_some());
+        let not_starter = ThreadAdd { thread, who: cat.id, history: History::Full };
+        assert_eq!(b.call(&ADD_TO_THREAD, bob, thread_place, &not_starter).unwrap_err().word, core_scope::words::NOT_THE_STARTER);
+        b.call(&LEAVE_THREAD, bob, thread_place, &thread).unwrap();
+        b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: cat.id, history: History::Full }).unwrap();
+        let roster: Roster = output(&b.call(&REMOVE_FROM_THREAD, ana, thread_place, &ThreadMember { thread, who: cat.id }).unwrap());
+        assert_eq!(roster.members.iter().map(|m| m.who).collect::<Vec<_>>(), vec![ana.id]);
+        let stored = PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
+        assert_eq!(stored.roster(), roster);
+        assert_eq!(stored.room(), room);
+    }
+
+    #[test]
+    fn only_the_owner_gives_a_contact_its_scope() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        b.owner(ana);
+        let sights = ContactSights { contact: id("hana"), sights: vec![Sight { place: room_place(), window: Window::ALWAYS, floor: 1 }] };
+        assert_eq!(b.call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights).unwrap_err().word, core_scope::words::NOT_THE_OWNER);
+        let given: ContactScope = output(&b.call(&GIVE_CONTACT_SCOPE, ana, world(), &sights).unwrap());
+        let stored = ContactScope::from_bytes(&b.view().get(&RowKey::by_id(TABLE_CONTACT, id("hana"))).unwrap().body).unwrap();
+        assert_eq!(stored, given);
+        let value = core_scope::contact::contact_scope_value(id("hana"), Some(&stored), b.now(), &[]);
+        assert!(value.admits(&room_place(), b.now(), 1));
+    }
+
+    #[test]
+    fn the_same_act_makes_the_same_room_once() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        assert_eq!(kinds().len(), 3);
+        assert!(kinds().iter().all(|k| k.travels()), "Scope's rows travel: their logs merge");
+        // A different act makes a different room.
+        let other: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        assert_ne!(room, other);
+    }
+}

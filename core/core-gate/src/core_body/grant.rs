@@ -1,0 +1,301 @@
+//! Grant's verbs (DESIGN.md 3.6; step 3, 1.8; "What a bare node can do" item 2): give a role, or a
+//! Grant written by hand; take a Grant back; show who holds what; make a one-time pass; the say
+//! over a person's own data.
+//!
+//! In a rooted vault each change is a signed act of Grant's kind (`ActDraft`), folded by the Gate;
+//! on one machine with no root it is rows, by the same rule (`core_grant::rows::apply_on_one_machine`).
+
+use super::{args, draft, effects, output, person_of, read, write};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::{classes, effects as guarded};
+use core_fingerprint::Id;
+use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
+use core_grant::{GrantKind, GrantState, Holder, PassId, Reach, act_kinds, powers};
+use core_pack::{ActContext, Undo};
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_setting::{Loss, Value};
+use core_store::{Batch, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const GIVE: Name = Name::new("grant.give");
+pub const GIVE_ROLE: Name = Name::new("grant.give_role");
+pub const MAKE_OWNER: Name = Name::new("grant.make_owner");
+pub const TAKE_BACK: Name = Name::new("grant.take_back");
+pub const SHOW: Name = Name::new("grant.show");
+pub const MAKE_PASS: Name = Name::new("grant.make_pass");
+pub const GIVE_OWN_DATA: Name = Name::new("grant.give_own_data");
+
+/// `grant.give_role`: a role of the role table, at a reach.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleArgs {
+    pub holder: Holder,
+    pub role: Name,
+    pub reach: Reach,
+}
+
+/// `grant.make_pass`: a one-time pass for one effect, admitted on this machine (OP-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassArgs {
+    pub holder: Holder,
+    pub power: Name,
+    pub reach: Reach,
+    pub effect: Id,
+    pub ends: Option<Moment>,
+    pub fork: Option<Id>,
+}
+
+/// One Grant as `grant.show` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub grants: Vec<(core_grant::Grant, GrantState)>,
+}
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    let grants = [effects::GRANTS, guarded::WORLD_WIDENING];
+    vec![
+        // A give widens what someone may see: an agent's widening of a world is guarded (Check-in
+        // names it only when the actor is an agent).
+        CoreVerb {
+            decl: write(GIVE, "grant.give", "grant.nothing", classes::WIDEN_OTHERS_GRANT, Undo::ByVerb { verb: TAKE_BACK }, &grants, &[Loss::SecretLeaving], powers::GIVE),
+            run: give,
+        },
+        CoreVerb {
+            decl: write(GIVE_ROLE, "grant.role_args", "grant.nothing", classes::WIDEN_OTHERS_GRANT, Undo::ByVerb { verb: TAKE_BACK }, &grants, &[Loss::SecretLeaving], powers::ASSIGN_ROLE),
+            run: give_role,
+        },
+        // Making an Owner hands over ownership (a guarded act). A guard is bound to what a verb
+        // DECLARES, so the Owner role has a verb of its own: were it one role among others of
+        // `grant.give_role`, every give of any role would meet the floor.
+        // TRIAL[verbs-b-28]: an effect a verb reaches only for some inputs (the Owner role; an export that carries secrets) cannot be declared per input; built as a verb of its own, and the other verbs refuse that input.
+        CoreVerb {
+            decl: write(
+                MAKE_OWNER,
+                "grant.holder",
+                "grant.nothing",
+                classes::OWNERSHIP_TRANSFER,
+                Undo::ByVerb { verb: TAKE_BACK },
+                &[effects::GRANTS, guarded::WORLD_WIDENING, guarded::OWNERSHIP_TRANSFER],
+                &[Loss::SecretLeaving],
+                MAKE_OWNER,
+            ),
+            run: make_owner,
+        },
+        // TRIAL[verbs-b-11]: "taking back is free for the one who gave or holds" and "a person's own data: that person" cannot be declared: a verb names ONE power and the Gate judges it before the body runs, so a giver without `grant.take_back` (or a person without `grant.give_own_data`) is refused before Grant's own rule (GR-6, own data) is reached.
+        CoreVerb {
+            decl: write(TAKE_BACK, "grant.take_back", "grant.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::GRANTS], &[Loss::OwnerLockedOut], powers::TAKE_BACK),
+            run: take_back,
+        },
+        CoreVerb { decl: read(SHOW, "grant.nothing", "grant.shown", powers::READ), run: show },
+        CoreVerb {
+            decl: write(MAKE_PASS, "grant.pass_args", "grant.pass", classes::WIDEN_OTHERS_GRANT, Undo::ByVerb { verb: TAKE_BACK }, &[effects::GRANTS], &[], powers::GIVE),
+            run: make_pass,
+        },
+        CoreVerb {
+            decl: write(GIVE_OWN_DATA, "grant.own_data_give", "grant.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: TAKE_BACK }, &grants, &[Loss::SecretLeaving], GIVE_OWN_DATA),
+            run: give_own_data,
+        },
+    ]
+}
+
+/// The role table in force, as the Gate hands it among the Settings (`grant.role_scope`). With
+/// none handed, an empty table: every give of a role is refused, and the Owner still holds every
+/// power (Grant's rule; a bad table never shuts the Owner out).
+pub(crate) fn role_table(cx: &ActContext) -> Value {
+    cx.settings.get(&core_grant::KEY_ROLE_TABLE).cloned().unwrap_or(Value::Map(BTreeMap::new()))
+}
+
+/// One of Grant's acts: a draft in a rooted vault; rows on one machine with no root (also the
+/// pack's own Grant, `pack.give_grant`).
+pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, kind: Name, payload: Vec<u8>, reach: &Reach) -> Result<CoreAnswer, Refusal> {
+    let f = facts.folded;
+    if f.rooted {
+        return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
+    }
+    let (_, batch) = core_grant::rows::apply_on_one_machine(
+        view,
+        &f.grant,
+        Some(person_of(cx)?),
+        &kind,
+        &payload,
+        super::act_id(cx),
+        cx.at,
+        &f.people,
+        &role_table(cx),
+        &super::chain_of(reach),
+        &super::vault_place(),
+    )?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+/// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
+fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
+    if role.as_ref() == Some(&core_grant::roles::OWNER) {
+        return Err(Refusal::new(super::words::OWNER_ROLE_OWN_VERB, "the Owner role is given by grant.make_owner, which asks as a hand-over of ownership"));
+    }
+    Ok(())
+}
+
+fn give(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let g: Give = args(&GIVE, input)?;
+    not_the_owner_role(&g.role)?;
+    let reach = g.reach;
+    grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &reach)
+}
+
+fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RoleArgs = args(&GIVE_ROLE, input)?;
+    not_the_owner_role(&Some(a.role.clone()))?;
+    let g = Give {
+        holder: a.holder,
+        role: Some(a.role),
+        powers: BTreeSet::new(),
+        reach: a.reach,
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &a.reach)
+}
+
+/// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
+/// rule, grant-7).
+fn make_owner(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let holder: Holder = args(&MAKE_OWNER, input)?;
+    let g = Give {
+        holder,
+        role: Some(core_grant::roles::OWNER),
+        powers: BTreeSet::new(),
+        reach: Reach::Vault,
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &Reach::Vault)
+}
+
+fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let t: TakeBack = args(&TAKE_BACK, input)?;
+    let reach = facts.folded.grant.grant(&t.grant).map(|(g, _)| g.reach).unwrap_or(Reach::Vault);
+    grant_act(cx, view, facts, act_kinds::TAKE_BACK, core_grant::fold::payload(&t), &reach)
+}
+
+fn show(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let grants = facts.folded.grant.all().map(|(g, s)| (g.clone(), s)).collect();
+    Ok(CoreAnswer { output: output(&Shown { grants }), batch: Batch::new(), acts: Vec::new() })
+}
+
+fn make_pass(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: PassArgs = args(&MAKE_PASS, input)?;
+    if facts.folded.rooted {
+        let m = PassMake { holder: a.holder, power: a.power, reach: a.reach, effect: a.effect, machine: facts.machine, ends: a.ends, fork: a.fork };
+        return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(act_kinds::PASS_MAKE, &m)] });
+    }
+    // On one machine a pass is a row and moves by the pass's own row moves (grant.pass_moves_by_rows).
+    let id = PassId::of(&[&cx.act.to_stored()]);
+    let pass = core_grant::Pass::make(id, a.holder, a.power, a.reach, a.effect, facts.machine, a.ends, a.fork)?;
+    let batch = core_grant::pass::make_pass(view, &pass, &super::vault_place())?;
+    Ok(CoreAnswer { output: output(&id), batch, acts: Vec::new() })
+}
+
+fn give_own_data(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let g: OwnDataGive = args(&GIVE_OWN_DATA, input)?;
+    let reach = g.reach;
+    grant_act(cx, view, facts, act_kinds::OWN_DATA_GIVE, core_grant::fold::payload(&g), &reach)
+}
+
+/// The Grant a test or a host finds again by holder (the newest standing one).
+#[cfg(test)]
+pub(crate) fn standing_id(facts_grant: &core_grant::GrantPart, holder: &Holder) -> Option<core_grant::GrantId> {
+    facts_grant.standing_of(holder).last().map(|g| g.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+
+    fn member_give(holder: Holder) -> RoleArgs {
+        RoleArgs { holder, role: core_grant::roles::MEMBER, reach: Reach::Vault }
+    }
+
+    #[test]
+    fn with_no_root_a_role_lands_as_rows_by_grants_rule() {
+        let mut bed = Bed::with_owner("ann");
+        let bob = Holder::person(person("bob"));
+        bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
+        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(bob)).expect("the give");
+        assert!(a.acts.is_empty());
+        bed.apply(a.batch);
+        let (part, unreadable) = core_grant::rows::part_from_rows(&bed.store.snapshot());
+        assert!(unreadable.is_empty());
+        let g = part.standing_of(&bob);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].role, Some(core_grant::roles::MEMBER));
+    }
+
+    #[test]
+    fn in_a_rooted_vault_a_give_is_one_draft_of_grants_kind() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let bob = Holder::person(person("bob"));
+        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(bob)).expect("the draft");
+        assert!(a.batch.is_empty());
+        assert_eq!(a.acts.len(), 1);
+        assert_eq!(a.acts[0].kind, act_kinds::GIVE);
+        let give: Give = postcard::from_bytes(&a.acts[0].payload).expect("Grant's payload");
+        assert_eq!((give.holder, give.role), (bob, Some(core_grant::roles::MEMBER)));
+    }
+
+    #[test]
+    fn the_owner_role_is_given_only_by_the_verb_that_declares_the_hand_over() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
+        let bob = Holder::person(person("bob"));
+        let r = bed.run(&verb("grant.give_role"), person("ann"), "give", &RoleArgs { holder: bob, role: core_grant::roles::OWNER, reach: Reach::Vault });
+        assert_eq!(word(r), super::super::words::OWNER_ROLE_OWN_VERB);
+        let a = bed.run(&verb("grant.make_owner"), person("ann"), "owner", &bob).expect("ann makes bob an Owner");
+        bed.apply(a.batch);
+        let (part, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
+        assert!(core_grant::is_owner(person("bob"), &part, &bed.folded.people));
+        // With two Owners, one may now be put out.
+        bed.folded.grant = part;
+        assert!(!core_grant::would_leave_no_owner(person("ann"), &bed.folded.grant, &bed.folded.people));
+    }
+
+    #[test]
+    fn a_take_back_of_the_last_owners_grant_is_refused_by_grants_rule() {
+        let bed = Bed::with_owner("ann");
+        let ann = Holder::person(person("ann"));
+        let grant = standing_id(&bed.folded.grant, &ann).expect("ann's Owner Grant");
+        let r = bed.run(&verb("grant.take_back"), person("ann"), "tb", &TakeBack { grant });
+        assert_eq!(word(r), core_grant::words::LAST_OWNER);
+    }
+
+    #[test]
+    fn a_pass_on_one_machine_is_a_row() {
+        let mut bed = Bed::with_owner("ann");
+        let a = bed
+            .run(
+                &verb("grant.make_pass"),
+                person("ann"),
+                "pass",
+                &PassArgs { holder: Holder::person(person("bob")), power: core_grant::powers::WORK, reach: Reach::Vault, effect: id("one effect"), ends: None, fork: None },
+            )
+            .expect("the pass");
+        let pass: PassId = postcard::from_bytes(&a.output).unwrap();
+        bed.apply(a.batch);
+        let rows = bed.store.snapshot().scan(&core_grant::rows::TABLE_PASS, &[]);
+        assert_eq!(rows.len(), 1);
+        let _ = pass;
+    }
+
+    #[test]
+    fn show_lists_who_holds_what() {
+        let bed = Bed::with_owner("ann");
+        let a = bed.run(&verb("grant.show"), person("ann"), "show", &()).unwrap();
+        let shown: Shown = postcard::from_bytes(&a.output).unwrap();
+        assert!(shown.grants.iter().any(|(g, s)| g.holder == Holder::person(person("ann")) && *s == GrantState::Standing));
+    }
+}

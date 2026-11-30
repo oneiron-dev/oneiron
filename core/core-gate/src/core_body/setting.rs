@@ -1,0 +1,284 @@
+//! Setting's verbs (DESIGN.md 3.8; "What a bare node can do", item 8: "Read, list and change every
+//! Setting"): read one value in force; list every key with its value in force at a place; set; clear.
+//!
+//! A set or a clear of a `sync: vault` key in a rooted vault is a signed act: the body answers with
+//! an `ActDraft` of Setting's kind (`setting.set`) naming the heads of the slot it saw, and the Gate
+//! signs it, folds it (`core_setting::fold_act`) and writes the rows of the fold (`projection`) in
+//! the act's commit. With no root, and for a `sync: install` key, it is a row. Either way the output
+//! carries Setting's classification of the change (tightens or loosens, and whose row it is), so the
+//! Gate can ask before an agent's loosening (ARCH-0086 1.5).
+
+use super::{answer, args, encode, read_answer, words};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::classes;
+use core_grant::powers;
+use core_pack::{ActContext, Undo, VerbDecl};
+use core_project::ProjectId;
+use core_register::{Name, Refusal};
+use core_scope::{Axis, ParentChain};
+use core_setting::{
+    Actor, Direction, InForce, Kin, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source,
+    Sync, Value,
+};
+use core_store::{Batch, View};
+use serde::{Deserialize, Serialize};
+
+/// The effect of a change of a Setting's value.
+pub const EFFECT_VALUE: Name = Name::new("setting.value");
+
+pub const READ: Name = Name::new("setting.read");
+pub const LIST: Name = Name::new("setting.list");
+/// The core's set verb: a pack's hook before it may be bound to the pack's own keys (step 2, D5).
+pub const SET: Name = Name::new("setting.set");
+pub const CLEAR: Name = Name::new("setting.clear");
+
+const F_KEY: Name = Name::new("setting.key");
+const F_NOTHING: Name = Name::new("setting.nothing");
+const F_IN_FORCE: Name = Name::new("setting.in_force");
+const F_ALL_IN_FORCE: Name = Name::new("setting.all_in_force");
+const F_SLOT_VALUE: Name = Name::new("setting.slot_value");
+const F_SLOT: Name = Name::new("setting.slot");
+const F_CHANGE: Name = Name::new("setting.change");
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    vec![
+        CoreVerb { decl: read_decl(), run: read },
+        CoreVerb { decl: list_decl(), run: list },
+        CoreVerb { decl: set_decl(), run: set },
+        CoreVerb { decl: clear_decl(), run: clear },
+    ]
+}
+
+fn read_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(READ, F_KEY, F_IN_FORCE) }
+}
+fn list_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(LIST, F_NOTHING, F_ALL_IN_FORCE) }
+}
+// TRIAL[verbs-a-14]: "a person who holds the key changes it" (ARCH-0086 1.5): the power depends on the key in the input, and a `VerbDecl` names one power; built as the verb's own name, which only an Owner holds until a role lists it.
+// TRIAL[verbs-a-15]: what a change can reach depends on the key and its direction (a loosened spend cap lets money leave; a security control turned off is a guarded effect); a `VerbDecl` declares effects and losses per verb and a `KeyDecl` has no class, so neither is declared here.
+fn set_decl() -> VerbDecl {
+    VerbDecl::write(SET, F_SLOT_VALUE, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE])
+}
+fn clear_decl() -> VerbDecl {
+    VerbDecl::write(CLEAR, F_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE])
+}
+
+/// The input of a verb that takes nothing but its frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nothing;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotValue {
+    pub key: Name,
+    pub place: SettingPlace,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub key: Name,
+    pub place: SettingPlace,
+}
+
+/// A value in force, with what decided it and the standing of the deciding row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueInForce {
+    pub key: Name,
+    pub value: Value,
+    pub source: Source,
+    pub standing: SlotStanding,
+}
+
+/// A change, as Setting classifies it, and how it is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub direction: Direction,
+    pub relation: RowRelation,
+    /// True when the change is a signed act (`setting.set`) the Gate signs and folds; false when it
+    /// is a row of this machine.
+    pub signed: bool,
+}
+
+fn in_force(key: Name, f: InForce) -> ValueInForce {
+    ValueInForce { key, value: f.value, source: f.source, standing: f.standing }
+}
+
+/// Where a value is read for this act: along the chain of the act's project (Project's links), for
+/// the person the act is for, on this machine.
+fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
+    let chain = match cx.place.project {
+        Axis::One(project) => core_project::parent_chain(view, ProjectId(project))?,
+        Axis::Whole => ParentChain::alone(cx.place),
+    };
+    Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine) })
+}
+
+/// The slot a change writes must be the act's own: the vault's slot at a whole world, a project's
+/// at that project, a person's for the actor or the one the act is for, a machine's on that machine.
+// TRIAL[verbs-a-16]: a Setting's place (vault, project, person, machine) is no `core_scope::Place` (setting-2), so `PlaceFrom` cannot read it; the act is made at the call's place and the body checks the slot belongs to it.
+fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Result<(), Refusal> {
+    let p = &cx.place;
+    let fits = match place {
+        SettingPlace::Vault => p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole,
+        SettingPlace::Project(id) => p.project == Axis::One(*id),
+        SettingPlace::Person(id) => *id == cx.actor.id || *id == cx.for_whom.id,
+        SettingPlace::Machine(id) => *id == facts.machine,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(Refusal::new(words::OUTSIDE_THE_PLACE, "the slot named is not one of the place the act was made at"))
+    }
+}
+
+/// The proved actor as Setting's `Actor`.
+// TRIAL[verbs-a-9]: Grant's `Holder` names a pack by id and Setting's `Actor` by name; nothing handed to a body maps the one to the other, so a pack's own set is refused here.
+fn setting_actor(cx: &ActContext) -> Result<Actor, Refusal> {
+    match cx.actor.kind {
+        core_grant::HolderKind::Person => Ok(Actor::Person(cx.actor.id)),
+        core_grant::HolderKind::Machine => Ok(Actor::Machine(cx.actor.id)),
+        core_grant::HolderKind::Pack => Err(Refusal::new(words::PACK_ACTOR_UNNAMED, "a pack's Holder carries no pack name for Setting")),
+    }
+}
+
+fn read(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let key: Name = args(&read_decl(), cx, input)?;
+    let f = core_setting::value_in_force(view, &facts.tables.keys, &key, &read_at(view, cx, facts)?)?;
+    Ok(read_answer(&in_force(key, f)))
+}
+
+fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let Nothing = args(&list_decl(), cx, input)?;
+    let at = read_at(view, cx, facts)?;
+    let keys = &facts.tables.keys;
+    let mut out = Vec::with_capacity(keys.len());
+    for decl in keys.iter() {
+        out.push(in_force(decl.name.clone(), core_setting::value_in_force(view, keys, &decl.name, &at)?));
+    }
+    Ok(read_answer(&out))
+}
+
+/// A set (`value: Some`) or a clear (`None`) of one slot.
+fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>) -> Result<CoreAnswer, Refusal> {
+    slot_fits(cx, facts, &place)?;
+    let keys = &facts.tables.keys;
+    // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
+    let class = core_setting::classify_change(view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    // Setting's own checks of the key, the place and the value's type are its row moves'; their batch
+    // is the row write, kept only when the change is a row.
+    let row_write = match &value {
+        Some(v) => core_setting::set(view, keys, &key, place, v.clone())?,
+        None => core_setting::clear(view, keys, &key, place)?,
+    };
+    // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
+    let signed = facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
+    let out = Change { direction: class.direction, relation: class.relation, signed };
+    if !signed {
+        return Ok(answer(&out, row_write));
+    }
+    if facts.signer.is_none() {
+        return Err(Refusal::new(crate::words::NO_KEY_HERE, "a change of a vault's Setting is signed, and no key of the actor's is kept here"));
+    }
+    let seen = facts.folded.setting.heads(&SlotId { key: key.clone(), place });
+    let write = match &value {
+        Some(v) => SlotWrite::set(key, place, v, seen),
+        None => SlotWrite::clear(key, place, seen),
+    };
+    let payload = SettingActPayload { writes: vec![write] };
+    Ok(CoreAnswer {
+        output: encode(&out),
+        batch: Batch::new(),
+        acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }],
+    })
+}
+
+fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: SlotValue = args(&set_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, Some(a.value))
+}
+
+fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: Slot = args(&clear_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{Bench, KEY_CAP, KEY_LOCAL, id, output, world};
+    use super::*;
+    use core_people::PersonKind;
+    use core_setting::ValueRow;
+
+    #[test]
+    fn a_value_is_read_listed_set_and_cleared_as_rows_with_no_root() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let first: ValueInForce = output(&b.call(&READ, ana, world(), &KEY_CAP).unwrap());
+        assert_eq!((first.value, first.source), (Value::Int(10), Source::Default), "the accepted default decides");
+
+        let lower = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(4) };
+        let change: Change = output(&b.call(&SET, ana, world(), &lower).unwrap());
+        assert_eq!(change, Change { direction: Direction::Tightens, relation: RowRelation::Other, signed: false });
+        let row: ValueRow = b.view().get(&core_setting::value_row_key(&KEY_CAP, &SettingPlace::Vault)).unwrap().read().unwrap();
+        assert_eq!(row.value, core_setting::RowValue::Set(Value::Int(4)));
+        let now: ValueInForce = output(&b.call(&READ, ana, world(), &KEY_CAP).unwrap());
+        assert_eq!(now.value, Value::Int(4));
+
+        let listed: Vec<ValueInForce> = output(&b.call(&LIST, ana, world(), &Nothing).unwrap());
+        assert!(listed.iter().any(|v| v.key == KEY_CAP && v.value == Value::Int(4)));
+        assert_eq!(listed.len(), b.tables.keys.len(), "every key, each with its value in force");
+
+        let cleared: Change = output(&b.call(&CLEAR, ana, world(), &Slot { key: KEY_CAP, place: SettingPlace::Vault }).unwrap());
+        assert_eq!(cleared.direction, Direction::Loosens, "back to the default of 10 loosens the cap");
+        assert!(b.view().get(&core_setting::value_row_key(&KEY_CAP, &SettingPlace::Vault)).is_none());
+    }
+
+    #[test]
+    fn a_persons_own_row_is_theirs_and_another_persons_is_refused() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let own = SlotValue { key: KEY_CAP, place: SettingPlace::Person(ana.id), value: Value::Int(3) };
+        let change: Change = output(&b.call(&SET, ana, world(), &own).unwrap());
+        assert_eq!(change.relation, RowRelation::Own);
+        let others = SlotValue { key: KEY_CAP, place: SettingPlace::Person(bob.id), value: Value::Int(3) };
+        assert_eq!(b.call(&SET, ana, world(), &others).unwrap_err().word, words::OUTSIDE_THE_PLACE);
+        let at_a_project = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(3) };
+        let project = core_scope::Place { project: Axis::One(id("p")), ..world() };
+        assert_eq!(b.call(&SET, ana, project, &at_a_project).unwrap_err().word, words::OUTSIDE_THE_PLACE);
+    }
+
+    #[test]
+    fn in_a_rooted_vault_a_vault_key_is_a_signed_act_and_a_machine_key_a_row() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.folded.rooted = true;
+        let looser = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(50) };
+        assert_eq!(b.call(&SET, ana, world(), &looser).unwrap_err().word, crate::words::NO_KEY_HERE);
+        let mut keys = core_secret::Keystore::in_memory();
+        let handle = keys.generate();
+        b.signer = keys.public(&handle);
+        let answer = b.call(&SET, ana, world(), &looser).unwrap();
+        let change: Change = output(&answer);
+        assert_eq!(change, Change { direction: Direction::Loosens, relation: RowRelation::Other, signed: true });
+        assert_eq!(answer.batch, Batch::new(), "the signed act's rows are the fold's, written by the Gate");
+        let [draft] = answer.acts.as_slice() else { panic!("one signed act is asked for") };
+        assert_eq!(draft.kind, core_setting::ACT_SET);
+        let payload = SettingActPayload::decode(&draft.payload).unwrap();
+        assert_eq!(payload.writes, vec![SlotWrite::set(KEY_CAP, SettingPlace::Vault, &Value::Int(50), Vec::new())]);
+        // A choice about this machine never travels and is never signed.
+        let local = SlotValue { key: KEY_LOCAL, place: SettingPlace::Machine(b.machine), value: Value::Bool(false) };
+        let answer = b.call(&SET, ana, world(), &local).unwrap();
+        assert!(!output::<Change>(&answer).signed);
+        assert!(answer.acts.is_empty() && !answer.batch.is_empty());
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused_by_setting() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let wrong = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Bool(true) };
+        assert!(b.call(&SET, ana, world(), &wrong).is_err());
+    }
+}

@@ -1,0 +1,675 @@
+//! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
+
+use crate::engine::{CommitStep, Engine, MemoryEngine, Opened, hold};
+use crate::journal::JournalEngine;
+use crate::kinds::KindDecl;
+use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
+use crate::state::{Cursor, MarkerKey, Record, State};
+use crate::carriers::{Carrier, Scrubbed};
+use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, words};
+use core_fingerprint::Id;
+use core_register::{Name, Refusal, Register};
+use core_scope::Moment;
+use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+#[cfg(any(test, feature = "crash-points"))]
+use crate::engine::CompactionStep;
+use std::sync::{Arc, Mutex};
+
+pub use crate::state::FeedPage;
+
+/// What a store and its write handle share: the moment readers see, and the engine.
+struct Inner {
+    state: Mutex<State>,
+    engine: Box<dyn Engine>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The move "close": reads under way keep their moments (a snapshot holds its own maps);
+        // the engine's writer lock goes when the engine is dropped right after this.
+        let _ = STORE_LIFE.go(StoreState::Open, StoreMove::Close, StoreState::Closed);
+    }
+}
+
+/// One call of the write handle that commits or compacts. When it ends, by any path, a crash
+/// point armed for it is dropped: a call that refused or had nothing to write never reached
+/// its step, and the point must not cut the call after it.
+struct WritingCall(Arc<Inner>);
+
+impl Drop for WritingCall {
+    fn drop(&mut self) {
+        self.0.engine.seam().disarm();
+    }
+}
+
+/// The store of one vault on one machine. Cheap to clone; every clone reads the same store.
+#[derive(Clone)]
+pub struct Store {
+    inner: Arc<Inner>,
+}
+
+/// The one write handle of an open store. Not `Clone`: whoever opened the store holds it, and
+/// that is the Gate.
+pub struct WriteHandle {
+    inner: Arc<Inner>,
+    /// The number of the next record of the journal (its piece number when sealed).
+    next_record: u64,
+    /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
+    /// every proof of a commit then carries a tag only this handle can make.
+    witness: Option<CommitWitnessKey>,
+}
+
+/// Which rows a [`Snapshot`] shows (ST-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotMode {
+    /// Every row kept, of any kind, as [`Store::snapshot`] has always given: for Replica and
+    /// export, which carry bytes they do not read, and for the Gate's own steps.
+    Raw,
+    /// Only rows whose kind is in the table of kinds handed to the Store: what every other
+    /// reader is given. A row of an unknown kind is shown to nobody.
+    Shown,
+}
+
+/// One moment of a store (ST-5): rows, markers and the table of kinds, all of one commit.
+#[derive(Clone)]
+pub struct Snapshot {
+    seq: u64,
+    rows: Arc<BTreeMap<RowKey, Row>>,
+    markers: Arc<BTreeMap<MarkerKey, Marker>>,
+    kinds: Option<Arc<BTreeMap<Name, KindDecl>>>,
+    mode: SnapshotMode,
+    blob_uses: Arc<BTreeMap<BlobHash, u64>>,
+    blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
+}
+
+impl Snapshot {
+    fn of(state: &State, mode: SnapshotMode) -> Snapshot {
+        Snapshot {
+            seq: state.seq,
+            rows: state.rows.clone(),
+            markers: state.markers.clone(),
+            kinds: state.kinds.clone(),
+            mode,
+            blob_uses: state.blob_uses.clone(),
+            blob_rows: state.blob_rows.clone(),
+        }
+    }
+
+    /// Every blob some use holds at this moment, with its count of uses, in hash order
+    /// (replica-28: what an archive carries, and how many uses each file comes back with).
+    pub fn blobs_in_use(&self) -> Vec<(BlobHash, u64)> {
+        self.blob_uses.iter().map(|(h, n)| (*h, *n)).collect()
+    }
+
+    /// The blobs the row at `key` uses by a use that names it ([`Op::UseBlobFor`]): the files an
+    /// erase of the row must see gone. Empty for a row this snapshot does not show.
+    pub fn blobs_of_row(&self, key: &RowKey) -> Vec<BlobHash> {
+        if self.rows.get(key).is_some_and(|r| !self.admits(r)) {
+            return Vec::new();
+        }
+        self.blob_rows.get(key).map(|used| used.iter().copied().collect()).unwrap_or_default()
+    }
+
+    pub fn mode(&self) -> SnapshotMode {
+        self.mode
+    }
+
+    /// The same moment, showing only rows of known kinds.
+    pub fn shown(mut self) -> Snapshot {
+        self.mode = SnapshotMode::Shown;
+        self
+    }
+
+    /// True when the table of kinds of this moment declares `kind`.
+    pub fn is_known(&self, kind: &Name) -> bool {
+        self.kinds.as_ref().is_some_and(|k| k.contains_key(kind))
+    }
+
+    /// The declaration of a kind, as handed in. Its travel class is data the Store only keeps.
+    pub fn kind(&self, kind: &Name) -> Option<&KindDecl> {
+        self.kinds.as_ref()?.get(kind)
+    }
+
+    /// Every row of this moment whatever its kind and whatever the mode, in key order, bytes
+    /// untouched: what Replica sends and export writes (ST-7).
+    pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+        self.rows.iter()
+    }
+
+    /// The rows of kinds this machine does not know, kept untouched (ST-7).
+    pub fn unknown_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+        self.rows.iter().filter(|(_, r)| !self.is_known(&r.kind))
+    }
+
+    /// The markers of work owed for `work` at this moment, in key order.
+    pub fn markers(&self, work: &Name) -> Vec<Marker> {
+        self.markers.values().filter(|m| &m.work == work).cloned().collect()
+    }
+
+    fn admits(&self, row: &Row) -> bool {
+        match self.mode {
+            SnapshotMode::Raw => true,
+            SnapshotMode::Shown => self.is_known(&row.kind),
+        }
+    }
+}
+
+impl View for Snapshot {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.rows.get(key).filter(|r| self.admits(r)).cloned()
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let start = RowKey { table: table.clone(), key: prefix.to_vec() };
+        self.rows
+            .range(start..)
+            .take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix))
+            .filter(|(_, r)| self.admits(r))
+            .map(|(k, r)| (k.key.clone(), r.clone()))
+            .collect()
+    }
+    /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
+    /// whichever comes first, and reads nothing else (schedule-8).
+    fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
+        let start = RowKey { table: table.clone(), key: from.to_vec() };
+        self.rows
+            .range(start..)
+            .take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to))
+            .filter(|(_, r)| self.admits(r))
+            .take(limit)
+            .map(|(k, r)| (k.key.clone(), r.clone()))
+            .collect()
+    }
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+impl Store {
+    fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
+        let inner = Arc::new(Inner { state: Mutex::new(state), engine });
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None })
+    }
+
+    /// Opens a store that lives only as long as the process. Gives the store and its one write
+    /// handle.
+    pub fn open_in_memory() -> (Store, WriteHandle) {
+        Store::over(Box::new(MemoryEngine::new()), State::default(), 1)
+    }
+
+    /// Opens the store kept in `folder` on this machine, or makes it in an empty folder. Gives
+    /// the store and its one write handle; the Gate's `open` writes the first commit when the
+    /// store is new (its [`View::seq`] is 0).
+    ///
+    /// Refused with [`words::WRITER_LOCKED`] while another open store holds the folder (ST-1),
+    /// with [`words::FORMAT_MISMATCH`] when the stamp on disk is not exactly this build's
+    /// `format_stamp` and this engine's format (ST-4), with [`words::KEY_MISMATCH`] when `key`
+    /// does not open the files, and with [`words::DAMAGED`] when a record before the journal's
+    /// last cannot be read.
+    pub fn open(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
+        STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
+        let (engine, opened) = JournalEngine::open(folder, key.into(), format_stamp)?;
+        Store::from_opened(Box::new(engine), opened)
+    }
+
+    /// Opens the store kept in `folder` with the second engine, LMDB (the feature `lmdb`), with
+    /// the same writer lock, format stamp, sealing and behaviour as [`Store::open`]. A folder
+    /// made by one engine is refused by the other with [`words::FORMAT_MISMATCH`]: the engine is
+    /// part of the stamp (ST-4).
+    #[cfg(feature = "lmdb")]
+    pub fn open_lmdb(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
+        let (engine, opened) = crate::lmdb::LmdbEngine::open(folder, key.into(), format_stamp)?;
+        Store::from_opened(Box::new(engine), opened)
+    }
+
+    /// The moment an engine on disk holds: its image, then every record after it, applied with
+    /// the same code as a live commit; then the large bytes no row uses are swept.
+    fn from_opened(engine: Box<dyn Engine>, opened: Opened) -> Result<(Store, WriteHandle), Refusal> {
+        let mut state = match &opened.image {
+            Some(plain) => State::from_image(plain)?,
+            None => State::default(),
+        };
+        for (i, plain) in opened.records.iter().enumerate() {
+            state = state.replay(plain, opened.first_record + i as u64)?;
+        }
+        engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
+        let next_record = opened.first_record + opened.records.len() as u64;
+        Ok(Store::over(engine, state, next_record))
+    }
+
+    fn now(&self) -> State {
+        hold(&self.inner.state).clone()
+    }
+
+    /// One moment of the store, for reading: every row, of any kind ([`SnapshotMode::Raw`]).
+    // TRIAL[store-4]: the fixed snapshot stays raw, as other crates were built on it; ST-7 holds only where the Gate hands out `shown()`.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot::of(&self.now(), SnapshotMode::Raw)
+    }
+
+    /// One moment of the store showing only rows of known kinds ([`SnapshotMode::Shown`]): the
+    /// view the Gate narrows further for a body or a reader (ST-7).
+    // CHOICE[C74]: undeclared kinds are hidden, not refused or dropped.
+    pub fn shown(&self) -> Snapshot {
+        Snapshot::of(&self.now(), SnapshotMode::Shown)
+    }
+
+    /// The markers of work owed for `work`, in key order.
+    pub fn markers(&self, work: &Name) -> Vec<Marker> {
+        self.snapshot().markers(work)
+    }
+
+    /// The feed entries with a commit number above `after` that the feed still keeps, in commit
+    /// order. A reader with a cursor uses [`Store::read_feed`], which tells it of a gap.
+    pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
+        let s = self.now();
+        let start = s.feed.partition_point(|i| i.entry.seq <= after);
+        s.feed[start..].iter().map(|i| i.entry.clone()).collect()
+    }
+
+    /// The next page of one reader's feed, from its cursor (ST-8). Refused with
+    /// [`words::FEED_GAP`] when the feed no longer keeps what follows the cursor: the reader
+    /// then takes a fresh state and resyncs ([`crate::Op::Resync`]). A page holds keys, kinds
+    /// and places; what this reader may see of them is the Gate's to judge as it hands them over.
+    pub fn read_feed(&self, reader: &[u8], limit: usize) -> Result<FeedPage, Refusal> {
+        self.now().read_feed(reader, limit)
+    }
+
+    /// A reader's cursor, when it has one.
+    pub fn cursor(&self, reader: &[u8]) -> Option<Cursor> {
+        self.now().cursors.get(reader).copied()
+    }
+
+    /// The feed no longer keeps the entries of commits up to this one.
+    pub fn feed_pruned_through(&self) -> u64 {
+        self.now().pruned_through
+    }
+
+    /// The declaration of a kind in the table handed in last.
+    pub fn kind(&self, kind: &Name) -> Option<KindDecl> {
+        self.now().kinds.as_ref()?.get(kind).cloned()
+    }
+
+    /// The large bytes with this hash, while a row uses them.
+    pub fn blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        if self.blob_uses(hash) == 0 {
+            return Ok(None);
+        }
+        self.inner.engine.read_blob(hash)
+    }
+
+    /// How many rows use the large bytes with this hash.
+    pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
+        self.now().blob_uses.get(hash).copied().unwrap_or(0)
+    }
+
+    /// Every blob in use now, with its count of uses ([`Snapshot::blobs_in_use`]).
+    pub fn blobs_in_use(&self) -> Vec<(BlobHash, u64)> {
+        self.snapshot().blobs_in_use()
+    }
+
+    /// The blobs the row at `key` uses now ([`Snapshot::blobs_of_row`] of a raw snapshot).
+    pub fn blobs_of_row(&self, key: &RowKey) -> Vec<BlobHash> {
+        self.snapshot().blobs_of_row(key)
+    }
+
+    /// The bytes of a blob that `snapshot`'s moment uses, for an archive of that moment. Only a
+    /// raw snapshot reads them ([`words::RAW_VIEW_ONLY`]): a blob is content, and a shown view
+    /// cannot tell which row of an unknown kind it belongs to. `None` when that moment holds no
+    /// use of it, or when a later commit dropped its last use and the file went since.
+    pub fn blob_at(&self, snapshot: &Snapshot, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        if snapshot.mode != SnapshotMode::Raw {
+            return Err(Refusal::new(words::RAW_VIEW_ONLY, "the bytes of a blob are read from a raw snapshot only"));
+        }
+        if !snapshot.blob_uses.contains_key(hash) {
+            return Ok(None);
+        }
+        self.inner.engine.read_blob(hash)
+    }
+
+    /// What may still hold, on this machine, bytes that a delete or a write over a row took out
+    /// of the moment (Memory's memory-19), with what removes each ([`Carrier::removed_by`]). As
+    /// data: the Gate's erase compares it with what it must see gone.
+    pub fn old_carriers(&self) -> Result<Vec<Carrier>, Refusal> {
+        let state = self.now();
+        let engine = &self.inner.engine;
+        let facts = engine.facts();
+        let mut out = Vec::new();
+        let log = engine.log_bytes();
+        if facts.on_disk && log > 0 {
+            out.push(Carrier::Log { bytes: log });
+            if facts.image_generation > 0 {
+                out.push(Carrier::Image { generation: facts.image_generation });
+            }
+        }
+        if let Some(bytes) = facts.free_page_bytes {
+            out.push(Carrier::FreePages { bytes });
+        }
+        let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
+        if !unused.is_empty() {
+            out.push(Carrier::UnusedBlobFiles { hashes: unused });
+        }
+        if facts.on_disk {
+            out.push(Carrier::FreedFileBlocks);
+        }
+        Ok(out)
+    }
+}
+
+impl WriteHandle {
+    /// Applies a change whole, or not at all (ST-2). Refused with [`words::STALE`] when an
+    /// expectation no longer holds, with [`words::MARKER_NOT_YOURS`] when a marker to clear is no
+    /// longer the one that was taken; the words of the feed and of blobs for those steps; and
+    /// [`words::STOPPED`] after a write failed.
+    pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
+        self.apply_change(change, false).map(|(committed, _)| committed)
+    }
+
+    /// Applies a change as [`WriteHandle::apply`] does, and gives the proof that it landed: a
+    /// [`ProofOfCommit`] that lists the digest of every row body the change put and that no
+    /// other crate can make. Secret hands over the bytes of a lend or a reveal only against it
+    /// (SE-7). The proof is given once the change is durable and readers see it; when the
+    /// engine stops at any step, there is no proof.
+    ///
+    /// Once the Gate handed in the keystore's witness key ([`WriteHandle::take_witness_key`]),
+    /// the proof also carries the witness of the commit: a tag over the store's name, the
+    /// commit's number and the digests of the bodies, which Secret's `verify_commit` checks.
+    pub fn apply_proved(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
+        let (committed, bodies) = self.apply_change(change, true)?;
+        let witness = self.witness.as_ref().map(|k| k.witness(committed.seq, &bodies));
+        Ok(ProofOfCommit { committed, bodies, witness })
+    }
+
+    /// Takes the keystore's witness key for this store (Secret's `Keystore::commit_witness_key`,
+    /// asked by the Gate at open with the store's name: the file key's name, or any fresh id for
+    /// a store in memory). From then on every [`ProofOfCommit`] carries the witness of its
+    /// commit, and a keystore that gave the key accepts no proof without one. A second key
+    /// replaces the first.
+    // TRIAL[store-21]: the Store cannot check that the key's store is this store: its name is Secret's (the file key's name), outside the sealed files, and the Gate pairs the two.
+    pub fn take_witness_key(&mut self, key: CommitWitnessKey) {
+        self.witness = Some(key);
+    }
+
+    /// The store named by the witness key this handle holds, if it holds one.
+    pub fn witnessed_store(&self) -> Option<Id> {
+        self.witness.as_ref().map(CommitWitnessKey::store)
+    }
+
+    fn apply_change(&mut self, change: Change, prove: bool) -> Result<(Committed, BTreeSet<Id>), Refusal> {
+        let inner = self.inner.clone();
+        let _call = WritingCall(inner.clone());
+        inner.engine.seam().alive()?;
+        STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
+        let current = hold(&inner.state).clone();
+        let built = match current.build(&change, &|h| inner.engine.has_blob(h)) {
+            Ok(built) => built,
+            Err(refusal) => {
+                CHANGE_LIFE.go(ChangeState::Staged, ChangeMove::ApplyAChange, ChangeState::Nothing)?;
+                return Err(refusal);
+            }
+        };
+        CHANGE_LIFE.go(ChangeState::Staged, ChangeMove::ApplyAChange, built.outcome)?;
+        inner.engine.seam().reached(CommitStep::Checked)?;
+        let seq = built.next.seq;
+        let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
+        self.commit(&Record::Commit { seq, ops: change.ops }, built.next)?;
+        for hash in &built.freed {
+            // A file that cannot be removed now is removed by the sweep of the next open.
+            let _ = inner.engine.remove_blob(hash);
+        }
+        inner.engine.seam().reached(CommitStep::BlobsFreed)?;
+        Ok((Committed { seq }, bodies))
+    }
+
+    /// The bytes of the records kept after the last image: what the next open replays one by
+    /// one. The Gate compares it with its own limit at `tick`.
+    pub fn log_bytes(&self) -> u64 {
+        self.inner.engine.log_bytes()
+    }
+
+    /// Writes the whole state as one sealed image and starts a fresh log after it, so that an
+    /// open reads the image and replays only what came after. The state readers see does not
+    /// change. Interrupted at any step (a crash, a full disk), the store opens to exactly the
+    /// state before it or after it, which are the same moment; after a failed step before the
+    /// switch the store goes on with its old log. When to compact is the caller's choice.
+    pub fn compact(&mut self) -> Result<Compacted, Refusal> {
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        // TRIAL[store-16]: step 3's table has no move for compaction; it is the added row "open, compact, open".
+        STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        let current = hold(&self.inner.state).clone();
+        let image = current.image();
+        let log_bytes_before = self.inner.engine.log_bytes();
+        self.inner.engine.compact(self.next_record, &image)?;
+        Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: image.len() as u64 })
+    }
+
+    /// Removes what the Store itself can of the old carriers ([`Store::old_carriers`]): it
+    /// compacts when the log after the last image is not empty, so no record and no image holds
+    /// a row the moment no longer has, and it removes every blob file no use holds. Gives what it
+    /// did and the carriers it could not remove (LMDB's free pages, the disk's freed blocks).
+    ///
+    /// Bytes staged for a change not yet applied are removed too: stage them again after a scrub.
+    pub fn scrub(&mut self) -> Result<Scrubbed, Refusal> {
+        let compacted = if self.inner.engine.log_bytes() > 0 { Some(self.compact()?) } else { None };
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        let in_use = hold(&self.inner.state).blob_uses.clone();
+        let mut removed = Vec::new();
+        for hash in self.inner.engine.blob_files()? {
+            if !in_use.contains_key(&hash) {
+                self.inner.engine.remove_blob(&hash)?;
+                removed.push(hash);
+            }
+        }
+        let store = Store { inner: self.inner.clone() };
+        let left = store.old_carriers()?;
+        Ok(Scrubbed { compacted, blob_files_removed: removed, left })
+    }
+
+    /// Compacts only when the log after the last image holds more than `limit` bytes (the
+    /// number is the caller's: the Gate's `tick` hands in its Setting). `None` when it does not.
+    pub fn compact_when_larger(&mut self, limit: u64) -> Result<Option<Compacted>, Refusal> {
+        let _call = WritingCall(self.inner.clone());
+        if self.inner.engine.log_bytes() <= limit {
+            return Ok(None);
+        }
+        self.compact().map(Some)
+    }
+
+    /// Hands the Store the table of kinds (step 2, 4.3; ST-7). Rows of a kind not in it are kept
+    /// untouched and shown to nobody. The table is kept, so a store opened again knows what it
+    /// knew.
+    ///
+    /// A table that makes any kind known or unknown changes what every reader is shown: it is a
+    /// commit of its own (the answer's `seq` is one more), and after it EVERY reader's place in
+    /// the feed is a gap. Its next [`Store::read_feed`] answers [`words::FEED_GAP`]; it takes a
+    /// fresh state and resyncs ([`crate::Op::Resync`]) with a state taken after this commit, which
+    /// shows by the new table. A table that changes only declarations of kinds already known,
+    /// the same table again, or a table handed in before the first commit (commit 0) moves no
+    /// reader and takes no commit number.
+    pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        let current = hold(&self.inner.state).clone();
+        let table: BTreeMap<Name, KindDecl> = kinds.iter().map(|d| (d.what.name.clone(), d.what.clone())).collect();
+        if current.kinds.as_deref() == Some(&table) {
+            return Ok(Committed { seq: current.seq });
+        }
+        let next = current.with_kinds(table)?;
+        let seq = next.seq;
+        let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
+        self.inner.engine.seam().reached(CommitStep::Checked)?;
+        self.commit(&Record::Kinds { seq, table: listed }, next)?;
+        Ok(Committed { seq })
+    }
+
+    /// Drops the feed that no reader needs any more (ST-8). `retention` is the Setting
+    /// `feeds.retention`, in milliseconds of the recording clock: a cursor moved within it holds
+    /// the feed at its place; a cursor idle for longer does not, and its reader is told of the
+    /// gap. Called by the Gate at `tick`, with `now` read there. Gives the commit up to which the
+    /// feed is no longer kept.
+    pub fn prune_feed(&mut self, now: Moment, retention: u64) -> Result<u64, Refusal> {
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        let current = hold(&self.inner.state).clone();
+        let through = current.prune_floor(now, retention);
+        if through == current.pruned_through {
+            return Ok(through);
+        }
+        self.inner.engine.seam().reached(CommitStep::Checked)?;
+        self.commit(&Record::Prune { through }, current.pruned(through))?;
+        Ok(through)
+    }
+
+    /// Keeps large bytes beside the rows, sealed with the file key, before the commit that uses
+    /// them ([`crate::Op::UseBlob`]). Bytes already kept are not written again. Bytes staged for
+    /// a commit that never lands are removed at the next open.
+    pub fn stage_blob(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        let hash = BlobHash::of(bytes);
+        if !self.inner.engine.has_blob(&hash) {
+            self.inner.engine.stage_blob(&hash, bytes)?;
+        }
+        Ok(hash)
+    }
+
+    /// Makes one record durable, then shows its moment to readers.
+    fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
+        let plain = postcard::to_allocvec(record).map_err(|_| Refusal::new(words::IO, "a record could not be encoded"))?;
+        self.inner.engine.append(self.next_record, &plain)?;
+        self.next_record += 1;
+        *hold(&self.inner.state) = next;
+        self.inner.engine.seam().reached(CommitStep::Published)
+    }
+}
+
+/// The digests of the row bodies a change put that the moment after it holds (a put overwritten
+/// later in the same change is not listed).
+fn bodies_put(ops: &[Op], next: &State) -> BTreeSet<Id> {
+    ops.iter()
+        .filter_map(|op| match op {
+            Op::Put { key, row } if next.rows.get(key).is_some_and(|r| r.body == row.body) => {
+                Some(committed_body_digest(&row.body))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The proof that a change landed, given only by [`WriteHandle::apply_proved`] once the change
+/// is durable and published. It lists the digest
+/// ([`core_secret::committed_body_digest`]) of every row body the change put.
+///
+/// Its fields are private and it has no public constructor, no `Default`, no `Clone` and no
+/// serde, so no other crate can make one:
+///
+/// ```compile_fail
+/// let forged = core_store::ProofOfCommit { committed: core_store::Committed { seq: 1 }, bodies: Default::default(), witness: None };
+/// ```
+// TRIAL[store-15]: Secret's `hand_over` takes any `&dyn CommitProof`; this type cannot be forged, but any crate can implement the trait for a type of its own.
+#[derive(Debug)]
+pub struct ProofOfCommit {
+    committed: Committed,
+    bodies: BTreeSet<Id>,
+    /// The witness of the commit by the key the Gate handed in; none before it did.
+    witness: Option<CommitWitness>,
+}
+
+impl ProofOfCommit {
+    /// The answer [`WriteHandle::apply`] gives for the same change.
+    pub fn committed(&self) -> Committed {
+        self.committed
+    }
+    pub fn seq(&self) -> u64 {
+        self.committed.seq
+    }
+    /// The digests of the row bodies the change put, in order of the digest.
+    pub fn bodies(&self) -> impl Iterator<Item = &Id> {
+        self.bodies.iter()
+    }
+}
+
+impl CommitProof for ProofOfCommit {
+    fn holds_body(&self, digest: &Id) -> bool {
+        self.bodies.contains(digest)
+    }
+    fn witness(&self) -> Option<&CommitWitness> {
+        self.witness.as_ref()
+    }
+}
+
+/// What a compaction did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compacted {
+    /// The last commit the image holds.
+    pub seq: u64,
+    /// The bytes of the log before the compaction (the log after it is empty).
+    pub log_bytes_before: u64,
+    /// The bytes of the image's plain encoding (sealing adds a few dozen).
+    pub image_bytes: u64,
+}
+
+#[cfg(test)]
+impl Store {
+    /// The whole moment as the bytes of an image: two stores with equal bytes hold the same
+    /// rows, markers, feed, cursors, prune floor, table of kinds and blob uses.
+    pub(crate) fn image_of_state(&self) -> Vec<u8> {
+        self.now().image()
+    }
+}
+
+/// The crash points of ST-2, for this crate's tests and step 4's pilot.
+#[cfg(any(test, feature = "crash-points"))]
+impl WriteHandle {
+    /// The number of steps of one commit.
+    pub const COMMIT_STEPS: usize = CommitStep::ALL.len();
+
+    /// The name of step `n` (1 to [`WriteHandle::COMMIT_STEPS`]).
+    pub fn commit_step_name(n: usize) -> Option<&'static str> {
+        CommitStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
+    }
+
+    /// The number of steps of one compaction.
+    pub const COMPACTION_STEPS: usize = CompactionStep::ALL.len();
+
+    /// The name of step `n` of a compaction (1 to [`WriteHandle::COMPACTION_STEPS`]).
+    pub fn compaction_step_name(n: usize) -> Option<&'static str> {
+        CompactionStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
+    }
+
+    /// Makes the engine stop after step `n` of the next compaction, as if the process died
+    /// there. False when there is no step `n`. The point holds for the next call that commits
+    /// or compacts only: when that call ends without reaching step `n` (a
+    /// [`WriteHandle::compact_when_larger`] that found the log small, or a commit), it is dropped.
+    pub fn stop_after_compaction_step(&mut self, n: usize) -> bool {
+        match n.checked_sub(1).and_then(|i| CompactionStep::ALL.get(i)) {
+            Some(step) => {
+                self.inner.engine.seam().stop_after(*step);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Makes the engine stop after step `n` of the next commit, as if the process died there:
+    /// that call and every later one are refused with [`words::STOPPED`]. Drop the store and
+    /// open it again to see what is on disk. False when there is no step `n`.
+    ///
+    /// The point holds for the next call that commits or compacts ([`WriteHandle::apply`],
+    /// [`WriteHandle::apply_proved`], [`WriteHandle::set_kinds`], [`WriteHandle::prune_feed`],
+    /// [`WriteHandle::compact`], [`WriteHandle::compact_when_larger`]) and goes with it: when
+    /// that call ends without reaching step `n` (it was refused, it had nothing to write, or it
+    /// has no such step), the point is dropped and cuts no later call.
+    pub fn stop_after_step(&mut self, n: usize) -> bool {
+        match n.checked_sub(1).and_then(|i| CommitStep::ALL.get(i)) {
+            Some(step) => {
+                self.inner.engine.seam().stop_after(*step);
+                true
+            }
+            None => false,
+        }
+    }
+}

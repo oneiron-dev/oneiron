@@ -1,0 +1,178 @@
+//! The ONE function that gives the value in force (DESIGN.md 3.8; ARCH-0086 1.2 "Reading: one
+//! walk" and 1.5 "The read"): from the rows at each place along a chain of parents handed in, and
+//! the key's own compare rule.
+
+use crate::compare::meet_many;
+use crate::key::{KeyDecl, KeyTable, PlaceKind};
+use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
+use crate::slot::SlotStanding;
+use crate::Value;
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use core_scope::{Axis, ParentChain};
+use core_store::View;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Where a value is read: the chain of the project's parents (handed in by the Gate, made from
+/// Project's links), and the person and the machine the act is for.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ReadAt {
+    pub chain: ParentChain,
+    pub person: Option<Id>,
+    pub machine: Option<Id>,
+}
+
+impl ReadAt {
+    /// A read at the vault alone.
+    pub fn vault() -> ReadAt {
+        ReadAt::default()
+    }
+}
+
+/// What decided the value in force, so that a receipt can say "the default decided".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    Row(SettingPlace),
+    Default,
+    /// A row on the chain could not be read (`None`: the accepted default could not be read).
+    Unreadable(Option<SettingPlace>),
+    /// The accepted default is gone.
+    DefaultLost,
+    /// Two rows at the same distance on a key with no order disagree.
+    Conflict,
+}
+
+/// The value in force, with what decided it and the standing of the deciding row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InForce {
+    pub value: Value,
+    pub source: Source,
+    pub standing: SlotStanding,
+}
+
+/// One rank on the walk, narrowest first. Several places share a rank only for projects at the
+/// same distance (a project with two parents).
+type Rank = u32;
+
+// TRIAL[setting-3]: the design gives no order between a machine, a person and a project; built narrowest first: machine, person, projects by distance, vault.
+fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
+    let mut out = Vec::new();
+    if let (true, Some(m)) = (decl.admits(PlaceKind::Machine), at.machine) {
+        out.push((0, SettingPlace::Machine(m)));
+    }
+    if let (true, Some(p)) = (decl.admits(PlaceKind::Person), at.person) {
+        out.push((1, SettingPlace::Person(p)));
+    }
+    if decl.admits(PlaceKind::Project) {
+        // TRIAL[setting-4]: a ParentChain holds four-axis Places; a Setting reads only the project axis of each ancestor.
+        let mut nearest: BTreeMap<Id, u32> = BTreeMap::new();
+        for (distance, place) in &at.chain.ancestors {
+            if let Axis::One(project) = place.project {
+                let d = nearest.entry(project).or_insert(*distance);
+                *d = (*d).min(*distance);
+            }
+        }
+        let mut projects: Vec<(Rank, SettingPlace)> =
+            nearest.into_iter().map(|(p, d)| (2u32.saturating_add(d), SettingPlace::Project(p))).collect();
+        projects.sort();
+        out.extend(projects);
+    }
+    out
+}
+
+/// The value in force of `key` for a reader `at`, from one view (one moment, SG-3).
+///
+/// - A key with an order: the strictest wins. The start is the vault's row, else the accepted
+///   default; every row below the vault meets it, along every parent line.
+/// - A key with no order: the narrowest row decides, else the vault's row, else the default.
+/// - A missing row below the vault is no bound of its own; at the vault it reads as the accepted
+///   default; a lost or unreadable default reads as the strictest; a row that cannot be read
+///   counts as the strictest value (SG-2), never as "no limit".
+pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
+    let decl = keys.require(key)?;
+    let below: Vec<(Rank, SettingPlace, SlotRead, SlotStanding)> = places_along(decl, at)
+        .into_iter()
+        .map(|(rank, place)| {
+            let (read, standing) = read_slot(view, decl, &place);
+            (rank, place, read, standing)
+        })
+        .collect();
+    let vault = if decl.admits(PlaceKind::Vault) {
+        read_slot(view, decl, &SettingPlace::Vault)
+    } else {
+        (SlotRead::NoRow, SlotStanding::Empty)
+    };
+    Ok(resolve(decl, &below, vault, read_default(view, decl)))
+}
+
+/// The pure walk behind [`value_in_force`]: rows below the vault narrowest first, the vault's
+/// row, and the accepted default.
+pub(crate) fn resolve(
+    decl: &KeyDecl,
+    below: &[(Rank, SettingPlace, SlotRead, SlotStanding)],
+    vault: (SlotRead, SlotStanding),
+    default: DefaultRead,
+) -> InForce {
+    let strictest = || decl.strictest.clone();
+    // A row that cannot be read counts as the strictest value (SG-2).
+    let as_value = |read: &SlotRead| match read {
+        SlotRead::Value(v) => Some(v.clone()),
+        SlotRead::Unreadable => Some(strictest()),
+        SlotRead::NoRow => None,
+    };
+    let first_unreadable = below
+        .iter()
+        .map(|(_, place, read, _)| (Some(*place), read))
+        .chain(std::iter::once((Some(SettingPlace::Vault), &vault.0)))
+        .find(|(_, read)| **read == SlotRead::Unreadable)
+        .map(|(place, _)| place);
+
+    // The start: the vault's row, else the accepted default.
+    let (start, start_source, start_standing) = match (&vault.0, &default) {
+        (SlotRead::Value(v), _) => (v.clone(), Source::Row(SettingPlace::Vault), vault.1),
+        (SlotRead::Unreadable, _) => {
+            (strictest(), Source::Unreadable(Some(SettingPlace::Vault)), SlotStanding::Unreadable)
+        }
+        (SlotRead::NoRow, DefaultRead::Accepted(d)) => (d.clone(), Source::Default, SlotStanding::Settled),
+        (SlotRead::NoRow, DefaultRead::Lost) => (strictest(), Source::DefaultLost, SlotStanding::Settled),
+        (SlotRead::NoRow, DefaultRead::Unreadable) => (strictest(), Source::Unreadable(None), SlotStanding::Unreadable),
+    };
+
+    if decl.rule.has_meet() {
+        let rows_below = below.iter().filter_map(|(_, _, read, _)| as_value(read));
+        let value = meet_many(decl.rule, std::iter::once(start.clone()).chain(rows_below), &strictest())
+            .unwrap_or_else(strictest);
+        if let Some(place) = first_unreadable {
+            return InForce { value, source: Source::Unreadable(place), standing: SlotStanding::Unreadable };
+        }
+        // The narrowest row that gives the value decides; else the start.
+        let decider = below.iter().find(|(_, _, read, _)| {
+            as_value(read).is_some_and(|v| crate::compare::direction(decl.rule, &v, &value) == crate::Direction::Same)
+        });
+        return match decider {
+            Some((_, place, _, standing)) => InForce { value, source: Source::Row(*place), standing: *standing },
+            None => InForce { value, source: start_source, standing: start_standing },
+        };
+    }
+
+    // No order: the narrowest rank that holds a row decides.
+    let mut ranks: BTreeMap<Rank, Vec<(SettingPlace, &SlotRead, SlotStanding)>> = BTreeMap::new();
+    for (rank, place, read, standing) in below {
+        if *read != SlotRead::NoRow {
+            ranks.entry(*rank).or_default().push((*place, read, *standing));
+        }
+    }
+    let Some((_, rows)) = ranks.into_iter().next() else {
+        return InForce { value: start, source: start_source, standing: start_standing };
+    };
+    let (place, read, standing) = rows[0];
+    if *read == SlotRead::Unreadable {
+        return InForce { value: strictest(), source: Source::Unreadable(Some(place)), standing: SlotStanding::Unreadable };
+    }
+    // TRIAL[setting-5]: two parents at one distance that disagree on a key with no order read the strictest, as ARCH-0086 1.6 reads a `custom` key with no value no wider than every other.
+    if rows.iter().any(|(_, other, _)| *other != read) {
+        return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
+    }
+    InForce { value: as_value(read).unwrap_or_else(strictest), source: Source::Row(place), standing }
+}

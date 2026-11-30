@@ -1,0 +1,643 @@
+//! The catalogue: the declarations installed in a vault, as rows that every machine holds, each
+//! pinned by version and content hash (DESIGN.md 3.17 and 4.5). It is not a Register: it grows
+//! while the engine runs. Step 3's table 1.16 is [`PACK_LIFE`]; its moves answer with a `Batch`.
+
+use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Version, loss_rank};
+use crate::validate::{is_reserved, validate};
+use crate::words;
+use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_scope::Place;
+use core_secret::broker::RequestShape;
+use core_setting::Loss;
+use core_store::{Batch, Draft, Expected, Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The table of the catalogue: one row per pack, keyed by its name.
+pub const TABLE_CATALOGUE: Name = Name::new("pack.catalogue");
+pub const KIND_CATALOGUE: Name = Name::new("pack.catalogue");
+/// Work owed after a change of what is in force: the Gate builds the table of verbs again
+/// (step 3, 1.16: "an install commits a marker to build it again"). The marker's key is the pack's name.
+pub const WORK_REBUILD_VERB_TABLE: Name = Name::new("pack.rebuild_verb_table");
+/// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
+pub const ACT_INSTALL: Name = Name::new("pack.install");
+
+/// The states of step 3's table 1.16. `Absent` is "no row".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PackState {
+    Absent,
+    Candidate,
+    /// "candidate, refused": its test failed; it stays and does not run.
+    RefusedCandidate,
+    Active,
+    Off,
+    Removed,
+}
+
+/// The moves of step 3's table 1.16, in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackMove {
+    Install,
+    TestPasses,
+    /// "a holder lifts the hold".
+    LiftHold,
+    TestFails,
+    Remove,
+    /// "replace by another hash".
+    Replace,
+    Upgrade,
+    SwitchOff,
+    SwitchOn,
+    /// The verdict on an upgrade candidate beside the active pin.
+    UpgradeTested,
+    /// "the pin moves only when the new one is accepted".
+    AcceptUpgrade,
+    DropUpgrade,
+    /// The removed declaration goes, once no rows of its kinds remain (PK-1).
+    Forget,
+}
+
+use PackMove as M;
+use PackState as S;
+
+/// Step 3's table 1.16, one row per row of the table, in its order; then the rows it needs and
+/// does not have.
+pub static PACK_LIFE: Life<PackState, PackMove> = Life {
+    of: "Pack, step 3 1.16",
+    rows: &[
+        LifeRow { from: S::Absent, by: M::Install, to: S::Active, keeps: &["PK-3", "PK-7"] },
+        LifeRow { from: S::Absent, by: M::Install, to: S::Candidate, keeps: &["PK-2", "PK-3", "PK-7"] },
+        LifeRow { from: S::Candidate, by: M::TestPasses, to: S::Active, keeps: &["PK-2"] },
+        LifeRow { from: S::Candidate, by: M::LiftHold, to: S::Active, keeps: &["PK-2"] },
+        LifeRow { from: S::Candidate, by: M::TestFails, to: S::RefusedCandidate, keeps: &["PK-2"] },
+        LifeRow { from: S::Candidate, by: M::Remove, to: S::Absent, keeps: &[] },
+        LifeRow { from: S::RefusedCandidate, by: M::Remove, to: S::Absent, keeps: &[] },
+        LifeRow { from: S::Candidate, by: M::Replace, to: S::Candidate, keeps: &["PK-2"] },
+        LifeRow { from: S::RefusedCandidate, by: M::Replace, to: S::Candidate, keeps: &["PK-2"] },
+        LifeRow { from: S::Active, by: M::Upgrade, to: S::Active, keeps: &["PK-2", "PK-6"] },
+        LifeRow { from: S::Active, by: M::SwitchOff, to: S::Off, keeps: &["PK-1", "PK-4"] },
+        LifeRow { from: S::Off, by: M::SwitchOn, to: S::Active, keeps: &["PK-4"] },
+        LifeRow { from: S::Active, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
+        LifeRow { from: S::Off, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
+        // TRIAL[pack-7]: the table has no rows for the candidate beside the active pin: its verdict, its acceptance, its drop.
+        LifeRow { from: S::Active, by: M::UpgradeTested, to: S::Active, keeps: &["PK-2"] },
+        LifeRow { from: S::Active, by: M::AcceptUpgrade, to: S::Active, keeps: &["PK-2", "PK-6"] },
+        LifeRow { from: S::Active, by: M::DropUpgrade, to: S::Active, keeps: &[] },
+        // TRIAL[pack-8]: the table has no way out of "removed": installing again, and forgetting once no row of its kinds remains.
+        LifeRow { from: S::Removed, by: M::Install, to: S::Active, keeps: &["PK-1", "PK-3", "PK-7"] },
+        LifeRow { from: S::Removed, by: M::Install, to: S::Candidate, keeps: &["PK-1", "PK-2", "PK-3", "PK-7"] },
+        LifeRow { from: S::Removed, by: M::Forget, to: S::Absent, keeps: &["PK-1"] },
+    ],
+};
+
+/// A test's verdict, tied to the one content hash it judged (PK-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub hash: ContentHash,
+    pub passed: bool,
+}
+
+/// A pin as it was chosen: the pin, and every pin it was chosen after (its ancestors), so that two
+/// machines' choices can be compared when they meet (step 3, 1.16 "Where order matters"; C76).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinChoice {
+    pub pin: Pin,
+    pub saw: BTreeSet<Pin>,
+}
+
+impl PinChoice {
+    pub fn first(pin: Pin) -> PinChoice {
+        PinChoice { pin, saw: BTreeSet::new() }
+    }
+    /// The choice of `pin` after this one.
+    pub fn then(&self, pin: Pin) -> PinChoice {
+        let mut saw = self.saw.clone();
+        saw.insert(self.pin.clone());
+        PinChoice { pin, saw }
+    }
+}
+
+/// An upgrade: the new version as a candidate beside the active pin (step 3, 1.16, row "upgrade").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeCandidate {
+    pub pin: Pin,
+    pub verdict: Option<Verdict>,
+    /// What the new version wants that the active one did not: when not empty, the upgrade asks (PK-6).
+    pub widening: Widening,
+}
+
+/// One row of the catalogue.
+// CHOICE[C64]: names and purposes are declared by packs and checked when a build is put together; the live list of installed packs is Pack's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueRow {
+    pub choice: PinChoice,
+    /// Another machine's choice made without knowing of this one, kept until an act that saw both
+    /// picks one (C76).
+    pub apart: Option<PinChoice>,
+    /// The canonical bytes of every declaration this row has pinned, by hash. A pin's hash is the
+    /// hash of its bytes. They stay for as long as rows of their kinds may remain (PK-1).
+    pub held: BTreeMap<ContentHash, Vec<u8>>,
+    pub state: PackState,
+    pub verdict: Option<Verdict>,
+    pub upgrade: Option<UpgradeCandidate>,
+}
+
+impl CatalogueRow {
+    pub fn name(&self) -> &Name {
+        &self.choice.pin.name
+    }
+    /// The pin in force: this row's choice, or, while another machine's choice stands apart, the
+    /// one both saw; none when they saw none in common (C76).
+    pub fn pin_in_force(&self) -> Option<Pin> {
+        match &self.apart {
+            None => Some(self.choice.pin.clone()),
+            Some(other) => match meet(&self.choice, other) {
+                PinsMeet::Same(c) | PinsMeet::Ours(c) | PinsMeet::Theirs(c) => Some(c.pin),
+                PinsMeet::Apart { in_force } => in_force,
+            },
+        }
+    }
+    /// The declaration of a pin this row holds.
+    pub fn declaration(&self, hash: &ContentHash) -> Result<Declaration, Refusal> {
+        let bytes = self.held.get(hash).ok_or_else(|| {
+            Refusal::new(words::DECLARATION_UNREADABLE, format!("the catalogue row of {} holds no declaration of that hash", self.name()))
+        })?;
+        Declaration::decode(bytes)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where order matters: two installs of different versions before two machines meet (C76)
+// ---------------------------------------------------------------------------------------------
+
+/// How two machines' choices of a pack's pin compare when they meet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinsMeet {
+    /// Both chose the same pin; what each saw is joined.
+    Same(PinChoice),
+    /// Ours was chosen after theirs: ours stands.
+    Ours(PinChoice),
+    /// Theirs was chosen after ours: theirs stands.
+    Theirs(PinChoice),
+    /// Neither saw the other. The pin both saw stays in force until an act that saw both picks
+    /// one; neither new version runs meanwhile. `None`: they saw no pin in common.
+    Apart { in_force: Option<Pin> },
+}
+
+// CHOICE[C76]: two machines' different installs keep the version both saw until a choice that sees both picks one.
+/// The rule of step 3, 1.16 "Where order matters", as a pure function. It gives the same answer
+/// whichever machine runs it and in whichever order the two are handed in.
+pub fn meet(ours: &PinChoice, theirs: &PinChoice) -> PinsMeet {
+    if ours.pin == theirs.pin {
+        let saw = ours.saw.union(&theirs.saw).cloned().collect();
+        return PinsMeet::Same(PinChoice { pin: ours.pin.clone(), saw });
+    }
+    if ours.saw.contains(&theirs.pin) {
+        return PinsMeet::Ours(ours.clone());
+    }
+    if theirs.saw.contains(&ours.pin) {
+        return PinsMeet::Theirs(theirs.clone());
+    }
+    // The pin both saw: of those in common, the latest by version, then by hash, the same on
+    // every machine.
+    let in_force = ours.saw.intersection(&theirs.saw).max_by(|a, b| (a.version, a.hash).cmp(&(b.version, b.hash))).cloned();
+    PinsMeet::Apart { in_force }
+}
+
+/// The choice an act that saw both makes: `chosen` is one of the two pins, and the result has seen
+/// the other, so it stands against either when they meet again.
+pub fn pick(chosen: &Pin, a: &PinChoice, b: &PinChoice) -> Result<PinChoice, Refusal> {
+    if chosen != &a.pin && chosen != &b.pin {
+        return Err(Refusal::new(words::NOT_PROVED, "a pick chooses one of the two pins that stand apart"));
+    }
+    let mut saw: BTreeSet<Pin> = a.saw.union(&b.saw).cloned().collect();
+    saw.insert(a.pin.clone());
+    saw.insert(b.pin.clone());
+    saw.remove(chosen);
+    Ok(PinChoice { pin: chosen.clone(), saw })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whether a pack is active on THIS machine (PK-4)
+// ---------------------------------------------------------------------------------------------
+
+/// A body this machine has: for compiled bodies the build makes the list from its packs'
+/// directories; the host lists its sandboxed and organ bodies (DESIGN.md 4.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyHere {
+    pub name: Name,
+    pub version: Version,
+    pub hash: ContentHash,
+}
+
+/// What a catalogue row means on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Here {
+    /// Installed, switched on, and the body here matches the pin in force (or it has no body):
+    /// its verbs and jobs run here.
+    Active,
+    /// Installed and on, and no body here matches the pin: its rows are carried and its verbs are
+    /// passed on to a machine that has both (DESIGN.md 4.3 item 12), or reported as not available.
+    PassedOn,
+    /// Two machines' choices stand apart and they saw no pin in common: nothing of it runs.
+    NoPinInForce,
+    Candidate,
+    Off,
+    Removed,
+}
+
+impl Here {
+    /// PK-4: verbs and jobs run here only when active here. Its rows are carried in every state (PK-1).
+    pub fn runs_here(self) -> bool {
+        self == Here::Active
+    }
+}
+
+/// Whether the pack of this row is active on this machine (PK-4), from the row and the bodies this
+/// machine has. A pack with no body needs none.
+pub fn here(row: &CatalogueRow, bodies: &[BodyHere]) -> Here {
+    match row.state {
+        PackState::Absent | PackState::Removed => return Here::Removed,
+        PackState::Off => return Here::Off,
+        PackState::Candidate | PackState::RefusedCandidate => return Here::Candidate,
+        PackState::Active => {}
+    }
+    let Some(pin) = row.pin_in_force() else { return Here::NoPinInForce };
+    let needs_body = row.declaration(&pin.hash).map(|d| d.body.carries_code()).unwrap_or(true);
+    if !needs_body {
+        return Here::Active;
+    }
+    if bodies.iter().any(|b| b.name == pin.name && b.version == pin.version && b.hash == pin.hash) {
+        Here::Active
+    } else {
+        Here::PassedOn
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The upgrade's comparison (PK-6)
+// ---------------------------------------------------------------------------------------------
+
+/// What a new version wants that the old did not. The same or narrower lands by policy, a wider
+/// one asks again (ARCH-0053 `#r4b-hubs-h`, "Updates"); here for each thing a declaration can widen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Widening {
+    /// New powers in the Grant it asks for itself.
+    pub powers: BTreeSet<Name>,
+    /// New setting classes in the pack-trust Grant it asks for.
+    pub setting_classes: BTreeSet<Name>,
+    /// (verb, effect) pairs no verb of the old version reached.
+    pub effects: BTreeSet<(Name, Name)>,
+    /// (verb, loss) pairs: a loss a verb can reach that it could not before.
+    pub losses: Vec<(Name, Loss)>,
+    /// (role, power) pairs new in its role presets.
+    pub presets: BTreeSet<(Name, Name)>,
+    /// Outside requests made with a secret that the old version did not list.
+    pub requests: Vec<RequestShape>,
+    /// (hook, outcome) pairs new among its hooks.
+    pub hooks: BTreeSet<(Name, OutcomeKind)>,
+    /// Ports of others it newly fills.
+    pub ports_filled: BTreeSet<Name>,
+}
+
+impl Widening {
+    pub fn is_empty(&self) -> bool {
+        self.powers.is_empty()
+            && self.setting_classes.is_empty()
+            && self.effects.is_empty()
+            && self.losses.is_empty()
+            && self.presets.is_empty()
+            && self.requests.is_empty()
+            && self.hooks.is_empty()
+            && self.ports_filled.is_empty()
+    }
+}
+
+/// The comparison of two declarations: which new powers an upgrade wants (PK-6).
+pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
+    fn new_in<T: Ord + Clone>(old: &BTreeSet<T>, new: &BTreeSet<T>) -> BTreeSet<T> {
+        new.difference(old).cloned().collect()
+    }
+    let effects = |d: &Declaration| -> BTreeSet<(Name, Name)> {
+        d.verbs.iter().flat_map(|v| v.effects.iter().map(|e| (v.name.clone(), e.clone()))).collect()
+    };
+    let losses = |d: &Declaration| -> BTreeSet<(Name, u8)> {
+        d.verbs.iter().flat_map(|v| v.losses.iter().map(|l| (v.name.clone(), loss_rank(*l)))).collect()
+    };
+    let presets = |d: &Declaration| -> BTreeSet<(Name, Name)> {
+        d.words.role_presets.iter().flat_map(|p| p.powers.iter().map(|w| (p.role.clone(), w.clone()))).collect()
+    };
+    let hooks = |d: &Declaration| -> BTreeSet<(Name, OutcomeKind)> {
+        d.hooks.iter().flat_map(|h| h.outcomes.iter().map(|o| (h.name.clone(), *o))).collect()
+    };
+    let old_losses = losses(old);
+    let new_losses: Vec<(Name, Loss)> = new
+        .verbs
+        .iter()
+        .flat_map(|v| v.losses.iter().map(|l| (v.name.clone(), *l)))
+        .filter(|(v, l)| !old_losses.contains(&(v.clone(), loss_rank(*l))))
+        .collect();
+    let requests = new
+        .requests
+        .shapes
+        .iter()
+        .filter(|s| !old.requests.shapes.iter().any(|o| o == *s))
+        .cloned()
+        .collect();
+    Widening {
+        powers: new_in(&old.grant_asked.powers, &new.grant_asked.powers),
+        setting_classes: new_in(&old.trust_asked.setting_classes, &new.trust_asked.setting_classes),
+        effects: new_in(&effects(old), &effects(new)),
+        losses: new_losses,
+        presets: new_in(&presets(old), &presets(new)),
+        requests,
+        hooks: new_in(&hooks(old), &hooks(new)),
+        ports_filled: new_in(&old.ports_filled.iter().cloned().collect(), &new.ports_filled.iter().cloned().collect()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The moves: each reads the row, passes the table, and answers with a Batch
+// ---------------------------------------------------------------------------------------------
+
+pub fn row_key(pack: &Name) -> RowKey {
+    RowKey::new(TABLE_CATALOGUE, pack.as_str().as_bytes())
+}
+
+/// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent.
+pub fn read_row(view: &dyn View, pack: &Name) -> Result<Option<(Row, CatalogueRow)>, Refusal> {
+    match view.get(&row_key(pack)) {
+        None => Ok(None),
+        Some(row) => {
+            let body: CatalogueRow = row.read().ok_or_else(|| {
+                Refusal::new(words::ROW_UNREADABLE, format!("the catalogue row of {pack} cannot be read"))
+            })?;
+            Ok(Some((row, body)))
+        }
+    }
+}
+
+/// Every catalogue row, in name order. Unreadable rows are named apart; the vault still opens.
+pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
+    let mut rows = Vec::new();
+    let mut unreadable = Vec::new();
+    for (key, row) in view.scan(&TABLE_CATALOGUE, b"") {
+        match row.read::<CatalogueRow>() {
+            Some(r) => rows.push(r),
+            None => unreadable.push(RowKey::new(TABLE_CATALOGUE, key)),
+        }
+    }
+    (rows, unreadable)
+}
+
+fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRow), Refusal> {
+    read_row(view, pack)?.ok_or_else(|| Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not installed in this vault")))
+}
+
+/// The batch that writes `row`, expecting the row exactly as it was read, and, when what is in
+/// force changes, the marker that has the Gate build the table of verbs again.
+fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
+    let key = row_key(row.name());
+    let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
+    if rebuild {
+        batch = batch.owe(WORK_REBUILD_VERB_TABLE, row.name().as_str().as_bytes());
+    }
+    batch
+}
+
+fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
+    held.insert(choice.pin.hash, decl.encode());
+    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None }
+}
+
+/// The catalogue row of the core's own declaration, in the vault's first commit (step 2, 4.5),
+/// so that the catalogue itself can be read before any catalogue is known.
+pub fn first_commit(core: &Declaration, place: Place) -> Result<Batch, Refusal> {
+    if core.name != crate::CORE {
+        return Err(Refusal::new(words::RESERVED_NAME, "the first commit holds the core's own declaration"));
+    }
+    validate(core)?;
+    let to = PACK_LIFE.go(S::Absent, M::Install, S::Active)?;
+    let row = new_row(core, PinChoice::first(core.pin()), BTreeMap::new(), to);
+    Ok(write(None, &row, place, true))
+}
+
+/// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only
+/// the install power; the Grant the pack asks for goes through the Check-in. A pack that carries
+/// code lands as a candidate. A replay of an install with the same hash is the same row and writes
+/// nothing (PK-2). The Gate joins the pack's own Grant and the first due rows of its jobs.
+pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    if is_reserved(&decl.name) {
+        return Err(Refusal::new(words::RESERVED_NAME, format!("{} is the core's own name or a notion's; no pack may take it", decl.name)));
+    }
+    validate(decl)?;
+    let to = if decl.body.carries_code() { S::Candidate } else { S::Active };
+    match read_row(view, &decl.name)? {
+        None => {
+            let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
+            let row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
+            let batch = write(None, &row, place, true);
+            Ok((row, batch))
+        }
+        Some((_, row)) if row.choice.pin == decl.pin() => Ok((row, Batch::new())),
+        Some((found, old)) if old.state == S::Removed => {
+            let to = PACK_LIFE.go(S::Removed, M::Install, to)?;
+            let row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
+            let batch = write(Some(&found), &row, place, true);
+            Ok((row, batch))
+        }
+        Some(_) => Err(Refusal::new(
+            words::ALREADY_INSTALLED,
+            format!("the pack {} is installed already; a newer version is an upgrade", decl.name),
+        )),
+    }
+}
+
+/// The core's test run gives its verdict on a candidate, or on the candidate beside the active pin.
+/// The verdict belongs to the one hash it judged (PK-2).
+pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    let other_hash = || Refusal::new(words::VERDICT_FOR_OTHER_HASH, format!("the verdict judged another hash than the candidate of {pack}"));
+    match (row.state, &mut row.upgrade) {
+        (S::Active, Some(up)) => {
+            if verdict.hash != up.pin.hash {
+                return Err(other_hash());
+            }
+            PACK_LIFE.go(S::Active, M::UpgradeTested, S::Active)?;
+            up.verdict = Some(verdict);
+            Ok(write(Some(&found), &row, place, false))
+        }
+        (state, _) => {
+            if state == S::Candidate && verdict.hash != row.choice.pin.hash {
+                return Err(other_hash());
+            }
+            let (by, to) = if verdict.passed { (M::TestPasses, S::Active) } else { (M::TestFails, S::RefusedCandidate) };
+            row.state = PACK_LIFE.go(state, by, to)?;
+            row.verdict = Some(verdict);
+            Ok(write(Some(&found), &row, place, verdict.passed))
+        }
+    }
+}
+
+/// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who).
+pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    row.state = PACK_LIFE.go(row.state, M::LiftHold, S::Active)?;
+    Ok(write(Some(&found), &row, place, true))
+}
+
+/// Replace a candidate, refused or not, by another hash: a new candidate whose verdict starts
+/// again (PK-2).
+pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    validate(decl)?;
+    let (found, old) = need_row(view, &decl.name)?;
+    if old.choice.pin == decl.pin() {
+        return Ok((old, Batch::new()));
+    }
+    PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    let mut held = old.held.clone();
+    held.remove(&old.choice.pin.hash);
+    let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
+    let batch = write(Some(&found), &row, place, false);
+    Ok((row, batch))
+}
+
+/// Upgrade: the new version as a candidate beside the active pin. Nothing in force changes here;
+/// the pin moves only at [`accept_upgrade`] (PK-6). The answer says what the new version wants
+/// that the old did not; when it is not empty, the Gate opens the ask (Check-in).
+pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Widening, Batch), Refusal> {
+    validate(new)?;
+    let (found, mut row) = need_row(view, &new.name)?;
+    let old = row.declaration(&row.choice.pin.hash)?;
+    if new.version <= old.version {
+        return Err(Refusal::new(
+            words::VERSION_NOT_NEWER,
+            format!("the pack {} {} is not newer than the version in force, {}", new.name, new.version, old.version),
+        ));
+    }
+    PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
+    let wider = widening(&old, new);
+    if let Some(up) = row.upgrade.take() {
+        row.held.remove(&up.pin.hash);
+    }
+    row.held.insert(new.content_hash(), new.encode());
+    row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
+    Ok((wider, write(Some(&found), &row, place, false)))
+}
+
+/// The pin moves to the upgrade candidate: only when its test passed (if it carries code) and,
+/// when it wants more than before, the ask was answered yes (`ask_settled`, handed in by the Gate
+/// from the Check-in's settlement) (PK-2, PK-6).
+pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
+    PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
+    if !up.widening.is_empty() && !ask_settled {
+        return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
+    }
+    let carries_code = row.declaration(&up.pin.hash)?.body.carries_code();
+    if carries_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
+        return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
+    }
+    row.choice = row.choice.then(up.pin.clone());
+    row.verdict = up.verdict;
+    row.upgrade = None;
+    Ok(write(Some(&found), &row, place, true))
+}
+
+/// The candidate beside the pin is dropped; the pin stays.
+pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
+    let up = row.upgrade.take().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
+    row.held.remove(&up.pin.hash);
+    Ok(write(Some(&found), &row, place, false))
+}
+
+/// Switch off: its verbs are gone and its jobs stop; its rows stay (DESIGN.md 4.3 item 17). The
+/// Gate withdraws the asks of its held acts and drops them with a receipt, and a running try ends
+/// at its next safe point (C78).
+// CHOICE[C78]: switching a pack off withdraws its asks, drops its held acts with a receipt, and stops its running try at the next safe point.
+pub fn switch_off(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    row.state = PACK_LIFE.go(row.state, M::SwitchOff, S::Off)?;
+    Ok(write(Some(&found), &row, place, true))
+}
+
+pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    row.state = PACK_LIFE.go(row.state, M::SwitchOn, S::Active)?;
+    Ok(write(Some(&found), &row, place, true))
+}
+
+// CHOICE[C61]: a pack's declaration is enough to keep, sync, export and erase its rows, and stays until those rows are gone.
+/// Remove. A candidate's row goes. An active or switched-off pack's verbs and jobs go (the Gate
+/// disarms its jobs from the marker); ITS DECLARATION STAYS for as long as rows of its kinds
+/// remain (PK-1).
+pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    let (found, mut row) = need_row(view, pack)?;
+    match row.state {
+        S::Candidate | S::RefusedCandidate => {
+            PACK_LIFE.go(row.state, M::Remove, S::Absent)?;
+            let key = row_key(pack);
+            Ok(Batch::new().expect(key.clone(), Expected::Version(found.version())).delete(key).owe(WORK_REBUILD_VERB_TABLE, pack.as_str().as_bytes()))
+        }
+        state => {
+            row.state = PACK_LIFE.go(state, M::Remove, S::Removed)?;
+            if let Some(up) = row.upgrade.take() {
+                row.held.remove(&up.pin.hash);
+            }
+            Ok(write(Some(&found), &row, place, true))
+        }
+    }
+}
+
+/// True when a row of a kind any held declaration of this pack declares is still in the vault.
+pub fn rows_remain(view: &dyn View, row: &CatalogueRow) -> Result<bool, Refusal> {
+    for hash in row.held.keys() {
+        let decl = row.declaration(hash)?;
+        for kind in &decl.kinds {
+            if view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A removed pack's declaration goes, once no rows of its kinds remain (PK-1).
+pub fn forget(view: &dyn View, pack: &Name) -> Result<Batch, Refusal> {
+    let (found, row) = need_row(view, pack)?;
+    PACK_LIFE.go(row.state, M::Forget, S::Absent)?;
+    if rows_remain(view, &row)? {
+        return Err(Refusal::new(words::ROWS_REMAIN, format!("rows of the kinds of {pack} remain; its declaration stays")));
+    }
+    let key = row_key(pack);
+    Ok(Batch::new().expect(key.clone(), Expected::Version(found.version())).delete(key))
+}
+
+// ---------------------------------------------------------------------------------------------
+// PK-7: a catalogue row is proved by the owner's install act, which names its hash
+// ---------------------------------------------------------------------------------------------
+
+/// The payload of the owner's install or upgrade act (`ACT_INSTALL`): the pin it names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallAct {
+    pub pin: Pin,
+}
+
+/// Checks a catalogue row that arrived against the install act that proves it: the act names the
+/// row's pin, and the bytes the row holds for that pin hash to it. The machine that sent the row
+/// proves nothing (PK-7). That the act is the owner's, and signed, is the Gate's and Vault's.
+pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> {
+    let not = |why: &str| Err(Refusal::new(words::NOT_PROVED, format!("the catalogue row of {}: {why}", row.name())));
+    if row.choice.pin != act.pin {
+        return not("the install act names another pin");
+    }
+    match row.held.get(&act.pin.hash) {
+        Some(bytes) if ContentHash::of(bytes) == act.pin.hash => Ok(()),
+        Some(_) => not("the bytes it holds do not hash to the pin the act names"),
+        None => not("it holds no declaration for the pin the act names"),
+    }
+}

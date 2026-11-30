@@ -1,0 +1,213 @@
+//! The upkeep of the indexes: the one builder of index changes. It reads the old entries through
+//! the view and gives one batch.
+//!
+//! Every index row it reads is expected unchanged when the batch is applied (an `Expectation`
+//! per row, `Absent` when it was not there), so a batch built on a moment that a newer commit has
+//! passed is refused as stale (GA-6) and never leaves an entry behind.
+//!
+//! Fourth pass (gate-j7c-1): it reads only rows of the rows it is given (their lists and
+//! vectors), never a row every writer of a place shares. The count of a partition is no longer a
+//! shared row: each word document IS the count of its one row, and a search sums the documents
+//! its reader may see (`words::corpus`). So two writers who see different windows of one place
+//! never expect the same row, and no refusal tells a writer that a row it may not see exists.
+
+use super::graph::{EdgeEntry, edge_key, edges_of};
+use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
+use super::words::{Posting, WordDocument, document_key, posting_key, term_frequencies, term_id};
+use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
+use core_fingerprint::Id;
+use core_register::Name;
+use core_store::{Batch, Draft, Expectation, Expected, Indexed, RowKey, View, Want};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The per-row list: what was indexed for one row, so that every entry of it is reached from the
+/// row key alone, and every count it added is taken back, on a machine that knows nothing else of
+/// the row (ME-8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowEntries {
+    pub of: IndexedRow,
+    /// The fingerprints of the terms it has a posting under, in the order of the terms. Not the
+    /// terms themselves: the list is not one more copy of the row's words.
+    pub terms: Vec<Id>,
+    /// Its length in the word index, when it is a word document (and so counted in its partition).
+    pub length: Option<u32>,
+    /// Its edges `(from, to)`, each kept under both nodes.
+    pub edges: Vec<(Id, Id)>,
+    /// True when it has a text entry (and so may have a vector).
+    pub text: bool,
+}
+
+/// The index changes of one batch, for any number of rows.
+// TRIAL[memory-index-1]: built beside the fixed per-row entries_for/remove_entries, which cannot share a count across rows of one batch.
+pub struct Upkeep<'v> {
+    view: &'v dyn View,
+    batch: Batch,
+    expected: BTreeSet<RowKey>,
+    /// Per encoded row key: whether the view has a list, and the list as it stands now.
+    lists: BTreeMap<Vec<u8>, (bool, Option<RowEntries>)>,
+    vectors: BTreeMap<Vec<u8>, Option<VectorEntry>>,
+}
+
+impl<'v> Upkeep<'v> {
+    pub fn new(view: &'v dyn View) -> Upkeep<'v> {
+        Upkeep {
+            view,
+            batch: Batch::new(),
+            expected: BTreeSet::new(),
+            lists: BTreeMap::new(),
+            vectors: BTreeMap::new(),
+        }
+    }
+
+    /// Reads an index row through the view, and expects it unchanged at the apply.
+    fn read<T: DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
+        let row = self.view.get(key);
+        if self.expected.insert(key.clone()) {
+            let is = match &row {
+                Some(r) => Expected::Version(r.version()),
+                None => Expected::Absent,
+            };
+            self.batch.expects.push(Expectation { key: key.clone(), is });
+        }
+        row.and_then(|r| r.read::<T>())
+    }
+
+    fn list_now(&mut self, row: &[u8]) -> Option<RowEntries> {
+        if let Some((_, now)) = self.lists.get(row) {
+            return now.clone();
+        }
+        let found: Option<RowEntries> = self.read(&RowKey::new(TABLE_ROW, row));
+        self.lists.insert(row.to_vec(), (found.is_some(), found.clone()));
+        found
+    }
+
+    fn vector_now(&mut self, row: &[u8]) -> Option<VectorEntry> {
+        if let Some(now) = self.vectors.get(row) {
+            return now.clone();
+        }
+        let found: Option<VectorEntry> = self.read(&vector_key(row));
+        self.vectors.insert(row.to_vec(), found.clone());
+        found
+    }
+
+    fn put<T: Serialize>(&mut self, key: RowKey, kind: &Name, of: &IndexedRow, body: &T) {
+        self.batch.wants.push(Want::Put(Draft::of(key, kind.clone(), of.place, body)));
+    }
+
+    fn delete(&mut self, key: RowKey) {
+        self.batch.wants.push(Want::Delete(key));
+    }
+
+    /// Takes every index entry of `row` out, its word document (its count) included (ME-8). A row
+    /// with no entries gives no change (ME-10).
+    pub fn remove(&mut self, row: &RowKey) -> &mut Self {
+        let encoded = encode_row_key(row);
+        let list = self.list_now(&encoded);
+        let had_text = list.as_ref().is_some_and(|l| l.text);
+        if let Some(list) = list {
+            for term in &list.terms {
+                self.delete(posting_key(term, &encoded));
+            }
+            if list.length.is_some() {
+                self.delete(document_key(&list.of, &encoded));
+            }
+            for (from, to) in &list.edges {
+                self.delete(edge_key(from, to, true, &encoded));
+                self.delete(edge_key(to, from, false, &encoded));
+            }
+            if let Some(entry) = self.lists.get_mut(&encoded) {
+                entry.1 = None;
+            }
+        }
+        if had_text {
+            self.delete(text_key(&encoded));
+        }
+        // A vector may have arrived from another machine without a list here; and a fill may land
+        // after this view, while the list says a text is kept: delete it in both cases.
+        if had_text || self.vector_now(&encoded).is_some() {
+            self.delete(vector_key(&encoded));
+        }
+        self.vectors.insert(encoded, None);
+        self
+    }
+
+    /// Indexes one written row as its kind declares, in place of the entries of its earlier version.
+    pub fn index(&mut self, doc: &IndexDoc, indexed: &Indexed) -> &mut Self {
+        if doc.row.table.is_under(&INDEX_PREFIX) {
+            return self;
+        }
+        let encoded = encode_row_key(&doc.row);
+        let text = doc.text.as_deref();
+        let fingerprint = if indexed.vector { text.map(text_fingerprint) } else { None };
+        // A vector of the same text is kept (rewritten with this version's place, moment and
+        // level), so a write that does not change the text owes no new fill.
+        let kept = match fingerprint {
+            Some(fp) => self.vector_now(&encoded).filter(|v| v.text == fp),
+            None => None,
+        };
+        self.remove(&doc.row);
+
+        let of = IndexedRow::of(doc);
+        let mut list = RowEntries { of: of.clone(), terms: Vec::new(), length: None, edges: Vec::new(), text: false };
+        if indexed.words
+            && let Some(text) = text
+        {
+            let frequencies = term_frequencies(text);
+            let length = frequencies.values().fold(0u32, |a, b| a.saturating_add(*b));
+            for (term, frequency) in &frequencies {
+                let term = term_id(term);
+                let posting = Posting { of: of.clone(), frequency: *frequency, length };
+                self.put(posting_key(&term, &encoded), &TABLE_POSTING, &of, &posting);
+                list.terms.push(term);
+            }
+            // TRIAL[memory-25]: the word document is the count of its one row; no shared count row is written or read (gate-j7c-1).
+            self.put(document_key(&of, &encoded), &TABLE_DOCUMENT, &of, &WordDocument { of: of.clone(), length });
+            list.length = Some(length);
+        }
+        if let (Some(fingerprint), Some(text)) = (fingerprint, text) {
+            let entry = TextEntry { of: of.clone(), text: text.to_string(), fingerprint };
+            self.put(text_key(&encoded), &TABLE_TEXT, &of, &entry);
+            list.text = true;
+            match kept {
+                Some(old) => {
+                    let entry = VectorEntry { of: of.clone(), vector: old.vector, text: fingerprint };
+                    self.put(vector_key(&encoded), &super::TABLE_VECTOR, &of, &entry);
+                    self.vectors.insert(encoded.clone(), Some(entry));
+                }
+                None => self.batch.wants.push(Want::Owe { work: WORK_VECTOR, key: encoded.clone() }),
+            }
+        }
+        if indexed.graph {
+            for ((from, to), weight) in edges_of(&doc.edges) {
+                let out = EdgeEntry { of: of.clone(), node: from, other: to, weight, outward: true };
+                self.put(edge_key(&from, &to, true, &encoded), &TABLE_EDGE, &of, &out);
+                let inward = EdgeEntry { of: of.clone(), node: to, other: from, weight, outward: false };
+                self.put(edge_key(&to, &from, false, &encoded), &TABLE_EDGE, &of, &inward);
+                list.edges.push((from, to));
+            }
+        }
+        let any = list.length.is_some() || list.text || !list.edges.is_empty();
+        let present = self.lists.get(&encoded).is_some_and(|(present, _)| *present);
+        self.lists.insert(encoded, (present, any.then_some(list)));
+        self
+    }
+
+    /// The batch: the entries' deletes and puts in the order they were made, then the per-row
+    /// lists as they stand at the end.
+    pub fn finish(mut self) -> Batch {
+        for (row, (present, now)) in std::mem::take(&mut self.lists) {
+            let key = RowKey::new(TABLE_ROW, row);
+            match now {
+                Some(list) => {
+                    let of = list.of.clone();
+                    self.put(key, &TABLE_ROW, &of, &list);
+                }
+                None if present => self.delete(key),
+                None => {}
+            }
+        }
+        self.batch
+    }
+}

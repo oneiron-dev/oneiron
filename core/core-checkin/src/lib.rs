@@ -1,0 +1,217 @@
+//! Notion 17: **Check-in**, the one ask (DESIGN.md 3.7; step 2, 5.1 row 17 and seam 5; step 3,
+//! 1.15; ARCH-0082).
+//!
+//! The one decision it hides: who is asked, in what order, for how long, and what counts as an
+//! answer: the three modes ([`Mode`]), the rows that say which holds and how they compose
+//! ([`mode_in_force`]), the nine guarded acts bound to the effect ([`GuardedEffect`]), the ladder
+//! ([`ladder()`]), the five proofs ([`ProofKind`]), the decision "does this act wait"
+//! ([`decide`]), the life of one ask ([`ASK_LIFE`] and its moves), and what ends an ask when
+//! nobody answers ([`end_of_silence`]).
+//!
+//! What it does not do:
+//! - It never supplies a missing power: Grant judges the power first and hands its verdict in as a
+//!   value (CK-7). Asking someone for a Grant is another act.
+//! - It never applies an effect. A settlement commits a marker ([`WORK_SETTLED`]) for the Gate; the
+//!   held act is the Gate's row; only the Gate spends a go, once, with [`bind`] and [`spend`] in
+//!   the commit of the effect (step 2, seam 5; CK-5).
+//! - It starts nothing: the ends of its waits are due rows of the Schedule; the model that says
+//!   sure or unsure and the notifier are ports ([`port`]) the Gate calls; time comes in as a
+//!   `Moment`.
+//! - A task's question to a person ("never authorises an effect", ARCH-0067) is not a check-in and
+//!   has nothing here.
+//!
+//! FIXED SURFACE: none yet. The lead fixes at the merge what the Gate and Pack build against.
+// OPEN[D2-01]: "check-in" is also proposed for an occurrence of a recurring task; if he gives the word that meaning, this notion takes another name and nothing else changes.
+
+pub mod act;
+pub mod ask;
+pub mod decide;
+pub mod ladder;
+pub mod mode;
+pub mod port;
+pub mod silence;
+
+#[cfg(test)]
+mod tests;
+
+pub use act::{
+    Act, ActClassDecl, Actor, FLOOR_VERSION, GuardedEffect, ModelUse, OwnData, OwnerOwnAct, ProofKind, Undo, act_classes,
+    classes, effects, setting_change_reaches, undeclared_guarded,
+};
+pub use ask::{
+    ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskRow, AskState, Asker, GateWithdrawReason, Here,
+    JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Reply, SettledBy, SettledGo,
+    Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
+    ask_of_due, ask_key, bind, end_objection, give_more_time, jobs, notice, object, on_due, open, open_asks, owed_markers,
+    pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
+};
+pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, ProofWanted, Silence, decide, own_proofs};
+pub use ladder::{
+    Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder, ladder_with_waits, may_answer,
+};
+pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
+pub use mode::{
+    Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
+    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_row_id, mode_row_key,
+    read_mode_rows, shipped_role_defaults, standing_row, write_row,
+};
+
+use core_register::{Invariant, Name};
+use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_store::{KindDecl, OverLive, Shape};
+
+/// The words a refusal of Check-in can end in. A missing power ends in Grant's own word.
+pub mod words {
+    use core_register::Name;
+    pub const NO_SUCH_ASK: Name = Name::new("checkin.no_such_ask");
+    pub const UNREADABLE: Name = Name::new("checkin.unreadable");
+    pub const ASK_EXISTS: Name = Name::new("checkin.ask_exists");
+    /// CK-11: the move is made on the machine that decides the ask.
+    pub const WRONG_MACHINE: Name = Name::new("checkin.wrong_machine");
+    /// CK-10: the first valid answer landed.
+    pub const ALREADY_SETTLED: Name = Name::new("checkin.already_settled");
+    /// CK-12: let go, withdrawn or replaced.
+    pub const CLOSED: Name = Name::new("checkin.closed");
+    pub const HELD_BY_OBJECTION: Name = Name::new("checkin.held_by_objection");
+    pub const NOT_HELD_BY_OBJECTION: Name = Name::new("checkin.not_held_by_objection");
+    /// CK-4: an answer or a spend for another effect.
+    pub const OTHER_EFFECT: Name = Name::new("checkin.other_effect");
+    /// GA-9: a go is spent by no other act.
+    pub const OTHER_ACT: Name = Name::new("checkin.other_act");
+    /// CK-2: nobody settles their own ask.
+    pub const OWN_ASK: Name = Name::new("checkin.own_ask");
+    pub const NOT_ON_RUNG: Name = Name::new("checkin.not_on_rung");
+    /// "a holder may answer only what it could do itself without asking".
+    pub const ANSWERER_WOULD_ASK: Name = Name::new("checkin.answerer_would_ask");
+    pub const MODEL_IS_NO_PROOF: Name = Name::new("checkin.model_is_no_proof");
+    pub const PROOF_NOT_ACCEPTED: Name = Name::new("checkin.proof_not_accepted");
+    pub const NO_ANSWER_WANTED: Name = Name::new("checkin.no_answer_wanted");
+    pub const NO_CUTOFF_ON_OWN_DATA: Name = Name::new("checkin.no_cutoff_on_own_data");
+    pub const NO_WAIT_TO_EXTEND: Name = Name::new("checkin.no_wait_to_extend");
+    pub const SHORTER_WAIT: Name = Name::new("checkin.shorter_wait");
+    pub const GO_BOUND: Name = Name::new("checkin.go_bound");
+    pub const NOTHING_TO_WITHDRAW: Name = Name::new("checkin.nothing_to_withdraw");
+    pub const NOT_A_GO: Name = Name::new("checkin.not_a_go");
+    pub const ALREADY_SPENT: Name = Name::new("checkin.already_spent");
+    pub const NO_WINDOW: Name = Name::new("checkin.no_window");
+    pub const NOT_AN_OWNER: Name = Name::new("checkin.not_an_owner");
+    /// A guarded act moves only by an Owner's explicit row; no stop-asking reaches it.
+    pub const FLOOR_NOT_LOOSENED: Name = Name::new("checkin.floor_not_loosened");
+    pub const NEVER_THE_VAULT: Name = Name::new("checkin.never_the_vault");
+    pub const WIDENING_NEVER_LOOSENED: Name = Name::new("checkin.widening_never_loosened");
+    pub const OWNER_ONLY: Name = Name::new("checkin.owner_only");
+    pub const NOT_A_POLICY_HOLDER: Name = Name::new("checkin.not_a_policy_holder");
+    pub const NOT_YOUR_ROW: Name = Name::new("checkin.not_your_row");
+    pub const NOT_THE_SAME_ROW: Name = Name::new("checkin.not_the_same_row");
+    pub const STOP_ASKING_BY_ANSWER: Name = Name::new("checkin.stop_asking_by_answer");
+    /// A proposal to a holder: "Loosen your own row: nobody, for themself".
+    pub const LOOSENING_OWN_ROW: Name = Name::new("checkin.loosening_own_row");
+    /// "an agent's loosening needs his signed yes" (DESIGN.md 5).
+    pub const AGENT_LOOSENING_ASKS: Name = Name::new("checkin.agent_loosening_asks");
+    /// The words an ask closes with.
+    pub const LET_GO: Name = Name::new("checkin.let_go");
+    pub const REPLACED: Name = Name::new("checkin.replaced");
+    pub const WITHDRAWN_RUN_CANCELLED: Name = Name::new("checkin.withdrawn.run_cancelled");
+    pub const WITHDRAWN_FORK_ENDED: Name = Name::new("checkin.withdrawn.fork_ended");
+    pub const WITHDRAWN_PACK_OFF: Name = Name::new("checkin.withdrawn.pack_off");
+    /// The Gate dropped the held act while its ask still waited (gate-g6-12).
+    pub const WITHDRAWN_HELD_ACT_DROPPED: Name = Name::new("checkin.withdrawn.held_act_dropped");
+}
+
+/// Every word of [`words`], for the build's check that no word is declared twice.
+pub fn words() -> Vec<Name> {
+    use words::*;
+    vec![
+        NO_SUCH_ASK, UNREADABLE, ASK_EXISTS, WRONG_MACHINE, ALREADY_SETTLED, CLOSED, HELD_BY_OBJECTION,
+        NOT_HELD_BY_OBJECTION, OTHER_EFFECT, OTHER_ACT, OWN_ASK, NOT_ON_RUNG, ANSWERER_WOULD_ASK, MODEL_IS_NO_PROOF,
+        PROOF_NOT_ACCEPTED, NO_ANSWER_WANTED, NO_CUTOFF_ON_OWN_DATA, NO_WAIT_TO_EXTEND, SHORTER_WAIT, GO_BOUND,
+        NOTHING_TO_WITHDRAW, NOT_A_GO, ALREADY_SPENT, NO_WINDOW, NOT_AN_OWNER, FLOOR_NOT_LOOSENED, NEVER_THE_VAULT,
+        WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
+        LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
+        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED,
+    ]
+}
+
+/// Step 3's invariants of Check-in (part 1.15).
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant { id: "CK-1", says: "A proposal has at most one settlement, and when it is closed by an answer it has exactly one." },
+    Invariant { id: "CK-2", says: "Nobody settles their own ask: not the opener, its lineage or its forks." },
+    Invariant { id: "CK-3", says: "Silence is never a yes, unless the proof asked for is a delay window." },
+    Invariant { id: "CK-4", says: "An answer is for the exact effect that was asked about. A changed act is a new ask." },
+    Invariant { id: "CK-5", says: "A go is spent at most once, by the Gate, with the effect it allows. The Check-in applies no effect." },
+    Invariant { id: "CK-6", says: "A settlement that arrives from another machine is data, never authority." },
+    Invariant { id: "CK-7", says: "An ask does not supply a missing power." },
+    Invariant { id: "CK-8", says: "A hold never ends the run that waits on it." },
+    Invariant {
+        id: "CK-9",
+        says: "A person's own data: only that person answers; no ladder climbs past them and no wait runs out on them. Such an ask has one rung and no cutoff.",
+    },
+    Invariant { id: "CK-10", says: "After the settlement, a second answer changes nothing. The same answer sent again returns the first settlement." },
+    Invariant {
+        id: "CK-11",
+        says: "An ask is decided on one machine: the one that holds the held act. An answer given on another machine is passed to it. If that machine is gone for good, the act is called again and asks again.",
+    },
+    Invariant {
+        id: "CK-12",
+        says: "An ask that was withdrawn, replaced or let go allows nothing afterwards, also when a go had landed and was not yet bound or spent.",
+    },
+];
+
+/// Check-in's kinds of row. An ask keeps one machine (CK-11): its row stays on the machine that
+/// holds the held act, so a settlement never arrives from elsewhere as authority (CK-6). An answer
+/// given elsewhere travels to it as data. The mode rows travel like any policy row.
+// TRIAL[checkin-15]: with the ask on one machine, a machine gone for good takes its asks with it; CK-11's "the act is called again and asks again" is the Gate's, and nothing here tells the asked people the ask is gone.
+pub fn kinds() -> Vec<KindDecl> {
+    let ask = KindDecl::new(KIND_ASK, TABLE_ASK, Shape::Table)
+        .stays_on_one_machine("CK-11: an ask is decided on the one machine that holds its held act");
+    let answer_given = KindDecl::new(KIND_ANSWER_GIVEN, TABLE_ANSWER_GIVEN, Shape::Table);
+    let mode_row = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MODE_ROW, TABLE_MODE_ROW, Shape::Table) };
+    vec![ask, answer_given, mode_row]
+}
+
+/// The Setting keys Check-in reads, handed in by the Gate as values in force.
+pub mod keys {
+    use core_register::Name;
+    /// The wait of a person rung, in milliseconds (ARCH-0082 R2: "the wait per person rung is 24 hours, and
+    /// the Owner can change it").
+    pub const RUNG_WAIT_MS: Name = Name::new("checkin.rung_wait_ms");
+    /// The veto window with two or more Owners ("7 days with two or more Owners").
+    pub const VETO_WINDOW_MS: Name = Name::new("checkin.veto_window_ms");
+    /// The threshold of the model's calibrated chance of "go", in thousandths.
+    pub const SURE_AT_PERMILLE: Name = Name::new("checkin.sure_at_permille");
+    /// The wait of a rung on which everyone is an agent, in milliseconds. "No wait is ruled for an
+    /// agent rung" (ARCH-0082 R2): the default is the person rung's.
+    pub const AGENT_RUNG_WAIT_MS: Name = Name::new("checkin.agent_rung_wait_ms");
+    /// How many distinct live holders make a quorum (the act table's Q); 0 or 1: no quorum wanted.
+    pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
+}
+
+pub const DAY_MS: i64 = 86_400_000;
+
+/// The quorum a value of `checkin.quorum_holders` asks for, for [`ProofWanted::quorum`]: `None`
+/// below two (one answer is no quorum), else the number of distinct live holders.
+pub fn quorum_of(value: &Value) -> Option<u32> {
+    let n = value.as_int()?;
+    (n >= 2).then(|| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The declarations of Check-in's Setting keys. A longer wait and a higher threshold are stricter;
+/// an unreadable row reads as the strictest value, which never climbs, never lets a window pass on
+/// silence, and is never sure.
+pub fn setting_keys() -> Vec<KeyDecl> {
+    let at = [PlaceKind::Vault, PlaceKind::Project];
+    vec![
+        KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(7 * DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
+        KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at),
+        KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
+        KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+    ]
+}
+
+/// The purposes Check-in declares, for the build's check that none is declared twice.
+pub fn purposes() -> Vec<(&'static str, core_fingerprint::Purpose)> {
+    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT)]
+}

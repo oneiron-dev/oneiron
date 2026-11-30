@@ -1,0 +1,374 @@
+# core-checkin: the builder's notes (notion 17, Check-in)
+
+Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/checkin/core`. Read: DESIGN.md 3.7, 4.3 item 9, part 5;
+step 2 parts 3.5, 4.2 to 4.4, 5.1 row 17, choices 24 and 25; step 3 1.15 in full, 1.8 (the pass), 1.17 (GA-4, GA-9), 1.19;
+ARCH-0082 whole (modes, ladder, waits, no answer, changing, composing, act table, role defaults, catastrophe floor, owner's own
+acts); ARCH-0076 `#ask`, `#ask-a-person`; LIFT-MAP 10.
+
+## Built
+
+- **The modes and the rows** (`mode.rs`). `Mode` (NeverAsk < AskWhenUnsure < AlwaysAsk, `Ranked` with the strict end high, so
+  `core_scope::stricter` is the page's "strictest wins"). `ModeRow` (table `checkin.mode_row`): a `Subject` (an act class, or a
+  declared effect), a place (`core_grant::Reach`), `Whom` (everyone, a role, a person), the mode, and an `Author` that fixes how it
+  composes: a policy holder's row at the vault about a class takes the place of the role's default; every other row narrows; an
+  Owner's loosening row (the bypass grant) at one project or thread may loosen, a guarded act too; a stop-asking row is rung 0 and
+  no mode. `RoleDefaults` with `shipped_role_defaults()` read cell by cell from `#role-defaults`. `mode_in_force` is the one
+  composition (`#composing`): default, vault row, nested narrowing along the `ParentChain` handed in, the strictest wins, an
+  unreadable row is AlwaysAsk, then the floor. `judge_row_change` is `#changing` as a function (lands, asks as a proposal, refused):
+  tightening one's own or a child's row is free; loosening one's own row is a proposal; a policy holder's row lands, but an
+  agent's loosening asks (DESIGN.md 5); only an Owner writes a loosening row, never at the vault, never about an agent's widening of
+  a world; a policy holder cannot loosen a guarded act at all. `write_row` gives the batch, expecting the row as read.
+- **The guarded acts bound to the effect** (`act.rs`). `GuardedEffect`: the nine of the floor, each with a declared name under
+  `checkin.effect.*`, `FLOOR_VERSION = 1`, the two that arrive with a pack (signing, the protected ref), and the one nothing
+  loosens. An `Act` carries the declared names of the effects it can reach; a row about an effect is met by every act that reaches
+  it, whatever its class or verb (test `a_guarded_act_asks_whatever_verb_reaches_it`). `undeclared_guarded` is the Gate's check
+  at commit that a verb reached no guarded effect it did not declare. `ActClassDecl` and `act_classes()`: the page's act table
+  (accepted proofs H, K, Q; the veto window with two Owners; the statutory skip; the model's use). `Undo` (the verb's undo class).
+- **The decision** (`decide.rs`): `decide(&DecideIn) -> Decision` (go with its basis, ask with an `AskPlan`, refuse). In order:
+  Grant's verdict (CK-7: a no is returned as Grant's refusal); a read never waits (GA-8); a person's own data (go for that person
+  or under their standing yes, else ask only them); an agent's widening of a world asks the people it affects, always; the Owner
+  on a guarded act: his own two acts go, deleting the vault or erasing with two or more Owners waits out the veto window, anything
+  else is his own proof (SECOND PASS: his erase is now held for his own confirm, see "Second pass"); then the floor is held again (a mode handed in cannot loosen a guarded act); the window; NeverAsk goes;
+  rung 0 (a standing row) goes; AlwaysAsk asks; AskWhenUnsure goes only on a "sure" from the model where the class lets the model
+  count, else asks. Silence: go ahead with an undo only for an undoable act asked when unsure; otherwise hold. The proof wanted
+  never contains the model's judgement.
+- **The ladder** (`ladder.rs`): `ladder(to, values, ...)` from values handed in: grantor (`SpawnParent.parent`, the person behind
+  a companion), the payer of a hold (`HoldSummary.payer`), the project's lead, its board (`Seats`), the holders of the power
+  (`holders_of_power` over `&GrantPart` with Grant's own `judge_with`), the Owners. Every person is put through `may_answer`
+  ("a holder may answer only what it could do itself without asking": holds the power and its own mode is NeverAsk; an Owner
+  always may); nobody in the asker's lineage or forks, nobody twice; an empty rung is skipped and named in `skipped`. A person's
+  own data: one rung, that person, no wait. An agent's widening: the affected people, no wait. A veto window: the other Owners.
+- **Table 1.15** as `ASK_LIFE` (its 16 rows in order, then 15 marked rows, TRIAL checkin-3), `AskState`, `AskMove`, `INVARIANTS`
+  CK-1 to CK-12. Every move calls `ASK_LIFE.go`. The ask row `AskRow` (table `checkin.ask`): the act as judged (with the exact
+  effect: the fingerprint of the held act's frozen input), the asker stamped by the Gate, who never answers, the rungs fixed at
+  opening, the proof wanted, the rung and the ends of its waits, the cutoff, the window and its objections, the votes not yet
+  settled, the one settlement, the act a go is bound to, the closing word, the one deciding machine.
+- **The moves** (`ask.rs`), each answering a `Batch`: `open` (expects no row; replaces an open ask of the same asker and slot in
+  the same batch; arms the rung's, the cutoff's and the window's due rows with `core_schedule::arm`; a ladder empty at once holds or
+  goes ahead), `on_due` (the Gate's `tick`: the cutoff first, then the window, then the rung, CHOICE C54; climb or hold or go ahead;
+  never a yes), `give_more_time` (only longer), `answer` (CK-11, CK-10, CK-12, CK-4, CK-2, a reached rung, "looked up again inside
+  the write", the proof, no stop-asking on the floor; a quorum counted against the live holders; a go inside a window waits for it
+  and stops the climb; a settlement disarms the waits and owes `checkin.settled`; stop-asking writes the rung-0 row), `withdraw`
+  (any go not yet bound; a bound one is refused), `object` and `end_objection` (taken back, objector no longer an Owner, the live
+  Owners agree; free only when the window has passed and no objection is live), and the Gate's `bind` and `spend`: each expects
+  the ask exactly as read, so the Gate joins it to the effect's batch and the effect and the spent go land in one commit or not at
+  all; of two spends from one moment the second is stale (CK-5, GA-9). `ask_of_due` maps a fired due row back to its ask.
+- **Ports** (`port.rs`): `DecisionModel` with `TypedQuestion` (kind, the digest it is about, names of context, labels) and
+  `TypedAnswer` (a label with a chance in thousandths, or abstain); `NoDecisionModel` abstains; `sureness` reads abstain, an error
+  or a chance below the threshold as unsure; `sureness_question`. `Notifier` with `Notice`; `NoNotifier` sends nothing, and
+  `open_asks(view, for_whom)` is the host's list. `notice(view, ask)` is what the Gate hands the notifier for a `checkin.notice`
+  marker.
+- **Data**: `kinds()` (the ask stays on one machine; an answer given elsewhere travels; the mode rows travel, `over_live: Live`),
+  `jobs()` (three deadline jobs), `setting_keys()` (`checkin.rung_wait_ms` 24 h, `checkin.veto_window_ms` 7 days,
+  `checkin.sure_at_permille`), `words()` (40), `purposes()`.
+- **Tests**: 33, all pass. One per invariant: `ck_1_two_answers_at_once_one_lands`, `ck_2_...`, `ck_3_silence_is_never_a_yes`,
+  `ck_4_an_answer_for_another_effect_is_refused`, `ck_5_a_go_is_spent_once_by_the_gate`, `ck_6_...`, `ck_7_...`, `ck_8_...`,
+  `ck_9_...`, `ck_10_...`, `ck_11_...`, `ck_12_...`; and `a_rungs_wait_running_out_climbs_and_never_grants` (driven through
+  Schedule's own `due`, `start`, `finish`, as the Gate's `tick` would), `ga_8_a_read_never_waits`, the floor, the carve-outs, the
+  veto window with an objection, the ladder's order and skips, the model, the quorum, replace, the notifier.
+
+## Not built as designed
+
+- **checkin-1, the rows are Check-in's, not a Setting.** ARCH-0082 `#changing`: "A setting is one POLICY_MANIFEST row with the
+  key `check_in`"; step 2 4.3 lists Setting among what Check-in reads and only asks and answers as its own rows. Built: rows of
+  Check-in's own (`checkin.mode_row`). Why: the strictest of two modes is well defined in Setting (an `Int` under
+  `LargerIsStricter` meets at the page's strictest, test `modes_as_a_setting_meet_at_the_stricter`), but the rest of the rule is
+  not Setting's: (a) a mode is per act class and per role, and a key has one default, not one per role; (b) a Map of class to mode
+  has no compare rule (`SubsetPerEntryIsStricter` reads an absent entry as "permits nothing", so a project row about one class
+  would make every other class AlwaysAsk); (c) rows apply "from vault down to thread" and Setting has no thread place; (d) the
+  Owner's loosening row at one project is a loosening below the vault, which a meet cannot express; (e) how a row composes depends
+  on who wrote it (an Owner's explicit row, a policy holder, oneself, a parent), and a Setting's value does not carry that.
+  Keys with one number each (the waits, the threshold) are Settings (`setting_keys()`).
+- **checkin-2, mode rows are plain rows.** In a rooted vault a row that changes who must ask is authority and should be a signed
+  act, like a signed Setting slot (ARCH-0086 1.6). Built: plain rows; `ACT_KINDS` is not declared.
+- **checkin-3, rows the table lacks.** Table 1.15 has no row for an answer that does not settle yet (a quorum's vote; a go inside
+  its window), for the cutoff or a replace of a held ask (choice 10 keeps held asks answerable, so the same must hold for the
+  cutoff), for a withdraw of a go by window or by silence ("a go that is neither bound nor spent" covers them, the rows name only
+  "answered"), or for the Gate's bind and spend of a go (1.17 and 1.8 have them for the act and the pass, not for the ask). Added as
+  15 rows after the table's own.
+- **checkin-4, project seats on the ladder.** The page's ladder is grantor, holders up the chain, Owner. Step 2 4.3 says Check-in
+  reads "Project (lead, board)" and the brief says "lead, then board". Built as two rungs after the grantor (and the payer), before
+  the holders. Where they belong is not written anywhere.
+- **checkin-5, the payer is an untyped id.** Step 3 1.15: for an ask about money "whoever pays, read from the line".
+  `HoldSummary.payer` is a plain `Id`: a person, an org or another vault cannot be told apart. Read as a person of this vault.
+- **checkin-6, "backup-only, 90 days" counts as undoable.** The page does not say whether a delete with a 90-day backup may go
+  ahead on silence. Built: yes.
+- **checkin-7, an agent Owner widening a world asks too.** The page: "No bypass covers an agent's widen of a world" and "A C row
+  is AlwaysAsk for every role but Owner". For an AI Owner the two meet. Built from his words "we always ask": the people it affects
+  are asked whoever the agent is.
+- **checkin-8, "the next holders up the grant chain".** Built as every person who holds the power at the act's place
+  (`holders_of_power`); a chain of givers names who gave, not who holds now, and Grant keeps no "up" from the asker.
+- **checkin-9, stop asking.** Step 3: "approve and stop asking (also a give, 1.8)". A Grant gives powers, not modes. Built: the
+  settlement writes a rung-0 row (`Author::StopAsking`, NeverAsk, for the asker, the class, the place). Never on a guarded act.
+- **checkin-10, the model's threshold.** "Each act class has its own threshold ... stricter for one-way acts, and the Owner may set
+  it"; no number is given and the calibrator is "planned". Built: one key `checkin.sure_at_permille`, default 950.
+- **checkin-11, a loosened erase with two Owners.** Built: under an Owner's loosening row to NeverAsk the act waits out the veto
+  window only (the Owners may object); in any other mode it asks the ladder and waits out the window; a go before the window ends
+  is kept until it ends. The page does not say which.
+- **checkin-12, the quorum.** The act table marks Q "yes" or "optional", with no number and no rule for when a quorum is wanted.
+  Built: `ProofWanted.quorum` counted against the live holders handed in at the answer; `decide` never sets it.
+- **checkin-13, "used once" is kept twice.** CK-5 puts the spend on the ask; OP-1 puts "approve once" on Grant's pass, which
+  the Gate makes from the answer. Built: the ask's `Bound`/`Spent` states so the Gate can spend in one commit with an expectation.
+  The Gate must spend one of the two, not both; if the pass carries it, the ask's two states are redundant.
+- **checkin-14, bound to the effect needs the Pack contract.** See trial point 1.
+- **checkin-15, a deciding machine gone for good.** The ask stays on its machine (CK-11), so it goes with that machine. "The act
+  is called again and asks again" is the Gate's; nothing here tells the asked people that the ask is gone.
+- **checkin-16, the ladder needs facts the values do not carry.** See trial point 3.
+- **checkin-17, the wait of an agent rung.** "No wait is ruled for an agent rung" (R2). Built: every rung waits the person rung's
+  wait.
+- **checkin-18, a rung's due row.** The Gate finishes a fired due row after the call, so the next rung's wait cannot reuse its
+  key; each rung has its own due row, whose subject (one `Id`) cannot hold both the ask and the rung. `ask_of_due` finds the ask
+  by a scan of the asks.
+- **Smaller.** A Deny settles at once, also inside a window. An answer while an objection holds is refused. The Owner's "own proof"
+  on a guarded act and H's "step-up for Admin" are the Gate's (a proof's strength at the call). An unknown class and a role with no
+  cell read AlwaysAsk.
+
+## Trial points
+
+1. **Bound to the effect, without the Pack contract.** The core can declare the names of the nine effects (here, under
+   `checkin.effect.*`, versioned) and make every row match by effect, so two verbs that declare the same effect meet the same row
+   and no class name escapes it (tested). What it cannot do from below Pack is say which effects a verb reaches: the ask comes
+   before the body runs, so the effect must be declared, and only the verb's declaration (Pack's) can declare it. "A pack cannot
+   declare itself out" then holds only if (a) Pack refuses a verb that writes a core kind of a guarded effect without declaring it,
+   and (b) the Gate, at the commit, compares what the batch reached with what was declared (`undeclared_guarded`). (b) is possible
+   only for effects inside the Store on kinds the core owns (an erase of Memory rows, a change of keys). For the two that arrive
+   with a pack (signing, a protected ref) and for every effect that leaves the Store, the core sees nothing and must trust the
+   declaration.
+2. **Modes as Settings.** The strictest of two modes can be defined in Setting: an `Int` with `LargerIsStricter` meets at the
+   page's strictest (tested for all nine pairs). What breaks is the shape, not the order: checkin-1, points (a) to (e).
+3. **What the ladder needs that the handed values do not carry.** `Seats` has the lead and board as ids; `SpawnParent.parent` and
+   `HoldSummary.payer` are plain `Id`s; `core_grant::owners` gives ids. "A holder may answer only what it could do itself without
+   asking" needs, for each of them, their kind (People), their role and whether they hold the power (Grant), and the mode rows
+   applied to them: built as a `Candidate` per person that the Gate fills, looked up again at the answer (`AnswererNow`). Also
+   missing: who is "behind a companion" or "the binder of an org's companion" (no notion keeps it; a field `companion_of` is
+   taken as given); whether the payer is a person of this vault (checkin-5); the room's owners for an add to a closed room
+   (`#closed-room`); and "the next holders up the grant chain" as an order (checkin-8).
+4. **CK-11 when the asked person answers on another machine.** It holds in data: the ask's kind stays on one machine, every move
+   refuses on another (`checkin.wrong_machine`), and an answer given elsewhere is a travelling row (`checkin.answer_given`) that
+   the deciding machine judges again, live, and deletes in the same batch (tested). What it costs: (a) the person on the other
+   machine cannot see the ask except through the notifier, since the ask does not travel (`open_asks` lists only this machine's);
+   (b) an answer given elsewhere is late by one exchange, and the deciding machine may by then have climbed or let go, so the
+   answer is refused there and the person learns it only by a notice; (c) if the deciding machine is gone for good, its asks go
+   with it (checkin-15); (d) Replica must carry `checkin.answer_given` rows only to the deciding machine, which the row names
+   only inside its body (the ask id), not in a field Replica reads.
+
+## Open questions and choices marked
+
+- OPEN[D2-01] (`lib.rs`): the word "check-in" may get another meaning for recurring tasks.
+- OPEN[C-07] (`mode.rs`): a row at the whole vault is `Reach::Vault`.
+- CHOICE[C16] (`act.rs`), CHOICE[C17] (`decide.rs`), CHOICE[C28] (`ask.rs`, `spend`), CHOICE[C29] (`bind`), CHOICE[C34]
+  (`withdraw`), CHOICE[C53] (`decides_here`), CHOICE[C54] (`on_due`).
+
+## Invariants not tested here
+
+- CK-5, its half "with the effect it allows": that the Gate joins `spend` to the effect's batch in one commit is the Gate's.
+  Tested here: the spend's batch expects the ask as read, two spends from one moment leave one stale, a spend for another act or
+  effect is refused.
+- CK-6 and CK-11 between two real machines: Replica carries the rows. Tested here as two stores: a copied settled row is never
+  spent on the other machine, and an answer passed on as data lands on the deciding one.
+- CK-8 in full: that the run is not ended is Run's. Tested here: a hold writes nothing that drops the act or ends the run, and a
+  held ask stays answerable.
+- CK-12's "the pass of that go is ended (1.8)": Grant's and the Gate's, from the `checkin.settled` marker.
+
+## Lifted
+
+No code was lifted and no engine file was read. Followed from the lift map's description of `crates/oneiron/src/check_in/`
+(section 10): the order of the three modes, "skip unavailable rungs with a receipt", "capture each wait on entry and recheck the
+live answerer", "`until` ends the ask before a simultaneous delay-window expiry", and binding the pending ask to the effect digest
+with the spend in the consuming act's transaction.
+
+## For the lead
+
+- The Gate must: judge the power first and hand the verdict in; read `read_mode_rows` and the defaults and call `mode_in_force`,
+  `standing_row`, then put `port::sureness_question` to the model port and call `decide`; for an ask, build the `LadderValues`
+  (a `Candidate` for every person named: kind, role, power) and call `ladder` then `open` in the commit that keeps the held act;
+  at `tick`, map each fired due row with `ask_of_due` and call `on_due` between Schedule's `start` and `finish`; drain
+  `checkin.settled` (resume on a go, drop otherwise) and `checkin.notice` (hand `notice` to the notifier); at the answer, look up
+  `AnswererNow` live; spend with `spend` (inside the Store) or `bind` then `spend` (outside), joined to the effect's commit; carry
+  `checkin.answer_given` rows to the deciding machine; check `undeclared_guarded` at the commit; write the receipts.
+- Pack must let a verb declare the effects it reaches by name (trial point 1) and the class of its act (an `ActClassDecl` for a
+  pack's own class).
+- Grant: "approve once" on a pass and the spend on the ask are two carriers of one rule (checkin-13): one must go.
+- Schedule: a `DueKey` subject of more than one id would remove the scan of `ask_of_due` (checkin-18).
+- Line: `HoldSummary.payer` should say what kind of payer it is (checkin-5).
+- Outside crates added: none.
+
+## Left to build
+
+The room's owners as a rung for an add to a closed room (`#closed-room`); the calibrator of sureness and its weekly report
+(`#check-in-sureness`, planned on the page); the earned loosening offered after a streak (the ramp) and the Owner's tap that writes
+the row; "change the ladder or the waits: the ladder must still end at someone who holds the power"; a threshold per act class;
+notices that escalate by channel (the notifier's); signed mode rows in a rooted vault (checkin-2).
+
+## Size
+
+- First pass: code 2,488 lines, tests 939 lines, 33 tests. Second pass: see the last part of "Second pass".
+
+# Second pass
+
+Builder: Claude Opus 5.5, wave 6, Sun 29 Nov 2026. Copy: `build/w6/checkin-2/core`. Changed only `crates/checkin/`. Read:
+the Gate's NOTES-WALK, NOTES-J2, NOTES-G6-CALL (g6-3, g6-12), NOTES-G7-EFFECT (g7-18, g7-19), NOTES-G3 (g3-24 and its list),
+NOTES-VERBS-A (verbs-a-15); DESIGN.md 3.7 and part 5; step 3, 1.14, 1.15 and 1.17; ARCH-0082 (`#role-defaults-title`,
+`#catastrophe-floor`, `#owner-own-acts`, `#bypass-grant-row`, `#no-answer-title`, `#ai-owner`, `#human-owner-deputy`); DEC-0006
+`#ladder-grants` and `#undo-class`; ARCH-0043's erase row. The Gate's code was read to keep its build: it builds `AskRow`,
+`AskPlan`, `Act`, `Asker`, `Rung`, `Ladder`, `DecideIn`, `LadderValues`, `Settlement` by literal (no field added to any), matches
+`Decision` and `AskState` (no variant added), and matches no `AskTo`, `RungKind`, `SettledBy`, `GoBasis` or `WithdrawReason`.
+
+## What was added, and for whom
+
+| Item | For | Added |
+|---|---|---|
+| 1 | walk 5.11 | `AskTo::OwnProof(PersonId)` (a variant of an enum the Gate builds and never matches); `own_proofs(kind)`; `decide` holds an Owner's erase for his own confirm; `ladder` gives that ask its rungs (the actor, no wait; the other Owners, told, who may object); `answer` takes the confirm from the actor alone on that kind; `notice` and `open_asks` name the other Owners at once (`may_object`) |
+| 2 | J2 trial point 1, tick-4 | `owed_markers(ask)`: the (work, key) of `checkin.settled` and `checkin.notice`, for the Gate to clear in the act's own commit. `answer_and_bind`: NOT built (checkin-21, below) |
+| 3 | g7-18, g7-19 | `silence.rs`: `end_of_silence(&AskRow) -> SilenceEnd { kind, climbs, at_top, end }`, `kind_of`, `AskKind`, `AtTop`, `End`, `WhyNoEnd::by_rule`. `open` and `on_due` follow it (a climb only where `climbs > 0`, hold or go ahead as `at_top` says, let go at `End::LetGoAt`) |
+| 4 | g6-3 | `SettledGo` and `settled_go(&AskRow)`: the basis of a resumed act, beside `GoBasis` (which keeps its variants) |
+| 4 | g6-12 | `GateWithdrawReason::HeldActDropped`, `withdraw_by_gate`, the word `checkin.withdrawn.held_act_dropped` |
+| 4 | checkin-12 | Setting key `checkin.quorum_holders` (default 0: no quorum; unreadable: never met, so it holds) and `quorum_of(&Value)` for `ProofWanted.quorum` |
+| 4 | checkin-17 | Setting key `checkin.agent_rung_wait_ms` (default 24 h, the person rung's), `RungWaits`, `ladder_with_waits`; `ladder` is it with one wait for both |
+| 5 | j2-1 | `jobs()`: the three jobs declared "may be taken again"; the due rows are armed under the same declaration |
+| 6 | verbs-a-15 | `setting_change_reaches(key, Direction, security_controls) -> BTreeSet<Name>`: `{checkin.effect.security_control_off}` when the key is a security control and the change is loose (`Direction::is_loose`: a loosening or "cannot tell"), else empty |
+
+## What behaviour changed
+
+1. **An Owner's erase is no longer a go. It is held for his own confirm by hand** (H; K for an agent Owner) over the exact
+   effect, and with two or more Owners it also waits out the veto window, inside which the other Owners may object. With one
+   Owner the erase used to go at once (`Go(OwnersOwnProof)`); now `decide` answers `Ask` with `to: AskTo::OwnProof(owner)`. The
+   page's sentences: ARCH-0082 `#role-defaults-title`, Erase (C), Owner: "own, plus veto window", where "**own** means it acts on its
+   own proof"; ARCH-0082 `#ai-owner`: "K replaces H." and "On C rows, K is the 'one confirm by hand'"; DEC-0006 `#ladder-grants`:
+   "An Owner erases with one confirm on its own proof: H, or K when the Owner is an agent"; DEC-0006 `#undo-class`: "A one-way verb
+   always goes through the owner-checked preview and confirm. ... No surface reaches a one-way verb with a write token alone." The
+   first pass read "own proof" as the call's own proof. That was a fault in Check-in's rows, and it is mended for erase. A
+   person's statutory request still skips the window, not the confirm. No row of his loosens his own confirm ("No standing grant,
+   bypass grant or approve once covers it", DEC-0006); his row that loosened erase for one project opens it for a Deputy as before.
+2. Check-in's three jobs declare "may be taken again" (item 5).
+3. Nothing else: `withdraw`, `ladder`, `on_due`, `open` behave as before for every ask the first pass could open (all 33 old
+   tests pass; one changed its Owner half, which moved to the new tests).
+
+### The three sentences on an Owner's erase, and what the page says
+
+- DESIGN.md 5, first row: "The guarded acts ask, for every role but Owner." (ARCH-0082 `#catastrophe-floor`: "A C row is
+  AlwaysAsk for every role but Owner").
+- DESIGN.md 5: "Erase asks: (2) data with no copy; (1) 'Erase is irreversible, so always ask makes sense' [his, 10 Nov 2026]".
+- DESIGN.md 3.7: "two acts of the Owner skip the ask, turning off his own guard and his own export" (ARCH-0082 `#owner-own-acts`:
+  "Two of the Owner's own acts skip the catastrophe ask ... The ask stays for everyone else and for agents").
+- They pull against each other only if "ask" means the ladder. The page's answer: the Owner is at the end of the ladder ("The
+  chain ends here"), so nobody above him is asked ("for every role but Owner"); but his C acts are not free: two of them "skip the
+  catastrophe ask", so the others take it, and for the Owner that ask is his one confirm on his own proof (`#ai-owner`, DEC-0006).
+  Read so, all three hold: an Owner's erase asks HIM, once, by hand, plus the window with two or more Owners. The finding is
+  Check-in's (mended), and one is the design's: CK-2 (checkin-19).
+
+## The kinds of ask, who is asked, what ends each on silence
+
+| Kind (`AskKind`) | Opened for | Who is asked | What ends it when nobody answers |
+|---|---|---|---|
+| `Ladder` | a write the mode makes ask; a guarded act of anyone but an Owner | grantor, payer, lead, board, holders, Owners (each one who could do it without asking) | climbs one rung at each rung's wait (24 h); at the top it HOLDS with a card (AlwaysAsk, or an act that cannot be undone): nothing ends the hold (checkin-22); the asker's cutoff lets it go |
+| `Ladder`, AskWhenUnsure, undoable act | as above | as above | climbs, then GOES AHEAD with a receipt and its undo (settled by silence) |
+| `LadderAndWindow` | a guarded erase or vault delete by a non-Owner with 2+ Owners | the ladder; the Owners may object | as `Ladder`: the window is no proof while an answer is wanted (a go that landed settles at the window's end) |
+| `LadderWithoutWait` | the Gate's ask about an unknown send (GA-5) | the Owners, by hand | nothing: no wait runs out; BY RULE ("a person is asked, once"); the intent stays unknown and its hold held (g7-18, g7-19) |
+| `WindowOnly` | erase or vault delete under an Owner's loosening row to NeverAsk, 2+ Owners | the other Owners, to object | the window's end is the proof (a go by delay); a live objection has no end (checkin-25) |
+| `OwnData` | someone else's act on a person's own data, no standing yes | that person | nothing, BY RULE (CK-9); no cutoff is taken |
+| `Affected` | an agent's widening of a world | the people it affects | nothing: no wait is ruled (checkin-23); the asker's cutoff lets it go |
+| `OwnProof` | an Owner's own erase | the Owner himself; the other Owners are told and may object in the window | nothing: "C rows wait as long as it takes" (checkin-24); his deny, a withdrawal or his cutoff end it |
+
+The kinds with no end that are neither exception (own data; the ask about an unknown send) are marked: checkin-22 to checkin-25.
+
+## How many commits one act that asks takes under step 3's tables
+
+- The tables' own commits are **three**: 1.17 "prove and judge" ("for 'held', the held act ... and its ask (1.15) in one commit");
+  1.15 "answer" ("one settlement ...; and a marker for the Gate"); 1.17 "apply the body's batch" ("One commit: the batch, the
+  receipt, the spent answer if there was an ask, what a changed key's hook owes, the markers"). J2 counted six: the other three
+  are the settled marker's clear (tick-4), the notice marker's clear, and the feed reader's acknowledgement (in no table).
+  With `owed_markers` the two clears ride in the act's commit (tested: `an_act_that_asks_lands_in_three_commits_when_its_markers_
+  clear_with_the_act`), so the Gate can reach four, and three if its feed acknowledgement rides with the act too.
+- **Fewer than three is not allowed** (checkin-21). The short way runs the act in the `call` that carried the answer. 1.17's row
+  "held | resume" says who and when: "the Gate, at `tick`, from the marker that the settlement of the ask committed"; step 2, 4.4
+  puts the resume in `tick` too. So `answer_and_bind` is not built. What the tables would need:
+  - in 1.17, a row "held | resume at the answer | the Gate, in the `call` of an answer that settles the ask with a go, on the
+    machine that holds the held act (CK-11), for an effect that is a write in the Store | one commit: the settlement, the act's
+    batch, two receipts (the answerer's call and the actor's act), the spent go | applied; or stale";
+  - in 1.15's "answer" row, "a marker for the Gate" becomes "a marker for the Gate, or, when the Gate resumes in that call, the go
+    spent in the same commit and no marker";
+  - and three rules in words: a stale act loses no answer (the answer then lands alone, with its marker, as GA-6's second commit
+    does for a refusal); the act's receipt names its own actor, not the answerer; an answer that does not settle (a quorum's
+    vote, a go inside its window) and an effect that leaves the Store keep the marker way. GA-2 (judged again at that write),
+    GA-4 and CK-5 (the spend expects the ask as read), CK-2 (the answerer is not the asker) and CK-11 hold unchanged. Then: two
+    commits.
+
+## Not built as designed (second pass), `rg 'TRIAL\[checkin-(19|2[0-9])\]'`
+
+- **checkin-19, CK-2 and the Owner's own confirm.** CK-2: "Nobody settles their own ask: not the opener". The page makes the
+  Owner the one who settles the hold of his own erase ("own: it acts on its own proof"; "one confirm on its own proof"). If that
+  hold is an ask, the two contradict. Built: an ask of its own kind (`AskTo::OwnProof`) that only the actor settles, by his
+  confirm (H, or K with a key's strength) over the exact effect; on every other kind `answer` keeps CK-2 as before (tested).
+  The design must say that a confirm on one's own proof is not an answer to a proposal, or give the hold a row that is not an ask.
+- **checkin-20, the one confirm on every C row.** `#ai-owner`'s "On C rows" and DEC-0006's "A one-way verb always goes through
+  the owner-checked preview and confirm" cover every C row of the Owner, not only erase. Changed for erase only (the item's
+  scope); vault delete, ownership transfer, keys, a security control, secrets in bulk, signing and the protected ref still go
+  on his own proof. Applied to all, the Owner's `checkin.write_mode_row` would be held, because that verb declares
+  `security_control_off` on every row it writes, even a tightening (the Gate's verbs-b; see checkin-28), and DEC-0006 adds that
+  "Inside its scope, a live bypass grant replaces the one-way confirm for the other catastrophe classes" (not erase).
+- **checkin-21, the short way.** Above: against 1.17's "resume" row; not built.
+- **checkin-22, a held ladder ask never ends.** "It holds. A card explains the hold." The page rules the hold and nothing that
+  ends it: with no cutoff the held act, its ask and the run that waits on it stay until someone fixed at opening answers.
+- **checkin-23, an agent's widening has no wait.** The people it affects are asked with no wait ruled; nothing ends it on silence.
+- **checkin-24, the Owner's own confirm has no wait.** "C rows wait as long as it takes"; his erase held for his confirm stays
+  until he confirms, denies, or the act is withdrawn.
+- **checkin-25, an objection that is never taken back.** "An objection holds it"; ended only by the objector, by his ceasing to
+  be an Owner, or by the live Owners agreeing. Silence ends nothing.
+- **checkin-26, the Gate's ask about an unknown send is known by its shape.** The Gate builds it by hand (a ladder rung of the
+  Owners with no wait), and no field of the row says what asked; `kind_of` reads a ladder rung without a wait as that ask. A
+  field "asked by the core, about an unknown outcome" would need a new field on `AskRow` (which the Gate builds by literal).
+- **checkin-27, a withdrawal because the Gate dropped the act.** 1.15's withdraw row names three reasons (run cancelled, fork
+  ended, pack switched off); "the held act was dropped" is not one, and 1.17's drop follows the ask's end rather than causing it.
+- **checkin-28, which Setting keys are security controls.** No declaration says it: Setting's `KeyDecl` has no such field (nor a
+  key class, pack-5), so the list is handed in. Until a declaration carries it, the list is empty and `setting.set` never meets
+  the floor. Of Check-in's own keys, `checkin.veto_window_ms` is the one a loosening of which weakens a C row's proof (the D of
+  erase and vault delete); it is not declared as one here, since no declaration can say it yet.
+- **checkin-29, an AI Owner's own two acts.** `#owner-own-acts` ends "The ask stays for everyone else and for agents": this may
+  mean an agent Owner's own guard-off and export ask. Built as before: any Owner's own two acts skip ("The table and the ladder
+  do not change" for an AI Owner).
+- **checkin-12 and checkin-17, extended**: the quorum's number and an agent rung's wait are Settings now, with the defaults above;
+  the page still gives no number and no rule for either.
+
+## The exact calls the Gate must make
+
+1. Nothing new for item 1: `does_it_wait` calls `decide`, gets `Decision::Ask(plan)` with `plan.to == AskTo::OwnProof(owner)`
+   for an Owner's erase, and `ladder(plan.to, &values, ...)` builds its rungs from `values.owners`; `open` as before. The Owner's
+   confirm comes through `checkin.answer` (`core_checkin::answer`) on the held act's ask, ConfirmByHand over `ask.act.effect`.
+   An agent Owner's confirm is K: `checkin.answer` hands `Strength::HostWord` (verbs-b-22), so it is refused until the proof's
+   strength is handed in. A Gate `match` on `AskTo` (none today) needs one more arm.
+2. In place of `ladder`: `ladder_with_waits(.., RungWaits { person_ms: <checkin.rung_wait_ms>, agent_ms: <checkin.agent_rung_wait_ms> })`.
+3. Where a class wants a quorum: `plan.proof.quorum = quorum_of(&<checkin.quorum_holders in force>)` before `open`.
+4. `resume_held`: write `settled_go(&ask)` in the resumed act's receipt (gate-g6-3); in the act's own commit, for each
+   `(work, key)` of `owed_markers(ask_id)`, put the snapshot's marker with that work and key into `CommitPlan.clear` (tick-4).
+   `drop_held` / `close_ask`: `withdraw_by_gate(view, ask, GateWithdrawReason::HeldActDropped, here)` (gate-g6-12).
+5. `setting.set`: before `decide`, `act.reaches.extend(setting_change_reaches(&key, core_setting::direction(decl.rule, &from, &to), &security_controls))`,
+   the list from the keys' declarations once one carries it.
+6. Jobs: the `taken_again` overlay for Check-in's three jobs in `tick/due.rs` changes nothing now.
+
+## For the lead (second pass)
+
+- `crates/gate/src/tick/joined.rs`: `a_crash_after_the_claim_of_a_rungs_wait_loses_the_wait_when_the_job_is_not_taken_again`
+  showed the first pass's declaration; with `jobs()` now "may be taken again" its ask climbs, and its last assertion fails at
+  the merge. Remove it, or turn it into "the declaration carries it".
+- `crates/gate/src/walk/item_05_memory.rs`: 5.11 `item_5_an_erase_waits_for_an_ask` expects `held`, which the Gate's unchanged
+  path should now give (not run here: cargo runs only for `core-checkin`): lift its `#[ignore]` and run it. 5.12,
+  5.13 and `tick/joined.rs`'s erase test call `memory.erase` as the Owner and expect `done`: once the writer check (gate-g7r-15)
+  lets them run, each must answer the Owner's confirm and tick first.
+- Setting: a field on `KeyDecl` that says a key is a security control (checkin-28). Gate (verbs-b): `checkin.write_mode_row`
+  should reach `security_control_off` only for a loosening, by the same function (checkin-20).
+- The step 3 tables: the row for the short way (checkin-21), the withdraw reason (checkin-27), and the ends on silence
+  (checkin-22 to checkin-25). DEC-0006 / step 3: CK-2 and a confirm on one's own proof (checkin-19).
+- Outside crates added: none.
+
+## Invariants not tested here (second pass)
+
+- The Owner's confirm through `Gate::call` and `checkin.answer`, and its resume at `tick`: the Gate's (tested here at the move).
+- The clears of `owed_markers` in the Gate's `CommitPlan.clear`: tested here as a `Change` built by hand with `Op::Clear`.
+
+## Size (second pass)
+
+- Code: 2,840 lines (`src/*.rs` without the two test files; `silence.rs` 163 new). Tests: 1,363 lines (`src/tests.rs` 938,
+  `src/tests_second_pass.rs` 425 new): **47 tests, all pass** (33 of the first pass, 14 new), no warning.
+- Last `nice -n 10 cargo check -p core-checkin --tests` after a touch: 15.7 s; last `nice -n 10 cargo test -p core-checkin`
+  after a touch: 6.6 s, the 47 tests in 0.01 s.

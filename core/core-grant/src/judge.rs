@@ -1,0 +1,452 @@
+//! The ONE judgement (DESIGN.md 3.6: "checked live at every act by one rule"), over the folded
+//! state, with the values the Gate hands down: the role table, People's part, the chain of
+//! parents, and the moment. "A missing power is a missing verb" (ARCH-0082 `#powers-title`).
+
+use crate::fold::{GrantPart, saw};
+use crate::role_table::{RoleTable, roles};
+use crate::types::*;
+use crate::words;
+use core_fingerprint::Id;
+use core_people::{PeoplePart, PersonId, PersonKind};
+use core_register::{Name, Refusal};
+use core_scope::{Moment, ParentChain, Place};
+use core_setting::Value;
+use core_vault::{ActId, Ancestry};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+/// The act a judgement is made for, by its parents, with the ancestry of the log this machine
+/// holds: the judgement then sees the Grants as they stood at those parents (VA-11).
+#[derive(Clone, Copy)]
+pub(crate) struct AtParents<'a> {
+    pub(crate) parents: &'a [ActId],
+    pub(crate) ancestry: &'a Ancestry,
+}
+
+/// On what a yes stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// The actor is an Owner, and an Owner holds every power by structure; the id is its Owner's Grant.
+    Owner(GrantId),
+    /// A standing Grant that gives the power here.
+    Grant(GrantId),
+    /// The person the data is about, acting on it.
+    Itself,
+    /// A person's own yes over their own data, given to the actor.
+    OwnData(GrantId),
+}
+
+impl Basis {
+    /// The Grant this yes cites, if it cites one.
+    pub fn grant(&self) -> Option<GrantId> {
+        match self {
+            Basis::Owner(g) | Basis::Grant(g) | Basis::OwnData(g) => Some(*g),
+            Basis::Itself => None,
+        }
+    }
+}
+
+/// One holder's part of a yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Under {
+    pub holder: Holder,
+    pub basis: Basis,
+}
+
+/// A yes: under which Grants, and the strictest maximum on each line those Grants carry. Line
+/// reads the maxima; Grant does not count against them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    pub under: Vec<Under>,
+    pub line_maxima: BTreeMap<Id, u64>,
+}
+
+/// The answer of the judgement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Yes(Allowed),
+    No(Refusal),
+}
+
+impl Verdict {
+    pub fn is_yes(&self) -> bool {
+        matches!(self, Verdict::Yes(_))
+    }
+    pub fn into_result(self) -> Result<Allowed, Refusal> {
+        match self {
+            Verdict::Yes(a) => Ok(a),
+            Verdict::No(r) => Err(r),
+        }
+    }
+}
+
+/// True for the one role the core fixes by structure: a person who holds the whole vault, with no end.
+pub(crate) fn is_owner_grant(g: &Grant) -> bool {
+    g.role.as_ref() == Some(&roles::OWNER)
+        && g.reach == Reach::Vault
+        && g.kind == GrantKind::Ordinary
+        && g.holder.kind == HolderKind::Person
+}
+
+/// The standing Owner's Grant of a person who is in, if they have one.
+pub(crate) fn owner_grant_of(person: PersonId, part: &GrantPart, people: &PeoplePart) -> Option<GrantId> {
+    owner_grant_at(person, part, people, None)
+}
+
+/// [`owner_grant_of`], and with `at` only an Owner's Grant that stood at the act's parents.
+fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: Option<AtParents<'_>>) -> Option<GrantId> {
+    if !people.is_in(&person) {
+        return None;
+    }
+    part.standing_of(&Holder::person(person))
+        .into_iter()
+        .find(|g| is_owner_grant(g) && at.is_none_or(|a| part.stood_at(&g.id, a.parents, a.ancestry)))
+        .map(|g| g.id)
+}
+
+/// The Grant as the judgement sees it. With no `at`, as folded so far. With `at`, only a Grant
+/// that stood at the act's parents, and as the act knew it: a widening the act did not know of
+/// does not count for it ("a grant authorizes only its own causal descendants", ARCH-0040
+/// `#vault-authority`), while every narrowing and every lowered maximum does, known or not
+/// ("revocations project onto concurrent history", the same anchor; GR-3).
+fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
+    let e = part.grants.get(id)?;
+    if e.state != GrantState::Standing {
+        return None;
+    }
+    let Some(a) = at else { return Some(Cow::Borrowed(&e.grant)) };
+    if !e.stood_at(a.parents, a.ancestry) {
+        return None;
+    }
+    let unknown = e.widenings.iter().rev().take_while(|(act, _)| !saw(a.parents, a.ancestry, act)).count();
+    if unknown == 0 {
+        return Some(Cow::Borrowed(&e.grant));
+    }
+    let first = e.widenings.len() - unknown;
+    let mut known = e.widenings[first].1.clone();
+    for later in e.widenings[first + 1..].iter().map(|(_, g)| g).chain(std::iter::once(&e.grant)) {
+        known.narrowings.extend(later.narrowings.iter().cloned());
+        for (line, most) in &later.line_maxima {
+            known.line_maxima.entry(*line).and_modify(|m| *m = (*m).min(*most)).or_insert(*most);
+        }
+    }
+    Some(Cow::Owned(known))
+}
+
+/// "Is this an owner's proof" (step 2, choice 17), answered by Grant with People: the person is in
+/// and holds a standing Owner's Grant. How the person was proved is People's.
+// CHOICE[C24]: Grant and People, not Vault, decide whether a proof is an Owner's.
+pub fn is_owner(person: PersonId, part: &GrantPart, people: &PeoplePart) -> bool {
+    owner_grant_of(person, part, people).is_some()
+}
+
+/// The Owners who are in, in id order.
+pub fn owners(part: &GrantPart, people: &PeoplePart) -> Vec<PersonId> {
+    let mut out: Vec<PersonId> = part
+        .all()
+        .filter(|(g, s)| *s == GrantState::Standing && is_owner_grant(g))
+        .filter_map(|(g, _)| g.holder.as_person())
+        .filter(|p| people.is_in(p))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether one Grant gives `power` at `at` now, and with which line maxima. A role grant whose
+/// table cannot be read gives nothing and says why.
+#[allow(clippy::too_many_arguments)]
+fn grant_gives(
+    part: &GrantPart,
+    id: GrantId,
+    power: &Name,
+    at: &Reach,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    passing_on: bool,
+    depth: u8,
+    at_parents: Option<AtParents<'_>>,
+) -> Result<Option<BTreeMap<Id, u64>>, Refusal> {
+    let Some(g) = version_of(part, &id, at_parents) else { return Ok(None) };
+    if let Some(p) = g.holder.as_person()
+        && !people.is_in(&p)
+    {
+        return Ok(None);
+    }
+    // GR-7 with VA-11: an end by time is taken when this machine's own clock is past it.
+    if g.kind.ends().is_some_and(|ends| now >= ends) {
+        return Ok(None);
+    }
+    if passing_on && !g.kind.may_pass_on() {
+        return Ok(None);
+    }
+    if !g.reach.reaches(at, chain) {
+        return Ok(None);
+    }
+    // Narrowing along the chain: a narrowing at any ancestor of the place applies; the strictest wins.
+    if g.narrowings.iter().any(|n| n.removes.contains(power) && n.at.reaches(at, chain)) {
+        return Ok(None);
+    }
+    let named = is_owner_grant(&g)
+        || g.powers.contains(power)
+        || match &g.role {
+            None => false,
+            Some(r) => table.map_err(Clone::clone)?.powers_of(r).is_some_and(|s| s.contains(power)),
+        };
+    if !named {
+        return Ok(None);
+    }
+    if let GrantKind::Delegate { .. } = g.kind {
+        // A Delegate never holds more than its grantor holds now (ARCH-0093 1.2): met with its
+        // parent at each use; an end of the parent is an end of the child, with no write.
+        if depth >= 8 {
+            return Ok(None);
+        }
+        return match g.parent {
+            Some(parent) => Ok(grant_gives(part, parent, power, at, table, people, chain, now, false, depth + 1, at_parents)?
+                .map(|_| g.line_maxima.clone())),
+            None => Ok(None),
+        };
+    }
+    Ok(Some(g.line_maxima.clone()))
+}
+
+/// Whether `actor` holds `power` at `at` now, and under which Grant. `passing_on` asks for a Grant
+/// that lets its holder give (the give's rule), which only an ordinary Grant or an Owner does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn holds(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    passing_on: bool,
+) -> Result<(Basis, BTreeMap<Id, u64>), Refusal> {
+    holds_at(actor, power, at, part, table, people, chain, now, passing_on, None)
+}
+
+/// [`holds`], at an act's parents when `at_parents` is given.
+#[allow(clippy::too_many_arguments)]
+fn holds_at(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    passing_on: bool,
+    at_parents: Option<AtParents<'_>>,
+) -> Result<(Basis, BTreeMap<Id, u64>), Refusal> {
+    if let Some(p) = actor.as_person() {
+        if !people.is_in(&p) {
+            return Err(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
+        }
+        if let Some(owner) = owner_grant_at(p, part, people, at_parents) {
+            return Ok((Basis::Owner(owner), BTreeMap::new()));
+        }
+    }
+    let mut unreadable = None;
+    for g in part.standing_of(actor) {
+        match grant_gives(part, g.id, power, at, table, people, chain, now, passing_on, 0, at_parents) {
+            Ok(Some(maxima)) => return Ok((Basis::Grant(g.id), maxima)),
+            Ok(None) => {}
+            Err(r) => unreadable = Some(r),
+        }
+    }
+    Err(unreadable.unwrap_or_else(|| {
+        Refusal::new(words::MISSING_POWER, format!("no standing Grant gives {power} here: a missing power is a missing verb"))
+    }))
+}
+
+/// THE judgement: may `actor` use `power` at `at` now? Yes under which Grant, or a refusal with a
+/// declared word. Checked live at every act (GA-2), against the folded state handed in (GR-1).
+///
+/// `role_table` is the value of [`crate::KEY_ROLE_TABLE`] in force; when it cannot be read, a Grant
+/// of a role gives nothing (never everything), and an Owner still holds every power, so an
+/// unreadable table never shuts the Owner out.
+// TRIAL[grant-9]: GR-8 needs the machine of the act and its naming, which are Machine's; this judgement is not handed them, and `judge_on_machine` (second pass) is the one that is.
+#[allow(clippy::too_many_arguments)]
+pub fn judge(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    role_table: &Value,
+    people: &PeoplePart,
+    parents: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    let table = RoleTable::read(role_table);
+    judge_with(actor, power, at, part, table.as_ref(), people, parents, now)
+}
+
+/// [`judge`] with the role table already read, for a Gate that keeps one [`RoleTable`] per value in
+/// force instead of reading the `Value` on every act.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_with(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    parents: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    match holds(actor, power, at, part, table, people, parents, now, false) {
+        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// [`judge_with`] for the fold's use: the judgement of an act by the Grants as they stood at its
+/// parents (step 2, 3.3: "People, Machine and Grant say what standing the signer had in the state
+/// as it stood at the act's parents"; gate-g4-6). A Grant counts only when the act that started it
+/// is among the act's ancestors and no end of it is held here (as Machine's `stood_at`); a widening
+/// the act did not know of does not count for it, every narrowing does. An Owner's Grant counts
+/// on the same terms. `chain` is the chain of parents of the act's place; `parents` are the act's
+/// own parents in the log; `ancestry` is Vault's, of the log this machine holds.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_at(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    parents: &[ActId],
+    ancestry: &Ancestry,
+) -> Verdict {
+    let at_parents = Some(AtParents { parents, ancestry });
+    match holds_at(actor, power, at, part, table, people, chain, now, false, at_parents) {
+        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// [`judge_with`] for an act that runs on a machine: GR-8, "An agent's Grant counts on a machine
+/// only where that machine is named for the agent" (step 3, 1.8; ARCH-0093 1.6). `reach` is
+/// Machine's answer for this actor on this machine (`core_machine::naming::agent_reach`), handed as
+/// a plain value. For an agent whose reach there is [`AgentReach::Proposes`], a yes becomes
+/// `grant.machine_not_named`: the Gate holds its write as a proposal for a holder to tap. A
+/// refusal for a missing power stays that refusal. An actor that is no agent is judged as by
+/// [`judge_with`] whatever `reach` says.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_on_machine(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    reach: AgentReach,
+) -> Verdict {
+    let verdict = judge_with(actor, power, at, part, table, people, chain, now);
+    let is_agent = actor.as_person().is_some_and(|p| people.kind(&p) == Some(PersonKind::Agent));
+    match verdict {
+        Verdict::Yes(_) if is_agent && reach == AgentReach::Proposes => Verdict::No(Refusal::new(
+            words::MACHINE_NOT_NAMED,
+            "this machine is not named for the agent: its writes wait as proposals, and a holder taps",
+        )),
+        other => other,
+    }
+}
+
+/// The judgement under several holders at once, taking the strictest: an act for a caller by a
+/// pack runs under the stricter of the caller's Grant and the pack's own, and an inner call under
+/// every Grant on the way (DESIGN.md 4.3; step 2, 4.4 item 3). Yes only when every holder says yes;
+/// on each line the lowest maximum.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_all(
+    actors: &[Holder],
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    role_table: &Value,
+    people: &PeoplePart,
+    parents: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    if actors.is_empty() {
+        return Verdict::No(Refusal::new(words::MISSING_POWER, "no holder to judge under"));
+    }
+    let table = RoleTable::read(role_table);
+    let mut all = Allowed { under: Vec::new(), line_maxima: BTreeMap::new() };
+    for actor in actors {
+        match judge_with(actor, power, at, part, table.as_ref(), people, parents, now) {
+            Verdict::No(r) => return Verdict::No(r),
+            Verdict::Yes(a) => {
+                all.under.extend(a.under);
+                for (line, most) in a.line_maxima {
+                    all.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+                }
+            }
+        }
+    }
+    Verdict::Yes(all)
+}
+
+/// The judgement for an act on a person's own data: only that person answers (ARCH-0082 "A
+/// person's own data: that person"). Yes for the person themselves, or under a yes they gave;
+/// no Owner, role or ladder climbs past them. The Gate calls this instead of [`judge`] when the act
+/// touches data that is about `about`.
+pub fn judge_own_data(
+    actor: &Holder,
+    power: &Name,
+    about: PersonId,
+    at: &Reach,
+    part: &GrantPart,
+    people: &PeoplePart,
+    parents: &ParentChain,
+) -> Verdict {
+    if !people.is_in(&about) {
+        return Verdict::No(Refusal::new(words::NOT_STANDING, "the person the data is about is not in the vault"));
+    }
+    if *actor == Holder::person(about) {
+        return Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Itself }], line_maxima: BTreeMap::new() });
+    }
+    if let Some(p) = actor.as_person()
+        && !people.is_in(&p)
+    {
+        return Verdict::No(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
+    }
+    let found = part.own_data.values().find(|(g, s)| {
+        *s == GrantState::Standing
+            && g.about == about
+            && g.holder == *actor
+            && g.powers.contains(power)
+            && g.reach.reaches(at, parents)
+    });
+    match found {
+        Some((g, _)) => {
+            Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::OwnData(g.id) }], line_maxima: BTreeMap::new() })
+        }
+        None => Verdict::No(Refusal::new(words::OWN_DATA_NOT_THEIRS, "only the person this data is about says yes to it")),
+    }
+}
+
+/// The judgement of a guest of another vault, inside one pact's namespace: the guest Grant that
+/// gives it, or a refusal. A guest is not a holder of the vault's Grants: this reads only the
+/// pact, never the vault's Grants, and gives no more than reading or proposing back.
+pub fn judge_guest(pact: PactId, guest: Id, power: GuestPower, place: &Place, part: &GrantPart) -> Result<GrantId, Refusal> {
+    let p = part
+        .pact(&pact)
+        .filter(|p| p.standing)
+        .ok_or_else(|| Refusal::new(words::PACT_NOT_STANDING, "no standing pact"))?;
+    p.guests
+        .values()
+        .find(|g| g.state == GrantState::Standing && g.guest == guest && g.powers.contains(&power) && place.is_inside(&g.place))
+        .map(|g| g.id)
+        .ok_or_else(|| Refusal::new(words::GUEST_NEVER_WIDENS, "the guest Grant does not give this here"))
+}

@@ -1,0 +1,657 @@
+//! G7-receive: `Gate::receive` (step 2, 4.4 `receive` and its table of what an arriving unit
+//! makes this machine do; 4.5 "A machine that joins later"; seam 8, seam 11; step 3, 1.13; the
+//! second design, C.4 and D.7): Replica (form and signature of what arrives; what this machine may
+//! carry) -> for a signed act, the fold step -> the Store, with markers. It does not pass `call`:
+//! "the rules for content are not run again on it". And the other direction: what this machine
+//! sends a peer ([`Gate::units_for`]).
+//!
+//! SEAM (keep the names and signatures): [`ReceiveReport`], [`Gate::receive`],
+//! [`Gate::units_for`].
+//!
+//! For hosts and tests (`pub`): [`exchange`] (one round both ways through a `MemoryPort`),
+//! [`exchange_until_quiet`] and its answer [`Exchanged`]; [`Gate::say_follows`] (this machine's
+//! own word of what it follows, Replica's `replica.follows`).
+//!
+//! For the builders of `open`, `call` and `tick` (`pub(crate)`):
+//! - [`fold_and_commit`]: signed acts with a batch of the caller's in ONE commit, through the
+//!   commit door (`commit::commit_acts_at`: the door folds `CommitPlan::acts` as one run, so a
+//!   chain made in one commit counts whole), each act's outcome given back;
+//! - [`handed::carriage_of`]: what a machine may carry by its Grants;
+//! - [`retry_held_now`]: the acts held aside whose wait has landed, folded in waves until none moves.
+//!
+//! How the units of one `receive` share commits (CHOICE, said in NOTES-G7-RECEIVE.md):
+//! - a run of signed acts is ONE commit (`fold_run` chains them), then one more commit per wave of
+//!   acts held aside that can now count (the second design, C.4 step 11);
+//! - a run of other units shares ONE commit: each is judged by Replica on the raw snapshot with the
+//!   units before it laid over it (`pending::RowRun`), and the run is committed early only when a
+//!   unit would carry a row onto a key an earlier unit's batch writes (the door applies the arriving
+//!   ops of a plan before its stamped batch, so that order would be wrong), and after a catalogue row
+//!   (the tables are built again before the rest is judged);
+//! - a unit that changes nothing on this machine is "known" and makes no commit and no receipt
+//!   (the second design, C.4 step 9: "identical rows and acts alone make deltas of zero").
+//!
+//! Every commit has a receipt with the end `Received` whose actor is the sending machine.
+//!
+//! On a copy that joins (J3): the first act that arrives is checked against the pin this copy
+//! answered (Vault's `check_first_act`), and the act that pairs it against its own answer
+//! (Machine's `check_own_pairing`); a view of the fold (`grant.grant`) that arrives in a rooted
+//! vault changes nothing (this machine's fold writes its own, VA-9); an intent with its outcome
+//! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
+
+pub(crate) mod handed;
+mod pending;
+mod send;
+#[cfg(test)]
+mod tests;
+
+use crate::fold::{self, FoldOutcome};
+use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
+use crate::Gate;
+use core_fingerprint::{Id, Purpose};
+use core_grant::Holder;
+use core_machine::MachineId;
+use core_memory::{WriteContext, Writer, WriterClass, index};
+use core_register::{Name, Refusal};
+use core_replica::{MemoryPort, Outcome, Port, Taken, Then, Unit};
+use core_store::{Batch, Draft, Expected, Marker, Op, View, Want};
+use core_vault::SignedAct;
+use core_vault::log::{self, TABLE_ACT};
+use handed::HandedValues;
+use pending::RowRun;
+use std::collections::BTreeSet;
+
+/// The verb a receipt of an arrival names: no verb of any pack was called.
+pub const VERB_RECEIVE: Name = Name::new("gate.receive");
+
+/// The purpose of the id of one `receive` (the call id its receipts name).
+pub const PURPOSE_RECEIVE: Purpose = Purpose::new("gate.receive");
+
+/// The purposes this module makes ids under (for the check that no purpose is declared twice).
+pub fn purposes() -> Vec<Purpose> {
+    vec![PURPOSE_RECEIVE, pending::PURPOSE_PENDING]
+}
+
+/// The words a refusal of this module can end in: none of its own. An arrival is refused with
+/// Replica's, Vault's, Machine's or the fold's word.
+pub fn words() -> Vec<Name> {
+    Vec::new()
+}
+
+/// How many waves of held acts one `receive` folds before it leaves the rest to `tick`.
+const HELD_WAVES: usize = 64;
+/// How many of Memory's confirmations one arrival folds in (one machine per commit).
+const CONFIRMATIONS_AT_ONCE: usize = 64;
+
+/// What one `receive` did.
+#[derive(Clone, Debug, Default)]
+pub struct ReceiveReport {
+    /// Units taken in (stored, folded, or held aside).
+    pub taken: usize,
+    /// Units that changed nothing because this machine had them already.
+    pub known: usize,
+    /// Units refused, each with its word.
+    pub refused: Vec<Refusal>,
+    pub receipts: Vec<Receipt>,
+}
+
+impl Gate {
+    /// Takes in encoded units that arrived from another machine of the vault.
+    pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
+        let mut report = ReceiveReport::default();
+        let cx = Receiving { from, call: receive_call(from, self.seq()), times };
+        let home_before = self.folded.machine.home();
+        let mut decoded = Vec::with_capacity(units.len());
+        for bytes in &units {
+            match core_replica::decode(bytes) {
+                Ok(unit) => decoded.push(as_act(unit)),
+                // An unknown form is refused with Replica's word (`replica.unit_format`).
+                Err(refusal) => report.refused.push(refusal),
+            }
+        }
+        let mut run: Option<RowRun> = None;
+        let mut i = 0;
+        while i < decoded.len() {
+            if matches!(decoded[i], Unit::Act(_)) {
+                flush(self, &mut run, &cx, &mut report);
+                let n = decoded[i..].iter().take_while(|u| matches!(u, Unit::Act(_))).count();
+                let acts: Vec<SignedAct> = decoded[i..i + n]
+                    .iter()
+                    .filter_map(|u| match u {
+                        Unit::Act(a) => Some(a.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                take_acts(self, &cx, &acts, &mut report);
+                // GA-10b: a copy that joins has joined once the vault's log is in.
+                if !self.copy.joined {
+                    self.copy = crate::open::copy_state_here(&self.store.snapshot());
+                }
+                i += n;
+            } else {
+                take_unit(self, &cx, &mut run, &decoded[i], &mut report);
+                i += 1;
+            }
+        }
+        flush(self, &mut run, &cx, &mut report);
+        // A pick of the home that arrived and makes this machine the home makes the jobs wanted
+        // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
+        // job due"; TRIAL[gate-jb-7]).
+        let home_now = self.folded.machine.home();
+        if home_now != home_before && home_now == Some(MachineId(self.machine)) {
+            match crate::open::arm_jobs_here(self, times) {
+                Ok(receipt) => report.receipts.extend(receipt),
+                Err(refusal) => report.refused.push(refusal),
+            }
+        }
+        report
+    }
+
+    /// The encoded units this machine would send `peer` now: only what the peer's Grant and
+    /// residence level admit, never what was erased (RP-4, RP-6).
+    pub fn units_for(&self, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
+        send::units_for(self, peer, times)
+    }
+
+    /// This machine says what it follows (`replica.say_follows`, Replica's row `replica.follows`):
+    /// the verb's own body, run here for this machine as its actor, committed through the door
+    /// with a receipt of the verb. Every sender reads the row inside the machine's Grant and its
+    /// level (RP-6).
+    // TRIAL[gate-j7b-1]: through `call` a machine's own write is held for an ask: Check-in's role table names people's roles only (no cell for a machine), so a machine's call is never "never ask"; the Gate runs the verb's body for the machine itself, as `open` and `tick` write the machine's own upkeep.
+    pub fn say_follows(&mut self, args: crate::core_body::part_b::replica::SayFollowsArgs, times: Times) -> Result<Receipt, Refusal> {
+        let view = self.store.snapshot();
+        let this = MachineId(self.machine);
+        let carries = core_replica::Carriage::of(&self.folded.grant, this);
+        let follows = core_replica::Follows { machine: this, worlds: args.worlds, since: args.since, opened: args.opened, at: times.recording };
+        let batch = core_replica::say_follows(&view, this, &carries, &follows)?;
+        let call = CallId(Id::of(PURPOSE_RECEIVE, &[b"say_follows", &self.machine.to_stored(), &self.seq().to_le_bytes()]));
+        let verb = crate::core_body::part_b::replica::SAY_FOLLOWS;
+        let plan = crate::open::plan_of(call, verb, Holder::machine(self.machine), Origin::Host, ReceiptEnd::Applied, batch);
+        Ok(crate::commit::commit_at(self, plan, times)?.receipt)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One receive
+// ---------------------------------------------------------------------------------------------
+
+/// What every commit of one `receive` shares.
+pub(crate) struct Receiving {
+    pub(crate) from: MachineId,
+    pub(crate) call: CallId,
+    pub(crate) times: Times,
+}
+
+fn receive_call(from: MachineId, seq: u64) -> CallId {
+    // The Gate is the one writer behind `&mut Gate`, so the commit number at the start names this
+    // receive; each receipt's id adds the number of its own commit (gate-g5-3).
+    CallId(Id::of(PURPOSE_RECEIVE, &[&from.0.to_stored(), &seq.to_le_bytes()]))
+}
+
+/// A signed act sent as a plain row of the log takes the path of a signed act (Replica does the
+/// same inside its `receive`, but the fold step must carry it, not a row commit).
+fn as_act(unit: Unit) -> Unit {
+    match unit {
+        Unit::Row(c) if c.key.table == TABLE_ACT => match c.row.read::<SignedAct>() {
+            Some(act) => Unit::Act(act),
+            None => Unit::Row(c),
+        },
+        other => other,
+    }
+}
+
+fn header(cx: &Receiving) -> ActHeader {
+    let sender = Holder::machine(cx.from.0);
+    ActHeader {
+        call: cx.call,
+        verb: VERB_RECEIVE,
+        actor: sender,
+        for_whom: sender,
+        // TRIAL[gate-g7r-1]: an arrival has no place of its own and Scope has no place for the whole vault; the receipt sits at the log's place (vault-7).
+        place: log::log_place(),
+        under: Vec::new(),
+        // TRIAL[gate-g7r-2]: the fixed `Origin` has no variant for an arrival from a peer; `Host` stands in (it only decides `Receipt::outer`).
+        origin: Origin::Host,
+    }
+}
+
+fn plan(header: ActHeader, end: ReceiptEnd, batch: Batch, arrived: Vec<Op>, clear: Vec<Marker>) -> CommitPlan {
+    CommitPlan { header, end, word: None, batch, arrived, acts: Vec::new(), clear, keep_answer: None }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signed acts: the fold step, in one commit per run
+// ---------------------------------------------------------------------------------------------
+
+/// Folds `acts` in the order given (each on the state the ones before it leave) with `batch`
+/// after their rows, applies the whole as ONE commit with `header` and `end` through the commit
+/// door, clears `clear`, and gives back every act's outcome. The door moves the live folded state.
+/// An act made here that does not count refuses the whole commit; one that arrived (`end` is
+/// `Received`) lands with its verdict.
+pub(crate) fn fold_and_commit(
+    gate: &mut Gate,
+    header: ActHeader,
+    end: ReceiptEnd,
+    acts: &[SignedAct],
+    batch: Batch,
+    clear: Vec<Marker>,
+    times: Times,
+) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
+    let mut p = plan(header, end, batch, Vec::new(), clear);
+    p.acts = acts.to_vec();
+    crate::commit::commit_acts_at(gate, p, times)
+}
+
+/// What a copy that joins checks of the log that arrives, against the challenge-bound pin it
+/// answered (`open::LocalRow::pairing`; Machine's notes, "For the lead"): the first act against the
+/// pin's vault, roots and quorum (Vault's `check_first_act`), and the act that pairs THIS machine
+/// against its own answer (Machine's `check_own_pairing`). Nothing to check on any other copy.
+struct JoiningChecks {
+    offer: Option<core_machine::pairing::ChallengeBoundPin>,
+    key: Option<core_secret::PublicKey>,
+}
+
+impl JoiningChecks {
+    fn of(gate: &Gate, view: &dyn View) -> JoiningChecks {
+        let offer = crate::open::read_local(view).and_then(|l| l.pairing);
+        let key = gate.signing_key.and_then(|k| gate.keystore.public(&k));
+        JoiningChecks { offer, key }
+    }
+
+    fn check(&self, act: &SignedAct) -> Result<(), Refusal> {
+        let Some(offer) = &self.offer else { return Ok(()) };
+        if act.body.kind == core_vault::part::KIND_FIRST_ACT {
+            return core_vault::checkpoint::check_first_act(act, &offer.pin);
+        }
+        if act.body.kind == core_machine::acts::KIND_PAIRED
+            && let (Some(key), Some(paired)) = (&self.key, act.read::<core_machine::acts::Paired>())
+            && paired.key == *key
+        {
+            return core_machine::pairing::check_own_pairing(offer, key, act);
+        }
+        Ok(())
+    }
+}
+
+/// A run of signed acts. Replica's `receive` is their first check (VA-12 and the frame, on the
+/// store as it is; an act whose parent is in the same run is only "waiting" there); the fold step
+/// then carries each act, its append included, so Replica's own append batch is not joined (it is
+/// the fold step's step a, and joining both would write it twice).
+fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut ReceiveReport) {
+    let snapshot = gate.store.snapshot();
+    let values = HandedValues::of(gate, &snapshot, cx.from, cx.times.recording);
+    let joining = JoiningChecks::of(gate, &snapshot);
+    let mut to_fold: Vec<SignedAct> = Vec::new();
+    let mut seen: BTreeSet<core_vault::ActId> = BTreeSet::new();
+    for act in acts {
+        if !seen.insert(act.id()) {
+            report.known += 1;
+            continue;
+        }
+        if let Err(refusal) = joining.check(act) {
+            report.refused.push(refusal);
+            continue;
+        }
+        match core_replica::receive(&snapshot, &Unit::Act(act.clone()), &values.handed()) {
+            Err(refusal) => report.refused.push(refusal),
+            Ok(t) if t.outcome == Outcome::Unchanged => report.known += 1,
+            // Still waiting for what it waited for: nothing new to write (C.4 step 9).
+            Ok(t) if t.outcome == Outcome::Waiting && log::held(&snapshot, &act.id()).is_some() => report.known += 1,
+            Ok(_) => to_fold.push(act.clone()),
+        }
+    }
+    if !to_fold.is_empty() {
+        match fold_and_commit(gate, header(cx), ReceiptEnd::Received, &to_fold, Batch::new(), Vec::new(), cx.times) {
+            Ok((done, outcomes)) => {
+                report.receipts.push(done.receipt);
+                for o in outcomes {
+                    if o == FoldOutcome::Known {
+                        report.known += 1;
+                    } else {
+                        report.taken += 1;
+                    }
+                }
+            }
+            // One act's frame refuses the whole run: each is folded alone, so the others land.
+            Err(_) => {
+                for act in &to_fold {
+                    match fold_and_commit(gate, header(cx), ReceiptEnd::Received, std::slice::from_ref(act), Batch::new(), Vec::new(), cx.times) {
+                        Ok((done, outcomes)) => {
+                            report.receipts.push(done.receipt);
+                            if outcomes.contains(&FoldOutcome::Known) {
+                                report.known += 1;
+                            } else {
+                                report.taken += 1;
+                            }
+                        }
+                        Err(refusal) => report.refused.push(refusal),
+                    }
+                }
+            }
+        }
+    }
+    retry_held_now(gate, cx, report);
+}
+
+/// The acts held aside whose wait has landed (Vault's marker `vault.retry_held`), folded in
+/// waves, one commit each, the markers cleared in it, until no marker is left (the second design,
+/// C.4 step 11). An act that counts here was already counted as taken when it was held.
+// CHOICE[C57]: waiting rows are checked again when what they need arrives: in the same receive, not only at `tick`.
+pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut ReceiveReport) {
+    for _ in 0..HELD_WAVES {
+        let markers = gate.store.snapshot().markers(&log::WORK_RETRY_HELD);
+        if markers.is_empty() {
+            return;
+        }
+        let read = gate.read_state(cx.times);
+        let steps = match fold::retry_held(&read) {
+            Ok(steps) => steps,
+            Err(refusal) => {
+                report.refused.push(refusal);
+                return;
+            }
+        };
+        let next = steps.last().map(|s| s.next.clone());
+        let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
+        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), markers), cx.times) {
+            Ok(done) => {
+                if let Some(mut next) = next {
+                    next.store_seq = done.committed.seq;
+                    gate.folded = next;
+                }
+                report.receipts.push(done.receipt);
+            }
+            Err(refusal) => {
+                report.refused.push(refusal);
+                return;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Every other unit: Replica's answer, laid over the run, one commit per run
+// ---------------------------------------------------------------------------------------------
+
+fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &Unit, report: &mut ReceiveReport) {
+    // A view of the fold in a rooted vault: this machine's own fold writes it (TRIAL[gate-j3-6]).
+    if gate.folded.rooted && send::is_view_of_the_fold(unit) {
+        report.known += 1;
+        return;
+    }
+    // At most twice: a unit that would carry a row onto a key an earlier unit's batch writes
+    // commits the run first and is judged again on the store as it then is.
+    for _ in 0..2 {
+        let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
+        let taken = match judge(r, unit, cx) {
+            Ok(taken) => taken,
+            Err(refusal) => {
+                report.refused.push(refusal);
+                return;
+            }
+        };
+        if changes_nothing(r, &taken) {
+            report.known += 1;
+            return;
+        }
+        if r.conflicts(&taken) {
+            flush(gate, run, cx, report);
+            continue;
+        }
+        let rebuild = taken.then.contains(&Then::RebuildTables);
+        lay_with_index(r, unit, taken);
+        report.taken += 1;
+        if rebuild {
+            // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
+            flush(gate, run, cx, report);
+        }
+        return;
+    }
+}
+
+/// Replica's answer for one unit on the run's view, with the two things the Gate adds: a
+/// `run.work` row is settled by Run's rule, not merged by Replica's (run-9).
+fn judge(r: &RowRun, unit: &Unit, cx: &Receiving) -> Result<Taken, Refusal> {
+    let taken = core_replica::receive(r, unit, &r.handed.handed())?;
+    settle_work(r, unit, taken, cx)
+}
+
+/// RN-12: "the higher fence number, then the row's own merge". Run's `settle` gives the row both
+/// machines end with; the Gate writes it in the place of Replica's merge.
+// CHOICE[C50]: on sync the higher take-over number wins and ties merge normally (Run's `settle`).
+fn settle_work(view: &dyn View, unit: &Unit, mut taken: Taken, cx: &Receiving) -> Result<Taken, Refusal> {
+    let Unit::Row(c) = unit else { return Ok(taken) };
+    if c.key.table != core_run::TABLE_WORK || !matches!(taken.outcome, Outcome::Applied | Outcome::Unchanged) {
+        return Ok(taken);
+    }
+    let Some(local) = view.get(&c.key) else { return Ok(taken) };
+    let settled = core_run::settle(&local, &c.row, cx.times.authority)?;
+    let body = postcard::to_allocvec(&settled).expect("a work row encodes: every field is plain data");
+    if body == local.body && body == c.row.body {
+        // The same work on both machines: Replica's merge (the later stamp) picks one stamp.
+        return Ok(taken);
+    }
+    taken.carried.retain(|op| !matches!(op, Op::Put { key, .. } if *key == c.key));
+    taken.batch.expects.retain(|e| e.key != c.key);
+    let expect = Expected::Version(local.version());
+    if body == local.body {
+        // What is here already stands.
+    } else if body == c.row.body {
+        taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
+        taken.batch = std::mem::take(&mut taken.batch).expect(c.key.clone(), expect);
+    } else {
+        // Neither row is the settled one (a count of tries or an outcome taken from both): this
+        // machine writes it; the other machine writes the same body, and the later stamp then
+        // decides between the two equal bodies.
+        let draft = Draft { key: c.key.clone(), kind: local.kind.clone(), place: c.row.place, body };
+        taken.batch = std::mem::take(&mut taken.batch).expect(c.key.clone(), expect).put(draft);
+    }
+    taken.outcome = if taken.is_empty() { Outcome::Unchanged } else { Outcome::Applied };
+    Ok(taken)
+}
+
+/// True when the unit's answer changes nothing this machine holds: every row it puts is there
+/// already with the same content, every row it deletes is gone, it owes no work. Such a unit is
+/// "known" and needs no commit (a unit set aside again, a mark merged into an equal mark).
+fn changes_nothing(view: &dyn View, taken: &Taken) -> bool {
+    let carried_same = taken.carried.iter().all(|op| match op {
+        Op::Put { key, row } => view.get(key).as_ref() == Some(row),
+        Op::Delete { key } => view.get(key).is_none(),
+        _ => false,
+    });
+    let batch_same = taken.batch.wants.iter().all(|w| match w {
+        Want::Put(d) => view.get(&d.key).is_some_and(|r| r.kind == d.kind && r.place == d.place && r.body == d.body),
+        Want::Delete(key) => view.get(key).is_none(),
+        Want::Owe { .. } => false,
+    });
+    carried_same && batch_same
+}
+
+/// Lays one unit's answer over the run. Since Replica's second pass an arriving row's index
+/// entries are in its own batch, made on the view it was handed: the run's, so the rows of one
+/// partition that arrive together chain their shared counts in one commit (ME-8; tested:
+/// `two_rows_of_one_partition_that_arrive_in_one_receive_leave_the_writers_shared_counts`). A
+/// marker `replica.index_arrival` that a unit still owes is done at once here the same way.
+// TRIAL[gate-g7r-3]: Memory's `index_arrived` keeps one Upkeep per row; several arriving rows are chained over the run's view rather than given one Upkeep for the whole batch.
+fn lay_with_index(r: &mut RowRun, unit: &Unit, taken: Taken) {
+    let Taken { carried, batch, then, .. } = taken;
+    let mut owed = Vec::new();
+    let wants = batch
+        .wants
+        .into_iter()
+        .filter(|w| match w {
+            Want::Owe { work, key } if *work == core_replica::WORK_INDEX_ARRIVAL => {
+                if let Some(k) = index::decode_row_key(key) {
+                    owed.push(k);
+                }
+                false
+            }
+            _ => true,
+        })
+        .collect();
+    r.lay(carried, Batch { expects: batch.expects, wants });
+    let tables = r.handed.tables.clone();
+    for key in owed {
+        let entries = core_memory::index_arrived(&*r, &key, &tables.kinds);
+        r.lay(Vec::new(), entries);
+    }
+    r.thens.extend(then);
+    r.units.push(unit.clone());
+}
+
+/// Commits the run, if it holds any unit, and does what its units' answers say comes after.
+fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut ReceiveReport) {
+    let Some(r) = run.take() else { return };
+    if r.units.is_empty() {
+        return;
+    }
+    let RowRun { carried, batch, thens, units, .. } = r;
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
+        Ok(done) => {
+            report.receipts.push(done.receipt);
+            after_commit(gate, cx, thens, report);
+            move_holds_of_arrived_intents(gate, cx, &units, report);
+        }
+        // The run is refused whole (GA-6): each unit is taken again alone, so one that cannot
+        // land does not keep the others out.
+        Err(refusal) => {
+            report.taken = report.taken.saturating_sub(units.len());
+            if units.len() == 1 {
+                report.refused.push(refusal);
+                return;
+            }
+            for unit in &units {
+                let mut alone = None;
+                take_unit(gate, cx, &mut alone, unit, report);
+                flush(gate, &mut alone, cx, report);
+            }
+        }
+    }
+}
+
+/// What Replica's answers ask after the commit (`Then`).
+fn after_commit(gate: &mut Gate, cx: &Receiving, thens: Vec<Then>, report: &mut ReceiveReport) {
+    let mut rebuilt = false;
+    let mut confirmed = BTreeSet::new();
+    for then in thens {
+        match then {
+            Then::RebuildTables if !rebuilt => {
+                rebuilt = true;
+                match crate::open::rebuild_tables(gate, cx.times) {
+                    Ok(()) => {}
+                    // In this wave `open` is a stub: the row is kept and the tables wait for it.
+                    Err(r) if r.word == crate::words::NOT_BUILT => {}
+                    Err(r) => report.refused.push(r),
+                }
+            }
+            Then::RebuildTables => {}
+            // TRIAL[gate-g7r-4]: no row of Memory's has keys of its own in Secret, and Secret's only retire is private (`Keystore::retire`); "the keys of what was erased retired" has no carrier.
+            Then::RetireKeys(_) => {}
+            Then::ConfirmErase { asked, .. } => {
+                if confirmed.insert(asked.clone()) {
+                    fold_confirmations(gate, cx, &asked, report);
+                }
+            }
+            // Acts never reach a row run (`as_act`); a `Fold` here would be an act Replica found
+            // inside a row of another table, which the frame has not seen: it waits for its own unit.
+            Then::Fold(_) => {}
+        }
+    }
+}
+
+/// An intent with its outcome that reaches the line's issuer (step 3, 1.11: "else when the
+/// outcome's row arrives"): once every intent of the act has an outcome, the act's one hold is
+/// settled or given back (`effect::hold_move_for_act`), in a commit of its own. A machine that is
+/// not the line's issuer moves nothing (Line's `line.not_the_issuer`, not a refusal of the unit).
+fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit], report: &mut ReceiveReport) {
+    let calls: BTreeSet<CallId> = units
+        .iter()
+        .filter_map(|u| match u {
+            Unit::Row(c) if c.key.table == crate::kinds::TABLE_INTENT => crate::effect::rows::IntentKey::from_bytes(&c.key.key),
+            _ => None,
+        })
+        .map(|k| k.call)
+        .collect();
+    for call in calls {
+        let snapshot = gate.store.snapshot();
+        match crate::effect::hold_move_for_act(gate, &snapshot, &call) {
+            Ok(Some(batch)) if !batch.is_empty() => {
+                match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+                    Ok(done) => report.receipts.push(done.receipt),
+                    Err(refusal) => report.refused.push(refusal),
+                }
+            }
+            Ok(_) => {}
+            Err(r) if r.word == core_line::words::NOT_THE_ISSUER => {}
+            Err(r) => report.refused.push(r),
+        }
+    }
+}
+
+/// A machine confirmed the erase of the bytes it held: Memory's case takes the confirmations,
+/// one machine per commit, until none is left or Memory refuses (before this machine's sweep the
+/// confirmation waits in Replica's rows; `tick` folds it after the sweep).
+fn fold_confirmations(gate: &mut Gate, cx: &Receiving, asked: &core_store::RowKey, report: &mut ReceiveReport) {
+    // TRIAL[gate-g7r-5]: Memory's `WriterClass` has no class for a machine of the vault; the sending machine writes as `Outside`.
+    let wcx = WriteContext { writer: Writer { id: cx.from.0, class: WriterClass::Outside }, at: cx.times.recording };
+    for _ in 0..CONFIRMATIONS_AT_ONCE {
+        let snapshot = gate.store.snapshot();
+        let Ok(Some(batch)) = core_replica::next_memory_confirmation(&snapshot, &wcx, asked) else { return };
+        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+            Ok(done) => report.receipts.push(done.receipt),
+            Err(refusal) => {
+                report.refused.push(refusal);
+                return;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// For hosts and tests: one round both ways
+// ---------------------------------------------------------------------------------------------
+
+/// One round of exchange between two Gates of one process, both ways, through a `MemoryPort`
+/// (the driver in memory of `core_replica::path`): each side's units for the other are taken
+/// first, then each side receives. Gives (what `a` received, what `b` received).
+// CHOICE[C39]: the port and one working driver are core; the round goes through the driver in memory.
+pub fn exchange(a: &mut Gate, b: &mut Gate, times: Times) -> (ReceiveReport, ReceiveReport) {
+    let (ma, mb) = (MachineId(a.machine), MachineId(b.machine));
+    let mut port = MemoryPort::new();
+    let to_b = a.units_for(mb, times);
+    let to_a = b.units_for(ma, times);
+    // A port made here has no machine cut: a send cannot be refused; if one were, nothing of it arrives.
+    let sent_b = port.send(ma, mb, to_b).is_ok();
+    let sent_a = port.send(mb, ma, to_a).is_ok();
+    let at_b: Vec<Vec<u8>> = if sent_b { port.take(mb).into_iter().map(|(_, u)| u).collect() } else { Vec::new() };
+    let at_a: Vec<Vec<u8>> = if sent_a { port.take(ma).into_iter().map(|(_, u)| u).collect() } else { Vec::new() };
+    let rb = b.receive(ma, at_b, times);
+    let ra = a.receive(mb, at_a, times);
+    (ra, rb)
+}
+
+/// The answer of [`exchange_until_quiet`].
+#[derive(Clone, Debug)]
+pub struct Exchanged {
+    /// The rounds made.
+    pub rounds: usize,
+    /// True when the last round took nothing in on either side.
+    pub quiet: bool,
+    /// What each round received: (at `a`, at `b`).
+    pub reports: Vec<(ReceiveReport, ReceiveReport)>,
+}
+
+/// Rounds of [`exchange`] until a round takes nothing in on either side, at most `most_rounds`.
+/// There is no cursor per peer yet (Replica's "Left to build"), so every round sends the whole
+/// state each side may send, and "quiet" is read from what was taken in.
+pub fn exchange_until_quiet(a: &mut Gate, b: &mut Gate, times: Times, most_rounds: usize) -> Exchanged {
+    let mut reports = Vec::new();
+    for round in 1..=most_rounds {
+        let (ra, rb) = exchange(a, b, times);
+        let quiet = ra.taken == 0 && rb.taken == 0;
+        reports.push((ra, rb));
+        if quiet {
+            return Exchanged { rounds: round, quiet: true, reports };
+        }
+    }
+    Exchanged { rounds: most_rounds, quiet: false, reports }
+}

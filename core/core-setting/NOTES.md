@@ -1,0 +1,173 @@
+# core-setting: notes of the builder (notion 9, Setting)
+
+## Built
+
+- **The declaration of a key** (`key.rs`, handle D3): `KeyDecl` with name, `ValueType`, default, the declared strictest
+  value, the places (`PlaceKind`: vault, project, person, machine), the `CompareRule`, `Restore` (live, content), `Sync`
+  (vault, install), the ONE hook as data (`ChangeHook`: the jobs armed again and the kinds of wait cleared, names only), and
+  `RefusesWork { bound: cap|count|expiry, carrier }`. It is serde data, so Pack can hold it. `KeyTable::build` puts the
+  table together through a `RegisterBuilder` and refuses: a key declared twice (`setting.declared_twice`, both owners
+  named); a default that refuses work and names no carrier, or a carrier with empty text (`setting.default_without_carrier`);
+  a declaration that does not hold together (`setting.declaration_invalid`: no place, a rule that does not take the type, a
+  default or strictest value of another type or shape, a strictest value wider than the default).
+- **The compare rules** (`compare.rs`): a closed list of eight: smaller, larger, false, true, subset, superset is stricter,
+  subset entry by entry (for a Map of Lists), and not comparable. `meet`, `no_wider`, `direction` (tightens, loosens, same,
+  cannot compare; "cannot tell" counts as loose). The meets are tested for the three laws.
+- **The rows** (`row.rs`): `setting.value` (a value of a key at a place: `ValueRow`), `setting.default` (the default the
+  vault accepted, one row per key) and `setting.accepted` (the one list of keys whose default was accepted, which tells a
+  key new in a build from a lost default). Moves that answer with a `Batch`: `set`, `clear`, `accept_default`,
+  `first_commit` (one row per declared key with its default, every row expected absent), `keys_new_in_build` (the defaults
+  of keys new in this build; a lost default is never written again; a lost list writes nothing). Every write expects its row
+  as the view saw it, so a change judged on an old moment is refused (`store.stale`). `slot_of_row_key` reads the slot
+  back from a feed entry's key: a change reaches a pack as a feed entry, nothing more is built for it.
+- **Kinds** (`kinds()`): two kinds of value row in one table, one per restore class, both staying on one machine (a view of
+  the fold in a rooted vault; the one machine with no root; a machine's own choice for `sync: install`); the default and
+  the accepted list travel. A kind has one restore class and one travel class, while the design declares them per key: so
+  the restore class picks the kind, and the sync class decides whether a key is ever a signed act.
+- **The value in force** (`read.rs`, `value_in_force`): one view, one `ReadAt` (the `ParentChain` handed in, the person,
+  the machine). A key with a meet: the start is the vault's row else the accepted default, and every row below meets it
+  along every parent line (two parents tested, and the order the Gate lists them in changes nothing). A key with no order:
+  the narrowest row decides, else the vault's row, else the default. A missing row below the vault is no bound; at the vault
+  it reads the accepted default; a lost or unreadable default reads the strictest; an unreadable row counts as the
+  strictest (SG-2). The answer names its `Source` and the deciding row's standing.
+- **The classification for the Gate** (`change.rs`): `classify_move`/`classify_change` (the row it leaves against the row
+  it replaces, ARCH-0086 1.5's table: adding a row below the vault tightens, clearing one loosens even when it did not
+  bind, the vault's row compares against the accepted default it stands in for, a key with no order has no safe move),
+  `classify_default`/`classify_default_change` (a pack's changed default), and `relation` (own, child, own layer, other)
+  from an `Actor` and `Kin` handed in. The Gate judges who may make which.
+- **The signed slot** (`slot.rs`): `SLOT_LIFE` (step 3's table 1.7), `ACT_KINDS` (`setting.set`, `setting.batch`),
+  `SettingActPayload` of `SlotWrite`s (slot in clear, value as its own bytes, the heads the act saw), `SettingPart` (every
+  act on every slot, by id; the heads are the acts no other act saw), `fold_act`, `recount`, `counts_for` (ARCH-0086 1.6's
+  table "What the act then counts for", from `ActProofs` handed in), `SettingPart::from_rows` (no root: the rows of this
+  one machine are the state), `rooting_payload` (the one batch act the rooting install signs), and `projection` (the rows
+  as the fold gives them). The read of a slot follows ARCH-0086 1.6 "The read of one slot": full gives its value, a safe
+  move or a held head the stricter of its value and what it replaced, a proposal what it replaced; heads meet on a key with
+  an order; on a key with no order differing heads conflict and the last value all of them descend from stays.
+- **Invariants**: `INVARIANTS` holds SG-1 to SG-4; tests `sg_1_*` (two, with all six arrival orders), `sg_2_*` (five),
+  `sg_3_*`, `sg_4_*`. 40 tests pass.
+
+## Not built as designed
+
+- **TRIAL[setting-1]** `fold_act` takes `SettingAct { id, kind, payload }`, not `&core_vault::SignedAct`. ARCHITECTURE.md
+  gives the signature with a `SignedAct`; Setting's manifest (step 2, 4.2: Scope, Store, Register) does not lean on Vault.
+  The Gate makes it: `SettingAct { id: act.id().id(), kind: &act.body.kind, payload: &act.body.payload }`.
+- **TRIAL[setting-2]** A Setting row's `core_scope::Place` is a stand-in. The Store wants a four-axis Place on every row;
+  DESIGN.md 3.8's places are the vault, a project, a person, a machine, and Scope has no axis for three of them. Built: a
+  fixed stand-in world for the vault, the project axis for a project, nothing for a person or a machine. Nothing in
+  Setting reads it back; the slot is in the row's key.
+- **TRIAL[setting-3]** The order of places on the walk. ARCH-0086 1.2 builds "the scope chain ... narrowest first"; nothing
+  says whether a person's row is narrower than a project's, or where a machine's sits. It matters only for a key with no
+  order (a meet has no order). Built: machine, person, projects by distance, vault.
+- **TRIAL[setting-4]** A `ParentChain` holds four-axis Places; Setting reads only the project axis of each ancestor, at its
+  smallest distance. An ancestor whose project axis is `Whole` adds nothing.
+- **TRIAL[setting-5]** Two parents at the same distance that disagree, on a key with no order, read the strictest with
+  `Source::Conflict`. Nothing in the design says what they read. Built as ARCH-0086 1.6 reads a `custom` key whose heads
+  have no value no wider than every other.
+- **TRIAL[setting-6]** A rule for a Map. The brief's closed set (smaller, larger, false, subset, not comparable) has none;
+  ARCH-0093 gives `grant.role_scope` the order `each`. Built `SubsetPerEntryIsStricter` for the shape the fixed `Value`
+  names (a Map of Lists of powers): entry by entry a subset is stricter, an absent role permits nothing, so a new role is a
+  widening. Also added, from ARCH-0086 1.5: true is stricter, superset is stricter. Not built: `chain`, `each` over a
+  struct, `custom`.
+- **TRIAL[setting-7]** Step 3's table 1.7 names only the moves OUT of each state. The fold also needs the moves INTO them:
+  the first act on a slot, an act that did not see every head, and a proof that ends after the act (a revoke or a lapse that
+  did not see it lowers what the act counts for, by ARCH-0086 1.6 "Which power"). Added as rows (from Empty by
+  `ReplaceSeen`; `ArriveConcurrent` and `Recount` from every state). Three more points of the table: "unreadable" is "not a
+  standing of its own" yet has a move out, so it is a state here; a slot whose heads count as safe moves (a subject on its
+  own row) fits no state ("settled" needs every head in full), and is read as `Settled`; and when several apply, the
+  standing is the first of unreadable, conflict, pending, held, settled. Plainly: the standing is a function of the heads,
+  not of a sequence of moves, so the table forbids little (nothing returns to Empty; an act that saw every head never ends
+  in Conflict).
+- **TRIAL[setting-8]** The rooting batch act signs an unreadable row as the key's strictest value, the value it reads as. The
+  design says the rooting "signs one batch act for the rows it holds"; an unreadable row has no value to sign, and leaving
+  it out would let the projection delete it, which loosens.
+- **TRIAL[setting-9]** The accepted defaults travel as rows. ARCH-0086 1.6 ("Packs across machines") carries the default
+  layer as one signed head act per pack, proved by its table's digest. Not built; a joining machine gets the default rows
+  by `receive`.
+
+### The four trial points of the brief
+
+- **A rule across several keys has no declared form.** Every key is set, read and folded alone; a batch act is "one act" but
+  each row is counted in its own slot. What breaks: (1) a rule such as "one source per calendar system" holds only where the
+  pack's body runs its hook before the set. Two machines that each switch on a different source make two acts on two slots;
+  each is valid, no slot sees both, and every machine folds both in (C77): the vault holds two sources and only a machine
+  with the pack's body notices. (2) A batch over rows of several keys can land in part: in `fold_act` an agent's batch over
+  its own row and a vault row lands the first and proposes the second. (3) The projection writes each slot when its own
+  heads settle, so a reader can see one key changed and its partner not yet. Nothing in the core can hold the pair back or
+  read a broken combination as the strictest.
+- **"Strictest along a chain" with two parents.** Well defined for a key with a meet: the meet is the same in any order and
+  grouping, so the value is the meet of every row on every parent line (tested, and the Gate's listing order does not
+  matter). Not defined for a key with no order: "the narrowest row decides" has no answer for two parents at one distance
+  (built: the strictest, TRIAL[setting-5]), and at two distances the nearer decides although the farther line is as much a
+  parent. ARCH-0086 1.5 itself says "I did not trace how today's chain reads that case".
+- **The role table's compare rule.** In the brief's closed set it has none: it would be "not comparable", so every change of
+  a role needs a holder and two concurrent acts conflict. The accepted page says `each` (ARCH-0093, the class key table).
+  The page's value per role is a scope over six axes; the fixed `Value`'s comment says a list of power names. Built for the
+  latter (TRIAL[setting-6]); its strictest is the empty Map: no role holds a power, which is the page's "Bottom: the mint is
+  refused".
+- **"Unreadable reads as the strictest" on a key with no order.** No rule says which value is strictest, so "the strictest"
+  is a value the declaration names by hand, and nothing can check it: for a key with a meet the table checks that it is no
+  wider than the default; for a key with no order it checks only its type. A consumer that does not treat that value as a
+  refusal fails open. It also binds less: with no meet, an unreadable row counts only when it is the deciding (narrowest)
+  row; a wider unreadable row under a readable narrower one changes nothing. A safer form would be an answer "refuse the
+  work" instead of a value, which `InForce` cannot carry today.
+
+## Open questions and choices marked
+
+- `CHOICE[C13]` (step 3 #23): a stored choice has no table of states; only a signed slot has a standing.
+- `CHOICE[C72]` (step 2 #30): D3 declares only the accepted page's one hook, as data.
+- `CHOICE[C77]` (step 3 #12): a signed Setting of a pack's key is counted by the core's rule on every machine.
+- No OPEN mark: none of S1-Q1 to S3-Q2 or step 0's points changes what this crate does.
+
+## Invariants not tested here
+
+- **SG-1**, in full: "the same inputs of their own that the page names" (sequence floors, holds, refused Grant rows, the
+  build, the clock) reach Setting as `ActProofs` made by the authority fold at the Gate (Grant, People, Machine). Tested
+  here: given the same proofs, the part and the read do not depend on the order the acts arrived in. That the same log gives
+  the same proofs is the Gate's and Grant's to show.
+- **SG-3**, in full: that the Gate judges a whole act on one view. Tested here: a read keeps its view's moment, and a set
+  judged on an old moment is refused when its row moved.
+- **SG-4**, in full: that the Gate writes the hook's due rows and clears the waits in the commit of the change and runs no
+  pack code there. Tested here: the hook is plain data, and `set` answers with Setting's own row only.
+
+## Lifted
+
+- No code was copied. The set meets (intersection and union in sorted, repeat-free form) and the three law tests follow
+  `crates/oneiron-setting-contract/src/order.rs` (lines 202-253 and its law tests), written again over `Value`. The walk
+  follows ARCH-0086 1.5 "The read" and the slot read 1.6 "The read of one slot"; `decide.rs` was not lifted, because its
+  rows are preloaded with pins and fits that this design does not have.
+
+## For the lead
+
+- Setting needs no change in another crate to work. What the Gate must do with it: write `first_commit` on an empty store;
+  run `keys_new_in_build` at every later open (on `setting.accepted_list_lost` the vault still opens and nothing is written
+  again); apply `KeyDecl::on_change` in the commit of every change of a value in force, including a projection and an
+  arriving act; judge every set with `classify_change` before applying `set`/`clear`; in a rooted vault for a `sync: vault`
+  key, sign `setting.set` or `setting.batch`, `fold_act`, and apply `projection` in the same commit; with no root, hand
+  `SettingPart::from_rows`; at the rooting, sign `rooting_payload` as `setting.batch`. The Gate also checks that each
+  write's `seen` names the slot's live acts at the act's parents (the frame's ancestry); Setting trusts the signed `seen`.
+- Fixed item `Value`: it has no absent value. ARCH-0086 1.5: "An absent optional value is an end of the order, and the key
+  says which" ("no cap" is the loosest cap). With `Value` as fixed, a cap with no end needs `i64::MAX` or a Bool beside it.
+- Fixed item `Value`, its comment on `grant.role_scope`: the accepted page holds a six-axis scope per role, not a list of
+  powers. Grant should declare the key with `CompareRule::SubsetPerEntryIsStricter`, its presets as the default, and
+  `Map{}` as the strictest.
+- `core_scope::Place` cannot say the vault, a person or a machine (TRIAL[setting-2]); the `ParentChain` is read by its
+  project axis only (TRIAL[setting-4]).
+- Setting's manifest has no `core-vault` (TRIAL[setting-1]). Vault stands above Setting, so adding it would keep the order;
+  step 2's list of leans for Setting leaves it out.
+- Schedule: the names in `ChangeHook::jobs_armed_again` are Schedule's job names. Run: `waits_cleared` names Run's kinds of
+  wait. Pack: holds `KeyDecl` as data and calls `check_pack_install` at an install while the vault runs.
+- No outside crate was added.
+
+## Left to build
+
+From ARCH-0086, not in this task: pins (`mode: Pin`), items (a key that is a family), `born`, `quorum`, `learned`,
+`set_by`/`act`/`read_by` (the Grant and Check-in side of a key), a value that travels beside its act (free text, over
+4 KiB), the pack's head act with its table digest, the change stream with a direction per change, a move that carries its
+settings, the `Seeded` source, the `chain`/`each`/`custom` orders, and the read of a restored copy that has not joined.
+A proposal on an empty slot writes no row, so its `Pending` standing is seen in `SettingPart` only, not in a row.
+
+## Size
+
+- Code: 1,909 lines (`src/*.rs` without tests). Tests: 788 lines (`src/tests.rs` and the tests of `compare.rs`).
+- Last `nice -n 10 cargo check -p core-setting`: 0.5 s (the first, with every dependency, 9.0 s).
+- Last `nice -n 10 cargo test -p core-setting`: 1.1 s (the first 7.2 s); 40 tests.

@@ -1,0 +1,26 @@
+[package]
+name = "core-store"
+description = "Notion 5, Store: the storage engine and the format on one machine. Leans on Fingerprint, Register, Scope, Secret."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# The crash points of the engines (ST-2): a test, or step 4's pilot, makes a commit or a compaction
+# stop after any of its steps as if the process died, then opens the store again.
+crash-points = []
+# A second engine behind the same private trait: LMDB through `heed` (off by default).
+lmdb = ["dep:heed"]
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# LMDB, only with the feature `lmdb` (a C library built by `lmdb-master-sys`).
+heed = { version = "0.20.5", optional = true, default-features = false }
+
+[dev-dependencies]
+tempfile = { workspace = true }

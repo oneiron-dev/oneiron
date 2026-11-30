@@ -1,0 +1,19 @@
+== tmpfs-2000: 2000 cases, stores in /tmp, started 2026-11-29T19:21:03+09:00
+store pilot: 2000 cases, 61062 calls, 17257 commits, 15845 refusals, 8175 crashes injected (landed/cut by step 1:0/772 2:0/791 3:0/762 4:843/843 5:802/802 6:727/727 7:488/488; 2990 with nothing to write; 0 alike), 11104 opens again, 1171 second opens, 1099 gaps told, 3392 resyncs, 48.5 s
+store pilot: refusals by word: {"register.no_such_move": 1285, "store.blob_missing": 1267, "store.blob_not_in_use": 1276, "store.cursor_ahead": 528, "store.cursor_back": 369, "store.feed_gap": 1491, "store.marker_not_yours": 4178, "store.no_cursor": 2182, "store.stale": 3269}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 48.48s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== tmpfs-2000: wall 48.605370297 s, ended 2026-11-29T19:21:52+09:00
+== ext4-2000: 2000 cases, stores in /home/lexi/orchestrator-rack/work/core-trial-build/build/w2/store-pilot/core/proofs/store-pilot/runs/scratch, started 2026-11-29T19:21:52+09:00
+store pilot: 2000 cases, 61644 calls, 17147 commits, 15962 refusals, 8606 crashes injected (landed/cut by step 1:0/796 2:0/808 3:0/870 4:794/794 5:790/790 6:831/831 7:519/519; 3198 with nothing to write; 0 alike), 11525 opens again, 1164 second opens, 1104 gaps told, 3418 resyncs, 306.4 s
+store pilot: refusals by word: {"register.no_such_move": 1296, "store.blob_missing": 1335, "store.blob_not_in_use": 1243, "store.cursor_ahead": 562, "store.cursor_back": 370, "store.feed_gap": 1521, "store.marker_not_yours": 4214, "store.no_cursor": 2158, "store.stale": 3263}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 306.44s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== ext4-2000: wall 306.562156450 s, ended 2026-11-29T19:26:58+09:00
+== tmpfs-20000: 20000 cases, stores in /tmp, started 2026-11-29T19:26:58+09:00
+store pilot: 20000 cases, 607383 calls, 169878 commits, 156841 refusals, 82773 crashes injected (landed/cut by step 1:0/7704 2:0/7800 3:0/7860 4:7571/7571 5:7803/7803 6:7871/7871 7:4750/4750; 31414 with nothing to write; 0 alike), 112943 opens again, 12036 second opens, 10869 gaps told, 33754 resyncs, 473.1 s
+store pilot: refusals by word: {"register.no_such_move": 12641, "store.blob_missing": 12477, "store.blob_not_in_use": 13062, "store.cursor_ahead": 5343, "store.cursor_back": 3782, "store.feed_gap": 14304, "store.marker_not_yours": 41600, "store.no_cursor": 21213, "store.stale": 32419}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 473.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== tmpfs-20000: wall 473.279119700 s, ended 2026-11-29T19:34:52+09:00
+== all done 2026-11-29T19:34:52+09:00

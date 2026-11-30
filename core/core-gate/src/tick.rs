@@ -1,0 +1,344 @@
+//! G7-tick: `Gate::tick` (step 2, 4.4 `tick`): the host's clock. Replica (has this copy joined)
+//! -> Schedule (what is due) and the markers (a held act whose ask has settled; index work owed;
+//! a wait whose signal has arrived in the feed) -> Run (claim it for this machine) -> `call` for
+//! each, judged again as it fires -> Schedule (the next due time) -> Line (settle a hold whose
+//! effect is confirmed).
+//!
+//! SEAM (keep the names and signatures): [`TickBudget`], [`TickReport`], [`Gate::tick`].
+//!
+//! The tick is an ordered list of small steps ([`STEPS`]), each a function of its own that takes
+//! the Gate and one [`Pass`] (the times, the budget, the report). Each step reads the newest
+//! snapshot, does at most what the budget still allows, commits through `commit::commit_at`, and
+//! adds to the report. A step that fails does not stop the tick: its refusal goes into the report
+//! and the next step runs. Nothing a step owes another is handed down: it is a row or a marker
+//! (step 2, 4.4, "a marker, not a callback").
+//!
+//! For the other builders (all `pub(crate)`):
+//! - [`tick_with`]`(gate, times, budget, core_jobs)`: the tick with another table of the core's
+//!   jobs that are not verbs (tests); [`due::CORE_JOBS`] is the one `tick` uses. Each entry names
+//!   its move, whether it may be taken again, and the declaration the core's declaration lacks
+//!   (`NOTES-J2.md` lists them for `tables.rs`).
+//! - [`due::jobs_here`]: the jobs that may run here, with that table laid over the tables' jobs.
+//! - [`markers::MARKERS`]: the marker families this tick drains, in order, each with its drain.
+//! - [`land`] and [`CoreCommit`]: one commit of the core's own work, with its receipt.
+//!
+//! Many commits, not one: see `NOTES-G7-TICK.md`, "One tick, many commits", and `NOTES-J2.md`.
+
+mod due;
+mod erase;
+#[cfg(test)]
+mod joined;
+mod markers;
+mod owed;
+mod people_jobs;
+mod settle;
+#[cfg(test)]
+mod tests;
+mod upkeep;
+mod waits;
+
+pub(crate) use due::{CORE_JOBS, CoreJob};
+
+use crate::commit;
+use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
+use crate::Gate;
+use core_fingerprint::{Id, Purpose};
+use core_grant::Holder;
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place};
+use core_store::{Batch, Marker, Op};
+use core_vault::SignedAct;
+
+/// How much one tick may do (the host's budget; "A host calls housekeeping(budget) on its own tick").
+#[derive(Clone, Copy, Debug)]
+pub struct TickBudget {
+    /// At most this many acts and pieces of owed work in one tick.
+    pub max_steps: usize,
+}
+
+impl Default for TickBudget {
+    fn default() -> Self {
+        TickBudget { max_steps: 256 }
+    }
+}
+
+/// What one tick did.
+#[derive(Clone, Debug, Default)]
+pub struct TickReport {
+    /// The receipts of the acts this tick ran or ended.
+    pub receipts: Vec<Receipt>,
+    /// What was refused on the way (a firing that was judged again and refused, a marker whose
+    /// work could not be done).
+    pub refused: Vec<Refusal>,
+    /// How many pieces of owed work were drained (vectors filled, index entries built, held acts
+    /// resumed or dropped, acts held aside tried again).
+    pub drained: usize,
+    /// The next moment something is due, so that a host can sleep until then.
+    pub next_wake: Option<Moment>,
+    /// True when the budget ran out before everything due was done.
+    pub more: bool,
+}
+
+impl Gate {
+    // CHOICE[C48]: only the Gate starts work; every piece of work owed below it reaches `tick` as a marker or a due row.
+    pub fn tick(&mut self, times: Times, budget: TickBudget) -> TickReport {
+        tick_with(self, times, budget, CORE_JOBS)
+    }
+}
+
+/// The words this module adds to the Gate's (`crate::words` joins them at the merge).
+pub mod words {
+    use core_register::Name;
+    /// A job the core declares fell due and the tick's table of the core's own moves has none for
+    /// it: it is not a verb either, so nothing can run it.
+    pub const NO_CORE_MOVE: Name = Name::new("gate.no_core_move");
+    /// A marker's key does not read as what its work names (a row key, an id).
+    pub const MARKER_UNREADABLE: Name = Name::new("gate.marker_unreadable");
+    /// A held act's ask ended without a go and without a word of its own (a deny).
+    pub const ASK_DENIED: Name = Name::new("gate.ask_denied");
+    /// A Setting the tick needs could not be read; the upkeep it governs did not run.
+    pub const SETTING_UNREADABLE: Name = Name::new("gate.setting_unreadable");
+    /// A firing was refused because its armer no longer holds the power (SC-7): the line of the
+    /// report that tells the armer and the project's lead.
+    pub const FIRING_REFUSED: Name = Name::new("gate.firing_refused");
+
+    pub fn words() -> Vec<Name> {
+        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED]
+    }
+}
+
+/// The purpose of the ids the tick makes: the call id of each of its commits, the act id of a
+/// firing, the worker that holds a try of this boot.
+pub const PURPOSE_TICK: Purpose = Purpose::new("gate.tick");
+
+/// The purposes the tick makes ids under (for `tables.rs`, whose `tick_purposes` lists the same
+/// one until its owner switches to this function).
+#[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner switches `tick_purposes` to it"))]
+pub(crate) fn purposes() -> Vec<Purpose> {
+    vec![PURPOSE_TICK]
+}
+
+/// The key of a try's lease in the tables in force: Run's own when the tables carry it, else the
+/// one the Gate declared for Run.
+// TRIAL[gate-ja-7]: two keys name one lease: `run.try_lease_ms` (declared by the Gate in `tables.rs`, 60 s) and `run.lease_ms` (Run's second pass, `core_run::keys()`, 15 min, not yet in the tables); built: Run's key once the tables hold it, the Gate's until then.
+pub(crate) fn lease_key(gate: &Gate) -> Name {
+    if gate.tables.keys.get(&core_run::KEY_LEASE_MS).is_some() { core_run::KEY_LEASE_MS } else { crate::tables::keys::TRY_LEASE_MS }
+}
+
+/// A Setting of milliseconds or bytes in force at this machine, as a whole number. `default` is
+/// the declaration's own default, read when the tables in force declare no such key (a Gate made
+/// with the tables of a test).
+pub(crate) fn number_in_force(gate: &Gate, key: &Name, default: i64) -> Result<u64, Refusal> {
+    if gate.tables.keys.get(key).is_none() {
+        return u64::try_from(default).map_err(|_| Refusal::new(words::SETTING_UNREADABLE, format!("{key} has no default above zero")));
+    }
+    let at = core_setting::ReadAt { machine: Some(gate.machine), ..core_setting::ReadAt::vault() };
+    let in_force = core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, key, &at)?;
+    in_force
+        .value
+        .as_int()
+        .and_then(|n| u64::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number above zero")))
+}
+
+/// The lease of a try this machine claims, in force at this machine.
+pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
+    number_in_force(gate, &lease_key(gate), crate::tables::TRY_LEASE_DEFAULT_MS)
+}
+
+/// The verb named on the receipt of the tick's own bookkeeping (the feed reader's cursor).
+pub const VERB_TICK: Name = Name::new("gate.tick");
+
+/// One step of the tick: its name (for the notes and the tests) and its function.
+pub(crate) struct Step {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub name: &'static str,
+    pub run: fn(&mut Gate, &mut Pass<'_>),
+}
+
+/// The steps, in the design's order (step 2, 4.4, the row `tick`; the brief's items 1 to 8).
+pub(crate) const STEPS: &[Step] = &[
+    // 1. Has this copy joined: the join's own marker first, so every later step reads the copy as it is now.
+    Step { name: "joined", run: markers::copy_joined },
+    // 2. The markers, each drained by its notion's own function (markers::MARKERS).
+    Step { name: "markers", run: markers::drain_all },
+    // 3. What is due: claim, fire as an act, close the try, answer the Schedule.
+    Step { name: "due", run: due::run_due },
+    // 4. Waits that wake: the Gate's feed reader, then Run's `waking`.
+    Step { name: "waits", run: waits::wake_waits },
+    // 5. Claims whose lease ran out; tries of a fence that no longer stands.
+    Step { name: "lapsed", run: waits::lapsed_claims },
+    // 6. Line, Grant, Secret: a confirmed effect's hold settled, Grants that ran out, lends past their cutoff.
+    Step { name: "settle", run: settle::settle_holds },
+    Step { name: "lapse", run: settle::lapse_grants },
+    Step { name: "lend_cutoff", run: settle::end_lends_at_cutoff },
+    // 7. Upkeep of the Store.
+    Step { name: "store", run: upkeep::store_upkeep },
+    // 8. When to wake next.
+    Step { name: "next_wake", run: upkeep::next_wake },
+];
+
+/// One tick, with the table of the core's jobs that are not verbs handed in.
+pub(crate) fn tick_with(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob]) -> TickReport {
+    run_steps(gate, times, budget, core_jobs, None)
+}
+
+/// The tick as a process that dies right after the firing's commit named `step` (`b"claim"`,
+/// `b"start"` or `b"act"`): nothing after it runs. A test then drops the Gate and opens the store
+/// again (the crash cases of `NOTES-J2.md`).
+#[cfg(test)]
+pub(crate) fn tick_until(gate: &mut Gate, times: Times, core_jobs: &[CoreJob], step: &'static [u8]) -> TickReport {
+    run_steps(gate, times, TickBudget::default(), core_jobs, Some(step))
+}
+
+fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob], stop_after: Option<&'static [u8]>) -> TickReport {
+    let mut report = TickReport::default();
+    let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false };
+    for step in STEPS {
+        (step.run)(gate, &mut pass);
+        if pass.stopped {
+            break;
+        }
+    }
+    report
+}
+
+/// What every step of one tick shares: the two clocks, what is left of the budget, the report.
+pub(crate) struct Pass<'a> {
+    pub times: Times,
+    budget: usize,
+    used: usize,
+    pub core_jobs: &'a [CoreJob],
+    pub report: &'a mut TickReport,
+    /// The firing's commit after which the process dies (tests only; `None` in `Gate::tick`).
+    stop_after: Option<&'static [u8]>,
+    /// Set when it died: no later step runs.
+    pub stopped: bool,
+}
+
+impl Pass<'_> {
+    /// True, and the tick stops, when the process is to die after the firing's commit `step`.
+    pub fn stops_after(&mut self, step: &[u8]) -> bool {
+        if self.stop_after == Some(step) {
+            self.stopped = true;
+        }
+        self.stopped
+    }
+
+    /// The moment every move of the tick is judged at. CHOICE of this module: the authority clock,
+    /// as `Times` says for "a lifetime, a wait, a lease"; the recording clock only stamps rows.
+    // TRIAL[gate-g7-tick-1]: Schedule's and Run's notes put due times and leases on the recording clock, `Times` puts a wait and a lease on the authority clock; built: the authority clock for every move, so `due` and `start` read one moment.
+    pub fn now(&self) -> Moment {
+        self.times.authority
+    }
+
+    /// Takes one step of the budget. False when it is used up: the tick says `more`.
+    pub fn take(&mut self) -> bool {
+        if self.used >= self.budget {
+            self.report.more = true;
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+
+    pub fn refuse(&mut self, refusal: Refusal) {
+        self.report.refused.push(refusal);
+    }
+
+    pub fn landed(&mut self, done: CommitDone) {
+        self.report.receipts.push(done.receipt);
+    }
+
+    pub fn receipt(&mut self, receipt: Receipt) {
+        self.report.receipts.push(receipt);
+    }
+
+    pub fn drained(&mut self, n: usize) {
+        self.report.drained += n;
+    }
+}
+
+/// One commit of the core's own work at `tick`: who acts (this machine, for the core), where, on
+/// what basis, and what it writes.
+pub(crate) struct CoreCommit {
+    /// The act this commit is, when it has an id of its own (a firing's act): the commit then
+    /// writes the key of that call (GA-3), so a firing after a crash finds it applied.
+    pub call: Option<CallId>,
+    pub verb: Name,
+    /// What makes this commit's call id distinct (a marker's key, a due row's key, a try's id).
+    pub subject: Vec<u8>,
+    pub place: Place,
+    pub actor: Holder,
+    pub under: Vec<Id>,
+    pub origin: Origin,
+    pub batch: Batch,
+    pub arrived: Vec<Op>,
+    pub acts: Vec<SignedAct>,
+    pub clear: Vec<Marker>,
+}
+
+impl CoreCommit {
+    /// The core's own work named `verb`, done by this machine, at the place of the whole vault.
+    // TRIAL[gate-g7-tick-2]: the core's own upkeep has no place and `Origin` has no form for it; built: the log's place (`core_vault::log::log_place`, as Replica's copies do) and `Origin::Job` of the core named after the work.
+    pub fn new(gate: &Gate, verb: Name, subject: &[u8]) -> CoreCommit {
+        let work = Id::of(PURPOSE_TICK, &[verb.as_str().as_bytes(), subject]);
+        CoreCommit {
+            call: None,
+            origin: Origin::Job { pack: core_pack::CORE, job: verb.clone(), work },
+            verb,
+            subject: subject.to_vec(),
+            place: core_vault::log::log_place(),
+            actor: Holder::machine(gate.machine),
+            under: Vec::new(),
+            batch: Batch::new(),
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+        }
+    }
+
+    pub fn batch(mut self, batch: Batch) -> CoreCommit {
+        self.batch = self.batch.and(batch);
+        self
+    }
+
+    pub fn clear(mut self, marker: Marker) -> CoreCommit {
+        self.clear.push(marker);
+        self
+    }
+}
+
+/// Applies one commit of the core's own work: its receipt is "applied" (GA-1: no change without
+/// its receipt). The call id is made from the work, its subject and the commit number, so two
+/// commits of one tick never share a receipt; a commit that is an act of its own (`c.call`) keeps
+/// that act's id and writes the key of the call.
+pub(crate) fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<CommitDone, Refusal> {
+    let seq = gate.seq();
+    let own = c.call;
+    let call = own.unwrap_or_else(|| CallId(Id::of(PURPOSE_TICK, &[b"commit", c.verb.as_str().as_bytes(), &c.subject, &seq.to_le_bytes()])));
+    let header = ActHeader {
+        call,
+        verb: c.verb,
+        actor: c.actor,
+        for_whom: c.actor,
+        place: c.place,
+        under: c.under,
+        origin: c.origin,
+    };
+    let plan = CommitPlan {
+        header,
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch: c.batch,
+        arrived: c.arrived,
+        acts: c.acts,
+        clear: c.clear,
+        keep_answer: None,
+    };
+    match own {
+        Some(call) => commit::commit_call_at(gate, plan, times, Id::of(PURPOSE_TICK, &[b"request", &call.0.to_stored()])),
+        None => commit::commit_at(gate, plan, times),
+    }
+}

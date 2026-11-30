@@ -1,0 +1,327 @@
+//! Lineage: a derived row names its sources, and from that alone follow who may read it and what an
+//! erase, a redaction and a retention drop must reach (DESIGN.md 3.5; step 2, seams 7 and 8, R5;
+//! ARCH-0099 and ARCH-0100).
+//!
+//! A derived row's [`Lineage`] is written once, in the write that gives the row its words, and it
+//! only grows (ARCH-0099 C2). It holds every source the row's words came from, its direct sources
+//! and theirs, each as the writer read it: where it sat, when it was written, its level. So the
+//! read needs no walk and no other notion: a reader is admitted only where the row itself and
+//! every source admit it, by the reader's [`ScopeValue`] alone (step 2, 4.1: "the one value it is
+//! handed is the reader's scope value").
+
+use crate::marks::{Mark, mark_of};
+use crate::shapes::{
+    ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
+    key_bytes, key_from_bytes, level_of,
+};
+use crate::words;
+use crate::life::ApprovalState;
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place, ScopeValue};
+use core_store::{Draft, Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One source of a derived row, as it was read at the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SourceMark {
+    /// The source was read: where it sat, when it was written (the recording clock), its level.
+    Seen { place: Place, written: Moment, level: u8 },
+    /// The source could not be read at the write: not on this machine, withheld from the writer,
+    /// or deleted. It admits no one (ARCH-0099 C5: "fails closed").
+    // TRIAL[memory-11]: ARCH-0100's waiting state (a source taken in when it arrives later) is not built; an unknown source stays unknown.
+    Unknown,
+}
+
+/// Why a derived row is sealed. Ordered from the weakest cause to the strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SealCause {
+    SourceRedacted,
+    SourceDropped,
+    SourceErased,
+}
+
+/// What a derived row came from. Kept beside the row, under the row's key, in [`TABLE_LINEAGE`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Lineage {
+    /// The rows it was written from (its direct sources).
+    pub written_from: BTreeSet<RowKey>,
+    /// Every source its words came from, each as it was read. Only grows.
+    pub sources: BTreeMap<RowKey, SourceMark>,
+    /// Set when a source was erased, redacted or dropped: nobody reads the row, the Owner included.
+    pub sealed: Option<SealCause>,
+}
+
+impl Lineage {
+    fn add(&mut self, key: RowKey, mark: SourceMark) {
+        let held = self.sources.entry(key).or_insert(mark);
+        // Two readings of one source that differ: the row admits no one through it.
+        if *held != mark {
+            *held = SourceMark::Unknown;
+        }
+    }
+    pub(crate) fn seal(&mut self, cause: SealCause) {
+        self.sealed = self.sealed.max(Some(cause));
+    }
+    /// The marks of every source, each once, in order: what an index entry of the row carries so
+    /// that the index narrows by the same rule as the read ([`sources_admit`]).
+    pub fn marks(&self) -> Vec<SourceMark> {
+        canonical_marks(self.sources.values().copied())
+    }
+    /// Joins another reading of the same row's lineage (a later write of the row): it only grows.
+    pub(crate) fn join(&mut self, other: Lineage) {
+        self.written_from.extend(other.written_from);
+        for (k, m) in other.sources {
+            self.add(k, m);
+        }
+        if let Some(c) = other.sealed {
+            self.seal(c);
+        }
+    }
+}
+
+/// The key of a row's lineage.
+pub fn lineage_key(row: &RowKey) -> RowKey {
+    RowKey::new(TABLE_LINEAGE, key_bytes(row))
+}
+
+/// The lineage of a row; `None` for ground truth (a row that names no source).
+pub fn lineage_of(view: &dyn View, row: &RowKey) -> Option<Lineage> {
+    view.get(&lineage_key(row))?.read::<Lineage>()
+}
+
+pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Draft {
+    Draft::of(lineage_key(row), KIND_LINEAGE, place, lineage)
+}
+
+/// The lineage of a row about to be written from `written_from`, read through the writer's view.
+///
+/// A source erased here seals the new row (ME-7); one redacted or dropped by retention seals it too
+/// (table 1.5, last row; ME-13). A source the view does not hold is `Unknown` and admits no one. A
+/// proposed or rejected claim is not built on.
+pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, Refusal> {
+    let mut out = Lineage::default();
+    for key in written_from {
+        if !is_content_table(&key.table) {
+            return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is not a row of Memory", key.table)));
+        }
+        out.written_from.insert(key.clone());
+        match mark_of(view, key) {
+            Some(Mark::Erased { .. }) => {
+                out.seal(SealCause::SourceErased);
+                out.add(key.clone(), SourceMark::Unknown);
+                continue;
+            }
+            Some(Mark::Deleted { by_retention, .. }) => {
+                if by_retention {
+                    out.seal(SealCause::SourceDropped);
+                }
+                out.add(key.clone(), SourceMark::Unknown);
+                continue;
+            }
+            Some(Mark::Redacted { .. }) => out.seal(SealCause::SourceRedacted),
+            None => {}
+        }
+        let Some(row) = view.get(key) else {
+            out.add(key.clone(), SourceMark::Unknown);
+            continue;
+        };
+        if key.table == TABLE_CLAIM {
+            let approved = row.read::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
+            if !approved {
+                return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
+            }
+        }
+        let mark = match level_of(view, key, &row) {
+            Some(level) => SourceMark::Seen { place: row.place, written: row.stamp.when, level },
+            None => SourceMark::Unknown,
+        };
+        out.add(key.clone(), mark);
+        if let Some(theirs) = lineage_of(view, key) {
+            for (k, m) in theirs.sources {
+                out.add(k, m);
+            }
+            if let Some(c) = theirs.sealed {
+                out.seal(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Marks sorted and each kept once: two rows with the same marks carry the same list.
+pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Vec<SourceMark> {
+    let set: BTreeSet<SourceMark> = marks.into_iter().collect();
+    set.into_iter().collect()
+}
+
+/// The half of seam 7's rule that is about sources: every source admits the reader, by the
+/// place, written moment and level it had when the row was written. An unknown source admits no
+/// one. The scoped read ([`admits`]) and the index (`index::IndexedRow::admitted`) both call
+/// this, so the two narrow by one rule.
+pub fn sources_admit<'a>(scope: &ScopeValue, marks: impl IntoIterator<Item = &'a SourceMark>) -> bool {
+    marks.into_iter().all(|m| match m {
+        SourceMark::Seen { place, written, level } => scope.admits(place, *written, *level),
+        SourceMark::Unknown => false,
+    })
+}
+
+/// The rule of seam 7: a row is shown to a reader only where the row itself and every source of
+/// its lineage admit the reader. A sealed row admits no one.
+// CHOICE[C11]: who may read a derived row is Memory's alone; Scope gives only the comparison.
+pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: Option<&Lineage>) -> bool {
+    if !scope.admits(&row.place, row.stamp.when, level) {
+        return false;
+    }
+    let Some(lineage) = lineage else { return true };
+    lineage.sealed.is_none() && sources_admit(scope, lineage.sources.values())
+}
+
+/// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,
+/// one pass finds every row derived at any depth.
+// TRIAL[memory-8]: found by a scan of every lineage row; a table by source (ARCH-0100's FLOOR_OPEN_BY) is left to build.
+pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
+    view.scan(&TABLE_LINEAGE, b"")
+        .into_iter()
+        .filter_map(|(k, row)| {
+            let l = row.read::<Lineage>()?;
+            l.sources.keys().any(|s| sources.contains(s)).then(|| key_from_bytes(&k)).flatten()
+        })
+        .collect()
+}
+
+/// The rows that are parts of a row and go with it: for an entity, the edits of its document, the
+/// claims about it and the edges from and to it. A record, a claim and an edge have none.
+pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
+    if row.table != crate::TABLE_ENTITY {
+        return Vec::new();
+    }
+    let Some(id) = Id::from_stored(&row.key) else { return Vec::new() };
+    let stored = id.to_stored();
+    let mut out = Vec::new();
+    for table in [TABLE_DOCUMENT, TABLE_CLAIM, TABLE_EDGE] {
+        out.extend(view.scan(&table, &stored).into_iter().map(|(k, _)| RowKey::new(table.clone(), k)));
+    }
+    for (k, _) in view.scan(&TABLE_EDGE, b"") {
+        if k.len() >= 66 && k[33..66] == stored && k[..33] != stored {
+            out.push(RowKey::new(TABLE_EDGE, k));
+        }
+    }
+    out
+}
+
+/// Why a row is in an erase's reach.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reach {
+    /// The row the erase was asked for.
+    Asked,
+    /// A part of this row (an entity's document, claims and edges).
+    PartOf(RowKey),
+    /// Derived from this row: its lineage names it.
+    DerivedFrom(RowKey),
+}
+
+/// One row an erase will reach on this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reached {
+    pub key: RowKey,
+    /// The row's kind, when this machine still holds the row.
+    pub kind: Option<Name>,
+    pub why: Reach,
+}
+
+/// Memory's half of the statement before an erase (DESIGN.md part 5; step 2, 3.8: "Memory's
+/// reach, then Replica's 'who holds this'"): every row the erase reaches here, by parts and by
+/// lineage. What other copies hold is Replica's half and is not here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EraseStatement {
+    pub asked: RowKey,
+    pub reach: Vec<Reached>,
+}
+
+impl EraseStatement {
+    pub fn keys(&self) -> Vec<RowKey> {
+        self.reach.iter().map(|r| r.key.clone()).collect()
+    }
+}
+
+/// What an erase does to a row that was derived from the erased row BEFORE the erase (one born
+/// or arriving after it is sealed under either reading, ME-7's first half). The two readings
+/// and the sentences each rests on are in `NOTES.md`, "Second pass", TRIAL[memory-9].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DerivedOnErase {
+    /// It is in the erase's reach and is erased with its source (DESIGN.md 3.5: "what an erase
+    /// must also remove, follow from lineage"; step 2, 3.8: "What must go follows lineage").
+    ErasedWithSource,
+    /// It stays, readable by the marks its lineage copied at its write (step 3, ME-7: "one that
+    /// was judged against its source before that keeps what it had"; ARCH-0100 1.6).
+    KeepsWhatItHad,
+}
+
+// TRIAL[memory-9]: the one switch between the two readings of ME-7 against DESIGN.md 3.5; built: ErasedWithSource.
+pub const DERIVED_ON_ERASE: DerivedOnErase = DerivedOnErase::ErasedWithSource;
+
+/// The statement of what an erase of `asked` reaches on this machine. A row already in an erase
+/// is not reached again.
+// CHOICE[C30]: Memory says what must go; the Store destroys, Replica carries it on and says who holds it, Secret retires keys, the Gate puts it together.
+pub fn erase_statement(view: &dyn View, asked: &RowKey) -> EraseStatement {
+    erase_statement_by(view, asked, DERIVED_ON_ERASE)
+}
+
+/// The statement under one reading of what an erase does to a derived row. Only
+/// [`erase_statement`] chooses the reading, by [`DERIVED_ON_ERASE`].
+pub(crate) fn erase_statement_by(view: &dyn View, asked: &RowKey, reading: DerivedOnErase) -> EraseStatement {
+    erase_statement_met(view, asked, reading).0
+}
+
+/// [`erase_statement_by`], and the rows the walk met that another erase had already reached (not
+/// reached again, and not walked through): an erase that arrives judges their marks by
+/// [`crate::case_kept`] (fourth pass).
+pub(crate) fn erase_statement_met(view: &dyn View, asked: &RowKey, reading: DerivedOnErase) -> (EraseStatement, Vec<RowKey>) {
+    let mut met: Vec<RowKey> = Vec::new();
+    let mut reach: Vec<Reached> = vec![Reached { key: asked.clone(), kind: view.get(asked).map(|r| r.kind), why: Reach::Asked }];
+    let mut seen: BTreeSet<RowKey> = BTreeSet::from([asked.clone()]);
+    let mut todo = vec![asked.clone()];
+    while let Some(k) = todo.pop() {
+        let mut part_keys = parts_of(view, &k);
+        if let Some(Mark::Deleted { parts, .. }) = mark_of(view, &k) {
+            part_keys.extend(parts);
+        }
+        let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
+        let derived = match reading {
+            DerivedOnErase::ErasedWithSource => derived_from(view, &BTreeSet::from([k.clone()])),
+            DerivedOnErase::KeepsWhatItHad => Vec::new(),
+        };
+        let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
+        for (key, why) in parts.chain(derived).collect::<Vec<_>>() {
+            if seen.contains(&key) {
+                continue;
+            }
+            if matches!(mark_of(view, &key), Some(Mark::Erased { .. })) {
+                seen.insert(key.clone());
+                met.push(key);
+                continue;
+            }
+            seen.insert(key.clone());
+            reach.push(Reached { key: key.clone(), kind: view.get(&key).map(|r| r.kind), why });
+            todo.push(key);
+        }
+    }
+    (EraseStatement { asked: asked.clone(), reach }, met)
+}
+
+/// The lineage an arriving row is landed with: a source erased, redacted or dropped here seals it
+/// (ME-7: "One that is born, or arrives, after its source was erased is sealed"). It only grows.
+pub fn seal_arrival(view: &dyn View, carried: &Lineage) -> Lineage {
+    let mut out = carried.clone();
+    for key in carried.sources.keys() {
+        match mark_of(view, key) {
+            Some(Mark::Erased { .. }) => out.seal(SealCause::SourceErased),
+            Some(Mark::Deleted { by_retention: true, .. }) => out.seal(SealCause::SourceDropped),
+            Some(Mark::Redacted { .. }) => out.seal(SealCause::SourceRedacted),
+            _ => {}
+        }
+    }
+    out
+}

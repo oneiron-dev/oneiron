@@ -1,0 +1,741 @@
+# core-memory: notes of the builders
+
+Notion 7, Memory. First wave: two builders, the rows (this file) and the index kernels (`src/index/NOTES.md`), who met only
+through a fixed interface. Second pass (wave 3, one builder): the two halves joined; this file covers the whole crate now, and
+its part "Second pass" says what changed. Third pass (wave 5, one builder, copy `build/w5/memory-3/core`): what the builders
+above Memory asked for, added beside the surface they are joining against; part "Third pass". Fourth pass (wave 8, one
+builder, copy `build/w8/memory-4/core`): two faults mended, one move added, the shared count gone; part "Fourth pass".
+`src/index/NOTES.md` stays the record of the kernels as first built.
+
+## Fourth pass (wave 8): what was found above Memory after the third
+
+No public name or signature was renamed, re-typed or removed. Two items are MENDS OF FAULTS (item 1); the rest are additions.
+Tests: `tests/fourth_pass.rs` (8 tests).
+
+### 1. Two faults of `erase_arrived` (Replica's third pass, "For the lead", "Memory:")
+
+- **(b) mended: an erase reaching another erase's asked row lost that row's case.** Order A then B, RB in A's reach and B
+  asked for RB: A's arrival marked RB with A's case; under `InBatch` B's own mark was then never landed ("an erase mark
+  stands"), so B's case and its details were lost; in the order B then A they were kept. The two orders ended in different
+  rows. Mended by one rule, `case_kept(row, a, b)` (new, public, `marks.rs`): a row keeps its OWN erase's case over a case
+  that only reached it; between two cases that only reached it, the smaller asked key (Replica's merge rule). `mark_draft`
+  applies it to every erase mark Memory writes (so a purge no longer writes over another erase's asked row either), and
+  `land_mark` writes the asked row's own mark over a reach mark. Rows two erases reach are found by the walk
+  (`lineage::erase_statement_met`, the rows it skips because another erase reached them) and by the arriving case's own reach;
+  each gets this erase's mark where `case_kept` keeps it, so both orders end alike. Test (failed on the third pass's code,
+  checked in a scratch run, restored): `two_erases_whose_reaches_overlap_end_in_the_same_rows_in_either_order_and_each_asked_row_keeps_its_case`,
+  under `InBatch` and `ByCaller`, every row of both stores compared.
+- **(a) a repeat of an arriving erase.** Said plainly: as the third pass built it, a repeat changed nothing. Its statement
+  skips every row already under an erase, and `land_mark` skipped any erase mark, so nothing was rewritten (the new test
+  passed in the same scratch run on the old code). The danger Replica named was real in `mark_draft` itself, which wrote an
+  erase mark over an equal one with a new stamp. Mended there: an equal mark, or a mark of the same case at an earlier stage,
+  is never written, by any move. Tests: `rp_2_an_erase_that_arrives_twice_changes_no_row_of_the_store_the_second_time`
+  (three stores: derived rows at two depths, an entity with parts written here, an entity deleted here first; both landings;
+  every row and stamp compared, no second sweep owed), `rp_2_an_erase_mark_written_again_unchanged_or_at_an_earlier_stage_is_not_written`,
+  `case_kept_is_the_rows_own_erase_else_the_smaller_asked_key_in_either_order`.
+
+### 2. A redaction that arrives (replica-23; step 2, 5.2 R5; ME-13)
+
+`redaction_arrived(view, mark_key, mark_row, MarkLanding) -> Result<Arrived, Refusal>`, in the form of `erase_arrived`. Every
+row derived HERE from the redacted row, at any depth, is sealed in the batch, its index entries out under one upkeep
+(`sealed`); the mark lands under `InBatch` and never weakens a delete or an erase mark; `reach` is the redacted row; nothing
+is retired and no sweep is owed. Sealed, not derived again: ME-13 says "sealed or withdrawn", and no deriving pack runs below
+the Gate (TRIAL[memory-24]). A retention drop that arrives was already built: `delete_arrived` with `by_retention` seals what
+was derived here (third pass, test `me_13_a_drop_by_retention_that_arrives_seals_what_was_derived_here`). Tests:
+`me_13_a_redaction_that_arrives_seals_what_was_derived_here_in_the_same_batch` (and a repeat changes nothing),
+`me_13_a_redaction_the_caller_lands_is_not_written_by_memory_and_never_weakens_a_delete`.
+
+For Replica: in `receive.rs` (about line 370) `redaction_reach` and `Removal::seal` become
+`core_memory::redaction_arrived(view, &c.key, &c.row, MarkLanding::ByCaller)?` with its batch joined; replica-23 closes.
+
+### 3. No shared count row (gate-j7c-1; notes-21's cousin)
+
+The design, in ten lines:
+1. The root: one count row per (table, place, level, sources) that every writer of the place must read, change and expect.
+2. A batch has puts with expectations only, so a count cannot be "added to"; it must be one row per write.
+3. Memory already wrote one such row per indexed row: its word document (`memory.index.words.document`), keyed by the
+   partition and then the row, holding the row's length and its whole `IndexedRow` (place, moment, level, sources).
+4. So the word document IS the count of its one row. The `Upkeep` no longer reads or writes the shared count.
+5. Every index row the upkeep reads now belongs to the row it is given (its list, its vector). No writer expects a row
+   another writer shares, and no refusal can tell a writer that a row hidden from it exists.
+6. The corpus (documents, total length) is summed at read time over the word documents the reader may see:
+   `IndexedRow::admitted` on the scoped door; on the narrowed door, every document the view gives (`entry_admitted`, unchanged).
+7. R4 holds as before: a row the reader may not see adds nothing to any number. The bit-for-bit tests of "narrow before any
+   count" pass unchanged.
+8. `TABLE_COUNT` and `WordCount` stay declared; the table stays empty. `index::counts_in(view, tables)` (new) gives the counts
+   summed from the documents.
+9. The documents stay on one machine and are made again on each, like every index row but the vector. Nothing is merged.
+10. Cost per search: a scan of the word documents of the queried tables, one decode and one `admits` each.
+
+Measured (`memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows`, 10,000 rows of one partition, debug build, sel
+under fleet load, mean of 5):
+- 82 ms per search for a reader who sees the place for all time. Before, this reader read one count row.
+- 131 ms for a reader whose sight has a window. Before, this reader scanned the same documents (`Admission::InPart`).
+- `counts_in` takes 158 ms.
+
+A cache of sums per partition held by the Gate outside the commit would bring back the fast case without a shared row in the
+store. Not built.
+
+Test: `gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_either_order`. Two writers have windows from
+50 and from 80 over one place, which already holds rows from 10 and 60. Each builds a put from a narrowed view taken at the
+same moment. Neither batch expects a row its view hides. Both land in either order (on the third pass's code both were
+refused stale, the first one included), and the two orders end in the same rows. The scoped search equals the narrowed door's
+for both writers and for a reader who sees everything.
+
+`memory-index-1` closes with it: two `entries_for` joined in one batch now count both rows. The kernel test
+`trial_two_entries_for_on_one_view_joined_in_one_batch_count_one_row` became
+`memory_25_two_entries_for_on_one_view_joined_in_one_batch_count_both_rows`. `a_write_built_on_a_moment_another_write_has_passed_is_refused_as_stale`
+now writes the same row twice (stale) and another row of the partition (it lands). The tests that read count rows read
+`counts_in`.
+
+**Tests outside Memory that read the shared count row will fail. Their owners must change them; I have not run them:**
+- `crates/gate/src/view.rs`: about line 497, `get(TABLE_COUNT, partition_key(..)).expect("the partition is counted")`. Use
+  `ix::counts_in`.
+- `crates/gate/src/view.rs`: about line 543, "the count is in the store". There is no count row now, so this assertion goes.
+- `crates/gate/src/view.rs`: about line 565, "her own place's count is given". Assert her place's word documents instead.
+- `crates/replica/src/tests_second_pass.rs`: lines 253 and 265-267. They show the second pass's count being left behind, and
+  there is no row to leave behind now. Lines 272, 365 and 467 still pass: they assert that no count row is left.
+- `crates/gate/src/commit/check.rs`: the count arm still judges a pack's forged count put. A forged count changes no search
+  now, because nothing reads the table.
+
+### New TRIAL points of this pass
+
+- **TRIAL[memory-23]** (`marks.rs`, `case_kept`). A row's mark names one case, so a row that two erases reach keeps one of
+  them: its own if it was asked, otherwise the smaller asked key. Both asked rows keep their full case on their own marks.
+  - Replica's merge (`merge.rs` `stronger_mark`, `case_a <= case_b`) has only the second half. Under `ByCaller` it can
+    still put a reach mark over an asked row's own mark. It should call `core_memory::case_kept(&marked, &case_a, &case_b)`.
+  - Found with it: when an erase took the bytes of a row out here first, a second erase that reaches the same row owes no
+    sweep here. So this machine confirms the second erase at once, before the first erase's sweep has run.
+- **TRIAL[memory-24]** (`arrived.rs`, `redaction_arrived`). A row derived from redacted words is sealed here and never derived
+  again. The brief asks to seal or re-derive "as ME-ids say". ME-13 says "sealed or withdrawn", and nothing below the Gate can
+  run the pack that derived the row.
+- **TRIAL[memory-25]** (`index/words.rs`, `corpus`; `index/upkeep.rs`). No shared count row: the word document is the count of
+  its row, and every search sums the documents. The cost is measured above.
+
+### Size of this pass
+
+- Code: 4,680 lines (third pass: 4,618). `src/` is 3,580 and `src/index/` is 1,100, tests left out of both.
+- Tests: 2,968 lines in all: `tests/fourth_pass.rs` 449, `rows.rs` 572, `second_pass.rs` 529, `third_pass.rs` 829,
+  `src/index/tests.rs` 524, `src/tests_second_pass.rs` 65.
+  - New: `arrived.rs` +60 (`redaction_arrived`, `overlap_marks`).
+  - Changed: `marks.rs` +26 (`case_kept`, `mark_draft`), `lineage.rs` +13 (`erase_statement_met`), `index/words.rs` +2 net
+    (the corpus over documents, `counts_in`), `index/upkeep.rs` −41 (the shared count gone), `index/mod.rs` +2, `lib.rs`.
+- Tests: `tests/fourth_pass.rs` is 449 lines with 8 tests. About 15 lines changed across `src/index/tests.rs`,
+  `tests/second_pass.rs` and `tests/third_pass.rs`.
+- 84 tests and 2 doctests, all pass, with no warning.
+- Last runs: `nice -n 10 cargo check -p core-memory` took 0.7 s after a touch of `lib.rs`. `nice -n 10 cargo test -p
+  core-memory` took 5.3 s after a touch; of that, the cost test takes 3 s.
+
+## Third pass (wave 5): what the notions above asked for
+
+Nothing public was renamed, re-typed or removed. Every item below is an addition, asked for by the id named.
+
+### What was added, in the order asked
+
+1. **An arriving erase is Memory's move** (replica-18, gate-g7r-14; `src/arrived.rs`). `erase_arrived(view, mark_key,
+   mark_row, MarkLanding) -> Result<Arrived, Refusal>` and `delete_arrived(..)`, with `Arrived { batch, reach, sealed, retire }`.
+   - The batch: the marked row's bytes, lineage, archive mark and every index entry go. THIS machine's reach goes in the same
+     batch under one `Upkeep`: Memory's erase statement over this view, so rows derived here at any depth and parts written
+     here. Each reached row gets an erase mark of the arriving case. The marks stay.
+   - Where bytes were taken out here, the sweep of this machine's carriers is owed (`memory.erase.sweep_arrived`, see
+     memory-20).
+   - `retire` is every reached row (Replica's `Then::RetireKeys`). `reach` comes back so the caller can refuse the whole
+     arrival for a hold or a protected row.
+   - `MarkLanding::ByCaller`: Replica lands the arriving mark row itself (the sender's stamp, its merge rule) and Memory writes
+     no mark for the marked row. `InBatch`: Memory writes it. `InBatch` never writes over another erase's mark.
+   - `delete_arrived` takes the parts written here, each with a delete mark, and joins them into the marked row's mark. A drop
+     by retention seals what was derived here (ME-13). No key is retired and no sweep is owed (ME-9). It changes nothing over
+     an erase mark (ME-10).
+   - The inverse of `mark_key_of` is `row_of_mark_key` (replica-4); see item 3 for the rest.
+   - `admit_way_in` now also judges a part by the marks of its entities (TRIAL[memory-18]).
+   - Tests (`tests/third_pass.rs`):
+     - `first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_comes_back`: D and D2 were derived here.
+       They go with R, every index row goes, and R, D, D2 and D's vector are refused by both ways in.
+     - `first_proof_parts_written_here_go_with_an_entity_erase_that_arrives_and_late_parts_are_refused`: a late edit, claim
+       and edge that never stood here are refused.
+     - `me_8_an_erase_that_arrives_takes_every_entry_and_count_out_under_one_upkeep`,
+       `a_mark_the_caller_lands_is_not_written_again_by_memorys_batch`,
+       `me_4_me_9_me_10_a_delete_that_arrives_takes_the_parts_written_here_once`,
+       `me_13_a_drop_by_retention_that_arrives_seals_what_was_derived_here`,
+       `a_row_handed_in_as_a_mark_that_is_none_is_refused`.
+
+   **Which of Replica's functions become one call.** In `receive.rs::take_mark`, everything after the hold check on
+   `marked` goes: the call to `reach::local_reach`, the `stays` filter, the hold check on the reach, `Removal::new` with
+   `.remove(&marked)` and `.reach_of(&reach)`, and the `RetireKeys` loop. In their place:
+   `let a = core_memory::erase_arrived(view, &m.key, &m.mark, MarkLanding::ByCaller)?` (or `delete_arrived` for
+   `AnyMark::Memory(Mark::Deleted)`); refuse if any of `a.reach` is under a hold or must stay;
+   `taken.batch = taken.batch.and(a.batch)`; then `a.retire` as `Then::RetireKeys`.
+   - The `stays` filter cannot match: Memory's reach names only Memory's content rows, and the protected tables, the log and
+     custody are not Memory's. So refusing on it is the same as filtering it.
+   - The same call replaces `local_reach` + `reach_of` in `behind.rs` (the marks of a replacement, line 357) and in
+     `copies/archive.rs` (line 808).
+   - Then `reach::local_reach`, `LocalReach`, `Removal::mark` and `Removal::seal` have no caller for Memory's marks; `Removal`
+     stays for Replica's own rows.
+   - `unit::marked_by` for `memory.mark` becomes `core_memory::row_of_mark_key`.
+   - `holding::carry_erase`'s `postcard::from_bytes(marker_key)` becomes `core_memory::row_of_erase_marker`.
+   - `merge::AnyMark::strength` for Memory's marks becomes `Mark::strength`, and `merge::stage_rank` becomes
+     `PresenceState::erase_order`.
+   - `holding::next_memory_confirmation` becomes `core_memory::carry_step` (below), handed `HolderFacts` from
+     `erase_progress` and `confirmations`.
+   - Not replaced: the redaction that arrives as a row (`receive.rs` line 314). Memory gives no `redaction_arrived`, and
+     nobody asked.
+
+2. **Who writes** (g7-tick-5, g7r-5, verbs-a-2). `WriterClass::Core` and `WriterClass::Machine` are added at the end, so the
+   stored form of `Human`, `Agent` and `Outside` stays (0, 1, 2; tested). TRIAL[memory-22].
+   - Core: `belief::writes_content` refuses it in every move that writes words, a label, a field or an edge
+     (`memory.writes_no_content`). It can still purge, sweep and fold.
+   - Machine: `belief::states_beliefs` refuses it a claim (`memory.states_no_belief`). Its records may be labelled only
+     `ToolOutput` or `Imported`. `source_fits_writer` no longer lets a non-Outside class through for `Observed` and
+     `Inferred`: they are `Human | Agent` now, which is the same answer for the three old classes.
+   - `approval_at_birth` holds anything a Machine or Core claim would be.
+   - Test: `the_core_writes_no_content_and_a_machine_states_no_belief`.
+
+3. **What a level is, and the keys both ways** (gate-g3-2, gate-g3-3, replica-4).
+   - `level_of(view, key, row) -> Option<u8>` is public now (`shapes`) and covers every table of Memory's:
+     - a content row reads its body, and a document edit has its entity's level;
+     - a side row has the level of the row it is about while that row is held here;
+     - an index entry has its row's level, and a count has its partition's.
+   - The new module `keys`:
+     - `row_of_mark_key`, `row_of_lineage_key`, `row_of_archive_key`, and `row_of_side_key` for any of them or the sweep
+       record;
+     - `erase_marker_key` / `row_of_erase_marker`;
+     - `document_key_parts` / `entity_of_document_key`;
+     - `entities_of_part` (an edit's entity, a claim's subject, an edge's two ends).
+     Every inverse fails closed: it answers only when the forward function makes the same key again.
+   - Also public: `Mark::strength`, `PresenceState::erase_order`.
+   - Tests: `every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed`,
+     `level_of_reads_a_row_of_any_of_memorys_tables`.
+
+   **Every private layout another crate copied** (`rg` in `crates/gate` and `crates/replica`):
+
+   | Where | What it re-derives | Now |
+   |---|---|---|
+   | `gate/src/view.rs` 189-190 (gate-g3-2) | postcard of a side row's key | `row_of_side_key` |
+   | `gate/src/view.rs` 286-289 `entity_of_edit` | the first 33 bytes of a document key | `entity_of_document_key` |
+   | `gate/src/view.rs` 294-313 `level_of` (gate-g3-3) | the level from each body type | `level_of` |
+   | `gate/src/tick/markers.rs` 412 | postcard of the purge marker's key | `row_of_erase_marker`, or `purge_step` whole |
+   | `replica/src/unit.rs` 129-140 `marked_by` (replica-4) | postcard of a mark key, checked against `mark_key_of` | `row_of_mark_key` |
+   | `replica/src/holding.rs` 241 | postcard of the carry marker's key | `row_of_erase_marker` |
+   | `replica/src/merge.rs` 154-178 | `Mark::rank` and the order of the erase states | `Mark::strength`, `PresenceState::erase_order` |
+   | `replica/src/reach.rs` 91-117 `Removal::mark` (replica-18) | Memory's mark draft (kind by mark, the place, never weaker) | `erase_arrived` / `delete_arrived` |
+
+   `gate/src/commit/check.rs` 164 reads `RecordBody` and `ClaimBody`, which are public types: no layout copied. Project's
+   `key.get(33..)` is its own revision key.
+
+4. **Many arrived rows in one batch** (g7r-3). `index_arrived_many(view, &[RowKey], kinds) -> Batch` uses one `Upkeep`. A row
+   named twice, or several edits of one document, index once. `index_arrived` now shares its body (`index_stored`) and behaves
+   as before.
+   - Test `index_arrived_many_counts_as_the_rows_indexed_one_commit_at_a_time`: six records (two of them derived), two
+     entities, two edits, an edge and a row named twice. Every index row has the same body on both stores (entries, lists and
+     counts), 8 documents are counted once each, and the search answers the same.
+
+5. **The erase's life to its end on one machine** (G7-tick: "as built, an erase never completes"; `src/erase_steps.rs`).
+   There is one function per marker, each taking the `core_store::Marker`. Each answers
+   `EraseStep { batch, done, needs, retire, confirm_here }`. The tick commits `batch` once `needs` is met, clears the marker in
+   that commit when `done`, hands `retire` to Secret, and has Replica confirm when `confirm_here`.
+   - The brief's `SweepStep` is named `EraseStep`, because the one type serves all four markers.
+   - `Needs` is one of `Nothing`, `StoreImageThrough(seq)` (compact first), `Purge`, `Sweep`, `AskedRowsMark` or
+     `Confirmations`.
+
+   | Marker | Step | What it does |
+   |---|---|---|
+   | `memory.erase.purge` | `purge_step` | The purge; it retires every reached row's keys. |
+   | `memory.erase.sweep` | `sweep_step` | Records the sweep here and moves "sweep owed" to "complete on this machine" (`sweep_done`) once the Store holds an image through this view's commit. Then this machine confirms. |
+   | `memory.erase.sweep_arrived` | `sweep_step` | The same, and it moves no stage (memory-20). |
+   | `memory.erase.carry` | `carry_step(.., &HolderFacts { held_by, confirmed, removed })` | Folds ONE confirmation that Replica holds per commit, or closes the case when every silent machine was removed. It clears the marker in the commit that makes the erase complete or closes it. It waits while `held_by` is empty: unknown is never complete (ME-6). |
+
+   `erase_progress(view, asked) -> Option<EraseProgress>` gives the asked row, the stage, the reach, `purged`, `swept_here`,
+   `confirmed`, `never_confirmed` and `complete`. `None` means no erase was taken here.
+   - Tests:
+     - `an_erase_is_walked_to_complete_on_one_store_by_the_steps_alone`: a tick loop that knows only the steps. Begin, then
+       purge (keys retired), sweep (one compaction), carry waits; Replica's confirmation comes, then complete. Every marker
+       is cleared.
+     - `me_6_an_erase_waits_for_every_holder_and_closes_only_when_the_silent_one_was_removed`.
+     - `the_sweep_on_a_machine_an_erase_arrived_at_moves_no_stage_and_then_this_machine_confirms`.
+
+6. **The reader's scope value, and a pack** (notes-2, verbs-a-1, gate-g3-25, gate-g3-27; `src/narrowed.rs`). The module
+   `narrowed` holds the scoped reads with no `ScopeValue`: `read_row`, `read_rows`, `count_rows`, `read_by_kind`,
+   `read_by_place`, `read_by_time`, `read_record`, `read_entity_seen`, `read_claim`, `claims_about`, `read_document`,
+   `plain_search` and `graph_walk`. They trust the view, and the module head says plainly what goes wrong otherwise.
+   - Behind them in `index` are `search_narrowed`, `graph_walk_narrowed` and the rule for the Gate's view,
+     `index::entry_admitted(scope, key, row)`. The kernels take one `Narrowing` (scope or view), so both doors run the same
+     code.
+   - Only presence is still judged on this door: a sealed row is withheld whatever the view.
+   - Tests:
+     - `a_body_behind_a_view_narrowed_by_entry_searches_exactly_as_the_scoped_search_without_a_scope_value`: five readers,
+       with window cuts through partitions, a hidden source and a sealed row. Hits, scores and cuts are equal bit for bit, and
+       so are the walk, the reads, the counts and the claims.
+     - `a_view_that_withholds_the_index_finds_nothing_and_one_that_gives_all_of_it_moves_the_scores`.
+     - `the_narrowed_door_on_a_whole_view_shows_what_the_reader_may_not_see_but_never_a_sealed_row`.
+
+   **The design point, both sides.** Can "narrow before any count" hold on a body's door without the reader's scope value?
+   - **Yes, exactly, if the view narrows the index rows by entry.**
+     - Every index entry but a count carries its row's place, moment, level and source marks (the second pass). So an entry
+       can be given or withheld row by row, by the same rule as the read.
+     - Gate-g3-27 ("an index row holds the words of many rows") is true only of the shared counts.
+     - A count may be given only where the reader sees its whole partition (`Admission::Whole`). The narrowed corpus then
+       adds the given counts and counts every other partition from the word documents it is given, one by one. That equals
+       the scoped corpus (tested).
+     - What the Gate must hand in instead of the value: nothing more to the body. Its view needs one more arm in
+       `memory_admits`: for a table under `memory.index`, `core_memory::index::entry_admitted(&scope, key, row)` for every
+       reader. For `Reader::Everything`, a value over the entry's worlds, as G3 already makes per row.
+     - The cost per search is one `ScopeValue::admits` per distinct mark, per entry the body reads, per reader.
+   - **The other side: hand the body the reader's `ScopeValue`** (`CoreFacts`, `ActContext`).
+     - For a pack's body this does not suffice. The index rows must still be in its view to search at all. Given whole, a
+       posting names a hidden row's key, place, level and term ids, a text entry holds a hidden row's text, and a count tells
+       how many hidden rows a partition has. The body reads them directly, whatever value it passes the search.
+     - So the view must narrow index rows in any case, and once it does the value adds nothing.
+     - For a core verb's body (trusted code, the whole view: gate-g3-25, verbs-a-1), the value in `CoreFacts` IS the simplest
+       answer. The body calls the scoped reads and `plain_search`. The narrowed door over a whole view would show it
+       everything.
+   - **Built and recommended:** pack bodies use the narrowed view with `entry_admitted` and the `narrowed` doors; core verbs
+     get `scope: ScopeValue` in `CoreFacts` and use the scoped doors.
+     - The stand-ins of notes-2 and verbs-a-1 (a value with one sight at the call's place, any level) over-admit, and neither
+       is needed then.
+     - Limits that stay: memory-17 (an entity's entry carries its edits). A document the view withholds reads as an empty
+       document here and as `None` on the scoped door: no leak, but a different answer.
+
+### New TRIAL points of this pass
+
+- **TRIAL[memory-18]** A late part. The second pass judged an arriving row by its own mark only. A claim, an edit or an edge
+  written on another machine before the erase, never here, has no mark here, and it would bring an erased entity's words back.
+  Built: `admit_way_in` judges a part also by the marks of the entities it hangs from (`keys::entities_of_part`). This refuses
+  more than before: on arrival after a delete, and by any way after an erase. No caller's test in the workspace sends such a
+  part (checked by reading Replica's tests; their cargo was not run here).
+- **TRIAL[memory-19]** What "the old carriers" are on one machine (table 1.5, "sweep the old carriers"; ARCH-0038 lists 21
+  carriers in 5 tiers). Memory can name one: the Store's journal. Records before the purge hold the erased bytes until a
+  compaction, so the step needs `StoreImageThrough(view.seq())`; a view that sees the purge bounds its commit. Not swept by
+  this:
+  - LMDB's free pages: the Store's notes say its file does not shrink after a compaction and freed pages are kept for reuse,
+    so on the LMDB engine "swept" is not true of the disk;
+  - images and archives Replica keeps on the machine: their keys are retired;
+  - blob files: freed only if the Gate joins `DropBlob`, and no row says which blob it uses.
+  The Store should say whether a compaction overwrites freed pages.
+- **TRIAL[memory-20]** Where "complete on this machine" lives. Table 1.5 puts it on the erase's state, and the state sits on
+  the asked row's mark. The mark travels, and Replica merges two erase marks by the further stage. So a receiving machine's
+  `sweep_done` would move the asking machine's stage to "complete on this machine" before that machine swept.
+  - Built: the stage moves only through `memory.erase.sweep`, which the purge owes on the machine that asked. A machine the
+    erase arrived at owes `memory.erase.sweep_arrived`, whose step moves no stage. Each machine's own sweep is a local row,
+    `memory.erase_swept` (kind of that name, stays on one machine; `swept_here`).
+  - Found with it: Replica writes the receiving machine's confirmation in the arriving commit, before that machine's journal
+    is compacted. So ME-6's "every machine that held the bytes has confirmed" means "has removed them from its live vault",
+    not "has swept them". `EraseStep::confirm_here` is the moment to confirm; Replica should move its confirmation there.
+- **TRIAL[memory-21]** A body's door has no scope value. Built: the `narrowed` doors trust the view. The search is exact only
+  when the view gives index rows by `index::entry_admitted`, and G3's view gives none today. Both sides are written above.
+- **TRIAL[memory-22]** Writer classes the design does not name. Built: the core's upkeep writes no content; a machine states
+  no claim, and its content is a tool's output or an import. The docs say nothing of a machine as a writer of a record.
+
+### The trial points, plainly
+
+- **Can `erase_arrived` be Memory's alone?** Yes for everything it decides. It works out what must go here, the marks, the
+  index entries, the keys to retire and the sweep owed, from this machine's view alone. It needs no fact of Replica's.
+  - Who else holds the bytes is not needed to take an erase in. It is needed only for "complete" (`carry_step`'s
+    `HolderFacts`) and for the statement before the ask (ME-11).
+  - What stays outside it is the gate around it: whether the mark may be taken at all (digest, carriage, custody, local
+    authority, a protected row, a hold: Replica's and the Gate's, judged on `Arrived::reach` before the commit).
+  - Also outside: landing the mark row with the sender's stamp and joining two erase marks of one row. A batch cannot carry a
+    stamp (replica-1), and the join is Replica's merge rule; hence `MarkLanding::ByCaller`.
+  - And this machine's confirmation, which belongs after its sweep (memory-20).
+- **Can a body search "narrowed before any count" without the reader's scope value?** Yes, and only if the Gate's view
+  narrows the index entry by entry and gives a count only where the reader sees its whole partition (tested bit for bit).
+  Handing the body the value does not help a pack: its view would still have to hide the index rows. It is the right answer
+  only for a core verb.
+- **ME-1 to ME-13: what three passes leave untested here, and why.**
+  - ME-5's second half, "the receipt holds none of what was erased": the receipt is the Gate's.
+  - ME-6 with the true record of who held the bytes: `HolderFacts` are handed in by the test. That they are Replica's record,
+    and that each machine confirms after its own sweep, needs Replica and two machines.
+  - ME-8 "on each machine", in ONE commit of `receive`: here the arrival's batch alone, without Replica's carried mark row and
+    without the Gate's commit.
+  - ME-11's other half (recoverable elsewhere, intentionally the last, or unknown): Replica's record.
+  - ME-12's retry at `open` after a crash between the two commits: the Gate's (`purge_step` is ready for it).
+  - Step 3's first proof (1.19) on two machines that are not alike: shown here on one store with hand-made marks. The two
+    stores, the port and the receive commit are Replica's and the Gate's to join.
+  - Every other invariant has a test named after it in `tests/rows.rs` or here. ME-8 on one machine is in
+    `tests/second_pass.rs` and here.
+
+### What changed for callers
+
+No public name or signature changed or went. Behaviour changed on purpose:
+- `admit_way_in` refuses a late part of a kept-out entity (memory-18).
+- `source_fits_writer`, `approval_at_birth` and the writes refuse or hold the two new classes. The three old classes are
+  answered as before.
+- `kinds()` holds one more kind, `memory.erase_swept`, which stays on one machine. The crate's own test of which kinds stay
+  on one machine (`tests/rows.rs`) names it.
+- `words()` has 20 words: `memory.writes_no_content`, `memory.states_no_belief` and `memory.not_a_mark` were added.
+- `words::work()` holds `memory.erase.sweep_arrived`.
+- Index kernels: the private `score` and `walk` take a `Narrowing`; `search` and `graph_walk` are unchanged.
+
+### Size of this pass
+
+- New code: `arrived.rs` 148, `erase_steps.rs` 224, `keys.rs` 108, `narrowed.rs` 139.
+- Changed code: about 330 added lines across `index/` (+100), `belief.rs` (+29), `moves.rs` (+34), `shapes.rs` (+29),
+  `marks.rs` (+28), `indexing.rs` (+24), `words.rs` (+24), `lib.rs` (+16), `life.rs` (+13) and `kinds.rs` (+6).
+- Tests: `tests/third_pass.rs` 829 lines (18 tests), and 5 lines of `tests/rows.rs`.
+
+## Second pass (wave 3): the two halves joined
+
+### What was joined, in the order asked
+
+1. **Narrow before any count, exactly.** `IndexDoc` has a new field `sources: Vec<SourceMark>` (and `IndexDoc::new`; default
+   field values are still unstable on rustc 1.96, so a literal must name it; no crate outside Memory builds an `IndexDoc`).
+   `IndexedRow` and `WordCount` carry the marks too. One rule, `lineage::sources_admit`, is called by the scoped read
+   (`admits`) and by the index (`IndexedRow::admitted`). A derived row is counted in a partition of its own: (table, place,
+   level) plus the fingerprint of its marks (`index::partition_key_of`, purpose `memory.index.sources`); a reader's sources
+   admit such a partition whole or not at all, because each mark's place, moment and level is fixed. For the index to be
+   exact, every entry must admit a reader only where `read_row` shows the row; three more things had to change for that:
+   (a) an entry carries the moment of the row's stamp: a claim's close stamps the old claim again, so a close now rewrites
+   its entries (`indexing::reindex_in_place`), and `edit_document` no longer gives the entity's entry the edit's moment (the
+   entity row keeps its own stamp); (b) the index holds only rows that are shown (TRIAL[memory-14]): an archive and the first
+   commit of an erase take entries out, a restore owes them, a rewrite that seals an entity removes them; (c) an entity's
+   entry carries its document's edits as sources (TRIAL[memory-17]). `plain_search` now hands its cut to the index;
+   `narrow_hits` stays as a guard. Tests: `index::tests::a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_count_or_score`
+   (source hidden by place, level, window, or unknown: hits, scores, the cut and the walk equal bit for bit);
+   `item_1_a_derived_row_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_count_or_score` (through
+   `plain_search`, cuts 1 and 2); `every_index_entry_admits_a_reader_only_where_the_read_shows_the_row` (7 readers, every row
+   of records, claims, entities and edges, with closed, withdrawn, archived, restored, erasing, redacted and sealed rows).
+2. **One upkeep for a whole batch.** Every move builds one `index::Upkeep` and joins its `finish()` last. The first pass joined
+   per-row batches in five places (a delete with its parts, the purge, the seals of what was derived after a redaction or a
+   retention drop, a redaction joined with those seals, a contact with its address). Tests that failed before: a delete of an entity with two claims of
+   one partition; a purge of a source with two derived rows; a redaction that seals two derived rows.
+3. **One list per sort.** `kinds()` holds `index::index_kinds()`; `words()` all 17 words (the kernels refuse nothing; one new
+   word, `memory.id_from_content`); new `purposes()` (the three id purposes and `index::INDEX_PURPOSES`, now 3);
+   `words::work()` holds `memory.index.vector` and the new `memory.index.owed`.
+4. **For Replica.** `mark_key_of(&RowKey) -> RowKey` and `archive_key_of` (replica-4). `index_arrived(view, &RowKey,
+   &Register<KindDecl>) -> Batch` (replica-13, replica-copies-4): indexes a stored row from its key as its kind declares when
+   it is shown here, else takes its entries out (sealed on arrival, archived, a proposed claim, a kind not known here); an
+   arriving document edit indexes its entity; only Memory's shapes are read (a pack's own table body is not Memory's to read).
+   Confirmations: **Memory points to Replica's rows** (one per machine) as the record; `confirm_erase` keeps its form and folds
+   one machine per commit, and its rewrite of the case now expects the mark as read, so two folds built on one moment cannot
+   lose one (TRIAL[memory-10]). Also: `admit_way_in` judges a vector entry by the mark of the row it was made from.
+5. **The vector fill.** `vector_fill` is named in `index`'s head and in `fill_vector`'s doc as the way at `tick`; `fill_vector`
+   is unchanged.
+6. **ME-7 against DESIGN.md 3.5 (memory-9).** Reading built, *a row derived before the erase is erased with its source*,
+   rests on DESIGN.md 3.5, "Why core": "Who may read a derived fact, and what an erase must also remove, follow from lineage";
+   DESIGN.md 3.5, "The one decision it hides": "a derived row knowing its sources, so that who may read it and what an erase
+   must reach both follow one rule"; DESIGN.md 4.3 item 5: "the core then decides who may read it and follows an erase through
+   it"; step 2, 3.8: "What must go follows lineage: Memory". The other reading, *it keeps what it had and stays readable by
+   the marks it copied*, rests on step 3, 1.5, ME-7: "one that was judged against its source before that keeps what it had",
+   and on ARCH-0100 1.6, which ME-7 quotes: "A fact born (or arriving) after its input was erased is sealed; one that took
+   the input's floor first keeps it"; DESIGN.md part 5 names only the row born after ("a row born from an erased source is
+   sealed"). Against the other reading: under it an erase reaches a derived row less than a redaction does (R5, ME-13 seal
+   what was derived). A third reading, seal it as a redaction does, is not built. The switch is the one line
+   `pub const DERIVED_ON_ERASE` in `src/lineage.rs`, marked `TRIAL[memory-9]`; tests:
+   `memory_9_built_a_row_derived_before_the_erase_is_erased_with_its_source` and, inside the crate,
+   `memory_9_the_other_reading_a_row_derived_before_the_erase_keeps_what_it_had`.
+7. **What an id may be made from.** One rule, written once above `record_id` in `src/shapes.rs`: a kind (for a claim its
+   subject and predicate) and an origin from outside the content (an act's id and a number; the outside thing's own id);
+   never the content, a part of it, or a hash of it, because the erase mark keeps the key for good. `record_id`, `claim_id`,
+   the new `entity_id`, `contact_id` (= `entity_id` of the contact's kind) follow it. The check (`check_origin`,
+   `check_entity_id`, word `memory.id_from_content`) runs in `put_record`, every claim write and `put_entity`: it refuses an
+   origin that is the content, holds it (content of 8 bytes or more) or holds its BLAKE3 hash (bytes or hex), and an entity
+   id that `entity_id` or `EntityId::of` makes from the label or a field. A hash by another function passes; the check catches
+   the plain cases, the rule binds the rest. A kind cannot declare itself erasable: `KindDecl` lacks the field
+   (TRIAL[memory-15]). The contact's address claim collided with the rule (TRIAL[memory-16]). No existing caller in the
+   workspace is refused (Replica's and Project's ids and origins checked).
+
+### What changed for callers
+
+No public name or signature changed or went. Added: `IndexDoc::sources`, `IndexDoc::new`, `IndexedRow::sources`,
+`WordCount::sources`, `index::{partition_key_of, sources_id, PURPOSE_SOURCES, WORK_INDEX_OWED}`, `index_arrived`, `purposes`,
+`entity_id`, `mark_key_of`, `archive_key_of`, `sources_admit`, `Lineage::marks`, `DerivedOnErase`, `DERIVED_ON_ERASE`,
+`shapes::CONTENT_IN_ORIGIN_MIN`, `words::ID_FROM_CONTENT`, the module `indexing`. Behaviour changed on purpose: `kinds()` is
+longer (Replica's tests declare the index kinds twice: see "For the lead"); `erase_begin` and `archive` delete index rows;
+`restore` owes `memory.index.owed`; a close of a claim rewrites its index entries; the writes refuse an id made from content;
+the address claim of a new contact has another id; a fold of a confirmation built on an old moment is refused stale;
+`admit_way_in` refuses a vector entry of an erased row; `plain_search` hands the cut to the index.
+
+### The trial points, plainly
+
+- **What the join of two halves built apart cost.** In the files of the first pass, 156 lines removed and 571 added
+  (`moves.rs` alone 280 changed lines; the kernels 24 removed and 162 added, most of them tests), plus three new files
+  (`indexing.rs` 174, `tests/second_pass.rs` 528, `src/tests_second_pass.rs` 65). The kernels' algorithms did not change;
+  each interface type grew one field. What the fixed interface got wrong, each invisible to both builders because each
+  half's tests passed alone: (1) `IndexDoc` had no lineage, so the index could not narrow a derived row (the fault asked
+  about); (2) the per-row `entries_for` and `remove_entries` could not share a count, and the rows half joined them in five
+  moves, so every batch of several rows counted wrong; (3) `written` was "when the row was written", not "the moment of its
+  stamp, each time it is stamped": the rows half gave an entity the moment of an edit that did not stamp it, and never
+  rewrote a claim's entries when its close stamped it again; (4) the interface assumed the index holds what is stored, while
+  the read shows only what is shown, so archived and erasing rows stayed findable and counted; (5) `fill_vector`'s `None`
+  meant two things (the index builder found it); (6) nothing indexed a row already stored, though an arrival and a restore
+  need it, because only Memory can read the text in a body.
+- **Is "narrow before any count" exact now for derived rows?** Yes on one machine, for every number the index computes
+  (each term's document frequency, the document count and mean length, every cosine, the walk's weights), tested bit for bit,
+  on one condition: the Gate stamps a Memory batch with `WriteContext.at`. Two losses of recall remain, no leak: an entity
+  with an edit a reader may not see (TRIAL[memory-17]); a restored row until the next `tick` (TRIAL[memory-14]). **Cost per
+  search**: no extra read (the marks are inside each entry); per entry looked at, one `ScopeValue::admits` more per distinct
+  mark; the corpus reads one count row per partition, and partitions split by distinct source marks: rows derived from the
+  same sources share one, and in the worst case (each derived row from its own sources) the search reads one count row per
+  derived row of the queried tables, the same order as scanning their word documents. The read back is one `read_row` per
+  hit returned, not per hit of the whole index. **Cost in bytes**: every entry of a derived row (each posting, its word
+  document, its list, its text, its vector, each edge twice) carries the marks, 39 to 147 bytes each (an id is 33 bytes, a
+  place 36 to 135); a derived row of 200 distinct words from 5 sources carries about 40 kB more.
+- **What the rank-1 proof of step 4 (an erased row never comes back, on two machines that are not alike) still needs from
+  Memory.** (1) Memory's local reach for an erase that arrives: the sender's marks name the sender's reach; a row derived on
+  the receiving machine from the erased row (not yet sent) is not named and stays readable by its copied marks, so under the
+  reading built (memory-9) a derived row survives its source's erase there. A move `erase_arrived(view, cx, asked)` that
+  makes the local statement and takes those rows out is left to build. (2) Mark strength (`Mark::rank`) is private and
+  Replica's merge re-implements it. (3) From Replica, not Memory, but the proof would fail on it: one `Upkeep` per batch in
+  `behind.rs` and `eviction` (counts left behind on the receiving machine, against ME-8's "every index"); `admit_way_in` for
+  an arriving vector entry (built here); an index marker for an arriving document edit. Built and ready for it: arrivals are
+  indexed from the key alone (`index_arrived`), sealed on arrival (`seal_arrival`), refused after a mark (`admit_way_in`),
+  confirmations fold without loss.
+
+## Built
+
+- **The three shapes** (`src/shapes.rs`). A record (`RecordBody`, table `memory.record`), an entity (the fixed `EntityBody`,
+  table `memory.entity`) with a text document kept as one row per stamped edit (`DocumentEdit`, table `memory.document`), and
+  a claim (`ClaimBody`, table `memory.claim`, keyed by its subject first). A claim has two clocks: `holds` (when it is true)
+  and `believed` (when the vault believed it). Edges between entities (`EdgeBody`, table `memory.edge`) carry a weight that
+  is written in place. Every row carries who wrote it (the stamp, plus `Writer` in the body), when (the stamp), where (its
+  `Place`, whose four keys are four fields with no default; a doctest shows that a place with three keys does not compile)
+  and what it came from (its `Lineage`). Ids come from a kind and an origin, never from content (`record_id`, `claim_id`).
+- **Lineage** (`src/lineage.rs`). A derived row's `Lineage` sits beside it in `memory.lineage` (ARCH-0099 1.3: "in the side
+  table, not in the row's body"). It holds the rows it was written from and every source its words came from, at any depth,
+  each as it was read at the write: place, written moment, level. It only grows. From it alone: `admits` (a reader sees the
+  row only where the row and every source admit it, by the reader's `ScopeValue`); `erase_statement` (what an erase reaches);
+  the seals of a redaction and of a retention drop, in the same batch (R5); `seal_arrival` for a row that arrives after its
+  source was erased.
+- **The life of a row** (`src/life.rs`). Table 1.5 as three `Life` statics, because "three things move apart":
+  `BELIEF_LIFE` (believed, replaced, withdrawn), `APPROVAL_LIFE` (written, approved, proposed, rejected), `PRESENCE_LIFE`
+  (born, shown, archived, deleted, the five erase states, sealed). `INVARIANTS` holds ME-1 to ME-13. Every move calls
+  `go` or `only` before it builds its batch.
+- **The moves** (`src/moves.rs`), each `fn(view, values, input) -> Result<Batch, Refusal>`: `put_record`, `put_entity`,
+  `edit_document`, `state_claim`, `supersede_claim`, `withdraw_claim`, `accept_claim`, `reject_claim`, `put_edge`,
+  `set_edge_weight`, `archive`, `restore`, `delete`, `drop_by_retention`, `redact`, `erase_begin`, `purge`, `sweep_done`,
+  `confirm_erase`, `close_erase_case`; and the judgement `admit_way_in` (an arrival or a backup restore). Since the second
+  pass every move builds one `index::Upkeep` for its whole batch (see "Second pass").
+- **The marks** (`src/marks.rs`). Redaction, delete and erase marks under the row's key in `memory.mark`; they outlive the
+  row and a stronger one replaces a weaker one, never the other way. The archive mark is in `memory.archived` and stays on
+  one machine. `presence` works out a row's state from the row, its marks and its lineage.
+- **The erase**, in the two commits of table 1.5. First: the soft mark and the emptied body on every row reached, the case
+  (the reach) on the asked row's mark, and the marker `memory.erase.purge`. Second (`purge`): rows, lineage and index entries
+  gone, the permanent mark, the markers `memory.erase.sweep` and `memory.erase.carry` (for Replica). Then `sweep_done`,
+  `confirm_erase` (complete in the vault when every machine Replica says held the bytes has confirmed) and
+  `close_erase_case` (each machine that never confirmed was removed; the case names them).
+- **The scoped read** (`src/read.rs`): `read_row`, `read_rows`/`count_rows` with a `Filter` by kind, place and time, the
+  short forms `read_by_kind`, `read_by_place`, `read_by_time`, and `read_record`, `read_entity_seen`, `read_claim`,
+  `claims_about` (history included), `read_document`. Each narrows before any cut or count; a withheld row reads exactly as
+  one never written. `plain_search` hands its cut to `index::search`, which since the second pass narrows by the same rule,
+  and reads every hit back through `narrow_hits` as a guard.
+- **How far content is believed** (`src/belief.rs`): `source_fits_writer`, `approval_at_birth(writer, source, stake)`,
+  `may_replace`, `waits_beside_a_persons_word`. See the section below for what the docs leave open.
+- **The contact** (`src/contact.rs`): an entity of kind `memory.contact` with claims of `memory.contact.address`;
+  `add_contact`, and `contacts_for_address` for the Gate when it binds an audience. A contact is not `people.person`.
+- **Kinds, words, purposes, work**: `kinds()` (record, claim, contact, document edit, edge, lineage, three marks that travel
+  and stand over a restore, the archive mark that stays on one machine, and the seven index kinds), `words()` (17 words),
+  `purposes()` (5), `words::work()` (5 kinds of work owed). Each is the whole crate's.
+- **The index kernels** (`src/index/`): the word index with BM25, the vector index by exact cosine, the graph walk, their
+  upkeep (`Upkeep`), their erase from the row key alone, `search`; see `src/index/NOTES.md`.
+- **The join** (`src/indexing.rs`): what each shape's index entry is told (text, edges, the stamp's moment, the sources'
+  marks), for a write and for a stored row (`index_arrived`).
+- **Tests** (76, all pass, through `Store::open_in_memory`): `tests/rows.rs` 27 (one per invariant ME-1 to ME-7, ME-9 to
+  ME-13, the tables' faults, reads, search narrowing, content trust, documents, edges, contacts, kinds); `tests/second_pass.rs`
+  13; `tests/third_pass.rs` 18; `src/index/tests.rs` 17; `src/tests_second_pass.rs` 1. Two doctests (the four keys).
+- **Third pass**: `arrived` (an erase or a delete that arrives), `erase_steps` (one step per marker of the erase, and its
+  report), `keys` (every side-row and marker key both ways), `narrowed` (the read door behind a narrowed view), a public
+  `level_of`, `index_arrived_many`, and the writer classes `Core` and `Machine` (see "Third pass").
+
+## Not built as designed
+
+- **TRIAL[memory-1]** Who wrote a row. DESIGN.md 3.5 judges content by "who wrote it (a person or a model)". The
+  `core_store::Stamp` holds only `who: Id`, and People's `PersonKind` sits above Memory. Built: a `Writer { id, class }` and
+  the `Source` label in every body Memory writes, handed in by the Gate in `WriteContext`. The Gate must check
+  `writer.id == stamp.who` at the commit; nothing in this crate can. A `class` field on the Stamp would remove the doubling.
+- **TRIAL[memory-2]** Where a pack's rows of Memory's shapes live. ARCHITECTURE.md: "a pack's tables sit under the pack's own
+  name as a prefix". The fixed `entity_draft` already puts every entity kind in `memory.entity`. Built: every record, claim
+  and entity, of any kind, is in Memory's table for its shape; the kind's own name is the row's `kind`. So the Gate's rule
+  can be one line: only Memory's moves write a `memory.*` table. A pack's `KindDecl` for a record then names `memory.record`.
+- **TRIAL[memory-3]** Table 1.5 has no row for a redaction, for sealing a row that is already there (ME-13 asks for it "in the
+  commit that redacts or drops"), or for deleting a sealed row. Five rows were added at the end of `PRESENCE_LIFE`, marked.
+- **TRIAL[memory-4]** The document of an entity. ARCH-0035 `#object-model` has a text document of its own (Loro in today's
+  code). Built: one row per edit, keyed by entity, number and writer, folded in key order. Two machines' edits are both kept,
+  but not merged as text; an edit at a stale offset lands where it says.
+- **TRIAL[memory-5]** The search. R4 says the core narrows before any cut, count or score. First pass: `IndexDoc` carried
+  only the row's own place, so a row whose sources withheld it took a slot of the index's cut (#10215) and counted in its
+  word statistics (#9980); Memory asked the index with no cut. Second pass: exact (see "Second pass", point 1); the index is
+  handed the cut. Left as a mark because the read back stays as a guard, and two limits remain (memory-14, memory-17).
+- **TRIAL[memory-6]** The place of a mark. A Store row must have a place. Built: the whole world of the row, so the mark
+  names no facet, relationship or project and reaches every copy of that world. Whether Replica carries a mark by place
+  is Replica's to say.
+- **TRIAL[memory-7]** The sweep job. Table 1.5: "the core, at `tick` (a Schedule row, taken as a Run)". Memory sits below
+  Schedule and Run and cannot write either. Built: a marker `memory.erase.sweep` in the purge commit; the Gate turns it into
+  the due row.
+- **TRIAL[memory-8]** Finding what was derived from a row scans every lineage row. ARCH-0100 has a table by source
+  (`FLOOR_OPEN_BY`); not built.
+- **TRIAL[memory-9]** What an erase does to a row derived BEFORE the erase. Two readings; the sentences are in "Second
+  pass", point 6. Built: it is erased with its source (`DerivedOnErase::ErasedWithSource`). The other reading is the one line
+  `pub const DERIVED_ON_ERASE` in `src/lineage.rs`; each reading has a test.
+- **TRIAL[memory-10]** Who confirmed an erase. First pass: kept on the asked row's mark only, so two confirmations written at
+  once could lose one. Second pass: Replica's rows (one per machine, replica-12) are the record; Memory's case is a copy folded
+  from them one machine per commit (`core_replica::next_memory_confirmation`), and each fold now expects the mark as it read
+  it, so two folds built on one moment cannot write over each other (the second is refused `store.stale`, tested). A
+  confirmation that arrives before this machine's sweep waits in Replica's rows.
+- **TRIAL[memory-11]** A source the writer cannot read (not on this machine, withheld from the writer's view, deleted) is
+  `Unknown` and admits no one (ARCH-0099 C5). ARCH-0100's waiting state (an open entry taken in when the source lands) is
+  not built: a derived row that arrives before its source stays unreadable here.
+- **TRIAL[memory-12]** A delete asked by a person does not follow lineage; what was derived stays readable by the source
+  marks it carries. R5 names erase, redaction and retention drop, not delete; ARCH-0038's built code clears derived rows on
+  delete too. One line to change if he wants delete to seal them.
+- **TRIAL[memory-13]** Redaction rewrites a record's text or a claim's value. A document's past edits and an entity's
+  `fields` cannot be redacted here: the old words of a document stay in its edit rows.
+- **TRIAL[memory-14]** (second pass) The index holds only rows that are shown. Table 1.5 says an archive is "a local mark",
+  and ME-8 that an erase removes index entries "in the same transaction as the purge". Built: an archive takes the row's
+  entries out and a restore owes them again (`index::WORK_INDEX_OWED`; `restore` is not handed the kind, so the Gate drains
+  the marker with `index_arrived`); the first commit of an erase takes the reached rows' entries out with the emptied body
+  (the index keeps a copy of the text, memory-index-4, which must not outlive the body), and the purge removes what is left.
+  Without this an archived or erasing row would take a slot of the index's cut and count in its statistics. Cost: a restored
+  row is not found until the next `tick`, and a vector is filled again.
+- **TRIAL[memory-15]** (second pass) `KindDecl` has no field that declares a kind erasable. Built: every kind of Memory's
+  three shapes is taken as erasable (table 1.5 lets an erase begin from every state), so the rule of ids binds all of them.
+- **TRIAL[memory-16]** (second pass) ARCH-0002 type 82 keys a contact by the vault person and the counterparty's first
+  address; the address claim used the same origin, so its id held its own value and the rule of ids refuses it. Built: the
+  address claim's origin is the contact's id; `address_claim` finds it from the contact's origin as before. The contact's own
+  id still holds the address: its erase mark tells whoever knows the person and the address that the vault knew that contact.
+- **TRIAL[memory-17]** (second pass) An entity's index entry holds its document's words, and `read_document` withholds the
+  document from a reader who may not see every edit and every edit's source. Built: the entity's entry carries each edit's
+  place, moment and level and each edit's lineage as sources. So a reader who may see the entity but not one edit finds the
+  entity by no word, its label included (a loss of recall, never a leak). Two entries per entity (label apart, document apart)
+  would mend it.
+- **TRIAL[memory-18]** to **TRIAL[memory-22]** (third pass): a late part judged by its entities' marks; the one old carrier
+  Memory can name on a machine (the Store's journal); "complete on this machine" on a mark that travels, so a local record of
+  each machine's sweep and a second sweep marker; a body's door with no scope value; the writer classes of the core and of a
+  machine. Each in full under "Third pass", "New TRIAL points of this pass".
+
+## The trial points of the first pass, plainly
+
+- **Can "who may read a derived row" be decided from a ScopeValue alone?** Yes, if the lineage carries each source's place,
+  written moment and level, copied at the write. Then the read is the row's own check and one `ScopeValue::admits` per
+  source, and needs no other notion and no walk. Three limits. (1) `Place::stricter` cannot stand for two sources: a sight
+  at the stricter place holds the derived row's place but not its sources' wider places, so one place over-admits (test
+  `the_stricter_of_two_places_cannot_stand_for_two_sources`). The rule must keep every source. (2) A source's own rule in the
+  docs (a mail policy by its people, a thread by a live grant) must already be a sight of the `ScopeValue`; the Gate builds
+  that, and whether every such rule fits a place is not shown here. (3) ARCH-0100's "Waiting: a live owner whom every source
+  policy names" needs to know who is an owner; a `ScopeValue` does not say, so it is not built (TRIAL[memory-11]).
+- **Is the entity body as fixed (kind, label, fields, level) enough?** For storing, placing and narrowing, yes: the document
+  and the lineage fit beside it in their own tables without a field. It lacks: who wrote it as a class and where its content
+  came from (so no content trust is judged on an entity's own facts); an approval state (an agent's new entity or a merge of
+  two cannot be held for approval). And `fields` are facts that change in place with no history and no source: a second way
+  to hold a fact beside claims, against ME-1. They should hold only names of identity that are not beliefs. Also, People and
+  Project writing with `entity_draft` alone get no lineage and no index entries; they should call `put_entity`.
+- **What an erase must leave behind.** The permanent erase mark under the row's key, for good (RP-3), on every reached row:
+  the row's table and id, the moment, the case (the keys of every reached row) and its stage; never content, place or kind.
+  A late arrival meets it in `admit_way_in` and in every birth with the same id. **Is it a fingerprint?** Of the origin, yes;
+  of the content, no, because ids are made from a kind and an origin. Anyone who can read the marks and knows an origin (a
+  mail's message id) can confirm that the vault once held that row. A pack that used a content hash as its origin would make
+  the mark a fingerprint of the content and would block those bytes on every machine for good (ARCH-0038 notes the same of
+  a mark on a content-addressed id). Memory cannot key its marks with a vault secret: it does not lean on Secret. The
+  design should say what an id may be made from (second pass: the rule is written and checked, point 7 above).
+- **What in table 1.5 needs Replica or the Gate.** The Gate: who may erase (an Owner on his own proof, the veto window),
+  the receipts of both commits, draining the three markers, turning the sweep marker into a Schedule row and a Run, retiring
+  the keys (Secret), checking `writer.id == stamp.who`, and refusing any body batch that writes a `memory.*` table directly.
+  Replica: who else holds the bytes (the statement's second half, and `held_by` for ME-6), carrying the erase on, calling
+  `admit_way_in` and `seal_arrival` at `receive`, merging marks by union, holding a confirmation that arrives before this
+  machine's sweep, and the protected rows of RP-3 (a delete mark for them is refused; `KindDecl` has no field that says so).
+  Machine: removing a machine that never confirms (close the case).
+
+## How far content is believed: what the docs leave open
+
+Built as three axes (ARCH-0040): writer class, source label, stake. Open in the docs, and built as said:
+- Generated content at an ordinary stake: the 2026-07-02 amendment wants "explicit permit + auto_checker"; his words of
+  2026-09-22 say a reversible, non-critical claim lands at once. Built: his newer words. The permit is a Setting this crate
+  does not read.
+- Who decides the stake: handed in. A kind's declaration has no field for it.
+- A peer agent replacing another agent's claim "needs a ruling receipt": not built; allowed.
+- A person's critical statement: approved (the person is the one who would answer the ask).
+- Whether a model may rewrite an entity's label or a document a person wrote: the docs are silent; not judged.
+
+## Open questions and choices marked
+
+- `OPEN[S1-Q2]` at `plain_search` and at `index::search` (and ME-8 holds only under answer A).
+- `CHOICE[C48]` the vector fill is work owed by a marker; `CHOICE[C74]` the embedder is a port with an empty state, and Replica
+  calls the walk directly.
+- `CHOICE[C9]` contacts kept by Memory; `CHOICE[C11]` who may read a derived row is Memory's alone; `CHOICE[C18]` complete
+  only after every holder confirms (also at `carry_step`); `CHOICE[C30]` the division of an erase; `CHOICE[C36]` the owed purge
+  tried again at `open` and `tick` (also at `purge_step`); `CHOICE[C71]` narrow before any cut, count or score.
+- Third pass: `OPEN[S1-Q2]` at `narrowed::plain_search`; TRIAL ids memory-18 to memory-22 (see "Third pass").
+- Fourth pass: TRIAL ids memory-23 to memory-25 (see "Fourth pass").
+
+## Invariants not tested here
+
+Since the third pass the list is in "Third pass", "The trial points, plainly" (ME-5's receipt, ME-6 with Replica's true
+record, ME-8 in one `receive` commit, ME-11's other half, ME-12 after a crash, and step 3's first proof on two machines). The
+first and second passes' lines below stand where the third did not change them.
+
+- **ME-8**: tested here on one machine (every index row of the purged rows is gone, counts included; a late vector is refused;
+  third pass: an erase that arrives takes every entry and count of this machine's reach).
+  "On each machine" needs the Gate and Replica: see "Second pass", the rank-1 proof.
+- **ME-6** is tested only with the holders handed in; that the list is Replica's true record needs Replica and two machines.
+- **ME-4, ME-7 for arrivals**: `admit_way_in` and `seal_arrival` are tested as judgements; that `receive` calls them needs the
+  Gate and Replica. Step 3's first proof (1.19: ME-3, ME-4, ME-6, ME-8, ME-12 on two machines that are not alike) is not here.
+- **ME-11**: only Memory's half (the reach) is tested; "recoverable, the last, or unknown" is Replica's.
+- **ME-12**'s retry at `open` and `tick` is the Gate's; here only the record of the owed purge and an idempotent purge.
+
+## Left to build
+
+The trash listing (reads of archived rows); a table of rows by source (TRIAL[memory-8]); ARCH-0100's waiting state
+(TRIAL[memory-11]); redaction of documents (TRIAL[memory-13]); normalising an address before `contacts_for_address`, and a
+lookup that is not a full scan of claims; two index entries per entity (TRIAL[memory-17]); a cache of corpus sums per
+partition outside the store (TRIAL[memory-25]). Done in the fourth pass: `redaction_arrived`. Done in the second pass: the
+vector marker of an erased row (`vector_fill` says `NothingOwed`; the Gate clears it). Done in the third pass: the erase as it
+arrives from another machine (`erase_arrived`), the erase's steps to its end (`erase_steps`).
+
+## Lifted
+
+Nothing. Today's engine keeps these rules in `src/claim/`, `src/source_audience/` and `src/deletion/`, none self-contained.
+
+## For the lead
+
+- Stamp: a writer class field would remove TRIAL[memory-1]; until then the Gate checks `writer.id == stamp.who`.
+- The Gate must refuse a body's batch that writes any `memory.*` table except through Memory's moves (TRIAL[memory-2]).
+- The Gate must stamp every batch of a Memory move with `WriteContext.at` as `Stamp.when`: the index narrows by that moment
+  and the read by the stamp; if they differ, an entry admits a reader the read does not.
+- The Gate's `tick` drains `index::WORK_VECTOR` with `index::vector_fill` (Filled: the batch and the clear; NothingOwed: the
+  clear; NoAnswer: keep) and `index::WORK_INDEX_OWED`, `replica.index_arrival`, `replica.index_owed` with `index_arrived(view,
+  &index::decode_row_key(key), &tables.kinds)` plus the clear. The three markers name one thing; Replica's two could be
+  `index::WORK_INDEX_OWED`.
+- The Gate's `open`: Memory's purposes are `core_memory::purposes()` (index ones included); words `core_memory::words()`;
+  kinds `core_memory::kinds()` (index kinds included: do not add `index::index_kinds()` again).
+- Merge: two tests of Replica add `index::index_kinds()` beside `core_memory::kinds()` and would now declare those kinds
+  twice: `crates/replica/src/tests.rs` lines 70-72 (the `has_index` arm of `register`) and `crates/replica/src/copies/tests.rs`
+  line 56. Drop those lines (a machine "without the index" then needs the index kinds filtered out instead).
+- Replica: every batch that takes the entries of several rows out must use ONE `index::Upkeep` (`Upkeep::new(view)`, `.remove`
+  per row, `.finish()`), not `index::remove_entries` per row joined: `behind.rs` (the take-replacement loop and `eviction`)
+  and any commit that joins several arriving marks. Today they count one row of each partition and leave counts behind.
+- Replica: call `admit_way_in` for every arriving row, a vector entry (`memory.index.vector.entry`) included; owe the index
+  marker for an arriving document edit too (its kind indexes nothing, but its entity's entry holds its words); use
+  `core_memory::mark_key_of` and `archive_key_of` instead of re-deriving the layout (replica-4).
+- `KindDecl.erased_with` cannot say "everything derived by lineage, whatever its kind"; Memory's `erase_statement` is the
+  answer; the field should say so or go. `KindDecl` has no field for RP-3's protected rows, none for a claim kind's stake and
+  none for "erasable" (TRIAL[memory-15]).
+- People and Project should write entities with `put_entity`, not `entity_draft` alone, to get lineage and index entries.
+- Third pass, for Replica: the one call that replaces its reach (`erase_arrived` / `delete_arrived` with
+  `MarkLanding::ByCaller`) and the lines it replaces are listed in "Third pass", item 1. Move this machine's confirmation of
+  an arriving erase from the arriving commit to after its sweep (`EraseStep::confirm_here`, memory-20).
+- Third pass, for the Gate:
+  - `tick`: drain `memory.erase.purge` with `purge_step`, both sweeps with `sweep_step` (compact when `needs` says so), and
+    `memory.erase.carry` with `carry_step` beside Replica's `carry_erase`, writing as `WriterClass::Core`.
+  - `receive`: call Replica's arrival, which then calls `erase_arrived`, and use `index_arrived_many` for a run's rows; the
+    sending machine's fold writes as `WriterClass::Machine` (g7r-5).
+  - G3's view: add `index::entry_admitted` for index tables; use `level_of`, `row_of_side_key` and
+    `entity_of_document_key`.
+  - `CoreFacts` gains `scope: ScopeValue` for core read verbs (verbs-a-1).
+  - Declare a job for the sweep only if the tick should not drain it as a marker. Built: a marker, drained like the purge.
+- Third pass, names: `core_memory::erase_progress` (the owner's report) and `core_replica::erase_progress` (the carrier's
+  record) are one name for two things. Replica's could become `carry_progress`.
+- Fourth pass:
+  - Replica: `merge.rs` `stronger_mark` should keep `core_memory::case_kept`'s case (memory-23). `receive.rs` should call
+    `redaction_arrived` (replica-23).
+  - Gate and Replica: the tests that read the shared count row are listed under "Fourth pass", item 3. Read the counts with
+    `index::counts_in`.
+  - Gate: TRIAL[gate-j7c-1] closes. A writer with a window now lands, and the view needs no change.
+- Outside crates added: none.
+
+## Size
+
+After the fourth pass: code 4,680 lines, tests 2,968 lines, 84 tests and 2 doctests (see "Fourth pass", "Size of this pass").
+Whole crate after the third pass, `wc -l`: code 4,618 lines (`src/` 3,481 with the new `arrived.rs` 148, `erase_steps.rs`
+224, `keys.rs` 108, `narrowed.rs` 139; `src/index/` 1,137); tests 2,512 lines (`tests/rows.rs` 572, `tests/second_pass.rs`
+528, `tests/third_pass.rs` 829, `src/index/tests.rs` 518, `src/tests_second_pass.rs` 65). After the second pass: code 3,661
+(2,624 + 1,037; its note said 3,761, a slip), tests 1,678. First pass: code 3,167 (2,208 + 959), tests 1,015. Last runs on sel
+after a touch of `lib.rs`: `nice -n 10 cargo check -p core-memory` 6.5 s wall (cargo: 5.2 s); `nice -n 10 cargo test -p
+core-memory` 10.8 s wall, the tests themselves under 0.2 s (76 tests, 2 doctests).

@@ -1,0 +1,399 @@
+//! The due row, its key, and the one helper that writes a row and its place in the due index in
+//! one batch (SC-1).
+//!
+//! Keys. `schedule.due`: the job's name, 0x00, the subject's stored id (none for a job about
+//! nothing); a name holds no 0x00, so the split is exact, and the rows of one job are one prefix.
+//! `schedule.due_index`: the due time as 8 bytes big-endian, then the row's key; so key order is
+//! due order and "what is due" is a scan of the index from its start.
+
+use crate::declaration::{Backoff, JobDecl};
+use crate::trigger::Trigger;
+use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place};
+use core_store::{Batch, Draft, Expected, Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+
+/// The key of a due row: the job and what it is about (ARCH-0086 1.3, "Key: (job code, subject)").
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DueKey {
+    pub job: Name,
+    /// What the job is about: nothing for an upkeep job; a lease, an ask, a peer for a deadline.
+    pub subject: Option<Id>,
+}
+
+impl DueKey {
+    pub fn new(job: Name, subject: Option<Id>) -> DueKey {
+        DueKey { job, subject }
+    }
+
+    /// The key's bytes in `schedule.due`.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = job_prefix(&self.job);
+        if let Some(subject) = &self.subject {
+            out.extend_from_slice(&subject.to_stored());
+        }
+        out
+    }
+
+    pub fn parse(bytes: &[u8]) -> Option<DueKey> {
+        let split = bytes.iter().position(|b| *b == 0)?;
+        let job = Name::parse(std::str::from_utf8(&bytes[..split]).ok()?).ok()?;
+        let rest = &bytes[split + 1..];
+        let subject = if rest.is_empty() { None } else { Some(Id::from_stored(rest)?) };
+        Some(DueKey { job, subject })
+    }
+
+    pub fn row_key(&self) -> RowKey {
+        RowKey::new(TABLE_DUE, self.bytes())
+    }
+
+    /// Its entry in the due index at `at`.
+    pub fn index_key(&self, at: Moment) -> RowKey {
+        let mut key = at.0.to_be_bytes().to_vec();
+        key.extend_from_slice(&self.bytes());
+        RowKey::new(TABLE_DUE_INDEX, key)
+    }
+}
+
+/// The prefix of every row of one job in `schedule.due`.
+pub(crate) fn job_prefix(job: &Name) -> Vec<u8> {
+    let mut out = job.as_str().as_bytes().to_vec();
+    out.push(0);
+    out
+}
+
+/// Reads an entry's key in the due index back into its time and the row's key.
+pub(crate) fn parse_index_key(bytes: &[u8]) -> Option<(Moment, DueKey)> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let (time, rest) = bytes.split_at(8);
+    let at = u64::from_be_bytes(time.try_into().ok()?);
+    Some((Moment(at), DueKey::parse(rest)?))
+}
+
+/// The armer of a row and the Grant it armed under; the Gate looks the power up again at each
+/// firing (SC-7). `None` on a row: the core armed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmedBy {
+    pub who: Id,
+    pub grant: Option<Id>,
+}
+
+/// A retry asked for by another notion (Replica's exchange, Memory's sweep): a one-time due row
+/// with its reason and the count of tries of the work it retries (step 2, 4.2: "a retry is a due
+/// row"; no private timer anywhere, DESIGN.md 4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    /// Why the work is tried again (a word of the notion that asked).
+    pub reason: Name,
+    /// How many tries of the work have failed so far; the back-off counts from it.
+    pub tries: u32,
+}
+
+/// What the Gate hands in about this copy of the vault (seam 11; step 3 1.13, RP-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThisCopy {
+    /// The storage id of this copy. A restored image lands under a new one (ARCH-0086 1.6,
+    /// "Restore": "without this machine's old id").
+    pub id: Id,
+    /// Whether this copy has joined a live machine (Replica's answer).
+    pub joined: bool,
+}
+
+/// What the Gate hands in to an arming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arming {
+    /// The recording clock, read by the Gate inside the write.
+    pub now: Moment,
+    /// Where the firing's act is judged: the place of what the job is about (TRIAL[schedule-9]).
+    pub place: Place,
+    /// The copy that arms the row ([`ThisCopy::id`]).
+    pub this_copy: Id,
+    /// The armer, when a person or a pack arms under its Grant; `None` for the core.
+    pub armed_by: Option<ArmedBy>,
+}
+
+/// One armed job, as stored. Every field a move needs is a copy taken at arming, so that firing
+/// reads no Setting and no declaration (ARCH-0086 1.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueRow {
+    pub(crate) job: Name,
+    pub(crate) subject: Option<Id>,
+    /// A copy of the trigger it was armed with.
+    pub(crate) trigger: Trigger,
+    /// A copy of the lapse window in force at arming; `None`: it never lapses.
+    pub(crate) lapse_after_ms: Option<u64>,
+    pub(crate) backoff: Backoff,
+    pub(crate) wakes_stopped_vault: bool,
+    /// The occurrence the next run serves. A retry, a stop at the budget or a run now never moves
+    /// it, so the trigger's grid never moves.
+    pub(crate) next_due: Moment,
+    /// While set, the due time in place of `next_due`: after a failure, or a stop at the budget.
+    pub(crate) resume_at: Option<Moment>,
+    /// "Ask for a run now": due from then.
+    pub(crate) requested_at: Option<Moment>,
+    /// The start marker (step 3 1.12, the row "start").
+    pub(crate) started_at: Option<Moment>,
+    /// When its last run ended.
+    pub(crate) finished_at: Option<Moment>,
+    /// Failures in a row (SC-9).
+    pub(crate) failures: u32,
+    /// Where a run that stopped at its budget goes on from.
+    pub(crate) cursor: Option<Vec<u8>>,
+    pub(crate) armed_by: Option<ArmedBy>,
+    /// The copy that armed it. TRIAL[schedule-3]: a row armed on another copy can only have come with an image (it never travels).
+    pub(crate) armed_on: Id,
+    pub(crate) retry: Option<Retry>,
+    /// The notice of a refused firing was owed once already (CHOICE C35); cleared by a firing that runs.
+    pub(crate) refusal_noticed: bool,
+}
+
+impl DueRow {
+    /// A new arming with `trigger` at `arming.now`: due at its first occurrence.
+    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming) -> DueRow {
+        let next_due = trigger.first_due(arming.now);
+        DueRow {
+            job: key.job.clone(),
+            subject: key.subject,
+            trigger,
+            lapse_after_ms,
+            backoff: job.backoff,
+            wakes_stopped_vault: job.wakes_stopped_vault,
+            next_due,
+            resume_at: None,
+            requested_at: None,
+            started_at: None,
+            finished_at: None,
+            failures: 0,
+            cursor: None,
+            armed_by: arming.armed_by,
+            armed_on: arming.this_copy,
+            retry: None,
+            refusal_noticed: false,
+        }
+    }
+
+    /// The row armed again with a new trigger or a new window, or `None` when nothing changes.
+    /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
+    /// not two. A changed trigger is due at its first occurrence after the last run, so that a
+    /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
+    /// TRIAL[schedule-5]: the design does not say where a job armed again counts from; built: from its last run.
+    pub(crate) fn armed_again(&self, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, now: Moment) -> Option<DueRow> {
+        let same = self.trigger == trigger
+            && self.lapse_after_ms == lapse_after_ms
+            && self.backoff == job.backoff
+            && self.wakes_stopped_vault == job.wakes_stopped_vault;
+        if same {
+            return None;
+        }
+        let mut row = self.clone();
+        row.lapse_after_ms = lapse_after_ms;
+        row.backoff = job.backoff;
+        row.wakes_stopped_vault = job.wakes_stopped_vault;
+        if self.trigger != trigger {
+            row.next_due = match self.finished_at {
+                Some(last) => trigger.first_due_after_run(last),
+                None => trigger.first_due(now),
+            };
+            row.trigger = trigger;
+            if row.started_at.is_none() {
+                row.failures = 0;
+                row.resume_at = None;
+            }
+        }
+        Some(row)
+    }
+
+    pub fn key(&self) -> DueKey {
+        DueKey::new(self.job.clone(), self.subject)
+    }
+
+    /// When it is due: its occurrence, or a resumed run's time while one is owed, or a run asked
+    /// for now when that is earlier. This is the time of its entry in the due index.
+    pub fn due_at(&self) -> Moment {
+        let due = self.resume_at.unwrap_or(self.next_due);
+        self.requested_at.map_or(due, |requested| requested.min(due))
+    }
+
+    pub fn trigger(&self) -> &Trigger {
+        &self.trigger
+    }
+    pub fn next_due(&self) -> Moment {
+        self.next_due
+    }
+    pub fn started_at(&self) -> Option<Moment> {
+        self.started_at
+    }
+    pub fn finished_at(&self) -> Option<Moment> {
+        self.finished_at
+    }
+    pub fn failures(&self) -> u32 {
+        self.failures
+    }
+    pub fn cursor(&self) -> Option<&[u8]> {
+        self.cursor.as_deref()
+    }
+    pub fn armed_by(&self) -> Option<ArmedBy> {
+        self.armed_by
+    }
+    pub fn armed_on(&self) -> Id {
+        self.armed_on
+    }
+    pub fn retry(&self) -> Option<&Retry> {
+        self.retry.as_ref()
+    }
+    pub fn wakes_stopped_vault(&self) -> bool {
+        self.wakes_stopped_vault
+    }
+
+    /// True when this row came with a restored image (it was armed on another copy).
+    pub fn came_with_image(&self, copy: &ThisCopy) -> bool {
+        self.armed_on != copy.id
+    }
+
+    /// SC-5: on a copy that has not joined, nothing that came with the image is started.
+    pub fn may_start_on(&self, copy: &ThisCopy) -> bool {
+        copy.joined || !self.came_with_image(copy)
+    }
+
+    /// True when the occurrence is later than its job allows. A run an owner asked for is never
+    /// dropped as late.
+    pub fn past_its_window(&self, now: Moment) -> bool {
+        self.requested_at.is_none()
+            && self.lapse_after_ms.is_some_and(|window| now.0.saturating_sub(self.due_at().0) > window)
+    }
+
+    /// The moment a move counts from: never earlier than a start or an end already written, so a
+    /// clock set back makes nothing fire again (SC-8). The recording clock's own floor is the Gate's.
+    // CHOICE[C55]: scheduled work never fires early, and setting the clock back never fires it again.
+    pub(crate) fn floor(&self, now: Moment) -> Moment {
+        now.max(self.started_at.unwrap_or_default()).max(self.finished_at.unwrap_or_default())
+    }
+
+    /// The occurrence after the one this row serves, once that one ran or was dropped at `now`:
+    /// the same one while it is still ahead, else the grid's first after `now` (lifted from the
+    /// engine's `next_occurrence`, `crates/oneiron/src/schedule/run.rs`).
+    pub(crate) fn next_occurrence(&self, now: Moment) -> Option<Moment> {
+        if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now) }
+    }
+
+    /// The count the back-off doubles from: the tries of a retry, else the failures in a row.
+    pub(crate) fn backoff_count(&self) -> u32 {
+        self.retry.as_ref().map_or(self.failures, |retry| retry.tries)
+    }
+
+    /// One more failure: counted, and due later by the back-off (SC-9).
+    pub(crate) fn failed_once(&mut self, floor: Moment) {
+        self.started_at = None;
+        self.requested_at = None;
+        self.failures = self.failures.saturating_add(1);
+        if let Some(retry) = &mut self.retry {
+            retry.tries = retry.tries.saturating_add(1);
+        }
+        let wait = self.backoff.delay(self.backoff_count(), &self.trigger);
+        self.resume_at = Some(Moment(floor.0.saturating_add(wait)));
+    }
+
+    /// The row after an owner's restore lands at `now`, or `None` when it stands as it is (SC-4):
+    /// a repeating job is next due after now with its marker, failures and cursor cleared; a
+    /// one-time deadline stands.
+    pub(crate) fn rebased(&self, now: Moment) -> Option<DueRow> {
+        if self.trigger.is_once() {
+            return None;
+        }
+        let next_due = self.next_occurrence(now)?;
+        let clean = next_due == self.next_due
+            && self.started_at.is_none()
+            && self.resume_at.is_none()
+            && self.requested_at.is_none()
+            && self.cursor.is_none()
+            && self.failures == 0;
+        if clean {
+            return None;
+        }
+        let mut row = self.clone();
+        row.next_due = next_due;
+        row.started_at = None;
+        row.resume_at = None;
+        row.requested_at = None;
+        row.cursor = None;
+        row.failures = 0;
+        Some(row)
+    }
+}
+
+/// The state of a due row at `now`, read from its times (step 3 1.12: "Its state is read from its
+/// times").
+pub fn state_of(row: Option<&DueRow>, now: Moment) -> State {
+    match row {
+        None => State::Absent,
+        Some(row) if row.started_at.is_some() => State::Started,
+        Some(row) if row.due_at() <= now => State::Due,
+        Some(_) => State::Armed,
+    }
+}
+
+/// A due row as read from a view, with the stored row it came from (its place and version).
+pub(crate) struct Found {
+    pub(crate) stored: Row,
+    pub(crate) due: DueRow,
+}
+
+impl Found {
+    pub(crate) fn read(stored: Row) -> Result<Found, Refusal> {
+        let due = stored
+            .read::<DueRow>()
+            .ok_or_else(|| Refusal::new(words::UNREADABLE_ROW, "a due row could not be read"))?;
+        Ok(Found { stored, due })
+    }
+
+    /// The state at `now`, and that `by` may lead from it to `to` (step 3 1.12).
+    pub(crate) fn go(&self, now: Moment, by: Move, to: State) -> Result<State, Refusal> {
+        DUE_ROW_LIFE.go(state_of(Some(&self.due), now), by, to)
+    }
+}
+
+pub(crate) fn find(view: &dyn View, key: &DueKey) -> Result<Option<Found>, Refusal> {
+    match view.get(&key.row_key()) {
+        None => Ok(None),
+        Some(stored) => Found::read(stored).map(Some),
+    }
+}
+
+pub(crate) fn find_armed(view: &dyn View, key: &DueKey) -> Result<Found, Refusal> {
+    find(view, key)?.ok_or_else(|| Refusal::new(words::NOT_ARMED, format!("no due row for {}", key.job)))
+}
+
+pub(crate) fn index_draft(key: RowKey, place: Place) -> Draft {
+    Draft::of(key, KIND_DUE_INDEX, place, &())
+}
+
+/// The batch that writes `new` in place of `prior` under `key`, and moves its entry in the due
+/// index with it: one batch, which the Gate applies whole (SC-1). It expects the prior row to be
+/// exactly as read, so that two moves made from one moment cannot both land.
+pub(crate) fn write(prior: Option<&Found>, key: &DueKey, new: Option<&DueRow>, place: Place) -> Batch {
+    let mut batch = Batch::new().expect(
+        key.row_key(),
+        prior.map_or(Expected::Absent, |found| Expected::Version(found.stored.version())),
+    );
+    let old_at = prior.map(|found| found.due.due_at());
+    let new_at = new.map(DueRow::due_at);
+    if let Some(old_at) = old_at
+        && new_at != Some(old_at)
+    {
+        batch = batch.delete(key.index_key(old_at));
+    }
+    match new {
+        Some(row) => {
+            batch = batch.put(Draft::of(key.row_key(), KIND_DUE, place, row));
+            if old_at != Some(row.due_at()) {
+                batch = batch.put(index_draft(key.index_key(row.due_at()), place));
+            }
+        }
+        None => batch = batch.delete(key.row_key()),
+    }
+    batch
+}

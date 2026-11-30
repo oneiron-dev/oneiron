@@ -1,0 +1,270 @@
+//! The checks one declaration must pass alone (DESIGN.md 4.2 and 4.4; step 2, 5.2). The checks
+//! that need the other declarations of a build (a name declared by two packs, a reference that
+//! does not resolve) are in `build`.
+
+use crate::declaration::{Access, BodyForm, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
+use crate::{CORE, CORE_PREFIXES, words};
+use core_register::{Name, Refusal};
+use std::collections::BTreeSet;
+
+/// The prefixes a declaration's names must sit under: the pack's own name; for the core's own
+/// declaration, the names of the notions.
+pub fn own_prefixes(decl: &Declaration) -> Vec<Name> {
+    if decl.name == CORE { CORE_PREFIXES.to_vec() } else { vec![decl.name.clone()] }
+}
+
+/// True when the name is a core notion's, or `core`: no pack may take it.
+pub fn is_reserved(name: &Name) -> bool {
+    name == &CORE || CORE_PREFIXES.iter().any(|p| name.is_under(p) || p.is_under(name))
+}
+
+fn under_own(prefixes: &[Name], name: &Name) -> bool {
+    prefixes.iter().any(|p| name.is_under(p))
+}
+
+/// Checks one declaration (the brief's item 2):
+/// - every name it declares sits under the pack's own name;
+/// - nothing is declared twice inside it;
+/// - a default that refuses work names its carrier (Setting's check, which also checks the key
+///   holds together), and every job holds together (Schedule's check);
+/// - a verb that can make money leave says how the amount is quoted, and only such a verb does;
+/// - the pack declares itself out of no guarded effect: a write names the effects it reaches;
+/// - a hook returns only outcomes its phase allows, and a pack with no body declares nothing to run.
+///
+/// A verb that names no way to be undone is not refused: it holds on silence, and the table of
+/// verbs carries that as data (`VerbEntry::holds_on_silence`).
+pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
+    let prefixes = own_prefixes(decl);
+    let pack = &decl.name;
+    let not_own = |sort: &str, name: &Name| {
+        Err(Refusal::new(words::NOT_UNDER_OWN_NAME, format!("the pack {pack} declares the {sort} {name}, which is not under its own name")))
+    };
+    let mut seen = Seen::new(pack);
+
+    for kind in &decl.kinds {
+        if !under_own(&prefixes, &kind.name) {
+            return not_own("kind", &kind.name);
+        }
+        // TRIAL[pack-6]: a pack's record, claim or entity lives in Memory's table for its shape (memory-2), so its table may be one of Memory's.
+        if !under_own(&prefixes, &kind.table) && !MEMORY_SHAPE_TABLES.contains(&kind.table) {
+            return not_own("table", &kind.table);
+        }
+        seen.once("kind", &kind.name)?;
+    }
+    for verb in &decl.verbs {
+        if !under_own(&prefixes, &verb.name) {
+            return not_own("verb", &verb.name);
+        }
+        seen.once("verb", &verb.name)?;
+        // A pack's verb is guarded by a power of its own: a power named by someone else could be
+        // held by people whose Grant never showed this pack.
+        // TRIAL[pack-12]: the design says only "the power it needs"; built: a pack's verb needs a power under the pack's own name.
+        if !under_own(&prefixes, &verb.power) {
+            return not_own("power", &verb.power);
+        }
+        seen.once_in_list(&verb.name, "effect it reaches", &verb.effects)?;
+        let mut losses = Vec::new();
+        for l in &verb.losses {
+            if losses.contains(l) {
+                return Err(seen.twice(&format!("loss {l:?} of the verb {}", verb.name)));
+            }
+            losses.push(*l);
+        }
+        match (verb.can_make_money_leave(), &verb.money) {
+            (true, None) => {
+                return Err(Refusal::new(
+                    words::MONEY_WITHOUT_QUOTE,
+                    format!("the verb {} can make money leave and says neither how the amount is quoted nor which line pays", verb.name),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(Refusal::new(
+                    words::MONEY_WITHOUT_QUOTE,
+                    format!("the verb {} quotes an amount but does not say it can make money leave", verb.name),
+                ));
+            }
+            _ => {}
+        }
+        // DESIGN.md 4.4 and A34: a pack declares itself out of no guarded act. A write that names
+        // no effect would meet no guarded row bound to an effect (DESIGN.md 3.7).
+        if let Access::Write { .. } = &verb.access {
+            if verb.effects.is_empty() {
+                return Err(Refusal::new(
+                    words::WRITE_WITHOUT_EFFECT,
+                    format!("the write {} names no effect it can reach, so no guarded act would be met", verb.name),
+                ));
+            }
+        }
+    }
+    for effect in &decl.effects {
+        if !under_own(&prefixes, &effect.name) {
+            return not_own("effect", &effect.name);
+        }
+        seen.once("effect", &effect.name)?;
+    }
+    for key in &decl.keys {
+        if !under_own(&prefixes, &key.name) {
+            return not_own("setting key", &key.name);
+        }
+        seen.once("setting key", &key.name)?;
+        // CHOICE[C21]: a default that refuses work names its carrier (DESIGN.md 3.8 and part 5; Setting's own check).
+        key.check()?;
+    }
+    for value in &decl.values {
+        if !under_own(&prefixes, &value.key) {
+            return not_own("value for the key", &value.key);
+        }
+        seen.once("value for the key", &value.key)?;
+    }
+    for job in &decl.jobs {
+        if !under_own(&prefixes, &job.name) {
+            return not_own("job", &job.name);
+        }
+        seen.once("job", &job.name)?;
+        job.check()?;
+    }
+    for hook in &decl.hooks {
+        if !under_own(&prefixes, &hook.name) {
+            return not_own("hook", &hook.name);
+        }
+        seen.once("hook", &hook.name)?;
+        check_hook(decl, &prefixes, hook)?;
+    }
+    for port in &decl.ports_offered {
+        if !under_own(&prefixes, &port.name) {
+            return not_own("port", &port.name);
+        }
+        seen.once("port", &port.name)?;
+    }
+    seen.once_in_list(pack, "port it fills", &decl.ports_filled)?;
+    seen.once_in_list(pack, "kind it hears", &decl.hears)?;
+    for p in &decl.words.purposes {
+        if !under_own(&prefixes, p) {
+            return not_own("purpose", p);
+        }
+        seen.once("purpose", p)?;
+    }
+    // The receipt words and the error words are one sort: words a receipt or a refusal ends in.
+    for w in decl.words.receipt_words.iter().chain(&decl.words.error_words) {
+        if !under_own(&prefixes, w) {
+            return not_own("word", w);
+        }
+        seen.once("word", w)?;
+    }
+    for preset in &decl.words.role_presets {
+        seen.once("role preset for", &preset.role)?;
+        seen.once_in_list(&preset.role, "power of the preset", &preset.powers)?;
+        for p in &preset.powers {
+            if !under_own(&prefixes, p) {
+                return not_own("power of a role preset", p);
+            }
+        }
+    }
+    for file in &decl.files {
+        check_path(pack, &file.path)?;
+        if !seen.paths.insert(file.path.clone()) {
+            return Err(seen.twice(&format!("file {}", file.path)));
+        }
+    }
+    let mut shapes = BTreeSet::new();
+    for s in &decl.requests.shapes {
+        if !shapes.insert((s.host.to_ascii_lowercase(), s.method.to_ascii_uppercase(), s.path.clone())) {
+            return Err(seen.twice(&format!("request shape {} {}{}", s.method, s.host, s.path)));
+        }
+    }
+    // DESIGN.md 4.1: "A body: the code behind its verbs, jobs and hooks. A pack may have none."
+    if decl.body == BodyForm::None && (!decl.verbs.is_empty() || !decl.jobs.is_empty() || !decl.hooks.is_empty()) {
+        return Err(Refusal::new(
+            words::NOTHING_RUNS_IT,
+            format!("the pack {pack} has no body and declares verbs, jobs or hooks that nothing would run"),
+        ));
+    }
+    Ok(())
+}
+
+/// Memory's tables for its shapes, where a pack's records, claims and entities live (memory-2).
+const MEMORY_SHAPE_TABLES: &[Name] = &[
+    core_memory::shapes::TABLE_RECORD,
+    core_memory::shapes::TABLE_CLAIM,
+    core_memory::TABLE_ENTITY,
+];
+
+fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::HookDecl) -> Result<(), Refusal> {
+    let phase = hook.at.phase();
+    let bad = |why: String| Err(Refusal::new(words::HOOK_OUTCOME_NOT_ALLOWED, format!("the hook {}: {why}", hook.name)));
+    if hook.outcomes.is_empty() {
+        return bad("it may return no outcome".into());
+    }
+    let mut kinds = Vec::new();
+    for o in &hook.outcomes {
+        if kinds.contains(o) {
+            return Err(Seen::new(&decl.name).twice(&format!("outcome {o:?} of the hook {}", hook.name)));
+        }
+        kinds.push(*o);
+        if !o.allowed_in(phase) {
+            return bad(format!("{o:?} is not an outcome {phase:?} a verb"));
+        }
+    }
+    // ARCH-0080 section 5: "a host.compact pre-hook may not Skip, because a skipped compaction
+    // overflows the next turn".
+    if let HookAt::Host { moment: HostMoment::Compact, phase: Phase::Before } = hook.at {
+        if hook.outcomes.contains(&OutcomeKind::Skip) {
+            return bad("a hook before a compaction may not skip it".into());
+        }
+    }
+    if let HookAt::Before(s) | HookAt::After(s) = &hook.at {
+        if s.verbs.is_empty() {
+            return bad("it binds to no verb".into());
+        }
+        // Step 2, D5: a hook before the core's set verb is bound to the pack's OWN keys.
+        for key in &s.keys {
+            if !under_own(prefixes, key) {
+                return Err(Refusal::new(
+                    words::NOT_UNDER_OWN_NAME,
+                    format!("the hook {} is bound to the key {}, which is not the pack's own", hook.name, key),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A file's path is relative, has no empty, `.` or `..` part, and no backslash.
+fn check_path(pack: &Name, path: &str) -> Result<(), Refusal> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..");
+    if bad {
+        return Err(Refusal::new(words::FILE_PATH, format!("the pack {pack} declares a file at {path:?}, which is not a plain relative path")));
+    }
+    Ok(())
+}
+
+/// Names seen inside one declaration, by sort.
+struct Seen<'a> {
+    pack: &'a Name,
+    names: BTreeSet<(String, Name)>,
+    paths: BTreeSet<String>,
+}
+
+impl<'a> Seen<'a> {
+    fn new(pack: &'a Name) -> Seen<'a> {
+        Seen { pack, names: BTreeSet::new(), paths: BTreeSet::new() }
+    }
+    fn twice(&self, what: &str) -> Refusal {
+        Refusal::new(words::DECLARED_TWICE, format!("the pack {} declares the {what} twice", self.pack))
+    }
+    fn once(&mut self, sort: &str, name: &Name) -> Result<(), Refusal> {
+        if self.names.insert((sort.to_string(), name.clone())) { Ok(()) } else { Err(self.twice(&format!("{sort} {name}"))) }
+    }
+    fn once_in_list(&self, of: &Name, sort: &str, list: &[Name]) -> Result<(), Refusal> {
+        let mut seen = BTreeSet::new();
+        for n in list {
+            if !seen.insert(n) {
+                return Err(self.twice(&format!("{sort} {n} (in {of})")));
+            }
+        }
+        Ok(())
+    }
+}

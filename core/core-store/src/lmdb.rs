@@ -1,0 +1,286 @@
+//! The second engine on disk, with the feature `lmdb`: LMDB through `heed` 0.20, behind the same
+//! private trait as the journal, to show that the door hides the engine.
+//!
+//! The folder holds the same writer lock, format stamp (with this engine's own line) and large
+//! bytes as the journal's (`crate::files`). In place of the journal and the image files it holds
+//! one LMDB environment, `oneiron.lmdb/`, with two databases:
+//! - `records`: the record's number (u64, big-endian, so key order is commit order) to the
+//!   record sealed with the file key under that number, as in the journal;
+//! - `meta`: `head` to the log head sealed as piece 0 (it proves the key and names the image);
+//!   `image` to the image sealed under its generation's number.
+//!
+//! A commit is one LMDB write transaction, durable when it commits (LMDB flushes on commit). A
+//! compaction is one write transaction too: the new image, the new head and the removal of every
+//! record before it land together or not at all, so LMDB needs no switch by rename.
+//!
+//! What a caller can notice against the journal (NOTES.md, "Second pass"): a record is landed
+//! only once its transaction committed (the journal's "written, not flushed" already counts as
+//! landed after a restart of the process); the map has a fixed size, and a commit past it is
+//! refused with `store.io` while the store goes on; the file does not shrink after a compaction
+//! (LMDB keeps the freed pages for reuse).
+
+use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
+use crate::files::{BlobFiles, WriterLock, check_format_stamp, check_stamp_text, io};
+use crate::{BlobHash, words};
+use core_register::Refusal;
+use core_secret::FileKey;
+use heed::types::Bytes;
+use heed::{Database, Env, EnvOpenOptions, MdbError};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// This engine's line of the format stamp (ST-4): a journal store is refused by it, and the other
+/// way round. Version 2: the records of version 1 replay to another feed (store-20).
+pub(crate) const ENGINE_FORMAT: &str = "core-store lmdb 3";
+pub(crate) const LMDB_FOLDER: &str = "oneiron.lmdb";
+/// The size of the map: the most the environment can hold (1 GiB; the file grows only as pages
+/// are used).
+pub(crate) const MAP_SIZE: usize = 1 << 30;
+const HEAD_KEY: &[u8] = b"head";
+const IMAGE_KEY: &[u8] = b"image";
+
+fn lmdb(what: &str, e: heed::Error) -> Refusal {
+    match e {
+        heed::Error::Io(e) => io(what, e),
+        heed::Error::Mdb(MdbError::MapFull) => {
+            Refusal::new(words::IO, format!("could not {what}: the LMDB map of {MAP_SIZE} bytes is full"))
+        }
+        other => Refusal::new(words::IO, format!("could not {what}: {other}")),
+    }
+}
+
+fn damaged(why: impl Into<String>) -> Refusal {
+    Refusal::new(words::DAMAGED, why.into())
+}
+
+/// Opens the environment: the one place of this crate that needs `unsafe`.
+// TRIAL[store-17]: heed 0.20 opens an environment only inside `unsafe` (a memory map whose file another writer could change); the builders' rule says no unsafe.
+#[allow(unsafe_code)]
+pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
+    let mut options = EnvOpenOptions::new();
+    options.map_size(MAP_SIZE).max_dbs(2);
+    // SAFETY: heed's condition is that no one changes the map's file under it. The writer lock
+    // of the folder is held for the whole life of this environment (the engine closes the
+    // environment, `OwnedEnv`, before the lock goes), so no other open store maps it to write;
+    // LMDB's own lock file orders its readers; and heed gives a second open of one path in this
+    // process the same environment.
+    unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))
+}
+
+/// The environment of one open store, closed when this is dropped.
+///
+/// heed 0.20 keeps a clone of every environment it opened in a table of the process and closes
+/// one only after `Env::prepare_for_closing`. Without that call an environment outlives its
+/// store for the life of the process: its files stay open and mapped, it keeps one of the
+/// process's 1,024 thread keys (LMDB's open fails with EAGAIN at the 1,024th store), and a
+/// folder erased and made again is opened to the cached environment of the deleted files, so
+/// the erased rows come back (the pilot's finding PF-2, third pass).
+pub(crate) struct OwnedEnv(pub(crate) Env);
+
+impl Drop for OwnedEnv {
+    fn drop(&mut self) {
+        // Takes heed's clone out of its table; the clone in this value, dropped right after
+        // this body, is then the last one, and its drop closes the environment.
+        let _closing = self.0.clone().prepare_for_closing();
+    }
+}
+
+impl std::ops::Deref for OwnedEnv {
+    type Target = Env;
+    fn deref(&self) -> &Env {
+        &self.0
+    }
+}
+
+// TRIAL[store-19]: sealing with the file key fits LMDB only as sealed values under plain record numbers; rows as LMDB keys would be plain on disk or lose their order, and FileKey binds only a u64.
+pub(crate) struct LmdbEngine {
+    /// Declared first, so dropped first: the environment is closed before the writer lock goes.
+    env: OwnedEnv,
+    records: Database<Bytes, Bytes>,
+    meta: Database<Bytes, Bytes>,
+    key: Arc<FileKey>,
+    head: Mutex<LogHead>,
+    log_bytes: AtomicU64,
+    blobs: BlobFiles,
+    seam: Seam,
+    _lock: WriterLock,
+}
+
+impl LmdbEngine {
+    /// Opens (or makes) the store in `folder`. Gives the engine, the image and the plain bytes
+    /// of every record after it, in order, for the door to apply again.
+    pub fn open(folder: &Path, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
+        check_stamp_text(format_stamp)?;
+        fs::create_dir_all(folder).map_err(|e| io("make the store's folder", e))?;
+        let lock = WriterLock::take(folder)?;
+        let env_path = folder.join(LMDB_FOLDER);
+        let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
+        check_format_stamp(folder, ENGINE_FORMAT, format_stamp, has_data)?;
+        fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
+        // Owned from here: every refusal below closes it again.
+        let env = OwnedEnv(open_env(&env_path)?);
+
+        let mut txn = env.write_txn().map_err(|e| lmdb("begin a transaction", e))?;
+        let records: Database<Bytes, Bytes> =
+            env.create_database(&mut txn, Some("records")).map_err(|e| lmdb("open the records", e))?;
+        let meta: Database<Bytes, Bytes> = env.create_database(&mut txn, Some("meta")).map_err(|e| lmdb("open the head", e))?;
+        let sealed_head = meta.get(&txn, HEAD_KEY).map_err(|e| lmdb("read the head", e))?.map(<[u8]>::to_vec);
+        let head = match sealed_head {
+            Some(sealed) => {
+                let plain = key
+                    .open(0, &sealed)
+                    .ok_or_else(|| Refusal::new(words::KEY_MISMATCH, "the key handed in does not open this store's files"))?;
+                LogHead::read(&plain).ok_or_else(|| damaged("the head of the LMDB log cannot be read"))?
+            }
+            None => {
+                let empty = records.len(&txn).map_err(|e| lmdb("count the records", e))? == 0
+                    && meta.get(&txn, IMAGE_KEY).map_err(|e| lmdb("look for the image", e))?.is_none();
+                if !empty {
+                    return Err(damaged("the LMDB store has records and no head"));
+                }
+                let head = LogHead::first();
+                meta.put(&mut txn, HEAD_KEY, &key.seal(0, &head.plain())).map_err(|e| lmdb("write the head", e))?;
+                head
+            }
+        };
+        let image = match head.image {
+            None => None,
+            Some(hash) => {
+                let generation = head.generation;
+                let sealed = meta
+                    .get(&txn, IMAGE_KEY)
+                    .map_err(|e| lmdb("read the image", e))?
+                    .ok_or_else(|| damaged(format!("the image {generation} that the log follows is missing")))?;
+                if core_fingerprint::file_hash(sealed) != hash {
+                    return Err(damaged(format!("the image {generation} is not the one the head names")));
+                }
+                Some(
+                    key.open(image_piece(generation), sealed)
+                        .ok_or_else(|| damaged(format!("the image {generation} does not open under its own number")))?,
+                )
+            }
+        };
+        let mut plain_records = Vec::new();
+        let mut log_bytes = 0u64;
+        for (i, item) in records.iter(&txn).map_err(|e| lmdb("read the records", e))?.enumerate() {
+            let (number_bytes, sealed) = item.map_err(|e| lmdb("read a record", e))?;
+            let number = head.first_record + i as u64;
+            if number_bytes != number.to_be_bytes() {
+                return Err(damaged(format!("record {number} of the LMDB log is missing or out of place")));
+            }
+            let plain = key
+                .open(number, sealed)
+                .ok_or_else(|| damaged(format!("record {number} of the LMDB log does not open under its own number")))?;
+            log_bytes += sealed.len() as u64;
+            plain_records.push(plain);
+        }
+        txn.commit().map_err(|e| lmdb("finish the open", e))?;
+        let blobs = BlobFiles::open(folder, key.clone())?;
+        let engine = LmdbEngine {
+            env,
+            records,
+            meta,
+            key,
+            head: Mutex::new(head),
+            log_bytes: AtomicU64::new(log_bytes),
+            blobs,
+            seam: Seam::new(),
+            _lock: lock,
+        };
+        Ok((engine, Opened { image, first_record: head.first_record, records: plain_records }))
+    }
+}
+
+impl Engine for LmdbEngine {
+    fn append(&self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        let sealed = self.key.seal(number, plain);
+        self.seam.reached(CommitStep::Sealed)?;
+        // Every early return below drops the transaction uncommitted: LMDB keeps the store as
+        // it was, and (unlike the journal) nothing partial is left to cut away.
+        let mut txn = self.env.write_txn().map_err(|e| lmdb("begin a commit", e))?;
+        self.records.put(&mut txn, &number.to_be_bytes()[..], &sealed).map_err(|e| lmdb("write a record", e))?;
+        self.seam.reached(CommitStep::PartWritten)?;
+        self.seam.reached(CommitStep::Written)?;
+        if let Err(e) = txn.commit() {
+            // A failed flush leaves the disk in doubt: stop until the store is opened again.
+            self.seam.stop();
+            return Err(lmdb("commit a record", e));
+        }
+        self.log_bytes.fetch_add(sealed.len() as u64, Ordering::SeqCst);
+        self.seam.reached(CommitStep::Synced)
+    }
+
+    fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        let old = *hold(&self.head);
+        let generation = old.generation + 1;
+        let sealed = self.key.seal(image_piece(generation), image);
+        let head = LogHead { generation, first_record, image: Some(core_fingerprint::file_hash(&sealed)) };
+        let sealed_head = self.key.seal(0, &head.plain());
+        self.seam.reached(CompactionStep::ImageSealed)?;
+        // One transaction for the whole switch; a step that stops drops it uncommitted.
+        let mut txn = self.env.write_txn().map_err(|e| lmdb("begin a compaction", e))?;
+        self.meta.put(&mut txn, IMAGE_KEY, &sealed).map_err(|e| lmdb("write the image", e))?;
+        self.seam.reached(CompactionStep::ImagePartWritten)?;
+        self.seam.reached(CompactionStep::ImageWritten)?;
+        self.seam.reached(CompactionStep::ImageInPlace)?;
+        self.records.clear(&mut txn).map_err(|e| lmdb("drop the records before the image", e))?;
+        self.meta.put(&mut txn, HEAD_KEY, &sealed_head).map_err(|e| lmdb("write the head", e))?;
+        self.seam.reached(CompactionStep::LogWritten)?;
+        if let Err(e) = txn.commit() {
+            self.seam.stop();
+            return Err(lmdb("commit the compaction", e));
+        }
+        *hold(&self.head) = head;
+        self.log_bytes.store(0, Ordering::SeqCst);
+        self.seam.reached(CompactionStep::LogInPlace)?;
+        // The old image was replaced inside the same transaction: nothing is left to remove.
+        self.seam.reached(CompactionStep::OldImageRemoved)
+    }
+
+    fn log_bytes(&self) -> u64 {
+        self.log_bytes.load(Ordering::SeqCst)
+    }
+
+    fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
+        self.seam.alive()?;
+        self.blobs.stage(hash, plain)
+    }
+
+    fn has_blob(&self, hash: &BlobHash) -> bool {
+        self.blobs.has(hash)
+    }
+
+    fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        self.blobs.read(hash)
+    }
+
+    fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal> {
+        self.blobs.remove(hash)
+    }
+
+    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
+        self.blobs.sweep(in_use)
+    }
+
+    fn seam(&self) -> &Seam {
+        &self.seam
+    }
+
+    fn blob_files(&self) -> Result<Vec<BlobHash>, Refusal> {
+        self.blobs.list()
+    }
+
+    fn facts(&self) -> EngineFacts {
+        // The file's length less the pages LMDB's trees use: its free pages (and the two meta
+        // pages), which keep the sealed records and images they held until they are reused.
+        let free = match (self.env.real_disk_size(), self.env.non_free_pages_size()) {
+            (Ok(file), Ok(used)) => file.saturating_sub(used),
+            _ => 0,
+        };
+        EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, free_page_bytes: Some(free) }
+    }
+}

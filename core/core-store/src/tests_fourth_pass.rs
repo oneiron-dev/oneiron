@@ -1,0 +1,442 @@
+//! Tests of the fourth pass: the witness of a commit (store-15 with Secret's second pass), a
+//! blob's use that names its row (store-10, replica-28), and the old carriers of erased bytes
+//! with the scrub (memory-19).
+
+use crate::tests::*;
+use crate::tests_second_pass::lend::{VALUE, kept, lend_batch, opened};
+use crate::*;
+use core_fingerprint::Id;
+use core_secret::custody::{CommitProof, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, finish_erase, hand_over, prepare_erase};
+use core_secret::{CommitWitness, FileKey, Keystore};
+use std::path::Path;
+use std::sync::Arc;
+
+/// A store on each engine: in memory, then each engine on disk (in its own folder).
+fn each_engine(mut test: impl FnMut(&str, Store, WriteHandle)) {
+    let (s, w) = Store::open_in_memory();
+    test("memory", s, w);
+    let fk = Arc::new(FileKey::generate());
+    for d in disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, w) = d.open(dir.path(), &fk);
+        test(d.name, s, w);
+    }
+}
+
+fn store_name(s: &str) -> Id {
+    Id::of(P, &[b"store name", s.as_bytes()])
+}
+
+/// The batch of an erase's first phase: the record reading "erased" and every lend it ended.
+fn erase_batch(closed: &core_secret::custody::Closed) -> Batch {
+    let mut b = Batch::new().put(Draft::of(RowKey::by_id(TABLE_CUSTODY, closed.record.id.0), KIND_CUSTODY_RECORD, place(), &closed.record));
+    for l in &closed.ended {
+        b = b.put(Draft::of(RowKey::by_id(TABLE_LEND, l.id.0), KIND_LEND, place(), l));
+    }
+    b
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 1: the witness of a commit.
+
+#[test]
+fn se_7_store_15_a_witnessed_proof_hands_over_a_lend_and_finishes_an_erase_on_each_engine() {
+    each_engine(|engine, _store, mut w| {
+        let mut ks = Keystore::in_memory();
+        let witness_key = ks.commit_witness_key(store_name("a")).unwrap();
+        w.take_witness_key(witness_key);
+        assert_eq!(w.witnessed_store(), Some(store_name("a")));
+        let o = opened(&kept(&mut ks));
+
+        let proof = w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
+        let w_of = proof.witness().expect("a handle with the key witnesses its proofs");
+        assert_eq!((w_of.store(), w_of.seq()), (store_name("a"), proof.seq()), "{engine}");
+        let lent = hand_over(&ks, &o.record, o.pending, &proof).unwrap();
+        assert_eq!(lent.expose(), VALUE.as_bytes(), "{engine}");
+
+        // The two-phase erase: its first phase commits, its second goes through on that proof.
+        let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
+        let erased = w.apply_proved(Change::from_batch(erase_batch(&prepared.closed), &stamp())).unwrap();
+        let retired = finish_erase(&mut ks, prepared.ticket, &erased).unwrap();
+        assert_eq!(retired.retired, 1, "{engine}");
+    });
+}
+
+#[test]
+fn se_7_store_15_a_proof_from_another_store_with_the_same_rows_is_refused() {
+    each_engine(|engine, _store, mut w| {
+        let mut ks = Keystore::in_memory();
+        w.take_witness_key(ks.commit_witness_key(store_name("a")).unwrap());
+        let record = kept(&mut ks);
+
+        // Another store, witnessed by another keystore under the SAME store name, commits the same rows.
+        let (_other, mut other_w) = Store::open_in_memory();
+        let mut other_ks = Keystore::in_memory();
+        other_w.take_witness_key(other_ks.commit_witness_key(store_name("a")).unwrap());
+        let o = opened(&record);
+        let foreign = other_w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
+        assert_eq!(foreign.bodies().count(), 2, "the other store did put the rows");
+        let refused = hand_over(&ks, &o.record, o.pending, &foreign).unwrap_err();
+        assert_eq!(refused.word, core_secret::words::WITNESS_INVALID, "{engine}");
+        // Another store with no witness key at all.
+        let (_bare, mut bare_w) = Store::open_in_memory();
+        let o = opened(&record);
+        let bare = bare_w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
+        assert_eq!(hand_over(&ks, &o.record, o.pending, &bare).unwrap_err().word, core_secret::words::WITNESS_MISSING);
+
+        // The store that committed: the bytes come out.
+        let o = opened(&record);
+        let own = w.apply_proved(Change::from_batch(lend_batch(&o), &stamp())).unwrap();
+        hand_over(&ks, &o.record, o.pending, &own).unwrap();
+        // The erase: the other store's proof of the same erased record retires nothing.
+        let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
+        let theirs = other_w.apply_proved(Change::from_batch(erase_batch(&prepared.closed), &stamp())).unwrap();
+        assert_eq!(finish_erase(&mut ks, prepared.ticket, &theirs).unwrap_err().word, core_secret::words::WITNESS_INVALID);
+        // The ticket was spent by the refusal; a fresh one from the same record goes through on our own commit.
+        let again = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
+        let ours = w.apply_proved(Change::from_batch(erase_batch(&again.closed), &stamp())).unwrap();
+        assert_eq!(finish_erase(&mut ks, again.ticket, &ours).unwrap().retired, 1, "{engine}");
+    });
+}
+
+#[test]
+fn se_7_store_15_a_proof_made_by_a_type_outside_the_store_is_refused() {
+    struct Believed(Option<CommitWitness>);
+    impl CommitProof for Believed {
+        fn holds_body(&self, _: &Id) -> bool {
+            true
+        }
+        fn witness(&self) -> Option<&CommitWitness> {
+            self.0.as_ref()
+        }
+    }
+    each_engine(|engine, _store, mut w| {
+        let mut ks = Keystore::in_memory();
+        w.take_witness_key(ks.commit_witness_key(store_name("a")).unwrap());
+        let record = kept(&mut ks);
+        let o = opened(&record);
+        let pending = || opened(&record).pending;
+        // A type that only says yes.
+        assert_eq!(hand_over(&ks, &o.record, pending(), &Believed(None)).unwrap_err().word, core_secret::words::WITNESS_MISSING);
+        // A type that carries a real witness of another commit of this store (the witness is
+        // `Clone`): the tag holds, but that commit did not put the lend.
+        let other = w.apply_proved(Change::from_batch(put("unrelated", "row"), &stamp())).unwrap();
+        let copied = Believed(other.witness().cloned());
+        assert_eq!(hand_over(&ks, &o.record, pending(), &copied).unwrap_err().word, core_secret::words::NOT_COMMITTED, "{engine}");
+        let prepared = prepare_erase(&o.record, &[]).unwrap_err();
+        assert_eq!(prepared.word, core_secret::words::OPEN_LENDS_UNLISTED);
+        let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
+        assert_eq!(finish_erase(&mut ks, prepared.ticket, &Believed(None)).unwrap_err().word, core_secret::words::WITNESS_MISSING);
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 2: a blob's use that names its row.
+
+fn use_for(k: &str, hash: BlobHash) -> Op {
+    Op::UseBlobFor { key: key(k), hash }
+}
+
+fn put_op(k: &str, v: &str) -> Op {
+    let d = draft(k, v);
+    Op::Put { key: d.key.clone(), row: Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body } }
+}
+
+#[test]
+fn a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use() {
+    each_engine(|engine, store, mut w| {
+        let b = w.stage_blob(b"large bytes of two rows").unwrap();
+        // The row must stand when the use is written; a put earlier in the change counts.
+        assert_eq!(ops(&mut w, vec![use_for("r1", b)]).unwrap_err().word, words::BLOB_ROW_MISSING);
+        ops(&mut w, vec![put_op("r1", "one"), use_for("r1", b), use_for("r1", b)]).unwrap();
+        ops(&mut w, vec![put_op("r2", "two"), use_for("r2", b)]).unwrap();
+        assert_eq!(store.blobs_in_use(), vec![(b, 2)], "{engine}: a row uses a blob once");
+        assert_eq!(store.blobs_of_row(&key("r1")), vec![b]);
+        // A use without a key cannot take away a row's use.
+        assert_eq!(ops(&mut w, vec![Op::DropBlob { hash: b }]).unwrap_err().word, words::BLOB_NOT_IN_USE);
+        let other = w.stage_blob(b"other bytes").unwrap();
+        assert_eq!(ops(&mut w, vec![Op::DropBlobFor { key: key("r1"), hash: other }]).unwrap_err().word, words::BLOB_NOT_IN_USE);
+
+        ops(&mut w, vec![Op::Delete { key: key("r1") }]).unwrap();
+        assert_eq!(store.blobs_in_use(), vec![(b, 1)], "{engine}");
+        assert!(store.blobs_of_row(&key("r1")).is_empty());
+        assert_eq!(store.blob(&b).unwrap().as_deref(), Some(&b"large bytes of two rows"[..]));
+        let before = store.snapshot();
+        ops(&mut w, vec![Op::Delete { key: key("r2") }]).unwrap();
+        assert!(store.blobs_in_use().is_empty(), "{engine}");
+        assert_eq!(store.blob(&b).unwrap(), None);
+        // The snapshot from before still counts the use, but the file is gone.
+        assert_eq!(before.blobs_in_use(), vec![(b, 1)]);
+        assert_eq!(store.blob_at(&before, &b).unwrap(), None, "{engine}");
+
+        // A use by row beside a use without a key, and `DropBlobFor` for a row whose body changed.
+        let c = w.stage_blob(b"third").unwrap();
+        ops(&mut w, vec![put_op("r3", "three"), use_for("r3", c), Op::UseBlob { hash: c }]).unwrap();
+        assert_eq!(store.blobs_in_use(), vec![(c, 2)]);
+        ops(&mut w, vec![Op::DropBlob { hash: c }]).unwrap();
+        assert_eq!(ops(&mut w, vec![Op::DropBlob { hash: c }]).unwrap_err().word, words::BLOB_NOT_IN_USE);
+        ops(&mut w, vec![put_op("r3", "three, changed"), Op::DropBlobFor { key: key("r3"), hash: c }]).unwrap();
+        assert!(store.blobs_in_use().is_empty() && store.blobs_of_row(&key("r3")).is_empty(), "{engine}");
+        assert_eq!(store.blob(&c).unwrap(), None);
+    });
+}
+
+#[test]
+fn blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction() {
+    let fk = Arc::new(FileKey::generate());
+    for d in disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (b, c);
+        let image;
+        {
+            let (store, mut w) = d.open(dir.path(), &fk);
+            b = w.stage_blob(b"b").unwrap();
+            c = w.stage_blob(b"c").unwrap();
+            ops(&mut w, vec![put_op("r1", "1"), use_for("r1", b), put_op("r2", "2"), use_for("r2", b), use_for("r2", c)]).unwrap();
+            ops(&mut w, vec![Op::Delete { key: key("r1") }]).unwrap();
+            image = store.image_of_state();
+        }
+        {
+            let (store, mut w) = d.open(dir.path(), &fk);
+            assert_eq!(store.image_of_state(), image, "{}: replay", d.name);
+            assert_eq!(store.blobs_in_use(), vec![(b, 1), (c, 1)].into_iter().collect::<std::collections::BTreeMap<_, _>>().into_iter().collect::<Vec<_>>());
+            w.compact().unwrap();
+        }
+        let (store, mut w) = d.open(dir.path(), &fk);
+        assert_eq!(store.image_of_state(), image, "{}: image", d.name);
+        assert_eq!(store.blobs_of_row(&key("r2")).len(), 2);
+        ops(&mut w, vec![Op::Delete { key: key("r2") }]).unwrap();
+        assert!(store.blobs_in_use().is_empty());
+        assert_eq!((store.blob(&b).unwrap(), store.blob(&c).unwrap()), (None, None), "{}", d.name);
+    }
+}
+
+#[test]
+fn a_blob_s_bytes_are_read_from_a_raw_snapshot_only() {
+    each_engine(|engine, store, mut w| {
+        let b = w.stage_blob(b"content").unwrap();
+        ops(&mut w, vec![put_op("r", "row"), use_for("r", b)]).unwrap();
+        let raw = store.snapshot();
+        assert_eq!(store.blob_at(&raw, &b).unwrap().as_deref(), Some(&b"content"[..]), "{engine}");
+        assert_eq!(store.blob_at(&store.shown(), &b).unwrap_err().word, words::RAW_VIEW_ONLY);
+        assert_eq!(store.blob_at(&raw, &BlobHash::of(b"never staged")).unwrap(), None);
+        // A shown snapshot does not say which blobs a row of an unknown kind uses.
+        assert_eq!(raw.blobs_of_row(&key("r")), vec![b]);
+        assert!(store.shown().blobs_of_row(&key("r")).is_empty(), "no table of kinds was handed in");
+    });
+}
+
+#[test]
+fn st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all() {
+    // The same change on a store in memory gives the moments before and after.
+    let base = |w: &mut WriteHandle| {
+        let b = w.stage_blob(b"first file").unwrap();
+        ops(w, vec![put_op("r1", "1"), use_for("r1", b)]).unwrap();
+        b
+    };
+    let cut = |w: &mut WriteHandle| {
+        let c = w.stage_blob(b"second file").unwrap();
+        w.apply(Change { expects: vec![], ops: vec![Op::Delete { key: key("r1") }, put_op("r2", "2"), use_for("r2", c)] })
+            .map(|_| c)
+    };
+    let (mem, mut mw) = Store::open_in_memory();
+    let b = base(&mut mw);
+    let before = mem.image_of_state();
+    let c = cut(&mut mw).unwrap();
+    let after = mem.image_of_state();
+    assert_ne!(before, after);
+
+    let fk = Arc::new(FileKey::generate());
+    for d in disks() {
+        for n in 1..=WriteHandle::COMMIT_STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let (_s, mut w) = d.open(dir.path(), &fk);
+                base(&mut w);
+                assert!(w.stop_after_step(n));
+                assert_eq!(cut(&mut w).unwrap_err().word, words::STOPPED);
+            }
+            let (store, mut w) = d.open(dir.path(), &fk);
+            let landed = n >= d.lands_from_commit_step;
+            let what = format!("{} step {n}", d.name);
+            assert_eq!(store.image_of_state(), if landed { after.clone() } else { before.clone() }, "{what}");
+            // The open's sweep leaves exactly the files some use holds.
+            assert_eq!(store.blob(&b).unwrap().is_some(), !landed, "{what}");
+            assert_eq!(store.blob(&c).unwrap().is_some(), landed, "{what}");
+            assert!(!store.old_carriers().unwrap().iter().any(|k| matches!(k, Carrier::UnusedBlobFiles { .. })), "{what}");
+            // The journal goes on.
+            ops(&mut w, vec![put_op("r9", "9")]).unwrap();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 3: the old carriers and the scrub.
+
+// TRIAL[store-25]: every file is sealed and there is no mode without sealing, so a grep of the raw files shows nothing alone; the tests open each sealed piece (journal) or search for the exact sealed values (LMDB).
+const ERASED: &[u8] = b"ERASED-MARKER-7f3a";
+
+/// The plain bytes of every sealed piece in the journal engine's files, opened with the file
+/// key, and the number of pieces the test could not open. The journal and each image are frames
+/// (length, its check, BLAKE3 of the sealed bytes, the sealed bytes); a blob file is one piece.
+fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
+    let mut plain = Vec::new();
+    let mut unopened = 0;
+    let numbers: Vec<u64> = (0..64).chain((0..8).map(crate::engine::image_piece)).collect();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if name == crate::files::BLOB_FOLDER {
+            for blob in std::fs::read_dir(&path).unwrap() {
+                let blob = blob.unwrap().path();
+                let hash = BlobHash(core_fingerprint::file_hash(b""));
+                let hex = blob.file_name().unwrap().to_str().unwrap().to_string();
+                let found = (0..32)
+                    .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                    .collect::<Vec<u8>>();
+                let mut h = hash;
+                h.0.copy_from_slice(&found);
+                match fk.open(crate::files::blob_piece(&h), &std::fs::read(&blob).unwrap()) {
+                    Some(p) => plain.push(p),
+                    None => unopened += 1,
+                }
+            }
+        } else if name.starts_with("oneiron.journal") || name.starts_with("oneiron.image.") {
+            let bytes = std::fs::read(&path).unwrap();
+            let mut at = 0;
+            while at + 40 <= bytes.len() {
+                let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+                let sealed = &bytes[at + 40..(at + 40 + len).min(bytes.len())];
+                match numbers.iter().find_map(|n| fk.open(*n, sealed)) {
+                    Some(p) => plain.push(p),
+                    None => unopened += 1,
+                }
+                at += 40 + len;
+            }
+        } else {
+            plain.push(std::fs::read(&path).unwrap());
+        }
+    }
+    (plain, unopened)
+}
+
+fn holds(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The erased row with its blob, a row that stays, a compaction (so an image holds the erased
+/// row), a commit after it (so the log is not empty), then the erase's ops: the row's delete,
+/// which drops its blob's use. Gives the hash of the blob.
+fn fill_and_erase(w: &mut WriteHandle) -> BlobHash {
+    let text = format!("an entity's text with {}", String::from_utf8_lossy(ERASED));
+    let mut blob = b"a file of the entity: ".to_vec();
+    blob.extend_from_slice(ERASED);
+    let b = w.stage_blob(&blob).unwrap();
+    ops(w, vec![put_op("erased", &text), use_for("erased", b), put_op("kept", "a row that stays")]).unwrap();
+    ops(w, vec![put_op("erased", &format!("{text}, edited"))]).unwrap();
+    w.compact().unwrap();
+    ops(w, vec![put_op("later", "after the image")]).unwrap();
+    ops(w, vec![Op::Delete { key: key("erased") }]).unwrap();
+    b
+}
+
+#[test]
+fn memory_19_after_an_erase_s_ops_and_scrub_the_journal_holds_the_erased_bytes_in_no_file() {
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let b = fill_and_erase(&mut w);
+    // The blob's file went with its last use, in the delete's commit.
+    assert_eq!(store.blob(&b).unwrap(), None);
+    let carriers = store.old_carriers().unwrap();
+    assert!(matches!(carriers[..], [Carrier::Log { .. }, Carrier::Image { generation: 1 }, Carrier::FreedFileBlocks]), "{carriers:?}");
+    // Before the scrub the erased bytes are in the image and in the log, sealed: never plain.
+    assert!(!any_file_holds(dir.path(), ERASED), "every piece is sealed");
+    let (plain, unopened) = journal_pieces(dir.path(), &fk);
+    assert_eq!(unopened, 0);
+    assert!(plain.iter().any(|p| holds(p, ERASED)), "the old carriers hold them before the scrub");
+
+    let scrubbed = w.scrub().unwrap();
+    assert!(scrubbed.compacted.is_some());
+    assert_eq!(scrubbed.left, vec![Carrier::FreedFileBlocks]);
+    assert!(scrubbed.left.iter().all(|c| !c.scrub_removes_it()));
+    let (plain, unopened) = journal_pieces(dir.path(), &fk);
+    assert_eq!(unopened, 0, "every sealed piece of the folder was opened");
+    assert!(!plain.iter().any(|p| holds(p, ERASED)), "no piece holds the erased bytes after the scrub");
+    assert!(plain.iter().any(|p| holds(p, b"a row that stays")), "the check opens the pieces that hold rows");
+    assert!(!any_file_holds(dir.path(), ERASED));
+    // The store reads as before the scrub, and a second scrub has nothing to do.
+    assert_eq!(value(&store.snapshot(), "kept").as_deref(), Some("a row that stays"));
+    let again = w.scrub().unwrap();
+    assert_eq!((again.compacted, again.blob_files_removed.len()), (None, 0));
+}
+
+#[test]
+fn scrub_removes_blob_files_no_use_holds() {
+    each_engine(|engine, store, mut w| {
+        let staged = w.stage_blob(b"staged for a commit that never came").unwrap();
+        let carriers = store.old_carriers().unwrap();
+        assert!(carriers.contains(&Carrier::UnusedBlobFiles { hashes: vec![staged] }), "{engine}: {carriers:?}");
+        let scrubbed = w.scrub().unwrap();
+        assert_eq!(scrubbed.blob_files_removed, vec![staged], "{engine}");
+        assert!(!scrubbed.left.iter().any(|c| matches!(c, Carrier::UnusedBlobFiles { .. })));
+        // Staged again, it can be used.
+        let again = w.stage_blob(b"staged for a commit that never came").unwrap();
+        ops(&mut w, vec![put_op("r", "row"), use_for("r", again)]).unwrap();
+        assert!(w.scrub().unwrap().blob_files_removed.is_empty(), "{engine}: a used file stays");
+    });
+}
+
+/// LMDB: the live trees (records and the image) are opened with the file key after the scrub and
+/// hold no erased bytes. The file itself cannot be parsed by the test; it searches it for the
+/// exact sealed values that held the erased bytes before the scrub. Where they remain, they are
+/// in free pages, which the scrub returns as left (`Carrier::FreePages`).
+#[cfg(feature = "lmdb")]
+#[test]
+fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_and_its_free_pages_are_reported() {
+    use heed::types::Bytes;
+    fn sealed_values(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let env = crate::lmdb::OwnedEnv(crate::lmdb::open_env(&dir.join(crate::lmdb::LMDB_FOLDER)).unwrap());
+        let txn = env.read_txn().unwrap();
+        let mut out = Vec::new();
+        for name in ["records", "meta"] {
+            let db: heed::Database<Bytes, Bytes> = env.open_database(&txn, Some(name)).unwrap().unwrap();
+            for item in db.iter(&txn).unwrap() {
+                let (k, v) = item.unwrap();
+                out.push((k.to_vec(), v.to_vec()));
+            }
+        }
+        drop(txn);
+        out
+    }
+    fn plain_of(fk: &FileKey, values: &[(Vec<u8>, Vec<u8>)]) -> Vec<Vec<u8>> {
+        let numbers: Vec<u64> = (0..64).chain((0..8).map(crate::engine::image_piece)).collect();
+        values.iter().map(|(_, v)| numbers.iter().find_map(|n| fk.open(*n, v)).expect("every live value opens")).collect()
+    }
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (_s, mut w) = crate::tests::LMDB.open(dir.path(), &fk);
+        fill_and_erase(&mut w);
+    }
+    let before = sealed_values(dir.path());
+    let holding: Vec<Vec<u8>> =
+        before.iter().zip(plain_of(&fk, &before)).filter(|(_, p)| holds(p, ERASED)).map(|((_, v), _)| v.clone()).collect();
+    assert!(!holding.is_empty(), "the log and the image hold the erased bytes before the scrub");
+    let left;
+    {
+        let (store, mut w) = crate::tests::LMDB.open(dir.path(), &fk);
+        let carriers = store.old_carriers().unwrap();
+        assert!(carriers.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "{carriers:?}");
+        left = w.scrub().unwrap().left;
+    }
+    assert!(left.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "the scrub cannot remove free pages: {left:?}");
+    assert!(left.contains(&Carrier::FreedFileBlocks));
+    let after = sealed_values(dir.path());
+    assert!(!plain_of(&fk, &after).iter().any(|p| holds(p, ERASED)), "no live value holds the erased bytes");
+    assert!(!any_file_holds(dir.path(), ERASED), "every piece is sealed");
+    let file = std::fs::read(dir.path().join(crate::lmdb::LMDB_FOLDER).join("data.mdb")).unwrap();
+    let still = holding.iter().filter(|v| holds(&file, v)).count();
+    // What the test shows: either way the scrub said so. It prints the count for the notes.
+    eprintln!("lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb (free pages)", holding.len());
+}

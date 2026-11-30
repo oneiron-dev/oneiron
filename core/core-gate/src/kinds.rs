@@ -1,0 +1,39 @@
+//! The Gate's own rows (step 2, 4.3: "the tables in force, receipts, held acts, keys of calls
+//! already made"), their tables and the markers of work the Gate owes itself.
+
+use core_register::Name;
+use core_store::{KindDecl, Shape};
+
+/// Receipts. They travel: proof is the vault's, not one machine's.
+pub const TABLE_RECEIPT: Name = Name::new("gate.receipt");
+pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
+/// Held acts: the frozen input, what it will reach, its preview; keyed by `HeldId`.
+pub const TABLE_HELD: Name = Name::new("gate.held");
+pub const KIND_HELD: Name = Name::new("gate.held");
+/// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
+pub const TABLE_CALL: Name = Name::new("gate.call");
+pub const KIND_CALL: Name = Name::new("gate.call");
+/// Intents of effects that leave the Store: bound, journalled, then their outcome (GA-5, GA-9).
+pub const TABLE_INTENT: Name = Name::new("gate.intent");
+pub const KIND_INTENT: Name = Name::new("gate.intent");
+/// The storage id of this copy and what else is true of this one machine's store.
+pub const TABLE_LOCAL: Name = Name::new("gate.local");
+pub const KIND_LOCAL: Name = Name::new("gate.local");
+
+/// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
+/// (`checkin.settled`). The Gate's own markers:
+/// an intent whose outcome is not recorded yet.
+pub const WORK_INTENT_OPEN: Name = Name::new("gate.intent_open");
+
+pub fn kinds() -> Vec<KindDecl> {
+    vec![
+        KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
+        KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
+            .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
+        KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
+            .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
+        KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),
+        KindDecl::new(KIND_LOCAL, TABLE_LOCAL, Shape::Table)
+            .stays_on_one_machine("facts of this one copy: its storage id, whether it has joined"),
+    ]
+}

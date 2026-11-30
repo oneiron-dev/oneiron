@@ -1,0 +1,195 @@
+//! The key's own rule for comparing two values (ARCH-0086 1.5, "The order"): the meet (the
+//! stricter of two), which the read uses to combine rows, and "no wider", which classifies a
+//! change. Every meet here is lawful: the same in either order, `meet(a, a) = a`, and the same
+//! however three values are grouped, because the read and the fold combine rows in no fixed order.
+
+use crate::Value;
+use crate::key::{CompareRule, KeyDecl, ValueType};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// True when `value` is of the key's type and of the shape its rule compares.
+pub fn value_fits(decl: &KeyDecl, value: &Value) -> bool {
+    if ValueType::of(value) != decl.value_type {
+        return false;
+    }
+    match decl.rule {
+        CompareRule::SubsetPerEntryIsStricter => {
+            value.as_map().is_some_and(|m| m.values().all(|entry| entry.as_list().is_some()))
+        }
+        _ => true,
+    }
+}
+
+fn members(value: &Value) -> Option<BTreeSet<Value>> {
+    value.as_list().map(|l| l.iter().cloned().collect())
+}
+
+fn list_of(members: BTreeSet<Value>) -> Value {
+    Value::List(members.into_iter().collect())
+}
+
+/// The stricter of two values by the rule. `None` on a key with no order, or when a value is not
+/// of the type the rule compares. A set's meet is in canonical form (sorted, no repeats).
+pub fn meet(rule: CompareRule, a: &Value, b: &Value) -> Option<Value> {
+    use CompareRule::*;
+    match rule {
+        SmallerIsStricter => Some(Value::Int(a.as_int()?.min(b.as_int()?))),
+        LargerIsStricter => Some(Value::Int(a.as_int()?.max(b.as_int()?))),
+        FalseIsStricter => Some(Value::Bool(a.as_bool()? && b.as_bool()?)),
+        TrueIsStricter => Some(Value::Bool(a.as_bool()? || b.as_bool()?)),
+        SubsetIsStricter => Some(list_of(members(a)?.intersection(&members(b)?).cloned().collect())),
+        SupersetIsStricter => Some(list_of(members(a)?.union(&members(b)?).cloned().collect())),
+        SubsetPerEntryIsStricter => {
+            let (ma, mb) = (a.as_map()?, b.as_map()?);
+            let mut out = BTreeMap::new();
+            // An entry only one side names permits nothing on the other, so the meet drops it.
+            for (entry, la) in ma {
+                if let Some(lb) = mb.get(entry) {
+                    out.insert(entry.clone(), meet(SubsetIsStricter, la, lb)?);
+                }
+            }
+            Some(Value::Map(out))
+        }
+        NotComparable => None,
+    }
+}
+
+/// `a` is no wider than `b` by the rule. On a key with no order, only when they are equal.
+pub fn no_wider(rule: CompareRule, a: &Value, b: &Value) -> bool {
+    use CompareRule::*;
+    match rule {
+        NotComparable => a == b,
+        SubsetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_subset(&y)),
+        SupersetIsStricter => matches!((members(a), members(b)), (Some(x), Some(y)) if x.is_superset(&y)),
+        SubsetPerEntryIsStricter => match (a.as_map(), b.as_map()) {
+            (Some(ma), Some(mb)) => ma.iter().all(|(entry, la)| {
+                let lb = mb.get(entry).map_or(Some(BTreeSet::new()), members);
+                matches!((members(la), lb), (Some(x), Some(y)) if x.is_subset(&y))
+            }),
+            _ => false,
+        },
+        _ => meet(rule, a, b).as_ref() == Some(a),
+    }
+}
+
+/// Which way a change moved its row, by the key's rule (ARCH-0086 1.5, "The rule": "Anything
+/// else is loose, 'cannot tell' included"). The Gate judges who may make which; Setting classifies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Tightens,
+    Loosens,
+    Same,
+    CannotCompare,
+}
+
+impl Direction {
+    /// True for a move that is not provably safe: a loosening, or one that cannot be compared.
+    pub fn is_loose(self) -> bool {
+        matches!(self, Direction::Loosens | Direction::CannotCompare)
+    }
+}
+
+/// The direction of a change from `from` to `to`, by the rule.
+pub fn direction(rule: CompareRule, from: &Value, to: &Value) -> Direction {
+    match (no_wider(rule, to, from), no_wider(rule, from, to)) {
+        (true, true) => Direction::Same,
+        (true, false) => Direction::Tightens,
+        (false, true) => Direction::Loosens,
+        (false, false) => Direction::CannotCompare,
+    }
+}
+
+/// The meet of many values (none: `None`). Used by the read and by the fold.
+pub(crate) fn meet_many(rule: CompareRule, values: impl IntoIterator<Item = Value>, fail_closed: &Value) -> Option<Value> {
+    values.into_iter().fold(None, |acc, v| {
+        Some(match acc {
+            None => v,
+            // Both values fit the key, so the meet exists; if it did not, fail closed (SG-2).
+            Some(a) => meet(rule, &a, &v).unwrap_or_else(|| fail_closed.clone()),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CompareRule::*;
+
+    fn int(i: i64) -> Value {
+        Value::Int(i)
+    }
+    fn list(xs: &[&str]) -> Value {
+        Value::List(xs.iter().map(|x| Value::Text(x.to_string())).collect())
+    }
+    fn roles(entries: &[(&str, &[&str])]) -> Value {
+        Value::Map(entries.iter().map(|(r, ps)| (r.to_string(), list(ps))).collect())
+    }
+
+    fn samples(rule: CompareRule) -> Vec<Value> {
+        match rule {
+            SmallerIsStricter | LargerIsStricter => vec![int(-3), int(0), int(5), int(9)],
+            FalseIsStricter | TrueIsStricter => vec![Value::Bool(false), Value::Bool(true)],
+            SubsetIsStricter | SupersetIsStricter => vec![list(&[]), list(&["a"]), list(&["a", "b"]), list(&["b", "c"])],
+            SubsetPerEntryIsStricter => vec![
+                roles(&[]),
+                roles(&[("admin", &["read", "write"])]),
+                roles(&[("admin", &["read"]), ("guest", &["read"])]),
+                roles(&[("guest", &["read", "share"])]),
+            ],
+            NotComparable => vec![],
+        }
+    }
+
+    #[test]
+    fn every_meet_is_lawful() {
+        for rule in [SmallerIsStricter, LargerIsStricter, FalseIsStricter, TrueIsStricter, SubsetIsStricter, SupersetIsStricter, SubsetPerEntryIsStricter] {
+            let xs = samples(rule);
+            for a in &xs {
+                let aa = meet(rule, a, a).unwrap();
+                assert!(no_wider(rule, &aa, a) && no_wider(rule, a, &aa), "{rule:?}: meet(a, a) = a");
+                for b in &xs {
+                    let ab = meet(rule, a, b).unwrap();
+                    assert_eq!(ab, meet(rule, b, a).unwrap(), "{rule:?}: the same in either order");
+                    assert!(no_wider(rule, &ab, a) && no_wider(rule, &ab, b), "{rule:?}: the meet is no wider than either");
+                    for c in &xs {
+                        let left = meet(rule, &meet(rule, a, b).unwrap(), c).unwrap();
+                        let right = meet(rule, a, &meet(rule, b, c).unwrap()).unwrap();
+                        assert_eq!(left, right, "{rule:?}: the same however three are grouped");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_is_classified_by_the_key_rule() {
+        assert_eq!(direction(SmallerIsStricter, &int(10), &int(5)), Direction::Tightens);
+        assert_eq!(direction(LargerIsStricter, &int(10), &int(5)), Direction::Loosens);
+        assert_eq!(direction(FalseIsStricter, &Value::Bool(true), &Value::Bool(false)), Direction::Tightens);
+        assert_eq!(direction(TrueIsStricter, &Value::Bool(true), &Value::Bool(false)), Direction::Loosens);
+        assert_eq!(direction(SubsetIsStricter, &list(&["a", "b"]), &list(&["b", "a"])), Direction::Same);
+        assert_eq!(direction(SubsetIsStricter, &list(&["a"]), &list(&["b"])), Direction::CannotCompare);
+        assert_eq!(direction(SupersetIsStricter, &list(&["a"]), &list(&["a", "b"])), Direction::Tightens);
+        let t = Value::Text("x".into());
+        assert_eq!(direction(NotComparable, &t, &t), Direction::Same);
+        assert_eq!(direction(NotComparable, &t, &Value::Text("y".into())), Direction::CannotCompare);
+        assert!(Direction::CannotCompare.is_loose() && Direction::Loosens.is_loose() && !Direction::Same.is_loose());
+    }
+
+    #[test]
+    fn the_role_table_compares_entry_by_entry_and_an_absent_role_permits_nothing() {
+        let wide = roles(&[("admin", &["read", "write"]), ("guest", &["read"])]);
+        let narrower = roles(&[("admin", &["read"])]);
+        assert_eq!(direction(SubsetPerEntryIsStricter, &wide, &narrower), Direction::Tightens);
+        // A new role is a widening.
+        let with_new_role = roles(&[("admin", &["read", "write"]), ("guest", &["read"]), ("auditor", &["read"])]);
+        assert_eq!(direction(SubsetPerEntryIsStricter, &wide, &with_new_role), Direction::Loosens);
+        // An entry with no powers and no entry at all are the same.
+        assert_eq!(direction(SubsetPerEntryIsStricter, &roles(&[("guest", &[])]), &roles(&[])), Direction::Same);
+        assert_eq!(
+            meet(SubsetPerEntryIsStricter, &wide, &roles(&[("guest", &["read", "share"])])).unwrap(),
+            roles(&[("guest", &["read"])])
+        );
+    }
+}

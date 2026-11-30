@@ -1,0 +1,453 @@
+//! The saved image: a checkpoint, a backup, or the seal of a hand-over. Sealed in Secret's one
+//! envelope format; for a rooted vault it carries Vault's checkpoint header for what it covers.
+//! Restored over a live vault by each kind's `OverLive` class, or landed into an empty place.
+//!
+//! Keys are never in an image: every key is kept by Secret in the keystore, outside the Store, so
+//! no row of a view holds one; a custody row holds only sealed bytes and the handle of its key
+//! (ARCH-0038 `#key-store`: "A checkpoint carries only sealed bytes and identifiers, never a
+//! usable key"). A restore that would take a sealed value whose key the key store neither holds
+//! nor records as retired fails closed.
+
+use super::archive::{PURPOSE_BROUGHT_BACK, PURPOSE_PENDING_STAMP, index_markers, take_mark_of_copy, with_first_stamps};
+use super::pending::Pending;
+use super::rows::{BroughtBack, CopyStateRow, RetainedState, brought_back_draft, copy_state_draft, copy_state_expectation};
+use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, WholeView, declaration, is_empty_place, is_made_again, words};
+use crate::reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, MarkChain, is_mark_table, kept_out_by, kept_out_of_restore, lift_delete_marks};
+use core_fingerprint::Id;
+use core_memory::WayIn;
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_secret::custody::{CustodyRecord, TABLE_CUSTODY};
+use core_secret::{FileKey, WrapKeyHandle};
+use core_store::{Batch, Change, Draft, Expected, KindDecl, OverLive, Row, RowKey, Stamp};
+use core_vault::checkpoint::{Attestation, CheckpointHeader, PURPOSE_CHECKPOINT_IMAGE, QuorumPolicy};
+use core_vault::log::TABLE_ACT;
+use core_vault::{ActId, SignedAct};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What a saved image is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageForm {
+    Checkpoint,
+    Backup,
+    /// What the old home machine seals for the new one.
+    HandOver,
+}
+
+/// The piece number every image is sealed under. The key must be one kept for images, not the
+/// key of a store's files, whose pieces are numbered from zero too.
+// TRIAL[replica-copies-7]: Secret's one public seal is FileKey's, bound to a piece number under the purpose of a store file; an image has no purpose of its own.
+const IMAGE_PIECE: u64 = 0;
+
+/// A saved image. Sealed: nothing outside Secret opens its rows, and only with the key it was
+/// sealed under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedImage {
+    pub form: ImageForm,
+    /// The storage id of the copy imaged.
+    pub storage: Id,
+    /// The commit it was read at.
+    pub seq: u64,
+    pub at: Moment,
+    /// For a rooted vault: Vault's header for the acts the image covers, with the attestations
+    /// the roots add (`core_vault::checkpoint::attest`).
+    pub covers: Option<CheckpointHeader>,
+    pub covered: Vec<ActId>,
+    pub attestations: Vec<Attestation>,
+    /// The fingerprint of the sealed bytes, as a checkpoint header names its image.
+    pub content: Id,
+    sealed: Vec<u8>,
+}
+
+impl SavedImage {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).expect("an image encodes")
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Option<SavedImage> {
+        postcard::from_bytes(bytes).ok()
+    }
+    pub fn sealed_len(&self) -> usize {
+        self.sealed.len()
+    }
+    /// The sealed bytes changed: for a test of a damaged image.
+    #[cfg(test)]
+    pub(crate) fn sealed_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.sealed
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ImageRows {
+    storage: Id,
+    seq: u64,
+    rows: Vec<(RowKey, Row)>,
+}
+
+fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+/// Seals a full image of a view: every row of every kind, kinds this machine does not know
+/// included, except the kinds that declare `not_imaged` (made again on each machine). With a
+/// quorum policy and a rooted vault it also carries Vault's checkpoint header for what it covers.
+pub fn seal_image(
+    view: &dyn WholeView,
+    form: ImageForm,
+    kinds: &[KindDecl],
+    key: &FileKey,
+    quorum: Option<QuorumPolicy>,
+    at: Moment,
+) -> Result<SavedImage, Refusal> {
+    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let rows: Vec<(RowKey, Row)> = view
+        .every_row()
+        .into_iter()
+        .filter(|(_, r)| !declaration(kinds, &[], &r.kind).is_some_and(|d| d.over_live == OverLive::NotImaged))
+        .collect();
+    let plain = postcard::to_allocvec(&ImageRows { storage, seq: view.seq(), rows }).expect("an image encodes");
+    let sealed = key.seal(IMAGE_PIECE, &plain);
+    let content = Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&sealed]);
+    let vault = core_vault::log::identity(view).map(|i| i.vault);
+    let (covers, covered) = match (vault, quorum) {
+        (Some(vault), Some(quorum)) => {
+            let ids: BTreeSet<ActId> = core_vault::log::acts(view).iter().map(SignedAct::id).collect();
+            let c = core_vault::checkpoint::seal(vault, core_vault::log::heads(view), ids, quorum, sealed.clone());
+            (Some(c.header), c.covered)
+        }
+        _ => (None, Vec::new()),
+    };
+    Ok(SavedImage { form, storage, seq: view.seq(), at, covers, covered, attestations: Vec::new(), content, sealed })
+}
+
+fn open_image(image: &SavedImage, key: &FileKey) -> Result<ImageRows, Refusal> {
+    let bad = |why: &str| refuse(words::IMAGE_UNREADABLE, why.to_string());
+    if Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&image.sealed]) != image.content {
+        return Err(bad("the sealed bytes do not match the image's fingerprint"));
+    }
+    if image.covers.as_ref().is_some_and(|h| h.content != image.content) {
+        return Err(bad("the checkpoint header names another image"));
+    }
+    let plain = key.open(IMAGE_PIECE, &image.sealed).ok_or_else(|| bad("the image does not open under this key"))?;
+    let rows: ImageRows = postcard::from_bytes(&plain).map_err(|_| bad("the image's rows do not read"))?;
+    if rows.storage != image.storage || rows.seq != image.seq {
+        return Err(bad("the image's rows are of another copy or moment than its header"));
+    }
+    Ok(rows)
+}
+
+/// What the key store holds, as a value the Gate takes from Secret: the wrapping keys it holds,
+/// and those it records as retired (an erase reported complete).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyCustody {
+    pub held: BTreeSet<WrapKeyHandle>,
+    pub retired: BTreeSet<WrapKeyHandle>,
+}
+
+/// What the Gate hands to a restore besides the view and the image.
+pub struct RestoreFacts<'a> {
+    pub kinds: &'a [KindDecl],
+    pub custody: &'a KeyCustody,
+    pub now: Moment,
+    /// The owner, or disaster recovery, who restores.
+    pub by: Id,
+}
+
+/// The steps of a restore, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreStep {
+    AuthorityLog,
+    Rows,
+    IndexMarkers,
+    Schedules,
+    Record,
+}
+
+/// What a restore did, by kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub brought_back: Option<Id>,
+    /// Rows the image's content was taken for.
+    pub taken: BTreeMap<Name, u64>,
+    /// Live rows that stood.
+    pub stood: BTreeMap<Name, u64>,
+    /// Rows made again on this machine, not taken from the image.
+    pub made_again: BTreeMap<Name, u64>,
+    /// Rows that do not come back: a choice of another install (RP-16).
+    pub install_choices_left_out: BTreeMap<Name, u64>,
+    /// Rows an erase destroyed here since the image (ME-9).
+    pub erased_since: BTreeMap<Name, u64>,
+    /// Custody rows whose key was retired since the image: they stay out.
+    pub custody_retired: u64,
+    /// Signed acts the image held and the live log lacked, taken in through the frame (VA-8).
+    pub acts_taken_in: u64,
+    /// Rows of kinds this machine does not know, landed untouched.
+    pub unknown_kinds_kept: BTreeMap<Name, u64>,
+    /// Rows a delete mark keeps out, here or in the image itself (RP-3 by this way in too).
+    pub deleted_since: BTreeMap<Name, u64>,
+    /// Marks of the image that were stronger than the mark here, or that this vault lacked, joined
+    /// in (a mark never weakens; RP-3).
+    pub marks_joined: u64,
+}
+
+/// A restore: its report and its batches in order. The Gate joins them, in order, into one commit.
+#[derive(Debug)]
+pub struct Restored {
+    pub report: RestoreReport,
+    pub steps: Vec<(RestoreStep, Batch)>,
+    /// The stamp each row taken from the image had there (second pass).
+    pub first_stamps: BTreeMap<RowKey, Stamp>,
+}
+
+impl Restored {
+    /// Every step's batch, joined in order. Its rows take the stamp of the act that restores.
+    pub fn batch(&self) -> Batch {
+        self.steps.iter().fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
+    }
+    /// The one change of the restore, each row taken from the image under the stamp it had there
+    /// (see `BroughtIn::into_change`).
+    pub fn into_change(&self, stamp: &Stamp) -> Change {
+        with_first_stamps(self.batch(), stamp, &self.first_stamps)
+    }
+}
+
+fn count(map: &mut BTreeMap<Name, u64>, kind: &Name) {
+    *map.entry(kind.clone()).or_default() += 1;
+}
+
+/// Whether a custody row of the image may come back: `Ok(true)` it may, `Ok(false)` its key was
+/// retired (an erase since), `Err` the key store has no word of its key: fail closed.
+fn custody_allows(row: &Row, custody: &KeyCustody) -> Result<bool, Refusal> {
+    let record: CustodyRecord = row.read().ok_or_else(|| refuse(words::CUSTODY_MISSING, "a custody row of the image does not read"))?;
+    let mut allowed = true;
+    for v in record.versions.iter().filter(|v| v.sealed.is_some()) {
+        if custody.retired.contains(&v.wrap) {
+            allowed = false;
+        } else if !custody.held.contains(&v.wrap) {
+            return Err(refuse(words::CUSTODY_MISSING, "a sealed value of the image needs a key the key store does not hold"));
+        }
+    }
+    Ok(allowed)
+}
+
+fn differs(a: Option<&Row>, b: Option<&Row>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(a), Some(b)) => a.kind != b.kind || a.place != b.place || a.body != b.body,
+        _ => true,
+    }
+}
+
+fn record(view: &dyn WholeView, image: &SavedImage, facts: &RestoreFacts<'_>, came_back: u64) -> Result<(Id, Stamp, BroughtBack), Refusal> {
+    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let id = Id::of(PURPOSE_BROUGHT_BACK, &[&image.content.to_stored(), &storage.to_stored(), &facts.now.0.to_le_bytes()]);
+    let stamp = Stamp { who: facts.by, when: facts.now, basis: Id::of(PURPOSE_PENDING_STAMP, &[&id.to_stored()]), machine: storage };
+    let rec = BroughtBack {
+        id,
+        from: KindOfCopy::SavedImage,
+        own: true,
+        source_storage: image.storage,
+        content: image.content,
+        at: facts.now,
+        by: facts.by,
+        came_back,
+        retained: 0,
+        retained_state: RetainedState::Nothing,
+    };
+    Ok((id, stamp, rec))
+}
+
+fn acts_of(rows: &[(RowKey, Row)]) -> Vec<SignedAct> {
+    let acts: Vec<SignedAct> = rows.iter().filter(|(k, _)| k.table == TABLE_ACT).filter_map(|(_, r)| r.read()).collect();
+    let order = core_vault::fold_order(&acts, &BTreeSet::new());
+    let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
+    order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id).map(|a| (*a).clone())).collect()
+}
+
+/// Restores a saved image over a live vault (step 3, 1.13, the first row). Per kind, what it
+/// declared: `content` takes the image's rows; `live` keeps the live rows; `not_imaged` rows are
+/// made again; `refuse`: a row that differs refuses the restore before anything is written. A kind
+/// no declaration names counts as `refuse`. Signed acts made since the image stand; an act the
+/// image holds and the live log lacks comes in through the frame (VA-8). A row an erase destroyed
+/// never comes back (ME-9), and a choice of another install is not brought into force (RP-16).
+pub fn restore_over_live(view: &dyn WholeView, image: &SavedImage, key: &FileKey, facts: &RestoreFacts<'_>) -> Result<Restored, Refusal> {
+    restore_over_live_under(view, image, key, facts, DELETED_SINCE_THE_COPY)
+}
+
+/// [`restore_over_live`] under one reading of replica-19 (the tests run both; the crate runs the
+/// one in force, [`DELETED_SINCE_THE_COPY`]).
+pub(crate) fn restore_over_live_under(
+    view: &dyn WholeView,
+    image: &SavedImage,
+    key: &FileKey,
+    facts: &RestoreFacts<'_>,
+    reading: DeletedSinceTheCopy,
+) -> Result<Restored, Refusal> {
+    let img = open_image(image, key)?;
+    COPY_BACK_LIFE.go(CopyBackState::SavedImageOverLiveVault, CopyBackMove::Restore, CopyBackState::LiveVaultWithImageContent)?;
+    let here = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let same_install = img.storage == here;
+    let live: BTreeMap<RowKey, Row> = view.every_row().into_iter().collect();
+    let imaged: BTreeMap<RowKey, Row> = img.rows.iter().cloned().collect();
+    let keys: BTreeSet<&RowKey> = live.keys().chain(imaged.keys()).collect();
+    // A delete mark of the image keeps its row out by this way in too (RP-3), and the image's
+    // marks are joined with this vault's by strength, never taken over them. A delete of this
+    // vault since the image was taken: the reading of replica-19.
+    let kept_by_image = kept_out_by(imaged.iter());
+    let kept = |key: &RowKey| kept_out_of_restore(view, key, reading).is_err() || kept_by_image.contains(key);
+    let mut report = RestoreReport::default();
+    let mut puts = Vec::new();
+    let mut marks = Vec::new();
+    let mut acts = Vec::new();
+    for key in keys {
+        let (i, l) = (imaged.get(key), live.get(key));
+        let kind = i.or(l).map(|r| r.kind.clone()).expect("a key of the union is in one of the two");
+        if key.table == TABLE_ACT {
+            if let (Some(i), None) = (i, l) {
+                acts.push((key.clone(), i.clone()));
+            }
+            continue;
+        }
+        if is_mark_table(key) {
+            match i {
+                Some(i) => marks.push((key.clone(), i.clone())),
+                None => count(&mut report.stood, &kind),
+            }
+            continue;
+        }
+        let decl = declaration(facts.kinds, &[], &kind);
+        match decl.map(|d| d.over_live).unwrap_or(OverLive::Refuse) {
+            OverLive::Refuse => {
+                // A row a delete keeps out is no difference that refuses: the delete stands.
+                if differs(i, l) && !kept(key) {
+                    return Err(refuse(words::RESTORE_REFUSED, format!("a row of {} differs from the image", key.table)));
+                }
+            }
+            OverLive::NotImaged => count(&mut report.made_again, &kind),
+            OverLive::Live => count(&mut report.stood, &kind),
+            OverLive::Content => {
+                // TRIAL[replica-copies-17]: "the image's rows are taken" is read as: where the image holds a row; a live row the image lacks stands.
+                let Some(i) = i.filter(|i| differs(Some(i), l)) else { continue };
+                // OPEN[B2-02]: a kind stays on one machine only where its declaration writes a reason; that reason keeps it out here.
+                if decl.is_some_and(|d| !d.travels()) && !same_install {
+                    count(&mut report.install_choices_left_out, &kind);
+                } else if core_memory::admit_way_in(view, key, WayIn::RestoreFromBackup).is_err() {
+                    count(&mut report.erased_since, &kind);
+                } else if kept(key) {
+                    count(&mut report.deleted_since, &kind);
+                } else if key.table == TABLE_CUSTODY && !custody_allows(i, facts.custody)? {
+                    report.custody_retired += 1;
+                } else {
+                    count(&mut report.taken, &kind);
+                    puts.push((key.clone(), i.clone(), l.map(Row::version)));
+                }
+            }
+        }
+    }
+    let came_back = puts.len() as u64;
+    let (id, stamp, rec) = record(view, image, facts, came_back)?;
+    report.brought_back = Some(id);
+    let mut p = Pending::new(view, stamp);
+    let mut steps = Vec::new();
+
+    let ordered = acts_of(&acts);
+    report.acts_taken_in = ordered.len() as u64;
+    let (log, _) = core_vault::log::append_many(&p, &ordered)?;
+    steps.push((RestoreStep::AuthorityLog, p.take(log)));
+
+    let mut b = Batch::new();
+    let mut landed = Vec::new();
+    let mut first_stamps = BTreeMap::new();
+    for (key, row, was) in puts {
+        let is = was.map(Expected::Version).unwrap_or(Expected::Absent);
+        landed.push((key.clone(), row.kind.clone()));
+        first_stamps.insert(key.clone(), row.stamp);
+        // Under ME-9's reading, a row deleted here since the image comes back without its mark.
+        b = b.and(lift_delete_marks(view, &key, reading));
+        b = b.expect(key.clone(), is).put(Draft { key, kind: row.kind, place: row.place, body: row.body });
+    }
+    let mut chain = MarkChain::new(view);
+    for (key, _) in &marks {
+        chain.given(key);
+    }
+    for (key, row) in &marks {
+        let (next, written) = take_mark_of_copy(view, b, &mut chain, key, row)?;
+        b = next;
+        if let Some(s) = written {
+            report.marks_joined += 1;
+            first_stamps.insert(key.clone(), s);
+        }
+    }
+    steps.push((RestoreStep::Rows, p.take(b.and(chain.finish(|_| {})))));
+    steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
+    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase(&p, facts.now)?)));
+    let draft = brought_back_draft(&rec);
+    steps.push((RestoreStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
+    Ok(Restored { report, steps, first_stamps })
+}
+
+/// Lands a saved image into an empty place (step 3, 1.13, the second row): the image's rows
+/// without this machine's old id and without the choices of one install: a row whose kind stays
+/// on one machine does not come back (RP-16), and the copy is "restored, not joined" (RP-12).
+/// Rows of kinds this machine does not know land untouched; the Store shows them to nobody.
+pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, facts: &RestoreFacts<'_>) -> Result<Restored, Refusal> {
+    if !is_empty_place(view) {
+        return Err(refuse(words::NOT_AN_EMPTY_PLACE, "an image lands into an empty store only"));
+    }
+    let img = open_image(image, key)?;
+    COPY_BACK_LIFE.go(CopyBackState::SavedImageIntoEmptyPlace, CopyBackMove::Land, CopyBackState::RestoredNotJoined)?;
+    let mut report = RestoreReport::default();
+    let mut puts = Vec::new();
+    let mut acts = Vec::new();
+    // Into an empty place no mark of this machine stands; a mark of the image itself keeps its
+    // row out (RP-3), so a row and its delete never land side by side.
+    let kept_by_image = kept_out_by(img.rows.iter().map(|(k, r)| (k, r)));
+    for (key, row) in &img.rows {
+        if key.table == TABLE_ACT {
+            acts.push((key.clone(), row.clone()));
+            continue;
+        }
+        if kept_by_image.contains(key) {
+            count(&mut report.deleted_since, &row.kind);
+            continue;
+        }
+        match declaration(facts.kinds, &[], &row.kind) {
+            None => {
+                count(&mut report.unknown_kinds_kept, &row.kind);
+                puts.push((key.clone(), row.clone()));
+            }
+            Some(d) if is_made_again(d) || d.over_live == OverLive::NotImaged => count(&mut report.made_again, &row.kind),
+            Some(d) if !d.travels() => count(&mut report.install_choices_left_out, &row.kind),
+            Some(_) => {
+                count(&mut report.taken, &row.kind);
+                puts.push((key.clone(), row.clone()));
+            }
+        }
+    }
+    let (id, stamp, rec) = record(view, image, facts, puts.len() as u64)?;
+    report.brought_back = Some(id);
+    let mut p = Pending::new(view, stamp);
+    let mut steps = Vec::new();
+    let ordered = acts_of(&acts);
+    report.acts_taken_in = ordered.len() as u64;
+    let (log, _) = core_vault::log::append_many(&p, &ordered)?;
+    steps.push((RestoreStep::AuthorityLog, p.take(log)));
+    let mut b = Batch::new();
+    let mut landed = Vec::new();
+    let mut first_stamps = BTreeMap::new();
+    for (key, row) in puts {
+        landed.push((key.clone(), row.kind.clone()));
+        first_stamps.insert(key.clone(), row.stamp);
+        b = b.expect(key.clone(), Expected::Absent).put(Draft { key, kind: row.kind, place: row.place, body: row.body });
+    }
+    steps.push((RestoreStep::Rows, p.take(b)));
+    steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
+    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase(&p, facts.now)?)));
+    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let state = CopyStateRow { storage, joined: false, image_of: image.storage, brought_back: id, enrolment: None, joined_by: None };
+    let (state_key, state_is) = copy_state_expectation(view);
+    let draft = brought_back_draft(&rec);
+    let b = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft).expect(state_key, state_is).put(copy_state_draft(&state));
+    steps.push((RestoreStep::Record, p.take(b)));
+    Ok(Restored { report, steps, first_stamps })
+}

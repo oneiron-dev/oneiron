@@ -1,0 +1,95 @@
+//! What a changed Setting key's hook owes (step 2, seam 9: "D3 names the page's one hook as data:
+//! which job of the pack is armed again and which waits are cleared when the key changes. The Gate
+//! does both in the commit of the change; no code of the pack runs inside the write"; setting's
+//! notes: "apply `KeyDecl::on_change` in the commit of every change of a value in force, including
+//! a projection and an arriving act").
+
+use core_pack::Tables;
+use core_register::{Refusal, RegisterBuilder};
+use core_schedule::JobDecl;
+use core_scope::Moment;
+use core_setting::{DefaultRow, KeyDecl, RowValue, TABLE_VALUE, Value, ValueRow, default_row_key, slot_of_row_key};
+use core_store::{Batch, Op, RowKey, View, Want};
+
+/// One change of a row, as the hook reads it: the key, and the new body (`None`: deleted).
+type Changed<'a> = (&'a RowKey, Option<&'a [u8]>);
+
+/// What the hooks of the keys `batch` changes owe: the due rows of the jobs each hook names, armed
+/// again from the key's new value (Schedule's `arm_again_from_changed_key`). Empty when the batch
+/// changes no `setting.value` row whose key has a hook, or writes a value equal to the one there.
+/// A value that is not a cadence refuses the whole change (Schedule's rule).
+// TRIAL[gate-g5-9]: the brief's `hook_rows(view, tables, &batch) -> Batch` also needs the moment and can be refused (a value that is not a cadence); the commit joins it itself.
+pub(crate) fn hook_rows(view: &dyn View, tables: &Tables, batch: &Batch, now: Moment) -> Result<Batch, Refusal> {
+    owed(view, tables, batch, &[], now)
+}
+
+/// [`hook_rows`] over a batch and the ops that arrived stamped, as the commit applies them.
+pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[Op], now: Moment) -> Result<Batch, Refusal> {
+    let mut changes: Vec<Changed<'_>> = Vec::new();
+    for want in &batch.wants {
+        match want {
+            Want::Put(d) => changes.push((&d.key, Some(&d.body))),
+            Want::Delete(key) => changes.push((key, None)),
+            Want::Owe { .. } => {}
+        }
+    }
+    for op in arrived {
+        match op {
+            Op::Put { key, row } => changes.push((key, Some(&row.body))),
+            Op::Delete { key } => changes.push((key, None)),
+            _ => {}
+        }
+    }
+    let mut out = Batch::new();
+    for (key, body) in changes {
+        if key.table != TABLE_VALUE {
+            continue;
+        }
+        let Some(slot) = slot_of_row_key(key) else { continue };
+        let Some(decl) = tables.keys.get(&slot.key) else { continue };
+        if decl.on_change.is_empty() {
+            continue;
+        }
+        let Some(value) = new_value(view, decl, key, body) else { continue };
+        // TRIAL[gate-g5-6]: Run has no named kind of wait, so `waits_cleared` matches nothing; a wait on the key's own row wakes at tick from this change's feed entry.
+        out = out.and(arm_named_jobs(view, tables, decl, &value, now)?);
+    }
+    Ok(out)
+}
+
+/// The value the hook arms from, or `None` when the change leaves the slot's value as it was.
+// TRIAL[gate-g5-7]: the hook arms every due row of a job from the slot's new value, whatever place the slot is at; Schedule's move takes one value, not the value in force for each due row.
+fn new_value(view: &dyn View, decl: &KeyDecl, key: &RowKey, body: Option<&[u8]>) -> Option<Value> {
+    let read = |bytes: &[u8]| postcard::from_bytes::<ValueRow>(bytes).ok().map(|r| r.value);
+    let old = view.get(key).and_then(|r| read(&r.body));
+    let new = match body {
+        Some(bytes) => Some(read(bytes).unwrap_or(RowValue::Unreadable)),
+        None => None,
+    };
+    if old == new {
+        return None;
+    }
+    Some(match new {
+        Some(RowValue::Set(v)) => v,
+        // SG-2: an unreadable row reads as the strictest value.
+        Some(RowValue::Unreadable) => decl.strictest.clone(),
+        // A cleared slot falls back to the default the vault accepted, else the declared one.
+        None => view
+            .get(&default_row_key(&decl.name))
+            .and_then(|r| r.read::<DefaultRow>())
+            .filter(|d| d.key == decl.name)
+            .map_or_else(|| decl.default.clone(), |d| d.value),
+    })
+}
+
+/// Arms again the jobs the hook names, and only those.
+fn arm_named_jobs(view: &dyn View, tables: &Tables, decl: &KeyDecl, value: &Value, now: Moment) -> Result<Batch, Refusal> {
+    let mut named = RegisterBuilder::<JobDecl>::new("job");
+    for job in &decl.on_change.jobs_armed_again {
+        if let Some(found) = tables.jobs.declared(job) {
+            // Names are unique in the table they come from, so this list cannot hold one twice.
+            let _ = named.declare(&found.owner, found.name.clone(), found.what.clone());
+        }
+    }
+    core_schedule::arm_again_from_changed_key(view, &named.close(), &decl.name, value, now)
+}

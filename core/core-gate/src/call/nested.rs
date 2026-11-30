@@ -1,0 +1,110 @@
+//! What a pack's body may ask of the core while it runs (`core_pack::CoreCalls`; DESIGN.md 4.3
+//! item 11; step 2, 4.4, the third of the six things below the tables).
+//!
+//! `call_verb` enters `run` again with `Origin::Nested { outer, chain }`: the inner act is judged
+//! under the stricter of every Grant on the way (the first caller, who it is for, and every pack
+//! on the way), commits BY ITSELF and leaves its own receipt, which names the outer act.
+//!
+//! Interior mutability, not a queue: `CoreCalls` takes `&self`, and the body wants the inner act's
+//! answer back as bytes while it runs, so the inner act must run then. The Gate is lent to the
+//! body's `CoreCalls` as a `RefCell<&mut Gate>` for the length of the body; nothing else holds it
+//! (the body's view is a snapshot of its own). A queue could not answer the body.
+//!
+//! The inner act's id is made from the outer act's id and the number of the call inside the body,
+//! so when the outer act is called again (after a stale refusal), each inner call finds its first
+//! answer (GA-3) and has no second effect.
+//!
+//! `call_port` on an outside port does not send: it collects a [`OutsideRequest`] for the act,
+//! which the act's commit journals as its intent (step 2, 4.4 item 2; `effect::journal`).
+
+use super::run;
+use crate::effect::OutsideRequest;
+use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
+use crate::Gate;
+use core_grant::Holder;
+use core_pack::CoreCalls;
+use core_register::{Name, Refusal};
+use core_scope::Place;
+use std::cell::{Cell, RefCell};
+
+/// The most holders a call may carry on its way: the first caller, who it is for, and the packs
+/// whose bodies called on.
+// TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other recurse until the stack ends. Built: a bound of eight holders on the way.
+pub(crate) const MAX_CHAIN: usize = 8;
+
+/// The Gate's `CoreCalls` for one run of one pack's body.
+pub(crate) struct GateCalls<'g> {
+    gate: RefCell<&'g mut Gate>,
+    outer: CallId,
+    chain: Vec<Holder>,
+    for_whom: Option<Holder>,
+    place: Place,
+    times: Times,
+    /// The number of the next verb called from this body.
+    next: Cell<u32>,
+    outside: RefCell<Vec<OutsideRequest>>,
+}
+
+impl<'g> GateCalls<'g> {
+    pub(crate) fn new(gate: &'g mut Gate, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()) }
+    }
+
+    /// The requests that leave the vault, collected while the body ran.
+    pub(crate) fn finish(self) -> Vec<OutsideRequest> {
+        self.outside.into_inner()
+    }
+
+    fn inner_call(&self, verb: &Name) -> CallId {
+        let n = self.next.get();
+        self.next.set(n.saturating_add(1));
+        CallId::of(&[&self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+    }
+}
+
+impl CoreCalls for GateCalls<'_> {
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if self.chain.len() >= MAX_CHAIN {
+            return Err(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));
+        }
+        let req = CallReq {
+            call: self.inner_call(verb),
+            verb: verb.clone(),
+            input: input.to_vec(),
+            // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
+            presented: core_people::Presented::OneMachine,
+            for_whom: self.for_whom,
+            place: self.place,
+        };
+        let mut gate = self
+            .gate
+            .try_borrow_mut()
+            .map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        match run(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.times) {
+            CallAnswer::Done { output, .. } => Ok(output),
+            CallAnswer::Held { held, .. } => Err(Refusal::new(
+                super::words::NESTED_ACT_HELD,
+                format!("the inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0),
+            )),
+            CallAnswer::Refused { refusal, .. } => Err(refusal),
+        }
+    }
+
+    fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let gate = self
+            .gate
+            .try_borrow()
+            .map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        // GA-10: on a copy that has not joined, no send leaves (TRIAL[gate-g3-4]: a port call is known only while the body runs).
+        if !gate.copy.joined {
+            return Err(Refusal::new(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so nothing leaves through {port}")));
+        }
+        if gate.tables.ports.get(port).is_none() || !gate.ports.outside.contains_key(port) {
+            // TRIAL[gate-g6-14]: a port another pack offers is filled by that pack's body or a host; only the ports through which an effect leaves (`Ports::outside`) are built.
+            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {port} through which an effect leaves is filled on this machine")));
+        }
+        self.outside.borrow_mut().push(OutsideRequest { port: port.clone(), request: input.to_vec() });
+        // The answer of the far side is not known before the send; the body gets nothing back now.
+        Ok(Vec::new())
+    }
+}

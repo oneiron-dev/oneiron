@@ -1,0 +1,206 @@
+//! The held act (step 2, seam 5: "The held act (the frozen input, what it will reach, its
+//! preview) is a row of the Gate"; step 3, 1.17 row "prove and judge", the end "held"): its row
+//! in `gate.held`, the one commit that writes it with its ask, and what a drop does to the ask.
+//!
+//! What a held act freezes so that "the exact effect that was asked about" stays checkable
+//! (GA-4, CK-4): the call's id, the verb, the input bytes the body will run with (after any
+//! hook's rewrite), the place of the call, the proved actor, who it is for, where it came from
+//! (the outer act of a nested call, the job), and the fingerprint of the effect made from them
+//! (`judge::effect_of`). The digest of the request as called stays too (GA-3).
+
+use super::{Flight, Stage, refuse};
+use crate::judge::{self, Judged, ProvedActor};
+use crate::kinds::{KIND_HELD, TABLE_HELD};
+use crate::life::{ActMove, ActState, GATE_LIFE};
+use crate::types::{CallAnswer, CallId, CommitPlan, HeldId, Origin, ReadState, ReceiptEnd, Times};
+use crate::Gate;
+use core_checkin::{AskId, AskPlan, AskState, Asker, Here, Ladder, WithdrawReason};
+use core_fingerprint::Id;
+use core_grant::Holder;
+use core_people::Proved;
+use core_register::{Name, Refusal};
+use core_scope::Place;
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Who acted, as the held row keeps it (`judge::ProvedActor` is not stored as it is).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrozenActor {
+    Person(Proved),
+    Machine(Id),
+    Pack(Name),
+    /// A body's call: every holder on the way, the first caller first.
+    Carried { outer: CallId, chain: Vec<Holder> },
+    /// The holder of an invitation, not in yet.
+    Invitee { proved: Proved, invitation: core_people::InvitationId, kind: core_people::PersonKind },
+}
+
+impl FrozenActor {
+    pub(crate) fn freeze(actor: &ProvedActor) -> FrozenActor {
+        match actor {
+            ProvedActor::Person(p) => FrozenActor::Person(*p),
+            ProvedActor::Machine(m) => FrozenActor::Machine(m.0),
+            ProvedActor::Pack(name) => FrozenActor::Pack(name.clone()),
+            ProvedActor::Carried { outer, chain, .. } => FrozenActor::Carried { outer: *outer, chain: chain.clone() },
+            ProvedActor::Invitee { proved, invitation, kind } => FrozenActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
+        }
+    }
+
+    pub(crate) fn thaw(&self) -> ProvedActor {
+        match self {
+            FrozenActor::Person(p) => ProvedActor::Person(*p),
+            FrozenActor::Machine(m) => ProvedActor::Machine(core_machine::MachineId(*m)),
+            FrozenActor::Pack(name) => ProvedActor::Pack(name.clone()),
+            FrozenActor::Carried { outer, chain } => ProvedActor::Carried {
+                outer: *outer,
+                first: chain.first().copied().unwrap_or(Holder::pack(Id::of(judge::PURPOSE_PACK_HOLDER, &[]))),
+                chain: chain.clone(),
+            },
+            FrozenActor::Invitee { proved, invitation, kind } => ProvedActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
+        }
+    }
+}
+
+/// Where the held act came from (`types::Origin` is not stored as it is).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrozenOrigin {
+    Host,
+    Job { pack: Name, job: Name, work: Id },
+    Nested { outer: CallId, chain: Vec<Holder> },
+}
+
+impl FrozenOrigin {
+    fn freeze(origin: &Origin) -> FrozenOrigin {
+        match origin {
+            Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
+            Origin::Nested { outer, chain } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
+            Origin::Host | Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
+        }
+    }
+
+    pub(crate) fn thaw(&self) -> Origin {
+        match self {
+            FrozenOrigin::Host => Origin::Host,
+            FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone() },
+        }
+    }
+}
+
+/// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).
+// TRIAL[gate-g6-10]: the design's held act keeps "its preview"; a preview needs the body run at hold time on a view, and nothing says what a preview of a pack's opaque batch is; not built.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldAct {
+    pub id: HeldId,
+    pub call: CallId,
+    pub verb: Name,
+    /// The input bytes the body will run with.
+    pub input: Vec<u8>,
+    /// The place the call was made at.
+    pub place: Place,
+    pub actor: FrozenActor,
+    pub for_whom: Option<Holder>,
+    pub origin: FrozenOrigin,
+    /// The digest of the request as it was called (GA-3).
+    pub request: Id,
+    /// The fingerprint of the exact effect asked about (CK-4, GA-4).
+    pub effect: Id,
+    pub ask: AskId,
+    /// The Grants the act ran under when it was held.
+    pub under: Vec<Id>,
+    /// What it will reach: the effects its verb declares.
+    pub reaches: Vec<Name>,
+    /// The commit the judgement read.
+    pub seq: u64,
+}
+
+pub fn held_key(id: &HeldId) -> RowKey {
+    RowKey::by_id(TABLE_HELD, id.0)
+}
+
+/// A held act as stored, with its row's version.
+pub fn read_held(view: &dyn View, id: &HeldId) -> Option<(HeldAct, Id)> {
+    let row = view.get(&held_key(id))?;
+    Some((row.read()?, row.version()))
+}
+
+/// "Does it wait": ONE commit writes the held act and its ask (Check-in's `open` with the ladder,
+/// the due row of the first rung's wait, a notice owed), with the receipt and the key of the call
+/// at the stage "held" (GA-1).
+pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, plan: &AskPlan, ladder: Ladder, times: Times) -> CallAnswer {
+    if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
+        return CallAnswer::Refused { refusal: r, receipt: None };
+    }
+    let facts = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
+    let pack = match &f.actor {
+        ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
+        _ => None,
+    };
+    // TRIAL[gate-g6-11]: the asker's lineage and forks (CK-2) are Run's; no run is named for a call, so only the asker itself never answers.
+    let asker = Asker {
+        person: facts.actor.person,
+        kind: facts.actor.kind,
+        lineage: BTreeSet::new(),
+        run: None,
+        fork: None,
+        pack,
+        slot: None,
+        longer_wait_ms: None,
+        cutoff: None,
+    };
+    let (ask, ask_batch) = match core_checkin::open(&read.snapshot, plan, &facts.act, &asker, ladder, &super::here(gate, times)) {
+        Ok(opened) => opened,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let row = HeldAct {
+        id: facts.held,
+        call: f.call,
+        verb: judged.verb.name.clone(),
+        input: f.input.clone(),
+        place: f.place,
+        actor: FrozenActor::freeze(&f.actor),
+        for_whom: f.for_whom,
+        origin: FrozenOrigin::freeze(&f.origin),
+        request: f.request,
+        effect: facts.act.effect,
+        ask: ask.id,
+        under: judged.under(),
+        reaches: judged.verb.effects.clone(),
+        seq: judged.seq,
+    };
+    let key = held_key(&row.id);
+    let batch = ask_batch.expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_HELD, judged.input.place, &row));
+    let plan = CommitPlan {
+        header: f.header(judged.input.place, judged.under()),
+        end: ReceiptEnd::Held,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    match crate::commit::commit_call_at(gate, plan, times, f.request) {
+        Ok(done) => CallAnswer::Held { held: row.id, receipt: done.receipt },
+        Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
+    }
+}
+
+/// The rows that close the ask of a dropped act. An ask that already ended without a go (denied,
+/// let go, withdrawn, replaced) needs nothing; one that still waits, or holds a go not yet bound,
+/// is withdrawn (CK-12); a go already bound or spent is not (Check-in's word).
+// TRIAL[gate-g6-12]: Check-in has no reason "the held act was dropped"; built: "its pack is switched off" when the act's pack no longer runs here, else "the asker's run was cancelled".
+pub(super) fn close_ask(read: &ReadState, row: &HeldAct, here: &Here) -> Result<Batch, Refusal> {
+    let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, row.ask) else { return Ok(Batch::new()) };
+    let denied = ask.state == AskState::Answered && ask.settlement.as_ref().is_some_and(|s| !s.reply.is_go());
+    if ask.state.is_closed() || denied {
+        return Ok(Batch::new());
+    }
+    let owner = read.verbs.get(&row.verb).map(|v| v.owner.clone());
+    let why = match owner {
+        Some(pack) if read.verbs.runs_here(&pack) => WithdrawReason::RunCancelled,
+        _ => WithdrawReason::PackOff,
+    };
+    core_checkin::withdraw(&read.snapshot, row.ask, why, here)
+}

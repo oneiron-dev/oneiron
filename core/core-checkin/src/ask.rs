@@ -1,0 +1,998 @@
+//! The ask and its life (step 3, 1.15): open on a rung, climb, give more time, answer, let go,
+//! hold or go ahead with an undo, the delay window and its objection, withdraw, replace. Every
+//! move is a function that answers with a `Batch`; none applies an effect. A settlement commits a
+//! marker ([`WORK_SETTLED`]) that the Gate's `tick` picks up, and the Gate spends a go once with
+//! [`bind`] and [`spend`], each in the commit of the effect it allows (step 2, 3.5; CK-5).
+//!
+//! An ask is decided on one machine (CK-11): the row names it, its kind stays on it, and every
+//! move refuses elsewhere. An answer given on another machine travels as data
+//! ([`pass_answer_on`]) and is judged again there.
+
+use crate::act::{Act, ProofKind};
+use crate::decide::{AskPlan, AskTo, ProofWanted, Silence};
+use crate::ladder::{Ladder, Rung, RungKind};
+use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, mode_row_id, mode_row_key};
+use crate::port::Notice;
+use crate::silence::{AtTop, End, end_of_silence};
+use crate::words;
+use core_fingerprint::{Id, Purpose};
+use core_people::{PersonId, PersonKind, Strength};
+use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_schedule::{Arming, DueKey, DueRow, JobDecl, Trigger, When, state_of};
+use core_scope::{Moment, Place};
+use core_store::{Batch, Draft, Expected, Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+core_fingerprint::typed_id!(
+    /// The id of one ask: of the held act and the exact effect asked about.
+    pub AskId, "checkin.ask"
+);
+
+/// The table and the kind of the asks.
+pub const TABLE_ASK: Name = Name::new("checkin.ask");
+pub const KIND_ASK: Name = Name::new("checkin.ask");
+/// The table and the kind of an answer given on another machine than the deciding one.
+pub const TABLE_ANSWER_GIVEN: Name = Name::new("checkin.answer_given");
+pub const KIND_ANSWER_GIVEN: Name = Name::new("checkin.answer_given");
+
+/// Work owed when an ask settles or ends: the Gate resumes the held act or drops it (step 2, 4.4
+/// `tick`; step 3, 1.17 rows "resume" and "drop"). The marker's key is the ask id.
+pub const WORK_SETTLED: Name = Name::new("checkin.settled");
+/// Work owed when people are to be told of an ask: the Gate hands [`notice`] to the notifier.
+pub const WORK_NOTICE: Name = Name::new("checkin.notice");
+
+/// The deadline jobs of an ask's waits; each due row's subject names the ask (and the rung).
+pub const JOB_RUNG_WAIT: Name = Name::new("checkin.rung_wait");
+pub const JOB_CUTOFF: Name = Name::new("checkin.cutoff");
+pub const JOB_WINDOW: Name = Name::new("checkin.window");
+
+pub(crate) const PURPOSE_RUNG_WAIT: Purpose = Purpose::new("checkin.rung_wait");
+
+/// The jobs Check-in arms. A deadline still fires late (SC-3); the due row stays on the machine
+/// that holds the ask. Each may be taken again: "A kind may declare it when it does nothing
+/// outside the vault" (step 3, 1.14). Its one move, [`on_due`], answers a batch in the Store and
+/// nothing else (the ask's row, the next rung's due row, a marker); a notice reaches people only
+/// when the Gate drains `checkin.notice`. So a crash between a firing's claim and its end loses no
+/// wait (gate-j2-1).
+pub fn jobs() -> Vec<JobDecl> {
+    [JOB_RUNG_WAIT, JOB_CUTOFF, JOB_WINDOW].into_iter().map(job_decl).collect()
+}
+
+fn job_decl(name: Name) -> JobDecl {
+    JobDecl::new(name, When::Deadline).may_be_taken_again()
+}
+
+/// The states of an ask (step 3, 1.15), with the three a go passes through at the Gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskState {
+    /// No ask yet (the act was judged "wait").
+    None,
+    Open,
+    /// "held because the ladder was used up".
+    Held,
+    Answered,
+    LetGo,
+    GoneAhead,
+    WindowPassed,
+    HeldByObjection,
+    Withdrawn,
+    Replaced,
+    /// A go bound to its one act before an effect that leaves the Store (GA-9, OP-4).
+    Bound,
+    /// A go spent by the Gate with the effect it allows (CK-5).
+    Spent,
+}
+
+impl AskState {
+    /// Still waiting: an answer, a wait or a window may move it.
+    pub fn is_waiting(self) -> bool {
+        matches!(self, AskState::Open | AskState::Held | AskState::HeldByObjection)
+    }
+    /// Closed without a go: nothing is allowed afterwards (CK-12).
+    pub fn is_closed(self) -> bool {
+        matches!(self, AskState::LetGo | AskState::Withdrawn | AskState::Replaced)
+    }
+}
+
+/// The moves of the table, in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskMove {
+    Open,
+    Climb,
+    GiveMoreTime,
+    Answer,
+    LetGo,
+    Hold,
+    GoAhead,
+    WindowEnds,
+    Object,
+    ObjectionEnds,
+    Withdraw,
+    Replace,
+    Bind,
+    Spend,
+}
+
+use AskMove as M;
+use AskState as S;
+
+/// Step 3's table 1.15, row by row in its order; then the rows it lacks, marked.
+pub static ASK_LIFE: Life<AskState, AskMove> = Life {
+    of: "Check-in, step 3 1.15",
+    rows: &[
+        LifeRow { from: S::None, by: M::Open, to: S::Open, keeps: &["CK-2", "CK-4", "CK-7", "CK-9", "CK-11"] },
+        LifeRow { from: S::Open, by: M::Climb, to: S::Open, keeps: &["CK-3", "CK-9"] },
+        LifeRow { from: S::Open, by: M::GiveMoreTime, to: S::Open, keeps: &["CK-9"] },
+        LifeRow { from: S::Open, by: M::Answer, to: S::Answered, keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"] },
+        LifeRow { from: S::Held, by: M::Answer, to: S::Answered, keeps: &["CK-1", "CK-2", "CK-4", "CK-10", "CK-11"] },
+        LifeRow { from: S::Open, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
+        LifeRow { from: S::Open, by: M::Hold, to: S::Held, keeps: &["CK-3", "CK-8"] },
+        LifeRow { from: S::Open, by: M::GoAhead, to: S::GoneAhead, keeps: &["CK-3"] },
+        LifeRow { from: S::Open, by: M::WindowEnds, to: S::WindowPassed, keeps: &["CK-3"] },
+        LifeRow { from: S::Open, by: M::Object, to: S::HeldByObjection, keeps: &["CK-3"] },
+        LifeRow { from: S::HeldByObjection, by: M::ObjectionEnds, to: S::WindowPassed, keeps: &["CK-3"] },
+        LifeRow { from: S::HeldByObjection, by: M::ObjectionEnds, to: S::Open, keeps: &["CK-3"] },
+        LifeRow { from: S::Open, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::Held, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::Answered, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::Open, by: M::Replace, to: S::Replaced, keeps: &["CK-12"] },
+        // TRIAL[checkin-3]: rows the table lacks: an answer that does not settle yet (a quorum's vote, a go inside its window), the cutoff and a replace of a held ask, a withdraw of every go not yet bound, and the Gate's bind and spend of a go.
+        LifeRow { from: S::Open, by: M::Answer, to: S::Open, keeps: &["CK-1"] },
+        LifeRow { from: S::Held, by: M::Answer, to: S::Held, keeps: &["CK-1"] },
+        LifeRow { from: S::Held, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
+        LifeRow { from: S::HeldByObjection, by: M::LetGo, to: S::LetGo, keeps: &["CK-12"] },
+        LifeRow { from: S::Held, by: M::Replace, to: S::Replaced, keeps: &["CK-12"] },
+        LifeRow { from: S::HeldByObjection, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::WindowPassed, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::GoneAhead, by: M::Withdraw, to: S::Withdrawn, keeps: &["CK-12"] },
+        LifeRow { from: S::Answered, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
+        LifeRow { from: S::WindowPassed, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
+        LifeRow { from: S::GoneAhead, by: M::Bind, to: S::Bound, keeps: &["CK-5"] },
+        LifeRow { from: S::Answered, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
+        LifeRow { from: S::WindowPassed, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
+        LifeRow { from: S::GoneAhead, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
+        LifeRow { from: S::Bound, by: M::Spend, to: S::Spent, keeps: &["CK-5"] },
+    ],
+};
+
+/// The three answers (ARCH-0082 `#unify`: "DEC-0006 approve once, stop asking, deny").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reply {
+    /// A go for this one effect, spent once by the Gate.
+    ApproveOnce,
+    /// A go, and a standing row so that this act is not asked again (rung 0).
+    StopAsking,
+    Deny,
+}
+
+impl Reply {
+    pub fn is_go(self) -> bool {
+        !matches!(self, Reply::Deny)
+    }
+}
+
+/// How an ask settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettledBy {
+    Answer,
+    /// Silence at the end of a delay window: the proof by delay.
+    Window,
+    /// The ladder was used up; an undoable act asked only "when unsure" went ahead.
+    Silence,
+}
+
+/// The one settlement of an ask (CK-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settlement {
+    pub reply: Reply,
+    /// Who answered; several for a quorum; none for a window or silence.
+    pub by: Vec<PersonId>,
+    /// The proof it settled on; none when the ladder was used up and silence let the act go ahead.
+    pub proof: Option<ProofKind>,
+    pub how: SettledBy,
+    /// The exact effect the settlement is for (CK-4).
+    pub effect: Id,
+    pub at: Moment,
+}
+
+/// One ask, as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskRow {
+    pub id: AskId,
+    pub state: AskState,
+    /// The act as it was judged, with the exact effect (the frozen input's fingerprint).
+    pub act: Act,
+    pub asker: PersonId,
+    pub asker_kind: PersonKind,
+    /// The opener's lineage and its forks, by id: never settle this ask (CK-2).
+    pub never_answers: BTreeSet<Id>,
+    pub run: Option<Id>,
+    pub fork: Option<Id>,
+    pub pack: Option<Id>,
+    /// The slot of a proposal: one asker has one open ask per slot.
+    pub slot: Option<Id>,
+    pub to: AskTo,
+    pub proof: ProofWanted,
+    pub silence: Silence,
+    pub mode: Mode,
+    pub rungs: Vec<Rung>,
+    pub skipped: Vec<RungKind>,
+    pub rung: u32,
+    pub rung_ends: Option<Moment>,
+    /// The asker's cutoff ("until"): at it the ask is let go.
+    pub cutoff: Option<Moment>,
+    pub window_ends: Option<Moment>,
+    pub window_passed: bool,
+    pub objections: BTreeSet<PersonId>,
+    /// Answers that have not settled the ask yet: a quorum's votes, a go inside its window.
+    pub votes: BTreeMap<PersonId, Reply>,
+    pub settlement: Option<Settlement>,
+    pub bound_to: Option<Id>,
+    /// The word it closed with, when it closed without a go.
+    pub closed: Option<Name>,
+    /// The one machine that decides the ask: the one that holds the held act (CK-11).
+    pub decides_on: Id,
+    pub opened_at: Moment,
+}
+
+impl AskRow {
+    /// The people on the rungs reached so far: all rungs once the ladder is used up, and all rungs
+    /// of an Owner's own proof (the actor to confirm, the other Owners told at once).
+    pub fn reached(&self) -> Vec<PersonId> {
+        let all = self.state == AskState::Held || matches!(self.to, AskTo::OwnProof(_));
+        let upto = if all { self.rungs.len() } else { (self.rung as usize + 1).min(self.rungs.len()) };
+        self.rungs[..upto].iter().flat_map(|r| r.people.iter().copied()).collect()
+    }
+    fn current(&self) -> Option<&Rung> {
+        self.rungs.get(self.rung as usize)
+    }
+    fn go_state(&self) -> bool {
+        match self.state {
+            AskState::Answered => self.settlement.as_ref().is_some_and(|s| s.reply.is_go()),
+            AskState::WindowPassed | AskState::GoneAhead => true,
+            _ => false,
+        }
+    }
+}
+
+/// Where and when a move is made, as the Gate hands it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Here {
+    /// This machine.
+    pub machine: Id,
+    /// The storage id of this copy (Schedule's arming).
+    pub copy: Id,
+    pub now: Moment,
+}
+
+/// Who asks, as the Gate stamped it: "The opener is stamped by the core, never claimed by the caller".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asker {
+    pub person: PersonId,
+    pub kind: PersonKind,
+    /// The opener's lineage and its forks (CK-2).
+    pub lineage: BTreeSet<Id>,
+    pub run: Option<Id>,
+    pub fork: Option<Id>,
+    pub pack: Option<Id>,
+    pub slot: Option<Id>,
+    /// "The asker may set a longer wait on one ask".
+    pub longer_wait_ms: Option<u64>,
+    /// "The asker set until".
+    pub cutoff: Option<Moment>,
+}
+
+impl Asker {
+    /// The ids that never answer this ask: the asker, its lineage and its forks.
+    pub fn never_answers(&self) -> BTreeSet<Id> {
+        let mut out = self.lineage.clone();
+        out.insert(self.person.0);
+        out.extend(self.fork);
+        out
+    }
+}
+
+pub fn ask_id(act: &Act) -> AskId {
+    AskId::of(&[&act.held_act.to_stored(), &act.effect.to_stored()])
+}
+pub fn ask_key(id: AskId) -> RowKey {
+    RowKey::by_id(TABLE_ASK, id.0)
+}
+
+fn rung_due(id: AskId, rung: u32) -> DueKey {
+    DueKey::new(JOB_RUNG_WAIT, Some(Id::of(PURPOSE_RUNG_WAIT, &[&id.0.to_stored(), &rung.to_le_bytes()])))
+}
+fn cutoff_due(id: AskId) -> DueKey {
+    DueKey::new(JOB_CUTOFF, Some(id.0))
+}
+fn window_due(id: AskId) -> DueKey {
+    DueKey::new(JOB_WINDOW, Some(id.0))
+}
+
+/// The ask a fired due row of Check-in is about, for the Gate's `tick` to call [`on_due`]. Each
+/// rung has its own due row (the Gate finishes the fired one after the call, so the next rung's
+/// wait cannot reuse its key), and a due row's subject is one id.
+// TRIAL[checkin-18]: Schedule's subject is one Id and a rung's wait is about (ask, rung): the ask is found by a scan of the asks.
+pub fn ask_of_due(view: &dyn View, key: &DueKey) -> Option<AskId> {
+    if key.job == JOB_CUTOFF || key.job == JOB_WINDOW {
+        return key.subject.map(AskId);
+    }
+    if key.job != JOB_RUNG_WAIT {
+        return None;
+    }
+    view.scan(&TABLE_ASK, &[])
+        .into_iter()
+        .filter_map(|(_, stored)| stored.read::<AskRow>())
+        .find(|a| (0..a.rungs.len() as u32).any(|n| rung_due(a.id, n) == *key))
+        .map(|a| a.id)
+}
+
+fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) -> Result<Batch, Refusal> {
+    let job = job_decl(key.job.clone());
+    let arming = Arming { now: here.now, place, this_copy: here.copy, armed_by: None };
+    core_schedule::arm(view, &job, key.subject, Some(Trigger::At(at)), &core_schedule::InForce::new(), &arming)
+}
+
+/// Disarms a due row that still waits. A row whose firing is in flight is left to the Gate's
+/// `tick`, which finds the ask settled and finishes the row.
+fn disarm_waiting(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let Some(stored) = view.get(&key.row_key()) else { return Ok(Batch::new()) };
+    let Some(due) = stored.read::<DueRow>() else { return Ok(Batch::new()) };
+    if state_of(Some(&due), now) == core_schedule::State::Started {
+        return Ok(Batch::new());
+    }
+    core_schedule::disarm(view, key, now)
+}
+
+fn disarm_all(view: &dyn View, ask: &AskRow, now: Moment) -> Result<Batch, Refusal> {
+    let mut batch = disarm_waiting(view, &cutoff_due(ask.id), now)?.and(disarm_waiting(view, &window_due(ask.id), now)?);
+    for rung in 0..ask.rungs.len() as u32 {
+        batch = batch.and(disarm_waiting(view, &rung_due(ask.id, rung), now)?);
+    }
+    Ok(batch)
+}
+
+fn put_ask(ask: &AskRow, prior: Option<&Row>) -> Batch {
+    let key = ask_key(ask.id);
+    let expected = prior.map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(key.clone(), expected).put(Draft::of(key, KIND_ASK, ask.act.place, ask))
+}
+
+fn marker_key(id: AskId) -> Vec<u8> {
+    id.0.to_stored().to_vec()
+}
+
+/// Reads an ask and the stored row it came from (its version is what a move expects).
+pub fn read_ask(view: &dyn View, id: AskId) -> Result<(AskRow, Row), Refusal> {
+    let stored = view.get(&ask_key(id)).ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no ask under this id"))?;
+    let ask = stored.read::<AskRow>().ok_or_else(|| Refusal::new(words::UNREADABLE, "the ask's row cannot be read"))?;
+    Ok((ask, stored))
+}
+
+// CHOICE[C53]: the act's machine decides its ask; an answer given elsewhere is passed to it.
+/// CK-11: a move is made only on the machine that decides the ask.
+fn decides_here(ask: &AskRow, here: &Here) -> Result<(), Refusal> {
+    if ask.decides_on != here.machine {
+        return Err(Refusal::new(
+            words::WRONG_MACHINE,
+            "this ask is decided on the machine that holds the held act; pass the answer on to it",
+        ));
+    }
+    Ok(())
+}
+
+/// Open: the Gate opens one ask for an act judged "wait", in the commit that keeps the held act
+/// (step 3, 1.17 row "prove and judge"). The ask is the exact effect, the rungs fixed now, the
+/// proof wanted, the ends of its waits as due rows of the Schedule. An earlier open ask of the same
+/// asker for the same slot is closed as replaced in the same batch.
+pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: Ladder, here: &Here) -> Result<(AskRow, Batch), Refusal> {
+    if matches!(plan.to, AskTo::OwnData(_)) && asker.cutoff.is_some() {
+        // CK-9: such an ask has one rung and no cutoff.
+        return Err(Refusal::new(words::NO_CUTOFF_ON_OWN_DATA, "an ask about a person's own data has no cutoff"));
+    }
+    let id = ask_id(act);
+    if view.get(&ask_key(id)).is_some() {
+        return Err(Refusal::new(words::ASK_EXISTS, "this act already has its ask; a changed act is a new ask"));
+    }
+    let state = ASK_LIFE.go(AskState::None, AskMove::Open, AskState::Open)?;
+    let mut rungs = ladder.rungs;
+    if let Some(longer) = asker.longer_wait_ms {
+        for rung in rungs.iter_mut() {
+            rung.waits_ms = rung.waits_ms.map(|w| w.max(longer));
+        }
+    }
+    let now = here.now;
+    let mut ask = AskRow {
+        id,
+        state,
+        act: act.clone(),
+        asker: asker.person,
+        asker_kind: asker.kind,
+        never_answers: asker.never_answers(),
+        run: asker.run,
+        fork: asker.fork,
+        pack: asker.pack,
+        slot: asker.slot,
+        to: plan.to,
+        proof: plan.proof.clone(),
+        silence: plan.silence,
+        mode: plan.mode,
+        rung_ends: rungs.first().and_then(|r| r.waits_ms).map(|w| Moment(now.0.saturating_add(w))),
+        rungs,
+        skipped: ladder.skipped,
+        rung: 0,
+        cutoff: asker.cutoff,
+        window_ends: plan.proof.window_ms.map(|w| Moment(now.0.saturating_add(w))),
+        window_passed: false,
+        objections: BTreeSet::new(),
+        votes: BTreeMap::new(),
+        settlement: None,
+        bound_to: None,
+        closed: None,
+        decides_on: here.machine,
+        opened_at: now,
+    };
+    let mut batch = Batch::new();
+
+    if let Some(slot) = asker.slot {
+        for (_, stored) in view.scan(&TABLE_ASK, &[]) {
+            let Some(mut old) = stored.read::<AskRow>() else { continue };
+            if old.asker != asker.person || old.slot != Some(slot) || !matches!(old.state, AskState::Open | AskState::Held) {
+                continue;
+            }
+            decides_here(&old, here)?;
+            old.state = ASK_LIFE.go(old.state, AskMove::Replace, AskState::Replaced)?;
+            old.closed = Some(words::REPLACED);
+            batch = batch
+                .and(disarm_all(view, &old, now)?)
+                .and(put_ask(&old, Some(&stored)))
+                .owe(WORK_SETTLED, marker_key(old.id));
+        }
+    }
+
+    if let Some(at) = ask.window_ends {
+        batch = batch.and(arm_at(view, &window_due(id), at, act.place, here)?);
+    }
+    if let Some(at) = ask.cutoff {
+        batch = batch.and(arm_at(view, &cutoff_due(id), at, act.place, here)?);
+    }
+    if ask.rungs.is_empty() && ask.proof.answer.is_some() {
+        // Nobody can be asked: the ladder is used up at once, and silence does what it does.
+        batch = batch.and(used_up(&mut ask, now)?);
+    } else if let Some(at) = ask.rung_ends {
+        batch = batch.and(arm_at(view, &rung_due(id, 0), at, act.place, here)?);
+    }
+    batch = batch.owe(WORK_NOTICE, marker_key(id));
+    Ok((ask.clone(), batch.and(put_ask(&ask, None))))
+}
+
+/// The ladder is used up: hold, or go ahead with an undo, by the act's class (step 3, 1.15 row
+/// "open, ladder used up"), as [`end_of_silence`] says. Silence is never a yes (CK-3): only an
+/// undoable act asked "when unsure" goes ahead, and then with a receipt and its undo, which the
+/// Gate writes.
+fn used_up(ask: &mut AskRow, now: Moment) -> Result<Batch, Refusal> {
+    match end_of_silence(ask).at_top {
+        AtTop::GoesAheadWithUndo => {
+            ask.state = ASK_LIFE.go(ask.state, AskMove::GoAhead, AskState::GoneAhead)?;
+            ask.settlement = Some(Settlement {
+                reply: Reply::ApproveOnce,
+                by: Vec::new(),
+                proof: None,
+                how: SettledBy::Silence,
+                effect: ask.act.effect,
+                at: now,
+            });
+            ask.rung_ends = None;
+            Ok(Batch::new().owe(WORK_SETTLED, marker_key(ask.id)))
+        }
+        _ => {
+            // CK-8: the hold writes nothing that ends the run that waits on it.
+            ask.state = ASK_LIFE.go(ask.state, AskMove::Hold, AskState::Held)?;
+            ask.rung_ends = None;
+            Ok(Batch::new().owe(WORK_NOTICE, marker_key(ask.id)))
+        }
+    }
+}
+
+/// What the Gate's `tick` calls when one of the ask's due rows fires. When several ends have come,
+/// the cutoff is looked at first, then the end of a window, then the end of a rung.
+// CHOICE[C54]: when deadlines coincide: the ask's cutoff first, then the end of the delay window, then the current rung's wait.
+pub fn on_due(view: &dyn View, id: AskId, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    if !ask.state.is_waiting() {
+        return Ok(Batch::new());
+    }
+    let now = here.now;
+    let silence = end_of_silence(&ask);
+    if matches!(silence.end, End::LetGoAt(cutoff) if cutoff <= now) {
+        ask.state = ASK_LIFE.go(ask.state, AskMove::LetGo, AskState::LetGo)?;
+        ask.closed = Some(words::LET_GO);
+        return Ok(disarm_all(view, &ask, now)?.and(put_ask(&ask, Some(&prior))).owe(WORK_SETTLED, marker_key(id)));
+    }
+    if ask.window_ends.is_some_and(|w| w <= now) && !ask.window_passed {
+        ask.window_passed = true;
+        let mut batch = Batch::new();
+        if ask.state == AskState::Open {
+            batch = settle_if_free(&mut ask, AskMove::WindowEnds, now)?;
+        }
+        return Ok(batch.and(put_ask(&ask, Some(&prior))));
+    }
+    if ask.state == AskState::Open && ask.rung_ends.is_some_and(|e| e <= now) {
+        let next = ask.rung + 1;
+        let mut batch = Batch::new();
+        if silence.climbs > 0 {
+            // CK-3: a rung's wait running out climbs; it never grants.
+            ask.state = ASK_LIFE.go(ask.state, AskMove::Climb, AskState::Open)?;
+            ask.rung = next;
+            ask.rung_ends = ask.rungs[next as usize].waits_ms.map(|w| Moment(now.0.saturating_add(w)));
+            if let Some(at) = ask.rung_ends {
+                batch = batch.and(arm_at(view, &rung_due(id, next), at, ask.act.place, here)?);
+            }
+            batch = batch.owe(WORK_NOTICE, marker_key(id));
+        } else {
+            batch = used_up(&mut ask, now)?;
+        }
+        return Ok(batch.and(put_ask(&ask, Some(&prior))));
+    }
+    Ok(Batch::new())
+}
+
+/// The window has passed and no objection is live: the ask settles with a go by delay, if no
+/// answer is wanted or the go that is wanted has landed; otherwise it keeps waiting for the answer.
+/// `by` is the move that frees it: the window's end, or the end of an objection.
+fn settle_if_free(ask: &mut AskRow, by: AskMove, now: Moment) -> Result<Batch, Refusal> {
+    let approved: Vec<PersonId> = ask.votes.iter().filter(|(_, r)| r.is_go()).map(|(p, _)| *p).collect();
+    let enough = match (&ask.proof.answer, ask.proof.quorum) {
+        (None, _) => true,
+        (Some(_), Some(q)) => approved.len() as u32 >= q,
+        (Some(_), None) => !approved.is_empty(),
+    };
+    if !enough || !ask.objections.is_empty() || !ask.window_passed {
+        return Ok(Batch::new());
+    }
+    ask.state = ASK_LIFE.go(ask.state, by, AskState::WindowPassed)?;
+    ask.settlement = Some(Settlement {
+        reply: Reply::ApproveOnce,
+        by: approved,
+        proof: Some(ProofKind::DelayWindow),
+        how: SettledBy::Window,
+        effect: ask.act.effect,
+        at: now,
+    });
+    ask.rung_ends = None;
+    Ok(Batch::new().owe(WORK_SETTLED, marker_key(ask.id)))
+}
+
+/// Give more time: the person asked extends the wait of its rung; the ask stays on that rung. A
+/// wait is only ever made longer here.
+pub fn give_more_time(view: &dyn View, id: AskId, by: PersonId, until: Moment, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    let on_rung = ask.current().is_some_and(|r| r.people.contains(&by));
+    if !on_rung {
+        return Err(Refusal::new(words::NOT_ON_RUNG, "only a person asked on this rung gives it more time"));
+    }
+    let Some(ends) = ask.rung_ends else {
+        return Err(Refusal::new(words::NO_WAIT_TO_EXTEND, "no wait runs out on this rung"));
+    };
+    if until <= ends {
+        return Err(Refusal::new(words::SHORTER_WAIT, "more time ends later than the wait it extends"));
+    }
+    ask.state = ASK_LIFE.go(ask.state, AskMove::GiveMoreTime, AskState::Open)?;
+    ask.rung_ends = Some(until);
+    Ok(arm_at(view, &rung_due(id, ask.rung), until, ask.act.place, here)?.and(put_ask(&ask, Some(&prior))))
+}
+
+/// An answer, with its proof, as the Gate proved it. A key's signature over the effect digest is
+/// checked by the Gate (Secret is not a lean of Check-in); here `effect` is the digest it was over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerGiven {
+    pub ask: AskId,
+    pub by: PersonId,
+    pub reply: Reply,
+    pub proof: ProofKind,
+    pub strength: Strength,
+    /// The exact effect the answer is for.
+    pub effect: Id,
+}
+
+/// What the Gate looks up again inside the write of an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswererNow {
+    /// The answerer could do the act itself without asking ([`crate::ladder::may_answer`] on live values).
+    pub may_answer: bool,
+    /// The live holders, against whom a quorum is counted.
+    pub live_holders: BTreeSet<PersonId>,
+}
+
+/// The result of an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerOutcome {
+    pub batch: Batch,
+    /// The settlement, when the ask is settled (now, or already by this same answer).
+    pub settlement: Option<Settlement>,
+}
+
+/// Answer: one of the people fixed at opening, on a rung already reached, who may still answer,
+/// with the proof the ask wants, for the exact effect asked about. The first valid answer lands
+/// (CK-10); a quorum's vote and a go inside its window are kept until they settle.
+pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, here: &Here) -> Result<AnswerOutcome, Refusal> {
+    let (mut ask, prior) = read_ask(view, given.ask)?;
+    decides_here(&ask, here)?;
+    if let Some(first) = &ask.settlement {
+        // CK-10: the same answer sent again returns the first settlement and writes nothing.
+        if first.how == SettledBy::Answer && first.by.contains(&given.by) && first.reply == given.reply && first.effect == given.effect {
+            return Ok(AnswerOutcome { batch: Batch::new(), settlement: Some(first.clone()) });
+        }
+        return Err(Refusal::new(words::ALREADY_SETTLED, "the first valid answer landed; another changes nothing"));
+    }
+    if ask.state.is_closed() {
+        return Err(Refusal::new(words::CLOSED, "the ask was let go, withdrawn or replaced; a late answer is evidence only"));
+    }
+    if ask.state == AskState::HeldByObjection {
+        return Err(Refusal::new(words::HELD_BY_OBJECTION, "an Owner's objection holds this ask"));
+    }
+    // CK-4: the answer is for the exact effect asked about; a changed act is a new ask.
+    if given.effect != ask.act.effect {
+        return Err(Refusal::new(words::OTHER_EFFECT, "this answer is for another effect than the one asked about"));
+    }
+    if let AskTo::OwnProof(actor) = ask.to {
+        // The one confirm on his own proof is the acting Owner's alone (DEC-0006 `#ladder-grants`);
+        // the other Owners on its second rung may object inside the window, never answer for him.
+        if given.by != actor {
+            return Err(Refusal::new(words::NOT_ON_RUNG, "an act on the Owner's own proof is confirmed by that Owner alone; the other Owners may object"));
+        }
+    } else {
+        // CK-2: nobody settles their own ask.
+        if ask.never_answers.contains(&given.by.0) {
+            return Err(Refusal::new(words::OWN_ASK, "nobody settles their own ask: not the opener, its lineage or its forks"));
+        }
+        if !ask.reached().contains(&given.by) {
+            return Err(Refusal::new(words::NOT_ON_RUNG, "this person is not on a rung of the ask that has been reached"));
+        }
+    }
+    if !now_values.may_answer {
+        return Err(Refusal::new(words::ANSWERER_WOULD_ASK, "a holder may answer only what it could do itself without asking"));
+    }
+    if given.proof == ProofKind::ModelJudgement {
+        return Err(Refusal::new(words::MODEL_IS_NO_PROOF, "a model's judgement routes an ask; it is never proof of someone's right"));
+    }
+    let Some(accepted) = &ask.proof.answer else {
+        return Err(Refusal::new(words::NO_ANSWER_WANTED, "this ask wants a delay window, not an answer: an Owner objects or lets it pass"));
+    };
+    if !accepted.contains(&given.proof) || !matches!(given.proof, ProofKind::ConfirmByHand | ProofKind::HolderKey) {
+        return Err(Refusal::new(words::PROOF_NOT_ACCEPTED, "this ask does not accept that proof"));
+    }
+    if given.proof == ProofKind::HolderKey && given.strength < Strength::Key {
+        return Err(Refusal::new(words::PROOF_NOT_ACCEPTED, "a holder's key is a key bound to the person"));
+    }
+    if given.reply == Reply::StopAsking && !ask.act.guarded(ask.asker_kind).is_empty() {
+        return Err(Refusal::new(words::FLOOR_NOT_LOOSENED, "no stop-asking reaches a guarded act"));
+    }
+
+    let now = here.now;
+    let settle = |ask: &mut AskRow, by: Vec<PersonId>, proof: ProofKind| -> Result<Settlement, Refusal> {
+        ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Answered)?;
+        let s = Settlement { reply: given.reply, by, proof: Some(proof), how: SettledBy::Answer, effect: ask.act.effect, at: now };
+        ask.settlement = Some(s.clone());
+        ask.rung_ends = None;
+        Ok(s)
+    };
+    let mut settlement = None;
+    if given.reply == Reply::Deny {
+        settlement = Some(settle(&mut ask, vec![given.by], given.proof)?);
+    } else {
+        ask.votes.insert(given.by, given.reply);
+        let quorum = ask.proof.quorum;
+        // A quorum is counted against the live holders inside the write (step 3, 1.15 row "answer").
+        let goes: Vec<PersonId> = ask
+            .votes
+            .iter()
+            .filter(|(p, r)| r.is_go() && (quorum.is_none() || now_values.live_holders.contains(p)))
+            .map(|(p, _)| *p)
+            .collect();
+        let quorum_met = quorum.is_none_or(|q| goes.len() as u32 >= q);
+        let window_running = ask.proof.window_ms.is_some() && !ask.window_passed;
+        let mut batch = Batch::new();
+        if quorum_met && !window_running {
+            let proof = if quorum.is_some() { ProofKind::Quorum } else { given.proof };
+            let by = if quorum.is_some() { goes } else { vec![given.by] };
+            settlement = Some(settle(&mut ask, by, proof)?);
+        } else {
+            ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, ask.state)?;
+            if quorum_met {
+                // The go that is wanted has landed; only the window is left. The ladder stops climbing.
+                ask.rung_ends = None;
+                for rung in 0..ask.rungs.len() as u32 {
+                    batch = batch.and(disarm_waiting(view, &rung_due(ask.id, rung), now)?);
+                }
+            }
+        }
+        if settlement.is_none() {
+            return Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement });
+        }
+    }
+    let mut batch = Batch::new();
+    if let Some(s) = &settlement {
+        batch = batch.and(disarm_all(view, &ask, now)?).owe(WORK_SETTLED, marker_key(ask.id));
+        if s.reply == Reply::StopAsking {
+            batch = batch.and(write_standing_row(view, &ask, given.by)?);
+        }
+    }
+    Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement })
+}
+
+// TRIAL[checkin-9]: step 3 says "approve and stop asking" is also a give of Grant (1.8); built as a standing mode row (rung 0), since a Grant gives powers, not modes.
+fn write_standing_row(view: &dyn View, ask: &AskRow, by: PersonId) -> Result<Batch, Refusal> {
+    let about = Subject::Class(ask.act.class.clone());
+    let whom = Whom::Person(ask.asker);
+    let author = Author::StopAsking(by);
+    let id = mode_row_id(&about, &ask.act.reach, &whom, &author);
+    let row = ModeRow { id, about, at: ask.act.reach, whom, mode: Mode::NeverAsk, author };
+    let key = mode_row_key(id);
+    let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Ok(Batch::new().expect(key.clone(), expected).put(Draft::of(key, KIND_MODE_ROW, ask.act.place, &row)))
+}
+
+/// Why the core withdraws an ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WithdrawReason {
+    RunCancelled,
+    ForkEnded,
+    PackOff,
+}
+
+/// Withdraw: the asker's run was cancelled, its fork ended, or its pack was switched off. A go
+/// that is not yet bound is withdrawn with it (CK-12); one already bound is not: the effect may
+/// have left.
+// CHOICE[C34]: a held ask stays answerable; a cancelled run, an ended fork, a pack switched off or a new ask for the slot voids the ask and its unbound go.
+pub fn withdraw(view: &dyn View, id: AskId, why: WithdrawReason, here: &Here) -> Result<Batch, Refusal> {
+    let word = match why {
+        WithdrawReason::RunCancelled => words::WITHDRAWN_RUN_CANCELLED,
+        WithdrawReason::ForkEnded => words::WITHDRAWN_FORK_ENDED,
+        WithdrawReason::PackOff => words::WITHDRAWN_PACK_OFF,
+    };
+    withdraw_with(view, id, word, here)
+}
+
+/// Why the Gate itself withdraws an ask, beside the core's three reasons (gate-g6-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GateWithdrawReason {
+    /// The Gate dropped the held act the ask is about while the ask still waited or held a go not
+    /// yet bound (step 3, 1.17 row "drop"): the act can no longer go on.
+    HeldActDropped,
+}
+
+/// Withdraw by the Gate: as [`withdraw`], closing with the Gate's own word.
+// TRIAL[checkin-27]: the withdraw row of 1.15 names three reasons (run cancelled, fork ended, pack switched off); "the held act was dropped" is not among them, and 1.17's drop follows the ask's end rather than causing it.
+pub fn withdraw_by_gate(view: &dyn View, id: AskId, why: GateWithdrawReason, here: &Here) -> Result<Batch, Refusal> {
+    let word = match why {
+        GateWithdrawReason::HeldActDropped => words::WITHDRAWN_HELD_ACT_DROPPED,
+    };
+    withdraw_with(view, id, word, here)
+}
+
+fn withdraw_with(view: &dyn View, id: AskId, word: Name, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    match ask.state {
+        AskState::Bound | AskState::Spent => {
+            return Err(Refusal::new(words::GO_BOUND, "a go bound to its act is not withdrawn: the effect may have left"));
+        }
+        AskState::Answered if !ask.go_state() => {
+            return Err(Refusal::new(words::NOTHING_TO_WITHDRAW, "a denied ask allows nothing already"));
+        }
+        _ => {}
+    }
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Withdraw, AskState::Withdrawn)?;
+    ask.closed = Some(word);
+    Ok(disarm_all(view, &ask, here.now)?.and(put_ask(&ask, Some(&prior))).owe(WORK_SETTLED, marker_key(id)))
+}
+
+/// An Owner objects inside the delay window: the ask is held by the objection.
+pub fn object(view: &dyn View, id: AskId, by: PersonId, by_is_owner: bool, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    if ask.proof.window_ms.is_none() || ask.window_passed {
+        return Err(Refusal::new(words::NO_WINDOW, "only an ask inside its delay window takes an objection"));
+    }
+    if !by_is_owner || by == ask.asker {
+        return Err(Refusal::new(words::NOT_AN_OWNER, "another Owner objects inside the veto window"));
+    }
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Object, AskState::HeldByObjection)?;
+    ask.objections.insert(by);
+    Ok(put_ask(&ask, Some(&prior)))
+}
+
+/// How an objection ends (step 3, 1.15 row "held by objection").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ObjectionEnd {
+    /// The Owner who objected takes it back.
+    TakenBack { by: PersonId },
+    /// Objectors who are no longer Owners: only live Owners' objections count.
+    OwnersNow { live_owners: BTreeSet<PersonId> },
+    /// The live Owners agree.
+    OwnersAgree { agreeing: BTreeSet<PersonId>, live_owners: BTreeSet<PersonId> },
+}
+
+/// An objection ends. "The act is free only when the window's end has also passed and no live
+/// objection is left" [code, `src/federation/pending_act.rs:1059-1067`].
+pub fn end_objection(view: &dyn View, id: AskId, how: &ObjectionEnd, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    if ask.state != AskState::HeldByObjection {
+        return Err(Refusal::new(words::NOT_HELD_BY_OBJECTION, "no objection holds this ask"));
+    }
+    match how {
+        ObjectionEnd::TakenBack { by } => {
+            ask.objections.remove(by);
+        }
+        ObjectionEnd::OwnersNow { live_owners } => ask.objections.retain(|p| live_owners.contains(p)),
+        ObjectionEnd::OwnersAgree { agreeing, live_owners } => {
+            if live_owners.iter().filter(|p| **p != ask.asker).all(|p| agreeing.contains(p)) {
+                ask.objections.clear();
+            }
+        }
+    }
+    let now = here.now;
+    let mut batch = Batch::new();
+    if ask.objections.is_empty() {
+        if ask.window_ends.is_some_and(|w| w <= now) {
+            ask.window_passed = true;
+        }
+        batch = settle_if_free(&mut ask, AskMove::ObjectionEnds, now)?;
+        if ask.state == AskState::HeldByObjection {
+            ask.state = ASK_LIFE.go(ask.state, AskMove::ObjectionEnds, AskState::Open)?;
+        }
+    }
+    Ok(batch.and(put_ask(&ask, Some(&prior))))
+}
+
+fn spendable(ask: &AskRow, act: Id, effect: Id) -> Result<(), Refusal> {
+    if ask.state.is_closed() {
+        return Err(Refusal::new(words::CLOSED, "the ask was let go, withdrawn or replaced: it allows nothing (CK-12)"));
+    }
+    if act != ask.act.held_act {
+        return Err(Refusal::new(words::OTHER_ACT, "this go is for another act; an answer is spent by no other act (GA-9)"));
+    }
+    if effect != ask.act.effect {
+        return Err(Refusal::new(words::OTHER_EFFECT, "this go is for another effect than the one asked about"));
+    }
+    match ask.state {
+        AskState::Spent => Err(Refusal::new(words::ALREADY_SPENT, "this go was spent once already")),
+        AskState::Bound | AskState::WindowPassed | AskState::GoneAhead => Ok(()),
+        AskState::Answered if ask.go_state() => Ok(()),
+        _ => Err(Refusal::new(words::NOT_A_GO, "this ask holds no go to spend")),
+    }
+}
+
+/// Bind: the Gate binds the go to its one act, in the commit that journals the intent of an effect
+/// that leaves the Store. The batch expects the ask exactly as read, so two binds from one moment
+/// cannot both land.
+// CHOICE[C29]: bind the answer to its act before an effect leaves the Store; spend it after; never restart the act by itself after a crash.
+pub fn bind(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    spendable(&ask, act, effect)?;
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Bind, AskState::Bound)?;
+    ask.bound_to = Some(act);
+    Ok(put_ask(&ask, Some(&prior)))
+}
+
+/// Spend: the Gate spends the go once, in the commit of the effect it allows (an effect inside the
+/// Store), or in the commit of the outcome (an effect that left). The batch expects the ask exactly
+/// as read: joined with the effect's batch, the effect and the spend land in one commit or not at
+/// all, and of two spends from one moment the second is stale (CK-5).
+// CHOICE[C28]: only the Gate spends a settled answer and keeps the held act; Check-in never applies an effect.
+// TRIAL[checkin-13]: step 3 keeps "used once" twice: here on the ask (CK-5) and on Grant's pass that "approve once" lands on (OP-1); the Gate must spend one of them, not both.
+pub fn spend(view: &dyn View, id: AskId, act: Id, effect: Id, here: &Here) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    spendable(&ask, act, effect)?;
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Spend, AskState::Spent)?;
+    ask.bound_to = Some(act);
+    Ok(put_ask(&ask, Some(&prior)))
+}
+
+/// One open ask, as a host lists it when no notifier carries asks to people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenAsk {
+    pub id: AskId,
+    pub class: Name,
+    pub effect: Id,
+    pub asker: PersonId,
+    pub rung: u32,
+    pub state: AskState,
+    /// "objector": the person may object inside the window, not answer.
+    pub may_object: bool,
+}
+
+/// The open asks that `for_whom` may answer or object to, in id order. This is the empty
+/// notifier's form: a host lists them and takes the answer with its proof.
+pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
+    view.scan(&TABLE_ASK, &[])
+        .into_iter()
+        .filter_map(|(_, stored)| stored.read::<AskRow>())
+        .filter(|a| a.state.is_waiting() && a.reached().contains(&for_whom))
+        .map(|a| OpenAsk {
+            id: a.id,
+            class: a.act.class.clone(),
+            effect: a.act.effect,
+            asker: a.asker,
+            rung: a.rung,
+            state: a.state,
+            may_object: a.to == AskTo::OtherOwners
+                || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom) && a.proof.window_ms.is_some() && !a.window_passed),
+        })
+        .collect()
+}
+
+/// The notice owed for an ask now: who is to be told, on which rung. The Gate hands it to the
+/// notifier when it drains a [`WORK_NOTICE`] marker.
+pub fn notice(view: &dyn View, id: AskId) -> Option<Notice> {
+    let (ask, _) = read_ask(view, id).ok()?;
+    if !ask.state.is_waiting() {
+        return None;
+    }
+    let held = ask.state == AskState::Held;
+    let everyone = held || matches!(ask.to, AskTo::OwnProof(_));
+    let to = if everyone { ask.reached() } else { ask.current().map(|r| r.people.clone()).unwrap_or_default() };
+    Some(Notice { ask: id, to, rung: ask.rung, class: ask.act.class.clone(), effect: ask.act.effect, held })
+}
+
+/// The markers Check-in's moves may owe for one ask, as (work, key): the settlement's
+/// ([`WORK_SETTLED`]) and the notice's ([`WORK_NOTICE`]). The Gate clears those its snapshot holds
+/// in the commit of the act the go allows (step 3, 1.17 row "apply": "One commit: the batch, the
+/// receipt, the spent answer if there was an ask, ..., the markers"), instead of one commit each at
+/// `tick` (NOTES-J2: tick-4 and the notice's clear). A settled ask owes no notice.
+// TRIAL[checkin-21]: the short way (the answer and the act in the answer's own call) is against 1.17's row "resume" ("the Gate, at `tick`, from the marker"); not built: these keys let the tick's act clear both markers in its own commit.
+pub fn owed_markers(id: AskId) -> Vec<(Name, Vec<u8>)> {
+    vec![(WORK_SETTLED, marker_key(id)), (WORK_NOTICE, marker_key(id))]
+}
+
+/// On what a resumed act goes: the settled answer of its ask (gate-g6-3). `GoBasis` keeps its
+/// variants, so this value stands beside it: the Gate writes it in the receipt of the resumed act
+/// in place of the `NeverAsk` placeholder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledGo {
+    pub ask: AskId,
+    /// Answered, the window passed, gone ahead on silence, or bound before an effect that left.
+    pub state: AskState,
+    pub how: SettledBy,
+    pub by: Vec<PersonId>,
+    pub proof: Option<ProofKind>,
+    /// The exact effect the go is for (CK-4).
+    pub effect: Id,
+    pub at: Moment,
+}
+
+/// The settled go of an ask, when it holds one the Gate may still spend; `None` for an ask that
+/// waits, was denied, closed, or whose go was spent.
+pub fn settled_go(ask: &AskRow) -> Option<SettledGo> {
+    if !(ask.go_state() || ask.state == AskState::Bound) {
+        return None;
+    }
+    let s = ask.settlement.as_ref()?;
+    Some(SettledGo { ask: ask.id, state: ask.state, how: s.how, by: s.by.clone(), proof: s.proof, effect: s.effect, at: s.at })
+}
+
+/// An answer given on a machine that does not decide the ask: written as a row that travels, so
+/// that it reaches the deciding machine as data (CK-6, CK-11). There the Gate reads it with
+/// [`answers_passed_on`], judges it again with [`answer`], and deletes the row in the same batch.
+pub fn pass_answer_on(given: &AnswerGiven, given_on: Id, place: Place) -> Batch {
+    let key = RowKey::new(
+        TABLE_ANSWER_GIVEN,
+        [given.ask.0.to_stored().as_slice(), given.by.0.to_stored().as_slice(), given_on.to_stored().as_slice()].concat(),
+    );
+    Batch::new().put(Draft::of(key, KIND_ANSWER_GIVEN, place, given))
+}
+
+/// The answers passed on to this machine, with the key of each row.
+pub fn answers_passed_on(view: &dyn View) -> Vec<(RowKey, AnswerGiven)> {
+    view.scan(&TABLE_ANSWER_GIVEN, &[])
+        .into_iter()
+        .filter_map(|(key, row)| row.read::<AnswerGiven>().map(|a| (RowKey::new(TABLE_ANSWER_GIVEN, key), a)))
+        .collect()
+}

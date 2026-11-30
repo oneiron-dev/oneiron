@@ -1,0 +1,203 @@
+//! Notion 18: **Pack (the contract)** (DESIGN.md 3.9, 3.17 and part 4; step 2, 4.2, 4.5, 5.1 row 18
+//! and 5.2; step 3, 1.16).
+//!
+//! The one decision it hides: what a pack must declare for the core to carry it without knowing
+//! it: the declaration and its versions. How a body is found and fenced on a machine is the host's
+//! part; that a pack is installed in a vault is a record the vault keeps (the catalogue).
+//!
+//! Under step 2 Pack sits below the Gate. Each notion defines the declaration of its own handle
+//! (Store: `KindDecl`; Setting: `KeyDecl`; Schedule: `JobDecl`; Secret: the request table of D10).
+//! Pack defines the form of a verb's declaration, the bundle of all of them ([`Declaration`]), the
+//! putting together of a build ([`put_together`], giving ONE value, [`Tables`], with a part for each
+//! notion), and the catalogue of installed bundles ([`CatalogueRow`], [`PACK_LIFE`]). The Gate reads
+//! the catalogue when the vault opens and hands each notion its part; nobody below the Gate reads it.
+//!
+//! What is here:
+//! - [`declaration`]: the declaration, its canonical encoding ([`Declaration::encode`]) and its
+//!   content hash, pinned by name, version and hash ([`Pin`]);
+//! - [`validate`]: the checks of one declaration alone;
+//! - [`build`]: one closed `Register` per sort; a name declared twice is refused, naming both packs;
+//! - [`catalogue`]: step 3's table 1.16 and its moves as functions that give a `Batch`; the
+//!   comparison an upgrade asks by ([`widening`]); the rule for two installs that did not see each
+//!   other ([`meet`]); whether a pack is active on THIS machine ([`here`]);
+//! - [`body`]: the context a body is called with, the trait a compiled body implements, the narrow
+//!   trait the Gate implements for it, the frame the core reads an input by, and hook outcomes.
+//!
+//! FIXED SURFACE: none yet; this crate's builder proposes [`Declaration`], [`VerbDecl`],
+//! [`Tables`], [`put_together`], [`CatalogueRow`], [`PACK_LIFE`], [`here`], [`CompiledBody`],
+//! [`CoreCalls`], [`ActContext`]. The lead fixes at the merge what the Gate builds against.
+
+pub mod body;
+pub mod build;
+pub mod catalogue;
+pub mod declaration;
+pub mod validate;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::{
+    ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
+    LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
+};
+pub use build::{HookEntry, Tables, VerbEntry, check_install, open_tables, put_together};
+pub use catalogue::{
+    ACT_INSTALL, BodyHere, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
+    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, Widening, accept_upgrade, check_proof, drop_upgrade,
+    first_commit, forget, here, install, lift_hold, meet, pick, read_catalogue, read_row, record_verdict, remove, replace,
+    row_key, rows_remain, switch_off, switch_on, upgrade, widening,
+};
+pub use declaration::{
+    Access, ActorClass, BodyForm, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt,
+    HookDecl, HostMoment, KeyValue, MoneyOut, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset,
+    ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
+};
+pub use validate::{is_reserved, own_prefixes, validate};
+
+use core_register::{Invariant, Name};
+use core_store::{KindDecl, OverLive, Shape};
+
+/// The notion's own name: the prefix of its tables, kinds, verbs and words.
+pub const NOTION: Name = Name::new("pack");
+
+/// The name of the core's own declaration (step 2, 4.5: "the catalogue row of the core's own
+/// declaration"). Its names sit under the notions' names, not under `core`.
+pub const CORE: Name = Name::new("core");
+
+/// The names of the nineteen notions: the prefixes the core's own declaration declares under, and
+/// that no pack may take.
+pub const CORE_PREFIXES: &[Name] = &[
+    Name::new("fingerprint"),
+    Name::new("register"),
+    Name::new("scope"),
+    Name::new("secret"),
+    Name::new("store"),
+    Name::new("vault"),
+    Name::new("memory"),
+    Name::new("people"),
+    Name::new("setting"),
+    Name::new("grant"),
+    Name::new("machine"),
+    Name::new("project"),
+    Name::new("line"),
+    Name::new("schedule"),
+    Name::new("replica"),
+    Name::new("run"),
+    Name::new("checkin"),
+    Name::new("pack"),
+    Name::new("gate"),
+];
+
+/// The words a refusal of Pack can end in.
+pub mod words {
+    use core_register::Name;
+    /// A pack declares a name that does not sit under its own name.
+    pub const NOT_UNDER_OWN_NAME: Name = Name::new("pack.not_under_own_name");
+    /// A name is declared twice: inside one declaration, or by two packs of one build.
+    pub const DECLARED_TWICE: Name = Name::new("pack.declared_twice");
+    /// A verb that can make money leave does not say how the amount is quoted and which line pays.
+    pub const MONEY_WITHOUT_QUOTE: Name = Name::new("pack.money_without_quote");
+    /// A write names no effect it can reach, so it would meet no guarded act (DESIGN.md 4.4, A34).
+    pub const WRITE_WITHOUT_EFFECT: Name = Name::new("pack.write_without_effect");
+    /// A pack takes the core's own name or a notion's.
+    pub const RESERVED_NAME: Name = Name::new("pack.reserved_name");
+    /// A declaration names something nobody in the build declares.
+    pub const UNKNOWN_REFERENCE: Name = Name::new("pack.unknown_reference");
+    /// A hook declares or returns an outcome its point does not allow.
+    pub const HOOK_OUTCOME_NOT_ALLOWED: Name = Name::new("pack.hook_outcome_not_allowed");
+    /// A pack with no body declares verbs, jobs or hooks.
+    pub const NOTHING_RUNS_IT: Name = Name::new("pack.nothing_runs_it");
+    /// The bytes are not a declaration in its canonical form.
+    pub const DECLARATION_UNREADABLE: Name = Name::new("pack.declaration_unreadable");
+    /// A file's path is not a plain relative path.
+    pub const FILE_PATH: Name = Name::new("pack.file_path");
+    /// An input's frame does not carry what the verb's declaration reads, or carries what it does not.
+    pub const INPUT_FRAME: Name = Name::new("pack.input_frame");
+    pub const NOT_INSTALLED: Name = Name::new("pack.not_installed");
+    /// An install of a pack that is installed already; a newer version is an upgrade.
+    pub const ALREADY_INSTALLED: Name = Name::new("pack.already_installed");
+    pub const VERSION_NOT_NEWER: Name = Name::new("pack.version_not_newer");
+    /// A verdict judged another hash than the candidate's (PK-2).
+    pub const VERDICT_FOR_OTHER_HASH: Name = Name::new("pack.verdict_for_other_hash");
+    /// An upgrade cannot move the pin yet: its test has not passed, or its ask is not answered (PK-6).
+    pub const UPGRADE_WAITS: Name = Name::new("pack.upgrade_waits");
+    /// A removed pack's declaration stays while rows of its kinds remain (PK-1).
+    pub const ROWS_REMAIN: Name = Name::new("pack.rows_remain");
+    pub const ROW_UNREADABLE: Name = Name::new("pack.row_unreadable");
+    /// A catalogue row is not proved by the install act it is checked against (PK-7).
+    pub const NOT_PROVED: Name = Name::new("pack.not_proved");
+
+    pub const ALL: &[Name] = &[
+        NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
+        HOOK_OUTCOME_NOT_ALLOWED, NOTHING_RUNS_IT, DECLARATION_UNREADABLE, FILE_PATH, INPUT_FRAME, NOT_INSTALLED,
+        ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH, UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED,
+    ];
+}
+
+/// Every word a refusal of Pack can end in.
+pub fn words() -> Vec<Name> {
+    words::ALL.to_vec()
+}
+
+/// The invariants of step 3, 1.16.
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant { id: "PK-1", says: "A pack's rows outlive the pack: off, removed, or absent on this machine, they are still carried, exported and erased" },
+    Invariant { id: "PK-2", says: "A verdict belongs to one content hash. For a pack that carries code, a new hash starts again as a candidate" },
+    Invariant { id: "PK-3", says: "Installing asks nothing; the powers a pack wants go through the Check-in" },
+    Invariant { id: "PK-4", says: "A pack's verbs and jobs run on a machine only when the pack is installed, on, and the body there matches the pinned hash" },
+    Invariant { id: "PK-5", says: "Two names that clash are refused, and the vault still opens" },
+    Invariant { id: "PK-6", says: "An upgrade that asks for more powers changes nothing until the ask is answered" },
+    Invariant { id: "PK-7", says: "A catalogue row is proved by the owner's install act, which names its hash; never by the machine that sent it" },
+];
+
+/// Pack's kinds of row: the catalogue. Its rows travel: every machine holds the declarations
+/// installed in the vault (DESIGN.md 4.1). A restore over a live vault keeps the live catalogue,
+/// so a restored image never puts back a version or a pack the vault has moved past.
+pub fn kinds() -> Vec<KindDecl> {
+    vec![KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CATALOGUE, TABLE_CATALOGUE, Shape::Table) }]
+}
+
+/// The effect every verb of the catalogue reaches.
+pub const EFFECT_CATALOGUE: Name = Name::new("pack.catalogue");
+
+/// The verbs of the catalogue: the core's own, called through the Gate like any verb (DESIGN.md 4.5:
+/// "Installing is one core verb"). The steps of the core's own (a test's verdict, an upgrade's
+/// acceptance once its ask settles, forgetting a removed declaration) are not verbs.
+pub mod verbs {
+    use core_register::Name;
+    pub const INSTALL: Name = Name::new("pack.install");
+    pub const REPLACE: Name = Name::new("pack.replace");
+    pub const UPGRADE: Name = Name::new("pack.upgrade");
+    pub const LIFT_HOLD: Name = Name::new("pack.lift_hold");
+    pub const SWITCH_OFF: Name = Name::new("pack.switch_off");
+    pub const SWITCH_ON: Name = Name::new("pack.switch_on");
+    pub const REMOVE: Name = Name::new("pack.remove");
+}
+
+/// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words. The
+/// Gate puts the core's declaration together from every notion's part.
+pub fn declaration_part() -> Declaration {
+    use verbs::*;
+    // Check-in's class of reversible work (ARCH-0082 "The act table"), by name (TRIAL[pack-1]).
+    let reversible = Name::new("checkin.class.reversible_work");
+    let form_decl = Name::new("pack.declaration");
+    let form_name = Name::new("pack.name");
+    let form_row = Name::new("pack.catalogue_row");
+    let fx = [EFFECT_CATALOGUE];
+    let w = |name: Name, input: &Name, undo: Undo| VerbDecl::write(name, input.clone(), form_row.clone(), reversible.clone(), undo, &fx);
+    let mut d = Declaration::new(CORE, Version::new(0, 0, 1));
+    d.body = BodyForm::Compiled;
+    d.kinds = kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_CATALOGUE, guarded: false }];
+    d.verbs = vec![
+        w(INSTALL, &form_decl, Undo::ByVerb { verb: REMOVE }),
+        w(REPLACE, &form_decl, Undo::Unstated),
+        w(UPGRADE, &form_decl, Undo::Unstated),
+        w(LIFT_HOLD, &form_name, Undo::Unstated),
+        w(SWITCH_OFF, &form_name, Undo::ByVerb { verb: SWITCH_ON }),
+        w(SWITCH_ON, &form_name, Undo::ByVerb { verb: SWITCH_OFF }),
+        w(REMOVE, &form_name, Undo::ByVerb { verb: INSTALL }),
+    ];
+    d.words.error_words = words();
+    d
+}

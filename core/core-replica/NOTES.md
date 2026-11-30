@@ -1,0 +1,636 @@
+# core-replica: notes of the builders
+
+Notion 15, Replica. First pass (wave 2): two builders side by side who never saw each other's code, the live part (this
+file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). Second pass (wave 4, one builder, copy
+`build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
+builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
+
+## Third pass (wave 6): what the notions above and beside Replica asked for
+
+No public name or signature changed or went: the Gate is joined against them now. Every item is an addition or a switch of
+insides, asked for by the id named. Behaviour changed on purpose is said under each item and gathered under "What changed for
+callers". The scratch check of item 1 is under it.
+
+### What was switched, and what was added, in the order asked
+
+1. **An arriving erase and delete are Memory's moves** (Memory's third pass, its list of Replica's code; replica-18 gone,
+   replica-4 closed, memory-20).
+   - `receive.rs::take_mark`: everything after the hold check on the marked row is one call,
+     `core_memory::erase_arrived` / `delete_arrived` with `MarkLanding::ByCaller` (`reach::memory_mark_arrived`). Replica
+     still lands the mark row itself (the sender's stamp, the stronger-mark merge). On `Arrived::reach` and `sealed` the
+     whole unit is refused when a row is under a hold (`replica.purge_under_hold`) or must stay (`replica.row_protected`;
+     Memory's reach names only Memory's rows, so this never meets one). `Arrived::retire` becomes `Then::RetireKeys`.
+     Replica's own delete mark still takes its one row through `Removal`.
+   - Many marks in ONE batch (a replacement, an image over a live vault, retained rows approved): `reach::MarkChain`. Each
+     of Memory's calls keeps its own index upkeep, so each is worked out over a pending view that holds what the marks
+     before it wrote; the counts chain through the one commit. The plain removals of the way in run last, over the same
+     view. Memory's writes over a mark row the caller lands itself are dropped (they were `Removal::mark_given`).
+     `behind.rs::take_replacement` and `copies/archive.rs::take_mark_of_copy` use it.
+   - `unit::marked_by` reads `core_memory::row_of_mark_key` for Memory's table; `holding::carry_erase` reads
+     `row_of_erase_marker`; `merge::AnyMark::strength` is `Mark::strength`; `merge::stage_rank` went for
+     `PresenceState::erase_order`.
+   - Gone: `reach::local_reach`, `LocalReach`, `Removal::mark`, `Removal::reach_of`, `Removal::mark_given`. Kept:
+     `Removal` (Replica's own rows, an eviction, `mark_delete`) and `Removal::seal` for a redaction that arrives as a row,
+     since Memory gives no move for it (`reach::redaction_reach`; TRIAL[replica-23]).
+   - **The confirmation moved** (memory-20). Where Memory's batch took bytes out here it owes
+     `memory.erase.sweep_arrived`; this machine then confirms only after that sweep: Memory's `sweep_step` answers
+     `confirm_here`, and the Gate's tick calls `core_replica::confirm_here`. Where nothing was held here there is nothing to
+     sweep, and the confirmation is written in the arriving commit as before. A copy that has not joined never confirms.
+   - `machine_writer(machine, at)`: the `WriteContext` of a machine's own fold, `WriterClass::Machine` (gate-g7r-5 handed
+     `Outside`). `holder_facts(view, asked, removed)`: Memory's `HolderFacts` from the carrier's record, for `carry_step`.
+     `next_memory_confirmation` is kept as it was.
+   - `index_arrived_many` is not used: the one way in that still owes `replica.index_arrival` per row is the replacement,
+     whose fixed signature takes no table of kinds (TRIAL[replica-13], text changed). The image and the archive still owe
+     `replica.index_owed`; they could index in the same commit now (they hold the kinds), left for a pass that may change
+     what the Gate drains.
+   - Tests: three tests that asserted the confirmation in the arriving commit (`the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike`,
+     both `the_first_proof_rows_derived_on_the_receiving_machine_*`) now assert that it comes after the sweep; the harness has
+     `Copy::sweep_arrived` (the Gate's tick over the marker through Memory's `sweep_step`, the Store compacted when asked).
+     New: `memory_20_a_machine_that_held_the_bytes_confirms_after_its_sweep_and_one_that_held_none_at_once`.
+   - **Scratch check, as asked.** With Memory's reach switched off in a scratch run (the arriving mark took only its own row;
+     Memory's batch was dropped but for its markers), five tests failed: `the_first_proof_rows_derived_on_the_receiving_machine_go_with_the_erase`,
+     `..._go_also_when_it_does_not_know_the_kind`, `a_delete_that_arrives_takes_the_parts_written_here_and_a_retention_drop_seals_what_was_derived_here`,
+     `a_replacement_takes_out_what_was_derived_here_from_an_erased_row_and_keeps_no_copy_of_it`,
+     `marks_an_archive_brings_back_keep_their_strength_when_the_live_part_sends_them`. The file was restored and all pass.
+2. **One power for holding** (gate-j3-1, gate-g7r-8; replica-9 closed). `Carriage::of` reads `POWER_HOLD` =
+   `core_machine::powers::HOLD` (`machine.hold`, what pairing gives). `POWER_CARRY` (`replica.carry`) stays declared and is
+   read nowhere: a stored name keeps its spelling, and nothing gives it. `Carriage::is_whole_vault` added. A narrowing that
+   takes the power away stays an exception, so the Gate's `carriage_of` (which drops a narrowed Grant whole) can be
+   `Carriage::of`. Test: `carriage_reads_machine_hold_and_replica_carry_is_no_longer_read`.
+3. **The jobs may be taken again** (gate-j2-1; step 3, 1.14; C12). Replica has one job, `replica.retry_exchange`
+   (`path::retry_exchange_job()`, armed and declared alike). Why: a firing sends this machine's units to one peer, a
+   machine of the vault, and writes nothing else; fired again after a lost end, it sends the same units, and the peer takes
+   a unit twice as once (RP-2). Nothing leaves to anyone outside the vault's machines. It runs on every machine, so C12's
+   rule for a job wanted once does not bind it. Test: `replicas_jobs_are_declared_may_be_taken_again_and_keep_the_schedules_rules`.
+4. **The name clash.** `carry_progress` is the carrier's record (whom it waits for, who confirmed); `erase_progress` is its
+   deprecated alias and calls it; Memory's `core_memory::erase_progress` is the erase's stage. `CarryProgress` is exported.
+   Test: `carry_progress_is_the_name_and_erase_progress_is_its_alias`.
+5. **What `receive` and `units_for_peer` needed that nothing handed** (G7-receive).
+   - (a) g7r-11. A new row, `replica.follows` (`Follows`: the machine, the worlds it follows, the start of its window, what
+     it opened, when it said so), one per machine, at the vault's place, travels. Moves: `say_follows` (the whole row) and
+     `say_opened` (adds what it opened); `follows_of` reads it. Who may write it: the machine itself (`say_follows` refuses
+     another machine's row, `replica.not_own_follows`; `receive` refuses an arriving row whose key, body and stamp do not
+     name one machine). What bounds it: its Grant (`say_follows` refuses a world its Grant does not admit; every sender
+     checks the carriage before the level, RP-6) and its level in force (the Gate's `PeerWants::level`). `units_for_peer`
+     joins the row with `PeerWants` (a handed value wins, sets join); `PeerWants` is unchanged. `Follows::seeds()` gives the
+     entities it opened as seeds for `predict`. What each level is sent is the table below; the second pass's rules changed
+     with it (see "What changed for callers"). Tests: `each_of_the_six_residence_levels_is_sent_what_the_page_says_it_holds`
+     (every row of `RESIDENCE_LEVELS`, and the Grant bound), `a_machine_says_only_what_it_follows_itself_and_only_inside_its_grant`.
+   - (b) g7r-9. `pub fn protected_tables() -> Vec<Name>` and `PROTECTED_TABLES` (each with its reason): `vault.act`,
+     `gate.receipt`, `project.revision`, from RP-3's sentence ("the authority log, receipts, a project's signed revisions
+     and their kin") and PJ-7. `KindDecl` has no field for it, so the list is Replica's, by the stored names (Gate and
+     Project sit above Replica). TRIAL[replica-26] for "their kin". Test:
+     `the_protected_tables_are_the_log_the_receipts_and_a_projects_revisions_each_with_its_reason`.
+   - (c) replica-7, g7r-10. `RemovalCut::{Moment, Seen}` and `receive_with_cuts(view, unit, handed, cuts)` beside
+     `receive`: `Seen` is the Gate's verdict from the log's ancestry, the set of bases (a row's `Stamp::basis`) of the
+     writes the removing act has in its past; a removed machine's row is believed only when its basis is in it, and an
+     empty set believes nothing. `receive` reads the moment of `Handed::removed_through` as before. Test:
+     `rp_13_the_cut_of_a_removed_machine_by_the_log_s_ancestry_and_by_a_moment`. What the Gate must work out for `Seen`: a
+     stamp's basis is the id of the receipt of the write, not an act, so the set is of receipts whose acts and Grants lie in
+     the removing act's past.
+6. **A restore over a live vault: ME-9 against RP-3** (replica-19). The two sentences, as step 3 has them:
+   - RP-3: "A hard delete outranks any later change that arrives, and its mark is kept for good. The exception is a row the
+     engine protects (...): a delete mark for it is refused."
+   - ME-9: "Archive is never erase, and delete is never erase: a deleted row can come back from a backup while the backup is
+     kept; an erased one cannot."
+   - The case that divides them: a row deleted on the live vault AFTER a backup that holds it was taken, then that backup is
+     restored over the live vault. RP-3: the restore is a later change that arrives; the delete outranks it; the row stays
+     out and its mark stays. ME-9: the row comes back from the backup.
+   - The switch: `reach::DELETED_SINCE_THE_COPY`, one `pub const` marked `// TRIAL[replica-19]`, of
+     `DeletedSinceTheCopy::{StaysDeleted, ComesBack}`; built `StaysDeleted` (RP-3). Every restore over a live vault reads it
+     (`copies::restore_over_live`, and so the hand-over's adoption); the owner's ruling is that one line. Under `ComesBack`
+     the row lands and this machine's delete marks of it (Memory's and Replica's) are lifted in the same batch, so it reads
+     and is sent again; an erase keeps it out under both readings. What `ComesBack` costs: every peer still holds its mark,
+     refuses the row and sends the mark back, which takes the row out again here: ME-9's reading holds over a live vault
+     only until the next exchange, unless a mark can be lifted vault-wide (no rule says who may lift one). Under both
+     readings someone else's archive is no backup: a delete keeps its row out of an approval of retained rows.
+   - Tests: `replica_19_under_rp_3_a_row_deleted_since_the_image_stays_deleted_and_its_mark_stays`,
+     `replica_19_under_me_9_a_row_deleted_since_the_image_comes_back_and_its_mark_is_lifted`,
+     `replica_19_the_restore_over_a_live_vault_follows_the_one_switch`.
+7. **The archive, its files and secrets** (gate-j1-7 to j1-9).
+   - `copies::export_fullness(view, machines, me, level, carries) -> Fullness`: not joined, no; the home, yes ("Only the home
+     machine keeps everything"); the one machine of a vault with no other machine in, yes; any other machine, yes only at
+     the full-copy level with a Grant of the whole vault unnarrowed and its copy against the home "caught up" (RP-11).
+     TRIAL[replica-29]. Test: `whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values`.
+   - Files: `copies::attached_files(&BTreeMap<BlobHash, Vec<u8>>)` (the bytes the Gate read by hash); a pair whose bytes are
+     not the file of its hash is not carried and is listed as missing (`take_out` checks the same: before, such a pair made
+     an archive that failed its own verify). Brought back: `BroughtIn::files_to_stage()` (the owner's own archive only) and
+     `BroughtIn::into_change_with_files(stamp)`, which adds one `Op::UseBlob` per file, a step a batch cannot say. The Gate
+     stages each file (`WriteHandle::stage_blob`) and applies that change. TRIAL[replica-28].
+   - Secrets stay values handed in (`TakeOut::secrets`) and handed back (`BroughtIn::secrets`), and now each comes back with
+     the custody record the archive carried for it (`BroughtIn::custody`: place, bindings, placement, paid).
+   - **What Secret must give.** For his export: Secret's one door that opens a value is `reveal` then `hand_reveal`, and
+     the bytes come only after the reveal's record is committed (SE-1). The export can be built with it as two commits: first
+     every reveal (one receipt each, `RevealBasis::OwnerYes` of the owner's act), then `hand_reveal` each against that
+     commit's proof, then `take_out` and its record. `take_out` is pure and needs nothing more. A one-commit export needs a
+     bulk door of Secret that opens the owner's values for his own export and hands the bytes after the commit. For his
+     import: `custody::put` makes a fresh id (`SecretId::of(fresh_bytes32)`), so a secret brought back would be kept under
+     a new id and every row naming the old id would name nothing. Secret must give a put that keeps the id the archive
+     carries (refused when that id is kept here already), with the place, bindings, placement and paid flag of the record
+     now handed back. The record's sealed versions are of the old keystore and are not used.
+   - Test: `an_archive_carries_the_files_handed_in_and_brings_them_back_and_each_secret_with_its_custody_record` (the file
+     staged, its use committed, the Store reads it back; someone else's archive brings no file).
+
+### The residence levels: what each is sent (`RESIDENCE_LEVELS`, `behind::level_holds`)
+
+Every level but thin also gets the authority log, the catalogue, Replica's rows at the vault's place, and the marks of every
+world its Grant touches. Everything is inside its Grant. "The base" is the structure (every row of a core notion's table,
+the core's stand-in for "the root document"), the thin index of its window (an entity written since the window's start,
+without its parts) and every row it opened, an entity with its parts.
+
+| # | Level | Is sent | The page | Not said, built in its place (trial point) |
+|---|---|---|---|---|
+| 1 | thin | nothing | ARCH-0068 `#sync-kinds`: "A client may instead be thin: no local vault, querying a serving node over the wire" | CROSS-ARCH-0024 names it only; its meaning is on a page of repo custody |
+| 2 | shallow (default) | the base | ARCH-0023b `#partial-sync`: "the root document and a thin index of the current windows: what exists, titles and times" | how far back "the current windows" reach; what a thin index entry holds (the core has none: an entity row is sent whole, a record or claim not at all; replica-27) |
+| 3 | follow worlds | the base and every row of each followed world | `#partial-sync`: "a device follows only the projects it picks"; "follow fully" per world | whether a followed world brings its whole history; built: all of it |
+| 4 | recent N months | the base and every row written since the window's start | `#my-network` item 02: the name; "extends OF-534 along the world and month windows" | what N is, who sets it, and which moment counts; built: the start the machine says, against the recording moment (replica-24) |
+| 5 | predicted | the base and the rows predicted for it (handed in) | ARCH-0023b `#predicted-residence`: the home's PPR over the admitted worlds picks windows and entity documents | the core has no window documents, so the budget of 32 windows counts nothing; the touch log is the machine's word of what it opened |
+| 6 | full copy | every row its Grant admits | `#my-network` item 04: "a live backup and a standby home. Only a full copy can become home" | nothing |
+
+Second pass, against this: shallow sent the structure and every content row written since the window (now the base only);
+follow worlds sent the followed worlds only, with no structure (now the base too); recent months with no window sent
+everything (now the base only); a pack's own table was structure (now content); Memory's index rows were structure (now
+content: the receiver indexes what arrives, in the arriving commit).
+
+### New TRIAL points of this pass (`rg 'TRIAL\[replica-2[3-9]'`)
+
+- **replica-23** (`reach.rs`, `Removal::seal`). Memory gives no move for a redaction that arrives as a row ("nobody asked"),
+  so Replica still seals what was derived here with Memory's public lineage type: the last copy of Memory's rules here.
+- **replica-24** (`holding.rs`, `Follows::since`). "Recent N months" slides with a clock the sender does not read (rule 3).
+  Built: a start moment the machine says, and says again to move it.
+- **replica-25** (`holding.rs`, `follows_written_by_its_machine`). A row has no signature (replica-10), so "written by that
+  machine" rests on the stamp's machine id, which a relaying peer could forge. What holds whatever the row says is the
+  sender's own Grant check.
+- **replica-26** (`lib.rs`, `PROTECTED_TABLES`). "And their kin" is open. The engine also protects its policy manifest, its
+  skill-content anchor and its identity-topology events (`is_delete_protected_engine_record`), none a table of this core.
+  Grant's and Setting's rows, the policy manifest's successors and views of the fold, are not protected: a peer's delete mark
+  takes such a row out here until the fold writes it again.
+- **replica-27** (`behind.rs`, `level_holds`). The core has no form for a thin index entry (what exists, titles and times,
+  without the body). Built: the entity row itself (its fields too), without its parts.
+- **replica-28** (`copies/archive.rs`, `attached_files`). No row names the blob it uses (store-10). So an export carries the
+  files handed in, each once, and each comes back with one use: a file two rows used comes back with one, and the Store
+  would free it when either row's `DropBlob` comes (no row says so today, so none comes).
+- **replica-29** (`copies/archive.rs`, `export_fullness`). "Full" for a machine that is not the home is "full as of its last
+  compare with the home"; writes the home made since are not in it.
+
+Changed: replica-6 (the levels now read from the pages; "root document" read as the core notions' tables), replica-13 (its
+reason), replica-19 (one switch). Closed: replica-4, replica-9, replica-18.
+
+### The trial points, plainly
+
+- **What the accepted page does not say about residence levels.** CROSS-ARCH-0024 names the six levels and says what two of
+  them do (only a full copy becomes the home; every machine but the home holds the root document, a thin index and what it
+  opened). What thin holds is on ARCH-0068, a page about repositories. What a thin index entry is, how far back "the current
+  windows" reach, what N is and who sets it, whether a followed world brings its history, and which moment puts a row in
+  a month: no page says. The predicted level is the one fully written (ARCH-0023b), and it is written for window documents
+  the core does not have.
+- **May the sender trust a peer's own word about what it follows?** As a wish, yes; as a reach, never. Who may write it: the
+  machine itself (checked at `receive` by key, body and stamp; forgeable by a relaying peer until rows are signed). What
+  bounds it: the sender's own reading of the peer's Grant (from its own fold, RP-6) and the level in force. A false word can
+  make the sender send more of what the Grant admits anyway (a cost in bytes, never a disclosure), or less (the peer gets
+  less than it asked). The pages do the same: "an item that machine may not hold is left out" (board seeds), and for a
+  promoted window "the device never states" the baseline. The level itself is not the peer's word: it is the Setting
+  `machine.residence`, capped by the Grant.
+- **What in RP-1 to RP-16 is still shown only on rows the tests write by hand.** RP-3's protected rows (the receipt and the
+  revision are rows written by the test, not by the Gate or Project). RP-3's hold (`under_hold` handed in; no notion keeps
+  holds). RP-6's level (handed in `PeerWants`; the follows row is written by its move). RP-8: the holding row's level is
+  written by the test (no move of the Gate writes `replica.holding`, so on a live vault `judge_full_copy` never reads a
+  level). RP-10: the two payloads are rows built by hand. RP-11: the two digests are handed to `exchanged` (the exchange is
+  the Gate's). RP-13: the cut, by moment or by bases, is handed in (no fold of a removal runs here). RP-5 for a row: the
+  stamp's basis is never checked. The catalogue pins are handed in. The Grant rows of item 2's test are written by hand
+  (no give is folded). Memory's erase and delete marks in the tests are made by Memory's own moves; Replica's own delete
+  mark is made by `mark_delete` in some tests and built by hand in others (`delete_mark_unit`), since no verb of the Gate
+  calls `mark_delete` yet (replica-5).
+
+### What changed for callers (the Gate, joined now)
+
+- `receive`: an arriving erase where this machine held bytes no longer confirms in the arriving commit; the confirmation
+  comes from the tick, after Memory's `sweep_step` says `confirm_here` (call `confirm_here`). A unit refused for a reached
+  row that must stay ends in `replica.row_protected`. An arriving `replica.follows` row not written by its machine is
+  refused `replica.not_own_follows`.
+- `units_for_peer`: the levels' rules changed (the table above); it reads the peer's `replica.follows` row.
+- `notion::kinds()` holds `replica.follows` (travels); `words()` holds `replica.not_own_follows`; `jobs()` declares "may be
+  taken again" (the tick's lay-over of `CORE_JOBS` can go for Replica's job).
+- `Carriage::of` reads `machine.hold`; a Grant of `replica.carry` carries nothing.
+- `take_out` lists a mismatched file as missing. `erase_progress` warns as deprecated.
+
+### For the lead (third pass)
+
+- Gate, `receive/handed.rs`: `carriage_of` can be `Carriage::of`; `protected_tables()` can be `core_replica::protected_tables()`;
+  `removal_cuts` can hand `RemovalCut::Seen` through `receive_with_cuts`; `peer_wants` needs no follows or window (read
+  from the row), and `predicted` can be `predict(view, scope, &follows.seeds(), steps, most)` on the home.
+- Gate, `tick`: on `memory.erase.sweep_arrived`, `sweep_step`, then `confirm_here` when it says so; `holder_facts` for
+  `carry_step`; `machine_writer` for the fold. A verb or the tick must call `say_follows` / `say_opened` (nothing does).
+- Gate, `call`: the export's fullness from `copies::export_fullness`; its files from `copies::attached_files`; the import
+  stages `files_to_stage()` and applies `into_change_with_files`; its secrets with `BroughtIn::custody`.
+- Memory: `mark_draft` lets an erase mark be written over an erase mark, so every repeat of an arriving erase rewrites the
+  marks of the rows it reaches here (a new stamp, so they travel again), and an erase that reaches the asked row of another
+  erase writes over that row's case (its `detail` is lost). Replica's old move skipped any mark at least as strong. A
+  `redaction_arrived` would close replica-23.
+- Secret: a put that keeps the archive's id (item 7); for a one-commit export, a bulk door for the owner's own export.
+- Store: the list of blobs in use and their use counts, or rows that name their blob (replica-28, store-10).
+- Outside crates added: none.
+
+### Size of this pass
+
+`wc -l`: code 5,927 lines (+536: `holding.rs` 427 +124, `reach.rs` 309 +98, `copies/archive.rs` 909 +85, `receive.rs` 674
++73, `lib.rs` 295 +60, `behind.rs` 488 +43, `residence.rs` 120 +32, `copies/image.rs` 453 +15, `path.rs` 113 +12,
+`copies/mod.rs` 268 +2, `unit.rs` 171 +1, `merge.rs` 245 −9). Tests 3,032 lines (+570: `tests_third_pass.rs` 533 new with 13
+tests, `tests.rs` +33, `tests_second_pass.rs` +4): 73 tests, all pass (second pass: 60). Last `nice -n 10 cargo check -p
+core-replica` after a touch of `lib.rs`: 2.0 s; last `nice -n 10 cargo test -p core-replica` after a touch: 4.3 s (the tests
+1.1 s).
+
+---
+
+## Second pass (wave 4): the two halves joined
+
+No public name or signature of either half changed or went (the Gate is built against them). Added: the modules `notion`,
+`residence` and the crate's own `reach`; `BroughtIn::first_stamps` and `into_change`, `Restored::first_stamps` and
+`into_change`, `RestoreReport::deleted_since` and `marks_joined`. Behaviour changed on purpose: listed under each item.
+
+### What was joined, in the order asked
+
+1. **One list of each sort** (`src/notion.rs`): `notion::kinds()` (13: the live part's 7, the copies part's 6), `words()`
+   (45 = 21 + 24), `purposes()` (13 = 2 + 11), `work()` (3 markers), `jobs()` (1), `ACT_KINDS` (1, the copies part's; the
+   live part keeps none: what arrives as an act is the fold's), `INVARIANTS` (RP-1 to RP-16, joined in a `const` from the
+   halves' own lists, each declared once in the half that carries it), `carried_by(id)`. The halves' lists stay where they
+   were. TRIAL[replica-20]: the crate's root already holds the live part's lists under the names the crate's lists would
+   take, and the Gate concatenates root and `copies` itself; making the root the joined list would declare the copies part's
+   kinds twice in the Gate's table. So the one list is `notion::*`; the Gate should read it in place of its two
+   concatenations, and then the root may become the joined list. Tests: `the_halves_lists_are_joined_and_no_name_is_declared_twice_across_them`
+   (kinds, tables, words, markers, act kinds, purposes distinct, no word is a marker or a kind, all under `replica.`, the
+   whole list declared beside Store, Memory and Vault as the Gate does it), `rp_1_to_rp_16_are_each_declared_once_and_every_table_keeps_only_them`
+   (the five `Life` statics have no fault against the joined list). The live tests' table of kinds now declares
+   `notion::kinds()`; it declared the live part's only, and a restore over a live vault then read the copies part's own
+   record (`replica.brought_back`) as an undeclared kind and refused.
+
+   | Invariant | Half that carries it | Test named after it |
+   |---|---|---|
+   | RP-1 | live | `rp_1_an_arriving_row_is_checked_for_form_and_not_for_content` |
+   | RP-2 | live | `rp_2_the_same_units_in_any_order_and_twice_give_the_same_rows_and_marks` |
+   | RP-3 | live | `rp_3_a_hard_delete_outranks_any_later_change_that_arrives`, `rp_3_a_delete_mark_for_a_row_the_engine_protects_is_kept_as_evidence`; by every way in: `rp_3_a_delete_here_outranks_a_replacement`, `rp_3_a_delete_here_outranks_an_image_restored_over_the_live_vault_and_the_image_marks_join_by_strength`, `rp_3_a_mark_of_the_copy_itself_keeps_its_row_out_of_an_empty_place_by_an_image_and_by_an_archive`, `rp_3_a_delete_here_outranks_an_approval_of_retained_rows_and_a_relink` |
+   | RP-4 | live | `rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased`, `a_replacement_takes_out_what_was_derived_here_from_an_erased_row_and_keeps_no_copy_of_it` |
+   | RP-5 | live | `rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing` |
+   | RP-6 | live | `rp_6_a_machine_is_sent_only_what_its_grant_admits` |
+   | RP-7 | live | `rp_7_dropping_a_local_copy_is_never_a_delete`, `an_eviction_takes_the_shared_counts_back_once_for_all_its_rows` |
+   | RP-8 | copies | `rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves`, `the_residence_levels_are_one_table_read_by_both_halves` |
+   | RP-9 | copies | `rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption` |
+   | RP-10 | live | `rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged` |
+   | RP-11 | live | `rp_11_a_machine_says_caught_up_only_after_both_sides_compared` |
+   | RP-12 | copies | `rp_12_a_restored_copy_that_has_not_joined_starts_no_work`; the live part's side: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase` |
+   | RP-13 | live | `rp_13_a_removed_machine_is_believed_only_up_to_the_point_its_remover_saw` |
+   | RP-14 | live | `rp_14_a_write_that_gives_way_when_a_part_is_replaced_is_kept_for_its_writer` (the table's row) and inside the RP-4 test |
+   | RP-15 | copies | `rp_15_two_copies_of_one_image_cannot_join_each_other` |
+   | RP-16 | copies | `rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install` |
+
+   Every RP has a test here; what each test cannot show without the Gate or two processes is under "Invariants not tested
+   here" of each half, unchanged.
+
+2. **What Memory's second pass asks of Replica.**
+   - `mark_key_of` and `archive_key_of` replace the re-derived layout (`unit::mark_key_in` for Memory's table, `reach`).
+     TRIAL[replica-4] is half closed: Memory gives no way back from a mark key to its row, and a mark unit names its row by
+     the mark key; `marked_by` reads the key back and keeps it only when Memory's own function gives the same mark key, so a
+     change of Memory's layout fails closed.
+   - ONE `index::Upkeep` per batch: `reach::Removal` (each row, its lineage, its archive mark, its index entries; the marks
+     of this machine's reach) is used by an arriving mark, a replacement, an eviction, `mark_delete`, a restore over a live
+     vault and an approval of retained rows. Test `an_eviction_takes_the_shared_counts_back_once_for_all_its_rows`: with the
+     first pass's per-row `remove_entries` joined, two records of one partition leave a count of one document behind; with
+     `eviction` now, no count is left.
+   - `admit_way_in` (inside `reach::kept_out_here`) for every arriving row: the row, every row that travels with it, a
+     catalogue row, every row of a replacement, a re-link, every row an image or an archive lands or an approval brings in
+     force. Test `an_arriving_vector_entry_of_a_row_erased_here_is_refused`.
+   - An arriving document edit indexes its entity (`receive::owes_index`): test `an_arriving_document_edit_indexes_its_entity_in_either_order`.
+   - Index entries of an arriving row are made in the same commit with Memory's `index_arrived`, over a view that lays the
+     carried rows and the batch over the store (`copies::pending::Pending`, now shared: `stand_in`, `take_ops`): one unit is
+     one row under one upkeep, carried with its own stamp, so the entries' moment is exact. Behaviour changed: `receive` no
+     longer owes `replica.index_arrival` (test renamed `an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit`).
+     The marker stays where one commit lands many rows: a replacement now owes `replica.index_arrival` per landed row (it
+     owed none before), the image and the archive owe `replica.index_owed` (a document edit included now). TRIAL[replica-13]
+     says why: `index_arrived` keeps one upkeep per call, so two of its batches joined would count a partition twice.
+
+3. **The gap in the first proof** (`src/reach.rs`, `local_reach`). An arriving mark asks Memory for THIS machine's reach of
+   the marked row over this machine's view: an erase, Memory's `erase_statement` (parts, and every row derived by lineage at
+   any depth, under Memory's reading `DERIVED_ON_ERASE`); a delete, the parts of the row here (Memory's delete takes its parts),
+   and a drop by retention also seals what was derived here (ME-13); a redaction (it travels as a row) seals what was derived
+   here. Each reached row gets Memory's mark of the same case and leaves with its lineage and index entries in the batch of
+   the arriving mark, so the confirmation this machine writes in that commit covers them, and its keys are retired
+   (`Then::RetireKeys` for each). A row of the authority log, a custody row or a protected table is never reached; a reached
+   row under a hold makes the whole unit wait. The same reach runs for the marks of a replacement, of an image restored over
+   a live vault, and of approved retained rows. TRIAL[replica-18]: Memory has no move for an erase that arrives (its
+   `erase_arrived` is left to build), so Replica writes Memory's marks with Memory's public types; Memory should give the
+   move. TRIAL[replica-21]: a row of local authority derived here is in the reach and goes. Tests, on two stores and three:
+   `the_first_proof_rows_derived_on_the_receiving_machine_go_with_the_erase` and `..._go_also_when_it_does_not_know_the_kind`
+   (B derives D from A's row and sends it to C; C derives D2 of the pack's kind and sends it to B; A's units name neither; in
+   the one commit of the asked row's unit B loses the row, D and D2, their lineage, every index entry, every count, and writes
+   its confirmation; later copies of all three from C are refused on B and, once B's marks travel, on A; C takes D and D2 out
+   by its own reach), `a_delete_that_arrives_takes_the_parts_written_here_and_a_retention_drop_seals_what_was_derived_here`,
+   `a_replacement_takes_out_what_was_derived_here_from_an_erased_row_and_keeps_no_copy_of_it`. With the reach switched off,
+   the five tests fail (checked).
+
+4. **The two halves' seams against each other.**
+   - **A restored copy that has not joined** (`copies::copy_state(view).joined`) is checked wherever the live part acts
+     outward: `units_for_peer` sends nothing, `fresh_state_for` and `carry_erase` refuse with `replica.waits_for_join`,
+     `confirm_here` gives an empty batch, and an arriving erase is taken in (the join's own work, C58) without this copy's
+     confirmation. Not checked, and why: `receive` itself (the join's own work); `take_replacement` (its receiving side);
+     `eviction` (local); `exchanged`/`caught_up` (an unjoined copy's digest is of what it may send, nothing, so it never
+     says caught up before the join); `record_holding` (written, but it leaves only after the join); `retry_exchange` (a due
+     row Run does not claim on such a copy, `copies::may_run`); `who_else_holds`, `predict` (reads). TRIAL[replica-22]: seam 11
+     names the sends of `call`; sync's own sends are read as sends too. Behaviour changed: a store with no first commit
+     (no storage id) counts as not joined (the copies part's rule) and sends nothing; the live tests' stores now make the
+     first commit. Test `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase` (then joins on the
+     owner's word and sends and confirms), `a_snapshot_of_a_store_with_no_first_commit_counts_as_not_joined`.
+   - **RP-3 by every way in** (`reach::kept_out_here`: Memory's `admit_way_in`, then Memory's delete mark and Replica's own,
+     whatever the way). A peer: as before. A replacement: the fresh state's marks join the marks here by strength (they were
+     skipped when a mark was held). An image or an archive into an empty place: a mark of the copy itself keeps its row out.
+     An image over a live vault: a delete here keeps the image's row out (it was taken: Memory admits a deleted row from a
+     backup, and Replica's own mark was not read); the image's marks join this vault's by strength and a mark that keeps a row
+     out takes the live row out with its reach (Memory's marks declare `OverLive::Live`, so an image's erase that the live
+     vault lacked was dropped). An approval of retained rows: a delete here keeps the row out; retained marks join by strength.
+     A re-link: a row deleted since it was set aside is not brought back. A hand-over's adoption goes through the restore
+     over a live vault. TRIAL[replica-19]: Memory's `admit_way_in(RestoreFromBackup)` reads ME-9 ("a deleted row can come back
+     from a backup") as letting the row back while its mark stays; RP-3 keeps the mark for good, and a row beside its own
+     delete mark is sent to no peer and refused by every peer. Built: over a live vault the delete wins by every way in; ME-9
+     holds into an empty place, where no mark stands (and the restored copy loses the row again when it meets the vault).
+     With Replica's delete check switched off for restores, two of these tests fail (checked).
+   - **Marks an archive brings back keep their strength**: the bodies land untouched; test
+     `marks_an_archive_brings_back_keep_their_strength_when_the_live_part_sends_them` (an erase mark brought back by the
+     owner's archive, sent once the copy joins, takes the row and what was derived from it off an old copy).
+   - **Stamps**: TRIAL[replica-copies-13] extended. `BroughtIn::into_change` and `Restored::into_change` give the Gate one
+     change with every landed row under the stamp it had in the copy it came from, as `Taken::into_change` does for a peer's
+     row; `batch()` stays and restamps. Test `a_row_brought_back_keeps_its_first_stamp_and_does_not_win_over_a_later_edit`:
+     with `batch()` a note brought back from the owner's archive, once the copy joined, overwrites the edit a peer made after
+     the export; with `into_change` the later edit stands on both.
+
+5. **Residence levels: one table** (`src/residence.rs`, `pub const RESIDENCE_LEVELS`): number, the page's name, what a
+   machine at that level holds, whether it may become the home (only the full copy). From CROSS-ARCH-0024 `#my-network`
+   items 02 to 04, `#path-e-residence` and ARCH-0023b `#partial-sync`, `#predicted-residence`: 1 thin, 2 shallow (the
+   default), 3 follow worlds, 4 recent N months, 5 predicted, 6 full copy. The page names "thin" and says nothing of what it
+   holds (built: no copy). The live part reads it (`Level::of`, `Level::residence`, `who_else_holds`); the copies part reads
+   it in `judge_full_copy`: a machine whose own holding row names a level that may not become the home is refused even when
+   its signed mark matches. Machine's record is not read for the level: Machine's fold writes the default (2) there for every
+   machine (machine-10). **What Machine must change**: its fixed `Residence` comment says "6 the level that predicts with the
+   graph"; it should say 5 predicts and 6 is the full copy, as its own `ResidenceLevel` and this table have it; and
+   `MachineRecord.residence` should follow the Setting `machine.residence` in force, or go, since no reader can take the
+   level from it now. DESIGN.md 3.13 ("The sixth residence level predicts") needs the same correction.
+
+### Two builders, one design, two readings (each pair is a trial result)
+
+1. **A stamp a batch cannot carry.** Live: kept each arriving row's writer's stamp beside the batch (replica-1). Copies: let
+   the act's stamp replace the row's (replica-copies-13). At the seam: a row brought back wins every later-stamp merge
+   against what peers wrote after the export, silently. Joined (`into_change`).
+2. **What proves a full copy.** Live: the level 6 and a compare, in the machine's own holding row (replica-16). Copies: a
+   signed mark of what the copy holds, and the level not used at all (replica-copies-10). Joined in the judge; it is still two
+   records of one fact (`Holding` and `FullCopyMark`).
+3. **The numbering of the dial.** Live: the page's order. Copies: would not use a number. Machine: the page's order in its
+   enum, the other order in its fixed comment. DESIGN.md: the other order.
+4. **Marks on a way in.** Live: marks join by strength, and a delete or erase keeps a row out (its own and Memory's marks).
+   Copies: marks land as plain rows by their kinds' `OverLive`, and only Memory's erase was checked on the way back in. Four
+   RP-3 holes (image over live, approval, re-link, the copy's own marks) and the dropped erase of a newer image were at this
+   seam.
+5. **Whether a copy has joined.** Copies: a store with no first commit has not joined, a restored copy waits. Live: no such
+   check, and its tests ran stores with no first commit. At the seam: a restored copy sent its image's rows (bounds and
+   nothing more, RP-16) and confirmed erases for bytes that came with an image.
+6. **"Every row of a view".** Live: `&Snapshot` and `raw_rows`. Copies: a trait `WholeView`. One need, two forms; kept, since
+   the Gate calls both.
+7. **A view of the store after this commit.** Copies: `Pending`. Live: none (it owed markers). Joined: the live part uses
+   `Pending` for the index of what arrives.
+8. **The marker for an index owed.** Live `replica.index_arrival`, copies `replica.index_owed`, and Memory's own
+   `memory.index.owed`: three names for one marker, each drained with `index_arrived`. Kept (public names); one should stay.
+9. **"Not the home".** Live `replica.not_home`, copies `replica.not_the_home`: two words for one refusal. Kept; one should go.
+10. **The place of Replica's own rows.** Live writes them at `log_place()`; copies at `copies_place()`, the same place behind
+    TRIAL[replica-copies-2]. One reading, two spellings.
+11. **Rows held for a person.** Live "set aside" (re-link or drop), copies "retained" (approve or drop): the design's own two
+    words for two states, so two tables; their checks (RP-3, marks by strength) are now one.
+
+### The trial points, plainly
+
+- **Does step 3's rank-1 proof hold on two stores now, for every way in?** For what Replica can show inside the crate, yes:
+  a peer, a replacement, an image over a live vault and into an empty place, the owner's archive, an approval of retained
+  rows, a re-link and an adoption all keep an erased or deleted row out, including rows derived on the receiving machine and
+  rows of kinds it does not know, and an erase removes every index entry and count on the receiving machine in the commit
+  that confirms. What it still cannot show without the Gate: (1) that each `Taken` is committed alone (two joined into one
+  commit join two upkeeps and count a partition twice again); (2) that the Gate applies `into_change` and not
+  `Change::from_batch`; (3) the drains at `tick` (`memory.erase.carry` through the port, the index markers, Memory's
+  confirmations one commit at a time, the purge retried, ME-12); (4) two processes over a real port; (5) the derived rows
+  follow only under Memory's reading `DERIVED_ON_ERASE = ErasedWithSource` (memory-9): under the other reading the statement
+  names no derived row, and a row derived before the erase stays readable on every machine by the marks it copied, so the
+  proof holds for parts only.
+- **Is Replica one notion or two?** One. Every fault found at the seam was a place where one half needed the other's rule:
+  what keeps a row out and how marks join (the live part's) on every way back in; whether this copy may send (the copies
+  part's) on sync; which stamp a row keeps (the live part's) on a restore. Those rules are one for every way in, which is
+  step 2's reason for one notion. What does change apart is form and protocol: the unit encoding, the archive's files, the
+  image's seal, the hand-over, the join. A split would cost exactly what this pass had to build: a shared module of "what
+  keeps a row out, how marks join, which stamp a row keeps, whether this copy may send" (`reach`, `merge`, the join check),
+  which both halves must call and which would sit below both as a third notion. Built apart, the two halves left four RP-3
+  holes, an RP-12 hole and a lost update at the seam, each invisible to each half's own tests.
+- **What the join cost.** In the first pass's files: 121 lines of code removed, 461 added (`copies/archive.rs` +107,
+  `receive.rs` +102, `behind.rs` +93, `copies/image.rs` +58); three new files of 380 lines (`reach.rs` 211, `residence.rs`
+  88, `notion.rs` 81); tests 775 new lines (`tests_second_pass.rs`, 18 tests) and 71 changed in `tests.rs` (the harness's
+  first commit, its table of kinds, the index test).
+- New TRIAL ids of this pass: replica-18, replica-19, replica-20, replica-21, replica-22; changed: replica-4, replica-6,
+  replica-13, replica-copies-10, replica-copies-13.
+
+### For the lead (second pass)
+
+- Gate, `open`: read `core_replica::notion::{kinds, words, purposes, work, jobs, ACT_KINDS, INVARIANTS}` in place of the
+  two concatenations in `tables.rs`.
+- Gate, `receive`: commit each `Taken` alone, by `Taken::into_change`; a unit of an erase now also retires the keys of this
+  machine's reach (`Then::RetireKeys` per row). Gate, a way back in: apply `BroughtIn::into_change` / `Restored::into_change`.
+- Gate, `tick`: `replica.index_arrival` is still owed by a replacement; `replica.index_owed` by an image or an archive.
+- Memory: a move `erase_arrived` (replica-18) and the inverse of `mark_key_of` (replica-4); a ruling between ME-9 and RP-3
+  for a restore over a live vault (replica-19). Machine: the `Residence` comment and the record's level (item 5 above).
+- Outside crates: none added in this pass.
+
+### Size (whole crate, second pass)
+
+`wc -l`: code 5,391 lines (live part 2,614 with `reach.rs` 211, `notion.rs` 81, `residence.rs` 88; `src/copies/` 2,777),
+tests 2,462 lines (`tests.rs` 1,016 with 26 tests, `tests_second_pass.rs` 775 with 18, `copies/tests.rs` 671 with 16): 60
+tests, all pass (first pass: 42). Last `nice -n 10 cargo check -p core-replica` after a touch of `lib.rs`: 1.9 s; last
+`nice -n 10 cargo test -p core-replica`: 3.4 s (the tests 0.94 s).
+
+---
+
+# The first pass, live part (wave 2): notes of its builder
+
+This part covers everything in `crates/replica/` except `src/copies/` (the other builder's: images,
+the vault archive, the sealed copy, the join of a restored copy, the home hand-over). `CopyState` and `pub mod copies;` are
+kept as they were.
+
+## Built
+
+- **What travels** (`src/unit.rs`). One enum `Unit` with a versioned encoding (`encode`, `decode`: a format byte, then
+  postcard): `Row(CarriedRow)` (key, the row with its writer's stamp, the merge rule, the rows that travel with it: its
+  lineage), `Act(SignedAct)` (proof: its signature, Vault's frame), `DeleteMark(MarkUnit)`, `EraseMark(MarkUnit)` (the
+  mark row as it stands, keyed by the marked row's key), `Catalogue(CatalogueUnit)` (proof: the plain content hash of the
+  declaration). Every other unit carries a digest of exactly what it carries. A row of a kind this machine does not know
+  keeps its kind's name and untouched body bytes, and is sent on unchanged (test `a_row_of_a_kind_this_machine_does_not_know_is_carried_on_untouched`).
+- **`receive`** (`src/receive.rs`): `receive(view, &Unit, &Handed) -> Result<Taken, Refusal>`. `Handed` holds the values
+  the Gate hands down (this machine, the proved sender, `MachinePart`, this machine's and the sender's `Carriage`, the
+  table of kinds, the rows under the engine's hold, the protected tables, the removal cut per removed machine, the catalogue
+  pins, the recording clock). `Taken` holds the outcome (`Applied`, `Unchanged`, `Waiting`, `SetAside`, `KeptAsEvidence`,
+  `Refused`), the arriving rows as stamped ops, this machine's own batch, and what the Gate does next (`Then::Fold`,
+  `RebuildTables`, `RetireKeys`, `ConfirmErase`). Each line of step 2's table of 4.4 is built: an ordinary row (form,
+  carriage of both machines, marks, merge, lineage sealed on arrival, a marker for the indexes); a signed act (VA-12, Vault's
+  `append`, the fold owed; held aside when its parents are missing; `retry_held` from Vault's marker); a signed Setting and the
+  revocation of a key or the removal of a machine (signed acts; nothing destroyed by the arrival); a delete or an erase (the
+  mark merged by strength, the row, its lineage, its archive mark and every index entry removed in the same commit, keys to
+  retire, this machine's confirmation); a catalogue row (digest against the pin, tables rebuilt). The refusals: a replayed
+  purge under a hold (`replica.purge_under_hold`), a row of local authority never replaced or removed by a peer
+  (`replica.local_authority`), a custody row not revoked by a peer's marker (`replica.custody_needs_act`), a delete mark for a
+  protected row kept as evidence while the row stays. `relink` and `drop_set_aside` for a person.
+- **The merge** (`src/merge.rs`), said in the module head: by identity (an immutable row; two contents under one identity:
+  the smaller version stands on every machine and the other is set aside, RP-10), by the later stamp (moment, machine id,
+  version), by the union of a change log with Scope's own fold (room roster, thread audience), by the stronger mark (redacted,
+  deleted, erased; two erase marks join: earlier moment, further stage, union of reach and confirmations). A merged row takes
+  the later stamp, so both machines hold the same row, stamp included. `mark_delete`: Replica's delete mark for a row outside
+  Memory's tables.
+- **What each machine holds** (`src/holding.rs`). `Carriage` (the reach of a machine's standing Grants that name
+  `replica.carry`, less narrowings; `admits`, `admits_world` for marks). The travelling row `Holding` (level, carriage, last
+  compare). `who_else_holds` (each other machine: holds, does not hold, unknown; saved copies count as unknown; verdict
+  recoverable elsewhere, intentionally the last, unknown). Carrying an erase on: `carry_erase` (from Memory's marker
+  `memory.erase.carry`: the erase marks of every reached row, and the carrier's record of whom it waits for),
+  `EraseConfirmation` rows (one per machine, travel), `confirm_here`, `erase_progress` (complete only when every holder
+  confirmed, ME-6), `next_memory_confirmation` (feeds Memory's `confirm_erase` one machine per commit).
+- **A copy that is behind** (`src/behind.rs`). `Level` (the six levels in the docs' order), `PeerWants`, `units_for_peer`
+  (decided by the sender, RP-6: nothing to a removed machine, to one whose Grant admits nothing, or to a thin one; the log and
+  the catalogue to the rest; marks by world; rows by place and level; a kind that stays on one machine never; a row in an
+  erase never), `holding_digest` and `exchanged`/`caught_up` (RP-11), `fresh_state_for` (only the home machine sends one),
+  `take_replacement` (no merge of the old copy; own unsent writes that provably win carried over, the others kept in
+  `replica.conflict` for their writer, RP-14; every mark stays), `eviction` (no mark, RP-7), the per-peer state row.
+- **The path** (`src/path.rs`). The trait `Port` (`send`, `take`) and `MemoryPort` (queues in one process; `cut`, `mend`).
+  `retry_exchange` arms a due row with `core_schedule::arm_retry` (job `replica.retry_exchange`, a deadline). `predict` calls
+  `core_memory::index::graph_walk` directly and adds each predicted entity's parts.
+- **Tables** (`src/life.rs`): `ARRIVAL_LIFE` ("a row that arrives", 12 rows) and `BEHIND_LIFE` ("one machine's copy of a part",
+  7 rows); `INVARIANTS`: RP-1 to RP-7, RP-10, RP-11, RP-13, RP-14. Every change of state passes `go`.
+- `kinds()` (7: holding, erase confirmation and delete mark travel; erase carry, set aside, conflict, peer stay on one
+  machine), `words()` (21), `work()` (`replica.index_arrival`), `purposes()`.
+- **Tests**: 26, all pass. One per invariant (rp_1, rp_2 over all 720 orders of six units applied twice, rp_3 twice, rp_4,
+  rp_5, rp_6, rp_7, rp_10, rp_11, rp_13, rp_14), step 3's first proof
+  (`the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike`: A with the pack's declaration and the indexes,
+  B with neither, C an old copy; both orders end equal; the late copy is refused on A and B; ME-6 complete only after A, B and
+  C confirmed), ME-7 on arrival, the index marker, each refusal of step 2's table, the catalogue, the merge table, the
+  encoding, who holds what, the port and the retry, the predicted level.
+
+## Not built as designed
+
+- **replica-1** Step 2's rule 1 has a body answer with a `Batch` and the Gate stamp it. An arriving row must keep its
+  writer's stamp (who, when, basis, machine), or the later-stamp rule and RP-2's "the same rows" cannot hold. `Draft` has no
+  stamp. Built: `Taken.carried` holds stamped `Op::Put`s beside the batch; `Taken::into_change(stamp)` joins them.
+- **replica-2** The merge rule per kind has no field in `KindDecl`. Built: a rule in Replica, by table (marks, rosters,
+  `memory.record`) then by shape, and the unit carries the sender's rule so a machine without the declaration merges the same
+  way.
+- **replica-3** The brief says an immutable row (record, claim) merges by identity. Memory rewrites a record in place for a
+  redaction and a claim for a close or an approval (ME-1 allows three such changes), so by identity would set aside every
+  close and could bring redacted words back. Built: Memory's records and claims by the later stamp; by identity for other
+  `Shape::Record` kinds (a pack's own record table, the signed act). Two concurrent in-place changes of one claim (a close here,
+  an approval there) lose one: a field-wise merge would be needed.
+- **replica-4** Memory's `mark_key` and `key_bytes` are private; Replica re-derives the layout (the postcard form of the
+  marked row's key) to find and send marks.
+- **replica-5** A body's `Want::Delete` writes no mark, so the delete of a travelling row outside Memory's tables would not
+  travel and a late copy would bring it back. Built: `mark_delete` (Replica's mark `replica.delete_mark`); the Gate must use
+  it for every such delete.
+- **replica-6** What each level of the dial holds is not written anywhere in the design. Built: thin nothing; shallow the
+  structure plus content since the window; follow worlds; recent months; predicted the structure plus the walk's rows; full
+  copy everything admitted. The docs order the dial with predicted fifth and full copy sixth; Machine's comment says 6 is "the
+  level that predicts"; DESIGN.md's "sixth level" means the sixth added. Built the docs' order.
+- **replica-7** RP-13 "believed only up to the point the remover saw" is a point of the log; built as a recording moment per
+  removed machine handed in by the Gate.
+- **replica-8** Table 1.13 lacks four rows a build needs: a held act still waiting after one parent arrived; an exchange that
+  leaves the copy behind; caught up back to behind; any move into "behind an erase". Added and marked.
+- **replica-9** Grant's table of powers has no power for "a machine may hold this place". Built: `replica.carry`.
+- **replica-10** A row has no signature of its own: "form and signature" is a digest for a row, and the stamp's basis is not
+  checked (RP-5). A digest proves the bytes, not the writer.
+- **replica-11** Pack sits above Replica: the catalogue row is checked by the plain hash of its body against the pin the fold
+  handed in; Replica cannot read the declaration, and the Gate must name the catalogue's table to `units_for_peer`.
+- **replica-12** Confirmations are Replica's rows, one per machine, because Memory's case on one mark row loses one of two
+  confirmations written at once (memory-10). Memory's case is fed from them one commit at a time.
+- **replica-13** "Markers for the indexes": Memory has no move that makes index entries from a stored row. Built: the marker
+  `replica.index_arrival`; Memory must give that move, and it must refuse a sealed row.
+- **replica-14** See the trial points: RP-13 asks sync for a judgement of standing that RP-5 forbids it.
+- **replica-15** "A replayed purge is refused while ... under that hold": no notion keeps such holds. Built: the Gate hands in
+  the held rows' keys; the refusal writes nothing and the sender's retry brings the mark again when the hold has ended.
+- **replica-16** Replica knows what a machine may hold (level and Grant), not which rows it took in. Built: only a full copy
+  that has compared counts as holding; every other admitted machine is unknown, and every unknown machine must confirm.
+- **replica-17** The lineage travels inside its row's unit (ARCH-0099 C4) and is sealed on arrival (ME-7); a sealed lineage
+  is written under this machine's stamp, so lineage rows may differ by machine, and the digest of RP-11 leaves lineage out.
+
+## The trial points, plainly
+
+- **Where "the rules for content are not run again" and "what this machine may carry now" cannot be told apart.** Three
+  places. (1) RP-13 makes sync refuse a removed machine's rows written after its removal: that is a judgement of who could
+  write, which RP-1 and RP-5 keep out of sync (replica-14). (2) ME-7 seals a derived row that arrives after its source was
+  erased here: a read rule of Memory run again on arrival, from the row's lineage. "Not run again" holds for the write's
+  rules, not for the read's. (3) A row's sensitivity level is in its body (Memory's), so "a work laptop may not hold
+  restricted rows" cannot be judged without reading content; `Carriage` judges by place only. Local authority (#7793) and
+  custody are judged from the declaration and the table, which is clean.
+- **What an erase mark must contain to stop a late arrival.** Only the exact key the late copy carries; the merge and the
+  progress need the moment and the stage. Memory's mark is keyed by the row's key, sits at the whole world, and its asked
+  row's mark lists the key of every reached row and every confirmation. It is no fingerprint of the content, because Memory
+  makes ids from a kind and an origin; it is a stable id of the erased thing for anyone who knows the origin. Found here as
+  well: the mark row travels with its stamp (who asked and when, replica-1), its place names the world, and the reach list
+  names every derived row in one row. A blinded key (a keyed hash of the row key under a vault key, checked at `receive` by
+  blinding the arriving key the same way) would stop the late copy and say nothing outside the vault; Replica sits above
+  Secret and could do it, Memory cannot.
+- **Can the merge rule be data in `KindDecl`?** Yes, and it should be: every machine holds the declarations (DESIGN.md 4.1),
+  so a field read on both sides gives one rule. Shape alone does not decide it (Memory's records and claims change in place,
+  Scope's rosters are plain tables that need a union, Scope's kinds are not even `KindDecl`s). Until the declaration has
+  arrived the unit must carry the rule, or such rows must wait. A new field changes the journal's format (store-14).
+- **What `receive` needs from the Gate that the design does not list.** The proved sender and the sender's carriage (step 3
+  names "the sender may carry this row", step 2 does not); `MachinePart` and the removal cut per removed machine; the rows
+  under the engine's hold; the protected tables (receipts, project revisions: no declaration says which); the catalogue pins;
+  the recording clock for its own rows; a RAW view (marks and unknown kinds), not the shown view bodies get; leave to keep
+  arriving stamps (replica-1). Beside `receive`: the outbox of unsent writes for a replacement (nothing keeps it), which
+  peers are reachable and how many saved copies exist (for the statement), and the catalogue's table name.
+
+## Open questions and choices marked
+
+`OPEN[B2-02]` (a kind not known here is sent as travelling), `OPEN[S1-Q2]` (the prediction leaves the core under B).
+`CHOICE[C18]`, `CHOICE[C30]`, `CHOICE[C36]`, `CHOICE[C39]`, `CHOICE[C57]`, `CHOICE[C58]`, `CHOICE[C61]`, `CHOICE[C74]`.
+
+## Invariants not tested here
+
+- RP-8, RP-9, RP-12, RP-15, RP-16: carried by `copies` (the other builder).
+- RP-2 holds here for every row but the authority log's: Vault's `append` answers with a batch the Gate stamps, so `vault.act`
+  rows differ by machine in their stamp; their ids and bodies are equal. Tested over six units in all orders, not by a model.
+- RP-11 is tested as the digest rule; the exchange itself (who sends a digest when) is the Gate's `tick` with the port.
+- ME-6's close with a removed machine (`close_erase_case`) is Memory's and Machine's; not exercised here.
+- Two real processes over a real port: only the driver in memory exists.
+
+## Lifted
+
+Nothing was copied from the engine clone. Rules taken as the specification: delete wins over a lingering body
+(`src/sync/ingest/entity.rs:796`), a protected row's delete mark refused and kept (`EntityStep::Protected`,
+`src/sync/ingest/entity.rs:122-125`), a custody row not revoked by a peer's marker (`src/deletion/erase/replay.rs:554-610`),
+both as step 2 and step 3 quote them.
+
+## For the lead
+
+- Gate, `receive`: hand a raw snapshot; build `Handed` (with `Carriage::of(grants, machine)` for this machine and the
+  sender); apply `Taken::into_change(stamp)`; on `Then::Fold` fold in the same commit; on `RebuildTables` rebuild the tables;
+  `RetireKeys` to Secret; on `ConfirmErase` call `next_memory_confirmation` until `None`, after this machine's sweep.
+- Gate, `tick`: drain `memory.erase.carry` with `who_else_holds` and `carry_erase`, send through the port, arm
+  `retry_exchange` when a peer is unreachable, clear the marker when `erase_progress(..).complete`. Drain
+  `replica.index_arrival` with a Memory move that does not exist yet (replica-13).
+- Gate, `call`: every delete of a travelling row outside Memory's tables through `mark_delete` (replica-5).
+- Grant: the power `replica.carry` for machines' Grants (replica-9). Machine: the numbering of `Residence` (replica-6).
+- Store: a `merge` field and a "protected" flag in `KindDecl` (replica-2, RP-3), minding store-14.
+- Memory: a public `mark_key_of(row)` (replica-4); the index move above; `Mark`'s strength as public.
+- Pack: the catalogue's table name, handed to `units_for_peer`.
+- At the merge with `copies`: join its `INVARIANTS`, `kinds()`, `words()` and `purposes()` into the crate's lists (this file's
+  lists hold the live part only). `Level` and `Carriage` may serve RP-8 ("only a full copy").
+- Outside crates added: none.
+
+## Left to build
+
+File bodies freed when no other row uses them (an arriving erase writes no `Op::DropBlob`: a row does not say which blob it
+uses); the exchange as a protocol (per-peer cursors on the Store's feed, the order "authority log first, then the catalogue,
+then the rest" of a joining machine); the outbox of unsent writes; "the set last signed for it" when nothing predicts; a bound
+on a peer's stamp far in the future (the later-stamp rule trusts the machines' recording clocks); waiting rows other than
+signed acts (a row whose large bytes have not arrived).
+
+## Size
+
+`wc -l`: code 2,075 lines (`lib.rs` 219, `receive.rs` 532, `behind.rs` 389, `holding.rs` 294, `merge.rs` 252, `unit.rs` 163,
+`life.rs` 125, `path.rs` 101), tests 989 lines (`src/tests.rs`, 26 tests). Last `nice -n 10 cargo check -p core-replica` after a
+touch of `lib.rs`: 0.6 s (the first check with dependencies: 13.6 s); last `nice -n 10 cargo test -p core-replica`: 1.5 s,
+26 tests in 0.75 s.

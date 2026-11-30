@@ -1,0 +1,89 @@
+//! Machine's rows. A machine profile row is a VIEW of the part (step 2, 4.3: "machine profiles, as
+//! a view of its part"): what proves a machine's standing is the signed acts, so the Gate rewrites
+//! these rows from the part in the commit that folds an act (VA-10). With no root there is no
+//! profile: the vault is one machine and its storage id names it (step 2, 4.5 start C), so no part
+//! is ever made from these rows.
+//!
+//! The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
+//! machine that showed it (MA-5).
+
+use crate::{MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
+use core_people::PersonId;
+use core_register::Name;
+use core_scope::Place;
+use core_store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use serde::{Deserialize, Serialize};
+
+/// The machine rows: "Each computer, phone or cloud node is a MACHINE entity" (CROSS-ARCH-0024
+/// `#my-network`, item 01).
+pub const TABLE_MACHINE: Name = Name::new("machine.machine");
+pub const KIND_MACHINE: Name = Name::new("machine.machine");
+/// The waiting rows of pairing links.
+pub const TABLE_LINK: Name = Name::new("machine.pairing_link");
+pub const KIND_LINK: Name = Name::new("machine.pairing_link");
+
+/// The body of a machine row: the record, its state in table 1.9, the class and owner in force,
+/// and whether it is the owner's pick of the home machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineRow {
+    pub record: MachineRecord,
+    pub state: MachineState,
+    pub class_in_force: Option<MachineClass>,
+    pub owner: Option<PersonId>,
+    pub home_pick: bool,
+}
+
+pub(crate) fn profile_kind() -> KindDecl {
+    let mut k = KindDecl::new(KIND_MACHINE, TABLE_MACHINE, Shape::Table)
+        .stays_on_one_machine("a view of the fold: the signed acts travel and each machine writes this row from its own fold");
+    k.over_live = OverLive::NotImaged;
+    k
+}
+
+pub(crate) fn link_kind() -> KindDecl {
+    let mut k = KindDecl::new(KIND_LINK, TABLE_LINK, Shape::Table)
+        .stays_on_one_machine("a pairing link works once, on the machine that showed it (MA-5)");
+    // A restore never brings a used link back to life.
+    k.over_live = OverLive::NotImaged;
+    k
+}
+
+/// The row a machine should have, from the part.
+pub fn machine_row(part: &MachinePart, machine: &MachineId) -> Option<MachineRow> {
+    let record = part.record(machine)?.clone();
+    Some(MachineRow {
+        state: part.state(machine),
+        class_in_force: part.class_in_force(machine),
+        owner: part.owner_of(machine),
+        home_pick: part.home_pick().is_some_and(|(h, _)| h == *machine),
+        record,
+    })
+}
+
+/// The batch that rewrites the machine rows from the part: a row is put where it differs, each put
+/// expecting the row exactly as this view saw it. Every machine the part holds has a row; a removed
+/// machine keeps its row, in the state "removed".
+// TRIAL[machine-12]: like Grant's rows (grant-2) and the log (vault-7), a row of the whole vault has no `Place`; the Gate hands in the place it uses for the vault's own rows.
+pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) -> Batch {
+    let mut batch = Batch::new();
+    for machine in part_machines(part) {
+        let Some(row) = machine_row(part, &machine) else { continue };
+        let key = RowKey::by_id(TABLE_MACHINE, machine.0);
+        let draft = Draft::of(key.clone(), KIND_MACHINE, *vault_place, &row);
+        match view.get(&key) {
+            None => batch = batch.expect(key, Expected::Absent).put(draft),
+            Some(old) if old.kind == draft.kind && old.place == draft.place && old.body == draft.body => {}
+            Some(old) => batch = batch.expect(key, Expected::Version(old.version())).put(draft),
+        }
+    }
+    batch
+}
+
+/// Reads a machine row back.
+pub fn read_machine_row(view: &dyn View, machine: &MachineId) -> Option<MachineRow> {
+    view.get(&RowKey::by_id(TABLE_MACHINE, machine.0))?.read()
+}
+
+fn part_machines(part: &MachinePart) -> Vec<MachineId> {
+    part.all_machines()
+}

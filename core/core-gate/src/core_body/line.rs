@@ -1,0 +1,148 @@
+//! Line's verbs (step 2, seam 1; step 3, 1.11; "What a bare node can do" item 7, "reserve money
+//! that may leave against a line before the effect"): open a line; read a line and its count; give
+//! a hold back; write off a hold (an Owner's act); move the issuer. Holding and settling are steps
+//! of the Gate's `call` (LN-3, LN-4), not verbs.
+
+use super::{args, effects, output, read, this_machine, write};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::classes;
+use core_grant::powers;
+use core_line::{HandOnBasis, HoldId, LineCount, LineId, LineRow, LineSpec, NotHappened, ThisMachine};
+use core_machine::MachineId;
+use core_pack::{ActContext, Undo};
+use core_register::{Name, Refusal};
+use core_store::{Batch, View};
+use serde::{Deserialize, Serialize};
+
+pub const OPEN: Name = Name::new("line.open");
+pub const READ: Name = Name::new("line.read");
+pub const GIVE_BACK: Name = Name::new("line.give_back");
+pub const WRITE_OFF: Name = Name::new("line.write_off");
+pub const MOVE_ISSUER: Name = Name::new("line.move_issuer");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineArgs {
+    pub line: LineId,
+}
+
+/// A line and its count summed over every generation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineSeen {
+    pub line: LineRow,
+    pub held: u64,
+    pub spent: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiveBackArgs {
+    pub hold: HoldId,
+    pub why: NotHappened,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteOffArgs {
+    pub hold: HoldId,
+    /// The pack's bound after which an unconfirmed hold may be written off, measured from the hold
+    /// row's stamp.
+    // TRIAL[verbs-b-20]: Line's `write_off` is handed "the pack's bound", and the hold row does not say which pack's verb it was for; the Owner names it.
+    pub bound: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveIssuerArgs {
+    pub line: LineId,
+    pub to: MachineId,
+    pub basis: HandOnBasis,
+}
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    let lines = [effects::LINES];
+    // No verb of Line declares a loss: opening a line, giving back or writing off moves no money
+    // (a cash line starts at zero until he raises its cap, the Setting `line.cap`); money leaves
+    // only by an effect whose verb declares `Loss::MoneyLeaving` and is held at the Gate's `call`.
+    vec![
+        CoreVerb { decl: write(OPEN, "line.line_spec", "line.line_id", classes::BILLING, Undo::Unstated, &lines, &[], powers::BILLING), run: open },
+        CoreVerb { decl: read(READ, "line.line_args", "line.line_seen", powers::BILLING), run: read_line },
+        CoreVerb { decl: write(GIVE_BACK, "line.give_back_args", "line.nothing", classes::BILLING, Undo::OneWay, &lines, &[], powers::BILLING), run: give_back },
+        // The effect may have happened: money that left is no longer counted against the line.
+        CoreVerb { decl: write(WRITE_OFF, "line.write_off_args", "line.nothing", classes::BILLING, Undo::OneWay, &lines, &[], WRITE_OFF), run: write_off },
+        CoreVerb {
+            decl: write(MOVE_ISSUER, "line.move_issuer_args", "line.nothing", classes::BILLING, Undo::ByVerb { verb: MOVE_ISSUER }, &lines, &[], MOVE_ISSUER),
+            run: move_issuer,
+        },
+    ]
+}
+
+fn here<'a>(facts: &'a CoreFacts<'a>) -> ThisMachine<'a> {
+    ThisMachine { machine: this_machine(facts), machines: &facts.folded.machine }
+}
+
+fn open(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let spec: LineSpec = args(&OPEN, input)?;
+    let (line, batch) = core_line::open_line(view, &here(facts), &spec, cx.act)?;
+    Ok(CoreAnswer { output: output(&line), batch, acts: Vec::new() })
+}
+
+fn read_line(_cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: LineArgs = args(&READ, input)?;
+    let line = core_line::read_line(view, &a.line).ok_or_else(|| Refusal::new(super::words::ROW_MISSING, "no such line here"))?;
+    let LineCount { held, spent, .. } = core_line::read_line_count(view, &a.line)?;
+    Ok(CoreAnswer { output: output(&LineSeen { line, held, spent }), batch: Batch::new(), acts: Vec::new() })
+}
+
+fn give_back(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: GiveBackArgs = args(&GIVE_BACK, input)?;
+    let batch = core_line::give_back(view, &here(facts), &a.hold, a.why)?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn write_off(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: WriteOffArgs = args(&WRITE_OFF, input)?;
+    let batch = core_line::write_off(view, &here(facts), &a.hold, cx.at, a.bound)?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+fn move_issuer(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: MoveIssuerArgs = args(&MOVE_ISSUER, input)?;
+    let batch = core_line::move_issuer(view, &here(facts), &a.line, a.to, a.basis)?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+    use core_line::{Unit, UnitClass};
+    use core_machine::{MachineClass, MachineRecord, MachineStanding, Residence};
+
+    fn bed_with_this_machine() -> Bed {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let h = ks.generate();
+        let key = ks.public(&h).unwrap();
+        let m = MachineId::of_key(&key);
+        bed.machine = m.0;
+        bed.folded.machine.admit(MachineRecord { id: m, key, class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
+        bed
+    }
+
+    #[test]
+    fn a_line_opens_at_zero_and_reads_back() {
+        let mut bed = bed_with_this_machine();
+        let spec = LineSpec { payer: person("ann").0, unit: Unit::new(UnitClass::Cash, Name::new("line.usd")), place: place(), issuer: Some(MachineId(bed.machine)) };
+        let a = bed.run(&verb("line.open"), person("ann"), "open", &spec).expect("the line opens");
+        let line: LineId = postcard::from_bytes(&a.output).unwrap();
+        bed.apply(a.batch);
+        let r = bed.run(&verb("line.read"), person("ann"), "read", &LineArgs { line }).expect("the read");
+        let seen: LineSeen = postcard::from_bytes(&r.output).unwrap();
+        assert_eq!((seen.held, seen.spent), (0, 0));
+        assert_eq!(seen.line.issuer, MachineId(bed.machine));
+    }
+
+    #[test]
+    fn with_no_machine_in_no_line_opens() {
+        let bed = Bed::with_owner("ann");
+        let spec = LineSpec { payer: person("ann").0, unit: Unit::new(UnitClass::Credit, Name::new("line.api_credit")), place: place(), issuer: None };
+        assert!(bed.run(&verb("line.open"), person("ann"), "open", &spec).is_err(), "TRIAL[line-8]: with no root Machine's part is empty");
+    }
+}

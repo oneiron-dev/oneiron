@@ -1,0 +1,440 @@
+//! A use without showing (step 3, 1.2, row "use"; DESIGN.md 4.3 item 10; step 2, seam 10).
+//!
+//! "The broker adds the auth or signs the request, then sends the request itself" (ARCH-0069
+//! `#credential-broker`). What is here: the binding of account, destination and purpose that a
+//! caller's Grant must name; the check that a request matches it; the pack's table of request
+//! classes (handle D10) and the sorting of a request by it; the placing of the value into one
+//! request; and the stripping of the value from the answer. The send itself leaves the core (a
+//! port of the host) and is not built here. The judgement of the Grant is the Gate's.
+
+use crate::custody::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, ValueMove, ValueState, must_be_kept, open_version};
+use crate::envelope::wipe_vec;
+use crate::{Keystore, SecretId, words};
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Where a value may be sent: a host, with or without its subdomains. "A paid connector binds its
+/// exact host, not its subdomains ... Other handles keep the subdomain match" (ARCH-0069
+/// `#door-reads-model`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Destination {
+    pub host: String,
+    pub subdomains: bool,
+}
+
+impl Destination {
+    /// True when a request to `host` goes where this destination says.
+    pub fn admits(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        let own = self.host.to_ascii_lowercase();
+        host == own || (self.subdomains && host.len() > own.len() + 1 && host.ends_with(&own) && host.as_bytes()[host.len() - own.len() - 1] == b'.')
+    }
+}
+
+/// The binding a use must name: the account at the outside service, the destination, and the
+/// purpose the verb declared (DESIGN.md 4.3 item 10). A kept value carries the bindings the owner
+/// gave it; a caller's Grant names one of them.
+///
+/// Second pass (gate-g7-11, gate-g7-12): this is the ONE type of "what a use is bound to". A Grant
+/// carries the bindings it allows as `Binding`s, and a verb's declaration names its purpose as the
+/// `Name` this type's `purpose` holds; [`Binding::check_use`] and [`admit_bound_use`] check all three
+/// against a request. No second type of the same three fields is made (one name per concept).
+// TRIAL[secret-15]: the brief's `UseBinding` (account, destination, purpose) is this type; a second type of the same three fields would be a second name for one concept.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Binding {
+    /// The account, by id (the account itself is a pack's or Memory's row).
+    pub account: Id,
+    pub destination: Destination,
+    /// The purpose the verb declared (`mail.message.send`).
+    pub purpose: Name,
+}
+
+impl Binding {
+    /// One use against this binding, the one the caller's Grant carries: its purpose is the one
+    /// the verb declared (else `secret.purpose_not_declared`), and the request goes to its
+    /// destination (else `secret.wrong_destination`). That the binding is one of the kept value's
+    /// own is [`admit_use`]'s check.
+    pub fn check_use(&self, declared_purpose: &Name, request: &OutsideRequest) -> Result<(), Refusal> {
+        if &self.purpose != declared_purpose {
+            return Err(Refusal::new(
+                words::PURPOSE_NOT_DECLARED,
+                format!("the Grant binds the purpose {}, and the verb declared {}", self.purpose, declared_purpose),
+            ));
+        }
+        if !self.destination.admits(&request.host) {
+            return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", request.host)));
+        }
+        Ok(())
+    }
+}
+
+/// How the broker carries a value in a request. The broker's own: a new way to carry a value is
+/// a change to this crate, never a pack's declaration (step 2, 3.10; R14). Signing a request
+/// (the "sign" placement of ARCH-0069) is not built in the trial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Placement {
+    /// `authorization: Bearer <value>`.
+    BearerHeader,
+    /// The value alone, in the header of this name (`x-api-key`).
+    Header(String),
+}
+
+/// The class of an outside request: the accepted page's five (ARCH-0069 `#door-reads-action`:
+/// "maps (host, method, path pattern) to read, write, destructive, send or pay").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestClass {
+    Read,
+    Write,
+    Destructive,
+    Send,
+    Pay,
+}
+
+/// One row of a pack's table of request classes (handle D10): a shape of outside request and its
+/// class. A path pattern is segments split by `/`; `*` matches one segment, a last `**` matches the
+/// rest (none or more); every other segment matches itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestShape {
+    pub host: String,
+    pub method: String,
+    pub path: String,
+    pub class: RequestClass,
+}
+
+/// A pack's table of request classes, as data (step 2, 5.2, D10). The Gate hands it down.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RequestTable {
+    pub shapes: Vec<RequestShape>,
+}
+
+/// How a request was sorted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Classified {
+    Listed(RequestClass),
+    /// No row names the shape. "Unknown shapes pass biased-permissive as they do today"
+    /// (ARCH-0069 `#door-reads-action`): the Gate judges it as such; Secret does not refuse it.
+    Unlisted,
+}
+
+/// An outside request as the broker will send it (only what the table and the binding read).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideRequest {
+    pub host: String,
+    pub method: String,
+    pub path: String,
+}
+
+fn segments(path: &str) -> Vec<&str> {
+    path.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+/// True when `path` matches the pattern `pattern` (see [`RequestShape`]).
+pub fn path_matches(pattern: &str, path: &str) -> bool {
+    let pat = segments(pattern);
+    let got = segments(path.split(['?', '#']).next().unwrap_or(""));
+    let mut i = 0;
+    while i < pat.len() {
+        if pat[i] == "**" && i + 1 == pat.len() {
+            return true;
+        }
+        match got.get(i) {
+            Some(seg) if pat[i] == "*" || pat[i] == *seg => i += 1,
+            _ => return false,
+        }
+    }
+    got.len() == pat.len()
+}
+
+/// Sorts a request by the pack's table: the first row whose host, method and path match.
+// CHOICE[C73]: D10 is pack data; placing the value and stripping the answer stay the broker's; an unlisted shape passes as the page says.
+pub fn classify(table: &RequestTable, request: &OutsideRequest) -> Classified {
+    table
+        .shapes
+        .iter()
+        .find(|s| {
+            s.host.eq_ignore_ascii_case(&request.host) && s.method.eq_ignore_ascii_case(&request.method) && path_matches(&s.path, &request.path)
+        })
+        .map_or(Classified::Unlisted, |s| Classified::Listed(s.class))
+}
+
+/// What a use asks.
+#[derive(Clone, Debug)]
+pub struct UseAsk {
+    /// The binding the caller's Grant names; `None` when it names none.
+    pub granted: Option<Binding>,
+    pub request: OutsideRequest,
+    /// The hold on a line, when the use can incur a charge. Line is above Secret: an id.
+    pub hold: Option<Id>,
+}
+
+/// A use the Gate may go on with: its receipt, and the ticket [`place`] consumes. One admission
+/// places one request; a replay is a new use and is judged again (SE-3).
+#[derive(Debug)]
+pub struct AdmittedUse {
+    pub receipt: CustodyReceipt,
+    pub class: Classified,
+    secret: SecretId,
+    version: u32,
+    request: OutsideRequest,
+}
+
+/// What a use asks when each part comes from its own source (step 3, 1.2, row "use without
+/// showing": "a caller whose Grant binds this account, this destination and this purpose").
+#[derive(Clone, Debug)]
+pub struct BoundUseAsk {
+    /// The binding the caller's Grant carries; `None` when it carries none.
+    pub granted: Option<Binding>,
+    /// The purpose the verb's declaration names; `None` when it names none.
+    pub declared_purpose: Option<Name>,
+    pub request: OutsideRequest,
+    /// The hold on a line, when the use can incur a charge.
+    pub hold: Option<Id>,
+}
+
+/// Admits one use bound to its three sources: the Grant's binding, the verb's declared purpose and
+/// the request ([`Binding::check_use`]), then as [`admit_use`] does. Refused with
+/// `secret.no_binding` when the Grant carries none and `secret.no_declared_purpose` when the verb
+/// declares none: a use is never bound to a purpose the caller names by itself (gate-g7-12).
+pub fn admit_bound_use(record: &CustodyRecord, ask: BoundUseAsk, table: &RequestTable) -> Result<AdmittedUse, Refusal> {
+    let granted = ask
+        .granted
+        .ok_or_else(|| Refusal::new(words::NO_BINDING, "a missing binding refuses the call (ARCH-0069 #broker-grant-check)"))?;
+    let declared = ask
+        .declared_purpose
+        .ok_or_else(|| Refusal::new(words::NO_DECLARED_PURPOSE, "the verb declares no purpose for a use of a kept value"))?;
+    granted.check_use(&declared, &ask.request)?;
+    admit_use(record, UseAsk { granted: Some(granted), request: ask.request, hold: ask.hold }, table)
+}
+
+/// Admits one use without showing (row "use"): the value is kept, the Grant names a binding, the
+/// binding is the value's, the request goes where the binding says, and a paid use names its hold
+/// (LN-4). Called at each use, with the record as it stands now (SE-3).
+///
+/// The binding and its purpose are the caller's to name here; [`admit_bound_use`] takes them from
+/// the Grant and the verb's declaration.
+pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> Result<AdmittedUse, Refusal> {
+    must_be_kept(record)?;
+    KEPT_VALUE_LIFE.go(record.state, ValueMove::Use, ValueState::Kept)?;
+    let binding = ask
+        .granted
+        .ok_or_else(|| Refusal::new(words::NO_BINDING, "a missing binding refuses the call (ARCH-0069 #broker-grant-check)"))?;
+    if !record.bindings.contains(&binding) {
+        return Err(Refusal::new(words::BINDING_NOT_ON_RECORD, "the binding the Grant names is not one of this value's"));
+    }
+    if !binding.destination.admits(&ask.request.host) {
+        return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", ask.request.host)));
+    }
+    let class = classify(table, &ask.request);
+    // TRIAL[secret-6]: a use is paid when the owner marked the value paid, or when the pack's table sorts the request as "pay".
+    let paid = record.paid || class == Classified::Listed(RequestClass::Pay);
+    if paid && ask.hold.is_none() {
+        return Err(Refusal::new(words::PAID_WITHOUT_HOLD, "a paid use needs a hold on its line (LN-4)"));
+    }
+    let version = record.version();
+    let receipt = CustodyReceipt::Used {
+        secret: record.id,
+        version,
+        binding,
+        host: ask.request.host.clone(),
+        method: ask.request.method.clone(),
+        path: ask.request.path.clone(),
+        class: match class {
+            Classified::Listed(c) => Some(c),
+            Classified::Unlisted => None,
+        },
+        hold: ask.hold,
+    };
+    Ok(AdmittedUse { receipt, class, secret: record.id, version, request: ask.request })
+}
+
+/// One request with the value placed in it, for the broker's send. The value is in no field a
+/// caller can print; the sender reads the header with [`PlacedRequest::secret_header`], and the
+/// answer is stripped with [`PlacedRequest::strip_answer`] before it goes back. Wiped when dropped.
+pub struct PlacedRequest {
+    pub host: String,
+    pub method: String,
+    pub path: String,
+    header_name: String,
+    header_value: Vec<u8>,
+    value: Vec<u8>,
+}
+
+impl PlacedRequest {
+    /// The header that carries the value: for the sender only.
+    pub fn secret_header(&self) -> (&str, &[u8]) {
+        (&self.header_name, &self.header_value)
+    }
+    /// The answer with every form of the value stripped ([`strip_value`]).
+    pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
+        strip_value(answer, &self.value)
+    }
+}
+
+impl Drop for PlacedRequest {
+    fn drop(&mut self) {
+        wipe_vec(&mut self.header_value);
+        wipe_vec(&mut self.value);
+    }
+}
+
+impl fmt::Debug for PlacedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PlacedRequest({} {}{}, header {})", self.method, self.host, self.path, self.header_name)
+    }
+}
+
+/// Places the value of an admitted use into its request. The admission is consumed.
+pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse) -> Result<PlacedRequest, Refusal> {
+    if record.id != admitted.secret {
+        return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
+    }
+    must_be_kept(record)?;
+    let value = open_version(keystore, record, admitted.version)?;
+    let (header_name, header_value) = match &record.placement {
+        Placement::BearerHeader => {
+            // Sized once: a buffer that grows leaves an unwiped copy behind.
+            let mut v = Vec::with_capacity(7 + value.len());
+            v.extend_from_slice(b"Bearer ");
+            v.extend_from_slice(&value);
+            ("authorization".to_string(), v)
+        }
+        Placement::Header(name) => (name.to_ascii_lowercase(), value.clone()),
+    };
+    let r = admitted.request;
+    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value })
+}
+
+/// The replacement for a stripped value.
+pub const STRIPPED: &[u8] = b"[redacted]";
+
+/// Removes every form of `value` from `answer`: the raw bytes (so also `Bearer <value>`), its JSON
+/// escapes, its base64 (standard and URL-safe, with and without padding) and its percent-encoded
+/// forms (ARCH-0069 `#model-adapter-strip-forms`). Each becomes [`STRIPPED`]. Decodings nested
+/// inside one another are not followed in the trial.
+pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
+    if value.is_empty() {
+        return answer.to_vec();
+    }
+    let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
+    for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
+        forms.push(base64(value, alphabet, pad));
+    }
+    forms.push(percent_encoded(value, b"0123456789ABCDEF"));
+    forms.push(percent_encoded(value, b"0123456789abcdef"));
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let mut out = Vec::with_capacity(answer.len());
+    let mut i = 0;
+    'next: while i < answer.len() {
+        for f in &forms {
+            if answer[i..].starts_with(f) {
+                out.extend_from_slice(STRIPPED);
+                i += f.len();
+                continue 'next;
+            }
+        }
+        out.push(answer[i]);
+        i += 1;
+    }
+    for f in &mut forms {
+        wipe_vec(f);
+    }
+    out
+}
+
+fn json_escaped(value: &[u8], escape_slash: bool) -> Vec<u8> {
+    // The longest escape is six bytes: sized once, so no unwiped copy is left by a growth.
+    let mut out = Vec::with_capacity(value.len() * 6);
+    for &b in value {
+        match b {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'/' if escape_slash => out.extend_from_slice(b"\\/"),
+            0x00..=0x1f => out.extend_from_slice(format!("\\u{b:04x}").as_bytes()),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+const B64_STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn base64(value: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len().div_ceil(3) * 4);
+    for chunk in value.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        let chars = chunk.len() + 1;
+        for k in 0..4 {
+            if k < chars {
+                out.push(alphabet[((n >> (18 - 6 * k)) & 63) as usize]);
+            } else if pad {
+                out.push(b'=');
+            }
+        }
+    }
+    out
+}
+
+fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len() * 3);
+    for &b in value {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b);
+        } else {
+            out.extend_from_slice(&[b'%', hex[(b >> 4) as usize], hex[(b & 15) as usize]]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_sorted_by_the_packs_table_and_an_unlisted_shape_passes_as_unlisted() {
+        let table = RequestTable {
+            shapes: vec![
+                RequestShape { host: "api.github.com".into(), method: "GET".into(), path: "/repos/*/*/issues".into(), class: RequestClass::Read },
+                RequestShape { host: "api.github.com".into(), method: "DELETE".into(), path: "/repos/**".into(), class: RequestClass::Destructive },
+                RequestShape { host: "api.stripe.com".into(), method: "POST".into(), path: "/v1/charges".into(), class: RequestClass::Pay },
+            ],
+        };
+        let req = |host: &str, method: &str, path: &str| OutsideRequest { host: host.into(), method: method.into(), path: path.into() };
+        assert_eq!(classify(&table, &req("api.github.com", "get", "/repos/a/b/issues?page=2")), Classified::Listed(RequestClass::Read));
+        assert_eq!(classify(&table, &req("api.github.com", "DELETE", "/repos/a/b")), Classified::Listed(RequestClass::Destructive));
+        assert_eq!(classify(&table, &req("api.github.com", "GET", "/repos/a/b/issues/7")), Classified::Unlisted);
+        assert_eq!(classify(&table, &req("api.stripe.com", "POST", "/v1/charges")), Classified::Listed(RequestClass::Pay));
+        assert_eq!(classify(&table, &req("example.org", "GET", "/")), Classified::Unlisted);
+    }
+
+    #[test]
+    fn a_destination_admits_its_host_and_its_subdomains_only_when_it_says_so() {
+        let exact = Destination { host: "api.openai.com".into(), subdomains: false };
+        let wide = Destination { host: "googleapis.com".into(), subdomains: true };
+        assert!(exact.admits("API.openai.com"));
+        assert!(!exact.admits("eu.api.openai.com"));
+        assert!(wide.admits("gmail.googleapis.com"));
+        assert!(!wide.admits("evilgoogleapis.com"));
+    }
+
+    #[test]
+    fn every_form_of_the_value_is_stripped_from_an_answer() {
+        let value = b"tok/en+value\"1";
+        let mut answer = Vec::new();
+        answer.extend_from_slice(b"raw=");
+        answer.extend_from_slice(value);
+        answer.extend_from_slice(b" json=");
+        answer.extend_from_slice(&json_escaped(value, true));
+        answer.extend_from_slice(b" b64=");
+        answer.extend_from_slice(&base64(value, B64_URL, false));
+        answer.extend_from_slice(b" pct=");
+        answer.extend_from_slice(&percent_encoded(value, b"0123456789ABCDEF"));
+        let out = String::from_utf8(strip_value(&answer, value)).unwrap();
+        assert_eq!(out, "raw=[redacted] json=[redacted] b64=[redacted] pct=[redacted]");
+        assert_eq!(base64(b"any carnal pleas", B64_STANDARD, true), b"YW55IGNhcm5hbCBwbGVhcw==");
+    }
+}

@@ -1,0 +1,127 @@
+//! The whole vault deleted, or erased (step 3, 1.4): the vault's own row of its end.
+//!
+//! Who may ask is judged at the Gate (a guarded act of an Owner); what is known of other copies
+//! is said by the Gate before the ask (ME-11); the end of the wait is a due row of the Schedule,
+//! which the Gate writes from [`VaultEnd::wait_ends`]; the bytes are destroyed by Memory, the
+//! Store, Replica and Secret. Vault keeps only which end was asked and where it stands.
+
+use crate::life::{END_LIFE, EndMove, EndState};
+use crate::log::log_place;
+use crate::words;
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The vault's end, one row. Travels: every live machine must learn of the ask.
+pub const TABLE_END: Name = Name::new("vault.end");
+pub const KIND_END: Name = Name::new("vault.end");
+const END_KEY: &[u8] = b"vault";
+
+/// Which end was asked: "delete, fully delete. erase, meganuke" [his, 9 Oct 2026].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndAct {
+    Delete,
+    Erase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultEnd {
+    pub act: EndAct,
+    pub state: EndState,
+    /// When the wait ends: the moment of the ask plus the wait, a Setting handed in. An erase in
+    /// a vault of one Owner is handed a wait of nothing: "in a personal vault it lands at once".
+    pub wait_ends: Moment,
+    /// The Owners whose objection holds it.
+    pub objections: BTreeSet<Id>,
+}
+
+fn end_key() -> RowKey {
+    RowKey::new(TABLE_END, END_KEY)
+}
+
+pub fn end(view: &dyn View) -> Option<VaultEnd> {
+    view.get(&end_key())?.read()
+}
+
+fn write(view: &dyn View, value: &VaultEnd) -> Batch {
+    let is = view.get(&end_key()).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
+    Batch::new().expect(end_key(), is).put(Draft::of(end_key(), KIND_END, log_place(), value))
+}
+
+fn state(view: &dyn View) -> (EndState, Option<VaultEnd>) {
+    match end(view) {
+        Some(e) => (e.state, Some(e)),
+        None => (EndState::Rooted, None),
+    }
+}
+
+/// An Owner asks to delete or to erase the vault.
+pub fn ask(view: &dyn View, act: EndAct, wait_ends: Moment) -> Result<Batch, Refusal> {
+    let (from, _) = state(view);
+    let by = match act {
+        EndAct::Delete => EndMove::AskDelete,
+        EndAct::Erase => EndMove::AskErase,
+    };
+    let to = END_LIFE.go(from, by, EndState::Waiting)?;
+    Ok(write(view, &VaultEnd { act, state: to, wait_ends, objections: BTreeSet::new() }))
+}
+
+/// Another Owner objects: "An objection holds it until the live Owners agree."
+pub fn object(view: &dyn View, by: Id) -> Result<Batch, Refusal> {
+    let (from, e) = state(view);
+    let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
+    e.objections.insert(by);
+    if from == EndState::Waiting {
+        e.state = END_LIFE.go(from, EndMove::Object, EndState::Held)?;
+    } else if from != EndState::Held {
+        END_LIFE.go(from, EndMove::Object, EndState::Held)?;
+    }
+    Ok(write(view, &e))
+}
+
+/// Objections end: the Owners who objected took them back or stopped being Owners, or the live
+/// Owners agreed (the Gate names them). When none is left, the wait goes on.
+pub fn objections_end(view: &dyn View, withdrawn: &[Id]) -> Result<Batch, Refusal> {
+    let (from, e) = state(view);
+    let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
+    for w in withdrawn {
+        e.objections.remove(w);
+    }
+    if e.objections.is_empty() {
+        e.state = END_LIFE.go(from, EndMove::ObjectionEnds, EndState::Waiting)?;
+    }
+    Ok(write(view, &e))
+}
+
+/// The wait ends, at `tick`: the vault is deleted, or erased, as it was asked.
+pub fn land(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
+    let (from, e) = state(view);
+    let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
+    if now < e.wait_ends {
+        return Err(Refusal::new(words::WAIT_NOT_OVER, "the wait has not ended"));
+    }
+    let (by, to) = match e.act {
+        EndAct::Delete => (EndMove::Delete, EndState::Deleted),
+        EndAct::Erase => (EndMove::Erase, EndState::Erased),
+    };
+    e.state = END_LIFE.go(from, by, to)?;
+    Ok(write(view, &e))
+}
+
+/// A deleted vault is returned by a restore while its backups are kept (VA-13).
+pub fn return_deleted(view: &dyn View) -> Result<Batch, Refusal> {
+    let (from, _) = state(view);
+    END_LIFE.go(from, EndMove::Return, EndState::Rooted)?;
+    Ok(Batch::new().delete(end_key()))
+}
+
+/// The kept time of a deleted vault ends: nothing more to return.
+pub fn kept_time_ends(view: &dyn View) -> Result<Batch, Refusal> {
+    let (from, e) = state(view);
+    let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
+    e.state = END_LIFE.go(from, EndMove::KeptTimeEnds, EndState::Gone)?;
+    Ok(write(view, &e))
+}

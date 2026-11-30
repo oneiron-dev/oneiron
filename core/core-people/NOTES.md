@@ -1,0 +1,387 @@
+# core-people: notes of the builder (trial build, Sun 29 Nov 2026)
+
+Notion 8, People: how someone is proved to be who they say. Built from DESIGN.md 3.1 and 3.2 and the lockout rows of part 5;
+step 2 parts 3.3, 4.1 to 4.5, 5.1 row 8, choices 17 and 19; step 3 part 1.6 (and the way back in of 1.4).
+
+## Built
+
+- **The person** (`person.rs`): an entity of Memory of the declared kind `people.person` in Memory's table `memory.entity`, written
+  with `entity_draft`, read with `read_entity`. The row holds the kind (human or agent), the standing (in or out), the name shown
+  and whether this is the first person. Nothing of persona or profile. A machine and a contact are not persons and have no row
+  here. `kinds()` gives the person and the invitation; both travel, and both have `over_live = Live` (VA-8: a restore never rolls
+  back who may do what). `part_from_rows` makes People's part from the rows of one machine (start C, VA-12).
+- **Step 3's tables as `Life` statics**: `PERSON_LIFE` (1.6, an invitation and a person in or out), `OWNER_KEY_LIFE` (1.6, an
+  owner's key, with the hosted state between), `WAY_BACK_LIFE` (1.4, the way back in). Every function that changes one of those
+  states calls `go` before it writes or folds.
+- **The invitation** (`invitation.rs`): `invite`, `InviteDraft::batch`, `accept`, `decline`, `withdraw`, `run_out`, each giving a
+  `Batch`. PE-5 in data: the row names the one machine that admits it (by default the one it was made on); `accept` refuses on
+  another machine. PE-4: `accept` expects the row's exact version and refuses a closed or ended invitation; two accepts made from
+  one view leave the second stale at the Store.
+- **People's kinds of signed act** (`acts.rs`): `ACT_KINDS` (ten kinds: a person admitted, put out; a key enrolled, removed; the
+  human binding; the recovery root set; the way back in held, cancelled, landed; the switch back to web sign-in), the payload type
+  of each, and `fold_act(part, act, &Handed)`. A refused act leaves the part unchanged. `Handed` carries the values the Gate
+  fills: the rooting (Vault), the signer's power and who is an Owner (Grant), whether the signer is a machine (Machine), this
+  machine's clock. The rule checks only what is People's: who may sign which kind and what vouches for a key.
+- **What vouches for a new key** (PE-3): a live key of the same person; their recovery root (the kit, no wait); our host while
+  the account vouches; in start A the owner's key that roots the vault; for a person who holds no key yet, a holder of the power
+  to add people (TRIAL[people-6]). Each key record says whether it is owner-grade: enrolled for an Owner (Grant's answer) and
+  vouched for as PE-3 asks. A member's key never becomes an owner key by a role change.
+- **The hosted fold** (PE-6): a key our host vouched for is `Enrolled` and speaks for nobody until the person's own
+  `people.human_binding`, signed by that key; a binding the host signs is refused.
+- **The ratchet** (PE-7): `owner_key_required()` reads the roster's memory: once an owner key was ever bound, our host enrols no
+  owner key alone and a sign-in proves without owner grade. `people.sign_in_switch`, signed only by a live, unlimited owner key,
+  lists the keys it saw; a key enrolled later arms the vault again.
+- **The passkey's limits** (PE-10) and **only an owner key removes an owner key** (PE-11).
+- **The proof of a caller** (`proof.rs`): one `prove(part, rooting, challenge, presented)` for a key (a signature over a challenge
+  the Gate hands in, by a key bound to a person who is in), a sign-in vouched for by our host (our host's root key signs the
+  challenge and the person), and the one owner of a vault with no root. `Proved` names the person, the kind, the strength
+  (`HostWord < LimitedKey < Key`) and `owner_grade`; `at_least` and `owner_grade()` refuse a weaker proof with a word. It names
+  nobody the caller acts for (DESIGN.md 3.2, A2).
+- **The way back in** (`keys.rs`): by another key of theirs or by the kit, `enrol_key` signed by that key (no wait); by sign-in
+  and recovery PIN, `start_way_back_by_sign_in`, signed by the recovery root's key as the box releases it: the new key's
+  enrolment and the lost keys' removal wait as one hold; `cancel_way_back` by any other key of the person or the kit is final;
+  `land_way_back` at `tick` after the end. Refused with `people.no_recovery_root` when there is no root: nothing weaker takes its
+  place. No path takes our host's word for an owner-grade change.
+- **The starts** (`start.rs`): `first_person` (the first commit's row, all three starts); `root_self_hosted` (start A: the
+  admission of the rows, the owner key enrolling itself, bound in the same write, and the first recovery root, all signed by
+  the owner key); `root_hosted` (start B: the admission signed by our host, no key); `first_owner_key_hosted` (our host's
+  enrolment, the person's own binding and the recovery root, for one commit); start C is the first commit plus `part_from_rows`.
+- **People's share of choice 19** (`check_commit`): an Owner is in (with Grant's list); one of them still has a way to own; once
+  an owner key stands, a recovery root stands too (PE-8).
+- `INVARIANTS`: PE-1 to PE-5 (step 3), PE-6 to PE-11 (rules of the accepted pages that step 3 names without an id), VA-4, VA-5,
+  VA-7 (the way back in). `words()` (36 words), `purposes()` (5).
+
+## The three trial points asked for
+
+1. **"The last Owner can never be removed" (GR-5).** People cannot hold it: it knows who is in, not who is an Owner (a role is a
+   Grant). The check must live in Grant's judgement and be run by the Gate in three places: (a) in the fold step of People's
+   `person_put_out`, where People's rule refuses on Grant's handed answer `person_is_last_owner` (built here); (b) in the fold
+   step of Grant's own acts that demote or take back the Owner role (Grant's rule, not here); (c) in the commit check, where
+   `check_commit` is handed Grant's list of Owners after the commit and refuses `people.no_owner_in`. In a vault with no root
+   there is no fold, so only (c) catches it. Across two branches of the log (two Owners removing each other on two machines)
+   it needs the fold's order, and no accepted page says how (step 3 1.8).
+2. **"One way to own the vault and one way to open it both remain" (choice 19, VA-3).** It spans three notions. People gives
+   the keys, the recovery roots and the ratchet; Grant gives who is an Owner; Secret gives which wraps of the data key exist and
+   whose keys open them. The Gate must be handed, in the commit of every change of keys, owners or recovery: People's part after
+   the commit, Grant's list of Owners after the commit, the rooting (Vault), and Secret's custody records (the wraps). People's
+   half is `check_commit` ("a way to own"). The half "a way to open" is Secret's, and joining it to People needs a value neither
+   has now: which person's key or device holds which wrap (TRIAL[people-14]). The Gate must also know which commits are "a change
+   of keys, owners or recovery": any that folds a People act other than an admission, a Grant act on the Owner role, or a Secret
+   act on wraps.
+3. **Can the fixed `PeoplePart` carry what the hosted fold needs? No.** It held only who is in and which key speaks for whom.
+   The hosted fold needs to know a key that is enrolled but not yet bound, which keys were ever owner keys (the ratchet), the
+   switch and the keys it saw, the recovery root of each person, the waits of a way back in, and the first person. Added as
+   private fields (TRIAL[people-9]); every fixed method is kept with its meaning. Note that `keys_of` now also lists a person's
+   recovery root key, which is a key of theirs (ARCH-0096 1.3).
+
+## Not built as designed
+
+- **TRIAL[people-1]** Step 3 writes the way back in as a table of Vault (1.4) with VA-4, VA-5, VA-7. DESIGN.md 3.1 ("it is kept
+  with People") and step 2 seam 3 ("People: ... the recovery root; the wait of a recovery") give it to People. Built here, with
+  those three ids in People's `INVARIANTS`. The lead must say whose ids they are, or the Vault builder lists them too.
+- **TRIAL[people-2]** The task lists six kinds; the design needs four more. The wait of a way back in (held, cancelled, landed)
+  is People's by step 2 seam 3. The switch back to web sign-in is "the one owner choice" (ARCH-0096 4.2), which that page says
+  moves onto the Setting primitive as an owner-only key. Built as a People kind because the ratchet it turns is People's. If it
+  becomes a Setting, the Gate hands its value (the keys it saw) and the kind goes.
+- **TRIAL[people-3]** Table 1.6 has two rows for an owner's key (enrol; remove). Start B's first key (1.4) and ARCH-0043
+  `#owner-enrol` need a state between: enrolled on our host's word, not yet bound by the person's own key. Added the state
+  `Enrolled` and three rows.
+- **TRIAL[people-4]** Table 1.6 has no row by which the first person comes in: the first commit writes them (1.4, first row).
+  Added the row `Outside --FirstCommit--> In`.
+- **TRIAL[people-5]** Table 1.6 has no row out of "out". So a person who left can never be invited back: a new invitation makes a
+  new person id, a second record, against PE-1. Built as written, and the fixed `PeoplePart::admit` says "or comes back in".
+  The table needs the row `out --invite--> invited` (same person id) if they may. Second pass: read again, and every accepted
+  page is silent on a return (ARCH-0043 `#relationship-lifecycle`: "Leave covers access only"; `#leaving-a-company`: "A leaver
+  takes their vault"; no page has "rejoin" or "invite again" for a vault). Left as built. The two readings: (a) a return keeps
+  the person id: `invite` would name an existing person, the fold would take `Out` as a from-state of an accept, the old keys
+  stay out (PE-9) and Grant must not bring the ended Grants back; (b) as built, a new record: one human holds two records,
+  their history split across two ids. Which one is his to say.
+- **TRIAL[people-6]** The design says how a key becomes an owner's (PE-3) but not how a person who is no Owner gets a first key,
+  and an agent's work "rides its own proof". Built: a holder of the power to add people (Grant's answer) vouches for the first
+  key of a person who holds none, with the new key's proof of possession. On our host the person's own binding still follows.
+- **TRIAL[people-7]** The accept writes "the person's record, their Grants and the closed invitation, in one transaction", but the
+  admission must be a signed act in a rooted vault and the invited person may hold no key. Built: the inviter signs the admission
+  when the invitation is made; it travels inside the invitation's row; the named machine appends it in the accept's commit.
+  Grant's judgement of the inviter's power is then made at the admission's parents (the invite), and a take-back made later
+  does not have it among its ancestors, so by VA-11 it counts for nothing. Safe, but the lead should confirm this reading.
+- **TRIAL[people-8]** A withdraw is a row change, not a signed act. Step 3 says a withdraw the admitting machine has not seen is
+  settled by VA-11 "once the two meet"; that needs the withdraw in the log. PE-5 confines the race to one machine's accept
+  against a withdraw elsewhere. If the lead wants VA-11 here, the withdraw becomes an eleventh kind.
+- **TRIAL[people-9]** `PeoplePart` gained fields (see the trial points). A key record carries `owner_grade`, set at enrolment from
+  Grant's answer "the person is an Owner" and the voucher; "is this an owner's proof" is then Grant's answer over
+  `Proved::owner_grade` and its own rows (choice 17).
+- **TRIAL[people-10]** Secret has one signature format (Ed25519). A passkey's assertion (WebAuthn) has none. A passkey is a key of
+  format 1 with the class `Passkey`. Its limits are built; its confirmation by a device key or the kit, and the owner choice
+  `passkey.full_owner`, are not (identity hub `#way-back-passkey-vouched`, `#way-back-passkey-full-owner`).
+- **TRIAL[people-11]** The frame of a signed act (`core_vault::ActBody`) has one signer and no field for the person our host
+  signed for. In start B every owner act is signed by our host's key on the owner's sign-in, so the act does not say whose act it
+  is. People's payloads name the person they are about; Grant's judgement of power needs the person our host stood for, and
+  the Gate must carry it beside the act. The frame or each kind needs that field.
+- **TRIAL[people-12]** Step 3 says the wait ends "the core, at `tick`, from the Schedule", writing the enrolment and the removals,
+  but names no act. In a rooted vault a change of keys must be a signed act, so the landing is a kind, `people.way_back_landed`,
+  carried by a machine of the vault (or a key of the person). It counts only when the act's clock and this machine's own clock
+  are past the end, as GR-7 does for a lapse. That makes this fold depend on the reader's clock, as GR-7 already does.
+- **TRIAL[people-13]** The task says that once a vault has held an owner key "a sign-in alone no longer vouches". ARCH-0096 1.1
+  keeps "using rides sign-in". Built: after the ratchet a sign-in still proves, for use, with `owner_grade = false`.
+- **TRIAL[people-14]** "One way to open the vault remains" is Secret's (the data key's wraps). People checks only "one way to own".
+- **TRIAL[people-15]** Relay mode (DESIGN.md 3.1; ARCH-0043 treats Relay like Hosted for the binding) is not one of step 2's
+  three starts. Not built.
+- **Not marked in code, but a finding:** "a recovery by sign-in holds owner-grade changes for a wait" cannot be enforced by the
+  fold. The hold is signed by the recovery root's key, the same key the printed kit holds, and the kit's path has no wait. So
+  the fold cannot refuse a direct enrolment by the root. The wait holds only because the recovery box keeps the root's seed
+  until the wait ends (identity hub `#way-back-recovery-wait`; today's code, WAYBACK-WAIT-PLACEMENT = A). The lead and the
+  owner should know that this lockout protection rests on the box, not on the core.
+
+## Open questions and choices marked
+
+- `CHOICE[C7]` (step 2, 16): People keeps the rule of its own kinds; the Gate folds.
+- `CHOICE[C24]` (step 2, 17): "is this an owner's proof" is Grant's with People.
+- `CHOICE[C25]` (step 2, 19): the commit check; `check_commit` is People's share.
+- `CHOICE[C49]` (step 2, 35): three starts; the rooting is one commit.
+- `CHOICE[C53]` (step 3, 6): an invitation names its one machine.
+- `OPEN[C-06]`: a vault made with no Owner named; the first person is written either way.
+
+## Invariants not tested here
+
+- PE-4 across two machines, and a withdraw the admitting machine has not seen (VA-11): need two machines and the fold's order.
+- PE-4 "in one transaction" with the person's Grants: the Gate's commit joins People's batch, the admission and Grant's rows.
+- PE-5 across machines: the refusal on another machine is tested; that two machines never both admit needs two machines.
+- PE-8 "in the same commit": the check is tested; that it runs in every such commit is the Gate's.
+- VA-5 across branches (a cancel and a landing made apart): the fold's order must take the cancel first, as today's fold takes a
+  revoke before others.
+- GR-5 and VA-3: Grant's and the Gate's; People's share is tested (`the_last_owner_is_not_put_out_on_grants_answer`,
+  `the_check_refuses_a_change_that_leaves_no_way_to_own`).
+
+Every other id has a test named after it.
+
+## Left to build
+
+- The answer "it is me" that ends a wait early (today's code has it; step 3's table does not).
+- A wait whose new key was enrolled by another path meanwhile stays waiting (its landing is refused); no row closes it.
+- The rooting of a start-C vault signs admissions only for persons who are in; a person who is out stays a row only.
+- One receipt and one notice for every key change (ARCH-0096 4.4): the Gate's and Check-in's.
+
+## Lifted
+
+Nothing. Read, not lifted: the hold's signer rule (`crates/oneiron/src/authority/recovery_hold.rs:36-80`) and the invitation's
+states (`crates/oneiron-records/src/federation/shared_act/membership/invitation.rs:4-20`) in the engine clone.
+
+## For the lead
+
+- The Gate folds the rooting commit's acts into an EMPTY `PeoplePart`: from the rooting on, the part is the log's. The rows only
+  serve to draft the rooting (`root_self_hosted(rows, ..)`, `root_hosted(rows)`).
+- The Gate fills `Handed` for every People act: `rooting` (Vault), `power`, `person_is_owner`, `person_is_last_owner` (Grant, at
+  the act's parents), `signer_is_machine` (Machine), `now` (this machine's clock).
+- When Grant ends a person's Owner standing, the Gate appends `people.key_removed` for each of `owner_keys_of(person)`
+  (TRANSFER-REVOKE = A), signed by an owner key (PE-11; on our host the owner-key-move confirm, ARCH-0043 `#owner-key-move`).
+- The way back by sign-in: write a due row of Schedule at `WayBackStart::due`; open a Check-in ask to `WayBackStart::ask`; at
+  `tick` call `land_way_back` and fold it signed by this machine. `people.wait_not_over` means "later", not "invalid".
+- An invitation's end (`Invitation::ends_at`) needs a due row; `tick` calls `run_out`.
+- The challenge of a proof is the Gate's: it makes it with a handed nonce and spends it once.
+- Secret has no passkey format (TRIAL[people-10]); the frame has no "for whom our host signed" (TRIAL[people-11]).
+- The fixed `admit`, `bind_key`, `unbind_key`, `put_out` are public mutators that skip every rule. Harmless while only the Gate's
+  fold makes the part it judges with, but another crate can build a part by hand.
+- No outside crate added.
+
+## Size
+
+- Code: 1,956 lines (`lib.rs` 337, `acts.rs` 785, `person.rs` 219, `invitation.rs` 223, `keys.rs` 142, `proof.rs` 156,
+  `start.rs` 94). Tests: 619 lines (`tests.rs`), 23 tests, all passing.
+- Last `nice -n 10 cargo check -p core-people`: 0.6 s (incremental); first check of the copy 9.1 s. Last
+  `nice -n 10 cargo test -p core-people`: 1.2 s, of which the tests 0.14 s.
+
+## Second pass (wave 6, Sun 29 Nov 2026)
+
+Why: the walk through the Gate's four entries (`crates/gate/NOTES-WALK.md`, "the five that matter most", point 5) found that
+only the Owner can ever act. Everything below is ADDED; every public name, signature and behaviour of the first pass stays
+(no variant was added to an enum another crate matches on; the first pass's `invite`, `InviteDraft::batch` and `accept` work
+as before). Tests: `src/tests/second.rs`.
+
+### What was added, and for whom
+
+1. **The proof of an invitee and the accept in one act** (`src/invitee.rs`; for walk 2.3, gate-j1-15, verbs-b-6, -7, -8).
+   `invite_by_link` makes an invitation whose row holds a commitment to the link's secret (`secret_commitment`, never the
+   secret), the key the invitee will hold if the inviter knows it, and the inviter's co-signed terms (`InviterAdmission`).
+   `prove_invitee(view, &PresentedInvitee, &Challenge) -> Result<ProvedInvitee, Refusal>` checks: the invitation waits, was
+   made by a link (`people.no_invitee_proof`), names this machine (`people.wrong_machine`, PE-5), has not run out
+   (`people.invitation_ran_out`), the secret opens the commitment (`people.invitation_secret_wrong`), the key is the one it
+   names (`people.not_the_invitee`), the key signs the challenge with the invitation (`people.bad_proof`); a closed one is
+   `people.invitation_closed`. The accept is ONE act, the new kind `people.invitee_accepted`, signed by the invitee's new key:
+   the person is admitted and that key bound in the same act. Its rule (`acts.rs`, `invitee_accepted`) judges it from the log
+   alone: the terms are this vault's, the co-signature verifies and is by a live, unlimited key of the inviter (or by our host
+   for an inviter who holds no key), Grant says the INVITER holds the power at the accept's parents, the secret opens the
+   commitment, the act's signer is the key it binds, the act was signed before the end, the invitation is not spent (a second
+   accept, even with the secret the first act showed, is `people.invitation_closed`), the person is not on the roster, the key
+   is fresh. An Owner's first key is an owner key only when an owner key co-signed (PE-3); our host's word makes none.
+2. **The choice for gate-j1-4** (TRIAL[people-17]). The inviter signs, at the invite, a SIGNATURE over the invitation's terms
+   (`InvitationTerms`, under `people.inviter_admission`), not an act. Vault's frame numbers acts only (`ActBody::seq`; "the
+   signer's next number"), so it holds no place in the inviter's sequence; the accepting side's act carries it as its payload.
+   Why this one and not the two others: an admission signed at the accept needs the inviter present at the accept; an invite
+   act appended at once would put the name shown (free text) on the log and needs a withdraw act too. This one keeps the
+   label off the log, lets every machine judge the accept from the log, and judges the inviter's power at the accept's parents
+   (today's code: "while its issuer still holds the power"). Tested through Vault's real frame: the inviter signs two acts in
+   between; the first pass's admission is then refused `vault.sequence_reused`, the invitee's accept frames as its key's first
+   act (number 1) and counts.
+3. **A second person with no root** (start C; walk 2.8, gate-j1-16): not built, by the task's rule (TRIAL[people-19], below).
+   What does work with no root: `prove_invitee` proves the invitee by the invitation and the accept lets them in by rows; their
+   key then speaks for nobody. One passing test and one ignored test (`in_start_c_the_invitees_key_speaks_for_them`, fails
+   with `people.key_not_bound`).
+4. **Who must sign each kind, as data** (`src/signer.rs`; for walk 2.9, verbs-b-10). `signer_of(&kind) -> Option<SignerWanted>`
+   (`None` for a kind that is not People's), with `ordinary` (the signer of the kind's ordinary path) and `counted` (every
+   signer the rule can count). `Signer`: `ActingKey`, `OwnerGradeKey`, `RecoveryRoot`, `VaultRoot`, `OurHost`, `NamedKey` (a
+   binding, by the key it binds), `NewKey` (the invitee's accept: no standing before the act), `Machine`. And
+   `signer_for(part, &ActDraft)` reads the payload where the kind alone does not say: a rooting admission is the root's; the
+   removal of a key bound as an owner key is an owner key's (PE-11). The table, by kind (ordinary first):
+   `person_admitted` ActingKey, VaultRoot; `person_put_out` ActingKey, OurHost; `key_enrolled` ActingKey, RecoveryRoot,
+   OurHost, VaultRoot; `key_removed` ActingKey, OwnerGradeKey, RecoveryRoot, OurHost; `human_binding` NamedKey;
+   `recovery_root_set` ActingKey, RecoveryRoot; `way_back_held` RecoveryRoot; `way_back_cancelled` ActingKey, RecoveryRoot;
+   `way_back_landed` Machine, ActingKey; `sign_in_switch` OwnerGradeKey; `invitee_accepted` NewKey. Tested against
+   `fold_act` for every kind: each counted signer counts; where the plain acting key is not counted it is refused.
+5. **Each key's start and end** (`PeoplePart::key_standing_acts`, `PeoplePart::stood_at(key, parents, &Ancestry)`, in
+   Machine's form; for gate-g4-1, vault-10). `fold_act` records, for every key whose standing an act that counts started or
+   ended, that act's id: the enrolment (also a hosted one, which stands as the Gate's own test had it), the invitee's accept,
+   a recovery root set; the removal, a new root in the old one's place, a landed way back, the person put out. Tested on two
+   branches (g4-13): a removal on one, an act signed by the key on the other.
+6. **For the Gate's `Handed`**: `person_about(part, act)` (the person to ask Grant about, for every kind, the new one too) and
+   `power_judged_for(part, act)` (whose power `Handed::power` gives: the signer's person, but the inviter for the invitee's
+   accept). With them the Gate need not read People's payloads (gate-g4-5).
+7. **The first person may be an agent** (walk 1.5, gate-g6-7): `person::first_person` takes the kind already, so no new
+   function. Tested: an agent as start A's first person, bound to the root key, proved with owner grade. The gap is the
+   Gate's `OpenArgs`, which names no kind (for the lead).
+8. **The owner key that is also the root** (g4-14): the page has the rule, and it is not a check. ARCH-0043 `#owner-enrol`:
+   "The vault's root key is the vault's custody, not the person's key: when an Owner whose key re-rooted the vault is removed,
+   only that person's binding on the root ends, the root stays the vault's custody root, and only the root recovery or handoff
+   act ends it" (OWNER-REVOKE-REROOT-SIGNED-BY-REMOVED = A). So nothing was added to `check_commit`; a test shows the removal
+   ends the binding and the key's standing as a person's key, a way to own remains by the kit, and the key admits nobody by
+   the rooting's form (TRIAL[people-21]).
+9. **A person who left** (people-5): the pages are silent; left as built, note sharpened above.
+10. Words (3 new: `people.invitation_secret_wrong`, `people.not_the_invitee`, `people.no_invitee_proof`; 39 in all), purposes
+    (3 new: `people.invitation_secret`, `people.inviter_admission`, `people.invitee_proof`; 8 in all), `ACT_KINDS` (11).
+
+### The calls the Gate must make
+
+**An invitee's accept (rooted vault).**
+1. Invite: make 32 random bytes `secret` and a `nonce`; `invitee::invite_by_link(&folded.people, LinkInvite { inviter, kind,
+   label, machine (default: this one), now, lasts, nonce, secret, invitee_key, vault: Some(vault id) })`; sign
+   `draft.terms.unwrap().message()` with `Keystore::sign(handle, invitee::PURPOSE_INVITER_ADMISSION, ..)` by the acting
+   person's key (on our host, by our host's key for an inviter who holds no key). NOT `SignedAct::sign`: no number is taken.
+   Then `draft.batch(&folded.people, &rooting, Some((key, signature)), place)`; commit; give `secret` back to the inviter in
+   the link, never store it; write the due row of `ends_at` (`run_out` at `tick`).
+2. The invitee's host asks the named machine for a challenge (`challenge_for`), makes a key, signs
+   `invitee::invitee_message(&challenge, &invitation)` under `invitee::PURPOSE_INVITEE_PROOF`, and presents
+   `PresentedInvitee { invitation, secret, key, signature }`. A new proof form beside `Presented` (whose variants stay).
+3. The Gate: `prove_invitee(&view, &presented, &challenge)` gives `ProvedInvitee`, an actor that may only accept or decline
+   that invitation; no Grant is judged for it.
+4. The Gate hands back `invitee::invitee_accept_draft(&view, &proved, secret, class)` framed as the new key's FIRST act:
+   `draft.body(Some(vault), proved.key, 1, <the heads, sorted>, <the authority clock>)`. The invitee's device signs it (the
+   Gate does not hold that key: a prepare step and a land step, as ARCH-0043's `bind/prepare` and `bind/land`).
+5. The Gate: `invitee::accept_by_invitee(&view, &proved, Some(signed), this_machine, now, place)` gives the same `Accepted`
+   as the first pass's `accept`; `Step::Accept` appends `admission` as it is, folds it ahead, and commits it with the batch
+   and Grant's rows of the person's role.
+6. In the fold step of `people.invitee_accepted`: the Gate's check (b) of the signer's standing must let it through:
+   `signer_of(&kind).unwrap().signs_before_standing()` is true (the key stands from this act). `Handed::power` = Grant's
+   judgement, at the act's parents, of the power to add people for `power_judged_for(part, act)` (the inviter);
+   `Handed::person_is_owner` = whether this commit makes the invitee an Owner.
+7. With no root: no act; `accept_by_invitee(&view, &proved, None, ..)` and the rows.
+
+**The way back in (walk 2.9).** Sign every People draft with the key `signer_for(&folded.people, &draft)` names:
+- by sign-in and recovery PIN: `keys::start_way_back_by_sign_in(..)`; sign `start.act` with the RECOVERY ROOT's key, which the
+  recovery box releases to the host (the host loads it into a keystore handle for this call), never with the acting
+  device's key; fold; a due row of Schedule at `start.due`; a Check-in ask to `start.ask`;
+- a cancel: `keys::cancel_way_back(part, hold)`, signed by another key of the person or by the kit (the recovery root);
+- at `tick` when due: `keys::land_way_back(part, hold, now)`, signed by THIS MACHINE's key, `Handed::signer_is_machine` from
+  Machine's part, `Handed::now` this machine's clock; `people.wait_not_over` means "later";
+- by the printed kit (no wait): `keys::enrol_key(part, person, new_key, class, Some(possession))` and `keys::remove_key` for
+  each lost key, each signed by the recovery root's key;
+- a removal of an owner key: `signer_for` says `OwnerGradeKey`: sign with the executing Owner's owner key (on our host the
+  owner-key-move confirm, ARCH-0043 `#owner-key-move`), even when an Admin executes.
+**Each key's standing**: for a signer that is a person's key, ask `folded.people.stood_at(&signer, &act.body.parents,
+&ancestry)` and drop the Gate's own `KeyStanding` for those keys; the root stays Vault's and a machine's key Machine's.
+
+### What the design and the pages say an invited person presents (the trial point)
+
+Nothing. Step 3, 1.6, row "accept": "the invited person, on the machine the invitation names | the person's record, their
+Grants and the closed invitation, in one transaction". The accepted pages: "Owner invites others via email/userId"
+(CROSS-ARCH-0008 `#use-cases`); "Vault-specific invitations. Test: a wrong, revoked or expired invite grants nothing"
+(CROSS-ARCH-0024 M4.14) and "Only an accepted, vault-specific invitation does" (the same page); "the added Owner's own device
+makes it and enrols it ... members hold their own keys by default" (ARCH-0043 `#owner-enrol`); "Pairing codes are 8
+unambiguous characters, 1-hour TTL, hashed at rest" (ARCH-0043 `dr:E100`, for pairing, not for invitations). "A wrong ...
+invite" says something presented can be wrong; no page says what it is. The form built (a secret carried by the link and a key
+the invitee makes) is today's code's (FIX 8745: "an owner's invitation pairing code ... The invitee redeems it at the pairing
+door with a key of their own, which binds the invitation to that key", `crates/oneiron/src/federation/shared_act/membership/invitation.rs:411-420`).
+
+**Humans and agents alike, for an agent invitee?** The form holds: one verb, one act, one roster with one kind field; the
+invitation may name the agent's key at the invite (tested). It does not hold for who holds the key: no page says who makes an
+agent's key or on which machine. Secret makes keys in a machine's keystore, so the machine that runs the agent holds its key
+and that machine's host can act as the agent, while for a human "the host never holds another person's owner key" (ARCH-0043
+`#owner-enrol`). An agent's Grant counts only on a machine named for it (ARCH-0093 1.6), and the invitation is admitted on its
+one machine (PE-5): an agent that runs elsewhere presents its proof to the named machine by a call. No page says who passes
+the link to an agent.
+
+**Can the recovery wait be enforced?** Still no, and nothing in this pass changes it (TRIAL[people-20]). `signer_of` now says
+that the held start of the way back in is the recovery root's, and that the kit's enrolment, with no wait, is the recovery
+root's too: the box and the printed kit hold the same root key (ARCH-0096 1.3: "one seed gives the recovery key, the owner
+anchor and a distinct authority key"; the identity hub `#way-back-recovery-wait`: the box "holds the root's authority seed for
+the vault's reported wait"). So the fold cannot tell the box's release from the kit and cannot refuse a direct enrolment by
+the box's key: the wait holds only because the box keeps the seed until the wait ends. It would become the core's only if the
+box held a key of its own, enrolled apart from the kit's, whose acts the rule counts only as a held start.
+
+### Not built as designed (second pass)
+
+- **TRIAL[people-16]** What an invitee presents: said by no page (above). Built: the link's 32-byte secret and the invitee's own
+  key. The accept act shows the secret, as the opening of the commitment the inviter signed; the act spends the invitation, so
+  the secret opens nothing more (a copy is refused `people.invitation_closed`). The commitment travels with the invitation's
+  row, so the secret must be long: an 8-character code (`dr:E100`) could be found from the commitment. On our host the page
+  names an account ("email/userId"): an invitee who only signs in is not built, because the accept binds a key and our host's
+  word binds none (PE-6).
+- **TRIAL[people-17]** The inviter's admission as a co-signed payload, not an act (the choice above). A removed inviter key
+  ends the invitations it co-signed (tested: `people.no_voucher`); the invitation must be made again.
+- **TRIAL[people-18]** PE-5 cannot be held by the fold: the act does not say which machine carried it. Only the named machine's
+  `prove_invitee` and `accept_by_invitee` hold it.
+- **TRIAL[people-19]** A second person on a vault with no root: no page says how they are proved. Step 3 1.4, row "work as one
+  machine": "the first person, under the proof this base host takes for its one owner"; step 2 4.5 start C: "no standing is
+  given that another machine would have to believe ('A row never proves standing')"; ARCH-0093 1.6 presumes agents act there
+  ("A vault with no authority root is one machine, so its agents are named by definition") and says nothing of their proof.
+  The missing sentence: "On a vault with no root, a person other than the first is proved by ___, and the rooting turns that
+  into ___." The two readings: (a) a row of this machine binds a key to a person (a table that stays on one machine, written
+  by the accept with the key's proof of possession, or by the one owner), `part_from_rows` reads it, `prove` works unchanged,
+  and the rooting signs a `people.key_enrolled` for each such row with the root as voucher; about 60 lines here, one voucher
+  more in the fold, those acts in the Gate's rooting commit; it reads against "A row never proves standing", and holds only
+  because nothing travels before the rooting (VA-12) and the rooting makes each row the root's act. (b) this host's word for
+  each of its users, as our host's sign-in: a proof form beside `Presented::OneMachine` that names a person; no key exists to
+  carry into the rooted vault, so at the rooting each person needs a first key from a holder of the power (people-6), any
+  process with the host's word acts as anyone, and Grant sees the weakest strength for everyone.
+- **TRIAL[people-20]** The recovery wait rests on the box (above; marked at `Signer::RecoveryRoot`).
+- **TRIAL[people-21]** The owner key that is the root (g4-14): the page's rule ends only the binding; no check is added. Its
+  consequence: in start A a lost or stolen device that holds the root key keeps the root, and only Vault's hand-on or a root
+  recovery ends it; People cannot.
+- **TRIAL[people-22]** Found, not mended: a member's key vouches only a member's key (first pass, PE-3's reading), and once a
+  person holds a key nobody else vouches for one, so an Owner added later (a member made Owner, or an invitee invited as a
+  member) gets an owner key only through their own recovery root. ARCH-0043 `#owner-enrol` says "the added Owner's own device
+  makes it and enrols it" but not what vouches for it.
+- **TRIAL[people-23]** On our host, our host co-signs the terms for an inviter who holds no key and signed in. Built as Grant's
+  power (judged for the inviter the terms name), not as an owner-grade act. ARCH-0096 1.1 counts "decide who and what may act"
+  as owning, which after the ratchet rides keys; the page does not say whether an invite is that.
+- **TRIAL[people-24]** `stood_at` sees only the ends folded before the act (gate-g4-13 stays; tested: on two branches the
+  order decides whether the act signed by the removed key counts). And it answers for a person's keys only.
+
+### Invariants not tested here (second pass)
+
+- PE-5 for the invitee's accept across machines (people-18): needs two machines.
+- The accept "in one transaction" with the person's Grants: the Gate's commit.
+
+### For the lead (second pass)
+
+- The Gate: the calls above; check (b) must let `Signer::NewKey` through; `Handed::power` for the invitee's accept is the
+  inviter's; a prepare and a land step for the invitee's device to sign its accept; the host must be able to load a released
+  recovery root into a keystore handle for one call.
+- The Gate's `OpenArgs` names no kind for the first person (gate-g6-7); People takes one already.
+- No outside crate added.
+
+### Size (second pass)
+
+- Code: 2,648 lines (was 1,956): `acts.rs` 907, `lib.rs` 414, `invitee.rs` 366 (new), `invitation.rs` 233, `person.rs` 219,
+  `proof.rs` 156, `keys.rs` 142, `signer.rs` 116 (new), `start.rs` 95. Tests: 1,311 lines (`tests.rs` 621,
+  `tests/second.rs` 690), 36 tests: 35 pass, 1 ignored (it fails for its stated reason when run).
+- Last `nice -n 10 cargo check -p core-people` after a touch: 1.3 s (cargo's own time). Last `nice -n 10 cargo test -p
+  core-people` after a touch: 2.8 s, of which the tests 0.9 s.

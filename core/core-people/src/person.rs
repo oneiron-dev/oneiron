@@ -1,0 +1,219 @@
+//! The person: an entity of Memory of the declared kind `people.person` (step 2, 5.1 row 8),
+//! and the life of a person in or out (step 3, 1.6).
+//!
+//! The row holds only what People needs to know who someone is in the vault: the kind (human or
+//! agent), the standing, the name shown and whether this is the first person. What a person is
+//! like (persona, profile, diary) is a pack's, in rows of its own (DESIGN.md 3.2). In a rooted
+//! vault the row is a view of People's signed acts, written in the commit that folds them
+//! (VA-10); with no root it is the record itself (VA-12).
+
+use crate::acts::{ActDraft, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, PutOut, PutOutHow};
+use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
+use core_fingerprint::Id;
+use core_memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
+use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_scope::Place;
+use core_store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
+
+/// The declared kind of a person's entity row.
+pub const KIND_PERSON: Name = Name::new("people.person");
+
+const FIELD_KIND: &str = "kind";
+const FIELD_STANDING: &str = "standing";
+const FIELD_FIRST: &str = "first";
+
+/// The declaration of the person's kind. It travels: the roster is the vault's. A restore never
+/// rolls back who may do what, so the live rows stand over an image's (VA-8).
+pub(crate) fn kind_decl() -> KindDecl {
+    let mut k = KindDecl::new(KIND_PERSON, TABLE_ENTITY, Shape::Entity { document: None });
+    k.over_live = OverLive::Live;
+    k
+}
+
+/// The states of a person in step 3's table 1.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonState {
+    /// No record; or an invitation that closed without an accept.
+    Outside,
+    /// An invitation waits.
+    Invited,
+    In,
+    /// Left or removed. The record stays (PE-2).
+    Out,
+}
+
+/// The moves of step 3's table 1.6 that change a person's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonMove {
+    Invite,
+    Accept,
+    Decline,
+    Withdraw,
+    RunOut,
+    /// A change of Grants (1.8). People writes nothing for it.
+    ChangeRole,
+    Leave,
+    Remove,
+    /// The first person, written by the first commit (step 3 1.4, first row; step 2 4.5).
+    FirstCommit,
+}
+
+/// Step 3, 1.6: an invitation and a person in or out, row by row in the table's order. The last
+/// row is not in 1.6. TRIAL[people-4]: the first person comes in by the first commit (1.4).
+/// TRIAL[people-5]: the table has no row out of `Out`, so a person who left is never invited back.
+pub static PERSON_LIFE: Life<PersonState, PersonMove> = Life {
+    of: "People, step 3 1.6 (an invitation; a person in or out)",
+    rows: &[
+        LifeRow { from: PersonState::Outside, by: PersonMove::Invite, to: PersonState::Invited, keeps: &["PE-1", "PE-5"] },
+        LifeRow { from: PersonState::Invited, by: PersonMove::Accept, to: PersonState::In, keeps: &["PE-1", "PE-4", "PE-5"] },
+        LifeRow { from: PersonState::Invited, by: PersonMove::Decline, to: PersonState::Outside, keeps: &["PE-4"] },
+        LifeRow { from: PersonState::Invited, by: PersonMove::Withdraw, to: PersonState::Outside, keeps: &["PE-4"] },
+        LifeRow { from: PersonState::Invited, by: PersonMove::RunOut, to: PersonState::Outside, keeps: &["PE-4"] },
+        LifeRow { from: PersonState::In, by: PersonMove::ChangeRole, to: PersonState::In, keeps: &[] },
+        LifeRow { from: PersonState::In, by: PersonMove::Leave, to: PersonState::Out, keeps: &["PE-2"] },
+        LifeRow { from: PersonState::In, by: PersonMove::Remove, to: PersonState::Out, keeps: &["PE-2"] },
+        LifeRow { from: PersonState::Outside, by: PersonMove::FirstCommit, to: PersonState::In, keeps: &["PE-1"] },
+    ],
+};
+
+/// The state of a person as the folded part has it (`Invited` lives on the invitation's row).
+pub fn state_in(part: &PeoplePart, person: &PersonId) -> PersonState {
+    match part.standing(person) {
+        None => PersonState::Outside,
+        Some(Standing::In) => PersonState::In,
+        Some(Standing::Out) => PersonState::Out,
+    }
+}
+
+/// A person's row, as read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonRow {
+    pub person: PersonId,
+    pub kind: PersonKind,
+    pub standing: Standing,
+    pub label: String,
+    pub first: bool,
+}
+
+impl PersonRow {
+    fn body(&self) -> EntityBody {
+        let kind = match self.kind {
+            PersonKind::Human => "human",
+            PersonKind::Agent => "agent",
+        };
+        let standing = match self.standing {
+            Standing::In => "in",
+            Standing::Out => "out",
+        };
+        let body = EntityBody::new(KIND_PERSON, self.label.clone()).with(FIELD_KIND, kind).with(FIELD_STANDING, standing);
+        if self.first { body.with(FIELD_FIRST, "yes") } else { body }
+    }
+
+    fn from_body(person: PersonId, body: &EntityBody) -> Option<PersonRow> {
+        if body.kind != KIND_PERSON {
+            return None;
+        }
+        let kind = match body.fields.get(FIELD_KIND)?.as_str() {
+            "human" => PersonKind::Human,
+            "agent" => PersonKind::Agent,
+            _ => return None,
+        };
+        let standing = match body.fields.get(FIELD_STANDING)?.as_str() {
+            "in" => Standing::In,
+            "out" => Standing::Out,
+            _ => return None,
+        };
+        let first = body.fields.get(FIELD_FIRST).is_some_and(|v| v == "yes");
+        Some(PersonRow { person, kind, standing, label: body.label.clone(), first })
+    }
+}
+
+fn entity_of(person: &PersonId) -> EntityId {
+    EntityId(person.0)
+}
+
+fn row_key(person: &PersonId) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, person.0)
+}
+
+/// The draft of a person's row.
+pub fn person_draft(row: &PersonRow, place: Place) -> core_store::Draft {
+    entity_draft(entity_of(&row.person), place, &row.body())
+}
+
+/// Reads a person's row.
+pub fn read_person(view: &dyn View, person: &PersonId) -> Option<PersonRow> {
+    let (_, body) = read_entity(view, &entity_of(person))?;
+    PersonRow::from_body(*person, &body)
+}
+
+/// The first commit's share of People, the same in all three starts (step 2, 4.5): the first
+/// person, written as a row and signed by nobody.
+// OPEN[C-06]: a shared vault made with no Owner named: whether its maker is the Owner is Grant's row of this commit; the person is written either way.
+pub fn first_person(person: PersonId, kind: PersonKind, label: &str, place: Place) -> Batch {
+    PERSON_LIFE.go(PersonState::Outside, PersonMove::FirstCommit, PersonState::In).expect("the table has the first commit's row");
+    let row = PersonRow { person, kind, standing: Standing::In, label: label.to_string(), first: true };
+    Batch::new().expect(row_key(&person), Expected::Absent).put(person_draft(&row, place))
+}
+
+/// People's part made from the rows of this one machine, for a vault with no root (step 2, 4.5
+/// start C; VA-12). No key is bound: with no signed act there is none.
+pub fn part_from_rows(view: &dyn View) -> PeoplePart {
+    let mut part = PeoplePart::default();
+    for (key, row) in view.scan(&TABLE_ENTITY, b"") {
+        if row.kind != KIND_PERSON {
+            continue;
+        }
+        let (Some(id), Some(body)) = (Id::from_stored(&key), row.read::<EntityBody>()) else { continue };
+        let Some(p) = PersonRow::from_body(PersonId(id), &body) else { continue };
+        part.admit(p.person, p.kind);
+        if p.standing == Standing::Out {
+            part.put_out(&p.person);
+        }
+        if p.first {
+            part.first = Some(p.person);
+        }
+    }
+    part
+}
+
+/// What a move that puts a person out gives: the person's row rewritten with the standing
+/// "out", and in a rooted vault the act to sign. The Gate picks the signer: for a leave the
+/// person's own key (or our host for their sign-in), for a removal the remover's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutOutMove {
+    pub batch: Batch,
+    pub act: Option<ActDraft>,
+}
+
+/// Leave, or remove (step 3, 1.6). Their Grants end (Grant's, in the same commit); the person's
+/// record and what they wrote stay (PE-2). Whether the person is the last Owner is Grant's
+/// question: the Gate asks it before, and the fold refuses on Grant's answer (GR-5).
+pub fn put_out(view: &dyn View, part: &PeoplePart, person: PersonId, how: PutOutHow, place: Place, rooted: bool) -> Result<PutOutMove, Refusal> {
+    let by = match how {
+        PutOutHow::Leave => PersonMove::Leave,
+        PutOutHow::Remove => PersonMove::Remove,
+    };
+    PERSON_LIFE.go(state_in(part, &person), by, PersonState::Out)?;
+    let key = row_key(&person);
+    let found = view.get(&key).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is not on this machine"))?;
+    let mut row = read_person(view, &person).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row does not read"))?;
+    row.standing = Standing::Out;
+    let batch = Batch::new().expect(key, Expected::Version(found.version())).put(person_draft(&row, place));
+    let act = rooted.then(|| ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how }));
+    Ok(PutOutMove { batch, act })
+}
+
+/// The rows the rooting commit turns into acts (step 2, 4.5: "the rooting install signs one
+/// batch act for the rows it holds"): one admission per person on the roster, the first one
+/// marked. Signed by the root in the rooting commit.
+pub fn rooting_admissions(part: &PeoplePart) -> Vec<ActDraft> {
+    part.persons
+        .iter()
+        .filter(|(_, (_, s))| *s == Standing::In)
+        .map(|(p, (k, _))| {
+            let a = crate::acts::Admitted { person: *p, kind: *k, invitation: None, rooting: true, first: part.first == Some(*p) };
+            ActDraft::of(KIND_PERSON_ADMITTED, &a)
+        })
+        .collect()
+}

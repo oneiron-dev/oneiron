@@ -1,0 +1,245 @@
+//! The write-time scan and the lift (DESIGN.md 3.16, kept from the accepted pages: "a write is
+//! scanned for secrets and never refused for one, the value is lifted into custody and a handle
+//! left"; ARCH-0069 `#mask-on-write`, `#handles-in-fields`).
+//!
+//! [`find`] is pure: it reads a text and names each span that matches one of [`PATTERNS`], a short
+//! declared list lifted from today's engine (NOTES.md, "Lifted"). [`lift`] puts each found value
+//! into custody (or finds it already kept, by the index of known values) and gives back the text
+//! with each span replaced by its handle. The scan never refuses a write: [`lift`] fails only when
+//! the keystore cannot be written.
+
+use crate::broker::Placement;
+use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
+use crate::Keystore;
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place};
+
+/// One declared pattern of the scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    pub name: Name,
+    pub says: &'static str,
+}
+
+pub const AWS_ACCESS_KEY_ID: Name = Name::new("secret.scan.aws_access_key_id");
+pub const GITHUB_TOKEN: Name = Name::new("secret.scan.github_token");
+pub const GOOGLE_API_KEY: Name = Name::new("secret.scan.google_api_key");
+pub const OPENAI_KEY: Name = Name::new("secret.scan.openai_key");
+pub const SLACK_TOKEN: Name = Name::new("secret.scan.slack_token");
+pub const STRIPE_LIVE_KEY: Name = Name::new("secret.scan.stripe_live_key");
+pub const PRIVATE_KEY_BLOCK: Name = Name::new("secret.scan.private_key_block");
+
+/// The whole list. A token is a longest run of ASCII letters, digits, `_` and `-`; a key is read at
+/// a token's start or anywhere inside one (ARCH-0069 `#readers-embedded-built`).
+pub const PATTERNS: &[Pattern] = &[
+    Pattern { name: AWS_ACCESS_KEY_ID, says: "AKIA or ASIA, then 16 capitals or digits" },
+    Pattern { name: GITHUB_TOKEN, says: "ghp_, gho_, ghu_, ghs_ or ghr_ and 36 letters or digits; github_pat_ and 70 or more token bytes" },
+    Pattern { name: GOOGLE_API_KEY, says: "AIza and 35 token bytes" },
+    Pattern { name: OPENAI_KEY, says: "sk-proj- and 32 or more token bytes; sk- and 48 letters or digits" },
+    Pattern { name: SLACK_TOKEN, says: "xoxb-, xoxp-, xoxa-, xoxr- or xoxs- and 24 or more token bytes" },
+    Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
+    Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
+];
+
+/// One span of a text that holds a secret, by byte offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub start: usize,
+    pub end: usize,
+    pub pattern: Name,
+}
+
+struct Rule {
+    pattern: Name,
+    prefix: &'static str,
+    /// The fewest body bytes after the prefix.
+    body: usize,
+    /// At a token's start the key is exactly `prefix + body`; else it runs to the token's end.
+    exact: bool,
+    /// Inside a token the body is letters and digits only (else token bytes).
+    alphanumeric: bool,
+}
+
+const fn rule(pattern: Name, prefix: &'static str, body: usize, exact: bool, alphanumeric: bool) -> Rule {
+    Rule { pattern, prefix, body, exact, alphanumeric }
+}
+
+/// Lifted from the engine's provider rules, in their order (the first that matches names it).
+const RULES: &[Rule] = &[
+    rule(AWS_ACCESS_KEY_ID, "AKIA", 16, true, true),
+    rule(AWS_ACCESS_KEY_ID, "ASIA", 16, true, true),
+    rule(GITHUB_TOKEN, "ghp_", 36, true, true),
+    rule(GITHUB_TOKEN, "gho_", 36, true, true),
+    rule(GITHUB_TOKEN, "ghu_", 36, true, true),
+    rule(GITHUB_TOKEN, "ghs_", 36, true, true),
+    rule(GITHUB_TOKEN, "ghr_", 36, true, true),
+    rule(GITHUB_TOKEN, "github_pat_", 70, false, false),
+    rule(GOOGLE_API_KEY, "AIza", 35, true, false),
+    rule(OPENAI_KEY, "sk-proj-", 32, false, false),
+    rule(OPENAI_KEY, "sk-", 48, true, true),
+    rule(SLACK_TOKEN, "xoxb-", 24, false, false),
+    rule(SLACK_TOKEN, "xoxp-", 24, false, false),
+    rule(SLACK_TOKEN, "xoxa-", 24, false, false),
+    rule(SLACK_TOKEN, "xoxr-", 24, false, false),
+    rule(SLACK_TOKEN, "xoxs-", 24, false, false),
+    rule(STRIPE_LIVE_KEY, "sk_live_", 24, false, true),
+    rule(STRIPE_LIVE_KEY, "rk_live_", 24, false, true),
+];
+
+fn token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Where `rule` reads a key at the start of `rest` (the rest of a token): the key's length.
+fn key_len(rule: &Rule, rest: &[u8], at_token_start: bool) -> Option<usize> {
+    let p = rule.prefix.as_bytes();
+    if !rest.starts_with(p) || rest.len() < p.len() + rule.body {
+        return None;
+    }
+    if rule.pattern == AWS_ACCESS_KEY_ID {
+        let key = &rest[..p.len() + rule.body];
+        return key.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()).then_some(key.len());
+    }
+    let allowed: fn(u8) -> bool = if !at_token_start && rule.alphanumeric { |b| b.is_ascii_alphanumeric() } else { token_byte };
+    let len = if rule.exact || !at_token_start { p.len() + rule.body } else { rest.len() };
+    let body = &rest[p.len()..len];
+    if !body.iter().all(|&b| allowed(b)) {
+        return None;
+    }
+    // Inside a token a real key's random body holds a digit or a capital; prose does not.
+    if !at_token_start && !body.iter().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(len)
+}
+
+fn armored_body(body: &str) -> bool {
+    let mut any = false;
+    for c in body.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=') {
+            any = true;
+        } else if !(c.is_ascii_whitespace() || c == ':' || c == '-' || c == ',') {
+            return false;
+        }
+    }
+    any
+}
+
+fn private_key_blocks(text: &str) -> Vec<Found> {
+    const BEGIN: &str = "-----BEGIN ";
+    const DASHES: &str = "-----";
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(BEGIN) {
+        let start = from + at;
+        let label_at = start + BEGIN.len();
+        from = label_at;
+        let Some(label_len) = text[label_at..].find(DASHES) else { break };
+        let label = &text[label_at..label_at + label_len];
+        if label.contains(['\n', '\r']) || !label.contains("PRIVATE KEY") {
+            continue;
+        }
+        let body_at = label_at + label_len + DASHES.len();
+        let end_line = format!("-----END {label}-----");
+        if let Some(body_len) = text[body_at..].find(&end_line)
+            && armored_body(&text[body_at..body_at + body_len])
+        {
+            from = body_at + body_len + end_line.len();
+            out.push(Found { start, end: from, pattern: PRIVATE_KEY_BLOCK });
+        }
+    }
+    out
+}
+
+/// Every span of `text` that holds a secret by [`PATTERNS`], in order, none overlapping.
+pub fn find(text: &str) -> Vec<Found> {
+    let mut found = private_key_blocks(text);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !token_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let token_start = i;
+        let mut token_end = i;
+        while token_end < bytes.len() && token_byte(bytes[token_end]) {
+            token_end += 1;
+        }
+        let mut at = token_start;
+        while at < token_end {
+            let rest = &bytes[at..token_end];
+            let hit = RULES.iter().find_map(|r| key_len(r, rest, at == token_start).map(|len| (r.pattern.clone(), len)));
+            match hit {
+                Some((pattern, len)) => {
+                    found.push(Found { start: at, end: at + len, pattern });
+                    at += len;
+                }
+                None => at += 1,
+            }
+        }
+        i = token_end;
+    }
+    found.sort_by_key(|f| f.start);
+    // A provider key inside a private key block is part of the block.
+    let mut out: Vec<Found> = Vec::with_capacity(found.len());
+    for f in found {
+        if out.last().is_some_and(|last| f.start < last.end) {
+            continue;
+        }
+        out.push(f);
+    }
+    out
+}
+
+/// What a lift asks: where the write sits, and when.
+#[derive(Clone, Copy, Debug)]
+pub struct LiftAsk {
+    pub place: Place,
+    pub now: Moment,
+}
+
+/// A write after the lift.
+#[derive(Clone, Debug)]
+pub struct LiftedWrite {
+    /// The text with a handle in the place of each value.
+    pub text: String,
+    /// Values newly put into custody: the Gate writes each record and receipt in the write's commit.
+    pub kept: Vec<Kept>,
+    /// Handles of values custody already knew (the same value again, or an old version).
+    pub known: Vec<Handle>,
+}
+
+/// Lifts every found value of `text` into custody and leaves its handle (step 3, 1.2, row 1:
+/// "lifted out of a write"). Never refused for a secret.
+pub fn lift(keystore: &mut Keystore, text: &str, ask: LiftAsk) -> Result<LiftedWrite, Refusal> {
+    let mut out = String::with_capacity(text.len());
+    let mut kept = Vec::new();
+    let mut known = Vec::new();
+    let mut last = 0;
+    for f in find(text) {
+        out.push_str(&text[last..f.start]);
+        let value = &text[f.start..f.end];
+        let handle = match keystore.known_secret_of(value.as_bytes()) {
+            Some(secret) => {
+                let h = Handle(secret);
+                if !known.contains(&h) && !kept.iter().any(|k: &Kept| k.handle == h) {
+                    known.push(h);
+                }
+                h
+            }
+            None => {
+                let ask = PutAsk { place: ask.place, bindings: Vec::new(), placement: Placement::BearerHeader, paid: false, by: PutBy::Scan, now: ask.now };
+                // A found span is never empty, so `put` can only fail on the keystore's write.
+                let k = put(keystore, SecretValue::from_text(value), ask)?;
+                let h = k.handle;
+                kept.push(k);
+                h
+            }
+        };
+        out.push_str(&handle.text());
+        last = f.end;
+    }
+    out.push_str(&text[last..]);
+    Ok(LiftedWrite { text: out, kept, known })
+}

@@ -1,0 +1,536 @@
+//! The authority log as rows, and the frame's checks (step 2, 3.3: "the form every signed act has
+//! (its hash, its signer's sequence, its parents, its signatures)").
+//!
+//! Every function here is a move of rule 1 (step 2, 4.1): it reads a view and answers with a
+//! [`Batch`]; only the Gate applies it. The frame judges no standing: whether the signer may sign
+//! this kind is the Gate's question to People, Machine and Grant, asked with the [`Ancestry`]
+//! (`crate::order`).
+
+use crate::life::{ACT_LIFE, ActMove, ActState};
+use crate::part::{FirstAct, KIND_FIRST_ACT};
+use crate::{ActId, SignedAct, VaultId, vault_id_of, words};
+use core_fingerprint::{Id, Purpose};
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place};
+use core_secret::PublicKey;
+use core_store::{Batch, Draft, Expected, Row, RowKey, Stamp, View, Want};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The signed acts of the log, keyed by act id. Travels.
+pub const TABLE_ACT: Name = Name::new("vault.act");
+/// The heads of the log on this machine: acts no other act here builds on.
+pub const TABLE_HEAD: Name = Name::new("vault.head");
+/// Each signer's last sequence number, keyed by the signer key's id.
+pub const TABLE_SIGNER_SEQ: Name = Name::new("vault.signer_seq");
+/// The vault's id and its first act on this machine (or the id pinned at pairing).
+pub const TABLE_IDENTITY: Name = Name::new("vault.identity");
+/// Acts held aside: framed as far as they can be, not in the log, not applied.
+pub const TABLE_HELD: Name = Name::new("vault.held");
+/// What each held act waits for: key = the id waited for (33 bytes) then the held act's id.
+pub const TABLE_HELD_WAIT: Name = Name::new("vault.held_wait");
+/// The fold's verdict on each act in the log, made on this machine.
+pub const TABLE_VERDICT: Name = Name::new("vault.verdict");
+
+pub const KIND_SIGNED_ACT: Name = Name::new("vault.signed_act");
+pub const KIND_HEAD: Name = Name::new("vault.head");
+pub const KIND_SIGNER_SEQ: Name = Name::new("vault.signer_seq");
+pub const KIND_IDENTITY: Name = Name::new("vault.identity");
+pub const KIND_HELD_ASIDE: Name = Name::new("vault.held_aside");
+pub const KIND_HELD_WAIT: Name = Name::new("vault.held_wait");
+pub const KIND_VERDICT: Name = Name::new("vault.verdict");
+
+/// The work owed when an act lands that a held act waits for: the Gate's `tick` tries the held
+/// act again (`retry`). Key: the held act's id.
+pub const WORK_RETRY_HELD: Name = Name::new("vault.retry_held");
+
+/// The purpose of the place every row of the log carries.
+pub const PURPOSE_LOG_PLACE: Purpose = Purpose::new("vault.log_place");
+const PURPOSE_OVERLAY: Purpose = Purpose::new("vault.overlay");
+const IDENTITY_KEY: &[u8] = b"vault";
+
+/// The place of every row of the log.
+// TRIAL[vault-7]: Scope has no place for "the whole vault"; a signed act belongs to no world, so the log sits in a world of its own id.
+pub fn log_place() -> Place {
+    Place::whole_world(Id::of(PURPOSE_LOG_PLACE, &[]))
+}
+
+/// The vault this machine's log is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub vault: VaultId,
+    /// `None` on a machine that was paired and has not yet taken in the first act.
+    pub first: Option<ActId>,
+}
+
+/// A signer's last sequence number in the log, and the act that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignerSeq {
+    pub last: u64,
+    pub act: ActId,
+}
+
+/// Why an act is held aside.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeldReason {
+    /// Acts it builds on that this machine does not hold yet.
+    MissingParents(Vec<ActId>),
+    /// The first act of the vault this machine was paired with has not arrived (step 2, 4.5:
+    /// "receive takes the authority log first").
+    FirstActMissing,
+    /// The fold does not know the signer yet. Said by the Gate, from People and Machine.
+    SignerNotKnown(PublicKey),
+}
+
+/// An act held aside, with what it waits for. The act is kept whole, so that it is applied
+/// later without being asked for again. When it was held is the row's stamp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldAside {
+    pub act: SignedAct,
+    pub reasons: Vec<HeldReason>,
+}
+
+/// The fold's verdict on one act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    Counted,
+    /// Counts for nothing, with the word of the rule that said so.
+    CountsForNothing(Name),
+}
+
+/// What an arrival came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// The act is already in the log: nothing is written.
+    AlreadyInLog,
+    /// The frame holds; the batch puts the act in the log. The Gate folds it in the same commit.
+    Framed,
+    /// Held aside; the batch writes the held row. Nothing is applied.
+    HeldAside(Vec<HeldReason>),
+    /// It was held aside and still waits; the batch writes what it waits for now.
+    StillHeld(Vec<HeldReason>),
+    /// It was held aside, and what it waited for arrived, and the frame refuses it: the batch
+    /// removes the held row.
+    SetAside(Refusal),
+}
+
+/// The answer of [`append`].
+// TRIAL[vault-9]: `append` answers with the arrival beside the batch; a batch alone cannot tell the Gate that an act was held aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub id: ActId,
+    pub arrival: Arrival,
+    pub batch: Batch,
+}
+
+fn key_of(table: Name, id: ActId) -> RowKey {
+    RowKey::by_id(table, id.0)
+}
+fn seq_key(signer: &PublicKey) -> RowKey {
+    RowKey::by_id(TABLE_SIGNER_SEQ, signer.id())
+}
+fn identity_key() -> RowKey {
+    RowKey::new(TABLE_IDENTITY, IDENTITY_KEY)
+}
+fn wait_key(waited: Id, held: ActId) -> RowKey {
+    let mut k = waited.to_stored().to_vec();
+    k.extend_from_slice(&held.0.to_stored());
+    RowKey::new(TABLE_HELD_WAIT, k)
+}
+fn draft<T: Serialize>(key: RowKey, kind: Name, value: &T) -> Draft {
+    Draft::of(key, kind, log_place(), value)
+}
+fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
+    let is = view.get(key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
+    batch.expect(key.clone(), is)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------------------------
+
+pub fn identity(view: &dyn View) -> Option<Identity> {
+    view.get(&identity_key())?.read()
+}
+pub fn act(view: &dyn View, id: &ActId) -> Option<SignedAct> {
+    view.get(&key_of(TABLE_ACT, *id))?.read()
+}
+pub fn in_log(view: &dyn View, id: &ActId) -> bool {
+    view.get(&key_of(TABLE_ACT, *id)).is_some()
+}
+/// Every act of the log, in id order.
+pub fn acts(view: &dyn View) -> Vec<SignedAct> {
+    view.scan(&TABLE_ACT, b"").into_iter().filter_map(|(_, r)| r.read()).collect()
+}
+/// The heads of the log on this machine, in id order: the parents of this machine's next act.
+pub fn heads(view: &dyn View) -> Vec<ActId> {
+    view.scan(&TABLE_HEAD, b"").into_iter().filter_map(|(k, _)| Id::from_stored(&k).map(ActId)).collect()
+}
+pub fn signer_seq(view: &dyn View, signer: &PublicKey) -> Option<SignerSeq> {
+    view.get(&seq_key(signer))?.read()
+}
+pub fn held(view: &dyn View, id: &ActId) -> Option<HeldAside> {
+    view.get(&key_of(TABLE_HELD, *id))?.read()
+}
+pub fn held_all(view: &dyn View) -> Vec<(ActId, HeldAside)> {
+    view.scan(&TABLE_HELD, b"")
+        .into_iter()
+        .filter_map(|(k, r)| Some((ActId(Id::from_stored(&k)?), r.read()?)))
+        .collect()
+}
+/// The held acts that wait for `waited`: an act id, the vault id (for the first act), or a
+/// signer key's id.
+pub fn waiting_for(view: &dyn View, waited: Id) -> Vec<ActId> {
+    view.scan(&TABLE_HELD_WAIT, &waited.to_stored())
+        .into_iter()
+        .filter_map(|(k, _)| Id::from_stored(k.get(33..)?).map(ActId))
+        .collect()
+}
+pub fn verdict(view: &dyn View, id: &ActId) -> Option<Verdict> {
+    view.get(&key_of(TABLE_VERDICT, *id))?.read()
+}
+
+/// True when `ancestor` is among the ancestors of an act whose parents are `parents`, walking
+/// the log in `view`.
+fn among_ancestors(view: &dyn View, ancestor: &ActId, parents: &[ActId]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = parents.to_vec();
+    while let Some(id) = todo.pop() {
+        if &id == ancestor {
+            return true;
+        }
+        if seen.insert(id) {
+            if let Some(a) = act(view, &id) {
+                todo.extend(a.body.parents);
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------------------------
+// Moves
+// ---------------------------------------------------------------------------------------------
+
+/// A joining machine, at pairing: it writes the vault's id it was given, before any act. The
+/// first act that arrives must fingerprint to it (step 2, 4.5, "A machine that joins later").
+pub fn pin(view: &dyn View, vault: VaultId) -> Result<Batch, Refusal> {
+    match identity(view) {
+        Some(i) if i.vault == vault => Ok(Batch::new()),
+        Some(_) => Err(Refusal::new(words::WRONG_VAULT, "this store already holds another vault")),
+        None => Ok(expect_as_now(Batch::new(), view, &identity_key())
+            .put(draft(identity_key(), KIND_IDENTITY, &Identity { vault, first: None }))),
+    }
+}
+
+/// VA-12: a vault with no root yet, and not paired, takes nothing in. The Gate asks this at
+/// `receive` before it hands an arriving act to [`append`].
+pub fn may_take_in(view: &dyn View) -> Result<(), Refusal> {
+    match identity(view) {
+        Some(_) => Ok(()),
+        None => Err(Refusal::new(words::NOT_ROOTED, "a vault with no root is one machine: nothing arrives")),
+    }
+}
+
+/// Appends one signed act: the frame's checks only. The signature verifies; the vault's id
+/// matches, or is absent only in the first act; the signer's number is the next one and its
+/// last act is among this act's ancestors; every parent is in the log, else the act is held
+/// aside. An act already in the log changes nothing.
+pub fn append(view: &dyn View, act: &SignedAct) -> Result<Appended, Refusal> {
+    let id = act.id();
+    if in_log(view, &id) {
+        return Ok(Appended { id, arrival: Arrival::AlreadyInLog, batch: Batch::new() });
+    }
+    let was_held = held(view, &id);
+    let from = if was_held.is_some() { ActState::Waiting } else { ActState::Met };
+    let by = if was_held.is_some() { ActMove::NeedsArrive } else { ActMove::CheckFrame };
+    let ident = identity(view);
+    let outcome = frame(view, act, ident);
+    let mut batch = Batch::new();
+    if let Some(h) = &was_held {
+        batch = unhold(batch, id, h, ident);
+    }
+    match outcome {
+        Err(refusal) => {
+            ACT_LIFE.go(from, by, ActState::Refused)?;
+            match was_held {
+                Some(_) => Ok(Appended { id, arrival: Arrival::SetAside(refusal), batch }),
+                None => Err(refusal),
+            }
+        }
+        Ok(Some(reasons)) => {
+            let arrival = match was_held {
+                Some(_) => Arrival::StillHeld(reasons.clone()),
+                None => {
+                    ACT_LIFE.go(ActState::Met, ActMove::CheckFrame, ActState::Framed)?;
+                    ACT_LIFE.go(ActState::Framed, ActMove::Wait, ActState::Waiting)?;
+                    Arrival::HeldAside(reasons.clone())
+                }
+            };
+            batch = hold(batch, act, id, reasons, ident);
+            Ok(Appended { id, arrival, batch })
+        }
+        Ok(None) => {
+            ACT_LIFE.go(from, by, ActState::Framed)?;
+            batch = expect_as_now(batch, view, &key_of(TABLE_ACT, id))
+                .put(draft(key_of(TABLE_ACT, id), KIND_SIGNED_ACT, act));
+            for p in &act.body.parents {
+                batch = batch.delete(key_of(TABLE_HEAD, *p));
+            }
+            batch = batch.put(draft(key_of(TABLE_HEAD, id), KIND_HEAD, &()));
+            batch = expect_as_now(batch, view, &seq_key(&act.body.signer))
+                .put(draft(seq_key(&act.body.signer), KIND_SIGNER_SEQ, &SignerSeq { last: act.body.seq, act: id }));
+            let mut woken = waiting_for(view, id.0);
+            if act.body.vault.is_none() {
+                let vault = vault_id_of(act);
+                batch = expect_as_now(batch, view, &identity_key())
+                    .put(draft(identity_key(), KIND_IDENTITY, &Identity { vault, first: Some(id) }));
+                woken.extend(waiting_for(view, vault.0));
+            }
+            woken.sort();
+            woken.dedup();
+            for w in woken {
+                batch = batch.owe(WORK_RETRY_HELD, w.0.to_stored().to_vec());
+            }
+            Ok(Appended { id, arrival: Arrival::Framed, batch })
+        }
+    }
+}
+
+/// Tries a held act again, from the marker [`WORK_RETRY_HELD`]. The same as [`append`].
+pub fn retry(view: &dyn View, id: &ActId) -> Result<Appended, Refusal> {
+    match held(view, id) {
+        Some(h) => append(view, &h.act),
+        None => Ok(Appended { id: *id, arrival: Arrival::AlreadyInLog, batch: Batch::new() }),
+    }
+}
+
+/// The Gate holds an act aside because the fold does not know its signer yet (step 2, 4.5 item
+/// 4). It calls this instead of applying the batch [`append`] gave for that act.
+pub fn hold_signer_not_known(view: &dyn View, act: &SignedAct) -> Result<Batch, Refusal> {
+    let id = act.id();
+    if in_log(view, &id) {
+        return Err(Refusal::new(words::ALREADY_IN_LOG, "the act is in the log already"));
+    }
+    let ident = identity(view);
+    let reason = HeldReason::SignerNotKnown(act.body.signer);
+    let mut batch = Batch::new();
+    let reasons = match held(view, &id) {
+        Some(h) => {
+            batch = unhold(batch, id, &h, ident);
+            let mut r = h.reasons;
+            if !r.contains(&reason) {
+                r.push(reason);
+            }
+            r
+        }
+        None => {
+            ACT_LIFE.go(ActState::Framed, ActMove::Wait, ActState::Waiting)?;
+            vec![reason]
+        }
+    };
+    Ok(hold(batch, act, id, reasons, ident))
+}
+
+/// The fold now knows `signer`: the held acts that waited for it are owed a retry.
+pub fn wake_for_signer(view: &dyn View, signer: &PublicKey) -> Batch {
+    waiting_for(view, signer.id())
+        .into_iter()
+        .fold(Batch::new(), |b, w| b.owe(WORK_RETRY_HELD, w.0.to_stored().to_vec()))
+}
+
+/// The fold's verdict on an act, written by the Gate in the commit that folds it (VA-10). The
+/// act may be in this same batch, so the view need not hold it yet.
+pub fn record_verdict(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
+    let state_of = |v: &Verdict| match v {
+        Verdict::Counted => ActState::Counted,
+        Verdict::CountsForNothing(_) => ActState::CountsForNothing,
+    };
+    let before = verdict(view, id);
+    let from = before.as_ref().map(state_of).unwrap_or(ActState::Framed);
+    let to = state_of(&v);
+    if before.as_ref() == Some(&v) {
+        return Ok(Batch::new());
+    }
+    let by = if from == ActState::Framed { ActMove::Fold } else { ActMove::Refold };
+    if from != to {
+        ACT_LIFE.go(from, by, to)?;
+    }
+    Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+}
+
+/// Appends several acts in one batch, each framed against the log as the acts before it leave
+/// it: the rooting commit of start A or B, or a run of acts that arrived together. One refusal
+/// refuses the whole batch.
+pub fn append_many(view: &dyn View, acts: &[SignedAct]) -> Result<(Batch, Vec<(ActId, Arrival)>), Refusal> {
+    let mut overlay = Overlay { base: view, rows: BTreeMap::new() };
+    let mut out = Batch::new();
+    let mut arrivals = Vec::with_capacity(acts.len());
+    for a in acts {
+        let Appended { id, arrival, batch } = append(&overlay, a)?;
+        // An expectation is about the store before this batch; one on a row an earlier act of
+        // the batch wrote would never hold.
+        let expects: Vec<_> = batch.expects.iter().filter(|e| !overlay.rows.contains_key(&e.key)).cloned().collect();
+        overlay.absorb(&batch);
+        out = out.and(Batch { expects, wants: batch.wants });
+        arrivals.push((id, arrival));
+    }
+    Ok((out, arrivals))
+}
+
+/// The frame. `Ok(None)`: it holds. `Ok(Some(reasons))`: hold the act aside. `Err`: refused.
+fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Option<Vec<HeldReason>>, Refusal> {
+    let body = &act.body;
+    // TRIAL[vault-13]: the fixed frame carries one signature; co-signatures and the second signature of 8 Oct 2026 have no place.
+    if !act.verify() {
+        return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
+    }
+    if !body.parents.windows(2).all(|w| w[0] < w[1]) {
+        return Err(Refusal::new(words::PARENTS_NOT_CANONICAL, "the parents are not in ascending order, once each"));
+    }
+    match body.vault {
+        None => {
+            if body.kind != KIND_FIRST_ACT {
+                return Err(Refusal::new(words::VAULT_MISSING, "only the first act names no vault"));
+            }
+            if body.seq != 1 || !body.parents.is_empty() || act.read::<FirstAct>().is_none() {
+                return Err(Refusal::new(words::FIRST_ACT_MALFORMED, "a first act has number 1, no parents and a first act's payload"));
+            }
+            match ident {
+                Some(Identity { first: Some(_), .. }) => {
+                    Err(Refusal::new(words::SECOND_FIRST_ACT, "this vault already has its first act"))
+                }
+                Some(Identity { vault, first: None }) if vault != vault_id_of(act) => Err(Refusal::new(
+                    words::FIRST_ACT_NOT_PINNED,
+                    "the first act does not fingerprint to the vault id given at pairing",
+                )),
+                _ => Ok(None),
+            }
+        }
+        Some(v) => {
+            if body.kind == KIND_FIRST_ACT {
+                return Err(Refusal::new(words::FIRST_ACT_MALFORMED, "a first act names no vault"));
+            }
+            let Some(ident) = ident else {
+                return Err(Refusal::new(words::NOT_ROOTED, "a vault with no root is one machine: nothing arrives"));
+            };
+            if ident.vault != v {
+                return Err(Refusal::new(words::WRONG_VAULT, "the act names another vault"));
+            }
+            if body.parents.is_empty() {
+                return Err(Refusal::new(words::NO_PARENTS, "every act after the first builds on an act of the log"));
+            }
+            let mut reasons = Vec::new();
+            if ident.first.is_none() {
+                reasons.push(HeldReason::FirstActMissing);
+            }
+            let missing: Vec<ActId> = body.parents.iter().filter(|p| !in_log(view, p)).copied().collect();
+            if !missing.is_empty() {
+                reasons.push(HeldReason::MissingParents(missing));
+            }
+            if !reasons.is_empty() {
+                return Ok(Some(reasons));
+            }
+            // TRIAL[vault-8]: a number used twice is refused, so a root key copied to two machines splits the log instead of reaching VA-6.
+            let last = signer_seq(view, &body.signer);
+            let expected = last.map(|s| s.last + 1).unwrap_or(1);
+            if body.seq < expected {
+                return Err(Refusal::new(words::SEQUENCE_REUSED, format!("the signer's number {} is used already", body.seq)));
+            }
+            if body.seq > expected {
+                // Every ancestor is in the log, so the signer's missing acts can never be ancestors.
+                return Err(Refusal::new(words::SEQUENCE_GAP, format!("the signer's next number is {expected}, not {}", body.seq)));
+            }
+            if let Some(last) = last {
+                if !among_ancestors(view, &last.act, &body.parents) {
+                    return Err(Refusal::new(words::SEQUENCE_OFF_CHAIN, "the act does not build on its signer's last act"));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn waited_ids(reasons: &[HeldReason], ident: Option<Identity>) -> Vec<Id> {
+    let mut out = Vec::new();
+    for r in reasons {
+        match r {
+            HeldReason::MissingParents(ps) => out.extend(ps.iter().map(|p| p.0)),
+            HeldReason::FirstActMissing => {
+                if let Some(i) = ident {
+                    out.push(i.vault.0);
+                }
+            }
+            HeldReason::SignerNotKnown(k) => out.push(k.id()),
+        }
+    }
+    out
+}
+
+fn hold(mut batch: Batch, act: &SignedAct, id: ActId, reasons: Vec<HeldReason>, ident: Option<Identity>) -> Batch {
+    for w in waited_ids(&reasons, ident) {
+        batch = batch.put(draft(wait_key(w, id), KIND_HELD_WAIT, &()));
+    }
+    batch.put(draft(key_of(TABLE_HELD, id), KIND_HELD_ASIDE, &HeldAside { act: act.clone(), reasons }))
+}
+
+fn unhold(mut batch: Batch, id: ActId, h: &HeldAside, ident: Option<Identity>) -> Batch {
+    for w in waited_ids(&h.reasons, ident) {
+        batch = batch.delete(wait_key(w, id));
+    }
+    batch.delete(key_of(TABLE_HELD, id))
+}
+
+/// A view with a batch laid over it, so that several acts frame against one another before the
+/// batch is applied. Its rows carry a stamp of no one: only this module reads them, by body.
+struct Overlay<'a> {
+    base: &'a dyn View,
+    rows: BTreeMap<RowKey, Option<Row>>,
+}
+
+impl Overlay<'_> {
+    fn absorb(&mut self, batch: &Batch) {
+        let nobody = Id::of(PURPOSE_OVERLAY, &[]);
+        let stamp = Stamp { who: nobody, when: Moment(0), basis: nobody, machine: nobody };
+        for w in &batch.wants {
+            match w {
+                Want::Put(d) => {
+                    let row = Row { kind: d.kind.clone(), place: d.place, stamp, body: d.body.clone() };
+                    self.rows.insert(d.key.clone(), Some(row));
+                }
+                Want::Delete(k) => {
+                    self.rows.insert(k.clone(), None);
+                }
+                Want::Owe { .. } => {}
+            }
+        }
+    }
+}
+
+impl View for Overlay<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        match self.rows.get(key) {
+            Some(r) => r.clone(),
+            None => self.base.get(key),
+        }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> = self.base.scan(table, prefix).into_iter().collect();
+        for (k, r) in &self.rows {
+            if &k.table == table && k.key.starts_with(prefix) {
+                match r {
+                    Some(row) => {
+                        merged.insert(k.key.clone(), row.clone());
+                    }
+                    None => {
+                        merged.remove(&k.key);
+                    }
+                }
+            }
+        }
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+}

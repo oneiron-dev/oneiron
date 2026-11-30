@@ -1,0 +1,47 @@
+# The engine's new workspace (branch `rebuild`). It started empty: no file of the old engine is in it.
+# core/    the 23 crates of the core, one notion's rules each, values apart from logic
+# leaves/  three leaf crates copied from the old engine as they are
+# packs/   packs; a pack names `core-pack-api` and nothing else of the core
+# proofs/  the harnesses and the Store pilot
+# tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)
+[workspace]
+resolver = "3"
+members = ["core/*", "leaves/*", "packs/*", "proofs/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+core-fingerprint = { path = "core/core-fingerprint" }
+core-register = { path = "core/core-register" }
+core-scope = { path = "core/core-scope" }
+core-secret = { path = "core/core-secret" }
+core-store = { path = "core/core-store" }
+core-vault = { path = "core/core-vault" }
+core-memory = { path = "core/core-memory" }
+core-people = { path = "core/core-people" }
+core-setting = { path = "core/core-setting" }
+core-grant = { path = "core/core-grant" }
+core-machine = { path = "core/core-machine" }
+core-project = { path = "core/core-project" }
+core-line = { path = "core/core-line" }
+core-schedule = { path = "core/core-schedule" }
+core-replica = { path = "core/core-replica" }
+core-run = { path = "core/core-run" }
+core-checkin = { path = "core/core-checkin" }
+core-pack = { path = "core/core-pack" }
+core-gate = { path = "core/core-gate" }
+blake3 = "1.8"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+ed25519-dalek = "2.2"
+getrandom = "0.2"
+chacha20poly1305 = "0.10"
+tempfile = "3"
+proptest = "1.12"
+proptest-state-machine = "0.9"
+
+[profile.dev]
+debug = "line-tables-only"

@@ -1,0 +1,524 @@
+//! Tests of the index kernels. Each applies batches as the Gate would: `Change::from_batch` on a
+//! store opened in memory, the vector markers drained with the clear of the token taken.
+
+use super::*;
+use core_fingerprint::Purpose;
+use core_register::Refusal;
+use core_scope::{Axis, Sight, Window};
+use core_store::{Change, Committed, Op, Row, Snapshot, Stamp, Store, WriteHandle, words as store_words};
+
+const P: Purpose = Purpose::new("test.memory.index");
+const NOTE: Name = Name::new("test.note");
+const LETTER: Name = Name::new("test.letter");
+const ALL: Indexed = Indexed { words: true, vector: true, graph: true };
+
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+fn world() -> Place {
+    Place::whole_world(id("world"))
+}
+fn room(name: &str) -> Place {
+    Place { project: Axis::One(id(name)), ..world() }
+}
+fn stamp(at: u64) -> Stamp {
+    let x = id("gate");
+    Stamp { who: x, when: Moment(at), basis: x, machine: x }
+}
+fn key(table: &Name, k: &str) -> RowKey {
+    RowKey::new(table.clone(), k.as_bytes())
+}
+fn doc(row: &RowKey, place: Place, written: u64, level: u8, text: &str, edges: &[(&str, &str, f32)]) -> IndexDoc {
+    IndexDoc {
+        row: row.clone(),
+        place,
+        written: Moment(written),
+        level,
+        text: Some(text.to_string()),
+        edges: edges.iter().map(|(a, b, w)| (id(a), id(b), *w)).collect(),
+        sources: Vec::new(),
+    }
+}
+fn reader(sights: Vec<Sight>) -> ScopeValue {
+    ScopeValue { reader: id("reader"), at: Moment(1000), sights }
+}
+fn sight(place: Place, from: Option<u64>, floor: u8) -> Sight {
+    Sight { place, window: Window { from: from.map(Moment), until: None }, floor }
+}
+fn sees_all() -> ScopeValue {
+    reader(vec![sight(world(), None, u8::MAX)])
+}
+
+fn apply(w: &mut WriteHandle, batch: Batch) -> Result<Committed, Refusal> {
+    w.apply(Change::from_batch(batch, &stamp(1)))
+}
+fn index(store: &Store, w: &mut WriteHandle, d: &IndexDoc) {
+    let batch = entries_for(&store.snapshot(), d, &ALL);
+    apply(w, batch).expect("an index batch built on the latest moment applies");
+}
+fn remove(store: &Store, w: &mut WriteHandle, row: &RowKey) {
+    let batch = remove_entries(&store.snapshot(), row);
+    apply(w, batch).expect("a removal built on the latest moment applies");
+}
+
+/// A test embedder: counts of the letters a to e, and a little for every other character.
+struct Letters;
+impl Embedder for Letters {
+    fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        let mut v = vec![0f32; 6];
+        for c in text.chars() {
+            match c {
+                'a'..='e' => v[(c as u8 - b'a') as usize] += 1.0,
+                _ => v[5] += 0.1,
+            }
+        }
+        Some(v)
+    }
+}
+/// An empty port: no embedder answers.
+struct Silent;
+impl Embedder for Silent {
+    fn embed(&self, _: &str) -> Option<Vec<f32>> {
+        None
+    }
+}
+
+/// The Gate's drain of the vector markers: take each, fill it, clear it with the token taken.
+fn drain_vectors(store: &Store, w: &mut WriteHandle, embedder: &dyn Embedder) {
+    for marker in store.markers(&WORK_VECTOR) {
+        let mut change = match vector_fill(&store.snapshot(), &marker.key, embedder) {
+            VectorFill::Filled(batch) => Change::from_batch(batch, &stamp(2)),
+            VectorFill::NothingOwed => Change::default(),
+            VectorFill::NoAnswer => continue,
+        };
+        change.ops.push(Op::Clear { work: marker.work.clone(), key: marker.key.clone(), token: marker.token });
+        w.apply(change).expect("a fill built on the latest moment applies");
+    }
+}
+
+/// Every row of every index table, key and body (the stamps left out).
+fn index_rows(view: &Snapshot) -> BTreeMap<RowKey, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for table in INDEX_TABLES {
+        for (k, row) in view.scan(table, &[]) {
+            out.insert(RowKey::new(table.clone(), k), row.body);
+        }
+    }
+    out
+}
+
+/// The indexed row that an index row names, read with its table's body type.
+fn names(table: &Name, row: &Row) -> Option<RowKey> {
+    if table == &TABLE_ROW {
+        row.read::<RowEntries>().map(|e| e.of.row)
+    } else if table == &TABLE_POSTING {
+        row.read::<Posting>().map(|e| e.of.row)
+    } else if table == &TABLE_DOCUMENT {
+        row.read::<WordDocument>().map(|e| e.of.row)
+    } else if table == &TABLE_EDGE {
+        row.read::<EdgeEntry>().map(|e| e.of.row)
+    } else if table == &TABLE_TEXT {
+        row.read::<TextEntry>().map(|e| e.of.row)
+    } else if table == &TABLE_VECTOR {
+        row.read::<VectorEntry>().map(|e| e.of.row)
+    } else {
+        assert!(row.read::<WordCount>().is_some(), "every index table is named here");
+        None
+    }
+}
+
+/// A partition's counts, summed from its word documents (fourth pass: no shared count row).
+fn count_of(view: &Snapshot, table: &Name, place: Place, level: u8) -> Option<WordCount> {
+    let tables = BTreeSet::from([table.clone()]);
+    counts_in(view, &tables).into_iter().find(|c| c.place == place && c.level == level && c.sources.is_empty())
+}
+
+#[test]
+fn me_8_after_removal_no_index_row_names_the_row_and_the_counts_are_as_before() {
+    let (store, mut w) = Store::open_in_memory();
+    let (r1, r2, r3, r4) = (key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3"), key(&NOTE, "r4"));
+    index(&store, &mut w, &doc(&r1, room("a"), 100, 0, "the river runs north", &[("n1", "n2", 1.0)]));
+    index(&store, &mut w, &doc(&r2, room("a"), 100, 0, "a river and a road", &[("n2", "n3", 1.0)]));
+    drain_vectors(&store, &mut w, &Letters);
+    let before = index_rows(&store.snapshot());
+
+    // r3 shares the partition of r1 and r2; r4 has a partition of its own.
+    index(&store, &mut w, &doc(&r3, room("a"), 100, 0, "river stones", &[("n1", "n3", 2.0), ("n3", "n4", 1.0)]));
+    index(&store, &mut w, &doc(&r4, room("b"), 100, 1, "stones by the road", &[("n4", "n1", 1.0)]));
+    drain_vectors(&store, &mut w, &Letters);
+    let view = store.snapshot();
+    assert_eq!(count_of(&view, &NOTE, room("a"), 0).unwrap().documents, 3);
+    assert!(view.get(&vector_key(&encode_row_key(&r3))).is_some(), "r3 had a vector before the removal");
+
+    // One upkeep removes both, in one batch, from the row keys alone.
+    let mut upkeep = Upkeep::new(&view);
+    upkeep.remove(&r3).remove(&r4);
+    apply(&mut w, upkeep.finish()).unwrap();
+
+    let view = store.snapshot();
+    assert_eq!(index_rows(&view), before, "every index row, counts included, is as before r3 and r4");
+    assert!(count_of(&view, &NOTE, room("b"), 1).is_none(), "the partition r4 alone made is gone");
+    for table in INDEX_TABLES {
+        for (k, row) in view.scan(table, &[]) {
+            let named = names(table, &row);
+            assert!(named != Some(r3.clone()) && named != Some(r4.clone()), "{table} still names a removed row");
+            for gone in [&r3, &r4] {
+                let encoded = encode_row_key(gone);
+                assert!(!k.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{table} keeps a key of a removed row");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reader_who_may_not_see_a_row_gets_the_hits_and_scores_as_if_it_did_not_exist() {
+    let visible = [
+        doc(&key(&NOTE, "r1"), room("a"), 150, 0, "the river runs north past the mill", &[("n1", "n2", 1.0)]),
+        doc(&key(&NOTE, "r2"), room("a"), 160, 0, "river mill road", &[("n2", "n3", 2.0)]),
+        doc(&key(&NOTE, "r3"), room("a"), 170, 1, "a quiet road by the mill", &[("n1", "n3", 0.5)]),
+    ];
+    let hidden_text = "river river mill north";
+    let hidden_edges = [("n1", "n4", 5.0), ("n2", "n4", 5.0)];
+    let h = key(&NOTE, "hidden");
+    let by_place = doc(&h, room("z"), 150, 0, hidden_text, &hidden_edges);
+    let by_level = doc(&h, room("a"), 150, 3, hidden_text, &hidden_edges);
+    let by_window = doc(&h, room("a"), 50, 0, hidden_text, &hidden_edges);
+    // A reader for all time takes the partition's shared counts whole; a reader from a moment on
+    // counts the partition's documents one by one.
+    let always = reader(vec![sight(room("a"), None, 1)]);
+    let from_100 = reader(vec![sight(room("a"), Some(100), 1)]);
+    let cases = [
+        (&always, &by_place),
+        (&always, &by_level),
+        (&from_100, &by_place),
+        (&from_100, &by_level),
+        (&from_100, &by_window),
+    ];
+    let query = Query {
+        words: Some("river mill north".to_string()),
+        vector: Letters.embed("river mill"),
+        tables: Vec::new(),
+        limit: 10,
+    };
+    let build = |extra: Option<&IndexDoc>| {
+        let (store, mut w) = Store::open_in_memory();
+        for d in visible.iter().chain(extra) {
+            index(&store, &mut w, d);
+        }
+        drain_vectors(&store, &mut w, &Letters);
+        store.snapshot()
+    };
+    let without = build(None);
+    for (scope, hidden) in cases {
+        let with = build(Some(hidden));
+        let hits = search(&with, scope, &query);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|hit| hit.row != h));
+        assert_eq!(hits, search(&without, scope, &query), "same hits and same scores, bit for bit");
+        assert_eq!(graph_walk(&with, scope, &[id("n1")], 8), graph_walk(&without, scope, &[id("n1")], 8));
+        // The test can tell: a reader who sees the row gets other scores.
+        assert_ne!(search(&with, &sees_all(), &query), search(&without, &sees_all(), &query));
+        assert_ne!(graph_walk(&with, &sees_all(), &[id("n1")], 8), graph_walk(&without, &sees_all(), &[id("n1")], 8));
+    }
+}
+
+#[test]
+fn fill_vector_gives_none_for_a_marker_whose_row_was_removed() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "a bed of reeds", &[]));
+    let marker = store.markers(&WORK_VECTOR).pop().expect("a vector is owed");
+    assert!(fill_vector(&store.snapshot(), &marker.key, &Letters).is_some(), "owed while the row is there");
+    remove(&store, &mut w, &r);
+    assert!(fill_vector(&store.snapshot(), &marker.key, &Letters).is_none());
+    assert_eq!(vector_fill(&store.snapshot(), &marker.key, &Letters), VectorFill::NothingOwed);
+    assert_eq!(vector_fill(&store.snapshot(), b"not a row key", &Letters), VectorFill::NothingOwed);
+}
+
+#[test]
+fn entries_for_twice_for_a_changed_row_leaves_one_set_of_entries() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "alpha beta beta", &[("n1", "n2", 1.0)]));
+    drain_vectors(&store, &mut w, &Letters);
+    index(&store, &mut w, &doc(&r, room("b"), 120, 1, "gamma", &[("n2", "n3", 1.0)]));
+    let view = store.snapshot();
+
+    let postings: Vec<Posting> = view.scan(&TABLE_POSTING, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
+    assert_eq!(postings.len(), 1);
+    assert_eq!((postings[0].frequency, postings[0].length, postings[0].of.place), (1, 1, room("b")));
+    assert_eq!(view.scan(&TABLE_DOCUMENT, &[]).len(), 1);
+    assert!(view.scan(&TABLE_COUNT, &[]).is_empty(), "no shared count row is written (fourth pass)");
+    let counts = counts_in(&view, &BTreeSet::new());
+    assert_eq!(counts.len(), 1);
+    assert_eq!((counts[0].documents, counts[0].length, counts[0].place, counts[0].level), (1, 1, room("b"), 1));
+    let edges: Vec<EdgeEntry> = view.scan(&TABLE_EDGE, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().all(|e| [id("n2"), id("n3")].contains(&e.node) && e.of.place == room("b")));
+    let lists: Vec<RowEntries> = view.scan(&TABLE_ROW, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].terms, [term_id("gamma")]);
+    let text: TextEntry = view.get(&text_key(&encode_row_key(&r))).unwrap().read().unwrap();
+    assert_eq!(text.text, "gamma");
+    assert!(view.get(&vector_key(&encode_row_key(&r))).is_none(), "the old text's vector is gone; a new one is owed");
+    assert_eq!(store.markers(&WORK_VECTOR).len(), 1);
+
+    let words = |w: &str| Query { words: Some(w.to_string()), limit: 10, ..Query::default() };
+    assert!(search(&view, &sees_all(), &words("alpha")).is_empty());
+    assert_eq!(search(&view, &sees_all(), &words("gamma"))[0].row, r);
+}
+
+#[test]
+fn a_rewrite_with_the_same_text_keeps_the_vector_and_owes_no_fill() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "same words", &[]));
+    drain_vectors(&store, &mut w, &Letters);
+    index(&store, &mut w, &doc(&r, room("b"), 130, 2, "same words", &[]));
+    assert!(store.markers(&WORK_VECTOR).is_empty());
+    let vector: VectorEntry = store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap().read().unwrap();
+    assert_eq!((vector.of.place, vector.of.written, vector.of.level), (room("b"), Moment(130), 2), "it carries the new version's place");
+}
+
+#[test]
+fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
+    let (store, mut w) = Store::open_in_memory();
+    let edges = [("n1", "n2", 1.0), ("n2", "n3", 1.0), ("n1", "n4", 3.0), ("n4", "n5", 1.0)];
+    for (n, e) in edges.iter().enumerate() {
+        let mut d = doc(&key(&NOTE, &format!("e{n}")), room("a"), 100, 0, "", &[*e]);
+        d.text = None;
+        index(&store, &mut w, &d);
+    }
+    let view = store.snapshot();
+    let first = graph_walk(&view, &sees_all(), &[id("n1")], 16);
+    assert_eq!(first, graph_walk(&view, &sees_all(), &[id("n1")], 16));
+    assert_eq!(first.len(), 5);
+    assert!(first.windows(2).all(|p| p[0].1 >= p[1].1), "heaviest first");
+    assert_eq!(first[0].0, id("n1"), "the seed holds the most");
+    let rank = |n: &str| first.iter().position(|(x, _)| *x == id(n)).unwrap();
+    assert!(rank("n4") < rank("n2"), "the heavier edge carries more");
+    let whole: f32 = first.iter().map(|(_, m)| m).sum();
+    assert!((whole - 1.0).abs() < 1e-4, "the walk keeps its mass");
+    assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
+    assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
+    assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");
+}
+
+#[test]
+fn st_3_a_vector_made_for_an_older_version_is_not_written() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    let encoded = encode_row_key(&r);
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "abc", &[]));
+    let taken = store.markers(&WORK_VECTOR).pop().unwrap();
+    let VectorFill::Filled(old_fill) = vector_fill(&store.snapshot(), &taken.key, &Letters) else { panic!("owed") };
+
+    // The row changes before the old fill lands: the marker is owed again, with a new token.
+    index(&store, &mut w, &doc(&r, room("a"), 110, 0, "ddd", &[]));
+    let mut change = Change::from_batch(old_fill.clone(), &stamp(2));
+    change.ops.push(Op::Clear { work: WORK_VECTOR, key: taken.key.clone(), token: taken.token });
+    assert_eq!(w.apply(change).unwrap_err().word, store_words::STALE);
+    // Each guard refuses alone: the clear of the old token, and the fill's expectation.
+    let clear_only = Change { expects: Vec::new(), ops: vec![Op::Clear { work: WORK_VECTOR, key: taken.key.clone(), token: taken.token }] };
+    assert_eq!(w.apply(clear_only).unwrap_err().word, store_words::MARKER_NOT_YOURS);
+    assert_eq!(apply(&mut w, old_fill).unwrap_err().word, store_words::STALE);
+    assert!(store.snapshot().get(&vector_key(&encoded)).is_none());
+
+    // Same text, another place: no new text, but the place changed. The fill made before it is refused.
+    let second = store.markers(&WORK_VECTOR).pop().unwrap();
+    let VectorFill::Filled(second_fill) = vector_fill(&store.snapshot(), &second.key, &Letters) else { panic!("owed") };
+    index(&store, &mut w, &doc(&r, room("b"), 120, 0, "ddd", &[]));
+    assert_eq!(apply(&mut w, second_fill).unwrap_err().word, store_words::STALE);
+
+    drain_vectors(&store, &mut w, &Letters);
+    let vector: VectorEntry = store.snapshot().get(&vector_key(&encoded)).unwrap().read().unwrap();
+    assert_eq!((vector.of.place, vector.text), (room("b"), text_fingerprint("ddd")));
+    assert!(store.markers(&WORK_VECTOR).is_empty());
+}
+
+#[test]
+fn with_no_embedder_answer_the_marker_stays_and_the_words_and_the_walk_still_answer() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "river", &[("n1", "n2", 1.0)]));
+    let marker = store.markers(&WORK_VECTOR).pop().unwrap();
+    assert_eq!(vector_fill(&store.snapshot(), &marker.key, &Silent), VectorFill::NoAnswer);
+    assert!(fill_vector(&store.snapshot(), &marker.key, &Silent).is_none());
+    drain_vectors(&store, &mut w, &Silent);
+    assert_eq!(store.markers(&WORK_VECTOR).len(), 1, "kept for a later tick");
+    let view = store.snapshot();
+    let words = Query { words: Some("river".to_string()), limit: 5, ..Query::default() };
+    assert_eq!(search(&view, &sees_all(), &words)[0].row, r);
+    let vector = Query { vector: Some(vec![1.0; 6]), limit: 5, ..Query::default() };
+    assert!(search(&view, &sees_all(), &vector).is_empty());
+    assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 3).len(), 2);
+}
+
+#[test]
+fn me_10_removing_entries_again_changes_nothing() {
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "a stone", &[("n1", "n2", 1.0)]));
+    drain_vectors(&store, &mut w, &Letters);
+    remove(&store, &mut w, &r);
+    let view = store.snapshot();
+    let again = remove_entries(&view, &r);
+    assert!(again.is_empty(), "no delete is asked for");
+    apply(&mut w, again).unwrap();
+    assert!(store.feed_since(view.seq()).is_empty(), "nothing changed");
+    assert!(index_rows(&store.snapshot()).is_empty());
+}
+
+#[test]
+fn one_upkeep_for_two_rows_of_one_partition_counts_both() {
+    let (store, mut w) = Store::open_in_memory();
+    let d1 = doc(&key(&NOTE, "r1"), room("a"), 100, 0, "one two", &[]);
+    let d2 = doc(&key(&NOTE, "r2"), room("a"), 100, 0, "three", &[]);
+    let view = store.snapshot();
+    let mut upkeep = Upkeep::new(&view);
+    upkeep.index(&d1, &ALL).index(&d2, &ALL);
+    apply(&mut w, upkeep.finish()).unwrap();
+    let count = count_of(&store.snapshot(), &NOTE, room("a"), 0).unwrap();
+    assert_eq!((count.documents, count.length), (2, 3));
+}
+
+/// TRIAL[memory-index-1], mended by the fourth pass (memory-25): the fixed per-row `entries_for`,
+/// called twice on one view and joined in one batch, counted one row of two while the partition
+/// had one shared count; each row's word document is its count now, so both are counted.
+#[test]
+fn memory_25_two_entries_for_on_one_view_joined_in_one_batch_count_both_rows() {
+    let (store, mut w) = Store::open_in_memory();
+    let d1 = doc(&key(&NOTE, "r1"), room("a"), 100, 0, "one two", &[]);
+    let d2 = doc(&key(&NOTE, "r2"), room("a"), 100, 0, "three", &[]);
+    let view = store.snapshot();
+    let joined = entries_for(&view, &d1, &ALL).and(entries_for(&view, &d2, &ALL));
+    apply(&mut w, joined).unwrap();
+    assert_eq!(count_of(&store.snapshot(), &NOTE, room("a"), 0).unwrap().documents, 2);
+}
+
+#[test]
+fn a_write_built_on_a_moment_another_write_has_passed_is_refused_as_stale() {
+    let (store, mut w) = Store::open_in_memory();
+    let view = store.snapshot();
+    let first = entries_for(&view, &doc(&key(&NOTE, "r1"), room("a"), 100, 0, "one", &[]), &ALL);
+    let second = entries_for(&view, &doc(&key(&NOTE, "r1"), room("a"), 100, 0, "two", &[]), &ALL);
+    let other = entries_for(&view, &doc(&key(&NOTE, "r2"), room("a"), 100, 0, "three", &[]), &ALL);
+    apply(&mut w, first).unwrap();
+    assert_eq!(apply(&mut w, second).unwrap_err().word, store_words::STALE, "the row's list moved");
+    apply(&mut w, other).expect("another row of the same partition shares no row with it (fourth pass)");
+}
+
+#[test]
+fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
+    let (store, mut w) = Store::open_in_memory();
+    let (r1, r2, r3, l1) = (key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3"), key(&LETTER, "l1"));
+    for (r, text) in [(&r1, "river mill"), (&r2, "river road"), (&r3, "river"), (&l1, "river mill")] {
+        index(&store, &mut w, &doc(r, room("a"), 100, 0, text, &[]));
+    }
+    let view = store.snapshot();
+    let q = |words: &str, tables: &[Name], limit: usize| Query {
+        words: Some(words.to_string()),
+        vector: None,
+        tables: tables.to_vec(),
+        limit,
+    };
+    let rows = |hits: Vec<Hit>| hits.into_iter().map(|h| h.row).collect::<Vec<_>>();
+    assert_eq!(rows(search(&view, &sees_all(), &q("mill", &[NOTE], 10))), std::slice::from_ref(&r1));
+    assert_eq!(rows(search(&view, &sees_all(), &q("mill", &[LETTER], 10))), std::slice::from_ref(&l1));
+    assert_eq!(rows(search(&view, &sees_all(), &q("river mill", &[NOTE], 1))), std::slice::from_ref(&r1));
+    let all = search(&view, &sees_all(), &q("river mill", &[], 10));
+    assert_eq!(rows(all.clone()), [l1, r1, r3, r2], "both terms first (a tie goes by row key), then the shorter row");
+    assert!(all[0].score == all[1].score && all[1].score > all[2].score && all[2].score > all[3].score);
+    assert!(search(&view, &sees_all(), &q("river", &[], 0)).is_empty(), "a limit of 0 gives none");
+    assert!(search(&view, &reader(vec![]), &q("river", &[], 10)).is_empty());
+}
+
+#[test]
+fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
+    assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river", "s", "mill", "2", "ärger"]);
+    assert!(tokenise(" ,.; ").is_empty());
+    let f = term_frequencies("a b a");
+    assert_eq!((f["a"], f["b"]), (2, 1));
+}
+
+#[test]
+fn a_row_key_reads_back_from_its_stored_form_and_index_rows_are_not_indexed() {
+    let row = RowKey::new(NOTE, vec![0u8, 7, 0, 1]);
+    assert_eq!(decode_row_key(&encode_row_key(&row)), Some(row));
+    assert_eq!(decode_row_key(b"no zero byte"), None);
+    let (store, _) = Store::open_in_memory();
+    let inner = doc(&RowKey::new(TABLE_POSTING, b"x".to_vec()), room("a"), 1, 0, "words", &[]);
+    assert!(entries_for(&store.snapshot(), &inner, &ALL).is_empty());
+}
+
+#[test]
+fn every_index_table_has_its_kind_and_only_vectors_travel() {
+    let kinds = index_kinds();
+    assert_eq!(kinds.len(), INDEX_TABLES.len());
+    for k in &kinds {
+        assert!(k.table.is_under(&INDEX_PREFIX) && k.name == k.table);
+        assert_eq!(k.travels(), k.table == TABLE_VECTOR);
+        assert_eq!(k.over_live, OverLive::NotImaged);
+    }
+    assert!(WORK_VECTOR.is_under(&INDEX_PREFIX));
+    core_fingerprint::check_purposes_distinct(&[("memory", PURPOSE_TERM), ("memory", PURPOSE_TEXT)]).unwrap();
+}
+
+/// Second pass, item 1: a derived row whose source the reader may not see adds nothing to any
+/// hit, count or score, though its own place, moment and level are admitted. Its source is
+/// hidden by place, by level, by window, or is unknown.
+#[test]
+fn a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_count_or_score() {
+    use crate::lineage::SourceMark;
+    let visible = [
+        doc(&key(&NOTE, "r1"), room("a"), 150, 0, "the river runs north past the mill", &[("n1", "n2", 1.0)]),
+        doc(&key(&NOTE, "r2"), room("a"), 160, 0, "river mill road", &[("n2", "n3", 2.0)]),
+        doc(&key(&NOTE, "r3"), room("a"), 170, 0, "a quiet road by the mill", &[("n1", "n3", 0.5)]),
+    ];
+    let d = key(&NOTE, "derived");
+    let derived = |source: SourceMark| {
+        let mut x = doc(&d, room("a"), 150, 0, "river river mill north", &[("n1", "n4", 5.0), ("n2", "n4", 5.0)]);
+        x.sources = vec![source];
+        x
+    };
+    let seen = |place: Place, written: u64, level: u8| SourceMark::Seen { place, written: Moment(written), level };
+    let always = reader(vec![sight(room("a"), None, 1)]);
+    let from_100 = reader(vec![sight(room("a"), Some(100), 1)]);
+    let cases = [
+        (&always, derived(seen(room("z"), 120, 0))),
+        (&always, derived(seen(room("a"), 120, 3))),
+        (&always, derived(SourceMark::Unknown)),
+        (&from_100, derived(seen(room("a"), 50, 0))),
+        (&from_100, derived(seen(room("z"), 120, 0))),
+    ];
+    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), tables: Vec::new(), limit: 10 };
+    let build = |extra: Option<&IndexDoc>| {
+        let (store, mut w) = Store::open_in_memory();
+        for x in visible.iter().chain(extra) {
+            index(&store, &mut w, x);
+        }
+        drain_vectors(&store, &mut w, &Letters);
+        store.snapshot()
+    };
+    let without = build(None);
+    for (scope, hidden) in &cases {
+        let with = build(Some(hidden));
+        let hits = search(&with, scope, &query);
+        assert!(!hits.is_empty() && hits.iter().all(|h| h.row != d));
+        assert_eq!(hits, search(&without, scope, &query), "same hits and same scores, bit for bit");
+        let cut = Query { limit: 1, ..query.clone() };
+        assert_eq!(search(&with, scope, &cut), search(&without, scope, &cut), "the cut comes after the narrowing");
+        assert_eq!(graph_walk(&with, scope, &[id("n1")], 8), graph_walk(&without, scope, &[id("n1")], 8));
+        // The test can tell: a reader who sees the source gets other numbers.
+        let all = sees_all();
+        if hidden.sources != [SourceMark::Unknown] {
+            assert_ne!(search(&with, &all, &query), search(&without, &all, &query));
+        }
+    }
+    // A derived row's word document is counted in a partition of its own, beside the ground truth
+    // of the same table, place and level.
+    let with = build(Some(&cases[0].1));
+    let counts = counts_in(&with, &BTreeSet::new());
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts.iter().map(|c| c.documents).sum::<u64>(), 4);
+}

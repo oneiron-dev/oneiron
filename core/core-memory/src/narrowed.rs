@@ -1,0 +1,139 @@
+//! The read door for a body behind a view the Gate narrowed (third pass; notes-2, verbs-a-1,
+//! gate-g3-25, gate-g3-27). The same reads as `crate::read` and the one plain search, with no
+//! [`core_scope::ScopeValue`]: they TRUST THE VIEW to have dropped what the reader may not see.
+//!
+//! **Hand these only a view the Gate narrowed** (G3's `NarrowedView` for a pack's body). That view
+//! gives a content row only where every reader passes Memory's own read (`crate::read_row`), a
+//! side row only where the row it is about is given, and, for the search to be exact, an index
+//! row only where [`crate::index::entry_admitted`] admits it for every reader. What goes wrong
+//! otherwise:
+//! - handed the whole view (a core body's, or the Store's snapshot), these doors show the reader
+//!   every row the store holds and count every row in every score, as if it could see the whole
+//!   vault. The only rule still kept is a row's presence: an archived, deleted, erasing or sealed
+//!   row is withheld, the Owner included, because that is no reader's scope;
+//! - handed a view that narrows rows but gives every index row, the search returns only rows the
+//!   reader may see (each hit is read back through the view), but rows it may not see still count
+//!   in every word's frequency and in the corpus, so they move every score and every rank (#9980,
+//!   #10215): a leak of what exists;
+//! - handed a view that gives no index row (G3 as built, gate-g3-27), the search finds nothing.
+
+// TRIAL[memory-21]: a body is handed no scope value; this door trusts the view, and the search is exact only if the Gate's view gives index rows by `index::entry_admitted`.
+
+use crate::index::{self, Query};
+use crate::life::PresenceState;
+use crate::marks::presence;
+use crate::moves::{claim_row, document_edits, splice};
+use crate::read::{Filter, Found, Seen};
+use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
+use crate::{EntityBody, EntityId, TABLE_ENTITY};
+use core_fingerprint::Id;
+use core_register::Name;
+use core_scope::{Place, Window};
+use core_store::{KindDecl, Row, RowKey, View};
+
+/// True when the view gave this row and it is shown here (not archived, deleted, erased or
+/// sealed). Whether the reader may see it is the view's.
+fn shown(view: &dyn View, key: &RowKey, row: &Row) -> bool {
+    is_content_table(&key.table)
+        && key.table != TABLE_DOCUMENT
+        && presence(view, key) == Some(PresenceState::Shown)
+        && level_of(view, key, row).is_some()
+}
+
+/// One row by its key, as the narrowed view gives it. `None` when it is not there, when the view
+/// withholds it, and when it is not shown: the three are one answer.
+pub fn read_row(view: &dyn View, key: &RowKey) -> Option<Row> {
+    let row = view.get(key)?;
+    shown(view, key, &row).then_some(row)
+}
+
+/// The rows of a table the filter selects, as the view gives them, in key order, cut at `limit`
+/// (0: no cut). The view narrowed before this cut.
+pub fn read_rows(view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+    let seen = view
+        .scan(table, b"")
+        .into_iter()
+        .map(|(k, row)| (RowKey::new(table.clone(), k), row))
+        .filter(|(key, row)| filter.selects(row) && shown(view, key, row))
+        .map(|(key, row)| Seen { key, row });
+    if limit == 0 { seen.collect() } else { seen.take(limit).collect() }
+}
+
+/// How many rows of a table the filter selects, as the view gives them.
+pub fn count_rows(view: &dyn View, table: &Name, filter: &Filter) -> usize {
+    read_rows(view, table, filter, 0).len()
+}
+
+/// The rows of one kind.
+pub fn read_by_kind(view: &dyn View, kind: &KindDecl, limit: usize) -> Vec<Seen> {
+    read_rows(view, &kind.table, &Filter { kinds: vec![kind.name.clone()], ..Filter::default() }, limit)
+}
+
+/// The rows of a table inside a place.
+pub fn read_by_place(view: &dyn View, table: &Name, place: Place, limit: usize) -> Vec<Seen> {
+    read_rows(view, table, &Filter { inside: Some(place), ..Filter::default() }, limit)
+}
+
+/// The rows of a table written in a window.
+pub fn read_by_time(view: &dyn View, table: &Name, written: Window, limit: usize) -> Vec<Seen> {
+    read_rows(view, table, &Filter { written, ..Filter::default() }, limit)
+}
+
+/// A record.
+pub fn read_record(view: &dyn View, id: RecordId) -> Option<(Row, RecordBody)> {
+    let row = read_row(view, &record_key(id))?;
+    let body = row.read::<RecordBody>()?;
+    Some((row, body))
+}
+
+/// An entity.
+pub fn read_entity_seen(view: &dyn View, id: EntityId) -> Option<(Row, EntityBody)> {
+    let row = read_row(view, &RowKey::by_id(TABLE_ENTITY, id.0))?;
+    let body = row.read::<EntityBody>()?;
+    Some((row, body))
+}
+
+/// A claim.
+pub fn read_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Option<(Row, ClaimBody)> {
+    let key = claim_key(subject, id);
+    read_row(view, &key)?;
+    claim_row(view, &key)
+}
+
+/// Every claim about an entity the view gives, replaced and withdrawn ones included.
+pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBody)> {
+    view.scan(&TABLE_CLAIM, &subject.0.to_stored())
+        .into_iter()
+        .filter_map(|(k, row)| {
+            let key = RowKey::new(TABLE_CLAIM, k.clone());
+            if !shown(view, &key, &row) {
+                return None;
+            }
+            let id = Id::from_stored(k.get(33..)?)?;
+            Some((ClaimId(id), row.read::<ClaimBody>()?))
+        })
+        .collect()
+}
+
+/// The text document of an entity the view gives: the edits it gives, folded in order. The
+/// Gate's view gives every edit of a document or none (a reader who may not see one edit and its
+/// sources is given none, `crate::read_document`), so a withheld document reads as an entity with
+/// no document, as a row never written.
+pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
+    read_entity_seen(view, entity)?;
+    Some(document_edits(view, entity).iter().fold(String::new(), |t, (_, _, e)| splice(&t, e.offset, e.remove, &e.insert)))
+}
+
+/// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
+/// each hit read back through the view. Exact only under the rule of this module's head.
+// OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and a pack's ranking would read only rows, never counts.
+pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
+    let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
+    let found = index::search_narrowed(view, &cut).into_iter().filter_map(|hit| read_row(view, &hit.row).map(|row| Found { hit, row }));
+    if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() }
+}
+
+/// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`).
+pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+    index::graph_walk_narrowed(view, seeds, steps)
+}

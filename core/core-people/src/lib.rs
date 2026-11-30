@@ -1,0 +1,414 @@
+//! Notion 8: **People** (DESIGN.md 3.2; step 2, 5.1 row 8 and seam 3; step 3, 1.6).
+//!
+//! The one decision it hides: how someone is proved to be who they say: a key, a passkey, a
+//! sign-in vouched for by our host, the one owner of a vault with no root on its one machine, and
+//! which proof may enrol a new key (the way back in, DESIGN.md 3.1).
+//!
+//! FIXED SURFACE (other crates are built against it; extend, do not break): [`PersonId`],
+//! [`PersonKind`], [`Standing`], [`PeoplePart`] with `person_of_key`, `standing`, `kind`,
+//! `is_in`, `admit`, `bind_key`, `unbind_key`, `put_out`, `everyone_in`, `keys_of`.
+//!
+//! What this crate adds beside the fixed surface:
+//! - the person, an entity of Memory of the declared kind `people.person` ([`person`]): humans
+//!   and agents in one roster with one kind field. A machine is not a person; a contact is not a
+//!   person; what a person is like (persona, profile) is a pack's;
+//! - the invitation and its life ([`invitation`]), a person in or out, an owner's key, the way
+//!   back in: step 3's tables as [`Life`](core_register::Life) statics;
+//! - the rules of People's own kinds of signed act ([`acts`]): `ACT_KINDS`, their payloads and
+//!   `fold_act`, which fills [`PeoplePart`];
+//! - the proof of a caller ([`proof::prove`]);
+//! - People's share of the first commit and of the three starts ([`start`]), and of the check
+//!   that one way to own the vault remains ([`start::check_commit`]).
+//!
+//! Who is an Owner, and whether a signer holds a power, are Grant's (step 2, choice 17): they
+//! arrive as values the Gate fills ([`acts::Handed`]). People never reads a Grant.
+//!
+//! Added in the second pass (NOTES.md, "Second pass"), all beside the fixed surface: the proof of
+//! an invitee and the accept in one act ([`invitee`]); who must sign each kind, as data
+//! ([`signer`]); each key's start and end of standing ([`PeoplePart::key_standing_acts`],
+//! [`PeoplePart::stood_at`]).
+
+pub mod acts;
+pub mod invitation;
+pub mod invitee;
+pub mod keys;
+pub mod person;
+pub mod proof;
+pub mod signer;
+pub mod start;
+
+#[cfg(test)]
+mod tests;
+
+pub use acts::{
+    ACT_KINDS, ActDraft, Handed, HoldRecord, KeyClass, KeyRecord, KeyState, OWNER_KEY_LIFE, Power,
+    Rooting, WAY_BACK_LIFE, WayBackState, fold_act, person_about, power_judged_for,
+};
+pub use invitation::{Invitation, InvitationId, InvitationState};
+pub use invitee::{PresentedInvitee, ProvedInvitee, prove_invitee};
+pub use person::{PERSON_LIFE, PersonMove, PersonState};
+pub use proof::{Challenge, Presented, ProofKind, Proved, Strength, prove};
+pub use signer::{Signer, SignerWanted, signer_for, signer_of};
+
+use core_register::{Invariant, Name};
+use core_secret::PublicKey;
+use core_store::KindDecl;
+use core_vault::{ActId, Ancestry};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+core_fingerprint::typed_id!(
+    /// The id of a person of the vault, human or agent.
+    pub PersonId, "people.person"
+);
+
+/// One roster, one kind field (ARCH-0067 `#people`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonKind {
+    Human,
+    Agent,
+}
+
+/// Whether a person is in the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Standing {
+    In,
+    Out,
+}
+
+/// People's part of the folded state: who is in, of which kind, and which key speaks for whom.
+/// Filled by People's rules for its own kinds of signed act; with no root, from the rows of this
+/// one machine (step 2, 4.5 start C). Handed to Grant's judgement as a value.
+///
+/// Beside the two fixed fields it holds what the hosted fold and the way back in need
+/// (TRIAL[people-9]): the roster's memory of every key ever enrolled, live or removed; the
+/// recovery root of each person; the waits of a way back in; the switch back to web sign-in;
+/// and the first person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PeoplePart {
+    persons: BTreeMap<PersonId, (PersonKind, Standing)>,
+    keys: BTreeMap<PublicKey, PersonId>,
+    /// The first person: the one written by the first commit (step 2, 4.5).
+    first: Option<PersonId>,
+    /// The roster's memory: a row is never deleted, so "this vault has had an owner key" and "a
+    /// removed key never comes back" are readable in every state (ARCH-0096 1.5).
+    roster: BTreeMap<PublicKey, KeyRecord>,
+    /// The recovery root of a person: the authority key of their recovery kit (ARCH-0096 1.3).
+    recovery_roots: BTreeMap<PersonId, PublicKey>,
+    /// The waits of a way back in by sign-in, by the id of the act that started each.
+    holds: BTreeMap<ActId, HoldRecord>,
+    /// "Switch back to web sign-in": the owner keys the switch saw (ARCH-0096 1.5).
+    sign_in_switch: Option<BTreeSet<PublicKey>>,
+    /// Per key: the act that started its standing and the act that ended it (gate-g4-1; Vault's
+    /// TRIAL[vault-10]). Filled by [`acts::fold_act`] for every act that counts.
+    key_acts: BTreeMap<PublicKey, (Option<ActId>, Option<ActId>)>,
+    /// The invitations an invitee's accept has spent (PE-4 in the fold).
+    accepted: BTreeSet<InvitationId>,
+}
+
+impl PeoplePart {
+    /// The person a key speaks for, if the key is bound and the person is in.
+    pub fn person_of_key(&self, key: &PublicKey) -> Option<PersonId> {
+        let p = self.keys.get(key)?;
+        self.is_in(p).then_some(*p)
+    }
+    pub fn standing(&self, person: &PersonId) -> Option<Standing> {
+        self.persons.get(person).map(|(_, s)| *s)
+    }
+    pub fn kind(&self, person: &PersonId) -> Option<PersonKind> {
+        self.persons.get(person).map(|(k, _)| *k)
+    }
+    pub fn is_in(&self, person: &PersonId) -> bool {
+        self.standing(person) == Some(Standing::In)
+    }
+    /// A person comes in (or comes back in).
+    pub fn admit(&mut self, person: PersonId, kind: PersonKind) {
+        self.persons.insert(person, (kind, Standing::In));
+    }
+    /// A key is bound to a person.
+    pub fn bind_key(&mut self, person: PersonId, key: PublicKey) {
+        self.keys.insert(key, person);
+    }
+    /// A key no longer speaks for anyone.
+    pub fn unbind_key(&mut self, key: &PublicKey) {
+        self.keys.remove(key);
+    }
+    /// A person is put out. Their keys stay bound and speak for nobody while they are out.
+    pub fn put_out(&mut self, person: &PersonId) {
+        if let Some(entry) = self.persons.get_mut(person) {
+            entry.1 = Standing::Out;
+        }
+    }
+    /// Everyone who is in, in id order.
+    pub fn everyone_in(&self) -> Vec<PersonId> {
+        self.persons.iter().filter(|(_, (_, s))| *s == Standing::In).map(|(p, _)| *p).collect()
+    }
+    /// The keys bound to a person.
+    pub fn keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
+        self.keys.iter().filter(|(_, p)| *p == person).map(|(k, _)| *k).collect()
+    }
+
+    // --- Added beside the fixed surface ------------------------------------------------------
+
+    /// The first person of the vault, if the first commit wrote one.
+    pub fn first_person(&self) -> Option<PersonId> {
+        self.first
+    }
+    /// What the roster remembers of a key, live or removed.
+    pub fn key_record(&self, key: &PublicKey) -> Option<&KeyRecord> {
+        self.roster.get(key)
+    }
+    /// The recovery root of a person, while it stands.
+    pub fn recovery_root_of(&self, person: &PersonId) -> Option<PublicKey> {
+        self.recovery_roots.get(person).copied()
+    }
+    /// One wait of a way back in.
+    pub fn hold(&self, id: &ActId) -> Option<&HoldRecord> {
+        self.holds.get(id)
+    }
+    /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
+    /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
+    pub fn owner_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
+        self.roster
+            .iter()
+            .filter(|(_, r)| r.person == *person && r.owner_grade && r.state != KeyState::Without)
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
+    /// "The vault asks for an owner key" (ARCH-0096 4.1, `owner_key_required`): the roster has
+    /// ever held an owner key that no switch back to web sign-in saw. From then on a sign-in
+    /// alone no longer vouches for owning (PE-7). It reads the roster's memory, so removing the
+    /// last key does not turn it off.
+    pub fn owner_key_required(&self) -> bool {
+        self.roster.iter().any(|(k, r)| {
+            r.owner_grade && r.was_bound && !self.sign_in_switch.as_ref().is_some_and(|saw| saw.contains(k))
+        })
+    }
+
+    /// True when `person` still has a way to own the vault under `rooting`: with no root, the one
+    /// owner on its one machine; on our host while the account vouches, the sign-in; otherwise a
+    /// live owner-grade key bound to them (their recovery root's key counts).
+    pub fn has_way_to_own(&self, person: &PersonId, rooting: &Rooting) -> bool {
+        if !self.is_in(person) {
+            return false;
+        }
+        match rooting {
+            Rooting::None => self.first == Some(*person),
+            Rooting::Hosted { .. } if !self.owner_key_required() => true,
+            _ => self
+                .keys
+                .iter()
+                .any(|(k, p)| p == person && self.roster.get(k).is_some_and(|r| r.owner_grade && r.state == KeyState::With)),
+        }
+    }
+
+    // --- Added in the second pass ------------------------------------------------------------
+
+    /// True when a key stands in this state: enrolled or bound for a person who is in. The same
+    /// test the Gate made itself (gate-g4-1), for a person's keys only: the root is Vault's and a
+    /// machine's key is Machine's.
+    fn key_stands(&self, key: &PublicKey) -> bool {
+        self.roster.get(key).is_some_and(|r| matches!(r.state, KeyState::With | KeyState::Enrolled) && self.is_in(&r.person))
+    }
+
+    /// The act that started the key's standing, and the act that ended it (a removal, the
+    /// landing of a way back in that removes it, a new recovery root in its place, its person put
+    /// out).
+    pub fn key_standing_acts(&self, key: &PublicKey) -> (Option<ActId>, Option<ActId>) {
+        self.key_acts.get(key).copied().unwrap_or((None, None))
+    }
+
+    /// Whether a key stood when an act with these parents was written (VA-11): the act that
+    /// started its standing is among the act's ancestors, and no end of it is held here. The form
+    /// of Machine's `stood_at`; the Gate asks it for a signer that is a person's key.
+    // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it.
+    pub fn stood_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let (Some(start), None) = self.key_standing_acts(key) else { return false };
+        self.key_stands(key) && (parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p)))
+    }
+
+    /// Whether an invitee's accept has spent this invitation.
+    pub fn invitation_spent(&self, invitation: &InvitationId) -> bool {
+        self.accepted.contains(invitation)
+    }
+
+    /// Records the start and the end of standing of every key whose standing this act changed,
+    /// against the part as it stood before the act.
+    fn note_standing(&mut self, before: &PeoplePart, act: ActId) {
+        let changed: Vec<(PublicKey, bool)> = self
+            .roster
+            .keys()
+            .filter_map(|k| {
+                let (was, is) = (before.key_stands(k), self.key_stands(k));
+                (was != is).then_some((*k, is))
+            })
+            .collect();
+        // A key never stands again once it ended (PE-9; no row out of "out"), so each slot is
+        // written once.
+        for (key, starts) in changed {
+            let entry = self.key_acts.entry(key).or_insert((None, None));
+            match starts {
+                true if entry.0.is_none() => entry.0 = Some(act),
+                false if entry.1.is_none() => entry.1 = Some(act),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The kinds of row People declares: the person (an entity of Memory) and the invitation.
+pub fn kinds() -> Vec<KindDecl> {
+    vec![person::kind_decl(), invitation::kind_decl()]
+}
+
+/// The words a refusal of People can end in.
+pub mod words {
+    use core_register::Name;
+    /// A kind of signed act that is not People's.
+    pub const NOT_PEOPLES_KIND: Name = Name::new("people.not_peoples_kind");
+    /// The payload does not read in the form its kind declares.
+    pub const BAD_PAYLOAD: Name = Name::new("people.bad_payload");
+    /// A vault with no root folds no signed act (VA-12).
+    pub const NO_ROOT: Name = Name::new("people.no_root");
+    /// A proof that is only for a vault with no root, offered in a rooted one.
+    pub const ROOTED: Name = Name::new("people.rooted");
+    /// The person is not on the roster.
+    pub const PERSON_UNKNOWN: Name = Name::new("people.person_unknown");
+    /// The person is not in.
+    pub const PERSON_NOT_IN: Name = Name::new("people.person_not_in");
+    /// The person is already on the roster (PE-1: one record per person).
+    pub const ALREADY_ON_ROSTER: Name = Name::new("people.already_on_roster");
+    /// Grant's judgement, handed in, says the signer lacks the power this act needs.
+    pub const SIGNER_LACKS_POWER: Name = Name::new("people.signer_lacks_power");
+    /// The act would put out the vault's last Owner (GR-5, Grant's answer handed in).
+    pub const LAST_OWNER: Name = Name::new("people.last_owner");
+    /// Only the root signs the acts of the rooting commit, and only before any key is enrolled.
+    pub const NOT_THE_ROOTING: Name = Name::new("people.not_the_rooting");
+    /// The key was enrolled before, live or removed: it is never enrolled again (PE-9).
+    pub const KEY_NOT_FRESH: Name = Name::new("people.key_not_fresh");
+    /// Nothing that is already the person's vouches for the new key (PE-3).
+    pub const NO_VOUCHER: Name = Name::new("people.no_voucher");
+    /// The new key did not prove that its holder holds it.
+    pub const NO_POSSESSION: Name = Name::new("people.no_possession");
+    /// The host signs alone where the person's own key must sign (PE-6, PE-7, VA-7).
+    pub const HOST_ALONE: Name = Name::new("people.host_alone");
+    /// A passkey, or a key only a passkey vouched for, may not do this (PE-10).
+    pub const LIMITED_KEY: Name = Name::new("people.limited_key");
+    /// An owner key is removed only by an owner key (PE-11).
+    pub const NOT_AN_OWNER_KEY: Name = Name::new("people.not_an_owner_key");
+    /// The key is not live for this person.
+    pub const KEY_NOT_LIVE: Name = Name::new("people.key_not_live");
+    /// A binding is signed by the key it binds.
+    pub const BINDING_NOT_SELF: Name = Name::new("people.binding_not_self");
+    /// The person has no recovery root, so this way back in does not exist (VA-4: no fall to a
+    /// weaker proof).
+    pub const NO_RECOVERY_ROOT: Name = Name::new("people.no_recovery_root");
+    /// The wait of a way back in is unknown, or no longer waiting (VA-5: a cancel is final).
+    pub const HOLD_NOT_WAITING: Name = Name::new("people.hold_not_waiting");
+    /// The wait has not ended, by the act's clock or by this machine's own clock.
+    pub const WAIT_NOT_OVER: Name = Name::new("people.wait_not_over");
+    /// The switch back to web sign-in exists only on our host.
+    pub const NOT_HOSTED: Name = Name::new("people.not_hosted");
+    /// The invitation is not on this machine's rows.
+    pub const INVITATION_UNKNOWN: Name = Name::new("people.invitation_unknown");
+    /// The invitation was accepted, declined, withdrawn or ran out (PE-4).
+    pub const INVITATION_CLOSED: Name = Name::new("people.invitation_closed");
+    /// The invitation's end has passed (PE-4).
+    pub const INVITATION_RAN_OUT: Name = Name::new("people.invitation_ran_out");
+    /// The invitation's end has not passed yet.
+    pub const INVITATION_NOT_OVER: Name = Name::new("people.invitation_not_over");
+    /// The invitation is admitted on another machine (PE-5).
+    pub const WRONG_MACHINE: Name = Name::new("people.wrong_machine");
+    /// The signed admission does not match the invitation.
+    pub const ADMISSION_MISMATCH: Name = Name::new("people.admission_mismatch");
+    /// A signature of a proof does not verify.
+    pub const BAD_PROOF: Name = Name::new("people.bad_proof");
+    /// The key of a proof is bound to nobody who is in.
+    pub const KEY_NOT_BOUND: Name = Name::new("people.key_not_bound");
+    /// The proof is weaker than the one asked for (VA-4).
+    pub const PROOF_TOO_WEAK: Name = Name::new("people.proof_too_weak");
+    /// The proof does not count for owning (PE-7).
+    pub const NOT_OWNER_GRADE: Name = Name::new("people.not_owner_grade");
+    /// After the commit no Owner is in (Grant's list of Owners handed in).
+    pub const NO_OWNER_IN: Name = Name::new("people.no_owner_in");
+    /// After the commit no Owner has a way to own the vault (VA-3, People's share).
+    pub const NO_WAY_TO_OWN: Name = Name::new("people.no_way_to_own");
+    /// An owner key stands and no recovery root does (PE-8).
+    pub const RECOVERY_ROOT_MISSING: Name = Name::new("people.recovery_root_missing");
+    /// The person row is not on this machine's rows.
+    pub const ROW_MISSING: Name = Name::new("people.row_missing");
+    /// The secret presented does not open the invitation's commitment (second pass).
+    pub const INVITATION_SECRET_WRONG: Name = Name::new("people.invitation_secret_wrong");
+    /// The invitation names the key its invitee will hold, and this is another key.
+    pub const NOT_THE_INVITEE: Name = Name::new("people.not_the_invitee");
+    /// The invitation was made without a link's secret, so no invitee can prove it.
+    pub const NO_INVITEE_PROOF: Name = Name::new("people.no_invitee_proof");
+}
+
+/// Every word above, for the Register of words.
+pub fn words() -> Vec<Name> {
+    use words::*;
+    vec![
+        NOT_PEOPLES_KIND, BAD_PAYLOAD, NO_ROOT, ROOTED, PERSON_UNKNOWN, PERSON_NOT_IN, ALREADY_ON_ROSTER,
+        SIGNER_LACKS_POWER, LAST_OWNER, NOT_THE_ROOTING, KEY_NOT_FRESH, NO_VOUCHER, NO_POSSESSION, HOST_ALONE,
+        LIMITED_KEY, NOT_AN_OWNER_KEY, KEY_NOT_LIVE, BINDING_NOT_SELF, NO_RECOVERY_ROOT, HOLD_NOT_WAITING,
+        WAIT_NOT_OVER, NOT_HOSTED, INVITATION_UNKNOWN, INVITATION_CLOSED, INVITATION_RAN_OUT,
+        INVITATION_NOT_OVER, WRONG_MACHINE, ADMISSION_MISMATCH, BAD_PROOF, KEY_NOT_BOUND, PROOF_TOO_WEAK,
+        NOT_OWNER_GRADE, NO_OWNER_IN, NO_WAY_TO_OWN, RECOVERY_ROOT_MISSING, ROW_MISSING,
+        INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF,
+    ]
+}
+
+/// The purposes People signs and names under, for `check_purposes_distinct` at `open`.
+pub fn purposes() -> Vec<(&'static str, core_fingerprint::Purpose)> {
+    vec![
+        ("people", PersonId::PURPOSE),
+        ("people", InvitationId::PURPOSE),
+        ("people", acts::PURPOSE_KEY_POSSESSION),
+        ("people", proof::PURPOSE_CALLER_PROOF),
+        ("people", proof::PURPOSE_SIGN_IN_VOUCH),
+        ("people", invitee::PURPOSE_INVITATION_SECRET),
+        ("people", invitee::PURPOSE_INVITER_ADMISSION),
+        ("people", invitee::PURPOSE_INVITEE_PROOF),
+    ]
+}
+
+/// Every invariant of People. PE-1 to PE-5 are step 3's (1.6). PE-6 to PE-11 are rules of the
+/// accepted pages that step 3 names in prose but gives no id; each says its carrier. VA-4, VA-5
+/// and VA-7 are step 3's ids of the way back in, whose table step 3 writes under Vault (1.4) and
+/// which this crate builds (TRIAL[people-1]).
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant { id: "PE-1", says: "One roster for humans and agents; one record per person in a vault." },
+    Invariant { id: "PE-2", says: "Leaving or being removed ends access; it deletes neither the person nor what they wrote." },
+    Invariant { id: "PE-3", says: "A new key becomes an owner's only when something already theirs vouches for it." },
+    Invariant { id: "PE-4", says: "An invitation is accepted at most once, and never after it was withdrawn or ran out." },
+    Invariant { id: "PE-5", says: "An invitation is admitted on one machine only, the one it names." },
+    Invariant {
+        id: "PE-6",
+        says: "On our host a key the host vouched for speaks for the person only after the person's own binding, signed by that key; a binding the host signs alone is refused (ARCH-0043 #owner-enrol).",
+    },
+    Invariant {
+        id: "PE-7",
+        says: "Once a vault has held an owner key, a sign-in alone no longer vouches for owning, unless an owner switched that back with a key; the switch speaks for the keys it saw (ARCH-0096 1.5).",
+    },
+    Invariant {
+        id: "PE-8",
+        says: "The vault's first owner key makes the recovery root in the same commit (ARCH-0096 4.3).",
+    },
+    Invariant { id: "PE-9", says: "A removed key never comes back: the roster remembers every key (ARCH-0096 1.5)." },
+    Invariant {
+        id: "PE-10",
+        says: "A passkey, and a key only a passkey vouched for, removes no other key, sets no recovery root and turns no switch; a key only a passkey vouched for vouches for no further key (identity hub #way-back-passkey-vouched).",
+    },
+    Invariant {
+        id: "PE-11",
+        says: "Only an owner key removes an owner key; the host never does once the key was held (ARCH-0096 1.2; ARCH-0043 #owner-key-move).",
+    },
+    Invariant { id: "VA-4", says: "The way back in never falls silently to a weaker proof." },
+    Invariant {
+        id: "VA-5",
+        says: "While the way back in waits, any other key of the owner or the kit can cancel, and a cancel is final.",
+    },
+    Invariant { id: "VA-7", says: "No staff override." },
+];

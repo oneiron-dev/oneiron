@@ -1,0 +1,295 @@
+//! The home pick and the residence level: "Settings on a Machine, capped by its Grant" (DESIGN.md
+//! 3.4; step 2, 4.2). Machine declares the two keys at the place "a machine"
+//! (`core_setting::PlaceKind::Machine`), and the pure check that a residence level is within what
+//! the machine's Grant admits. Whether a machine may become the home machine is Replica's, at the
+//! hand-over; Machine gives the pick and the value Replica needs ([`HomeCandidate`]).
+
+use crate::{MachineId, MachinePart, MachineState, Residence, powers, words};
+use core_grant::{GrantPart, Holder, Reach, Verdict, judge_with};
+use core_people::{ActDraft, PeoplePart};
+use core_register::{Name, Refusal};
+use core_scope::{Moment, ParentChain};
+use core_setting::{
+    ACT_SET, CompareRule, KeyDecl, KeyTable, PlaceKind, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead,
+    SlotWrite, Sync, Value,
+};
+use core_vault::ActId;
+use serde::{Deserialize, Serialize};
+
+/// The residence level of a machine: an owner's Setting at the machine, travelling as his signed
+/// act (`sync: vault`).
+pub const KEY_RESIDENCE: Name = Name::new("machine.residence");
+/// The pick of the home machine, read as a Setting at each machine: true at the picked machine.
+pub const KEY_HOME_PICK: Name = Name::new("machine.home_pick");
+
+/// The six residence levels (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default),
+/// follow worlds, recent N months, predicted, full copy"), in the page's order.
+// TRIAL[machine-9]: the levels are not one order of "how much": thin and shallow hold less than each of the three middle levels and full copy holds most, but follow worlds, recent N months and predicted cut along different axes (worlds, time, the home's walk), so the number names a level and orders only that chain; the key `machine.residence` is declared with no order for this reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ResidenceLevel {
+    Thin = 1,
+    Shallow = 2,
+    FollowWorlds = 3,
+    RecentMonths = 4,
+    Predicted = 5,
+    FullCopy = 6,
+}
+
+impl ResidenceLevel {
+    /// "shallow (the default)".
+    pub const DEFAULT: ResidenceLevel = ResidenceLevel::Shallow;
+    const ALL: [ResidenceLevel; 6] = [
+        ResidenceLevel::Thin,
+        ResidenceLevel::Shallow,
+        ResidenceLevel::FollowWorlds,
+        ResidenceLevel::RecentMonths,
+        ResidenceLevel::Predicted,
+        ResidenceLevel::FullCopy,
+    ];
+
+    pub fn of(residence: Residence) -> Result<ResidenceLevel, Refusal> {
+        ResidenceLevel::ALL
+            .into_iter()
+            .find(|l| *l as u8 == residence.0)
+            .ok_or_else(|| Refusal::new(words::RESIDENCE_UNKNOWN, "a residence level is one of the six, 1 to 6"))
+    }
+    pub fn of_value(value: &Value) -> Result<ResidenceLevel, Refusal> {
+        let n = value.as_int().filter(|n| (1..=6).contains(n)).ok_or_else(|| {
+            Refusal::new(words::RESIDENCE_UNKNOWN, "the value of machine.residence is a level from 1 to 6")
+        })?;
+        ResidenceLevel::of(Residence(n as u8))
+    }
+    pub fn residence(self) -> Residence {
+        Residence(self as u8)
+    }
+    pub fn value(self) -> Value {
+        Value::Int(self as i64)
+    }
+    /// The level's row in [`RESIDENCE_LEVELS`].
+    pub fn row(self) -> &'static ResidenceLevelRow {
+        RESIDENCE_LEVELS.iter().find(|r| r.level == self).expect("the table holds each of the six levels (tested)")
+    }
+}
+
+/// One level of the residence dial, as data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidenceLevelRow {
+    /// The level's number ([`Residence`]), its place in the page's list.
+    pub number: u8,
+    pub level: ResidenceLevel,
+    /// The page's name for it.
+    pub name: &'static str,
+    /// What a machine at this level holds, always inside what its Grant admits ("Grants cap every
+    /// level", `#my-network` item 03).
+    pub holds: &'static str,
+    /// Whether a machine at this level can become the home machine.
+    pub may_become_home: bool,
+}
+
+/// The six levels, in the page's order and with its names: CROSS-ARCH-0024 `#my-network` item 02
+/// ("Thin, shallow (the default), follow worlds, recent N months, predicted, full copy"), item 04
+/// ("Only a full copy can become home"), `#path-e-residence` and ARCH-0023b `#partial-sync` ("On
+/// enrol it takes the root document and a thin index of the current windows: what exists, titles
+/// and times"), `#predicted-level` ("Home computes PPR over the worlds the machine may hold").
+/// Replica's `RESIDENCE_LEVELS` is the same table read from the same page, word for word; Replica
+/// sits above Machine, so the two are compared where both are seen (the Gate).
+pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
+    ResidenceLevelRow {
+        number: 1,
+        level: ResidenceLevel::Thin,
+        name: "thin",
+        // The page names the thin level and says nothing of what it holds: this line is Replica's reading.
+        holds: "no copy of the vault: it asks a serving machine over the wire",
+        may_become_home: false,
+    },
+    ResidenceLevelRow {
+        number: 2,
+        level: ResidenceLevel::Shallow,
+        name: "shallow (the default)",
+        holds: "the root document, a thin index of the current windows (what exists, titles and times) and what it opened",
+        may_become_home: false,
+    },
+    ResidenceLevelRow {
+        number: 3,
+        level: ResidenceLevel::FollowWorlds,
+        name: "follow worlds",
+        holds: "every row of the worlds it follows",
+        may_become_home: false,
+    },
+    ResidenceLevelRow {
+        number: 4,
+        level: ResidenceLevel::RecentMonths,
+        name: "recent N months",
+        holds: "every row written in the last N months",
+        may_become_home: false,
+    },
+    ResidenceLevelRow {
+        number: 5,
+        level: ResidenceLevel::Predicted,
+        name: "predicted",
+        holds: "the structure, and the windows and entity documents the home machine's walk over its admitted worlds predicts",
+        may_become_home: false,
+    },
+    ResidenceLevelRow {
+        number: 6,
+        level: ResidenceLevel::FullCopy,
+        name: "full copy",
+        holds: "everything its Grant admits: a live backup and a standby home",
+        may_become_home: true,
+    },
+];
+
+/// The two keys, at the place "a machine".
+///
+/// Both are declared with no order (ARCH-0086 1.5 `none`): the narrowest row decides, so the
+/// machine's own row is read as it is ("full copy" reads as full copy) and a machine with no row
+/// reads the accepted default (shallow). It is the owner's choice at that machine, not a narrowing
+/// of the default ("Sync-all stays a per-machine choice beside the shallow default",
+/// CROSS-ARCH-0024 `#my-network`). The dial has no lawful order (machine-9), and "A key with no
+/// order has no safe moves. Only its holders move it" (ARCH-0086 1.5): a change is the owner's or a
+/// holder's, and two different values made apart conflict until a later act settles them. The cap
+/// by the Grant is Machine's check ([`residence_within_grant`], [`residence_in_force`]): Setting
+/// sits below Grant and cannot see it. NOTES.md, "Second pass", item 2.
+// TRIAL[machine-13]: "the home pick is a Setting" and "the pick is a signed act of Machine's kind" (step 3 1.13) cannot both carry it: a Setting has no rule that one machine only is true, so the pick is carried by `machine.home_picked` and this key is its read side, written on each machine from its own fold (`sync: install`).
+pub fn setting_keys() -> Vec<KeyDecl> {
+    vec![
+        KeyDecl::new(KEY_RESIDENCE, ResidenceLevel::DEFAULT.value(), ResidenceLevel::Thin.value(), CompareRule::NotComparable)
+            .at(&[PlaceKind::Machine]),
+        KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
+            .at(&[PlaceKind::Machine])
+            .sync(Sync::Install),
+    ]
+}
+
+/// The value of [`KEY_HOME_PICK`] each machine should hold, from the part: true at the pick that
+/// is in, false (the default, so no row) everywhere else.
+pub fn home_pick_value(part: &MachinePart, machine: &MachineId) -> Value {
+    Value::Bool(part.home() == Some(*machine))
+}
+
+/// The slot of a machine's residence level in Setting.
+pub fn residence_slot(machine: &MachineId) -> SlotId {
+    SlotId { key: KEY_RESIDENCE, place: SettingPlace::Machine(machine.0) }
+}
+
+fn machine_keys() -> KeyTable {
+    KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k)))
+        .expect("Machine's two keys are declared once and hold together (tested)")
+}
+
+/// The level Setting's part says for a machine: the read of its slot by Setting's own rule (an
+/// Owner's act counts in full; a proposal, or the machine's own act on a key with no order, counts
+/// for what it replaced). No act on the slot: the key's default, shallow. A value that does not
+/// read: thin, the strictest (SG-2). A lost accepted default is not seen here (it is a row, not
+/// part of the fold); where that matters the reader takes Setting's `value_in_force`.
+pub fn residence_from_setting(setting: &SettingPart, machine: &MachineId) -> ResidenceLevel {
+    match setting.read(&residence_slot(machine), &machine_keys(), &SlotRead::NoRow) {
+        None | Some((SlotRead::NoRow, _)) => ResidenceLevel::DEFAULT,
+        Some((SlotRead::Value(v), _)) => ResidenceLevel::of_value(&v).unwrap_or(ResidenceLevel::Thin),
+        Some((SlotRead::Unreadable, _)) => ResidenceLevel::Thin,
+    }
+}
+
+/// The draft of the signed Setting act that sets a machine's level: `setting.set` at the
+/// machine's slot, naming the slot's heads as seen. Checked first: the machine is in, and the level
+/// is within what its Grant admits. The Gate signs it with an Owner's key (a key with no order has
+/// no safe move) and folds it as Setting's act; [`MachinePart::follow_setting`] then writes the
+/// record. In a rooted vault this is how a paired machine gets its level (gate-j3-4).
+pub fn residence_draft(
+    part: &MachinePart,
+    setting: &SettingPart,
+    grants: &GrantPart,
+    machine: MachineId,
+    level: ResidenceLevel,
+    now: Moment,
+) -> Result<ActDraft, Refusal> {
+    crate::acts::live_machine(part, &machine)?;
+    residence_within_grant(level, grants, &machine, now)?;
+    let slot = residence_slot(&machine);
+    let write = SlotWrite::set(KEY_RESIDENCE, slot.place, &level.value(), setting.heads(&slot));
+    Ok(ActDraft { kind: ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() })
+}
+
+fn machine_holds_at(grants: &GrantPart, machine: &MachineId, at: &Reach, now: Moment) -> bool {
+    let no_table = Refusal::new(words::HOLDS_NOTHING, "a machine's role Grant is not read for what it may hold");
+    let verdict = judge_with(
+        &Holder::machine(machine.0),
+        &powers::HOLD,
+        at,
+        grants,
+        Err(&no_table),
+        &PeoplePart::default(),
+        &ParentChain::default(),
+        now,
+    );
+    matches!(verdict, Verdict::Yes(_))
+}
+
+/// True when the machine holds a standing Grant that gives [`powers::HOLD`] on the whole vault, now.
+/// Only such a machine can ever hold a full copy ("A machine holds only the worlds its grant
+/// admits"), so only such a machine can be picked as the home machine.
+pub fn grant_reaches_vault(grants: &GrantPart, machine: &MachineId, now: Moment) -> bool {
+    machine_holds_at(grants, machine, &Reach::Vault, now)
+}
+
+fn holds_somewhere(grants: &GrantPart, machine: &MachineId, now: Moment) -> bool {
+    grants.standing_of(&Holder::machine(machine.0)).iter().any(|g| machine_holds_at(grants, machine, &g.reach, now))
+}
+
+/// The highest residence level the machine's Grant admits now: a full copy only with a Grant on
+/// the whole vault; any other level with a Grant to hold anything; none with no such Grant.
+// TRIAL[machine-19]: the page caps the worlds, not the level ("A machine holds only the worlds its grant admits"), and the levels are no one order (machine-9): a full copy under a Grant on one world is every row of that world, yet this ceiling reads it as predicted (number 5); kept, since it sends less, never more.
+pub fn residence_ceiling(grants: &GrantPart, machine: &MachineId, now: Moment) -> Option<ResidenceLevel> {
+    if grant_reaches_vault(grants, machine, now) {
+        Some(ResidenceLevel::FullCopy)
+    } else if holds_somewhere(grants, machine, now) {
+        Some(ResidenceLevel::Predicted)
+    } else {
+        None
+    }
+}
+
+/// The pure check "this residence level is within what the machine's Grant admits" ("Grants cap
+/// every level", CROSS-ARCH-0024 `#my-network`, item 03). Which worlds the machine is then sent is
+/// Replica's (RP-6).
+pub fn residence_within_grant(level: ResidenceLevel, grants: &GrantPart, machine: &MachineId, now: Moment) -> Result<(), Refusal> {
+    match residence_ceiling(grants, machine, now) {
+        None => Err(Refusal::new(words::HOLDS_NOTHING, "the machine holds no standing Grant to hold anything")),
+        Some(ceiling) if level > ceiling => Err(Refusal::new(
+            words::GRANT_NOT_WHOLE_VAULT,
+            "a full copy needs a Grant on the whole vault; this machine's Grant reaches less",
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+/// The level in force: the Setting's value, capped by the Grant. A value that cannot be read reads
+/// as the strictest (SG-2).
+pub fn residence_in_force(value: &Value, grants: &GrantPart, machine: &MachineId, now: Moment) -> Option<ResidenceLevel> {
+    let set = ResidenceLevel::of_value(value).unwrap_or(ResidenceLevel::Thin);
+    residence_ceiling(grants, machine, now).map(|ceiling| set.min(ceiling))
+}
+
+/// What Replica needs to judge the hand-over of the home machine (step 3, 1.13): the pick, the act
+/// that made it, and what Machine knows of the machine. Whether it holds a full copy is Replica's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomeCandidate {
+    pub machine: MachineId,
+    pub picked_by: Option<ActId>,
+    /// In, with a class (not paired only, held, or two profiles at one revision).
+    pub trusted: bool,
+    /// Its Grant reaches the whole vault now.
+    pub grant_reaches_vault: bool,
+}
+
+/// The candidate for the home machine: the owner's pick, if one is made.
+pub fn home_candidate(part: &MachinePart, grants: &GrantPart, now: Moment) -> Option<HomeCandidate> {
+    let (machine, picked_by) = part.home_pick()?;
+    Some(HomeCandidate {
+        machine,
+        picked_by,
+        trusted: part.state(&machine) == MachineState::Answered,
+        grant_reaches_vault: grant_reaches_vault(grants, &machine, now),
+    })
+}

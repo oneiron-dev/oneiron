@@ -1,0 +1,302 @@
+//! The roster of a room (step 3, 1.1, rows 1 to 3; step 2, 3.12): its member list as the fold of
+//! its change log, the roles inside it, and the place its own rows are written at.
+//!
+//! A row body (table [`crate::TABLE_ROOM`]) and pure moves: each move takes the roster as it is
+//! and gives the roster after it plus the one line it adds. The Gate writes them.
+//! A project's home room is not kept here: its people are the project's, and the Gate hands
+//! Project's roster to the audience rule (step 2, 3.12).
+// OPEN[S1-Q1]: under B (all of talk in the core) this roster stays as it is; under A how talk behaves (mentions, hosts, claims) is the talk pack's, which asks for these moves.
+// CHOICE[C10]: Scope keeps room and private thread rosters; the four ways of recording who is in a place stay.
+
+use crate::log::{Change, ChangeLog, ChangeWhat, History, MemberFold};
+use crate::roles::{Power, RoomRoles};
+use crate::{Actor, ActorKind, Member, Place, Roster, Sight, level, words};
+use crate::{Moment, decode, encode};
+use core_fingerprint::Id;
+use core_register::{Life, Name, Refusal, Row};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The states of one person in one room (step 3, 1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomState {
+    /// Never added.
+    NotIn,
+    In,
+    /// Added once, then left or removed. What they wrote stays.
+    Out,
+}
+
+/// The moves of step 3's room rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomMove {
+    Add,
+    SetRole,
+    Leave,
+    Remove,
+}
+
+pub static ROOM_LIFE: Life<RoomState, RoomMove> = Life {
+    of: "Scope, step 3 1.1 (the room)",
+    rows: &[
+        Row { from: RoomState::NotIn, by: RoomMove::Add, to: RoomState::In, keeps: &["SP-2", "SP-4"] },
+        Row { from: RoomState::In, by: RoomMove::SetRole, to: RoomState::In, keeps: &["SP-2"] },
+        Row { from: RoomState::In, by: RoomMove::Leave, to: RoomState::Out, keeps: &["SP-3", "SP-4"] },
+        Row { from: RoomState::In, by: RoomMove::Remove, to: RoomState::Out, keeps: &["SP-3", "SP-4"] },
+        // TRIAL[scope-2]: the room's table has no move out of "out"; read as the thread's row says ("never added, or out"), so someone who left may be added again.
+        Row { from: RoomState::Out, by: RoomMove::Add, to: RoomState::In, keeps: &["SP-2", "SP-4"] },
+    ],
+};
+
+/// A roster after a move, and the one line the move added to its log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed<T> {
+    pub roster: T,
+    pub line: Change,
+}
+
+/// The stored roster of one room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoster {
+    room: Id,
+    /// The place the room's own rows are written at, given when the room is made.
+    // TRIAL[scope-1]: no axis of a place names a room; the room's place is handed in when it is made and must be no wider than the room.
+    place: Place,
+    roles: RoomRoles,
+    log: ChangeLog,
+}
+
+impl RoomRoster {
+    /// A new room: its maker is its first member, with the first role of `roles`, and sees its
+    /// whole history.
+    // TRIAL[scope-3]: step 3's table has no row for making a room; the maker's add is written as the first add, by the maker.
+    // OPEN[C-01]: when a project carries a default world, the world of a room's place comes from its project; until then the Gate hands the place in.
+    pub fn make(room: Id, place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        roles.check()?;
+        let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room) };
+        ROOM_LIFE.go(RoomState::NotIn, RoomMove::Add, RoomState::In)?;
+        let role = empty.roles.first().cloned();
+        let (log, line) = empty.log.write(at, maker.who, ChangeWhat::Add { who: maker.who, history: History::Full, role });
+        Ok(Changed { roster: RoomRoster { log, ..empty }, line })
+    }
+
+    pub fn room(&self) -> Id {
+        self.room
+    }
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+    pub fn roles(&self) -> &RoomRoles {
+        &self.roles
+    }
+    pub fn log(&self) -> &ChangeLog {
+        &self.log
+    }
+
+    fn fold(&self) -> BTreeMap<Id, MemberFold> {
+        self.log.fold(&|a, b| self.roles.stricter_role(a, b))
+    }
+
+    fn state_in(fold: &BTreeMap<Id, MemberFold>, who: &Id) -> RoomState {
+        match fold.get(who) {
+            None => RoomState::NotIn,
+            Some(f) if f.is_in => RoomState::In,
+            Some(f) if f.windows.is_empty() => RoomState::NotIn,
+            Some(_) => RoomState::Out,
+        }
+    }
+
+    pub fn state_of(&self, who: &Id) -> RoomState {
+        Self::state_in(&self.fold(), who)
+    }
+
+    /// The role of a member now.
+    pub fn role_of(&self, who: &Id) -> Option<Name> {
+        self.fold().get(who).filter(|f| f.is_in).and_then(|f| f.role.clone())
+    }
+
+    fn require_power(&self, fold: &BTreeMap<Id, MemberFold>, actor: &Actor, power: Power) -> Result<(), Refusal> {
+        let Some(f) = fold.get(&actor.who).filter(|f| f.is_in) else {
+            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {}", actor.who, self.room)));
+        };
+        if !self.roles.allows(f.role.as_ref(), power) {
+            return Err(Refusal::new(
+                words::ROLE_LACKS_POWER,
+                format!("the role of {} in the room {} does not allow {power:?}", actor.who, self.room),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Adds `who`, by a member whose role allows it. An agent is added by a mention or by a task
+    /// given to it there; it never joins on its own (ARCH-0006a `#rooms-threads`, item 6). Naming a
+    /// role other than the one given on add needs the power to set roles.
+    pub fn add(&self, actor: &Actor, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        if actor.who == who && actor.kind == ActorKind::Agent {
+            return Err(Refusal::new(words::AGENT_NEVER_JOINS_ALONE, format!("the agent {who} may not add itself to the room {}", self.room)));
+        }
+        let fold = self.fold();
+        self.require_power(&fold, actor, Power::Add)?;
+        let role = role.unwrap_or_else(|| self.roles.on_add().clone());
+        if self.roles.get(&role).is_none() {
+            return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
+        }
+        if &role != self.roles.on_add() {
+            self.require_power(&fold, actor, Power::SetRole)?;
+        }
+        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)?;
+        Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: Some(role) }))
+    }
+
+    /// Sets the role of a member, by a member whose role allows it.
+    pub fn set_role(&self, actor: &Actor, who: Id, role: Name, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        let fold = self.fold();
+        self.require_power(&fold, actor, Power::SetRole)?;
+        if self.roles.get(&role).is_none() {
+            return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
+        }
+        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::SetRole, RoomState::In)?;
+        Ok(self.with(at, actor.who, ChangeWhat::SetRole { who, role }))
+    }
+
+    /// The member leaves. What they wrote stays.
+    pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        ROOM_LIFE.go(self.state_of(&actor.who), RoomMove::Leave, RoomState::Out)?;
+        Ok(self.with(at, actor.who, ChangeWhat::Leave { who: actor.who }))
+    }
+
+    /// Removes a member, by a member whose role allows it. From `at` on the removed member is
+    /// shown nothing written there (SP-3).
+    pub fn remove(&self, actor: &Actor, who: Id, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        let fold = self.fold();
+        self.require_power(&fold, actor, Power::Remove)?;
+        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)?;
+        Ok(self.with(at, actor.who, ChangeWhat::Remove { who }))
+    }
+
+    fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<RoomRoster> {
+        let (log, line) = self.log.write(at, by, what);
+        Changed { roster: RoomRoster { log, ..self.clone() }, line }
+    }
+
+    /// Who is in the room now, each with the window of their membership and their role: the value
+    /// the audience rule and Check-in's ladder are handed (step 2, 4.1).
+    pub fn roster(&self) -> Roster {
+        let members = self
+            .fold()
+            .into_values()
+            .filter(|f| f.is_in)
+            .map(|f| Member { who: f.who, window: f.current.unwrap_or_default(), role: f.role })
+            .collect();
+        Roster { of: self.room, members }
+    }
+
+    /// What membership lets `who` see: the room's place, in each window of their membership,
+    /// ended ones too (SP-3: what was written before a removal stays readable, nothing after it).
+    /// The Gate adds these to the reader's scope value. Nothing outside the room's place (SP-2).
+    pub fn sights_of(&self, who: &Id) -> Vec<Sight> {
+        self.fold()
+            .get(who)
+            .map(|f| f.windows.iter().map(|w| Sight { place: self.place, window: *w, floor: level::RESTRICTED }).collect())
+            .unwrap_or_default()
+    }
+
+    /// The merge of two machines' copies of one room's roster (SP-4).
+    pub fn merge(&self, other: &RoomRoster) -> Result<RoomRoster, Refusal> {
+        if self.room != other.room || self.place != other.place || self.roles != other.roles {
+            return Err(Refusal::new(words::OTHER_ROSTER, format!("two copies of the room {} differ in more than their logs", self.room)));
+        }
+        Ok(RoomRoster { log: self.log.merge(&other.log)?, ..self.clone() })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// Reads a stored roster and checks its log.
+    pub fn from_bytes(bytes: &[u8]) -> Result<RoomRoster, Refusal> {
+        let r: RoomRoster = decode(bytes, "a room's roster")?;
+        r.roles.check()?;
+        r.log.check()?;
+        if r.log.of() != r.room {
+            return Err(Refusal::new(words::OTHER_ROSTER, "a room's roster holds the log of another roster"));
+        }
+        Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roles::{ADMIN, MEMBER, OWNER};
+    use crate::{Axis, Window};
+    use core_fingerprint::Purpose;
+    use core_register::WORD_NO_SUCH_MOVE;
+
+    const P: Purpose = Purpose::new("test.scope.room");
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+    fn human(s: &str) -> Actor {
+        Actor { who: id(s), kind: ActorKind::Human }
+    }
+    fn agent(s: &str) -> Actor {
+        Actor { who: id(s), kind: ActorKind::Agent }
+    }
+    fn room() -> RoomRoster {
+        let place = Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) };
+        RoomRoster::make(id("room"), place, RoomRoles::shipped(), &human("ann"), Moment(1)).unwrap().roster
+    }
+
+    #[test]
+    fn the_room_table_has_no_fault() {
+        assert!(ROOM_LIFE.faults(crate::INVARIANTS).is_empty());
+        assert!(ROOM_LIFE.allows(RoomState::Out, RoomMove::Add));
+        assert!(!ROOM_LIFE.allows(RoomState::NotIn, RoomMove::Remove));
+    }
+
+    #[test]
+    fn members_move_as_their_role_allows() {
+        let r = room();
+        assert_eq!(r.role_of(&id("ann")), Some(OWNER));
+        let r = r.add(&human("ann"), id("bob"), History::FromNow, None, Moment(5)).unwrap().roster;
+        assert_eq!(r.role_of(&id("bob")), Some(MEMBER));
+        // A member may add; a member may not remove nor give a role.
+        let r = r.add(&human("bob"), id("cat"), History::Full, None, Moment(6)).unwrap().roster;
+        assert_eq!(r.remove(&human("bob"), id("cat"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.add(&human("bob"), id("dan"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.set_role(&human("bob"), id("cat"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        // Someone outside the room has no role at all.
+        assert_eq!(r.add(&human("eve"), id("fay"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
+        // The owner sets roles; an undeclared role is refused.
+        let r = r.set_role(&human("ann"), id("bob"), ADMIN, Moment(8)).unwrap().roster;
+        assert_eq!(r.role_of(&id("bob")), Some(ADMIN));
+        assert_eq!(r.set_role(&human("ann"), id("bob"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
+        let r = r.remove(&human("bob"), id("cat"), Moment(9)).unwrap().roster;
+        assert_eq!(r.state_of(&id("cat")), RoomState::Out);
+        // A move that is not a row of the table is refused by the table.
+        assert_eq!(r.remove(&human("ann"), id("cat"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.add(&human("ann"), id("bob"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        let r = r.leave(&human("bob"), Moment(11)).unwrap().roster;
+        assert_eq!(r.state_of(&id("bob")), RoomState::Out);
+        assert_eq!(r.leave(&human("bob"), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        // Someone who left may be added again.
+        let r = r.add(&human("ann"), id("bob"), History::FromNow, None, Moment(13)).unwrap().roster;
+        assert_eq!(r.state_of(&id("bob")), RoomState::In);
+        let names: Vec<Id> = r.roster().members.iter().map(|m| m.who).collect();
+        assert!(names.contains(&id("ann")) && names.contains(&id("bob")) && !names.contains(&id("cat")));
+        assert_eq!(RoomRoster::from_bytes(&r.to_bytes()).unwrap(), r);
+        assert_eq!(RoomRoster::from_bytes(b"not a roster").unwrap_err().word, words::ROW_UNREADABLE);
+    }
+
+    #[test]
+    fn an_agent_never_joins_a_room_on_its_own() {
+        let r = room();
+        let err = r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2)).unwrap_err();
+        assert_eq!(err.word, words::AGENT_NEVER_JOINS_ALONE);
+        // A member adds it (by a mention or a task given there).
+        let r = r.add(&human("ann"), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
+        assert_eq!(r.state_of(&id("helper")), RoomState::In);
+        assert_eq!(r.roster().member(&id("helper")).unwrap().window, Window { from: Some(Moment(3)), until: None });
+    }
+}

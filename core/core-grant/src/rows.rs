@@ -1,0 +1,200 @@
+//! Grant's rows. In a rooted vault a stored Grant row is a VIEW of the part: what proves standing
+//! is the signed act (DESIGN.md 3.6; GR-1). The Gate rewrites the rows from the part in the commit
+//! that folds the act (VA-10). With no root yet (step 2, 4.5 start C) the rows of this one machine
+//! are the state, and [`part_from_rows`] makes the part from them (VA-12).
+
+use crate::fold::{self, Decided, DefaultLine, FirstGrants, GrantPart, History};
+use crate::pass::{Pass, PassState};
+use crate::types::*;
+use crate::words;
+use core_fingerprint::Id;
+use core_people::{PeoplePart, PersonId};
+use core_register::{Name, Refusal};
+use core_scope::{Moment, ParentChain, Place};
+use core_setting::Value;
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const TABLE_GRANT: Name = Name::new("grant.grant");
+pub const KIND_GRANT: Name = Name::new("grant.grant");
+pub const TABLE_PASS: Name = Name::new("grant.pass");
+pub const KIND_PASS: Name = Name::new("grant.pass");
+/// The guest namespace: pacts with another vault and their guest Grants. The vault's roster never
+/// reads this table.
+pub const TABLE_GUEST: Name = Name::new("grant.guest");
+pub const KIND_GUEST: Name = Name::new("grant.guest");
+
+/// The body of a row of [`TABLE_GRANT`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantRow {
+    Vault { grant: Grant, state: GrantState },
+    OwnData { grant: OwnDataGrant, state: GrantState },
+}
+
+/// The place a row of this reach sits at. A row of the whole vault sits at the place the Gate
+/// names for the vault's own rows (see `NOTES.md`, grant-2).
+pub fn place_of(reach: &Reach, vault_place: &Place) -> Place {
+    match reach {
+        Reach::Vault => *vault_place,
+        Reach::At(p) => *p,
+    }
+}
+
+fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft> {
+    let mut out = BTreeMap::new();
+    let mut add = |draft: Draft| {
+        out.insert(draft.key.clone(), draft);
+    };
+    for e in part.grants.values() {
+        let key = RowKey::by_id(TABLE_GRANT, e.grant.id.0);
+        let body = GrantRow::Vault { grant: e.grant.clone(), state: e.state };
+        add(Draft::of(key, KIND_GRANT, place_of(&e.grant.reach, vault_place), &body));
+    }
+    for (g, state) in part.own_data.values() {
+        let key = RowKey::by_id(TABLE_GRANT, g.id.0);
+        add(Draft::of(key, KIND_GRANT, place_of(&g.reach, vault_place), &GrantRow::OwnData { grant: g.clone(), state: *state }));
+    }
+    for pass in part.passes.values() {
+        add(Draft::of(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
+    }
+    for pact in part.pacts.values() {
+        add(Draft::of(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
+    }
+    out
+}
+
+fn pass_rank(state: PassState) -> u8 {
+    match state {
+        PassState::None => 0,
+        PassState::Live => 1,
+        PassState::Bound => 2,
+        PassState::Spent | PassState::TakenBack | PassState::Ended => 3,
+    }
+}
+
+/// The batch that rewrites Grant's rows from the part: a row is put where it differs, each put
+/// expects the row exactly as this view saw it. A row the part does not hold is left as it is: a
+/// row gives nothing by itself (GR-1), and one that arrived before its act stays inert. A pass row
+/// further along its life than the part is never written back (OP-2).
+pub fn rewrite_rows(view: &dyn View, part: &GrantPart, vault_place: &Place) -> Batch {
+    let mut batch = Batch::new();
+    for (key, draft) in wanted_rows(part, vault_place) {
+        match view.get(&key) {
+            None => batch = batch.expect(key, Expected::Absent).put(draft),
+            Some(row) if row.kind == draft.kind && row.place == draft.place && row.body == draft.body => {}
+            Some(row) => {
+                if key.table == TABLE_PASS
+                    && let (Some(old), Ok(new)) = (row.read::<Pass>(), postcard::from_bytes::<Pass>(&draft.body))
+                    && pass_rank(old.state) >= pass_rank(new.state)
+                {
+                    continue;
+                }
+                batch = batch.expect(key, Expected::Version(row.version())).put(draft);
+            }
+        }
+    }
+    batch
+}
+
+/// [`rewrite_rows`], and the deletes: every row of [`TABLE_GRANT`] the part does not hold goes,
+/// each delete expecting the row as this view saw it (gate-j3-7: "the rooting now deletes the first
+/// commit's Grant rows that the fold does not hold"; VA-12: from the rooting on every part is the
+/// log's). In a rooted vault `grant.grant` is a view of the fold made on each machine (it stays on
+/// one machine, [`crate::kinds`]), so a row the part does not hold is stale, never early. Rows of
+/// [`TABLE_PASS`] and [`TABLE_GUEST`] travel and may run ahead of their act: they are not deleted.
+pub fn rewrite_rows_with_deletes(view: &dyn View, part: &GrantPart, vault_place: &Place) -> Batch {
+    let wanted: BTreeSet<RowKey> = wanted_rows(part, vault_place).into_keys().collect();
+    let mut batch = rewrite_rows(view, part, vault_place);
+    for (key, row) in view.scan(&TABLE_GRANT, b"") {
+        let key = RowKey::new(TABLE_GRANT, key);
+        if !wanted.contains(&key) {
+            batch = batch.expect(key.clone(), Expected::Version(row.version())).delete(key);
+        }
+    }
+    batch
+}
+
+/// With no root: the part made from this one machine's rows. Rows that cannot be read give
+/// nothing and are named, so the Gate can say so.
+pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
+    let mut part = GrantPart::default();
+    let mut unreadable = Vec::new();
+    for (key, row) in view.scan(&TABLE_GRANT, b"") {
+        match row.read::<GrantRow>() {
+            Some(GrantRow::Vault { grant, state }) => part.insert(grant, state, None),
+            Some(GrantRow::OwnData { grant, state }) => {
+                part.own_data.insert(grant.id, (grant, state));
+            }
+            None => unreadable.push(RowKey::new(TABLE_GRANT, key)),
+        }
+    }
+    for (key, row) in view.scan(&TABLE_PASS, b"") {
+        match row.read::<Pass>() {
+            Some(pass) => {
+                part.passes.insert(pass.id, pass);
+            }
+            None => unreadable.push(RowKey::new(TABLE_PASS, key)),
+        }
+    }
+    for (key, row) in view.scan(&TABLE_GUEST, b"") {
+        match row.read::<Pact>() {
+            Some(pact) => {
+                part.pacts.insert(pact.id, pact);
+            }
+            None => unreadable.push(RowKey::new(TABLE_GUEST, key)),
+        }
+    }
+    part.first_done = !part.grants.is_empty();
+    (part, unreadable)
+}
+
+/// The first commit's Grants (step 2, 4.5): the first person is Owner of the vault, and the
+/// engine's default Grants are given by the build. Written as rows, each expected absent. A rooting
+/// later signs the same payload as one act of kind [`fold::act_kinds::FIRST_GRANTS`].
+pub fn first_commit(
+    first_person: PersonId,
+    defaults: Vec<DefaultLine>,
+    build_table: [u8; 32],
+    vault_place: &Place,
+    receipt: Id,
+    people: &PeoplePart,
+) -> Result<(GrantPart, Batch), Refusal> {
+    let payload = fold::payload(&FirstGrants { first_person, defaults, build_table });
+    let mut part = GrantPart::default();
+    let d = Decided { signer: Some(first_person), unsigned: None, seed: receipt, act_id: None, at: Moment(0), history: History::Linear };
+    fold::apply(&mut part, &fold::act_kinds::FIRST_GRANTS, &payload, &d, people, &Value::Map(BTreeMap::new()), &ParentChain::default())?;
+    let mut batch = Batch::new();
+    for (key, draft) in wanted_rows(&part, vault_place) {
+        batch = batch.expect(key, Expected::Absent).put(draft);
+    }
+    Ok((part, batch))
+}
+
+/// With no root: one of Grant's acts, applied by the same rule as [`fold::fold_act`], on this one
+/// machine. `by` is the caller the Gate proved; `receipt` is the act's receipt id. Gives the new
+/// part and the batch of rows. A pass moves by its own row functions ([`crate::pass`]).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_on_one_machine(
+    view: &dyn View,
+    part: &GrantPart,
+    by: Option<PersonId>,
+    kind: &Name,
+    payload: &[u8],
+    receipt: Id,
+    at: Moment,
+    people: &PeoplePart,
+    role_table: &Value,
+    parents: &ParentChain,
+    vault_place: &Place,
+) -> Result<(GrantPart, Batch), Refusal> {
+    use fold::act_kinds as k;
+    if [k::PASS_MAKE, k::PASS_BIND, k::PASS_SPEND, k::PASS_TAKE_BACK, k::PASS_END, k::PASS_MAKE_FOR_ASK].contains(kind) {
+        return Err(Refusal::new(words::PASS_MOVES_BY_ROWS, "on one machine a pass is a row and moves by the pass's own row moves"));
+    }
+    let d = Decided { signer: by.filter(|p| people.is_in(p)), unsigned: None, seed: receipt, act_id: None, at, history: History::Linear };
+    let mut next = part.clone();
+    fold::apply(&mut next, kind, payload, &d, people, role_table, parents)?;
+    let batch = rewrite_rows(view, &next, vault_place);
+    Ok((next, batch))
+}

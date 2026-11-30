@@ -1,0 +1,423 @@
+//! G5: the commit door (DESIGN.md 3.10, "what ties one allowed effect to its proof in one
+//! commit"; 4.4; 4.7; step 2, 4.4, the last step of `call`; step 3, 1.17 GA-1, GA-3, GA-6 and
+//! 1.3 ST-2, ST-3).
+//!
+//! The ONLY module that names `WriteHandle`. One commit holds, in this order of its ops: the clears
+//! of the markers the plan took (ST-3), the rows that arrived already stamped (Replica's
+//! `Taken::carried`), then everything stamped with this act: the log rows and views of the plan's
+//! signed acts (folded as ONE run with `fold::fold_run`, each act on the state the ones before it
+//! leave), the plan's batch, what a changed Setting key's hook owes, the key of the call (GA-3),
+//! and the receipt (GA-1). It is applied with ONE `apply_proved`; only after it landed does the
+//! live folded state move.
+//!
+//! A signed act made on this machine that the fold does not count refuses the whole plan with the
+//! rule's own word (nothing lands, not even a receipt); an act that ARRIVED (a plan whose end is
+//! `Received`) is landed with whatever verdict the fold gives it, held aside included (RP-5).
+//!
+//! SEAM (keep the signatures): [`Writer`], [`commit`].
+//!
+//! For the builders of `open`, `call`, `tick` and `receive` (all `pub(crate)` unless said):
+//! - [`commit`]`(gate, plan)`: the stamp's moment from the clock port; `gate.no_clock` without one.
+//! - [`commit_at`]`(gate, plan, times)`: the same, with the two clocks handed in.
+//! - [`commit_call`]`(gate, plan, request)`, [`commit_call_at`]`(gate, plan, times, request)`: the
+//!   same, and the key of the call is written from `request` ([`request_digest`]).
+//! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
+//!   each of `plan.acts` is given back (`receive`);
+//! - [`verdict_word`]`(step)`: the word a fold step's verdict row carries when the act did not count.
+//! - [`receipt_only`]`(plan, word)`: the plan of the second, small commit after a stale refusal (GA-6).
+//! - [`check_batch`]`(owner, verb, batch, tables)`: the checks of a body's batch, run before the plan.
+//! - [`find_call`], [`same_request`], [`request_digest`], [`KeptCall`]: the key of a call (GA-3).
+//! - [`hook_rows`]`(view, tables, batch, now)`: what a changed key's hook owes. The commit joins it
+//!   itself for every change it applies; a maker calls it only to see it, never joins it again.
+//! - [`read_receipt`], [`receipt_key`]: a receipt as stored.
+//! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
+//!   writes, through the one handle.
+//! - [`Writer::new`], [`Writer::last_proof`] (`pub`): the proof of the last commit (Secret's
+//!   `hand_over`, SE-7).
+
+// The entries that call this door (`open`, `call`, `tick`, `receive`) are built in the next wave.
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
+mod call_key;
+mod check;
+mod hook;
+mod receipt;
+#[cfg(test)]
+mod tests;
+
+pub use call_key::KeptCall;
+pub(crate) use call_key::{find_call, request_digest, same_request};
+#[allow(unused_imports)]
+pub(crate) use check::check_batch;
+pub(crate) use check::check_side_rows_over;
+pub(crate) use hook::hook_rows;
+pub use receipt::{read_receipt, receipt_key};
+
+use crate::fold::{FoldOutcome, FoldStep};
+use crate::life::{ActMove, ActState, GATE_LIFE};
+use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEnd, Times};
+use crate::Gate;
+use core_fingerprint::Id;
+use core_register::{Name, Refusal, Register};
+use core_store::{BlobHash, Change, Committed, Compacted, Expectation, Expected, KindDecl, Op, ProofOfCommit, Stamp, View};
+use core_vault::SignedAct;
+
+/// The words this module adds to the Gate's (`crate::words` joins them at the merge).
+pub mod words {
+    use core_register::Name;
+    /// `commit` was called on a Gate with no clock port: the stamp's moment must be read inside
+    /// the write (DESIGN.md 3.10, "two clocks"); the caller hands it in through `commit_at`.
+    pub const NO_CLOCK: Name = Name::new("gate.no_clock");
+    /// A refusal's or a drop's plan carries a signed act, an arriving row or an answer to keep:
+    /// a refusal and a drop change nothing the act asked for (GA-1).
+    pub const REFUSAL_WITH_EFFECT: Name = Name::new("gate.refusal_with_effect");
+    /// A put names a kind that no declaration in force declares.
+    pub const KIND_NOT_DECLARED: Name = Name::new("gate.kind_not_declared");
+    /// A row of Memory's names a writer that is not the act's proved actor (memory-1).
+    pub const WRITER_MISMATCH: Name = Name::new("gate.writer_mismatch");
+    /// The call id was applied already with this request: its first answer stands (GA-3).
+    pub const ALREADY_APPLIED: Name = Name::new("gate.already_applied");
+    /// A signed act this machine made waits for a parent or a signer, or its frame set it aside,
+    /// so it does not count, and its rule gave no word of its own: nothing of the plan lands.
+    pub const ACT_NOT_COUNTED: Name = Name::new("gate.act_not_counted");
+
+    pub fn words() -> Vec<Name> {
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED]
+    }
+}
+
+/// The purposes this module makes ids under (for the check that no purpose is declared twice).
+pub fn purposes() -> Vec<core_fingerprint::Purpose> {
+    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE]
+}
+
+/// The holder of the Store's one write handle, and the proof of the last commit it applied.
+// TRIAL[gate-g5-14]: the proof is kept in a private field beside `handle`, so `Writer { handle }` no longer builds; `open` uses `Writer::new`.
+pub struct Writer {
+    pub(crate) handle: core_store::WriteHandle,
+    /// `ProofOfCommit` is not `Clone` and `CommitDone` is fixed, so the proof stays here until the
+    /// next commit replaces it.
+    last: Option<ProofOfCommit>,
+}
+
+impl Writer {
+    pub fn new(handle: core_store::WriteHandle) -> Writer {
+        Writer { handle, last: None }
+    }
+
+    /// The proof of the last commit this writer applied (SE-7: Secret hands over a lent value only
+    /// against the proof of the commit that put its lend row). `None` before the first commit.
+    pub fn last_proof(&self) -> Option<&ProofOfCommit> {
+        self.last.as_ref()
+    }
+}
+
+/// Applies a plan, the stamp's moment read from the clock port here, inside the write (DESIGN.md
+/// 3.10, "a row's stamp from the recording clock read inside the write"). Writes no key of the
+/// call: the plan of `call` goes through [`commit_call`].
+pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Refusal> {
+    let times = read_clock(gate)?;
+    land(gate, plan, times, None)
+}
+
+/// Applies a plan with the two clocks handed in (a test; a host with no clock port that read its
+/// clock just before).
+pub(crate) fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
+    land(gate, plan, times, None)
+}
+
+/// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request
+/// as the host sent it): GA-3.
+// TRIAL[gate-g5-10]: CommitPlan holds no input, so the request's digest that GA-3 keeps is handed in beside the plan.
+pub(crate) fn commit_call(gate: &mut Gate, plan: CommitPlan, request: Id) -> Result<CommitDone, Refusal> {
+    let times = read_clock(gate)?;
+    land(gate, plan, times, Some(request))
+}
+
+/// [`commit_at`], and the key of the call is written for `request`.
+pub(crate) fn commit_call_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Id) -> Result<CommitDone, Refusal> {
+    land(gate, plan, times, Some(request))
+}
+
+/// [`commit_at`], and the fold's outcome of each act of `plan.acts`, in order (`receive`: an act
+/// that arrived may be held aside or count for nothing and still lands).
+pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
+    land_with_outcomes(gate, plan, times, None)
+}
+
+/// The word the verdict row of `step` carries, when the fold did not count its act
+/// (TRIAL[gate-g4-4]: `FoldStep` carries no word of its own).
+pub(crate) fn verdict_word(step: &FoldStep) -> Option<Name> {
+    step.batch.wants.iter().find_map(|w| match w {
+        core_store::Want::Put(d) if d.key.table == core_vault::log::TABLE_VERDICT => {
+            match postcard::from_bytes::<core_vault::log::Verdict>(&d.body).ok()? {
+                core_vault::log::Verdict::CountsForNothing(word) => Some(word),
+                core_vault::log::Verdict::Counted => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// The refusal of a plan whose act number `n` (of `of`), made on this machine, did not count.
+fn not_counted(step: &FoldStep, act: &SignedAct, n: usize, of: usize) -> Refusal {
+    let why = format!("the signed act {} of {of} ({}) does not count in the fold ({:?}); nothing of the plan lands", n + 1, act.body.kind, step.outcome);
+    Refusal::new(verdict_word(step).unwrap_or(words::ACT_NOT_COUNTED), why)
+}
+
+/// True for the first commit of a copy that joins a vault made elsewhere: its store row and
+/// nothing else (step 2, 4.5 "A machine that joins later", step 2). It holds no vault yet, so GA-1
+/// ("no change to the vault without its receipt") asks no receipt of it, and Replica's restore
+/// into an empty place needs a store that holds `store.copy` rows only.
+// TRIAL[gate-j3-3]: G6 wrote a receipt with the joining copy's first commit (gate-g6-6) and Replica's restore then refused the store as not empty; the door writes none for it (the receipt is given back to the caller, not stored).
+fn is_joining_first_commit(plan: &CommitPlan) -> bool {
+    matches!(plan.header.origin, Origin::FirstCommit)
+        && plan.end == ReceiptEnd::FirstCommit
+        && plan.acts.is_empty()
+        && plan.arrived.is_empty()
+        && plan.clear.is_empty()
+        && !plan.batch.wants.is_empty()
+        && plan.batch.wants.iter().all(|w| matches!(w, core_store::Want::Put(d) if d.key.table == core_store::TABLE_COPY))
+}
+
+// TRIAL[gate-g5-15]: CommitPlan holds no moment, so with no clock port `commit` has none to stamp with and refuses.
+fn read_clock(gate: &Gate) -> Result<Times, Refusal> {
+    match &gate.ports.clock {
+        Some(clock) => Ok(clock.now()),
+        None => Err(Refusal::new(words::NO_CLOCK, "the Gate has no clock port; hand the moment in with commit_at")),
+    }
+}
+
+/// The plan of the receipt-only commit that follows a refused plan: the same header, the end
+/// "refused" with `word`, and nothing else. After a stale apply (GA-6) nothing of the first plan
+/// landed, not even its receipt of "applied"; this second commit leaves the refusal's receipt.
+/// The markers the first plan took are not cleared: their work is not done (ST-3), so `tick`
+/// takes them again. A refusal is not kept as the act's answer.
+// CHOICE[C33]: a batch based on an old state is refused with a receipt of its own, in a second commit.
+pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, Refusal> {
+    if word == crate::words::STALE {
+        GATE_LIFE.go(ActState::Stale, ActMove::RefuseStale, ActState::Refused)?;
+    }
+    Ok(CommitPlan {
+        header: plan.header.clone(),
+        end: ReceiptEnd::Refused,
+        word: Some(word),
+        batch: core_store::Batch::new(),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    })
+}
+
+/// The one function in the crate that applies a change of rows (steps a to h of the brief).
+fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, request).map(|(done, _)| done)
+}
+
+fn land_with_outcomes(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    request: Option<Id>,
+) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
+    // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
+    let before = gate.store.snapshot();
+    if gate.folded.store_seq != before.seq() {
+        return Err(Refusal::new(crate::words::STALE, "the folded state is behind the store; fold before a commit"));
+    }
+    let closing = matches!(plan.end, ReceiptEnd::Refused | ReceiptEnd::Dropped);
+    let with_receipt = !is_joining_first_commit(&plan);
+    // TRIAL[gate-g5-11]: one Batch holds the body's rows and the Gate's own alike, so "nothing of the act's batch" on a refusal rests on the plan's maker; the door checks the rest.
+    if closing && (!plan.acts.is_empty() || !plan.arrived.is_empty() || plan.keep_answer.is_some()) {
+        return Err(Refusal::new(
+            words::REFUSAL_WITH_EFFECT,
+            "a refusal or a drop carries no signed act, no arriving row and no answer to keep",
+        ));
+    }
+
+    // a. The stamp. The Gate is the one writer and holds `&mut Gate`, so the next commit's number
+    // is known before the commit; the receipt's id is made from it.
+    let seq = before.seq() + 1;
+    let receipt_id = receipt::receipt_id(&plan.header.call, plan.end, seq);
+    let stamp = Stamp { who: plan.header.actor.id, when: times.recording, basis: receipt_id.0, machine: gate.machine };
+
+    // c. The signed acts, folded as ONE run in the plan's order: each on the log and the state the
+    // ones before it leave (G4's overlay), so a chain made in one commit counts whole (g5-1, g6-14).
+    let arrived_acts = plan.end == ReceiptEnd::Received;
+    let mut folded = gate.folded.clone();
+    let mut batch = core_store::Batch::new();
+    let mut appended = Vec::new();
+    let mut outcomes = Vec::with_capacity(plan.acts.len());
+    if !plan.acts.is_empty() {
+        let read = ReadState {
+            snapshot: before.clone(),
+            folded: gate.folded.clone(),
+            tables: gate.tables.clone(),
+            verbs: gate.verbs.clone(),
+            copy: gate.copy,
+            machine: gate.machine,
+            times,
+        };
+        let steps = crate::fold::fold_run(&read, &plan.acts)?;
+        if !arrived_acts {
+            // An act made here that does not count refuses the plan with the rule's own word: it
+            // would land "applied" while the log says it counts for nothing (NOTES-G6-CALL, 7).
+            let of = steps.len();
+            if let Some((n, (step, act))) = steps
+                .iter()
+                .zip(&plan.acts)
+                .enumerate()
+                .find(|(_, (s, _))| !matches!(s.outcome, FoldOutcome::Counted | FoldOutcome::Known))
+            {
+                return Err(not_counted(step, act, n, of));
+            }
+        }
+        if let Some(last) = steps.last() {
+            folded = last.next.clone();
+        }
+        // CHOICE[C25]: VA-3 is the commit's check of a change made on this machine, never of an act that arrived.
+        if !arrived_acts {
+            crate::fold::check_ways_remain(&gate.folded, &folded)?;
+        }
+        for (step, act) in steps.into_iter().zip(&plan.acts) {
+            outcomes.push(step.outcome);
+            if step.outcome != FoldOutcome::Known {
+                appended.push(act.id());
+            }
+            batch = batch.and(step.batch);
+        }
+    }
+    // The plan's own batch after the fold's rows: what it writes is made on the state the acts
+    // leave (the rooting's seal of a project over the fold's views of it), and every expectation is
+    // checked against the store before the commit whatever the order of the ops.
+    let mut batch = batch.and(plan.batch);
+
+    // GA-2, the part this door can carry: the Grants the act runs under still stand in the folded
+    // state as this commit leaves it (a take-back folded since the call, or in this very plan).
+    // The rest of the judgement (role table, Settings, lifetimes) is `call.rs`'s, again, just before.
+    if matches!(plan.end, ReceiptEnd::Applied | ReceiptEnd::IntentWritten) {
+        power_still_stands(&folded, &plan.header.under)?;
+    }
+
+    // b. The check of a row's writer against the stamp (memory-1); the checks of a body's tables
+    // ran before the plan was made (`check_batch`).
+    check::check_writers(&before, &batch, &stamp.who)?;
+
+    // f. What a changed key's hook owes: for the batch, the fold's views and the arriving rows.
+    let owed = hook::owed(&before, &gate.tables, &batch, &plan.arrived, times.recording)?;
+    batch = batch.and(owed);
+
+    // e. The key of the call.
+    if let Some(request) = request {
+        let keep = plan.keep_answer.clone();
+        batch = batch.and(call_key::rows(&before, &plan.header, plan.end, request, receipt_id, seq, keep)?);
+    }
+
+    // g. The clears first (a clear is checked against the moment being built: store's notes), then
+    // the arriving rows with their own stamps, then this act's rows under its stamp.
+    let mut ops: Vec<Op> = plan
+        .clear
+        .iter()
+        .map(|m| Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token })
+        .collect();
+    ops.extend(plan.arrived);
+    let stamped = Change::from_batch(batch, &stamp);
+    ops.extend(stamped.ops);
+    let mut expects = stamped.expects;
+
+    // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content.
+    let receipt = Receipt {
+        id: receipt_id,
+        call: plan.header.call,
+        verb: plan.header.verb.clone(),
+        actor: plan.header.actor,
+        for_whom: plan.header.for_whom,
+        place: plan.header.place,
+        at: times.recording,
+        machine: gate.machine,
+        under: plan.header.under.clone(),
+        end: plan.end,
+        word: plan.word.clone(),
+        changed: receipt::changed_keys(&before, &ops),
+        acts: appended,
+        outer: match &plan.header.origin {
+            Origin::Nested { outer, .. } => Some(*outer),
+            _ => None,
+        },
+    };
+    if with_receipt {
+        let (key, row) = receipt::row(&receipt, &stamp);
+        expects.push(Expectation { key: key.clone(), is: Expected::Absent });
+        ops.push(Op::Put { key, row });
+    }
+
+    let change = Change { expects, ops };
+    match gate.writer.handle.apply_proved(change) {
+        Ok(proof) => {
+            // h. Only now does the live folded state move.
+            folded.store_seq = proof.seq();
+            gate.folded = folded;
+            let committed = proof.committed();
+            gate.writer.last = Some(proof);
+            Ok((CommitDone { committed, receipt }, outcomes))
+        }
+        Err(refusal) if refusal.word == core_store::words::STALE => {
+            if plan.end == ReceiptEnd::Applied {
+                // The row "go, apply the body's batch: stale" of step 3, 1.17.
+                GATE_LIFE.go(ActState::Go, ActMove::ApplyBatch, ActState::Stale)?;
+            }
+            Err(Refusal::new(crate::words::STALE, refusal.why))
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A
+/// Grant it does not know (start C, a pass) is the judgement's to have found; the door cannot tell more.
+// TRIAL[gate-g5-8]: GA-2 says the power is looked up again inside the commit; the Store's door takes a finished change and judges nothing, so only this check and row pins can be inside it.
+fn power_still_stands(folded: &crate::folded::Folded, under: &[Id]) -> Result<(), Refusal> {
+    use core_grant::{GrantId, GrantState};
+    for id in under {
+        let grant = GrantId(*id);
+        let state = folded.grant.grant(&grant).map(|(_, s)| s).or_else(|| folded.grant.own_data_grant(&grant).map(|(_, s)| s));
+        if state == Some(GrantState::Ended) {
+            return Err(Refusal::new(crate::words::POWER_ENDED, "a Grant the act runs under has ended"));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Store's other writes, through the one handle (rule 1 of ARCHITECTURE-GATE.md)
+// ---------------------------------------------------------------------------------------------
+
+/// Hands the Store the table of kinds (ST-7), at `open` and after an install. A table that differs
+/// is a commit of its own with no row of the vault in it, so the folded state, if it was current,
+/// is current at the new number too.
+pub(crate) fn set_kinds(gate: &mut Gate, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
+    let was_current = gate.folded.store_seq == gate.store.snapshot().seq();
+    let committed = gate.writer.handle.set_kinds(kinds)?;
+    if was_current {
+        gate.folded.store_seq = committed.seq;
+    }
+    Ok(committed)
+}
+
+/// Drops the feed no reader needs any more (ST-8), at `tick`; `retention` is `feeds.retention`.
+pub(crate) fn prune_feed(gate: &mut Gate, now: core_scope::Moment, retention: u64) -> Result<u64, Refusal> {
+    gate.writer.handle.prune_feed(now, retention)
+}
+
+/// Compacts the log when it holds more than `limit` bytes (store's notes, second pass), at `tick`.
+pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<Compacted>, Refusal> {
+    gate.writer.handle.compact_when_larger(limit)
+}
+
+/// Keeps large bytes beside the rows before the commit that uses them. A batch cannot say that a
+/// row uses them (store-10), so the plan's maker puts `Op::UseBlob` / `Op::DropBlob` in
+/// `plan.arrived`, the one field of ops that are applied as they are.
+// TRIAL[gate-g5-2]: CommitPlan has no field for UseBlob/DropBlob; they ride in `arrived`, which the receipt lists as changed only for Put and Delete.
+pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+    gate.writer.handle.stage_blob(bytes)
+}

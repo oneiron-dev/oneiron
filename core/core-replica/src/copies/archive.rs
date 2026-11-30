@@ -1,0 +1,909 @@
+//! The vault archive: taken out from a view in an open form, and brought back in as one act of
+//! the owner, in the fixed order of step 2, 3.2 item 4.
+
+use super::open_form::{
+    ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
+    hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
+};
+use super::pending::Pending;
+use super::rows::{
+    ArchiveTaken, BroughtBack, CopyStateRow, RetainedRow, RetainedState, WhyRetained, archive_taken_draft, brought_back,
+    brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
+};
+use super::{
+    ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, Missing,
+    OpenForms, WORK_INDEX_OWED, WholeView, declaration, is_empty_place, is_made_again, words,
+};
+use crate::behind::Level;
+use crate::holding::Carriage;
+use crate::merge::{AnyMark, MergeRule, Merged, merge_rows};
+use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
+use core_fingerprint::{Id, Purpose};
+use core_memory::WayIn;
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_secret::custody::CustodyRecord;
+use core_secret::{KeyHandle, Keystore, PublicKey};
+use core_store::{Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp, View};
+use core_vault::log::{Arrival, KIND_SIGNED_ACT, TABLE_ACT};
+use core_machine::{MachineId, MachinePart};
+use core_vault::{ActId, SignedAct, VaultId, vault_id_of};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+pub const PURPOSE_ARCHIVE_MANIFEST: Purpose = Purpose::new("replica.archive_manifest");
+pub const PURPOSE_ARCHIVE_ID: Purpose = Purpose::new("replica.archive_id");
+pub const PURPOSE_BROUGHT_BACK: Purpose = Purpose::new("replica.brought_back");
+pub const PURPOSE_PENDING_STAMP: Purpose = Purpose::new("replica.pending_stamp");
+
+/// The form and version written in every manifest.
+pub const ARCHIVE_FORM: &str = "oneiron.vault_archive";
+pub const ARCHIVE_VERSION: u32 = 1;
+pub const FILE_MANIFEST: &str = "manifest.json";
+/// Every declaration of a kind the machine holds, those it keeps for removed packs included.
+pub const FILE_CATALOGUE: &str = "catalogue.jsonl";
+pub const FILE_LOG: &str = "authority-log.jsonl";
+pub const FILE_SECRETS: &str = "secrets.jsonl";
+
+/// The vault archive: files by name. The caller writes them to a folder and reads them back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VaultArchive {
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl VaultArchive {
+    pub fn from_files(files: BTreeMap<String, Vec<u8>>) -> VaultArchive {
+        VaultArchive { files }
+    }
+    pub fn files(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.files
+    }
+    pub fn into_files(self) -> BTreeMap<String, Vec<u8>> {
+        self.files
+    }
+}
+
+impl fmt::Debug for VaultArchive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.files.iter().map(|(n, b)| (n, b.len()))).finish()
+    }
+}
+
+/// One of the owner's secrets, opened by the Gate through Secret's door for his own export. This
+/// part never reaches into custody. The value is never shown by `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CarriedSecret {
+    pub secret: Id,
+    pub label: String,
+    value: Vec<u8>,
+}
+
+impl CarriedSecret {
+    pub fn new(secret: Id, label: impl Into<String>, value: Vec<u8>) -> CarriedSecret {
+        CarriedSecret { secret, label: label.into(), value }
+    }
+    pub fn expose(&self) -> &[u8] {
+        &self.value
+    }
+}
+
+impl fmt::Debug for CarriedSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CarriedSecret({}, {:?}, {} bytes)", self.secret.short(), self.label, self.value.len())
+    }
+}
+
+/// Large bytes a row uses, as the Gate found them in the Store: the bytes, or none when this
+/// machine does not hold them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attached {
+    pub hash: BlobHash,
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// The attached files an export carries, from the bytes the Gate read from the Store's blob store
+/// by hash (a map from hash to bytes, handed in: Replica holds no handle on the blob store). A
+/// pair whose bytes are not the file of its hash is not carried: it is listed as missing, and the
+/// archive still verifies. Which hashes to read is the Gate's: no row says which blob it uses.
+// TRIAL[replica-28]: no row names the blob it uses (store-10), so the files an export carries are the ones handed in, each carried once, and each comes back with one use: a file two rows used comes back with one.
+pub fn attached_files(files: &BTreeMap<BlobHash, Vec<u8>>) -> Vec<Attached> {
+    files.iter().map(|(hash, bytes)| Attached { hash: *hash, bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()) }).collect()
+}
+
+/// Whether the copy the archive is read from was proved full (see `home::judge_full_copy`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fullness {
+    ProvedFull,
+    NotProved(String),
+}
+
+/// May this copy give a whole archive? Judged from the values Replica has, so that the Gate does
+/// not guess (gate-j1-7):
+/// - a copy that has not joined: no (its rows are an image's or an archive's, bounds and nothing
+///   more until it joins, RP-12, RP-16);
+/// - the home machine: yes ("Only the home machine keeps everything", CROSS-ARCH-0024
+///   `#path-e-residence`); so is the one machine of a vault no other machine is in;
+/// - any other machine: yes only when its level is the full copy (the one level that may become
+///   the home, [`crate::RESIDENCE_LEVELS`]), its Grant reaches the whole vault unnarrowed, and its
+///   copy against the home is "caught up", which is said only after both sides compared what they
+///   hold (RP-11); else no, with the first reason that fails.
+///
+/// `level` is this machine's level in force (the Setting `machine.residence`, capped by its Grant,
+/// as the Gate reads it for a peer) and `carries` its carriage now.
+// TRIAL[replica-29]: "full" for a machine that is not the home is "full as of its last compare with the home": writes the home made since are not in it; the page says only that the home keeps everything.
+pub fn export_fullness(view: &dyn WholeView, machines: &MachinePart, me: MachineId, level: Level, carries: &Carriage) -> Fullness {
+    let no = |why: String| Fullness::NotProved(why);
+    if !super::copy_state(view).joined {
+        return no("this copy has not joined: what it holds came with an image or an archive".into());
+    }
+    let home = match machines.home() {
+        Some(h) if h == me => return Fullness::ProvedFull,
+        Some(h) => h,
+        None if machines.everyone_in().iter().all(|m| *m == me) => return Fullness::ProvedFull,
+        None => return no("no home machine is named, and other machines are in the vault".into()),
+    };
+    let row = crate::level_row(level);
+    if !row.may_become_home {
+        return no(format!("this machine is set to hold \"{}\", which is not everything", row.name));
+    }
+    if !carries.is_whole_vault() {
+        return no("this machine's Grant does not reach the whole vault unnarrowed".into());
+    }
+    match crate::behind::peer_copy(view, home).state {
+        crate::behind::StoredBehind::CaughtUp => Fullness::ProvedFull,
+        _ => no("this copy has not compared what it holds with the home machine and found the same (RP-11)".into()),
+    }
+}
+
+/// What the Gate hands to an export besides the view.
+pub struct TakeOut<'a> {
+    /// The table of declarations: every kind this machine knows, and the declarations it keeps for
+    /// packs that were removed.
+    pub kinds: &'a [KindDecl],
+    pub open_forms: &'a dyn OpenForms,
+    /// The owner's own secrets, opened by the Gate for his own export.
+    pub secrets: &'a [CarriedSecret],
+    pub secrets_not_opened: &'a [Id],
+    pub attached: &'a [Attached],
+    pub fullness: Fullness,
+    pub at: Moment,
+    /// The person who takes it out.
+    pub by: Id,
+}
+
+fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+fn act_line(act: &SignedAct) -> ActLine {
+    ActLine {
+        id: id_hex(&act.id().0),
+        kind: act.body.kind.clone(),
+        signer: id_hex(&act.body.signer.id()),
+        seq: act.body.seq,
+        parents: act.body.parents.iter().map(|p| id_hex(&p.0)).collect(),
+        at: act.body.at.0,
+        act: hex(&postcard::to_allocvec(act).expect("a signed act encodes")),
+    }
+}
+
+/// Takes the whole vault out (step 3, 1.13, "The vault archive taken out"). Every row of every
+/// kind goes out, also of packs that are not installed and of kinds this machine does not know;
+/// nothing here holds the owner's export back: what is lacking is listed as missing, and the
+/// export still goes out. The caller proves the caller; an export by anyone else follows that
+/// person's Grant at the Gate (DESIGN.md part 5, "Not limits").
+///
+/// Gives the files and the batch of Replica's record that an archive was taken.
+pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, signer: &KeyHandle) -> Result<(VaultArchive, Batch), Refusal> {
+    ARCHIVE_OUT_LIFE.go(ArchiveOutState::Vault, ArchiveOutMove::Export, ArchiveOutState::Vault)?;
+    let made_by = keystore.public(signer).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?;
+    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let vault = core_vault::log::identity(view).map(|i| i.vault);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut missing = Vec::new();
+
+    let acts = core_vault::log::acts(view);
+    let order = core_vault::fold_order(&acts, &BTreeSet::new());
+    let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
+    let lines: Vec<ActLine> = order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id)).map(|a| act_line(a)).collect();
+    files.insert(FILE_LOG.to_string(), to_lines(&lines));
+    for (id, held) in core_vault::log::held_all(view) {
+        let waits_for = held
+            .reasons
+            .iter()
+            .flat_map(|r| match r {
+                core_vault::HeldReason::MissingParents(ps) => ps.iter().map(|p| id_hex(&p.0)).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        missing.push(Missing::ActHeldAside { act: id_hex(&id.0), waits_for });
+    }
+
+    files.insert(FILE_CATALOGUE.to_string(), to_lines(out.kinds));
+
+    let mut by_kind: BTreeMap<Name, (Vec<RowLine>, u64)> = BTreeMap::new();
+    let mut rows = 0u64;
+    for (key, row) in view.every_row() {
+        if key.table == TABLE_ACT {
+            continue;
+        }
+        let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let entry = by_kind.entry(row.kind.clone()).or_default();
+        entry.1 += u64::from(body.is_some());
+        entry.0.push(RowLine {
+            table: key.table.clone(),
+            key: hex(&key.key),
+            kind: row.kind.clone(),
+            place: row.place,
+            stamp: row.stamp,
+            note: body.is_none().then(|| NOTE_BODY_NOT_READ.to_string()),
+            body,
+            bytes: hex(&row.body),
+        });
+        rows += 1;
+    }
+    let mut kinds = Vec::new();
+    for (kind, (lines, open)) in by_kind {
+        let declared = out.kinds.iter().any(|k| k.name == kind);
+        if !declared {
+            missing.push(Missing::KindNotDeclared { kind: kind.clone(), rows: lines.len() as u64 });
+        }
+        let file = kind_file_name(&kind);
+        kinds.push(KindEntry { kind, file: file.clone(), rows: lines.len() as u64, declared, open });
+        files.insert(file, to_lines(&lines));
+    }
+
+    if !out.secrets.is_empty() {
+        let lines: Vec<SecretLine> = out
+            .secrets
+            .iter()
+            .map(|s| SecretLine { secret: id_hex(&s.secret), label: s.label.clone(), value: hex(s.expose()) })
+            .collect();
+        files.insert(FILE_SECRETS.to_string(), to_lines(&lines));
+    }
+    for s in out.secrets_not_opened {
+        missing.push(Missing::SecretNotOpened { secret: id_hex(s) });
+    }
+    let mut attached = Vec::new();
+    for a in out.attached {
+        // Bytes that are not the file of their hash would make an archive that fails its own
+        // verify: they are listed as missing instead (third pass).
+        match a.bytes.as_ref().filter(|b| BlobHash::of(b) == a.hash) {
+            Some(bytes) => {
+                files.insert(blob_file_name(&a.hash), bytes.clone());
+                attached.push(a.hash.to_hex());
+            }
+            None => missing.push(Missing::AttachedFileNotHere { hash: a.hash.to_hex() }),
+        }
+    }
+    // The export is never held back for a copy that is not proved full; the manifest says so.
+    if let super::Fullness::NotProved(why) = &out.fullness {
+        missing.push(Missing::NotProvedFull { why: why.clone() });
+    }
+
+    let entries = files.iter().map(|(name, b)| FileEntry { name: name.clone(), hash: file_hash_hex(b), bytes: b.len() as u64 }).collect();
+    let mut manifest = Manifest {
+        form: ARCHIVE_FORM.to_string(),
+        version: ARCHIVE_VERSION,
+        vault: vault.map(|v| id_hex(&v.0)),
+        storage: id_hex(&storage),
+        seq: view.seq(),
+        at: out.at.0,
+        by: id_hex(&out.by),
+        made_by,
+        full_copy: out.fullness == super::Fullness::ProvedFull,
+        files: entries,
+        kinds,
+        attached,
+        missing,
+        signature: None,
+    };
+    let unsigned = serde_json::to_vec(&manifest).expect("a manifest encodes");
+    manifest.signature = Some(
+        keystore
+            .sign(signer, PURPOSE_ARCHIVE_MANIFEST, &unsigned)
+            .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?,
+    );
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("a manifest encodes");
+    let record = ArchiveTaken {
+        manifest: Id::of(PURPOSE_ARCHIVE_ID, &[&manifest_bytes]),
+        at: out.at,
+        by: out.by,
+        files: files.len() as u64 + 1,
+        rows,
+        missing: manifest.missing.len() as u64,
+    };
+    files.insert(FILE_MANIFEST.to_string(), manifest_bytes);
+    let draft = archive_taken_draft(&record);
+    let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
+    Ok((VaultArchive { files }, batch))
+}
+
+/// An archive whose every file matched its manifest, whose manifest its maker signed, and whose
+/// log roots the vault it names.
+pub(crate) struct Verified {
+    manifest: Manifest,
+    id: Id,
+    vault: Option<VaultId>,
+    storage: Id,
+    catalogue: Vec<KindDecl>,
+    acts: Vec<SignedAct>,
+    rows: Vec<(RowKey, Row)>,
+    secrets: Vec<CarriedSecret>,
+    attached: Vec<(BlobHash, Vec<u8>)>,
+}
+
+fn unreadable(why: impl Into<String>) -> Refusal {
+    refuse(words::ARCHIVE_UNREADABLE, why)
+}
+
+/// Verifies the whole archive before anything lands (step 2, 3.2 item 4): the manifest is signed
+/// by the key it names; every file it lists is there with its fingerprint and nothing else is;
+/// every line reads; every act of the log verifies; the log's first act fingerprints to the vault
+/// the manifest names. Who made it is said by the key that signed (see [`bring_in`]).
+pub fn verify_archive(archive: &VaultArchive) -> Result<PublicKey, Refusal> {
+    verify(archive).map(|v| v.manifest.made_by)
+}
+
+pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
+    let files = &archive.files;
+    let manifest_bytes = files.get(FILE_MANIFEST).ok_or_else(|| unreadable("the archive has no manifest"))?;
+    let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|_| unreadable("the manifest does not read"))?;
+    if manifest.form != ARCHIVE_FORM || manifest.version != ARCHIVE_VERSION {
+        return Err(unreadable("the manifest is of another form or version"));
+    }
+    let signature = manifest.signature.clone().ok_or_else(|| refuse(words::ARCHIVE_NOT_SIGNED, "the manifest carries no signature"))?;
+    let mut unsigned = manifest.clone();
+    unsigned.signature = None;
+    let unsigned = serde_json::to_vec(&unsigned).expect("a manifest encodes");
+    if !core_secret::verify(&manifest.made_by, PURPOSE_ARCHIVE_MANIFEST, &unsigned, &signature) {
+        return Err(refuse(words::ARCHIVE_NOT_SIGNED, "the manifest's signature is not its maker's"));
+    }
+    let listed: BTreeSet<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect();
+    for f in &manifest.files {
+        let bytes = files.get(&f.name).ok_or_else(|| unreadable(format!("the file {} is missing", f.name)))?;
+        if bytes.len() as u64 != f.bytes || file_hash_hex(bytes) != f.hash {
+            return Err(refuse(words::ARCHIVE_CHANGED, format!("the file {} does not match the manifest", f.name)));
+        }
+    }
+    if let Some(extra) = files.keys().find(|n| n.as_str() != FILE_MANIFEST && !listed.contains(n.as_str())) {
+        return Err(unreadable(format!("the file {extra} is not in the manifest")));
+    }
+    let file = |name: &str| files.get(name).ok_or_else(|| unreadable(format!("the file {name} is missing")));
+
+    let catalogue: Vec<KindDecl> = from_lines(file(FILE_CATALOGUE)?, FILE_CATALOGUE, words::ARCHIVE_UNREADABLE)?;
+    let mut acts = Vec::new();
+    for line in from_lines::<ActLine>(file(FILE_LOG)?, FILE_LOG, words::ARCHIVE_UNREADABLE)? {
+        let act: SignedAct = unhex(&line.act)
+            .and_then(|b| postcard::from_bytes(&b).ok())
+            .ok_or_else(|| unreadable("an act of the log does not read"))?;
+        if !act.verify() || id_hex(&act.id().0) != line.id {
+            return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
+        }
+        acts.push(act);
+    }
+    let vault = match &manifest.vault {
+        Some(h) => Some(VaultId(id_unhex(h).ok_or_else(|| unreadable("the manifest's vault id does not read"))?)),
+        None => None,
+    };
+    let first = acts.iter().find(|a| a.body.vault.is_none());
+    if first.map(vault_id_of) != vault {
+        return Err(refuse(words::ARCHIVE_WRONG_VAULT, "the log's first act does not root the vault the manifest names"));
+    }
+    let storage = id_unhex(&manifest.storage).ok_or_else(|| unreadable("the manifest's storage id does not read"))?;
+
+    let mut rows = Vec::new();
+    for entry in &manifest.kinds {
+        let lines: Vec<RowLine> = from_lines(file(&entry.file)?, &entry.file, words::ARCHIVE_UNREADABLE)?;
+        if lines.len() as u64 != entry.rows {
+            return Err(unreadable(format!("{} holds another count of rows than the manifest says", entry.file)));
+        }
+        for l in lines {
+            if l.kind != entry.kind {
+                return Err(unreadable(format!("{} holds a row of another kind", entry.file)));
+            }
+            let key = unhex(&l.key).ok_or_else(|| unreadable("a row's key does not read"))?;
+            let body = unhex(&l.bytes).ok_or_else(|| unreadable("a row's bytes do not read"))?;
+            rows.push((RowKey::new(l.table, key), Row { kind: l.kind, place: l.place, stamp: l.stamp, body }));
+        }
+    }
+    let mut secrets = Vec::new();
+    if let Some(bytes) = files.get(FILE_SECRETS) {
+        for l in from_lines::<SecretLine>(bytes, FILE_SECRETS, words::ARCHIVE_UNREADABLE)? {
+            let secret = id_unhex(&l.secret).ok_or_else(|| unreadable("a secret's id does not read"))?;
+            let value = unhex(&l.value).ok_or_else(|| unreadable("a secret's value does not read"))?;
+            secrets.push(CarriedSecret::new(secret, l.label, value));
+        }
+    }
+    let mut attached = Vec::new();
+    for h in &manifest.attached {
+        let bytes = file(&format!("files/{h}"))?;
+        let hash = BlobHash(core_fingerprint::file_hash(bytes));
+        if &hash.to_hex() != h {
+            return Err(refuse(words::ARCHIVE_CHANGED, "an attached file does not match its name"));
+        }
+        attached.push((hash, bytes.clone()));
+    }
+    let id = Id::of(PURPOSE_ARCHIVE_ID, &[manifest_bytes]);
+    Ok(Verified { manifest, id, vault, storage, catalogue, acts, rows, secrets, attached })
+}
+
+/// What the Gate hands to the bringing in of an archive.
+pub struct BringIn<'a> {
+    /// This machine's table of declarations.
+    pub kinds: &'a [KindDecl],
+    /// The keys the Gate holds as the owner's: the key the acting owner proved now, where the
+    /// fold (of this vault, or of the archive's own log on an empty store) says it is an owner's.
+    pub owner_keys: &'a BTreeSet<PublicKey>,
+    pub now: Moment,
+    /// The acting owner.
+    pub by: Id,
+}
+
+/// The steps of bringing an archive in, in their fixed order (step 2, 3.2 item 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BringInStep {
+    AuthorityLogAndStandingGrants,
+    Rows,
+    PlainLinks,
+    LinksWithBothEnds,
+    IndexMarkers,
+    Schedules,
+    /// Replica's record (the receipt's content) and, for the owner's own, the copy's state.
+    Record,
+}
+
+/// What came back and what was retained ("The restore report names what came back").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BringInReport {
+    pub brought_back: Id,
+    pub own: bool,
+    /// The archive was made by this same copy (same storage id).
+    pub same_install: bool,
+    pub acts: u64,
+    pub acts_held_aside: u64,
+    pub came_back: BTreeMap<Name, u64>,
+    pub retained: BTreeMap<Name, u64>,
+    /// Rows made again on this machine, never landed (indexes, the log's heads, a copy's state).
+    pub made_again: BTreeMap<Name, u64>,
+    /// Rows that do not come back: erased here since, or custody rows (the secrets come back
+    /// through Secret's door from the archive's secrets file).
+    pub not_landed: BTreeMap<Name, u64>,
+    pub missing_in_archive: Vec<Missing>,
+    pub secrets: u64,
+}
+
+/// The act of bringing an archive in: the report, the batches in their order, and the values the
+/// Gate passes on (the owner's secrets to Secret's put, the attached files to the Store's staging).
+/// The Gate joins the batches in this order into one commit: "It passes the Gate once".
+#[derive(Debug)]
+pub struct BroughtIn {
+    pub report: BringInReport,
+    pub steps: Vec<(BringInStep, Batch)>,
+    pub secrets: Vec<CarriedSecret>,
+    pub attached: Vec<(BlobHash, Vec<u8>)>,
+    /// The stamp each landed row had in the copy it came from (second pass).
+    pub first_stamps: BTreeMap<RowKey, Stamp>,
+    /// For each secret the archive carries (by its id), the custody record the archive carried for
+    /// it: its place, bindings, placement and paid flag, which Secret's put needs and
+    /// [`CarriedSecret`] does not keep (gate-j1-9). Its sealed versions are of the old keystore
+    /// and open nothing here. A secret with no record here has none in the archive.
+    pub custody: BTreeMap<Id, CustodyRecord>,
+}
+
+impl BroughtIn {
+    /// Every step's batch, joined in order. Its rows take the stamp of the act that brings them.
+    pub fn batch(&self) -> Batch {
+        self.steps.iter().fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
+    }
+    /// The one change of the act, with each landed row under the stamp it had in the copy it came
+    /// from and every other row under `stamp`, as [`crate::Taken::into_change`] does for a row that
+    /// arrives from a peer.
+    pub fn into_change(&self, stamp: &Stamp) -> Change {
+        with_first_stamps(self.batch(), stamp, &self.first_stamps)
+    }
+    /// The attached files that come back with the owner's own archive, for the Gate to stage in
+    /// the Store (`WriteHandle::stage_blob`) before the commit. Someone else's archive brings
+    /// none in: its rows are retained, and the approval is a batch, which cannot name a blob
+    /// (store-10).
+    pub fn files_to_stage(&self) -> &[(BlobHash, Vec<u8>)] {
+        if self.report.own { &self.attached } else { &[] }
+    }
+    /// [`BroughtIn::into_change`] with one use of each file of [`BroughtIn::files_to_stage`]
+    /// (`Op::UseBlob`), which a batch cannot say: the Gate stages the files, then applies this.
+    pub fn into_change_with_files(&self, stamp: &Stamp) -> Change {
+        let mut change = self.into_change(stamp);
+        change.ops.extend(self.files_to_stage().iter().map(|(hash, _)| Op::UseBlob { hash: *hash }));
+        change
+    }
+}
+
+/// The change of a batch whose landed rows keep their first stamps.
+// TRIAL[replica-copies-13]: a Batch carries no stamp; the live part kept each arriving row's stamp beside the batch (replica-1), this part had let the act's stamp replace it, and a restored row then wins every later-stamp merge against what peers wrote after the copy was taken. Joined: both halves give the Gate a change with the rows' own stamps.
+pub(crate) fn with_first_stamps(batch: Batch, stamp: &Stamp, first: &BTreeMap<RowKey, Stamp>) -> Change {
+    let mut change = Change::from_batch(batch, stamp);
+    for op in &mut change.ops {
+        if let Op::Put { key, row } = op
+            && let Some(s) = first.get(key)
+        {
+            row.stamp = *s;
+        }
+    }
+    change
+}
+
+enum Bucket {
+    Grant,
+    Row,
+    PlainLink,
+    BothEnds,
+    MadeAgain,
+    Custody,
+}
+
+fn standing_grant(row: &Row) -> bool {
+    use core_grant::rows::GrantRow;
+    matches!(
+        row.read::<GrantRow>(),
+        Some(GrantRow::Vault { state: core_grant::GrantState::Standing, .. } | GrantRow::OwnData { state: core_grant::GrantState::Standing, .. })
+    )
+}
+
+fn bucket(key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Bucket {
+    if key.table == core_secret::custody::TABLE_CUSTODY || key.table == core_secret::custody::TABLE_LEND {
+        return Bucket::Custody;
+    }
+    if decl.is_some_and(is_made_again) {
+        return Bucket::MadeAgain;
+    }
+    if row.kind == core_grant::rows::KIND_GRANT && standing_grant(row) {
+        return Bucket::Grant;
+    }
+    if row.kind == core_memory::shapes::KIND_LINEAGE {
+        return Bucket::PlainLink;
+    }
+    if row.kind == core_memory::shapes::KIND_EDGE {
+        return Bucket::BothEnds;
+    }
+    Bucket::Row
+}
+
+fn count(map: &mut BTreeMap<Name, u64>, kind: &Name) {
+    *map.entry(kind.clone()).or_default() += 1;
+}
+
+/// The rows of one step as they are written: landed, or retained under the record.
+struct Landing<'a> {
+    base: &'a dyn View,
+    id: Id,
+    report: BringInReport,
+    landed: Vec<(RowKey, Name)>,
+    /// Rows a mark of the archive itself keeps out: they never land beside it.
+    kept_out: BTreeSet<RowKey>,
+    first_stamps: BTreeMap<RowKey, Stamp>,
+}
+
+impl Landing<'_> {
+    fn land(&mut self, batch: Batch, key: &RowKey, row: &Row) -> Batch {
+        // ME-9: what an erase destroyed never comes back, by an image or an archive; and a delete
+        // mark, here or in the archive itself, keeps its row out by this way in too (RP-3).
+        if kept_out_here(self.base, key, WayIn::RestoreFromBackup).is_err() || self.kept_out.contains(key) {
+            count(&mut self.report.not_landed, &row.kind);
+            return batch;
+        }
+        count(&mut self.report.came_back, &row.kind);
+        self.landed.push((key.clone(), row.kind.clone()));
+        self.first_stamps.insert(key.clone(), row.stamp);
+        // TRIAL[replica-copies-13]: a Batch carries no stamp, so a row brought back is stamped by this act; its first stamp stays in the archive file.
+        let draft = Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() };
+        batch.expect(key.clone(), Expected::Absent).put(draft)
+    }
+
+    fn retain(&mut self, batch: Batch, key: &RowKey, row: &Row, why: WhyRetained) -> Batch {
+        count(&mut self.report.retained, &row.kind);
+        let body = RetainedRow {
+            brought_back: self.id,
+            key: key.clone(),
+            kind: row.kind.clone(),
+            place: row.place,
+            stamp: row.stamp,
+            body: row.body.clone(),
+            why,
+        };
+        let draft = retained_draft(&body);
+        batch.expect(draft.key.clone(), Expected::Absent).put(draft)
+    }
+
+    /// The owner's own archive brings each kind back as it declared (ARCHIVE-RESTORE-LIVE = B). A
+    /// kind no declaration names lands untouched: it is shown to nobody until its declaration
+    /// arrives (ST-7; step 2, 4.5 item 4).
+    fn by_class(&mut self, batch: Batch, key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Batch {
+        // CHOICE[C69]: what a row does on the way back in is its kind's declared class.
+        // TRIAL[replica-copies-11]: a kind that stays on one machine still lands from the owner's archive (his schedules come back live); RP-16 and #10250 rest on each kind's class.
+        // TRIAL[replica-copies-15]: the ruling's retained rows are per row (money bound to the old host account, pending legal-hold erases); a kind can only declare per kind.
+        // TRIAL[replica-copies-14]: "a compute period whose seed is still sealed stays home" has no declared form and is not carried.
+        // TRIAL[replica-copies-18]: a kind no declaration names lands untouched (shown to nobody); over a live vault the same kind refuses on a difference.
+        match decl.map(|d| d.from_own_archive) {
+            Some(FromOwnArchive::RetainedNotLive) => self.retain(batch, key, row, WhyRetained::KindRetainedNotLive),
+            Some(FromOwnArchive::LiveAgain) | None => self.land(batch, key, row),
+        }
+    }
+}
+
+/// Brings an archive in: one act of the owner, in the fixed order of step 2, 3.2 item 4.
+///
+/// The whole archive is verified first and nothing lands if that fails. The owner's own archive
+/// (its manifest signed by a key the Gate holds as his, and of this copy's vault if it has one)
+/// lands only into an empty place, and the copy is then "restored, not joined". An archive from
+/// someone else is retained whole until the owner approves ([`approve_retained`]) or drops it.
+// CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
+pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) -> Result<BroughtIn, Refusal> {
+    let v = verify(archive)?;
+    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let here_vault = core_vault::log::identity(view).map(|i| i.vault);
+    // TRIAL[replica-copies-5]: "who made it" has only the manifest's signer to go on; whether that key is the owner's is handed in.
+    let own = cx.owner_keys.contains(&v.manifest.made_by) && (here_vault.is_none() || here_vault == v.vault);
+    let id = Id::of(PURPOSE_BROUGHT_BACK, &[&v.id.to_stored(), &storage.to_stored(), &cx.now.0.to_le_bytes()]);
+    let stamp = Stamp { who: cx.by, when: cx.now, basis: Id::of(PURPOSE_PENDING_STAMP, &[&id.to_stored()]), machine: storage };
+    let report = BringInReport {
+        brought_back: id,
+        own,
+        same_install: v.storage == storage,
+        acts: 0,
+        acts_held_aside: 0,
+        came_back: BTreeMap::new(),
+        retained: BTreeMap::new(),
+        made_again: BTreeMap::new(),
+        not_landed: BTreeMap::new(),
+        missing_in_archive: v.manifest.missing.clone(),
+        secrets: v.secrets.len() as u64,
+    };
+    let kept_out = kept_out_by(v.rows.iter().map(|(k, r)| (k, r)));
+    let mut l = Landing { base: view, id, report, landed: Vec::new(), kept_out, first_stamps: BTreeMap::new() };
+    let mut p = Pending::new(view, stamp);
+    let mut steps = Vec::new();
+
+    if !own {
+        COPY_BACK_LIFE.go(CopyBackState::ArchiveFromSomeoneElse, CopyBackMove::BringIn, CopyBackState::Retained)?;
+        let mut b = Batch::new();
+        for act in &v.acts {
+            let row = Row {
+                kind: KIND_SIGNED_ACT,
+                place: core_vault::log::log_place(),
+                stamp,
+                body: postcard::to_allocvec(act).expect("a signed act encodes"),
+            };
+            b = l.retain(b, &RowKey::by_id(TABLE_ACT, act.id().0), &row, WhyRetained::ArchiveFromSomeoneElse);
+        }
+        for (key, row) in &v.rows {
+            b = l.retain(b, key, row, WhyRetained::ArchiveFromSomeoneElse);
+        }
+        steps.push((BringInStep::Rows, p.take(b)));
+        let record = record_of(&l, &v, cx);
+        let draft = brought_back_draft(&record);
+        steps.push((BringInStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
+        let custody = custody_of(&v);
+        return Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, first_stamps: BTreeMap::new(), custody });
+    }
+
+    if !is_empty_place(view) {
+        return Err(refuse(words::NOT_AN_EMPTY_PLACE, "the owner's archive comes back into an empty store only"));
+    }
+    COPY_BACK_LIFE.go(CopyBackState::OwnArchiveVerified, CopyBackMove::BringIn, CopyBackState::RestoredNotJoined)?;
+
+    let mut grants = Vec::new();
+    let mut plain = Vec::new();
+    let mut both_ends = Vec::new();
+    let mut others = Vec::new();
+    for (key, row) in &v.rows {
+        let decl = declaration(cx.kinds, &v.catalogue, &row.kind);
+        match bucket(key, row, decl) {
+            Bucket::Grant => grants.push((key, row, decl)),
+            Bucket::Row => others.push((key, row, decl)),
+            Bucket::PlainLink => plain.push((key, row, decl)),
+            Bucket::BothEnds => both_ends.push((key, row, decl)),
+            Bucket::MadeAgain => count(&mut l.report.made_again, &row.kind),
+            Bucket::Custody => count(&mut l.report.not_landed, &row.kind),
+        }
+    }
+
+    // 1. The authority log, through the frame (never as raw rows), and the owner's standing Grants.
+    // Each use of a Grant at the restore with a receipt of its own (#9707) is the Gate's: it folds these acts in the commit.
+    let ordered = order_acts(&v.acts);
+    let (log, arrivals) = core_vault::log::append_many(&p, &ordered)?;
+    l.report.acts = arrivals.iter().filter(|(_, a)| *a == Arrival::Framed).count() as u64;
+    l.report.acts_held_aside = arrivals.len() as u64 - l.report.acts;
+    let mut b = log;
+    for (key, row, decl) in grants {
+        b = l.by_class(b, key, row, decl);
+    }
+    steps.push((BringInStep::AuthorityLogAndStandingGrants, p.take(b)));
+
+    // 2. The rows.
+    let mut b = Batch::new();
+    for (key, row, decl) in others {
+        b = l.by_class(b, key, row, decl);
+    }
+    steps.push((BringInStep::Rows, p.take(b)));
+
+    // 3. Plain links.
+    let mut b = Batch::new();
+    for (key, row, decl) in plain {
+        b = l.by_class(b, key, row, decl);
+    }
+    steps.push((BringInStep::PlainLinks, p.take(b)));
+
+    // 4. Links that need both ends present (#9131): the ends are looked for in what has landed.
+    // TRIAL[replica-copies-6]: a kind cannot declare that it is a link or which ends it needs; only Memory's lineage and edges are known as links.
+    let mut b = Batch::new();
+    for (key, row, decl) in both_ends {
+        let ends = row.read::<core_memory::shapes::EdgeBody>().is_some_and(|e| {
+            p.get(&core_memory::shapes::entity_key(e.from)).is_some() && p.get(&core_memory::shapes::entity_key(e.to)).is_some()
+        });
+        b = if ends { l.by_class(b, key, row, decl) } else { l.retain(b, key, row, WhyRetained::LinkWithoutBothEnds) };
+    }
+    steps.push((BringInStep::LinksWithBothEnds, p.take(b)));
+
+    // 5. The markers for what the indexes owe.
+    steps.push((BringInStep::IndexMarkers, p.take(index_markers(&l.landed, cx.kinds, &v.catalogue))));
+
+    // 6. Schedules counted on from now (SC-4).
+    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase(&p, cx.now)?)));
+
+    // 7. The record, and the copy's state: restored, not joined (RP-12).
+    let record = record_of(&l, &v, cx);
+    let draft = brought_back_draft(&record);
+    let state = CopyStateRow { storage, joined: false, image_of: v.storage, brought_back: id, enrolment: None, joined_by: None };
+    let (state_key, state_is) = copy_state_expectation(view);
+    let b = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft).expect(state_key, state_is).put(copy_state_draft(&state));
+    steps.push((BringInStep::Record, p.take(b)));
+    let custody = custody_of(&v);
+    Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, first_stamps: l.first_stamps, custody })
+}
+
+/// The custody record the archive carried for each of its secrets, by the secret's id.
+fn custody_of(v: &Verified) -> BTreeMap<Id, CustodyRecord> {
+    let wanted: BTreeSet<Id> = v.secrets.iter().map(|s| s.secret).collect();
+    v.rows
+        .iter()
+        .filter(|(k, _)| k.table == core_secret::custody::TABLE_CUSTODY)
+        .filter_map(|(_, r)| r.read::<CustodyRecord>())
+        .filter(|r| wanted.contains(&r.id.0))
+        .map(|r| (r.id.0, r))
+        .collect()
+}
+
+fn order_acts(acts: &[SignedAct]) -> Vec<SignedAct> {
+    let order = core_vault::fold_order(acts, &BTreeSet::new());
+    let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
+    order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id).map(|a| (*a).clone())).collect()
+}
+
+/// The markers for what the indexes owe for the rows a copy brought back: a row of a kind that
+/// declares an index, and an edit of an entity's document (its entity's entry holds its words).
+/// A way back in lands many rows in one commit, and Memory's `index_arrived` keeps one upkeep per
+/// call, so the entries are made at `tick`, one row per commit, from these markers.
+pub(crate) fn index_markers(landed: &[(RowKey, Name)], here: &[KindDecl], carried: &[KindDecl]) -> Batch {
+    let mut b = Batch::new();
+    for (key, kind) in landed {
+        if crate::receive::owes_index(declaration(here, carried, kind), &key.table) {
+            b = b.owe(WORK_INDEX_OWED, core_memory::index::encode_row_key(key));
+        }
+    }
+    b
+}
+
+fn record_of(l: &Landing<'_>, v: &Verified, cx: &BringIn<'_>) -> BroughtBack {
+    let retained: u64 = l.report.retained.values().sum();
+    BroughtBack {
+        id: l.id,
+        from: KindOfCopy::VaultArchive,
+        own: l.report.own,
+        source_storage: v.storage,
+        content: v.id,
+        at: cx.now,
+        by: cx.by,
+        came_back: l.report.came_back.values().sum(),
+        retained,
+        retained_state: if retained > 0 { RetainedState::Open } else { RetainedState::Nothing },
+    }
+}
+
+fn open_record(view: &dyn View, id: Id) -> Result<(Row, BroughtBack), Refusal> {
+    match brought_back(view, id) {
+        Some((row, rec)) if rec.retained_state == RetainedState::Open => Ok((row, rec)),
+        _ => Err(refuse(words::NOTHING_RETAINED, "no retained rows of this record wait for the owner")),
+    }
+}
+
+/// The owner approves what a copy brought back holds retained: each row comes into force at its
+/// own key. A live row at that key stands; a row a mark here keeps out (an erase, ME-9; a delete,
+/// RP-3), or a mark among the retained rows keeps out, never comes back; a signed act never comes
+/// into force as a row (only the frame takes an act in), so it is dropped. A retained mark joins
+/// the mark here by strength (a mark never weakens), and a mark that keeps a row out takes that
+/// row out here, with what it reaches on this machine, as if it had arrived from a peer.
+pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Batch, Refusal> {
+    let (row, mut rec) = open_record(view, id)?;
+    COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Approve, CopyBackState::InForce)?;
+    let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
+    let retained = retained_rows(view, id);
+    let as_rows: Vec<(RowKey, Row)> =
+        retained.iter().map(|(_, r)| (r.key.clone(), Row { kind: r.kind.clone(), place: r.place, stamp: r.stamp, body: r.body.clone() })).collect();
+    let kept_by_copy = kept_out_by(as_rows.iter().map(|(k, r)| (k, r)));
+    let mut chain = MarkChain::new(view);
+    for (k, _) in as_rows.iter().filter(|(k, _)| is_mark_table(k)) {
+        chain.given(k);
+    }
+    let mut landed = Vec::new();
+    for ((key, r), (_, as_row)) in retained.into_iter().zip(&as_rows) {
+        b = b.delete(key);
+        if r.kind == KIND_SIGNED_ACT {
+            continue;
+        }
+        if is_mark_table(&r.key) {
+            b = take_mark_of_copy(view, b, &mut chain, &r.key, as_row)?.0;
+            continue;
+        }
+        let stands = view.get(&r.key).is_some();
+        // Someone else's archive is no backup of this vault (ME-9 speaks of a backup): a delete
+        // here keeps the row out under either reading of replica-19.
+        let kept = kept_out_here(view, &r.key, WayIn::RestoreFromBackup).is_err() || kept_by_copy.contains(&r.key);
+        if stands || kept {
+            continue;
+        }
+        landed.push((r.key.clone(), r.kind.clone()));
+        b = b.expect(r.key.clone(), Expected::Absent).put(Draft { key: r.key, kind: r.kind, place: r.place, body: r.body });
+    }
+    rec.retained_state = RetainedState::InForce;
+    Ok(b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec)))
+}
+
+/// A mark that a copy brings back (an image over a live vault, an approved retained row): it joins
+/// the mark here by strength, by the live part's merge (RP-3: the stronger stands); when it keeps
+/// a row out, that row leaves this machine's live vault with its lineage and index entries, and so
+/// does what the mark reaches here (rows derived here, parts written here), by Memory's own move
+/// for a mark of Memory's (third pass), chained with the other marks of the same batch.
+/// Gives the batch and, when it wrote the mark, the stamp of the mark it wrote.
+pub(crate) fn take_mark_of_copy(
+    view: &dyn View,
+    mut b: Batch,
+    chain: &mut MarkChain<'_>,
+    key: &RowKey,
+    row: &Row,
+) -> Result<(Batch, Option<Stamp>), Refusal> {
+    let mark = match view.get(key) {
+        None => {
+            b = b.expect(key.clone(), Expected::Absent).put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
+            row.clone()
+        }
+        Some(held) => match merge_rows(MergeRule::StrongerMark, key, &held, row)? {
+            Merged::Take(joined) => {
+                b = b.expect(key.clone(), Expected::Version(held.version())).put(Draft {
+                    key: key.clone(),
+                    kind: joined.kind.clone(),
+                    place: joined.place,
+                    body: joined.body.clone(),
+                });
+                joined
+            }
+            _ => return Ok((b, None)),
+        },
+    };
+    chain.given(key);
+    if AnyMark::read(&mark, &key.table).is_some_and(|m| m.keeps_out()) {
+        chain.take(key, &mark)?;
+    }
+    Ok((b, Some(mark.stamp)))
+}
+
+/// The owner drops what a copy brought back holds retained: the rows are removed.
+pub fn drop_retained(view: &dyn View, id: Id) -> Result<Batch, Refusal> {
+    let (row, mut rec) = open_record(view, id)?;
+    COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Drop, CopyBackState::Gone)?;
+    let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
+    for (key, _) in retained_rows(view, id) {
+        b = b.delete(key);
+    }
+    rec.retained_state = RetainedState::Gone;
+    Ok(b.put(brought_back_draft(&rec)))
+}

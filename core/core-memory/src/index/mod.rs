@@ -1,0 +1,364 @@
+//! The index kernels of Memory: the word index, the vector index, the graph walk, their upkeep,
+//! their erase, and one plain search over them (DESIGN.md 3.5, "The indexes stay with Memory;
+//! ranking is a pack"; his question S1-Q2, answer A built).
+//!
+//! Index entries are rows of the Store, in tables under `memory.index`, written in the same
+//! commit as the row they index (the word index, the graph) or filled after it from a marker
+//! committed with the write (vectors). So an erase reaches every index entry on a machine that
+//! has no body of any pack (DESIGN.md 4.1; ME-8).
+//!
+//! FIXED INTERFACE between the builder of Memory's rows and the builder of this module
+//! (keep the names and the signatures): [`IndexDoc`], [`entries_for`], [`remove_entries`],
+//! [`Query`], [`Hit`], [`search`], [`graph_walk`], [`Embedder`], [`WORK_VECTOR`], [`fill_vector`].
+//!
+//! Beside it, since the second pass the documented ways (see `crates/memory/NOTES.md`, "Second pass"):
+//! - [`Upkeep`], the one builder of index changes that the fixed functions are made from. Every
+//!   move of Memory builds one `Upkeep` per batch, for every row the batch indexes or removes (the
+//!   shared word counts are read once and carried through; TRIAL[memory-index-1]).
+//! - [`vector_fill`], which says whether the Gate clears the marker (`Filled`, `NothingOwed`) or
+//!   keeps it (`NoAnswer`); [`fill_vector`] stays as it was (TRIAL[memory-index-6]).
+//! - [`IndexDoc::sources`]: the marks of a derived row's sources. Every entry carries them in
+//!   [`IndexedRow`], so [`search`] and [`graph_walk`] drop an entry by the same rule as the scoped
+//!   read (`crate::lineage::sources_admit`) before any count, score or cut.
+//!
+//! How the entries are laid out (every key starts so that a prefix scan reaches what a step needs):
+//! - [`TABLE_ROW`], keyed by the indexed row's key: the per-row list of what was indexed for it.
+//!   An erase starts here, from the row key alone.
+//! - [`TABLE_POSTING`]: one posting per (term, row), keyed by the term's fingerprint, then the row.
+//! - [`TABLE_DOCUMENT`]: one word document per row, keyed by its count partition, then the row.
+//! - [`TABLE_COUNT`]: declared, and empty since the fourth pass: a partition's counts (a table of
+//!   indexed rows, a place, a level and the marks of the rows' sources, [`partition_key_of`]) are
+//!   summed at read time from its word documents ([`counts_in`]), one per row (gate-j7c-1).
+//! - [`TABLE_EDGE`]: two entries per edge of a row (outward and inward), keyed by the node first.
+//! - [`TABLE_TEXT`] and [`TABLE_VECTOR`], keyed by the row's key: the text a vector is made from,
+//!   and the vector.
+
+mod graph;
+mod upkeep;
+mod vector;
+mod words;
+
+#[cfg(test)]
+mod tests;
+
+pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
+pub use upkeep::{RowEntries, Upkeep};
+pub use vector::{PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, cosine, text_fingerprint, text_key, vector_fill, vector_key};
+pub use words::{
+    BM25_B, BM25_K1, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, document_key, partition_key, partition_key_of,
+    posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
+};
+
+use core_fingerprint::{Id, Purpose};
+use core_register::Name;
+use core_scope::{Moment, Place, ScopeValue};
+use core_store::kinds::{KindDecl, OverLive, Shape};
+use core_store::{Batch, Indexed, RowKey, View};
+use crate::lineage::{SourceMark, canonical_marks, sources_admit};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The marker of vector work owed: its key is the encoded [`RowKey`] of the indexed row
+/// ([`encode_row_key`]).
+pub const WORK_VECTOR: Name = Name::new("memory.index.vector");
+
+/// The marker of index entries owed for a row that is already stored: its key is the encoded
+/// [`RowKey`] of the row. Written by `crate::restore`; the Gate drains it at `tick` with
+/// `crate::index_arrived`, which also drains Replica's markers of the same form.
+pub const WORK_INDEX_OWED: Name = Name::new("memory.index.owed");
+
+/// The prefix of every index table. A row of a table under it is never indexed itself.
+pub const INDEX_PREFIX: Name = Name::new("memory.index");
+/// The per-row list of what was indexed for one row (kind of the same name).
+pub const TABLE_ROW: Name = Name::new("memory.index.row");
+/// Postings of the word index.
+pub const TABLE_POSTING: Name = Name::new("memory.index.words.posting");
+/// One word document per row: its length, for the corpus of a narrowed search.
+pub const TABLE_DOCUMENT: Name = Name::new("memory.index.words.document");
+/// The table that held one shared count row per partition until the third pass; declared, never
+/// written since the fourth (a stored name keeps its spelling).
+pub const TABLE_COUNT: Name = Name::new("memory.index.words.count");
+/// Edges of the graph, two entries per edge.
+pub const TABLE_EDGE: Name = Name::new("memory.index.graph.edge");
+/// The text a vector is made from, kept until the fill and for a later one.
+pub const TABLE_TEXT: Name = Name::new("memory.index.vector.text");
+/// The vectors.
+pub const TABLE_VECTOR: Name = Name::new("memory.index.vector.entry");
+
+/// Every index table. Each is also the name of the one kind of row it holds.
+pub const INDEX_TABLES: &[Name] =
+    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR];
+
+/// The purposes this module declares (the Gate's `open` checks them against every other).
+pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES];
+
+/// The kinds of the index tables, one per table, named as the table.
+///
+/// Every index row but the vector is made again on each machine from the rows that machine holds,
+/// in the commit that writes them (the Gate's `receive`: "markers for the indexes"), so it stays
+/// on one machine: a shared count cannot be merged from two machines. A vector travels, so that a
+/// thin machine whose embedder is in the cloud has it (DESIGN.md 3.5, ARCH-0035
+/// `#stored-vs-rebuilt`). No index row is taken from a saved image: what a restore keeps of the
+/// indexed rows differs by their kind, so the entries are made again from the rows it kept.
+pub fn index_kinds() -> Vec<KindDecl> {
+    const MADE_ON_EACH_MACHINE: &str = "an index entry is made again on each machine from the rows it holds; a shared count cannot be merged from two machines";
+    INDEX_TABLES
+        .iter()
+        .map(|table| {
+            let mut kind = KindDecl::new(table.clone(), table.clone(), Shape::Table);
+            if table != &TABLE_VECTOR {
+                kind = kind.stays_on_one_machine(MADE_ON_EACH_MACHINE);
+            }
+            kind.over_live = OverLive::NotImaged;
+            kind
+        })
+        .collect()
+}
+
+/// What the indexes are told about one row when it is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexDoc {
+    /// The row that is indexed.
+    pub row: RowKey,
+    pub place: Place,
+    /// When the row was written (for a reader's time window): the moment of its stamp.
+    pub written: Moment,
+    /// The row's sensitivity level.
+    pub level: u8,
+    /// The text to index, if the kind indexes words or a vector.
+    pub text: Option<String>,
+    /// Edges of the graph this row adds: `(from, to, weight)`.
+    pub edges: Vec<(Id, Id, f32)>,
+    /// The marks of every source of the words indexed, as the lineage holds them (place, written
+    /// moment, level; `Unknown` admits no one). Empty for ground truth. Added in the second pass:
+    /// a struct literal outside this crate adds `sources: Vec::new()`, or uses [`IndexDoc::new`].
+    pub sources: Vec<SourceMark>,
+}
+
+impl IndexDoc {
+    /// A row with no text, no edges and no sources; set the fields that apply after.
+    pub fn new(row: RowKey, place: Place, written: Moment, level: u8) -> IndexDoc {
+        IndexDoc { row, place, written, level, text: None, edges: Vec::new(), sources: Vec::new() }
+    }
+}
+
+/// What every index entry carries of the row it indexes, so that a search narrows without reading
+/// the row itself: its key, its place, when it was written, its level, and its sources' marks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexedRow {
+    pub row: RowKey,
+    pub place: Place,
+    pub written: Moment,
+    pub level: u8,
+    /// The marks of the row's sources, sorted, each once.
+    pub sources: Vec<SourceMark>,
+}
+
+impl IndexedRow {
+    pub fn of(doc: &IndexDoc) -> IndexedRow {
+        IndexedRow {
+            row: doc.row.clone(),
+            place: doc.place,
+            written: doc.written,
+            level: doc.level,
+            sources: canonical_marks(doc.sources.iter().copied()),
+        }
+    }
+    /// True when the reader may see the indexed row: by the row's own place, moment and level, and
+    /// by every source, the same rule as the scoped read (seam 7).
+    pub fn admitted(&self, scope: &ScopeValue) -> bool {
+        scope.admits(&self.place, self.written, self.level) && sources_admit(scope, &self.sources)
+    }
+}
+
+/// The stored form of a row key inside index keys and in a vector marker's key: the table's
+/// name, a zero byte, the key. A name holds no zero byte, so the table is a prefix of its rows.
+pub fn encode_row_key(row: &RowKey) -> Vec<u8> {
+    let mut out = table_prefix(&row.table);
+    out.extend_from_slice(&row.key);
+    out
+}
+
+/// The row key back from [`encode_row_key`]'s form. `None` when the bytes are not one.
+pub fn decode_row_key(bytes: &[u8]) -> Option<RowKey> {
+    let zero = bytes.iter().position(|b| *b == 0)?;
+    let table = Name::parse(std::str::from_utf8(&bytes[..zero]).ok()?).ok()?;
+    Some(RowKey::new(table, &bytes[zero + 1..]))
+}
+
+/// The prefix of every encoded row key of `table`.
+pub fn table_prefix(table: &Name) -> Vec<u8> {
+    let mut out = table.as_str().as_bytes().to_vec();
+    out.push(0);
+    out
+}
+
+/// The index rows and markers owed for one written row, as a batch to be joined onto the write.
+/// Replaces the entries of an earlier version of the same row.
+///
+/// For one row only: two of these made from one view and joined in one batch would each count
+/// their row from the same shared count, and the second would overwrite the first. Use one
+/// [`Upkeep`] for every row of a batch (TRIAL[memory-index-1]).
+pub fn entries_for(view: &dyn View, doc: &IndexDoc, indexed: &Indexed) -> Batch {
+    let mut upkeep = Upkeep::new(view);
+    upkeep.index(doc, indexed);
+    upkeep.finish()
+}
+
+/// Everything the indexes hold of one row, as deletes: joined onto a delete or an erase.
+/// It needs the row key alone: the per-row list says where every entry is (ME-8).
+pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
+    let mut upkeep = Upkeep::new(view);
+    upkeep.remove(row);
+    upkeep.finish()
+}
+
+/// A plain search.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Query {
+    pub words: Option<String>,
+    pub vector: Option<Vec<f32>>,
+    /// Only rows of these kinds' tables; empty means every table.
+    pub tables: Vec<Name>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub row: RowKey,
+    pub score: f32,
+}
+
+/// One plain search over the indexes. It narrows to what `scope` admits BEFORE any cut, count or
+/// score (step 2, 5.2 R4): a row the reader may not see adds nothing to any number.
+///
+/// The score of a row is its BM25 score for the query's words over the corpus the reader may see,
+/// plus the cosine similarity of its vector to the query's vector when that is above zero. A row
+/// with neither is not a hit. Hits are ordered by score, then by row key; a `limit` of 0 gives none.
+// CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
+// OPEN[S1-Q2]: under B this search and its narrowing leave the core; reranking, expansion and folding are a pack's under A.
+pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
+    search_by(view, Narrowing::Scope(scope), query)
+}
+
+/// The plain search for a body behind a view the Gate narrowed: it takes no scope value and trusts
+/// the view (third pass; see `crate::narrowed`, whose rule binds it). Exact, every count and score
+/// equal to [`search`]'s for the reader, only when the view gives index rows by [`entry_admitted`]
+/// for every reader. A view that gives no index row finds nothing; a view that is not narrowed
+/// counts and finds every row the store holds.
+pub fn search_narrowed(view: &dyn View, query: &Query) -> Vec<Hit> {
+    search_by(view, Narrowing::View, query)
+}
+
+fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hit> {
+    if query.limit == 0 {
+        return Vec::new();
+    }
+    let tables: BTreeSet<Name> = query.tables.iter().cloned().collect();
+    let mut scores: BTreeMap<RowKey, f64> = BTreeMap::new();
+    if let Some(text) = &query.words {
+        words::score(view, narrowing, &tables, text, &mut scores);
+    }
+    if let Some(wanted) = &query.vector {
+        vector::score(view, narrowing, &tables, wanted, &mut scores);
+    }
+    let mut hits: Vec<Hit> = scores
+        .into_iter()
+        .filter(|(_, score)| *score > 0.0 && score.is_finite())
+        .map(|(row, score)| Hit { row, score: score as f32 })
+        .collect();
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.row.cmp(&b.row)));
+    hits.truncate(query.limit);
+    hits
+}
+
+/// A walk of the graph from `seeds`, over edges of rows the reader may see. Gives nodes with a
+/// weight, heaviest first. Replica calls this for the sixth residence level.
+// CHOICE[C74]: Replica calls Memory's walk directly; the predictor is no port.
+pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+    graph::walk(view, Narrowing::Scope(scope), seeds, steps)
+}
+
+/// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`].
+pub fn graph_walk_narrowed(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
+    graph::walk(view, Narrowing::View, seeds, steps)
+}
+
+/// How a search narrows to what its reader may see (third pass): by the reader's scope value, or
+/// by trusting a view the Gate narrowed by [`entry_admitted`].
+#[derive(Clone, Copy)]
+pub(crate) enum Narrowing<'a> {
+    Scope(&'a ScopeValue),
+    View,
+}
+
+impl Narrowing<'_> {
+    pub(crate) fn admits(&self, of: &IndexedRow) -> bool {
+        match self {
+            Narrowing::Scope(scope) => of.admitted(scope),
+            Narrowing::View => true,
+        }
+    }
+}
+
+/// What an index row of one indexed row carries of it: every index table but the shared counts.
+fn entry_of(key: &RowKey, row: &core_store::Row) -> Option<IndexedRow> {
+    let t = &key.table;
+    if *t == TABLE_ROW {
+        row.read::<RowEntries>().map(|e| e.of)
+    } else if *t == TABLE_POSTING {
+        row.read::<Posting>().map(|e| e.of)
+    } else if *t == TABLE_DOCUMENT {
+        row.read::<WordDocument>().map(|e| e.of)
+    } else if *t == TABLE_EDGE {
+        row.read::<EdgeEntry>().map(|e| e.of)
+    } else if *t == TABLE_TEXT {
+        row.read::<TextEntry>().map(|e| e.of)
+    } else if *t == TABLE_VECTOR {
+        row.read::<VectorEntry>().map(|e| e.of)
+    } else {
+        None
+    }
+}
+
+/// Whether a view that narrows a body's reads may give one index row to a reader (third pass,
+/// item 6; gate-g3-27, notes-2): an entry of one row only where the reader may see that row, by
+/// the marks the entry carries (the row's place, moment and level, and its sources'), the rule of
+/// the scoped read; a shared count only where the reader may see every row of its partition, so a
+/// count handed out never counts a row the reader may not see. A view that gives index rows by
+/// this rule, for every reader, lets [`search_narrowed`] narrow before any count, exactly.
+pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_store::Row) -> bool {
+    if key.table == TABLE_COUNT {
+        return row.read::<WordCount>().is_some_and(|c| matches!(words::admission(scope, &c), words::Admission::Whole));
+    }
+    entry_of(key, row).is_some_and(|of| of.admitted(scope))
+}
+
+/// The level an index row carries: the indexed row's, or a shared count's partition's.
+pub(crate) fn level_of_entry(key: &RowKey, row: &core_store::Row) -> Option<u8> {
+    if key.table == TABLE_COUNT {
+        return row.read::<WordCount>().map(|c| c.level);
+    }
+    entry_of(key, row).map(|of| of.level)
+}
+
+/// The embedder: a port (step 2, 5.2 R14). Empty: no vectors; the word index and the graph walk
+/// still answer.
+// CHOICE[C74]: the embedder is a port with a working empty state.
+pub trait Embedder {
+    fn embed(&self, text: &str) -> Option<Vec<f32>>;
+}
+
+/// Fills the vector of one row from its marker (drained at `tick`). `None` when the row is gone
+/// or there is no embedder answer; the batch writes the vector entry, and the Gate clears the
+/// marker in the same commit.
+///
+/// Kept as it was fixed. The documented way at `tick` is [`vector_fill`]: its `NothingOwed` means
+/// "clear the marker", its `NoAnswer` "keep it for a later tick"; here both are `None`.
+// CHOICE[C48]: the fill is work owed by a marker committed with the write, drained at `tick`; no callback.
+pub fn fill_vector(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) -> Option<Batch> {
+    match vector_fill(view, marker_key, embedder) {
+        VectorFill::Filled(batch) => Some(batch),
+        VectorFill::NothingOwed | VectorFill::NoAnswer => None,
+    }
+}

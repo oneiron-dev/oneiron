@@ -1,0 +1,192 @@
+//! Notion 9: **Setting** (DESIGN.md 3.8; step 2, 5.1 row 9 and seam 9; step 3, 1.7).
+//!
+//! The one decision it hides: how a choice is stored, layered and read: one function that gives
+//! the value in force, from the rows at each place and the key's own rule for comparing two
+//! values. Who may change a row is judged at the Gate like any act; Setting reads no Grant.
+//!
+//! FIXED SURFACE (other crates are built against it; extend, do not break): [`Value`].
+//!
+//! What this crate gives:
+//! - the declaration of a key ([`KeyDecl`], the pack contract's handle D3) and the table of keys
+//!   ([`KeyTable`]), which refuses a default that refuses work and names no carrier;
+//! - the rows ([`ValueRow`], [`DefaultRow`], [`AcceptedKeys`]) and the moves that write them as a
+//!   `Batch`: [`set`], [`clear`], [`accept_default`], [`first_commit`], [`keys_new_in_build`];
+//! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
+//! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`];
+//! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
+//!   [`fold_act`], the rooting batch act ([`rooting_payload`]) and the rows as a view of the
+//!   fold ([`projection`]).
+//!
+//! A key's one hook ([`ChangeHook`]) is data: the Gate arms the jobs and clears the waits in the
+//! commit of the change, and Setting calls nothing for it (SG-4). A change reaches a pack as an
+//! entry of the feed for the row's key ([`slot_of_row_key`]); nothing more is built for it.
+
+mod change;
+mod compare;
+mod key;
+mod read;
+mod row;
+mod slot;
+
+pub use change::{
+    Actor, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default, classify_default_change,
+    classify_move, relation,
+};
+pub use compare::{Direction, direction, meet, no_wider, value_fits};
+pub use key::{
+    Carrier, ChangeHook, CompareRule, KeyDecl, KeyTable, Loss, PlaceKind, RefusesWork, Restore, Sync, ValueType,
+    WorkBound,
+};
+pub use read::{InForce, ReadAt, Source, value_in_force};
+pub use row::{
+    AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
+    accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
+    slot_of_row_key, store_place, value_row_key,
+};
+pub use slot::{
+    ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingAct, SettingActPayload,
+    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, fold_act, projection,
+    recount, rooting_payload,
+};
+
+use core_register::{Invariant, Name};
+use core_store::{KindDecl, OverLive, Shape};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The value of a Setting: a small closed data model, the same on every machine.
+///
+/// The role table (the key `grant.role_scope`) is a `Map` from a role's name to a `List` of
+/// `Name`s (the powers of that role); Grant reads it as a value handed down (step 2, 4.1).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Name(Name),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+}
+
+impl Value {
+    pub fn as_bool(&self) -> Option<bool> {
+        if let Value::Bool(b) = self { Some(*b) } else { None }
+    }
+    pub fn as_int(&self) -> Option<i64> {
+        if let Value::Int(i) = self { Some(*i) } else { None }
+    }
+    pub fn as_text(&self) -> Option<&str> {
+        if let Value::Text(t) = self { Some(t) } else { None }
+    }
+    pub fn as_name(&self) -> Option<&Name> {
+        if let Value::Name(n) = self { Some(n) } else { None }
+    }
+    pub fn as_list(&self) -> Option<&[Value]> {
+        if let Value::List(l) = self { Some(l) } else { None }
+    }
+    pub fn as_map(&self) -> Option<&BTreeMap<String, Value>> {
+        if let Value::Map(m) = self { Some(m) } else { None }
+    }
+}
+
+/// The table of values of keys at places. It holds rows of two kinds, one per restore class.
+pub const TABLE_VALUE: Name = Name::new("setting.value");
+/// A value row of a `restore: live` key.
+pub const KIND_VALUE: Name = Name::new("setting.value");
+/// A value row of a `restore: content` key.
+pub const KIND_VALUE_CONTENT: Name = Name::new("setting.value_content");
+/// The table of the defaults the vault accepted, one row per key.
+pub const TABLE_DEFAULT: Name = Name::new("setting.default");
+pub const KIND_DEFAULT: Name = Name::new("setting.default");
+/// The table of the one list of keys whose default the vault accepted.
+pub const TABLE_ACCEPTED: Name = Name::new("setting.accepted");
+pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
+
+const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels and each machine writes this row from its own \
+     fold (ARCH-0086 1.6); with no root the vault is this one machine; a sync: install value is a choice about this machine";
+
+/// Setting's kinds of row.
+pub fn kinds() -> Vec<KindDecl> {
+    let value = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_VALUE, TABLE_VALUE, Shape::Table) };
+    let content = KindDecl { over_live: OverLive::Content, ..KindDecl::new(KIND_VALUE_CONTENT, TABLE_VALUE, Shape::Table) };
+    // TRIAL[setting-9]: the accepted defaults travel as rows; ARCH-0086 1.6 carries the default layer as one signed head act per pack, not built here.
+    let default = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_DEFAULT, TABLE_DEFAULT, Shape::Table) };
+    let accepted = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_ACCEPTED, TABLE_ACCEPTED, Shape::Table) };
+    vec![
+        value.stays_on_one_machine(VALUE_ROWS_STAY),
+        content.stays_on_one_machine(VALUE_ROWS_STAY),
+        default,
+        accepted,
+    ]
+}
+
+/// Setting's invariants (step 3, 1.7).
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant {
+        id: "SG-1",
+        says: "Two machines that hold the same signed Settings, and the same inputs of their own, read the same value in force \
+               whatever order the acts arrived in; on a key with an order, two acts that did not see each other meet at the stricter.",
+    },
+    Invariant {
+        id: "SG-2",
+        says: "A row that cannot be read counts as the strictest value. A missing row never loosens: at the vault's slot it counts \
+               as the accepted default, below it as no bound of its own, and a lost default as the strictest.",
+    },
+    Invariant {
+        id: "SG-3",
+        says: "An act is judged on the Settings as read at one moment. A loosening after that does not reach back; a tightening \
+               binds the next act.",
+    },
+    Invariant { id: "SG-4", says: "No code of a pack runs inside the write of a Setting: the key's hook is data." },
+];
+
+/// The words a refusal of Setting can end in.
+pub mod words {
+    use core_register::Name;
+    /// No key of that name is declared in this build.
+    pub const UNKNOWN_KEY: Name = Name::new("setting.unknown_key");
+    /// The key admits no value at that kind of place.
+    pub const PLACE_NOT_ADMITTED: Name = Name::new("setting.place_not_admitted");
+    /// The value is not of the key's type or shape.
+    pub const WRONG_TYPE: Name = Name::new("setting.wrong_type");
+    /// A key is declared twice when the table of keys is put together.
+    pub const DECLARED_TWICE: Name = Name::new("setting.declared_twice");
+    /// A declaration does not hold together (type, rule, strictest value, places).
+    pub const DECLARATION_INVALID: Name = Name::new("setting.declaration_invalid");
+    /// A default that refuses work names no carrier (DESIGN.md 3.8 and part 5).
+    pub const DEFAULT_WITHOUT_CARRIER: Name = Name::new("setting.default_without_carrier");
+    /// A pack installed while the vault runs brings a key this build does not declare.
+    pub const NEW_KEY_WHILE_RUNNING: Name = Name::new("setting.new_key_while_running");
+    /// The list of accepted keys is gone; no default is written again from the build.
+    pub const ACCEPTED_LIST_LOST: Name = Name::new("setting.accepted_list_lost");
+    /// The act handed in is not of a Setting kind.
+    pub const NOT_A_SETTING_ACT: Name = Name::new("setting.not_a_setting_act");
+    /// The act's payload does not decode or does not hold together.
+    pub const ACT_UNREADABLE: Name = Name::new("setting.act_unreadable");
+    /// A signed act names a `sync: install` key.
+    pub const INSTALL_KEY_DOES_NOT_TRAVEL: Name = Name::new("setting.install_key_does_not_travel");
+    /// A recount names an act no slot holds.
+    pub const ACT_NOT_HELD: Name = Name::new("setting.act_not_held");
+}
+
+/// Every word a refusal of Setting can end in.
+pub fn words() -> Vec<Name> {
+    use words::*;
+    vec![
+        UNKNOWN_KEY,
+        PLACE_NOT_ADMITTED,
+        WRONG_TYPE,
+        DECLARED_TWICE,
+        DECLARATION_INVALID,
+        DEFAULT_WITHOUT_CARRIER,
+        NEW_KEY_WHILE_RUNNING,
+        ACCEPTED_LIST_LOST,
+        NOT_A_SETTING_ACT,
+        ACT_UNREADABLE,
+        INSTALL_KEY_DOES_NOT_TRAVEL,
+        ACT_NOT_HELD,
+    ]
+}
+
+#[cfg(test)]
+mod tests;

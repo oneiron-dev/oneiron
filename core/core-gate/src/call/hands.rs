@@ -1,0 +1,469 @@
+//! The core verbs "a body cannot be" (`core_body::part_b`'s head): their lower move needs a handle
+//! only the Gate holds (the keystore, a key, a file key, a whole unnarrowed view), or a signed act
+//! before its rows, or gives a ticket (Secret's) that must be spent after the commit against its
+//! proof (SE-7). `call` routes each by its verb name to the Gate's own step here.
+//!
+//! Each route names the function `part_b` gives for it, what the Gate hands it, and what the Gate
+//! does after the commit. [`run`] is the step in place of the body; [`after_commit`] spends a
+//! ticket against `Writer::last_proof()` once the act's commit landed.
+//!
+//! What a host gets: a lend's or a reveal's bytes come back in the act's output as a
+//! [`HandedValue`], never in the kept answer (a repeat of the call gives the answer without the
+//! bytes); an archive or an image comes back as its bytes and is not kept at all (C74: a repeat
+//! gives an empty output).
+
+use super::{BodyOut, Flight};
+use crate::core_body::part_a::pack as pack_verbs;
+use crate::core_body::part_b::{self, people, replica, secret};
+use crate::effect::{OutsideRequest, RequestFrame, SecretUse};
+use crate::judge::{Judged, ProvedActor};
+use super::sign::sign_drafts;
+use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
+use crate::Gate;
+use core_people::ProofKind;
+use core_register::{Name, Refusal};
+use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY};
+use core_secret::{CustodyRecord, PublicKey, SecretId};
+use core_store::{Batch, KindDecl, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// What the Gate must hand the verb's step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hands {
+    /// `&mut Keystore`: a key is saved or retired before a row names it (verbs-b-18).
+    Keystore,
+    /// Secret's ticket (`AdmittedUse`, `PendingLend`, `PendingReveal`), kept across the commit and
+    /// spent after it against `Writer::last_proof()` (verbs-b-19, SE-7).
+    Ticket,
+    /// A whole view (every row, unnarrowed), the keystore and a key or a file key (verbs-b-25).
+    WholeView,
+    /// A signed act made but not appended, for the rows of the same commit (verbs-b-7).
+    SignedNotAppended,
+    /// An act signed by someone else, appended as it is (verbs-b-8).
+    SignedByAnother,
+    /// The rows that need the act the Gate signed in the same commit (verbs-b-26).
+    AfterSigning,
+    /// The table of verbs and the bodies this machine has (verbs-a-18).
+    VerbTable,
+}
+
+/// The Gate's step for one route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Invite,
+    Accept,
+    AcceptInvite,
+    Put,
+    Rotate,
+    Erase,
+    Use { paid: bool },
+    Lend,
+    Reveal,
+    Export,
+    ExportWithSecrets,
+    Import,
+    SealImage,
+    HandOverHome,
+    NoOtherMachineLeft,
+    WayBack,
+    ListVerbs,
+    ListCatalogue,
+}
+
+/// One verb's route.
+#[derive(Clone, Debug)]
+pub(crate) struct HandRoute {
+    pub verb: Name,
+    pub hands: Hands,
+    pub step: Step,
+    /// Routed only in a rooted vault: with no root its `CoreVerbFn` runs as it is (`B-r`).
+    pub rooted_only: bool,
+    /// The function `part_b` gives for it.
+    pub function: &'static str,
+    /// What the Gate does after the commit.
+    pub after: &'static str,
+}
+
+const fn route(verb: &'static str, hands: Hands, step: Step, rooted_only: bool, function: &'static str, after: &'static str) -> HandRoute {
+    HandRoute { verb: Name::new(verb), hands, step, rooted_only, function, after }
+}
+
+/// The 15 verbs of part B's table whose body is `O`, `B-t`, `B-r`, or needs a step after signing;
+/// People's way back in (its due row names the act the Gate signs, with the recovery root); and
+/// the two listings of part A that must be told what runs on this machine.
+pub(crate) const ROUTES: &[HandRoute] = &[
+    route("people.invite", Hands::SignedNotAppended, Step::Invite, false, "people::invite_draft; core_people::invitee::invite_by_link", "the inviter's admission (or co-signature over a link's terms) signed, not appended, inside the invitation's row; a link's secret handed to the host once, never kept"),
+    route("people.accept", Hands::SignedByAnother, Step::Accept, true, "core_people::invitation::accept", "the admission the inviter signed appended as it is and folded in the accept's commit"),
+    route("people.accept_invite", Hands::SignedByAnother, Step::AcceptInvite, false, "core_people::invitee::accept_by_invitee", "the accept the invitee's own device signed (call::invitee's prepare step) appended as it is and folded in the accept's commit"),
+    route("secret.put", Hands::Keystore, Step::Put, false, "secret::put_with_keystore", "the keystore saved before the commit; a put is never held (verbs-b-14)"),
+    route("secret.rotate", Hands::Keystore, Step::Rotate, false, "secret::rotate_with_keystore", "the keystore saved before the commit; never held"),
+    route("secret.erase", Hands::Keystore, Step::Erase, false, "secret::erase_rows (custody::prepare_erase)", "every version's key retired on the Gate's keystore once the commit that says erased landed (secret::retire_after_commit: finish_erase, or resume_erases with no witness); the marker secret.retire_keys cleared at tick"),
+    route("secret.use", Hands::Ticket, Step::Use { paid: false }, false, "secret::use_outside_body", "admitted now; journalled as an intent; placed, sent and stripped by effect::work"),
+    route("secret.use_paid", Hands::Ticket, Step::Use { paid: true }, false, "secret::use_outside_body (paid)", "as secret.use, under this act's hold"),
+    route("secret.lend", Hands::Ticket, Step::Lend, false, "secret::lend_outside_body", "custody::hand_over against Writer::last_proof(); the bytes to the host, never kept"),
+    route("secret.reveal", Hands::Ticket, Step::Reveal, false, "secret::reveal_outside_body", "custody::hand_reveal against Writer::last_proof(); the bytes to the host, never kept"),
+    route("replica.export", Hands::WholeView, Step::Export, false, "replica::export_outside_body", "the archive to the host, not kept"),
+    route("replica.export_with_secrets", Hands::WholeView, Step::ExportWithSecrets, false, "replica::export_outside_body (with the owner's secrets)", "not built: no door opens the owner's values for an archive"),
+    route("replica.import", Hands::WholeView, Step::Import, false, "replica::import_outside_body", "the archive's rows in the act's one commit; its secrets and files not built"),
+    route("replica.seal_image", Hands::WholeView, Step::SealImage, false, "replica::seal_image_outside_body", "the sealed image to the host, not kept"),
+    route("replica.hand_over_home", Hands::WholeView, Step::HandOverHome, false, "replica::hand_over_outside_body", "not built: its input form has no type and its values no source"),
+    route("replica.no_other_machine_left", Hands::AfterSigning, Step::NoOtherMachineLeft, true, "replica::joined_after_signing", "the 'joined' row made from the owner's word the Gate signed, in the same commit"),
+    route("people.start_way_back", Hands::AfterSigning, Step::WayBack, true, "people::start_way_back", "the draft signed by the recovery root (core_people::signer_for, in sign::DraftToSign); the landing's due row armed about the signed act's id, in the same commit"),
+    route("pack.list_verbs", Hands::VerbTable, Step::ListVerbs, false, "pack::verbs_here", "nothing: a read"),
+    route("pack.list_catalogue", Hands::VerbTable, Step::ListCatalogue, false, "pack::listing_here", "nothing: a read"),
+];
+
+/// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
+pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> {
+    ROUTES.iter().find(|r| &r.verb == verb && (rooted || !r.rooted_only))
+}
+
+/// True for a route whose input carries a secret's value: such an act is never held (its input
+/// would be frozen in `gate.held`, outside custody: verbs-b-14).
+pub(crate) fn carries_a_value(route: &HandRoute) -> bool {
+    // The invitee's accept carries the link's secret.
+    matches!(route.step, Step::Put | Step::Rotate | Step::AcceptInvite)
+}
+
+/// What a lend or a reveal hands the host after the commit: the verb's own answer and the bytes.
+// TRIAL[gate-j1-3]: the fixed `Ports` has no port for a lent value (the core's `gate.sandbox_runner` takes a sandboxed call, not a value), so the bytes of a lend and of a reveal go back to the host in the act's output, never in the kept answer.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedValue {
+    pub answer: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+impl std::fmt::Debug for HandedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandedValue").field("answer", &self.answer.len()).field("value", &"[hidden]").finish()
+    }
+}
+
+/// What the Gate does once the act's commit landed.
+pub(crate) enum After {
+    Nothing,
+    /// Secret's lend ticket, spent with `hand_over` against the proof of the commit (SE-7).
+    Lend { secret: SecretId, pending: PendingLend },
+    /// Secret's reveal ticket, spent with `hand_reveal` against the proof (SE-1).
+    Reveal { secret: SecretId, pending: PendingReveal },
+    /// Bytes for the host (an archive, an image), never kept as the act's answer.
+    ForHost(Vec<u8>),
+    /// An erase's keys, retired on the Gate's keystore once its commit landed.
+    RetireKeys(secret::EraseAfterCommit),
+    /// A link's secret, handed to the host beside the invite's answer and never kept
+    /// (`HandedValue`; People: "give `secret` back to the inviter in the link, never store it").
+    Link([u8; 32]),
+}
+
+/// The word of a route whose step is not built, with why.
+fn not_built(route: &HandRoute, why: &str) -> Refusal {
+    Refusal::new(
+        super::words::HANDS_NOT_BUILT,
+        format!("{} ({:?}, part B's {}): {why}; the step after the commit would be: {}", route.verb, route.hands, route.function, route.after),
+    )
+}
+
+fn plain(output: Vec<u8>, batch: Batch, shown: Vec<core_scope::audience::Shown>) -> BodyOut {
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), shown, after: After::Nothing }
+}
+
+/// Every kind this machine knows, as Replica's whole-vault moves take them.
+fn kinds_of(read: &ReadState) -> Vec<KindDecl> {
+    read.tables.kinds.iter().map(|d| d.what.clone()).collect()
+}
+
+/// The owner's key the actor proved now, when the fold says it is owner-grade (Replica's
+/// `BringIn::owner_keys`: "the key the acting owner proved now").
+fn proved_owner_key(actor: &ProvedActor) -> BTreeSet<PublicKey> {
+    match actor {
+        ProvedActor::Person(p) if p.owner_grade => match p.kind {
+            ProofKind::Key { key, .. } => [key].into_iter().collect(),
+            _ => BTreeSet::new(),
+        },
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The Gate's step in place of the body of a routed verb. No lock is held; the keystore is the
+/// Gate's own, borrowed for the step.
+pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &ReadState, judged: &Judged, f: &Flight, times: Times) -> Result<BodyOut, Refusal> {
+    let view = judged.view(read);
+    let cx = judged.context();
+    let signer = super::sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
+    let input = &f.input;
+    match route.step {
+        Step::Invite => {
+            let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
+            if a.by_link {
+                let shown = view.shown();
+                return invite_by_link(gate, read, judged, &cx, &view, &facts, a).map(|out| BodyOut { shown, ..out });
+            }
+            if !read.folded.rooted {
+                let answer = body(&cx, &view, input, &facts)?;
+                return Ok(plain(answer.output, answer.batch, view.shown()));
+            }
+            let d = people::invite_draft(&cx, input, &facts)?;
+            let invited = people::Invited { invitation: d.invitation.id, person: d.invitation.person };
+            // TRIAL[gate-j1-4]: the admission is signed now and appended only at the accept, so it takes the inviter's next sequence number; any act the inviter signs before the accept uses that number, and Vault's frame then refuses the admission (`vault.sequence_reused`): the accept fails.
+            let signed = match &d.admission {
+                Some(a) => {
+                    let draft = part_b::act(a.clone());
+                    sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop()
+                }
+                None => None,
+            };
+            let ends = people::arm_invitation_end(&view, &facts, &d.invitation)?;
+            let batch = d.batch(signed, cx.place)?.and(ends);
+            Ok(plain(part_b::output(&invited), batch, view.shown()))
+        }
+        Step::Accept => {
+            // TRIAL[gate-j1-15]: step 3, 1.6 row "accept" names "the invited person" as the one who accepts, and People's `prove` proves only a person who is in (`Presented` has no form for an invitee, the invitation names no key and holds no secret); built: the accept is the act of whoever holds `people.accept` (an Owner), for the person the invitation names.
+            let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
+            let accepted = core_people::invitation::accept(&view, &a.invitation, facts.machine, cx.at, cx.place)?;
+            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), view.shown());
+            // Appended as it is: the inviter signed it at the invite (people-7).
+            out.acts = accepted.admission.into_iter().collect();
+            Ok(out)
+        }
+        Step::AcceptInvite => {
+            let proved = crate::judge::invitee_of(&judged.actor)
+                .ok_or_else(|| Refusal::new(core_people::words::KEY_NOT_BOUND, "only the invitee, proved by the invitation, accepts it on their own proof"))?;
+            let a: people::AcceptInviteArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+            let accepted = core_people::invitee::accept_by_invitee(&view, &proved, a.signed, facts.machine, cx.at, cx.place)?;
+            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), view.shown());
+            // Appended as it is: the invitee's own device signed it.
+            out.acts = accepted.admission.into_iter().collect();
+            Ok(out)
+        }
+        Step::Put | Step::Rotate => {
+            let answer = match route.step {
+                Step::Put => secret::put_with_keystore(&mut gate.keystore, &cx, &view, input, &facts)?,
+                _ => secret::rotate_with_keystore(&mut gate.keystore, &cx, &view, input, &facts)?,
+            };
+            // The keys are on disk before a row names them (Keystore's `is_saved`).
+            // TRIAL[gate-j1-5]: a put or a rotate saves a new wrapping key before the commit: one whose commit is then refused leaves a key no row names (harmless; nothing is lost).
+            if !gate.keystore.is_saved() {
+                gate.keystore.save()?;
+            }
+            Ok(plain(answer.output, answer.batch, view.shown()))
+        }
+        // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
+        Step::Erase => {
+            let (answer, pending) = secret::erase_rows(&view, input)?;
+            let mut out = plain(answer.output, answer.batch, view.shown());
+            out.after = After::RetireKeys(pending);
+            Ok(out)
+        }
+        Step::Use { paid } => {
+            let verb = &route.verb;
+            // Admitted now, so a use the binding does not allow is refused before anything is
+            // journalled; the ticket cannot cross into a later tick, and the broker admits the use
+            // again at the send (SE-3: judged at each use).
+            let (answer, admitted) = secret::use_outside_body(&cx, &view, input, &facts, paid)?;
+            drop(admitted);
+            let a: secret::UseArgs = part_b::args(verb, input)?;
+            // TRIAL[gate-j1-6]: the core's `secret.use` names no port through which its request leaves (`UseArgs` carries host, method, path only); built: the outside port filled under the name of the effect the verb declares, `secret.outside_use`.
+            let port = part_b::effects::OUTSIDE_USE;
+            if !gate.ports.outside.contains_key(&port) {
+                return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {port} through which a secret's use leaves is filled on this machine")));
+            }
+            let frame = RequestFrame {
+                destination: a.request.host,
+                method: a.request.method,
+                path: a.request.path,
+                secret: Some(SecretUse { secret: a.secret, binding: a.binding }),
+                payload: Vec::new(),
+            };
+            let mut out = plain(answer.output, answer.batch, view.shown());
+            out.outside = vec![OutsideRequest { port, request: frame.encode() }];
+            Ok(out)
+        }
+        Step::Lend => {
+            let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
+            let a: secret::LendArgs = part_b::args(&route.verb, input)?;
+            let mut out = plain(answer.output, answer.batch, view.shown());
+            out.after = After::Lend { secret: a.secret, pending };
+            Ok(out)
+        }
+        Step::Reveal => {
+            let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
+            let a: secret::RevealArgs = part_b::args(&route.verb, input)?;
+            let mut out = plain(answer.output, answer.batch, view.shown());
+            out.after = After::Reveal { secret: a.secret, pending };
+            Ok(out)
+        }
+        Step::Export => {
+            let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
+            let kinds = kinds_of(read);
+            // An export without secrets names every value it leaves behind.
+            let left: Vec<core_fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| r.read::<CustodyRecord>()).map(|r| r.id.0).collect();
+            // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home or no machine profile exists, else "not proved".
+            let full = read.folded.machine.home().is_none_or(|h| h.0 == read.machine);
+            let fullness = if full {
+                core_replica::copies::Fullness::ProvedFull
+            } else {
+                core_replica::copies::Fullness::NotProved("this machine is not the home and keeps no proof that it holds every row".into())
+            };
+            let out = core_replica::copies::TakeOut {
+                kinds: &kinds,
+                open_forms: &core_replica::copies::NoOpenForms,
+                secrets: &[],
+                secrets_not_opened: &left,
+                attached: &[],
+                fullness,
+                at: times.authority,
+                by: judged.actor.holder().id,
+            };
+            let (archive, answer) = replica::export_outside_body(&read.snapshot, &out, &gate.keystore, &key)?;
+            let mut body = plain(Vec::new(), answer.batch, view.shown());
+            body.after = After::ForHost(postcard::to_allocvec(&archive.into_files()).expect("an archive's files encode"));
+            Ok(body)
+        }
+        // TRIAL[gate-j1-8]: Secret has no door that opens the owner's values for an archive (`CarriedSecret` is made from bytes; the only opening is `reveal`, whose bytes come after its own commit, so an archive made inside the act cannot carry them).
+        Step::ExportWithSecrets => Err(not_built(route, "Secret has no door that opens the owner's values for an archive; only reveal opens a value, and only after its commit")),
+        Step::Import => {
+            let kinds = kinds_of(read);
+            let owner_keys = proved_owner_key(&judged.actor);
+            let cx_in = core_replica::copies::BringIn { kinds: &kinds, owner_keys: &owner_keys, now: times.authority, by: judged.actor.holder().id };
+            let (answer, brought) = replica::import_outside_body(&read.snapshot, input, &cx_in)?;
+            // TRIAL[gate-j1-9]: an archive's secrets come back through Secret's put, which needs the bindings and placement `CarriedSecret` does not carry; its files need `Op::UseBlob` rows a batch cannot say (store-10). Both refused; the rows alone land.
+            if !brought.secrets.is_empty() || !brought.attached.is_empty() {
+                return Err(not_built(route, "an archive that carries secrets or files cannot be brought in: Secret's put needs bindings the archive does not keep, and a batch cannot name a blob"));
+            }
+            Ok(plain(answer.output, answer.batch, view.shown()))
+        }
+        Step::SealImage => {
+            let kinds = kinds_of(read);
+            // TRIAL[gate-j1-10]: no notion says which file key seals an image; built: Secret's file key of this copy's storage id ("one file key per store"), so only this machine's keystore opens it.
+            let key = gate.keystore.file_key(read.copy.storage)?;
+            let image = replica::seal_image_outside_body(&read.snapshot, &kinds, &key, None, &cx)?;
+            let mut body = plain(Vec::new(), Batch::new(), view.shown());
+            body.after = After::ForHost(image.to_bytes());
+            Ok(body)
+        }
+        // TRIAL[gate-j1-11]: the declared input form `replica.hand_over_args` has no type in part B; the new home's signed full-copy mark and the file key the new home opens the image with have no named source.
+        Step::HandOverHome => Err(not_built(route, "its input form replica.hand_over_args has no type, and the new home's mark and the image's file key have no named source")),
+        Step::NoOtherMachineLeft => {
+            let answer = body(&cx, &view, input, &facts)?;
+            let acts = sign_drafts(gate, read, &judged.actor, &answer.acts, times)?;
+            let word = acts.first().ok_or_else(|| not_built(route, "the owner's word made no signed act"))?;
+            let owner_keys: BTreeSet<PublicKey> = read.folded.owners().iter().flat_map(|p| read.folded.people.owner_keys_of(p)).collect();
+            let joined = replica::joined_after_signing(&read.snapshot, word, &owner_keys)?;
+            let mut out = plain(answer.output, answer.batch.and(joined), view.shown());
+            out.acts = acts;
+            Ok(out)
+        }
+        Step::WayBack => {
+            let answer = body(&cx, &view, input, &facts)?;
+            let acts = sign_drafts(gate, read, &judged.actor, &answer.acts, times)?;
+            let held = acts.first().ok_or_else(|| not_built(route, "the way back made no signed act"))?;
+            let started: people::WayBackStarted = postcard::from_bytes(&answer.output).map_err(|_| not_built(route, "the way back's answer names no end of its wait"))?;
+            let landing = people::arm_deadline(&view, &facts, &crate::tables::jobs::WAY_BACK_LANDING, held.id().0, started.due)?;
+            let mut out = plain(answer.output, answer.batch.and(landing), view.shown());
+            out.acts = acts;
+            Ok(out)
+        }
+        Step::ListVerbs => Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs)), Batch::new(), view.shown())),
+        Step::ListCatalogue => {
+            let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
+            Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), view.shown()))
+        }
+    }
+}
+
+/// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's
+/// secret drawn here, only its commitment written; in a rooted vault the inviter's key co-signs
+/// the terms (a signature, not an act: no number is taken, so the inviter may sign anything
+/// before the accept, which mends gate-j1-4 for this form).
+#[allow(clippy::too_many_arguments)]
+fn invite_by_link(
+    gate: &mut Gate,
+    read: &ReadState,
+    judged: &Judged,
+    cx: &core_pack::ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    a: people::InviteArgs,
+) -> Result<BodyOut, Refusal> {
+    let inviter = part_b::person_of(cx)?;
+    let mut secret = [0u8; 32];
+    secret.copy_from_slice(&core_secret::Keystore::random(32));
+    let link = core_people::invitee::LinkInvite {
+        inviter,
+        kind: a.kind,
+        label: a.label,
+        machine: facts.machine,
+        now: cx.at,
+        lasts: a.lasts,
+        nonce: part_b::bytes_of_act(cx),
+        secret,
+        invitee_key: None,
+        vault: read.folded.vault.vault(),
+    };
+    let d = core_people::invitee::invite_by_link(&read.folded.people, link)?;
+    let cosign = match &d.terms {
+        Some(terms) => {
+            let (key, public) = super::sign::signer_for(gate, &read.folded, &judged.actor)
+                .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the inviter's key, which co-signs the invitation's terms, is not kept on this machine"))?;
+            let signature = gate
+                .keystore
+                .sign(&key, core_people::invitee::PURPOSE_INVITER_ADMISSION, &terms.message())
+                .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the invitation's terms"))?;
+            Some((public, signature))
+        }
+        None => None,
+    };
+    let invited = people::Invited { invitation: d.invitation.id, person: d.invitation.person };
+    let ends = people::arm_invitation_end(view, facts, &d.invitation)?;
+    let rooting = crate::judge::rooting_of(&read.folded.vault);
+    let batch = d.batch(&read.folded.people, &rooting, cosign, cx.place)?.and(ends);
+    let mut out = plain(part_b::output(&invited), batch, Vec::new());
+    out.after = After::Link(secret);
+    Ok(out)
+}
+
+/// After the act's commit landed: a ticket spent against the proof of that commit, or the bytes
+/// handed to the host. The answer the host gets; the kept answer was the body's own.
+pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Result<Vec<u8>, Refusal> {
+    let after = match after {
+        After::RetireKeys(pending) => {
+            // The commit that says erased is the last one this writer applied.
+            let Some(proof) = gate.writer.last_proof() else {
+                return Err(Refusal::new(core_secret::words::NOT_COMMITTED, "no commit has been applied; no key is retired before it"));
+            };
+            secret::retire_after_commit(&mut gate.keystore, pending, proof)?;
+            return Ok(output);
+        }
+        other => other,
+    };
+    let record = |secret: SecretId| {
+        gate.store
+            .snapshot()
+            .get(&RowKey::by_id(TABLE_CUSTODY, secret.0))
+            .and_then(|r| r.read::<CustodyRecord>())
+            .ok_or_else(|| Refusal::new(part_b::words::ROW_MISSING, "the custody record the commit wrote is not here"))
+    };
+    let proof = || {
+        gate.writer
+            .last_proof()
+            .ok_or_else(|| Refusal::new(core_secret::words::NOT_COMMITTED, "no commit has been applied; no bytes before it"))
+    };
+    match after {
+        After::Nothing => Ok(output),
+        After::ForHost(bytes) => Ok(bytes),
+        After::RetireKeys(_) => Ok(output),
+        After::Link(secret) => Ok(postcard::to_allocvec(&HandedValue { answer: output, value: secret.to_vec() }).expect("plain data encodes")),
+        After::Lend { secret, pending } => {
+            let lent = core_secret::custody::hand_over(&gate.keystore, &record(secret)?, pending, proof()?)?;
+            Ok(postcard::to_allocvec(&HandedValue { answer: output, value: lent.expose().to_vec() }).expect("plain data encodes"))
+        }
+        After::Reveal { secret, pending } => {
+            let shown = core_secret::custody::hand_reveal(&gate.keystore, &record(secret)?, pending, proof()?)?;
+            Ok(postcard::to_allocvec(&HandedValue { answer: output, value: shown.expose().to_vec() }).expect("plain data encodes"))
+        }
+    }
+}

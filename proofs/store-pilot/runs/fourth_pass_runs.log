@@ -1,0 +1,28 @@
+== journal-tmpfs-16: 16 cases, engine journal, stores in /tmp (tmpfs), started 2026-11-29T23:58:55+09:00
+store pilot (Journal): 16 cases, 539 calls, 134 commits, 133 refusals, 0.6 s
+store pilot: 74 crash points armed: 32 cut a commit (landed/all by step 1:0/5 2:0/2 3:0/5 4:2/2 5:5/5 6:9/9 7:4/4; 0 alike), 17 cut a compaction (new image/all by step 1:0/1 2:0/3 3:0/4 4:0/2 5:0/2 6:1/1 7:2/2; 2 alike), 25 went with a call that did not reach them
+store pilot: 67 opens again, 10 second opens, 12 gaps told, 29 resyncs, 17 proofs checked, 7 cut changes gave no proof, 18 compactions, 10 not needed, 26 bounded scans, 42 puts that changed a kind, 15 tables that changed what is shown
+store pilot: fourth pass: 17 witnessed proofs checked, 10 foreign proofs refused, 4 commits with a use by row, 6 scrubs, 1 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 12, "store.blob_missing": 14, "store.blob_not_in_use": 20, "store.blob_row_missing": 6, "store.cursor_ahead": 3, "store.cursor_back": 1, "store.feed_gap": 16, "store.marker_not_yours": 18, "store.no_cursor": 14, "store.stale": 29}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.62s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== journal-tmpfs-16: wall .872377133 s, ended 2026-11-29T23:58:56+09:00
+== journal-tmpfs-2000: 2000 cases, engine journal, stores in /tmp (tmpfs), started 2026-11-29T23:58:56+09:00
+store pilot (Journal): 2000 cases, 61363 calls, 13075 commits, 16664 refusals, 47.7 s
+store pilot: 9361 crash points armed: 3342 cut a commit (landed/all by step 1:0/510 2:0/509 3:0/528 4:467/467 5:564/564 6:477/477 7:287/287; 0 alike), 2079 cut a compaction (new image/all by step 1:0/253 2:0/209 3:0/254 4:0/245 5:0/253 6:285/285 7:241/241; 339 alike), 3940 went with a call that did not reach them
+store pilot: 7943 opens again, 984 second opens, 1311 gaps told, 3349 resyncs, 1253 proofs checked, 597 cut changes gave no proof, 1696 compactions, 1057 not needed, 2448 bounded scans, 3358 puts that changed a kind, 2229 tables that changed what is shown
+store pilot: fourth pass: 1253 witnessed proofs checked, 956 foreign proofs refused, 52 commits with a use by row, 948 scrubs, 94 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 753, "store.blob_missing": 1797, "store.blob_not_in_use": 2084, "store.blob_row_missing": 1125, "store.cursor_ahead": 401, "store.cursor_back": 184, "store.feed_gap": 1745, "store.marker_not_yours": 3455, "store.no_cursor": 1776, "store.stale": 3344}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 47.74s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== journal-tmpfs-2000: wall 48.100532768 s, ended 2026-11-29T23:59:44+09:00
+== lmdb-tmpfs-16: 16 cases, engine lmdb, stores in /tmp (tmpfs), started 2026-11-29T23:59:44+09:00
+store pilot (Lmdb): 16 cases, 475 calls, 118 commits, 128 refusals, 0.4 s
+store pilot: 67 crash points armed: 21 cut a commit (landed/all by step 1:0/4 2:0/2 3:0/6 4:0/2 5:4/4 6:3/3 7:0/0; 0 alike), 18 cut a compaction (new image/all by step 1:0/5 2:0/1 3:0/2 4:0/2 5:0/2 6:1/1 7:4/4; 1 alike), 28 went with a call that did not reach them
+store pilot: 56 opens again, 2 second opens, 12 gaps told, 31 resyncs, 8 proofs checked, 4 cut changes gave no proof, 7 compactions, 9 not needed, 15 bounded scans, 22 puts that changed a kind, 15 tables that changed what is shown
+store pilot: fourth pass: 8 witnessed proofs checked, 6 foreign proofs refused, 1 commits with a use by row, 9 scrubs, 0 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 8, "store.blob_missing": 12, "store.blob_not_in_use": 15, "store.blob_row_missing": 12, "store.cursor_back": 2, "store.feed_gap": 18, "store.marker_not_yours": 29, "store.no_cursor": 9, "store.stale": 23}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.35s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== lmdb-tmpfs-16: wall 9.484422263 s, ended 2026-11-29T23:59:54+09:00
+== all done 2026-11-29T23:59:54+09:00

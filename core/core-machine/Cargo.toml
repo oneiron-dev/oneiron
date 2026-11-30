@@ -1,0 +1,22 @@
+[package]
+name = "core-machine"
+description = "Notion 11, Machine: how a machine joins and how far it is trusted. Leans on Vault, People, Grant, Setting, Store."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+core-people = { workspace = true }
+core-setting = { workspace = true }
+core-grant = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,246 @@
+# core-pack: notes of the builder (notion 18, Pack, the contract)
+
+## Built
+
+- **The declaration** (`src/declaration.rs`): ONE serde type, `Declaration`, holding everything a pack may declare and
+  nothing else. It has its name and version, the form of its body, and these items. Item 1: kinds, as `core_store::KindDecl`.
+  Item 2: verbs, as `VerbDecl`: name; input and output form names; `Access::Read` or `Access::Write { class, undo }` (a read
+  has no class and no undo by type); the effects it reaches, by name; the losses, as Setting's `Loss`; `PlaceFrom`; `ShownTo`
+  (the caller, or people and/or contacts named in the input); `MoneyOut { quote, payer }`; `idempotent_outside`;
+  `answer_not_kept`; `power`. Effects (`EffectDecl { name, guarded }`). Item 3: keys, as `core_setting::KeyDecl`, and the
+  values it brings for keys that already exist (`KeyValue`). Item 4: jobs, as `core_schedule::JobDecl`. Item 5: hooks, as
+  `HookDecl`: before or after a set of verbs (an exact name or a prefix, plus the pack's own keys for the core's set verb), or
+  at one of ARCH-0080's six host moments; actor classes; a priority; the outcome kinds. There is no kind that grants. Also the
+  kinds it hears. Item 6: ports offered and ports filled. Item 7: `Words` (purposes, receipt words, error words, role
+  presets). Item 8: `GrantAsked`, the powers it asks for itself, and `TrustAsked`, the setting classes of its pack-trust
+  Grant. Item 9: files (`FileDecl`: path, hash, length; the core does not read them). D10: Secret's own `RequestTable`.
+- **Canonical encoding and hash**: `canonical()` sorts every list by name, and the sets inside the lower notions' types too.
+  `encode()` is one format byte followed by postcard. `content_hash()` is `core_fingerprint::file_hash` of those bytes.
+  `pin()` gives name, version and hash. `decode()` accepts only bytes that are exactly the canonical form of what they
+  decode to, so a declaration has one form and one hash.
+- **`validate`** (`src/validate.rs`):
+  - Every name it declares sits under the pack's own name. For the core's own declaration (`core`) that means under the
+    19 notions' names.
+  - Nothing is declared twice in one sort: kinds, verbs, effects, keys, values, jobs, hooks, ports, purposes, words, presets,
+    file paths, request shapes, and the effects, losses and outcomes listed inside one verb or hook.
+  - Every key passes `KeyDecl::check`. That is Setting's check: a default that refuses work names its carrier, and the key
+    holds together. Every job passes `JobDecl::check`.
+  - A verb that can make money leave says how the amount is quoted and which line pays. A verb that says neither is refused.
+    A verb that quotes an amount but does not list the loss is also refused.
+  - A write that names no effect is refused, because it would meet no guarded act. That is "declares itself out of no
+    guarded effect".
+  - Hook outcomes must fit their phase. A pre-hook on compaction may not skip.
+  - A pack with no body declares no verbs, jobs or hooks.
+  - A file path must be plain and relative.
+  - A verb that names no way to be undone is NOT refused. It holds on silence, carried as data:
+    `VerbEntry::holds_on_silence`.
+- **Putting a build together** (`src/build.rs`):
+  - `put_together(core, compiled)` takes the core's own declaration first, then the compiled packs sorted by name, whatever
+    order they are handed in. Each declaration is validated and then taken whole or not at all.
+  - It refuses a name declared twice, naming both owners. It refuses a pack named like the core or a notion, and a pack
+    whose name is, or sits under, another pack's.
+  - It refuses a reference nobody declares: an effect, an undo verb, an `erased_with` kind, a job's keys, a hook's exact verb
+    or key, a heard kind, a filled port, or a value's key.
+  - It gives ONE value, `Tables`, with closed `Register`s:
+    - `kinds`, for Store and Memory;
+    - `keys`, a `KeyTable`, for Setting;
+    - `jobs`, for Schedule;
+    - `verbs` (as `VerbEntry`), `effects`, `ports`, and `hooks` in running order (priority, then the pack's hash), for the
+      Gate;
+    - `words` and `purposes`;
+    - `requests`, each pack's D10 table, for Secret;
+    - `pins`.
+  - `open_tables(core, compiled, installed)` is the open: an installed declaration that does not fit is left out with its
+    refusal, and the vault opens (PK-5).
+  - `check_install(tables, decl)` checks an install while the vault runs. The pack's names must not clash, its references
+    must resolve, and it brings values and no new key (Setting's `check_pack_install`). The names of an older version of the
+    same pack are taken out first, so an upgrade is not a clash.
+- **The catalogue** (`src/catalogue.rs`):
+  - Rows of the kind `pack.catalogue` in the table `pack.catalogue`. They travel; a restore keeps the live catalogue.
+  - Each `CatalogueRow` holds: the `PinChoice` (the pin, and every pin chosen before it); another machine's choice that
+    stands apart; the canonical bytes of every declaration it has pinned, by hash; the state; the verdict; and the upgrade
+    candidate.
+  - `PACK_LIFE` is step 3's table 1.16, row by row, followed by the added rows (pack-7, pack-8).
+  - The moves answer with a `Batch` that expects the row exactly as read, and they owe `pack.rebuild_verb_table` when what is
+    in force changes: `first_commit` (the core's row), `install`, `record_verdict`, `lift_hold`, `replace`, `upgrade`,
+    `accept_upgrade`, `drop_upgrade`, `switch_off`, `switch_on`, `remove` and `forget`.
+  - `install`: no code lands active and code lands as a candidate. A replay of the same hash writes nothing. A second install
+    of an installed pack is refused (it is an upgrade).
+  - `upgrade` gives the `Widening`: what the new version wants that the old one did not. That is new powers, setting classes,
+    (verb, effect) and (verb, loss) pairs, preset powers, request shapes, hook outcomes and filled ports.
+  - `accept_upgrade` moves the pin only when the test passed (for code) and, when the widening is not empty, the ask is
+    answered.
+  - `remove` keeps the declaration. `forget` deletes the row only when no rows of the kinds of any held declaration remain.
+- **Two installs before two machines meet**: `meet(ours, theirs)` is a pure function. It answers `Same`, `Ours`, `Theirs`,
+  or `Apart { in_force }`, where `in_force` is the latest pin both saw, or none. `pick` is the act that saw both.
+  `CatalogueRow::pin_in_force` reads it. The result is the same from either side (tested both ways).
+- **Active on THIS machine** (PK-4): `here(row, bodies)` gives `Active`, `PassedOn` (installed and on, but no body here
+  matches the pin in force), `NoPinInForce`, `Candidate`, `Off` or `Removed`. A pack with no body needs none.
+- **PK-7**: `check_proof(row, InstallAct { pin })` checks that the act names the row's pin and that the held bytes hash to it.
+- **The body** (`src/body.rs`):
+  - The four forms are `BodyForm::{None, Sandboxed { code }, Organ { build }, Compiled}`, the last marked OPEN[S1-Q3].
+  - `ActContext` holds the proved actor, who the act is for, the place, the Settings in force as values, the moment and the
+    act's id.
+  - `CompiledBody::call(name, cx, view, input, core) -> Answer { output, batch }` and `CompiledBody::hook(...)`.
+  - `CoreCalls` is the narrow trait the Gate implements: `call_verb` and `call_port`, nothing else.
+  - `HookOutcome` and `HookEnd` (`Returned`, `Failed`, `CouldNotStart`); `check_outcomes` refuses an outcome a hook did not
+    declare.
+  - `ActInput` is the frame around an input, and `read_input` reads the place, the audience, the amount and the line from it.
+- **The core's own part**: `kinds()`, `words()` (19 words), `INVARIANTS` (PK-1 to PK-7), and the verbs `pack.install`,
+  `replace`, `upgrade`, `lift_hold`, `switch_off`, `switch_on` and `remove`. `declaration_part()` gives Pack's part of the
+  core's own declaration.
+- **Tests**: 31, all passing. The invariant tests are `pk_1_*` (two), `pk_2_*`, `pk_3_*`, `pk_4_*`, `pk_5_*` (two),
+  `pk_6_*` and `pk_7_*`. There is also the table's `faults` check, and tests for each refusal of validate, the build's order
+  independence, references, installs while the vault runs, the widening, C76, the frame, hook outcomes, and a compiled body
+  that answers without writing.
+
+## Not built as designed
+
+- **TRIAL[pack-1]** A verb's class for check-in. DESIGN.md 4.2 item 2 lists it. Check-in is not in Pack's manifest, and its
+  crate is a placeholder. Built: a `Name` (`checkin.reversible_work`, ...) inside `Access::Write`, which the Gate looks up in
+  Check-in's table. Pack cannot check that the class exists.
+- **TRIAL[pack-2]** Effects as a declared item. DESIGN.md 4.2 lists no effects, but 3.7 says the guarded rows of a pack's verbs
+  (signing, the protected ref) "arrive with that pack", bound to the effect. Built: `EffectDecl { name, guarded }`, plus a
+  register of effects.
+- **TRIAL[pack-3]** Hook actor classes. Scope's `ActorKind` has no System and is no serde type. Pack keeps its own closed
+  `ActorClass { Human, Agent, System }` (ARCH-0080, ARCH-0067). That is two names for nearly one concept; one should go.
+- **TRIAL[pack-4]** Purposes. `core_fingerprint::Purpose` holds a `&'static str` and has no serde form, so a stored
+  declaration names purposes as `Name`s. The build checks them through a `Register`, not through
+  `core_fingerprint::check_purposes_distinct`, which takes `&'static` purposes.
+- **TRIAL[pack-5]** The pack-trust Grant (ARCH-0093 1.7) names setting classes, but `KeyDecl` has no class. The classes are held
+  as names, and nothing can tell which keys a class covers.
+- **TRIAL[pack-6]** A kind's table must sit under the pack's name, except one of Memory's shape tables (`memory.record`,
+  `memory.claim`, `memory.entity`). Memory's builder put every record, claim and entity there (memory-2).
+- **TRIAL[pack-7]** Table 1.16 says "the new version as a candidate beside the active pin; the pin moves only when the new one
+  is accepted", but it has no rows for that candidate. Added `Active --UpgradeTested/AcceptUpgrade/DropUpgrade--> Active`.
+- **TRIAL[pack-8]** Table 1.16 has no move out of "removed". Without one, a removed name could never be installed again and its
+  declaration could never go. Added `Removed --Install--> Active|Candidate` and `Removed --Forget--> Absent`, the second only
+  when no rows of its kinds remain. A related finding: PK-1 applies across versions too. A v2 that drops a kind of v1 still
+  needs v1's declaration for v1's rows, so the row keeps every pinned declaration it held (`held`). Pruning `held` is not
+  built.
+- **TRIAL[pack-9]** "The proved person". People's `PersonId` is not in the manifest, so the context uses Grant's `Holder`
+  (person, machine or pack, by id). That also fits a job run under the pack's own Grant. The tests build a person's
+  `Holder` from its public fields, because `Holder::person` takes People's type.
+- **TRIAL[pack-10]** "How the place and the people it shows something to are read from its input." This cannot be data while
+  the input is opaque bytes: the declaration has no way to point into them. Built: a frame the core defines, `ActInput
+  { place, audience, payer, amount, args }`. The declaration says which fields the core reads (`PlaceFrom`, `ShownTo`,
+  `Quote`, `PayerLine`), and `read_input` refuses a frame that lacks a field it declares or carries one it does not. The
+  pack's `args` are never read. The cost: every caller of a pack's verb must build this frame. A "send to a room" verb, whose
+  audience is a roster and not a list in the input, has no form here yet.
+- **TRIAL[pack-11]** ARCH-0080's hook selector also has `scope`, `budget_ms` and `blocking`. None is in the declaration: a scope
+  is a vault's own place id, which a declaration shared by every vault cannot hold; a budget is a number, so a Setting; and
+  blocking is the owner's dial, also a Setting. ARCH-0080's after-hook outcome `Effect` is left out because DESIGN.md 4.2 item 5
+  lists only four after-hook outcomes.
+- **TRIAL[pack-12]** A verb's power. The design says only "the power it needs". Built: it must sit under the pack's own name,
+  so that a pack cannot make its verb callable under a core power that people hold without ever seeing the pack.
+- **TRIAL[pack-13]** DESIGN.md 4.3 item 8 promises "an ordered feed of committed changes to the kinds it named", but 4.2 has no
+  item that names them. Added `hears: Vec<Name>`, which must resolve to declared kinds.
+
+### The trial points of the brief
+
+- **Items of 4.2 and 4.3 that are not data here, or need a type above Pack.**
+  - Check-in's class (pack-1).
+  - The audience and the place in an opaque input (pack-10).
+  - The hook's scope, budget and blocking (pack-11).
+  - Purposes (pack-4) and the pack-trust classes (pack-5).
+  - Run's record (R7: the act, the Grant, the parent, the renewals, what was served, the hold). This is Run's type, and the
+    body is not handed it. A job's body gets only `ActContext` with the act's id.
+  - The Gate's receipt (4.3 item 12: "the receipt names both machines"; the words a receipt ends in) is the Gate's type. Pack
+    only declares the words.
+  - The reach (place) of the Grant a pack asks for cannot be declared, because a declaration names no vault's places. Whoever
+    gives it chooses the reach.
+  - 4.3 items 3 to 7, 9, 10, 12, 14 and 16 are promises the core keeps. They need nothing in the declaration beyond what is
+    here: kinds, keys, jobs, ports, D10 requests, and the verb name as the broker's purpose.
+- **Can "how the place and the audience are read from its input" be data when the input is opaque bytes?** No. It can be data
+  only over a part of the input that the core defines and reads (pack-10). Anything inside the pack's own bytes would need a
+  schema language for input forms, which the design does not have.
+- **Can a declaration that holds `KindDecl`, `KeyDecl` and `JobDecl` keep its content hash stable when those types gain a
+  field?** No. Postcard is positional, so a field added with a default (as `kinds.rs` allows) changes the bytes of every
+  declaration. Every pack then gets a new hash, so its verdict resets (PK-2) and code packs go back to being candidates. The
+  old stored bytes also no longer decode under the new type. The test
+  `a_field_added_to_a_held_type_changes_the_hash_and_old_bytes_do_not_read_back` shows both with two mirror types. Two
+  mitigations were not built:
+  - a self-describing canonical form that leaves out a field equal to its default, such as the engine's canonical MessagePack
+    writer of Sol's lift map, part 1;
+  - hashing the pack's authored manifest bytes instead of the core's re-encoding.
+
+  The catalogue row keeps the bytes it was given, so a stored pin never changes. A newer build that cannot decode them can
+  read neither the pack's kinds nor its verbs.
+- **What of 4.4 the types hold, and what only a review or a sandbox can.**
+  - Held by the types:
+    - no field takes a verb out of a guarded effect or out of a receipt, and a write must name its effects;
+    - no hook outcome grants;
+    - a body cannot stamp (a `Draft` has no stamp) and holds no write handle;
+    - it reaches others only through `CoreCalls`;
+    - it cannot add a field to a core type;
+    - a row it wants carries a `Place`;
+    - names sit under its own name, keys arrive only with a build, and a default that refuses work has a carrier.
+  - Held only if the Gate checks each batch (For the lead): its rows are of its own kinds, it deletes no row of another
+    notion, and it writes no `memory.*` row except through Memory's moves (so a derived row cannot lose its sources).
+  - Held only by review, the dependency check, or a sandbox:
+    - keeping a private list of who may, of choices, of due times, of asks, of receipts or of money (a pack's own Table kind
+      can hold anything);
+    - reading secret bytes or opening a paid connection outside the broker (compiled code can open a socket);
+    - changing what a stored name means;
+    - stopping the vault from opening by a panic in compiled code;
+    - calling `Store::open` itself.
+
+    For a compiled body these are kept against mistakes, not against intent (DESIGN.md 4.4, last paragraph).
+- **Also found.** Since every name sits under its pack's own name and no pack may sit under another, two packs can never
+  declare the same name. The Register's "declared twice, naming both packs" is reachable only as a clash of pack names (tested:
+  `notes` twice; `a` and `a.b`). The per-sort registers remain as the second line.
+
+## Open questions and choices marked
+
+- `OPEN[S1-Q3]`: on `BodyForm::Compiled` and on `CompiledBody`. Answer A is built. Under B, the variant and the trait go, and
+  the declaration does not change.
+- `CHOICE[C16]` (effects of a verb), `CHOICE[C21]` (carrier of a refusing default), `CHOICE[C61]` (the declaration outlives the
+  pack), `CHOICE[C62]` (a body answers with a batch), `CHOICE[C63]` (declared verbs or ports only), `CHOICE[C64]` (the live list
+  is Pack's), `CHOICE[C73]` (D10 is pack data), `CHOICE[C74]` (answer not kept; "could not start"), `CHOICE[C75]` (idempotent
+  declared on the verb), `CHOICE[C76]` (`meet`), `CHOICE[C78]` (switch off).
+
+## Invariants not tested here
+
+- **PK-1**: tested here only in part (the declaration stays while rows remain; a reinstall keeps the old bytes). That rows
+  are carried, exported and erased on a machine without the body is Store's, Replica's and the Gate's.
+- **PK-3**: the move asks nothing (tested). That the Grant the pack asks for goes through the Check-in is the Gate's.
+- **PK-7**: the hash part is tested. That the install act is the owner's and is signed is Vault's and the Gate's. `ACT_INSTALL`
+  and `InstallAct` are the payload; no `fold_act` is built, because Vault is not in the manifest.
+- C76 between two real machines (Replica merging two rows into `choice` and `apart`) is Replica's. Only the rule is here.
+
+## Lifted
+
+Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalog/` is the catalogue this notion replaces.
+
+## For the lead
+
+- **The Gate must:**
+  - build the core's own declaration from every notion's part (`kinds()`, keys, jobs, words, verbs), named `core`, with Pack's
+    `declaration_part()`, and declare the core's ports (the model that says sure or unsure, the notifier, the sandbox runner,
+    the paths between machines, the embedder) as `ports_offered`;
+  - call `put_together` at build and `open_tables` at `open`; filter verbs by `here()` for each owner;
+  - join the pack's own Grant (Grant's moves) and the first due rows of its jobs (`core_schedule::arm_jobs_in_force`) into
+    the install batch, and disarm a removed or switched-off pack's jobs from the `pack.rebuild_verb_table` marker;
+  - open the Check-in with the `Widening`, and call `accept_upgrade(..., ask_settled)` when it settles;
+  - check that every `Want` of a pack body's batch names a table and kind the pack owns (`Tables::kinds.owner_of`), with
+    Memory's tables reachable only through Memory's moves;
+  - stage file bytes as blobs, because a batch cannot say it uses one (store-10).
+- **Setting**: a key class would let the pack-trust Grant be checked (pack-5).
+- **Fingerprint**: a `Purpose` that can be read from stored bytes, or a check over `Name`s (pack-4).
+- **Scope**: `ActorKind` with System and serde, so that Pack's `ActorClass` can go (pack-3).
+- **The lower declaration types** need a decision on stable encoding before any vault stores a catalogue row (the
+  hash-stability point above).
+- **Outside crates added**: none.
+
+## Left to build
+
+- Merging two catalogue rows that arrive from two machines (Replica's; `meet` and `pick` are the rule).
+- Pruning `held` declarations whose kinds have no rows left.
+- A `fold_act` for `pack.install` acts (needs Vault's `SignedAct`).
+
+## Size
+
+- Code: 2,431 lines (`lib.rs` 203, `declaration.rs` 631, `validate.rs` 270, `build.rs` 411, `catalogue.rs` 643, `body.rs` 273);
+  tests: 689 lines (`tests.rs`).
+- Last `nice -n 10 cargo check -p core-pack`: 0.5 s after a touch (the first check, with the lower crates, took 13 s). Last
+  `nice -n 10 cargo test -p core-pack`: 1.3 s after a touch; 31 tests run in 0.01 s.

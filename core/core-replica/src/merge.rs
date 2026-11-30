@@ -1,0 +1,245 @@
+//! How two copies agree on a row changed on both: the decision today's code hides in a CRDT
+//! library (Loro). For the trial build it is a small explicit rule per shape, said here:
+//!
+//! - an immutable row (a record of a pack's own table, a signed act) merges by identity: one
+//!   identity, one content. An exact repeat changes nothing. Two contents under one identity are
+//!   never merged: the one with the smaller version stands on every machine, the other is set
+//!   aside for a person (RP-10);
+//! - a row written in place (an entity's fields, an edge's weight, a plain table, and Memory's
+//!   records and claims, see below) by the later stamp: the later recording moment, then the
+//!   machine id, then the version, so that every machine picks the same row;
+//! - a set kept as a change log (a room's roster, a private thread's audience) by the union of
+//!   the two logs, folded by Scope's own rule (SP-4);
+//! - a mark: the stronger mark stands (redacted, then deleted, then erased); two erase marks of
+//!   one row join their sets. A delete mark and an erase mark outrank any change that arrives
+//!   later: that is [`crate::receive`]'s check before any merge (RP-3, ME-4).
+//!
+//! Every rule is a join: it gives the same row whichever row is held and whichever arrives, and
+//! the same row again when one of them arrives twice (RP-2). The stamp of a merged row is the
+//! later of the two, so the row is the same on every machine, stamp included.
+
+use crate::{TABLE_DELETE_MARK, words};
+use core_fingerprint::Id;
+use core_memory::PresenceState;
+use core_memory::marks::{EraseCase, Mark};
+use core_memory::shapes::{TABLE_MARK, TABLE_RECORD};
+use core_register::{Name, Refusal};
+use core_scope::room::RoomRoster;
+use core_scope::thread::PrivateThread;
+use core_scope::{TABLE_ROOM, TABLE_THREAD};
+use core_store::{KindDecl, Row, RowKey, Shape};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
+/// The rule by which two copies of one row agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeRule {
+    /// Immutable: one identity, one content (RP-10 for two contents).
+    ByIdentity,
+    /// Written in place: the later stamp stands.
+    LaterStamp,
+    /// A room's roster: the union of the two change logs (Scope's fold).
+    RoomRosterUnion,
+    /// A private thread's audience: the union of the two change logs (Scope's fold).
+    ThreadAudienceUnion,
+    /// A mark: the stronger stands; two erase marks join.
+    StrongerMark,
+}
+
+/// What two copies of one row come to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// The row held here is what both come to: nothing is written.
+    Keep,
+    /// This row is written, stamp included.
+    Take(Row),
+    /// Two contents under one identity: `stands` is the live row, `aside` is set aside for a person.
+    SetAside { stands: Row, aside: Row },
+}
+
+/// The merge rule of a kind (step 2's "a small explicit rule per shape"). A machine that has the
+/// kind's declaration uses it; one that has not uses the rule the unit carries.
+// TRIAL[replica-2]: the rule is data here, by shape and by a short list of tables, because `KindDecl` has no field for it.
+pub fn rule_for(kind: Option<&KindDecl>, table: &Name, carried: MergeRule) -> MergeRule {
+    if *table == TABLE_MARK || *table == TABLE_DELETE_MARK {
+        return MergeRule::StrongerMark;
+    }
+    if *table == TABLE_ROOM {
+        return MergeRule::RoomRosterUnion;
+    }
+    if *table == TABLE_THREAD {
+        return MergeRule::ThreadAudienceUnion;
+    }
+    // TRIAL[replica-3]: Memory rewrites a record (a redaction) and a claim (a close, an approval) in place, so "by identity" would set aside every close; both merge by the later stamp.
+    if *table == TABLE_RECORD {
+        return MergeRule::LaterStamp;
+    }
+    match kind.map(|k| k.shape) {
+        Some(Shape::Record) => MergeRule::ByIdentity,
+        Some(Shape::Claim | Shape::Entity { .. } | Shape::Table) => MergeRule::LaterStamp,
+        None => carried,
+    }
+}
+
+/// The order of the later stamp: the recording moment, then the machine, then the version.
+pub(crate) fn later(a: &Row, b: &Row) -> Ordering {
+    (a.stamp.when, a.stamp.machine, a.version()).cmp(&(b.stamp.when, b.stamp.machine, b.version()))
+}
+
+fn later_of<'a>(a: &'a Row, b: &'a Row) -> &'a Row {
+    if later(a, b) == Ordering::Less { b } else { a }
+}
+
+fn take_unless_same(held: &Row, result: Row) -> Merged {
+    if &result == held { Merged::Keep } else { Merged::Take(result) }
+}
+
+/// The merge of the row held here and the row that arrives under the key `key`, by `rule`.
+pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> Result<Merged, Refusal> {
+    if held == arriving {
+        return Ok(Merged::Keep);
+    }
+    Ok(match rule {
+        MergeRule::LaterStamp => take_unless_same(held, later_of(held, arriving).clone()),
+        MergeRule::ByIdentity => {
+            if held.kind == arriving.kind && held.place == arriving.place && held.body == arriving.body {
+                // The same content under one identity, written twice: the later stamp, as a repeat.
+                take_unless_same(held, later_of(held, arriving).clone())
+            } else if held.version() <= arriving.version() {
+                Merged::SetAside { stands: held.clone(), aside: arriving.clone() }
+            } else {
+                Merged::SetAside { stands: arriving.clone(), aside: held.clone() }
+            }
+        }
+        MergeRule::RoomRosterUnion => {
+            let (a, b) = (RoomRoster::from_bytes(&held.body)?, RoomRoster::from_bytes(&arriving.body)?);
+            let body = a.merge(&b)?.to_bytes();
+            take_unless_same(held, Row { body, ..later_of(held, arriving).clone() })
+        }
+        MergeRule::ThreadAudienceUnion => {
+            let (a, b) = (PrivateThread::from_bytes(&held.body)?, PrivateThread::from_bytes(&arriving.body)?);
+            let body = a.merge(&b)?.to_bytes();
+            take_unless_same(held, Row { body, ..later_of(held, arriving).clone() })
+        }
+        MergeRule::StrongerMark => take_unless_same(held, stronger_mark(&key.table, held, arriving)?),
+    })
+}
+
+/// A mark of either table, as one value with a strength.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AnyMark {
+    Memory(Mark),
+    /// Replica's delete mark of a row outside Memory's tables.
+    Replica(DeleteMark),
+}
+
+/// Replica's delete mark: the row is removed from the live vault and never made again by a
+/// later arrival (RP-3). It holds the moment only: never the row's content or kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteMark {
+    pub at: core_scope::Moment,
+}
+
+impl AnyMark {
+    pub(crate) fn read(row: &Row, table: &Name) -> Option<AnyMark> {
+        if *table == TABLE_MARK {
+            row.read::<Mark>().map(AnyMark::Memory)
+        } else if *table == TABLE_DELETE_MARK {
+            row.read::<DeleteMark>().map(AnyMark::Replica)
+        } else {
+            None
+        }
+    }
+    /// Memory's own order of its marks (`Mark::strength`, third pass); Replica's delete mark is as
+    /// strong as Memory's delete.
+    pub(crate) fn strength(&self) -> u8 {
+        const DELETE: u8 = 2;
+        match self {
+            AnyMark::Memory(m) => m.strength(),
+            AnyMark::Replica(_) => DELETE,
+        }
+    }
+    /// True when the mark keeps the row from coming back (a delete or an erase).
+    pub(crate) fn keeps_out(&self) -> bool {
+        self.strength() >= 2
+    }
+    pub(crate) fn is_erase(&self) -> bool {
+        self.strength() == 3
+    }
+}
+
+fn join_cases(a: Option<EraseCase>, b: Option<EraseCase>) -> Option<EraseCase> {
+    match (a, b) {
+        (None, x) | (x, None) => x,
+        (Some(a), Some(b)) => {
+            // The asked row stays first; the rest of the reach in key order, once each.
+            let first = a.reach.first().cloned().or_else(|| b.reach.first().cloned());
+            let rest: BTreeSet<_> = a.reach.iter().chain(b.reach.iter()).filter(|k| Some(*k) != first.as_ref()).cloned().collect();
+            let reach = first.into_iter().chain(rest).collect();
+            let confirmed: BTreeSet<Id> = a.confirmed.union(&b.confirmed).copied().collect();
+            let never_confirmed: BTreeSet<Id> = a.never_confirmed.union(&b.never_confirmed).copied().collect();
+            Some(EraseCase { reach, confirmed, never_confirmed })
+        }
+    }
+}
+
+fn not_a_mark() -> Refusal {
+    Refusal::new(words::NOT_A_MARK, "a row of a mark's table that does not read as a mark")
+}
+
+/// The stronger of two marks of one row; two erase marks of one row join: the earlier moment,
+/// the further stage, the union of the reach and of the confirmations.
+fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusal> {
+    let (a, b) = (AnyMark::read(held, table).ok_or_else(not_a_mark)?, AnyMark::read(arriving, table).ok_or_else(not_a_mark)?);
+    let base = later_of(held, arriving).clone();
+    match a.strength().cmp(&b.strength()) {
+        Ordering::Greater => return Ok(held.clone()),
+        Ordering::Less => return Ok(arriving.clone()),
+        Ordering::Equal => {}
+    }
+    let (
+        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a }),
+        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b }),
+    ) = (a, b)
+    else {
+        return Ok(base);
+    };
+    if case_a != case_b {
+        // Two erases reached one row: the one asked for the smaller key keeps it, on every machine.
+        return Ok(if case_a <= case_b { held.clone() } else { arriving.clone() });
+    }
+    let stage = if PresenceState::erase_order(st_a) >= PresenceState::erase_order(st_b) { st_a } else { st_b };
+    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b) };
+    let body = postcard::to_allocvec(&merged).expect("a mark encodes");
+    Ok(Row { body, ..base })
+}
+
+/// Deletes a row outside Memory's tables, with Replica's delete mark in the same batch: the mark
+/// travels and keeps the row from coming back (RP-3). A row of Memory's tables is deleted by
+/// Memory's own move, which writes Memory's mark. The mark sits at the whole of the row's world.
+// TRIAL[replica-5]: a body's `Want::Delete` writes no mark, so a delete of a row that travels would not travel and a late copy would bring it back; the Gate must use this move (or join its mark) for every such delete.
+pub fn mark_delete(view: &dyn core_store::View, key: &RowKey, at: core_scope::Moment) -> Result<core_store::Batch, Refusal> {
+    use crate::unit::mark_key_in;
+    use core_store::{Batch, Draft, Expected};
+    if is_memory_table(&key.table) {
+        return Err(Refusal::new(words::NOT_A_MARK, "a row of Memory's tables is deleted by Memory's own move"));
+    }
+    let mark_key = mark_key_in(TABLE_DELETE_MARK, key);
+    let Some(row) = view.get(key) else {
+        return Ok(Batch::new());
+    };
+    let mut batch = Batch::new();
+    if view.get(&mark_key).is_none() {
+        let place = core_scope::Place::whole_world(row.place.world);
+        batch = batch.expect(mark_key.clone(), Expected::Absent).put(Draft::of(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }));
+    }
+    let mut removal = crate::reach::Removal::new(view);
+    removal.remove(key);
+    Ok(batch.and(removal.finish()))
+}
+
+/// Memory's tables, whose rows are deleted and erased by Memory's own moves.
+pub(crate) fn is_memory_table(table: &Name) -> bool {
+    table.is_under(&Name::new("memory"))
+}

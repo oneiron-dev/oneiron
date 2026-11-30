@@ -1,0 +1,509 @@
+//! The machine's keystore (step 2, 4.3: "the keys in the machine's keystore, outside the Store").
+//!
+//! What it keeps: the machine's private signing keys; the Store's file key, one per store; the
+//! wrapping key of every version of every kept value (ARCH-0069 `#key-store-secrets`: "Each secret
+//! generation gets its own random key in the key store, outside every restorable image"); and the
+//! index of known values with its index key, which masking reads (ARCH-0069 `#restore-masking`:
+//! "Their fingerprints and the index key live in the key store outside the backup, history
+//! included").
+//!
+//! On disk it is a folder on this machine, outside the Store: `machine.key` (32 random bytes, mode
+//! 0600) and `keystore.sealed` (the contents in the one envelope format, sealed under the machine
+//! key), replaced whole and atomically on every change, and `keystore.lock`, held while open.
+//! A real machine keeps the machine key in the operating system's keystore (NOTES.md).
+//!
+//! Second pass: the witness of a commit ([`witness`], store-15), the file key found by a name kept
+//! beside the store's files and the seals of an image and an archive ([`file_keys`], g6-2,
+//! replica-copies-7), and the one public draw of random bytes ([`Keystore::random`], g6-1).
+
+pub mod file_keys;
+pub mod witness;
+
+use crate::codec::{Reader, Writer};
+use crate::envelope::{Envelope, Secret32, fill_random, fresh_bytes32, open_with, seal_with, wipe, wipe_vec};
+use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, signature_of, signed_bytes, words};
+use core_fingerprint::{Id, Purpose};
+use core_register::Refusal;
+use ed25519_dalek::Signer;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+/// The purpose of a known value's fingerprint, keyed by the index key.
+pub const PURPOSE_KNOWN_VALUE: Purpose = Purpose::new("secret.known_value");
+/// The purpose of a sealed piece of a Store file.
+pub const PURPOSE_FILE_PIECE: Purpose = Purpose::new("secret.store_file_piece");
+/// The purpose of the keystore's sealed file.
+pub const PURPOSE_KEYSTORE_FILE: Purpose = Purpose::new("secret.keystore_file");
+
+/// The version of the sealed format of the Store's files: the one envelope format.
+pub const FILE_SEAL_FORMAT: u8 = crate::envelope::ENVELOPE_FORMAT;
+
+const CONTENTS_VERSION: u8 = 1;
+const MACHINE_KEY_FILE: &str = "machine.key";
+const SEALED_FILE: &str = "keystore.sealed";
+const SEALED_NEXT_FILE: &str = "keystore.sealed.next";
+const LOCK_FILE: &str = "keystore.lock";
+
+/// One entry of the index of known values: which kept value, which version, how long.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KnownValue {
+    pub(crate) secret: SecretId,
+    pub(crate) version: u32,
+    pub(crate) len: u32,
+}
+
+struct Disk {
+    folder: PathBuf,
+    machine_key: Secret32,
+    /// Held for as long as the keystore is open; dropping it lets the next opener in.
+    _lock: File,
+}
+
+/// The machine's keystore: private keys, outside the Store (step 2, 4.3). Private key bytes never
+/// leave this type.
+pub struct Keystore {
+    keys: BTreeMap<KeyHandle, ed25519_dalek::SigningKey>,
+    file_keys: BTreeMap<Id, Secret32>,
+    wrapping: BTreeMap<WrapKeyHandle, Secret32>,
+    index_key: Option<Secret32>,
+    known: BTreeMap<Id, KnownValue>,
+    /// The one witness key this keystore gave, in this process only (never saved): store-15.
+    witness: Option<witness::WitnessHeld>,
+    disk: Option<Disk>,
+    unsaved: bool,
+}
+
+impl fmt::Debug for Keystore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Keystore({} keys)", self.keys.len())
+    }
+}
+
+impl Default for Keystore {
+    fn default() -> Self {
+        Keystore::in_memory()
+    }
+}
+
+fn io_refusal(what: &str, e: std::io::Error) -> Refusal {
+    Refusal::new(words::KEYSTORE_IO, format!("the keystore could not {what}: {}", e.kind()))
+}
+
+impl Keystore {
+    /// A keystore that lives only as long as the process.
+    pub fn in_memory() -> Keystore {
+        Keystore {
+            keys: BTreeMap::new(),
+            file_keys: BTreeMap::new(),
+            wrapping: BTreeMap::new(),
+            index_key: None,
+            known: BTreeMap::new(),
+            witness: None,
+            disk: None,
+            unsaved: false,
+        }
+    }
+
+    /// `n` bytes from the operating system's source of randomness: the one source in the core
+    /// (ARCHITECTURE rule 3, "only Secret makes keys"). The Gate draws its ids, nonces and
+    /// challenges here, never by sealing a piece under a new key (gate-g6-1).
+    // TRIAL[secret-18]: an associated function, so any crate below the Gate can call it; rule 3 ("nothing below the Gate draws randomness") is then held by a workspace check, not by the types.
+    pub fn random(n: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; n];
+        fill_random(&mut bytes);
+        bytes
+    }
+
+    /// Opens the keystore in `folder`, or makes a new one there. The folder must lie outside the
+    /// Store and outside every backup; Secret cannot check that, the host chooses the folder.
+    pub fn open(folder: &Path) -> Result<Keystore, Refusal> {
+        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join(LOCK_FILE))
+            .map_err(|e| io_refusal("open its lock file", e))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Refusal::new(words::KEYSTORE_LOCKED, "another process holds this keystore"));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(io_refusal("lock its folder", e)),
+        }
+        let sealed_path = folder.join(SEALED_FILE);
+        let sealed_exists = sealed_path.exists();
+        let machine_key = match fs::read(folder.join(MACHINE_KEY_FILE)) {
+            Ok(mut bytes) => {
+                let key: Option<[u8; 32]> = bytes.as_slice().try_into().ok();
+                wipe_vec(&mut bytes);
+                Secret32(key.ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the machine key file is not 32 bytes"))?)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound && !sealed_exists => make_machine_key(folder)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(Refusal::new(
+                    words::MACHINE_KEY_MISSING,
+                    "the keystore file is there and the machine key file is not; the keys cannot be opened",
+                ));
+            }
+            Err(e) => return Err(io_refusal("read the machine key", e)),
+        };
+        let mut ks = Keystore::in_memory();
+        if sealed_exists {
+            let sealed = fs::read(&sealed_path).map_err(|e| io_refusal("read its file", e))?;
+            let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
+                .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
+            let read = ks.decode(&plain);
+            wipe_vec(&mut plain);
+            read.ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form"))?;
+        }
+        ks.disk = Some(Disk { folder: folder.to_path_buf(), machine_key, _lock: lock });
+        if !sealed_exists {
+            ks.unsaved = true;
+            ks.save()?;
+        }
+        Ok(ks)
+    }
+
+    /// True when the keystore lives in a folder.
+    pub fn is_on_disk(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    /// True when every change is on disk (always true in memory). The Gate checks this before it
+    /// commits a row that names a key made by [`Keystore::generate`].
+    pub fn is_saved(&self) -> bool {
+        !self.unsaved
+    }
+
+    /// Writes the whole keystore to its folder, atomically. Nothing to do in memory.
+    pub fn save(&mut self) -> Result<(), Refusal> {
+        let Some(disk) = &self.disk else {
+            self.unsaved = false;
+            return Ok(());
+        };
+        let plain = self.encode();
+        let sealed = seal_with(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf);
+        drop(plain);
+        write_replace(&disk.folder, sealed.as_bytes())?;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    fn changed(&mut self) -> Result<(), Refusal> {
+        self.unsaved = true;
+        self.save()
+    }
+
+    /// Makes a new signing key and keeps it. Gives back its handle.
+    ///
+    /// On a keystore in a folder the key is written at once. TRIAL[secret-3]: the fixed signature cannot report a failed write; it leaves `is_saved()` false and the next `save` writes it.
+    pub fn generate(&mut self) -> KeyHandle {
+        let mut seed = fresh_bytes32();
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        wipe(&mut seed);
+        let handle = KeyHandle(public_of(&key).id());
+        self.keys.insert(handle, key);
+        let _ = self.changed();
+        handle
+    }
+
+    /// The public key of a kept key.
+    pub fn public(&self, handle: &KeyHandle) -> Option<PublicKey> {
+        self.keys.get(handle).map(public_of)
+    }
+
+    /// Signs `message` for `purpose` with a kept key. `None` when the key is not kept here.
+    pub fn sign(&self, handle: &KeyHandle, purpose: Purpose, message: &[u8]) -> Option<Signature> {
+        let key = self.keys.get(handle)?;
+        Some(signature_of(key.sign(&signed_bytes(purpose, message))))
+    }
+
+    pub fn holds(&self, handle: &KeyHandle) -> bool {
+        self.keys.contains_key(handle)
+    }
+
+    /// The file key of the store `store`, made and kept on first ask (step 2, 4.4: the Store reads
+    /// "the key for the files" from Secret at `open`).
+    ///
+    /// `store` must be known BEFORE the store opens. The storage id is not: it is a row inside the
+    /// store this key opens (gate-g6-2). A store in a folder takes its key by the name kept beside
+    /// its files instead: [`Keystore::file_key_for_folder`], [`Keystore::file_key_named`].
+    pub fn file_key(&mut self, store: Id) -> Result<FileKey, Refusal> {
+        if let Some(k) = self.file_keys.get(&store) {
+            return Ok(FileKey { key: k.0 });
+        }
+        let key = Secret32::fresh();
+        let out = FileKey { key: key.0 };
+        self.file_keys.insert(store, key);
+        self.changed()?;
+        Ok(out)
+    }
+
+    /// True when the wrapping key is kept here (false once it is retired).
+    pub fn holds_wrapping_key(&self, wrap: &WrapKeyHandle) -> bool {
+        self.wrapping.contains_key(wrap)
+    }
+
+    /// How many entries of the index of known values name this kept value (0 after its erase).
+    pub fn known_value_count(&self, secret: &SecretId) -> usize {
+        self.known.values().filter(|k| &k.secret == secret).count()
+    }
+
+    // -- crate-private custody work --------------------------------------------------------------
+
+    /// A new wrapping key, kept in memory; the caller saves before a row names it.
+    pub(crate) fn make_wrapping_key(&mut self) -> WrapKeyHandle {
+        let handle = WrapKeyHandle::of(&[&fresh_bytes32()]);
+        self.wrapping.insert(handle, Secret32::fresh());
+        self.unsaved = true;
+        handle
+    }
+
+    pub(crate) fn seal_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Option<Envelope> {
+        self.wrapping.get(wrap).map(|k| seal_with(&k.0, purpose, binding, plain))
+    }
+
+    pub(crate) fn open_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Option<Vec<u8>> {
+        self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
+    }
+
+    /// Retires a wrapping key: what was sealed under it can never be opened again (SE-6).
+    pub(crate) fn retire(&mut self, wrap: &WrapKeyHandle) {
+        if self.wrapping.remove(wrap).is_some() {
+            self.unsaved = true;
+        }
+    }
+
+    fn fingerprint(&self, value: &[u8]) -> Option<Id> {
+        self.index_key.as_ref().map(|k| Id::of(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
+    }
+
+    /// Adds a version's value to the index of known values (for masking, SE-4).
+    pub(crate) fn remember_value(&mut self, secret: SecretId, version: u32, value: &[u8]) {
+        if self.index_key.is_none() {
+            self.index_key = Some(Secret32::fresh());
+        }
+        let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
+        if let Some(fp) = self.fingerprint(value) {
+            self.known.insert(fp, KnownValue { secret, version, len });
+            self.unsaved = true;
+        }
+    }
+
+    /// Drops every entry of the index that names this kept value; the index key stays
+    /// TRIAL[secret-11]: after an erase an old text that still holds the value can no longer be masked (SE-6 over SE-4).
+    /// (ARCH-0069 `#restore-masking`: "erase drops that one entry, never the shared index key").
+    pub(crate) fn forget_values_of(&mut self, secret: &SecretId) {
+        let before = self.known.len();
+        self.known.retain(|_, k| &k.secret != secret);
+        if self.known.len() != before {
+            self.unsaved = true;
+        }
+    }
+
+    pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
+        self.fingerprint(value).and_then(|fp| self.known.get(&fp)).map(|k| k.secret)
+    }
+
+    pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
+        if self.unsaved { self.save() } else { Ok(()) }
+    }
+
+    /// Masks every known value in `text`: each place where a value this keystore has kept (any
+    /// version, kept or taken back) stands is replaced by its handle (SE-4). The index lives here,
+    /// outside the Store and its backups, so a text restored from an old copy is masked the same.
+    ///
+    /// Every window of a known length is tried at every character boundary, longest first: the
+    /// cost is (length of text) x (number of distinct known lengths) keyed hashes.
+    pub fn mask_known_values(&self, text: &str) -> String {
+        if self.known.is_empty() {
+            return text.to_string();
+        }
+        let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        'next: while i < bytes.len() {
+            for &len in lengths.iter().rev() {
+                let end = i + len;
+                if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
+                    if let Some(k) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.known.get(&fp)) {
+                        out.push_str(&crate::Handle(k.secret).text());
+                        i = end;
+                        continue 'next;
+                    }
+                }
+            }
+            let Some(ch) = text[i..].chars().next() else { break };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    // -- the form on disk ------------------------------------------------------------------------
+
+    fn encode(&self) -> Writer {
+        let size = 1
+            + 4 + self.keys.len() * (33 + 32)
+            + 4 + self.file_keys.len() * (33 + 32)
+            + 4 + self.wrapping.len() * (33 + 32)
+            + 1 + 32
+            + 4 + self.known.len() * (33 + 33 + 4 + 4);
+        let mut w = Writer::with_capacity(size);
+        w.u8(CONTENTS_VERSION);
+        w.count(self.keys.len());
+        for (h, k) in &self.keys {
+            w.id(&h.0);
+            let mut seed = k.to_bytes();
+            w.bytes32(&seed);
+            wipe(&mut seed);
+        }
+        w.count(self.file_keys.len());
+        for (store, k) in &self.file_keys {
+            w.id(store);
+            w.bytes32(&k.0);
+        }
+        w.count(self.wrapping.len());
+        for (h, k) in &self.wrapping {
+            w.id(&h.0);
+            w.bytes32(&k.0);
+        }
+        match &self.index_key {
+            Some(k) => {
+                w.u8(1);
+                w.bytes32(&k.0);
+            }
+            None => w.u8(0),
+        }
+        w.count(self.known.len());
+        for (fp, k) in &self.known {
+            w.id(fp);
+            w.id(&k.secret.0);
+            w.u32(k.version);
+            w.u32(k.len);
+        }
+        w
+    }
+
+    fn decode(&mut self, plain: &[u8]) -> Option<()> {
+        let mut r = Reader::new(plain);
+        if r.u8()? != CONTENTS_VERSION {
+            return None;
+        }
+        for _ in 0..r.u32()? {
+            let h = KeyHandle(r.id()?);
+            let mut seed = r.bytes32()?;
+            let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+            wipe(&mut seed);
+            self.keys.insert(h, key);
+        }
+        for _ in 0..r.u32()? {
+            let store = r.id()?;
+            self.file_keys.insert(store, Secret32(r.bytes32()?));
+        }
+        for _ in 0..r.u32()? {
+            let h = WrapKeyHandle(r.id()?);
+            self.wrapping.insert(h, Secret32(r.bytes32()?));
+        }
+        self.index_key = match r.u8()? {
+            0 => None,
+            1 => Some(Secret32(r.bytes32()?)),
+            _ => return None,
+        };
+        for _ in 0..r.u32()? {
+            let fp = r.id()?;
+            let secret = SecretId(r.id()?);
+            let version = r.u32()?;
+            let len = r.u32()?;
+            self.known.insert(fp, KnownValue { secret, version, len });
+        }
+        r.is_done().then_some(())
+    }
+}
+
+fn private_file(path: &Path, create_new: bool) -> std::io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.write(true);
+    if create_new {
+        o.create_new(true);
+    } else {
+        o.create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
+}
+
+fn make_machine_key(folder: &Path) -> Result<Secret32, Refusal> {
+    let key = Secret32::fresh();
+    let mut f = private_file(&folder.join(MACHINE_KEY_FILE), true).map_err(|e| io_refusal("make the machine key", e))?;
+    f.write_all(&key.0).and_then(|_| f.sync_all()).map_err(|e| io_refusal("write the machine key", e))?;
+    Ok(key)
+}
+
+/// Writes the sealed file beside the old one, then renames it over: the file is old or new, whole.
+fn write_replace(folder: &Path, sealed: &[u8]) -> Result<(), Refusal> {
+    let next = folder.join(SEALED_NEXT_FILE);
+    let mut f = private_file(&next, false).map_err(|e| io_refusal("write its file", e))?;
+    f.write_all(sealed).and_then(|_| f.sync_all()).map_err(|e| io_refusal("write its file", e))?;
+    fs::rename(&next, folder.join(SEALED_FILE)).map_err(|e| io_refusal("replace its file", e))?;
+    if let Ok(dir) = File::open(folder) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// The key that opens the Store's files on this machine (step 2, 4.3: the Store reads "the key
+/// for the files" from Secret). The bytes never leave this type.
+///
+/// Each piece is sealed in the one envelope format, for [`PURPOSE_FILE_PIECE`] and bound to the
+/// piece's number, so a piece cannot be moved to another place.
+pub struct FileKey {
+    key: [u8; 32],
+}
+
+impl fmt::Debug for FileKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileKey(..)")
+    }
+}
+
+impl Drop for FileKey {
+    fn drop(&mut self) {
+        wipe(&mut self.key);
+    }
+}
+
+impl FileKey {
+    /// Makes a new key for a new store, kept nowhere: [`Keystore::file_key`] keeps one.
+    pub fn generate() -> FileKey {
+        let mut key = FileKey { key: [0u8; 32] };
+        fill_random(&mut key.key);
+        key
+    }
+
+    /// Seals one piece of a file. `piece` is its number in the file; the same number must be
+    /// given to [`FileKey::open`].
+    pub fn seal(&self, piece: u64, plain: &[u8]) -> Vec<u8> {
+        seal_with(&self.key, PURPOSE_FILE_PIECE, &piece.to_le_bytes(), plain).into_bytes()
+    }
+
+    /// Opens one sealed piece. `None` when the bytes were changed, belong to another piece or
+    /// another key, or are of an unknown format.
+    pub fn open(&self, piece: u64, sealed: &[u8]) -> Option<Vec<u8>> {
+        open_with(&self.key, PURPOSE_FILE_PIECE, &piece.to_le_bytes(), sealed)
+    }
+}

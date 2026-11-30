@@ -1,0 +1,1466 @@
+//! G4: the fold step (step 2, seam 3 and 4.4; step 3, 1.4): the frame's checks, the signer's
+//! standing, the dispatch of one signed act to the rule of the notion its kind belongs to, with
+//! the values that rule is handed, and acts held aside.
+//!
+//! SEAM (keep the signature): [`fold_one`].
+//!
+//! For the builders of `open`, `call`, `tick` and `receive`:
+//! - [`fold_one`]: one act against one read state (`call`: an act a core verb asked for, signed;
+//!   `receive`: an act that arrived);
+//! - [`fold_run`]: the acts of one commit, each against the state the ones before it leave (the
+//!   rooting commit; a wave of acts that arrived together);
+//! - [`retry_held`]: the acts held aside whose wait has landed (Vault's marker
+//!   `vault.retry_held`), for `tick`;
+//! - [`refold`]: the whole log folded again, for a recount;
+//! - [`check_ways_remain`]: step 2's choice 19 (VA-3), for the commit of a change made on this
+//!   machine; never run on an act that arrived;
+//! - [`removed_machine_grants`]: the standing Grants of machines that were removed;
+//! - `Folded::from_log`, `Folded::from_rows`, `Folded::at_open` in `folded.rs`.
+//!
+//! The steps of one `Vec<FoldStep>` are chained: each was folded on the view and the state the
+//! ones before it leave. Their batches are joined IN ORDER into ONE commit (expectations on rows
+//! an earlier step wrote are already left out); the last step's `next` is the state after them.
+//!
+//! The order inside one step (vault's NOTES): Vault's `append` (the frame against the log's rows)
+//! and `fold_frame` (against Vault's part); the signer's standing with the whole log's
+//! `Ancestry`; the rule of the kind's notion with the values it is handed; the checks no notion
+//! can make alone; `record_verdict`; the views of what changed. All in one batch.
+
+use crate::folded::{FoldContext, Folded};
+use crate::types::ReadState;
+use core_fingerprint::{Id, Purpose};
+use core_grant::fold::{Give, act_kinds as grant_kinds};
+use core_grant::{GrantId, Holder, HolderKind, Reach};
+use core_machine::MachineId;
+use core_people::acts as people_acts;
+use core_people::{PersonId, Power};
+use core_register::{Name, Refusal};
+use core_scope::{Moment, ParentChain};
+use core_secret::PublicKey;
+use core_store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
+use core_vault::life::RootState;
+use core_vault::log::{self, Arrival, Verdict};
+use core_vault::part::KIND_FIRST_ACT;
+use core_vault::{ActId, Ancestry, SignedAct, VaultPart};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+/// What the fold did with one act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldOutcome {
+    /// The act counts: the folded state moved.
+    Counted,
+    /// The act is kept in the log and changes nothing (its signer had no standing, or its own rule refused it).
+    Refused,
+    /// The act waits for a parent or a signer the fold does not know yet. Never applied, never run.
+    HeldAside,
+    /// The act was already in the log: nothing changes.
+    Known,
+}
+
+/// One step of the fold: pure. It works on a clone of the folded state; a failed fold changes
+/// nothing live. `batch` holds the log's rows (through `core_vault::append`), the verdict, and the
+/// rewritten views (Grant rows, Setting rows, machine profiles) of what the act changed.
+pub struct FoldStep {
+    pub outcome: FoldOutcome,
+    pub batch: Batch,
+    pub next: crate::folded::Folded,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Words
+// ---------------------------------------------------------------------------------------------
+
+/// The signer's key did not stand at the act's parents: its start is not among them, or an end
+/// of it is held here (VA-11).
+pub const SIGNER_WITHOUT_STANDING: Name = Name::new("gate.signer_without_standing");
+/// No notion keeps the rule of this kind of signed act: kept in the log, counts for nothing.
+pub const KIND_NOT_OWNED: Name = Name::new("gate.kind_not_owned");
+/// This act is signed only by the key that roots the vault (Grant's first Grants).
+pub const NOT_THE_ROOT: Name = Name::new("gate.not_the_root");
+/// A Grant given to a person who is not in, or to a machine that is not in.
+pub const HOLDER_NOT_IN: Name = Name::new("gate.holder_not_in");
+/// A signed Setting names as seen an act that is not among its ancestors.
+pub const SEEN_NOT_ANCESTOR: Name = Name::new("gate.seen_not_ancestor");
+
+/// The words of this module, joined into the Gate's at the merge.
+pub fn words() -> Vec<Name> {
+    vec![SIGNER_WITHOUT_STANDING, KIND_NOT_OWNED, NOT_THE_ROOT, HOLDER_NOT_IN, SEEN_NOT_ANCESTOR, crate::folded::ROOTED_STORE]
+}
+
+const PURPOSE_FOLD_OVERLAY: Purpose = Purpose::new("gate.fold_overlay");
+
+// ---------------------------------------------------------------------------------------------
+// Which notion owns which kind
+// ---------------------------------------------------------------------------------------------
+
+/// The notion whose rule a kind of signed act is folded by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KindOwner {
+    Vault,
+    People,
+    Grant,
+    Machine,
+    Setting,
+    Secret,
+    Replica,
+}
+
+/// The table of kinds of signed act to their notion, made once from each notion's `ACT_KINDS`.
+pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
+    static TABLE: OnceLock<BTreeMap<Name, KindOwner>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let lists: [(&[Name], KindOwner); 7] = [
+            (core_vault::ACT_KINDS, KindOwner::Vault),
+            (core_people::ACT_KINDS, KindOwner::People),
+            (core_grant::ACT_KINDS, KindOwner::Grant),
+            (core_machine::ACT_KINDS, KindOwner::Machine),
+            (core_setting::ACT_KINDS, KindOwner::Setting),
+            (core_secret::acts::ACT_KINDS, KindOwner::Secret),
+            (core_replica::copies::ACT_KINDS, KindOwner::Replica),
+        ];
+        let mut table = BTreeMap::new();
+        for (kinds, owner) in lists {
+            for kind in kinds {
+                // A kind two notions name keeps the first (the test `the_table_of_kind_owners_...`
+                // shows there is none).
+                table.entry(kind.clone()).or_insert(owner);
+            }
+        }
+        table
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The view a run of steps folds on
+// ---------------------------------------------------------------------------------------------
+
+/// A view with the batches of earlier steps laid over it, so that the acts of one commit fold
+/// one after the other before the commit is applied. Its rows carry a stamp of no one; nothing
+/// outside this module reads them.
+struct Work<'a> {
+    base: &'a dyn View,
+    rows: BTreeMap<RowKey, Option<Row>>,
+}
+
+impl<'a> Work<'a> {
+    fn new(base: &'a dyn View) -> Work<'a> {
+        Work { base, rows: BTreeMap::new() }
+    }
+
+    /// Lays a step's batch over the view and gives it back without the expectations on rows an
+    /// earlier step wrote: those are about the store before this commit and would never hold.
+    fn take_in(&mut self, batch: Batch) -> Batch {
+        let expects = batch.expects.into_iter().filter(|e| !self.rows.contains_key(&e.key)).collect();
+        let nobody = Id::of(PURPOSE_FOLD_OVERLAY, &[]);
+        let stamp = Stamp { who: nobody, when: Moment(0), basis: nobody, machine: nobody };
+        for w in &batch.wants {
+            match w {
+                Want::Put(d) => {
+                    let row = Row { kind: d.kind.clone(), place: d.place, stamp, body: d.body.clone() };
+                    self.rows.insert(d.key.clone(), Some(row));
+                }
+                Want::Delete(k) => {
+                    self.rows.insert(k.clone(), None);
+                }
+                Want::Owe { .. } => {}
+            }
+        }
+        Batch { expects, wants: batch.wants }
+    }
+}
+
+impl View for Work<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        match self.rows.get(key) {
+            Some(r) => r.clone(),
+            None => self.base.get(key),
+        }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> = self.base.scan(table, prefix).into_iter().collect();
+        for (k, r) in &self.rows {
+            if &k.table == table && k.key.starts_with(prefix) {
+                match r {
+                    Some(row) => {
+                        merged.insert(k.key.clone(), row.clone());
+                    }
+                    None => {
+                        merged.remove(&k.key);
+                    }
+                }
+            }
+        }
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The entries
+// ---------------------------------------------------------------------------------------------
+
+/// One signed act, folded against one read state.
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Refusal> {
+    let cx = FoldContext::of(read);
+    let mut work = Work::new(&read.snapshot);
+    step(&mut work, &read.folded, &cx, act)
+}
+
+/// The acts of one commit, in the order given, each folded on the state the ones before it leave.
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
+    let cx = FoldContext::of(read);
+    let mut work = Work::new(&read.snapshot);
+    let mut folded = read.folded.clone();
+    let mut out = Vec::with_capacity(acts.len());
+    for act in acts {
+        let s = step(&mut work, &folded, &cx, act)?;
+        folded = s.next.clone();
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// The acts held aside whose wait has landed: one step per marker of `vault.retry_held` in
+/// `read.snapshot`, in the markers' order, chained. `tick` clears each of those markers in the
+/// commit that applies the steps. A marker whose act is no longer held gives `Known`.
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
+    let cx = FoldContext::of(read);
+    let mut work = Work::new(&read.snapshot);
+    let mut folded = read.folded.clone();
+    let mut out = Vec::new();
+    for m in read.snapshot.markers(&log::WORK_RETRY_HELD) {
+        let held = Id::from_stored(&m.key).and_then(|id| log::held(&work, &ActId(id)));
+        let s = match held {
+            Some(h) => step(&mut work, &folded, &cx, &h.act)?,
+            None => FoldStep { outcome: FoldOutcome::Known, batch: Batch::new(), next: folded.clone() },
+        };
+        folded = s.next.clone();
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// The whole log of `read.snapshot` folded again from its first act, with the verdicts that
+/// changed and the views rewritten. `from` is the first place in the fold's order whose verdict
+/// may change; a real fold restarts there from a checkpoint of every part, the trial folds the
+/// whole log (see NOTES-G4, "the cost of folding again").
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
+    let cx = FoldContext::of(read);
+    let mut work = Work::new(&read.snapshot);
+    // TRIAL[gate-g4-12]: the trial keeps no state per act, so it folds from the first act whatever `from` says.
+    let _ = from;
+    let (next, verdicts) = fold_log(&work, &cx)?;
+    let mut batch = Batch::new();
+    for (id, v) in verdicts {
+        let b = log::record_verdict(&work, &id, v)?;
+        batch = batch.and(work.take_in(b));
+    }
+    let b = wake_batch(&work, &read.folded, &next);
+    batch = batch.and(work.take_in(b));
+    let b = views(&work, &read.folded, &next, &cx);
+    batch = batch.and(work.take_in(b));
+    Ok(FoldStep { outcome: FoldOutcome::Counted, batch, next })
+}
+
+/// Step 2's choice 19 (VA-3): after a change of keys, owners or recovery made ON THIS MACHINE,
+/// one way to own the vault remains. `before` is the state the commit started from, `after` the
+/// last step's `next`. It is the commit's check, not a rule of the fold ("There is no last-key
+/// rule in the fold", ARCH-0096 1.5): an act that arrived is folded whatever it leaves.
+// TRIAL[gate-g4-3]: "one way to open the vault remains" is Secret's half (the wraps of the data key) and is not built (TRIAL[people-14]); only People's half runs, with Grant's Owners.
+// CHOICE[C25]: the Gate checks in the commit of every change of keys, owners or recovery that a way to own remains.
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
+    let changed = before.people != after.people || before.values.owners != after.values.owners;
+    if !changed {
+        return Ok(());
+    }
+    core_people::start::check_commit(&after.people, &after.rooting(), &after.values.owners)
+}
+
+/// The standing Grants whose holder is a machine that was removed. Grant's part changes only by
+/// Grant's own acts, so the fold cannot end them: the removing Owner signs their take-backs in the
+/// removal's commit (`core_machine::pairing::removal_drafts`); for a machine that gave itself up,
+/// `tick` must have an Owner sign them, and until then a judgement asks
+/// `core_machine::pairing::holder_stands` (TRIAL[machine-15]).
+#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
+pub(crate) fn removed_machine_grants(f: &Folded) -> Vec<GrantId> {
+    core_machine::grants_ended_by_removal(&f.machine, &f.grant)
+}
+
+// ---------------------------------------------------------------------------------------------
+// One step
+// ---------------------------------------------------------------------------------------------
+
+fn unchanged(outcome: FoldOutcome, batch: Batch, folded: &Folded) -> FoldStep {
+    FoldStep { outcome, batch, next: folded.clone() }
+}
+
+fn step(work: &mut Work<'_>, folded: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<FoldStep, Refusal> {
+    // a. The frame against the log's rows. A new act the frame refuses is refused whole.
+    let appended = core_vault::append(work, act)?;
+    let id = appended.id;
+    match appended.arrival {
+        Arrival::AlreadyInLog => return Ok(unchanged(FoldOutcome::Known, Batch::new(), folded)),
+        Arrival::HeldAside(_) | Arrival::StillHeld(_) => {
+            let batch = work.take_in(appended.batch);
+            return Ok(unchanged(FoldOutcome::HeldAside, batch, folded));
+        }
+        // TRIAL[gate-g4-4]: a held act that the frame now refuses leaves the held rows and is not in the log; the fixed FoldOutcome has no word for "set aside", Refused is the nearest.
+        Arrival::SetAside(_) => {
+            let batch = work.take_in(appended.batch);
+            return Ok(unchanged(FoldOutcome::Refused, batch, folded));
+        }
+        Arrival::Framed => {}
+    }
+
+    // b, first half. A signer no act of the fold ever made known: held aside, out of the log.
+    // TRIAL[gate-g4-15]: with every parent present the standing at the parents is final, so this hold can only end refused; a key enrolled by a parent not here yet is held by the frame instead.
+    if act.body.kind != KIND_FIRST_ACT && !signs_before_standing(act) && !signer_known(folded, &act.body.signer) {
+        let held = log::hold_signer_not_known(work, act)?;
+        let batch = work.take_in(held);
+        return Ok(unchanged(FoldOutcome::HeldAside, batch, folded));
+    }
+
+    let mut ancestry = folded.values.ancestry.clone();
+    ancestry.add(act);
+    let ancestors = ancestry.ancestors(&id);
+    let mut batch = work.take_in(appended.batch);
+
+    // A late or concurrent act: some act already folded is not among its ancestors. Rules read
+    // the whole log's ancestry (VA-6's rivals, GR-3's history, MA-3's "saw"), so acts folded
+    // before it may count otherwise now: the fold is made again (VA-9).
+    if folded.values.order.iter().any(|a| !ancestors.contains(a)) {
+        let (next, verdicts) = fold_log(work, cx)?;
+        let mut outcome = FoldOutcome::Refused;
+        for (a, v) in verdicts {
+            if a == id && v == Verdict::Counted {
+                outcome = FoldOutcome::Counted;
+            }
+            let b = log::record_verdict(work, &a, v)?;
+            batch = batch.and(work.take_in(b));
+        }
+        let b = wake_batch(work, folded, &next);
+        batch = batch.and(work.take_in(b));
+        let b = views(work, folded, &next, cx);
+        batch = batch.and(work.take_in(b));
+        return Ok(FoldStep { outcome, batch, next });
+    }
+
+    // The act goes at the end of the fold's order.
+    let mut next = folded.clone();
+    next.values.ancestry = ancestry;
+    next.values.order.push(id);
+    next.store_seq = work.seq();
+    let judged = judge(&mut next, work, cx, act);
+    let verdict = match &judged {
+        Ok(()) => Verdict::Counted,
+        Err(r) => Verdict::CountsForNothing(r.word.clone()),
+    };
+    // e. The verdict and the views, in the same batch.
+    let b = log::record_verdict(work, &id, verdict)?;
+    batch = batch.and(work.take_in(b));
+    if judged.is_err() {
+        return Ok(FoldStep { outcome: FoldOutcome::Refused, batch, next });
+    }
+    let b = wake_batch(work, folded, &next);
+    batch = batch.and(work.take_in(b));
+    let b = views(work, folded, &next, cx);
+    batch = batch.and(work.take_in(b));
+    // f. The moved folded state.
+    Ok(FoldStep { outcome: FoldOutcome::Counted, batch, next })
+}
+
+/// The log of `view` folded from its first act, in Vault's order, with the verdict of each act.
+pub(crate) fn fold_log(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded, Vec<(ActId, Verdict)>), Refusal> {
+    let acts = log::acts(view);
+    let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
+    let mut f = Folded::base(view, &cx.tables.keys);
+    // The WHOLE log's ancestry first: VA-11 and VA-6 count every act this machine holds.
+    f.values.ancestry = Ancestry::of(acts.iter());
+    let order = f.values.ancestry.order(&BTreeSet::new());
+    let mut verdicts = Vec::with_capacity(order.acts.len());
+    for id in order.acts {
+        let act = by_id.get(&id).copied().ok_or_else(|| Refusal::new(crate::words::CANNOT_OPEN, "an act of the order is not in the log"))?;
+        let v = match judge(&mut f, view, cx, act) {
+            Ok(()) => Verdict::Counted,
+            Err(r) => Verdict::CountsForNothing(r.word),
+        };
+        f.values.order.push(id);
+        verdicts.push((id, v));
+    }
+    f.store_seq = view.seq();
+    Ok((f, verdicts))
+}
+
+// ---------------------------------------------------------------------------------------------
+// b to d: standing, dispatch, the checks across notions
+// ---------------------------------------------------------------------------------------------
+
+/// Folds one framed act into `next`. `Err` is the word it counts for nothing with; then only
+/// Vault's frame has moved (step 2nd design, E.6: the signer's sequence moves for every stored act).
+fn judge(next: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    if next.vault.state() == RootState::EmptyFolder {
+        // Every store that holds an act has had its first commit.
+        next.vault = VaultPart::made();
+    }
+    let mut vault = next.vault.clone();
+    core_vault::fold_frame(&mut vault, act)?;
+    next.vault = vault;
+
+    // b. The signer's standing as the act knew it: at its parents (VA-11), by the records of the
+    // notion that keeps each kind of key.
+    // TRIAL[gate-g4-13]: only the ends folded before this act are seen (people-24, grant-15, machine-8); an end concurrent with the act that sorts after it in the fold's order does not stop it, against VA-11.
+    if act.body.kind != KIND_FIRST_ACT && !signs_before_standing(act) && !signer_stood(next, act) {
+        return Err(Refusal::new(SIGNER_WITHOUT_STANDING, "the signer's key did not stand at this act's parents"));
+    }
+
+    // c and d. The kind's notion. Each arm folds into a copy of its own part and puts it back
+    // only when the rule counts the act, so a refusal leaves every part as it was.
+    match kind_owners().get(&act.body.kind) {
+        Some(KindOwner::Vault) => fold_vault(next, act)?,
+        Some(KindOwner::People) => fold_people(next, cx, act)?,
+        Some(KindOwner::Grant) => fold_grant(next, act)?,
+        Some(KindOwner::Machine) => fold_machine(next, cx, act)?,
+        Some(KindOwner::Setting) => fold_setting(next, cx, act)?,
+        Some(KindOwner::Secret) => fold_secret(next, act)?,
+        Some(KindOwner::Replica) => fold_replica(next, act)?,
+        None => return Err(Refusal::new(KIND_NOT_OWNED, format!("no notion keeps the rule of {}", act.body.kind))),
+    }
+    after_counted(next, view, cx, act);
+    Ok(())
+}
+
+/// A kind whose signer is the key the act itself brings in (People's `Signer::NewKey`: the
+/// invitee's accept). That key has no standing before the act, so check (b) lets it through and
+/// People's rule judges it: the inviter's co-signature over the invitation, the inviter's power at
+/// the act's parents, and the key bound in the same act (People's notes, second pass, item 1).
+fn signs_before_standing(act: &SignedAct) -> bool {
+    core_people::signer_of(&act.body.kind).is_some_and(|w| w.signs_before_standing())
+}
+
+/// What the values made once per state become after an act counted.
+fn after_counted(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) {
+    f.rooted = f.vault.is_rooted();
+    if let Some(root) = f.vault.root() {
+        f.values.last_root = Some(root.key);
+    }
+    f.refresh_owners();
+    if act.body.kind == KIND_FIRST_ACT || core_setting::ACT_KINDS.contains(&act.body.kind) {
+        f.refresh_role_table(view, &cx.tables.keys);
+    }
+}
+
+/// Whether the signer's key stood when the act was written: the act that started its standing is
+/// among the act's ancestors and no end of it is held here (VA-11). The root is Vault's
+/// (`RootKey::since`), a person's key People's (`stood_at`), a machine's key Machine's (`stood_at`);
+/// the Gate keeps no record of its own (gate-g4-1 closed).
+fn signer_stood(f: &Folded, act: &SignedAct) -> bool {
+    let key = &act.body.signer;
+    let (parents, ancestry) = (&act.body.parents, &f.values.ancestry);
+    let id = act.id();
+    f.vault.root().is_some_and(|r| r.key == *key && (r.since == id || ancestry.is_ancestor(&r.since, &id)))
+        || f.people.stood_at(key, parents, ancestry)
+        || f.machine.machine_of_key(key).is_some_and(|m| f.machine.stood_at(&m, parents, ancestry))
+}
+
+/// Whether some act of the fold ever made the key known: a root (now or in the succession), a
+/// person's key whose standing started, a machine's key that stood. An act by any other key waits.
+fn signer_known(f: &Folded, key: &PublicKey) -> bool {
+    f.vault.root().is_some_and(|r| r.key == *key)
+        || f.values.last_root == Some(*key)
+        || f.vault.succession().iter().any(|s| s.to == *key || s.from == Some(*key))
+        || f.people.key_standing_acts(key).0.is_some()
+        || f.machine.machine_of_key(key).is_some_and(|m| f.machine.standing_acts(&m).0.is_some() || f.machine.is_in(&m))
+}
+
+/// The person the signing key speaks for, by Grant's rule (`person_signing`): a key bound to a
+/// person speaks for that person; on a vault our host roots, our host's key speaks for the first
+/// person while no owner key was ever bound ("On a hosted vault with no owner key the managed
+/// node's word is the owner's for every act except making a proof", ARCH-0095 3), and for nobody
+/// once one was (`grant.owner_key_required`). people-11 and grant-11: the first person, always.
+fn signer_person(f: &Folded, act: &SignedAct) -> Option<PersonId> {
+    core_grant::person_signing(&f.grant, &f.people, &f.rooting(), &act.body.signer).ok()
+}
+
+/// The machine the signing key is, when that machine stood at the act's parents.
+fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
+    let m = f.machine.machine_of_key(&act.body.signer)?;
+    f.machine.stood_at(&m, &act.body.parents, &f.values.ancestry).then_some(m)
+}
+
+/// Grant's judgement of the signer for `power` over the whole vault, at the act's parents, made
+/// with the role table read once for this state.
+fn signer_holds(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, power: &Name) -> Power {
+    match signer_person(f, act) {
+        Some(person) => person_holds(f, cx, act, person, power),
+        None => Power::Lacks,
+    }
+}
+
+/// Grant's judgement of `person` for `power` over the whole vault, as the act knew the Grants.
+// Grant's `judge_at` (gate-g4-6 closed): a Grant counts only when its start is among the act's
+// ancestors and no end of it is held here; a widening the act did not know of does not count.
+fn person_holds(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, person: PersonId, power: &Name) -> Power {
+    let verdict = core_grant::judge_at(
+        &Holder::person(person),
+        power,
+        &Reach::Vault,
+        &f.grant,
+        f.role_table(),
+        &f.people,
+        &ParentChain::default(),
+        cx.times.authority,
+        &act.body.parents,
+        &f.values.ancestry,
+    );
+    if verdict.is_yes() { Power::Holds } else { Power::Lacks }
+}
+
+fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+    // TRIAL[vault-11]: the anchor of the owner's printed kit is People's: the recovery root of an Owner, when it is the signer.
+    let kit_anchor = f.values.owners.iter().filter_map(|o| f.people.recovery_root_of(o)).find(|k| *k == act.body.signer);
+    let mut vault = f.vault.clone();
+    core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?;
+    f.vault = vault;
+    if act.body.kind == KIND_FIRST_ACT {
+        // VA-12: from the rooting on every part is the log's. The rooting commit's acts fold
+        // into empty parts (People's and Grant's notes): a part made from rows would give the
+        // first Grants twice.
+        f.people = Default::default();
+        f.grant = Default::default();
+        f.machine = Default::default();
+        f.setting = Default::default();
+        f.secret = Default::default();
+        f.copies = Default::default();
+    }
+    Ok(())
+}
+
+fn fold_people(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    use people_acts::*;
+    let k = &act.body.kind;
+    // People's: the person the act is about (the invitee for an accept); for a kind People names
+    // nobody for, the person the signer speaks for.
+    let about = core_people::acts::person_about(&f.people, act).or_else(|| signer_person(f, act));
+    let mut h = Handed::new(f.rooting(), cx.times.authority);
+    h.person_is_owner = about.is_some_and(|p| core_grant::is_owner(p, &f.grant, &f.people));
+    // d. GR-5: the last Owner is never put out; Grant answers, People's rule refuses on it.
+    h.person_is_last_owner =
+        *k == KIND_PERSON_PUT_OUT && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &f.grant, &f.people));
+    let power = if *k == KIND_PERSON_ADMITTED || *k == KIND_KEY_ENROLLED || *k == KIND_INVITEE_ACCEPTED {
+        Some(core_grant::powers::INVITE)
+    } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
+        Some(core_grant::powers::REMOVE)
+    } else {
+        None
+    };
+    // People's `power_judged_for`: the signer's person, but the INVITER for the invitee's accept
+    // (whose signer is a key nobody knew before it).
+    let judged_for = core_people::acts::power_judged_for(&f.people, act).or_else(|| signer_person(f, act));
+    h.power = match (power, judged_for) {
+        (Some(p), Some(person)) => person_holds(f, cx, act, person, &p),
+        _ => Power::Lacks,
+    };
+    h.signer_is_machine = signer_machine(f, act).is_some();
+    let mut people = f.people.clone();
+    core_people::fold_act(&mut people, act, &h)?;
+    // Vault's notes: on a vault of start B, the owner's own binding of an owner key ends "the
+    // account alone vouches" in Vault's part too.
+    let mut vault = f.vault.clone();
+    if *k == KIND_HUMAN_BINDING
+        && vault.state() == RootState::RootedNoOwnerKey
+        && let Some(b) = act.read::<HumanBinding>()
+        && people.key_record(&b.key).is_some_and(|r| r.owner_grade)
+    {
+        vault.owner_key_enrolled()?;
+    }
+    f.people = people;
+    f.vault = vault;
+    Ok(())
+}
+
+fn fold_grant(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+    let k = &act.body.kind;
+    // d. Grant's first Grants need no Grant (none exists) and Grant cannot see Vault's part: the
+    // Gate checks that the key that roots the vault signed them.
+    if *k == grant_kinds::FIRST_GRANTS && f.vault.root().is_none_or(|r| r.key != act.body.signer) {
+        return Err(Refusal::new(NOT_THE_ROOT, "the vault's first Grants are signed by the key that roots it"));
+    }
+    // d. Grant's holder is a plain id (TRIAL[grant-1]): a give to a person or a machine that is
+    // not in counts for nothing.
+    if *k == grant_kinds::GIVE
+        && let Some(g) = act.read::<Give>()
+    {
+        let holder_in = match g.holder.kind {
+            HolderKind::Person => f.people.is_in(&PersonId(g.holder.id)),
+            HolderKind::Machine => f.machine.is_in(&MachineId(g.holder.id)),
+            // Pack sits above Grant and the fold holds no catalogue: an installed pack is not checked here.
+            HolderKind::Pack => true,
+        };
+        if !holder_in {
+            return Err(Refusal::new(HOLDER_NOT_IN, "a Grant is given to a person or a machine that is in"));
+        }
+    }
+    let history = f.values.ancestry.ancestors(&act.id());
+    // TRIAL[gate-g4-7]: the chain of parents of the act's place (`place_of_act`) is made from Project's rows as they stood at the act, which the fold does not keep; the trial hands the empty chain.
+    let mut grant = f.grant.clone();
+    // Grant's second pass, item 1: the fold with how the vault is rooted, so that on start B our
+    // host's acts count as the first person's while no owner key exists (gate-j3-13).
+    let handed = core_grant::fold::Handed {
+        people: &f.people,
+        role_table: &f.values.role_value,
+        chain: &ParentChain::default(),
+        history: &history,
+        rooting: f.rooting(),
+    };
+    core_grant::fold_act_handed(&mut grant, act, &handed)?;
+    f.grant = grant;
+    Ok(())
+}
+
+fn fold_machine(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    let mut h = core_machine::Handed::new(f.rooting(), &f.people, &f.grant, &f.values.ancestry);
+    if act.body.kind == core_machine::acts::KIND_AGENT_NAMED {
+        h.power = signer_holds(f, cx, act, &core_machine::powers::NAME_AGENT);
+    }
+    // Replica's: only this machine's own copy is known to have joined (RP-15).
+    h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
+    let mut machine = f.machine.clone();
+    core_machine::fold_act(&mut machine, act, &h)?;
+    // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
+    machine.follow_setting(&f.setting);
+    f.machine = machine;
+    Ok(())
+}
+
+fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+    use core_setting::{ActProofs, Actor, Doubt, Kin, SettingAct, SettingActPayload};
+    let id = act.id();
+    // d. Setting trusts the heads a write says it saw; the Gate checks they are among the act's
+    // ancestors (Setting's notes).
+    if let Some(p) = SettingActPayload::decode(&act.body.payload) {
+        let ancestry = &f.values.ancestry;
+        if p.writes.iter().flat_map(|w| w.seen.iter()).any(|s| !ancestry.is_ancestor(&ActId(*s), &id)) {
+            return Err(Refusal::new(SEEN_NOT_ANCESTOR, "a write names as seen an act it was not written after"));
+        }
+    }
+    let (decider, power_live) = if let Some(p) = signer_person(f, act) {
+        (Some(Actor::Person(p.0)), core_grant::is_owner(p, &f.grant, &f.people))
+    } else if let Some(m) = signer_machine(f, act) {
+        (Some(Actor::Machine(m.0)), false)
+    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
+        // TRIAL[gate-g4-8]: Setting's `Actor` has no "the root"; the rooting's batch act, signed by the root for the rows the first person made on the one machine, is decided by the first person.
+        (f.people.first_person().map(|p| Actor::Person(p.0)), true)
+    } else {
+        (None, false)
+    };
+    // TRIAL[gate-g4-9]: no Setting key declares the power that sets it (`set_by` is not built), so a power is live for an Owner only.
+    let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
+    let sa = SettingAct { id: id.0, kind: &act.body.kind, payload: &act.body.payload };
+    let mut setting = f.setting.clone();
+    core_setting::fold_act(&mut setting, &sa, &proofs, &cx.tables.keys)?;
+    f.setting = setting;
+    f.machine.follow_setting(&f.setting);
+    Ok(())
+}
+
+fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+    use core_secret::acts::{ActFacts, ActParts, SignerStanding};
+    let signer = if signer_person(f, act).is_some_and(|p| core_grant::is_owner(p, &f.grant, &f.people)) {
+        SignerStanding::LiveOwner
+    } else if signer_machine(f, act).is_some() {
+        SignerStanding::AdmittedMachine
+    } else {
+        SignerStanding::NoStanding
+    };
+    let may_hold: BTreeSet<PublicKey> =
+        f.machine.everyone_in().iter().filter_map(|m| f.machine.record(m).map(|r| r.key)).collect();
+    let parts = ActParts { kind: &act.body.kind, payload: &act.body.payload, signer: &act.body.signer };
+    let mut secret = f.secret.clone();
+    core_secret::acts::fold_act(&mut secret, parts, &ActFacts { signer, may_hold: &may_hold })?;
+    f.secret = secret;
+    Ok(())
+}
+
+fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+    let owner_keys: BTreeSet<PublicKey> = f.values.owners.iter().flat_map(|o| f.people.owner_keys_of(o)).collect();
+    let mut copies = f.copies.clone();
+    core_replica::copies::fold_act(&mut copies, act, &owner_keys)?;
+    f.copies = copies;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// e. The views of what changed
+// ---------------------------------------------------------------------------------------------
+
+/// The place of the vault's own rows: the place of the log (TRIAL[vault-7], TRIAL[grant-2]).
+// TRIAL[gate-g4-10]: Scope has no place for the whole vault; Grant's and Machine's views are written at the log's place, which the lead should name once for every notion.
+fn vault_place() -> core_scope::Place {
+    log::log_place()
+}
+
+/// The held acts that waited for a signer the fold now knows and did not before (Vault's notes:
+/// `wake_for_signer` when a key's enrolment counts).
+fn wake_batch(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
+    let waited: BTreeSet<PublicKey> = log::held_all(view)
+        .into_iter()
+        .flat_map(|(_, h)| h.reasons)
+        .filter_map(|r| match r {
+            core_vault::HeldReason::SignerNotKnown(k) => Some(k),
+            _ => None,
+        })
+        .collect();
+    waited
+        .into_iter()
+        .filter(|k| !signer_known(before, k) && signer_known(after, k))
+        .fold(Batch::new(), |b, key| b.and(log::wake_for_signer(view, &key)))
+}
+
+/// Every view of a part that changed, rewritten from the part after the act.
+fn views(view: &dyn View, before: &Folded, after: &Folded, cx: &FoldContext<'_>) -> Batch {
+    let place = vault_place();
+    let mut batch = Batch::new();
+    if before.grant != after.grant {
+        batch = batch.and(core_grant::rows::rewrite_rows(view, &after.grant, &place));
+    }
+    if before.setting != after.setting {
+        // TRIAL[gate-g4-11]: a changed value's hook (`KeyDecl::on_change`: jobs armed again, waits cleared) is written by the commit, not here.
+        batch = batch.and(core_setting::projection(view, &after.setting, &cx.tables.keys));
+    }
+    if before.machine != after.machine {
+        batch = batch.and(core_machine::rows::rewrite_rows(view, &after.machine, &place));
+    }
+    if before.people != after.people {
+        batch = batch.and(people_rows(view, before, after));
+    }
+    if before.values.owners != after.values.owners || before.rooted != after.rooted {
+        batch = batch.and(project_rows(view, after));
+    }
+    batch
+}
+
+/// People has no view function: the person row's standing is rewritten where the fold moved it.
+/// A person with no row here keeps none: the row travels, and its label is in no act.
+fn people_rows(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
+    let mut persons: BTreeSet<PersonId> = before.people.everyone_in().into_iter().collect();
+    persons.extend(after.people.everyone_in());
+    let mut batch = Batch::new();
+    for p in persons {
+        let key = RowKey::by_id(core_memory::TABLE_ENTITY, p.0);
+        let (Some(found), Some(mut row), Some(want)) =
+            (view.get(&key), core_people::person::read_person(view, &p), after.people.standing(&p))
+        else {
+            continue;
+        };
+        if row.standing != want {
+            row.standing = want;
+            batch = batch
+                .expect(key, Expected::Version(found.version()))
+                .put(core_people::person::person_draft(&row, found.place));
+        }
+    }
+    batch
+}
+
+/// Project's state in force is a row of this machine, made with the Owners and the rooting handed
+/// in: it is made again when either changes (Project's notes, TRIAL[project-13]). A project whose
+/// refresh refuses keeps its row.
+fn project_rows(view: &dyn View, after: &Folded) -> Batch {
+    let handed = core_project::Handed {
+        people: &after.people,
+        owners: after.values.owners.iter().copied().collect(),
+        rooted: after.rooted,
+        through_parent: BTreeMap::new(),
+    };
+    let mut projects: BTreeSet<core_project::ProjectId> = core_project::read::links(view).into_keys().collect();
+    projects.extend(core_project::read::root_project(view));
+    let mut batch = Batch::new();
+    for p in projects {
+        if let Ok(b) = core_project::moves::refresh(view, p, &handed) {
+            batch = batch.and(b);
+        }
+    }
+    batch
+}
+
+
+#[cfg(test)]
+mod tests {
+    //! The fold step on stores in memory, as the Gate's commit would apply its batches. Named
+    //! after VA-3, VA-9, VA-10, VA-12, GR-3 and GR-5 where they fit.
+
+    use super::*;
+    use crate::types::Times;
+    use crate::verbs::VerbTable;
+    use core_grant::fold::{FirstGrants, TakeBack, payload as grant_payload};
+    use core_grant::{GrantKind, powers};
+    use core_machine::MachineClass;
+    use core_pack::{Declaration, Tables, Version, put_together};
+    use core_people::PersonKind;
+    use core_people::acts::{
+        Admitted, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KeyClass, KeyEnrolment,
+        KeyRemoval, PURPOSE_KEY_POSSESSION, PutOut, PutOutHow, possession_message,
+    };
+    use core_replica::CopyState;
+    use core_scope::Place;
+    use core_secret::{KeyHandle, Keystore};
+    use core_store::{Change, Marker, Op, Store, WriteHandle};
+    use core_vault::{ActBody, RootedBy, VaultId, vault_id_of};
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    const P: Purpose = Purpose::new("test.gate_fold");
+
+    fn id(name: &str) -> Id {
+        Id::of(P, &[name.as_bytes()])
+    }
+    fn place() -> Place {
+        Place::whole_world(id("world"))
+    }
+    fn stamp() -> Stamp {
+        Stamp { who: id("gate"), when: Moment(1), basis: id("receipt"), machine: id("machine") }
+    }
+    fn tables() -> Arc<Tables> {
+        Arc::new(put_together(&Declaration::new(Name::new("core"), Version::new(1, 0, 0)), &[]).expect("an empty core declaration"))
+    }
+    fn bytes<T: Serialize>(v: &T) -> Vec<u8> {
+        postcard::to_allocvec(v).expect("a payload encodes")
+    }
+    fn first_person() -> PersonId {
+        PersonId::of(&[b"first"])
+    }
+
+    /// One machine's store, its folded state, and the commits the fold's steps make.
+    struct TestMachine {
+        store: Store,
+        write: WriteHandle,
+        folded: Folded,
+        tables: Arc<Tables>,
+    }
+
+    impl TestMachine {
+        /// The first commit of start C: the first person, and with `grants` the first Owner's Grant.
+        fn new(tables: &Arc<Tables>, grants: bool) -> TestMachine {
+            let (store, mut write) = Store::open_in_memory();
+            let first = first_person();
+            let rows = core_people::person::first_person(first, PersonKind::Human, "the owner", place());
+            write.apply(Change::from_batch(rows, &stamp())).expect("the first person is written");
+            if grants {
+                let people = core_people::person::part_from_rows(&store.snapshot());
+                let (_, b) = core_grant::rows::first_commit(first, vec![], [1; 32], &log::log_place(), id("receipt 1"), &people)
+                    .expect("the first Grants");
+                write.apply(Change::from_batch(b, &stamp())).expect("the first Grants are written");
+            }
+            let mut m = TestMachine { store, write, folded: Folded::empty(), tables: tables.clone() };
+            let read = m.read();
+            m.folded = Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).expect("no root: from rows");
+            m
+        }
+        fn read(&self) -> ReadState {
+            ReadState {
+                snapshot: self.store.snapshot(),
+                folded: self.folded.clone(),
+                tables: self.tables.clone(),
+                verbs: Arc::new(VerbTable::default()),
+                copy: CopyState { storage: id("copy"), joined: true },
+                machine: id("copy"),
+                times: Times { recording: Moment(100), authority: Moment(100) },
+            }
+        }
+        fn view(&self) -> core_store::Snapshot {
+            self.store.snapshot()
+        }
+        /// The commit door, cut short: the steps' batches in one commit, the markers cleared.
+        fn apply(&mut self, steps: Vec<FoldStep>, clear: Vec<Marker>) {
+            let Some(next) = steps.last().map(|s| s.next.clone()) else { return };
+            let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
+            let mut change = Change::from_batch(batch, &stamp());
+            change.ops.extend(clear.into_iter().map(|m| Op::Clear { work: m.work, key: m.key, token: m.token }));
+            let done = self.write.apply(change).expect("the fold's batch applies");
+            self.folded = next;
+            self.folded.store_seq = done.seq;
+        }
+        fn take(&mut self, act: &SignedAct) -> FoldOutcome {
+            let step = fold_one(&self.read(), act).expect("the act folds");
+            let outcome = step.outcome;
+            self.apply(vec![step], vec![]);
+            outcome
+        }
+        fn take_all(&mut self, acts: &[SignedAct]) -> Vec<FoldOutcome> {
+            let steps = fold_run(&self.read(), acts).expect("the acts fold");
+            let outcomes = steps.iter().map(|s| s.outcome).collect();
+            self.apply(steps, vec![]);
+            outcomes
+        }
+        fn tick(&mut self) -> Vec<FoldOutcome> {
+            let read = self.read();
+            let markers = read.snapshot.markers(&log::WORK_RETRY_HELD);
+            let steps = retry_held(&read).expect("the held acts fold");
+            let outcomes = steps.iter().map(|s| s.outcome).collect();
+            self.apply(steps, markers);
+            outcomes
+        }
+    }
+
+    /// The keys of one test and each signer's sequence.
+    struct Signers {
+        ks: Keystore,
+        seq: BTreeMap<PublicKey, u64>,
+    }
+
+    impl Signers {
+        fn key(&mut self) -> (KeyHandle, PublicKey) {
+            let h = self.ks.generate();
+            let p = self.ks.public(&h).expect("the key was just made");
+            (h, p)
+        }
+        fn sign(&mut self, key: &KeyHandle, vault: VaultId, kind: Name, payload: Vec<u8>, mut parents: Vec<ActId>) -> SignedAct {
+            let signer = self.ks.public(key).expect("a key of this test");
+            let seq = self.seq.entry(signer).or_insert(0);
+            *seq += 1;
+            parents.sort();
+            let body = ActBody { vault: Some(vault), kind, payload, signer, seq: *seq, parents, at: Moment(10 + *seq) };
+            SignedAct::sign(body, &self.ks, key).expect("the keystore signs")
+        }
+        /// An act after every head of `m`'s log.
+        fn next(&mut self, m: &TestMachine, key: &KeyHandle, vault: VaultId, kind: Name, payload: Vec<u8>) -> SignedAct {
+            self.sign(key, vault, kind, payload, log::heads(&m.view()))
+        }
+    }
+
+    /// Start A's rooting commit (step 2, 4.5): the first act by the owner's key, then on its
+    /// chain the admission of the first person, the first Grants, the owner key's enrolment, the
+    /// recovery root and this machine's profile. The first Grants come before the enrolment so
+    /// that People is handed "the first person is an Owner" for it.
+    struct StartA {
+        s: Signers,
+        owner: KeyHandle,
+        owner_pub: PublicKey,
+        recovery: KeyHandle,
+        recovery_pub: PublicKey,
+        vault: VaultId,
+        acts: Vec<SignedAct>,
+    }
+
+    fn start_a(m: &TestMachine) -> StartA {
+        let mut s = Signers { ks: Keystore::in_memory(), seq: BTreeMap::new() };
+        let (owner, owner_pub) = s.key();
+        let (recovery, recovery_pub) = s.key();
+        let (machine_key, _) = s.key();
+        let first = first_person();
+        let body = core_vault::start::first_act_body(owner_pub, [3; 32], RootedBy::OwnerKey, Moment(1));
+        let first_act = SignedAct::sign(body, &s.ks, &owner).expect("the first act is signed");
+        s.seq.insert(owner_pub, 1);
+        let vault = vault_id_of(&first_act);
+        let rows = core_people::person::part_from_rows(&m.view());
+        let admit = core_people::person::rooting_admissions(&rows).remove(0);
+        let enrol = core_people::keys::enrol_key(&rows, first, owner_pub, KeyClass::Device, None).expect("enrol");
+        let possession = s
+            .ks
+            .sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot))
+            .expect("the root proves it holds its key");
+        let root = core_people::keys::set_recovery_root(&rows, first, recovery_pub, Some(possession)).expect("recovery root");
+        let profile = core_machine::pairing::first_machine_draft(&s.ks, &machine_key, vault, first, MachineClass::Yours)
+            .expect("the machine signs its identity");
+        let grants = grant_payload(&FirstGrants { first_person: first, defaults: vec![], build_table: [9; 32] });
+        let drafts = vec![
+            (admit.kind, admit.payload),
+            (grant_kinds::FIRST_GRANTS, grants),
+            (enrol.kind, enrol.payload),
+            (root.kind, root.payload),
+            (profile.kind, profile.payload),
+        ];
+        let mut acts = vec![first_act];
+        for (kind, payload) in drafts {
+            let parent = acts.last().expect("the first act").id();
+            let act = s.sign(&owner, vault, kind, payload, vec![parent]);
+            acts.push(act);
+        }
+        StartA { s, owner, owner_pub, recovery, recovery_pub, vault, acts }
+    }
+
+    /// After start A: the Owner admits a second person, gives them `memory.read`, and enrols a
+    /// key for them. Gives the machine, the signers, the second person, their key, every act in
+    /// order, and the Grant given.
+    struct Second {
+        m: TestMachine,
+        a: StartA,
+        p2: PersonId,
+        k2: KeyHandle,
+        acts: Vec<SignedAct>,
+        g2: GrantId,
+    }
+
+    fn give_payload(holder: Holder, power: Name) -> Vec<u8> {
+        grant_payload(&Give {
+            holder,
+            role: None,
+            powers: [power].into(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        })
+    }
+
+    fn second() -> Second {
+        let t = tables();
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        let outcomes = m.take_all(&a.acts);
+        assert!(outcomes.iter().all(|o| *o == FoldOutcome::Counted), "the rooting commit counts whole: {outcomes:?}");
+        let mut acts = a.acts.clone();
+        let p2 = PersonId::of(&[b"second"]);
+        let admitted = Admitted { person: p2, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+        let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
+        assert_eq!(m.take(&admit), FoldOutcome::Counted);
+        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::READ));
+        assert_eq!(m.take(&give), FoldOutcome::Counted);
+        let (k2, k2_pub) = a.s.key();
+        let possession =
+            a.s.ks.sign(&k2, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), p2, k2_pub, KeyClass::Device)).expect("sign");
+        let enrolment = KeyEnrolment { person: p2, key: k2_pub, class: KeyClass::Device, possession: Some(possession) };
+        let enrol = a.s.next(&m, &a.owner, a.vault, KIND_KEY_ENROLLED, bytes(&enrolment));
+        assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+        let g2 = GrantId::of(&[&give.id().0.to_stored()]);
+        acts.extend([admit, give, enrol]);
+        Second { m, a, p2, k2, acts, g2 }
+    }
+
+    fn assert_same(x: &Folded, y: &Folded) {
+        assert_eq!(x.vault, y.vault);
+        assert_eq!(x.people, y.people);
+        assert_eq!(x.grant, y.grant);
+        assert_eq!(x.machine, y.machine);
+        assert_eq!(x.setting, y.setting);
+        assert_eq!(x.secret, y.secret);
+        assert_eq!(x.copies, y.copies);
+        assert_eq!(x.rooted, y.rooted);
+        assert_eq!(x.order(), y.order());
+        assert_eq!(x.owners(), y.owners());
+    }
+
+    fn opened(m: &TestMachine) -> Folded {
+        let read = m.read();
+        Folded::from_log(&read.snapshot, &FoldContext::of(&read)).expect("the log folds at open")
+    }
+
+    #[test]
+    fn the_table_of_kind_owners_holds_every_kind_of_every_notion_once() {
+        let lists: [(&[Name], KindOwner); 7] = [
+            (core_vault::ACT_KINDS, KindOwner::Vault),
+            (core_people::ACT_KINDS, KindOwner::People),
+            (core_grant::ACT_KINDS, KindOwner::Grant),
+            (core_machine::ACT_KINDS, KindOwner::Machine),
+            (core_setting::ACT_KINDS, KindOwner::Setting),
+            (core_secret::acts::ACT_KINDS, KindOwner::Secret),
+            (core_replica::copies::ACT_KINDS, KindOwner::Replica),
+        ];
+        let mut count = 0;
+        for (kinds, owner) in lists {
+            for k in kinds {
+                assert_eq!(kind_owners().get(k), Some(&owner), "{k}");
+                count += 1;
+            }
+        }
+        assert_eq!(kind_owners().len(), count, "no kind is named by two notions");
+        assert_eq!(kind_owners().get(&core_pack::ACT_INSTALL), None, "Pack's install act has no rule yet");
+    }
+
+    #[test]
+    fn start_a_folded_from_an_empty_state_gives_an_owner_who_can_then_give_a_grant() {
+        let Second { m, a, p2, g2, acts, .. } = second();
+        let first = first_person();
+        assert!(m.folded.rooted);
+        assert_eq!(m.folded.rooting(), core_people::Rooting::SelfHosted { root: a.owner_pub });
+        assert_eq!(m.folded.owners(), &[first]);
+        assert_eq!(m.folded.people.person_of_key(&a.owner_pub), Some(first));
+        assert!(m.folded.people.key_record(&a.owner_pub).is_some_and(|r| r.owner_grade), "the first key is an owner key");
+        assert_eq!(m.folded.people.recovery_root_of(&first), Some(a.recovery_pub));
+        assert_eq!(m.folded.machine.everyone_in().len(), 1, "this machine's profile");
+        assert!(m.folded.people.is_in(&p2));
+        let standing = m.folded.grant.standing_of(&Holder::person(p2));
+        assert_eq!(standing.iter().map(|g| g.id).collect::<Vec<_>>(), vec![g2]);
+        // VA-10: the act, its verdict and its view in the same commit.
+        let v = m.view();
+        let give = &acts[acts.len() - 2];
+        assert!(log::in_log(&v, &give.id()));
+        assert_eq!(log::verdict(&v, &give.id()), Some(Verdict::Counted));
+        assert!(v.get(&RowKey::by_id(core_grant::rows::TABLE_GRANT, g2.0)).is_some(), "the Grant row is the act's view");
+        assert!(core_machine::rows::read_machine_row(&v, &m.folded.machine.everyone_in()[0]).is_some());
+        assert_same(&opened(&m), &m.folded);
+    }
+
+    #[test]
+    fn a_give_by_someone_without_the_power_is_kept_in_the_log_and_counts_for_nothing() {
+        let Second { mut m, mut a, k2, .. } = second();
+        let first = first_person();
+        let before = m.folded.grant.clone();
+        let give = a.s.next(&m, &k2, a.vault, grant_kinds::GIVE, give_payload(Holder::person(first), powers::READ));
+        assert_eq!(m.take(&give), FoldOutcome::Refused);
+        let v = m.view();
+        assert!(log::in_log(&v, &give.id()), "kept in the log");
+        assert_eq!(log::verdict(&v, &give.id()), Some(Verdict::CountsForNothing(core_grant::words::GIVER_LACKS_POWER)));
+        assert_eq!(m.folded.grant, before, "it changes nothing");
+        assert_eq!(m.folded.order().last(), Some(&give.id()), "its signer's sequence moved: it is in the fold's order");
+    }
+
+    #[test]
+    fn gr_5_the_last_owner_cannot_be_removed() {
+        let Second { mut m, mut a, .. } = second();
+        let first = first_person();
+        let leave = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Leave }));
+        assert_eq!(m.take(&leave), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &leave.id()), Some(Verdict::CountsForNothing(core_people::words::LAST_OWNER)));
+        assert!(m.folded.people.is_in(&first));
+        // Grant's own half: the Owner's Grant taken back by its holder.
+        let owner_grant = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+        let take = a.s.next(&m, &a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: owner_grant }));
+        assert_eq!(m.take(&take), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &take.id()), Some(Verdict::CountsForNothing(core_grant::words::LAST_OWNER)));
+        assert_eq!(m.folded.owners(), &[first]);
+    }
+
+    #[test]
+    fn va_9_and_gr_3_two_arrival_orders_give_the_same_folded_state() {
+        let Second { m: mut x, mut a, p2, g2, acts, .. } = second();
+        let mut y = TestMachine::new(&tables(), false);
+        assert!(y.take_all(&acts).iter().all(|o| *o == FoldOutcome::Counted));
+        assert_same(&x.folded, &y.folded);
+        // Two concurrent acts: the Owner takes p2's Grant back; with the recovery root's key the
+        // same Owner gives the same power again, without knowing of the take-back.
+        let heads = log::heads(&x.view());
+        let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: g2 }), heads.clone());
+        let regive = a.s.sign(&a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::READ), heads);
+        x.take(&take);
+        x.take(&regive);
+        y.take(&regive);
+        y.take(&take);
+        assert_same(&x.folded, &y.folded);
+        assert!(x.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "GR-3: a give made without knowing of a take-back does not undo it");
+        for act in [&take, &regive] {
+            assert_eq!(log::verdict(&x.view(), &act.id()), log::verdict(&y.view(), &act.id()));
+        }
+        assert_same(&opened(&x), &x.folded);
+        assert_same(&opened(&y), &y.folded);
+    }
+
+    #[test]
+    fn va_10_an_act_held_aside_for_its_signers_enrolment_counts_when_the_enrolment_arrives() {
+        let Second { m: mut x, mut a, p2, k2, acts, .. } = second();
+        let leave = a.s.next(&x, &k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Leave }));
+        let (enrolment, before) = acts.split_last().expect("acts");
+        let mut y = TestMachine::new(&tables(), false);
+        y.take_all(before);
+        assert_eq!(y.take(&leave), FoldOutcome::HeldAside);
+        let v = y.view();
+        assert!(!log::in_log(&v, &leave.id()) && log::held(&v, &leave.id()).is_some(), "held aside: not in the log");
+        assert!(y.folded.people.is_in(&p2), "nothing is applied");
+        assert_eq!(y.take(enrolment), FoldOutcome::Counted);
+        assert_eq!(y.view().markers(&log::WORK_RETRY_HELD).len(), 1, "the enrolment's arrival owes a retry");
+        assert_eq!(y.tick(), vec![FoldOutcome::Counted]);
+        assert!(!y.folded.people.is_in(&p2));
+        assert!(y.view().markers(&log::WORK_RETRY_HELD).is_empty());
+        assert_eq!(x.take(&leave), FoldOutcome::Counted);
+        assert_same(&x.folded, &y.folded);
+    }
+
+    #[test]
+    fn a_signer_the_fold_never_knew_is_held_aside_and_nothing_is_applied() {
+        let Second { mut m, mut a, p2, .. } = second();
+        let (stranger, stranger_pub) = a.s.key();
+        let before = m.folded.clone();
+        let give = a.s.next(&m, &stranger, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK));
+        assert_eq!(m.take(&give), FoldOutcome::HeldAside);
+        let v = m.view();
+        assert!(!log::in_log(&v, &give.id()));
+        let held = log::held(&v, &give.id()).expect("a held row");
+        assert!(held.reasons.contains(&core_vault::HeldReason::SignerNotKnown(stranger_pub)));
+        assert_same(&m.folded, &before);
+    }
+
+    #[test]
+    fn the_same_act_twice_is_known_and_writes_nothing() {
+        let Second { m, acts, .. } = second();
+        let step = fold_one(&m.read(), &acts[3]).expect("folds");
+        assert_eq!(step.outcome, FoldOutcome::Known);
+        assert!(step.batch.is_empty() && step.batch.expects.is_empty());
+    }
+
+    #[test]
+    fn va_12_with_no_root_the_folded_state_is_made_from_the_rows_of_this_one_machine() {
+        let mut m = TestMachine::new(&tables(), true);
+        let first = first_person();
+        let v = m.view();
+        let f = &m.folded;
+        assert_eq!(f.people, core_people::person::part_from_rows(&v));
+        assert_eq!(f.grant, core_grant::rows::part_from_rows(&v).0);
+        assert_eq!(f.setting, core_setting::SettingPart::from_rows(&v));
+        assert!(!f.rooted);
+        assert_eq!(f.rooting(), core_people::Rooting::None);
+        assert_eq!(f.vault.state(), RootState::MadeNotRooted);
+        // Machine's second pass: the one machine is in and is the home, by its storage id, with no record.
+        assert_eq!(f.machine.everyone_in(), vec![MachineId(id("copy"))], "the one machine is in");
+        assert_eq!(f.machine.home(), Some(MachineId(id("copy"))));
+        assert!(f.machine.record(&MachineId(id("copy"))).is_none(), "the one machine has no profile");
+        assert_eq!(f.owners(), &[first]);
+        let read = m.read();
+        assert_same(&Folded::at_open(&read.snapshot, &FoldContext::of(&read)).expect("open"), f);
+        // The rooting folds into empty parts: the Grants of the rows are not given twice.
+        let a = start_a(&m);
+        assert!(m.take_all(&a.acts).iter().all(|o| *o == FoldOutcome::Counted));
+        assert!(m.folded.rooted);
+        assert_eq!(m.folded.owners(), &[first]);
+        let read = m.read();
+        let refused = Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).err().map(|r| r.word);
+        assert_eq!(refused, Some(crate::folded::ROOTED_STORE));
+        assert_same(&Folded::at_open(&read.snapshot, &FoldContext::of(&read)).expect("open"), &m.folded);
+    }
+
+    #[test]
+    fn va_3_the_commit_check_refuses_what_the_fold_counts() {
+        let t = tables();
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        m.take_all(&a.acts);
+        let first = first_person();
+        let heads = log::heads(&m.view());
+        let drop_owner_key = a.s.sign(&a.owner, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads);
+        let drop_root = a.s.sign(&a.recovery, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.recovery_pub }), vec![drop_owner_key.id()]);
+        let read = m.read();
+        let steps = fold_run(&read, &[drop_owner_key.clone(), drop_root]).expect("folds");
+        assert!(steps.iter().all(|s| s.outcome == FoldOutcome::Counted), "there is no last-key rule in the fold");
+        let after = &steps.last().expect("two steps").next;
+        assert_eq!(check_ways_remain(&read.folded, after).err().map(|r| r.word), Some(core_people::words::NO_WAY_TO_OWN));
+        // On this machine only the recovery root removes itself: the fold counts it, the check
+        // refuses it (PE-8: an owner key stands and no recovery root does), and the removed key
+        // stands no more (VA-11).
+        a.s.seq.insert(a.recovery_pub, 0);
+        let drop_root_alone = a.s.next(&m, &a.recovery, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.recovery_pub }));
+        assert_eq!(m.take(&drop_root_alone), FoldOutcome::Counted);
+        assert_eq!(check_ways_remain(&read.folded, &m.folded).err().map(|r| r.word), Some(core_people::words::RECOVERY_ROOT_MISSING));
+        assert!(m.folded.standing_of(&a.recovery_pub).is_some_and(|s| s.until == Some(drop_root_alone.id())));
+        let late = a.s.next(&m, &a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(first), powers::READ));
+        assert_eq!(m.take(&late), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &late.id()), Some(Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING)));
+        // Start A's owner key is also the vault's root. People's removal of it (concurrent here:
+        // the fold is made again) does not end the root, so the key still stands and its acts
+        // meet each notion's own rule: Grant finds it speaks for nobody.
+        assert_eq!(m.take(&drop_owner_key), FoldOutcome::Counted);
+        assert_eq!(m.folded.people.person_of_key(&a.owner_pub), None);
+        assert!(m.folded.standing_of(&a.owner_pub).is_some_and(|s| s.until.is_none()), "the root's standing is Vault's");
+        let by_root = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(first), powers::READ));
+        assert_eq!(m.take(&by_root), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &by_root.id()), Some(Verdict::CountsForNothing(core_grant::words::SIGNER_UNKNOWN)));
+    }
+
+    /// TRIAL[gate-g4-13], shown with People's `stood_at` and Grant's `judge_at` in the fold: VA-11
+    /// says an act does not count when an end of its signer's standing that this machine holds is
+    /// not after it. The removal of a key and an act signed by that key are made concurrently; for
+    /// each of the two orders of their ids, each machine takes them in in both arrival orders. A
+    /// concurrent arrival folds the whole log again (VA-9), so both machines agree; but the fold
+    /// judges the act on the parts folded before it in Vault's order (by id), so the end stops
+    /// the act only when it sorts first. When it sorts after, the act COUNTS: VA-11 is broken.
+    #[test]
+    fn va_11_an_end_of_a_key_concurrent_with_its_act_stops_the_act_only_when_it_sorts_first() {
+        for end_sorts_first in [true, false] {
+            let Second { m: mut x, mut a, p2, k2, acts, .. } = second();
+            let k2_pub = a.s.ks.public(&k2).expect("the second person's key");
+            let mut heads = log::heads(&x.view());
+            heads.sort();
+            // The act signed by the key (its person leaves) and the Owner's removal of that key,
+            // each signed at 64 moments: one pair whose ids fall the wanted way is taken.
+            let sign_at = |key: &KeyHandle, signer: PublicKey, seq: u64, kind: Name, payload: Vec<u8>, t: u64| {
+                let body = ActBody { vault: Some(a.vault), kind, payload, signer, seq, parents: heads.clone(), at: Moment(200 + t) };
+                SignedAct::sign(body, &a.s.ks, key).expect("the keystore signs")
+            };
+            let next_of = |k: &PublicKey| a.s.seq.get(k).copied().unwrap_or(0) + 1;
+            let (seq, k2_seq) = (next_of(&a.owner_pub), next_of(&k2_pub));
+            let leaves: Vec<SignedAct> = (0..64)
+                .map(|t| sign_at(&k2, k2_pub, k2_seq, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Leave }), t))
+                .collect();
+            let removals: Vec<SignedAct> = (0..64)
+                .map(|t| sign_at(&a.owner, a.owner_pub, seq, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: p2, key: k2_pub }), t))
+                .collect();
+            let (leave, removal) = leaves
+                .iter()
+                .flat_map(|l| removals.iter().map(move |r| (l, r)))
+                .find(|(l, r)| (r.id() < l.id()) == end_sorts_first)
+                .map(|(l, r)| (l.clone(), r.clone()))
+                .expect("of 64 x 64 pairs one falls each way");
+            a.s.seq.insert(k2_pub, k2_seq);
+            a.s.seq.insert(a.owner_pub, seq);
+            let mut y = TestMachine::new(&tables(), false);
+            y.take_all(&acts);
+            x.take(&removal);
+            x.take(&leave);
+            y.take(&leave);
+            y.take(&removal);
+            assert_same(&x.folded, &y.folded);
+            for m in [&x, &y] {
+                let removal_verdict = log::verdict(&m.view(), &removal.id());
+                let leave_verdict = log::verdict(&m.view(), &leave.id());
+                if end_sorts_first {
+                    assert_eq!(removal_verdict, Some(Verdict::Counted));
+                    assert_eq!(leave_verdict, Some(Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING)), "VA-11 holds");
+                    assert!(m.folded.people.is_in(&p2));
+                } else {
+                    // VA-11 broken: the removal is held here and is not after the act, yet the
+                    // act counts, because it was judged before the removal was folded.
+                    assert_eq!(leave_verdict, Some(Verdict::Counted), "the act counts: the end sorts after it");
+                    assert!(!m.folded.people.is_in(&p2));
+                    assert!(!m.folded.ancestry().is_ancestor(&leave.id(), &removal.id()), "the end is not after the act");
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The second person by an invitation: People's `people.invitee_accepted`, signed by a new key
+    // -----------------------------------------------------------------------------------------
+
+    const LINK_SECRET: [u8; 32] = [42; 32];
+
+    /// The first person invites by a link (People's `invite_by_link`), the terms co-signed by
+    /// `cosigner`; the invitation's row is written as the commit of the invite would.
+    fn invite_by_link(m: &mut TestMachine, a: &mut StartA, cosigner: &KeyHandle, nonce: u8) -> core_people::InvitationId {
+        use core_people::invitee::{LinkInvite, PURPOSE_INVITER_ADMISSION, invite_by_link};
+        let args = LinkInvite {
+            inviter: first_person(),
+            kind: PersonKind::Human,
+            label: "the second person".into(),
+            machine: id("copy"),
+            now: Moment(10),
+            lasts: 1_000,
+            nonce: [nonce; 32],
+            secret: LINK_SECRET,
+            invitee_key: None,
+            vault: Some(a.vault),
+        };
+        let d = invite_by_link(&m.folded.people, args).expect("the invite is drafted");
+        let invitation = d.invitation.id;
+        let terms = d.terms.clone().expect("a rooted vault's invitation has terms");
+        let cosign = (
+            a.s.ks.public(cosigner).expect("a key of this test"),
+            a.s.ks.sign(cosigner, PURPOSE_INVITER_ADMISSION, &terms.message()).expect("the inviter's key signs the terms"),
+        );
+        let batch = d.batch(&m.folded.people, &m.folded.rooting(), Some(cosign), place()).expect("the invitation's row");
+        let done = m.write.apply(Change::from_batch(batch, &stamp())).expect("the invitation is written");
+        m.folded.store_seq = done.seq;
+        invitation
+    }
+
+    /// The invitee's side: proves itself on this machine with a key it made, and signs People's
+    /// draft of the accept as that key's first act over the log's heads.
+    fn invitee_accept(m: &TestMachine, a: &mut StartA, invitation: core_people::InvitationId) -> (KeyHandle, PublicKey, SignedAct) {
+        use core_people::invitee::{PURPOSE_INVITEE_PROOF, PresentedInvitee, invitee_accept_draft, invitee_message, prove_invitee};
+        let (nh, nk) = a.s.key();
+        let ch = core_people::Challenge { vault: Some(a.vault), machine: id("copy"), nonce: [7; 32], at: Moment(20) };
+        let signature = a.s.ks.sign(&nh, PURPOSE_INVITEE_PROOF, &invitee_message(&ch, &invitation)).expect("the invitee signs");
+        let presented = PresentedInvitee { invitation, secret: LINK_SECRET, key: nk, signature };
+        let proved = prove_invitee(&m.view(), &presented, &ch).expect("the invitee is proved");
+        let d = invitee_accept_draft(&m.view(), &proved, LINK_SECRET, KeyClass::Device).expect("the accept is drafted");
+        let act = a.s.next(m, &nh, a.vault, d.kind, d.payload);
+        (nh, nk, act)
+    }
+
+    #[test]
+    fn an_invitees_accept_signed_by_its_new_key_counts_and_that_key_then_speaks_for_the_new_person() {
+        let Second { mut m, mut a, .. } = second();
+        let owner = a.owner.clone();
+        let invitation = invite_by_link(&mut m, &mut a, &owner, 1);
+        // A wrong invitation: the secret in the accept does not open the commitment the inviter
+        // signed. Its key is new too: check (b) lets it through, People's rule refuses it.
+        let (_, _, good) = invitee_accept(&m, &mut a, invitation);
+        let mut wrong: core_people::invitee::InviteeAccepted = good.read().expect("People's payload");
+        wrong.secret = [1; 32];
+        let (wh, _) = a.s.key();
+        let wrong = a.s.next(&m, &wh, a.vault, core_people::acts::KIND_INVITEE_ACCEPTED, bytes(&wrong));
+        assert_eq!(m.take(&wrong), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &wrong.id()),
+            Some(Verdict::CountsForNothing(core_people::words::INVITATION_SECRET_WRONG))
+        );
+        // The good accept, signed by the key it binds: admitted and bound in one act.
+        let (nh, nk, accept) = invitee_accept(&m, &mut a, invitation);
+        let person = accept.read::<core_people::invitee::InviteeAccepted>().expect("payload").admission.terms.person;
+        assert!(!m.folded.people.is_in(&person));
+        assert_eq!(m.take(&accept), FoldOutcome::Counted);
+        assert_eq!(log::verdict(&m.view(), &accept.id()), Some(Verdict::Counted));
+        assert!(m.folded.people.is_in(&person));
+        assert_eq!(m.folded.people.person_of_key(&nk), Some(person));
+        assert_eq!(m.folded.people.key_standing_acts(&nk), (Some(accept.id()), None));
+        // The new person's next act, signed by the key just bound, counts.
+        let leave = a.s.next(&m, &nh, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person, how: PutOutHow::Leave }));
+        assert_eq!(m.take(&leave), FoldOutcome::Counted);
+        assert!(!m.folded.people.is_in(&person));
+        assert_same(&opened(&m), &m.folded);
+    }
+
+    #[test]
+    fn an_invitees_accept_after_the_inviters_key_was_removed_is_refused() {
+        let Second { mut m, mut a, .. } = second();
+        let owner = a.owner.clone();
+        let invitation = invite_by_link(&mut m, &mut a, &owner, 2);
+        // The kit removes the owner key that co-signed the invitation's terms.
+        let removal = KeyRemoval { person: first_person(), key: a.owner_pub };
+        let removal = a.s.next(&m, &a.recovery.clone(), a.vault, KIND_KEY_REMOVED, bytes(&removal));
+        assert_eq!(m.take(&removal), FoldOutcome::Counted);
+        let (_, nk, accept) = invitee_accept(&m, &mut a, invitation);
+        assert_eq!(m.take(&accept), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &accept.id()), Some(Verdict::CountsForNothing(core_people::words::NO_VOUCHER)));
+        assert_eq!(m.folded.people.person_of_key(&nk), None);
+    }
+
+    /// The cost of a step at the tip and of a step that folds again, on a log of `n` gives.
+    /// Run by hand: `cargo test -p core-gate fold_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn fold_cost_of_a_step_at_the_tip_and_of_folding_again() {
+        for n in [100usize, 400] {
+            let Second { mut m, mut a, p2, .. } = second();
+            let fork_point = log::heads(&m.view());
+            for _ in 0..n {
+                let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::READ));
+                m.take(&give);
+            }
+            let tip = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::READ));
+            let t = std::time::Instant::now();
+            let step = fold_one(&m.read(), &tip).expect("folds");
+            let at_tip = t.elapsed();
+            assert_eq!(step.outcome, FoldOutcome::Counted);
+            let late = a.s.sign(&a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK), fork_point);
+            let t = std::time::Instant::now();
+            let step = fold_one(&m.read(), &late).expect("folds");
+            let again = t.elapsed();
+            assert_eq!(step.outcome, FoldOutcome::Counted);
+            let acts = log::acts(&m.view());
+            let t = std::time::Instant::now();
+            assert!(acts.iter().all(SignedAct::verify));
+            let verify = t.elapsed();
+            println!(
+                "log of {} acts: a step at the tip {:?}; a concurrent step, folded again, {:?}; of which checking every signature once {:?}",
+                m.folded.order().len(),
+                at_tip,
+                again,
+                verify
+            );
+        }
+    }
+
+    #[test]
+    fn a_refold_of_a_log_that_did_not_change_writes_nothing() {
+        let Second { m, .. } = second();
+        let step = refold(&m.read(), 0).expect("refolds");
+        assert!(step.batch.is_empty(), "no verdict and no view moved");
+        assert_same(&step.next, &m.folded);
+    }
+}

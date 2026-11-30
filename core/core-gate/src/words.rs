@@ -1,0 +1,39 @@
+//! The words a refusal of the Gate can end in. A builder adds words for its own module here only
+//! through its notes; inside its module it may declare more `pub const` words and list them in
+//! its own `words()`; `words()` below joins them at the merge.
+
+use core_register::Name;
+
+/// The part is not built yet (the trial's placeholder; no built path may end in it).
+pub const NOT_BUILT: Name = Name::new("gate.not_built");
+/// No verb of this name is in the table of verbs.
+pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+/// The verb is declared, but its body is not on this machine (it is passed on, or reported).
+pub const NOT_AVAILABLE_HERE: Name = Name::new("gate.not_available_here");
+/// The same call id came again with a different request (GA-3).
+pub const CALL_ID_REUSED: Name = Name::new("gate.call_id_reused");
+/// The body's batch no longer matches the vault (GA-6): refused, not merged.
+pub const STALE: Name = Name::new("gate.stale");
+/// The power was not live any more at the moment of the write (GA-2).
+pub const POWER_ENDED: Name = Name::new("gate.power_ended");
+/// This copy has not joined a live machine: no send leaves, no work of the image is claimed (GA-10).
+pub const COPY_NOT_JOINED: Name = Name::new("gate.copy_not_joined");
+/// A body's batch touched a table or a kind that is not its pack's own.
+pub const NOT_YOUR_TABLE: Name = Name::new("gate.not_your_table");
+/// A read answered with a batch that is not empty.
+pub const READ_WROTE: Name = Name::new("gate.read_wrote");
+/// The held act is not there, or was already admitted (GA-4).
+pub const HELD_ACT_GONE: Name = Name::new("gate.held_act_gone");
+/// The key that must sign this act is not kept on this machine.
+pub const NO_KEY_HERE: Name = Name::new("gate.no_key_here");
+/// The route out may not carry what the call would send (step 2, seam 4).
+pub const ROUTE_REFUSED: Name = Name::new("gate.route_refused");
+/// The store on disk is not a vault this build can open.
+pub const CANNOT_OPEN: Name = Name::new("gate.cannot_open");
+
+pub fn words() -> Vec<Name> {
+    vec![
+        NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
+        NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, ROUTE_REFUSED, CANNOT_OPEN,
+    ]
+}

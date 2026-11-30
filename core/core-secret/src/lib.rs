@@ -1,0 +1,351 @@
+//! Notion 4: **Secret** (DESIGN.md 3.16; step 2, 5.1 row 4 and seams 1, 3, 10; step 3, 1.2).
+//!
+//! The one decision it hides: custody, where secret bytes may exist and how they are lent.
+//! Its lower part (step 2, choice 18): the keeping of keys and the ONE versioned format for sealed
+//! envelopes and signatures. Exactly one module ever holds secret bytes: this crate.
+//! CHOICE[C5]: Secret is its own notion, apart from Vault, and the one module that holds secret bytes.
+//! CHOICE[C8]: its lower part keeps keys and defines the one format for sealed envelopes and signatures.
+//!
+//! Secret sits below the Store and below Vault. It cannot name the Store: custody records are given
+//! as serde row bodies and pure moves; the Gate reads and writes them. A use, a lend and a reveal
+//! are verbs judged at the Gate, which then calls Secret down. What Secret keeps itself, outside the
+//! Store, is the machine's keystore ([`Keystore`]): private keys, the Store's file key, the wrapping
+//! key of every version of a kept value, and the index of known values that masking reads.
+//!
+//! The parts:
+//! - [`envelope`]: the one sealed format (version byte, nonce, XChaCha20-Poly1305, bound to a
+//!   purpose and to the thing it is for).
+//! - [`Keystore`]: in memory or in a folder on this machine, sealed under one machine key file.
+//! - [`custody`]: the two lives of step 3, 1.2 (the kept value, a lend) as [`Life`] statics, the
+//!   row bodies, and the moves put, rotate, take back, erase, reveal, lend, renew, end; masking.
+//! - [`scan`]: the write-time scan with a short declared list of patterns, and the lift.
+//! - [`broker`]: the binding a Grant must name, the pack's table of request classes (D10), the
+//!   admitted use, the key placed for one request, and stripping of a brokered answer.
+//! - [`acts`]: the rules of Secret's own kinds of signed act (step 2, seam 3).
+//!
+//! Second pass (NOTES.md, "Second pass"), all added beside the fixed surface: the witness of a
+//! commit ([`CommitWitnessKey`], [`Keystore::verify_commit`]; store-15); the erase in two phases,
+//! keys retired only after the commit (`custody::prepare_erase`, `finish_erase`, `resume_erases`;
+//! gate-j1-5); the ports lent and revealed bytes go to (`custody::Sandbox`, `hand_over_to`,
+//! `RevealRecipient`, `hand_reveal_to`; gate-j1-3); the owner's export of his values and the way
+//! back in (`custody::export_values`, `import_values`; gate-j1-8, gate-j1-9); the seals of an image
+//! and an archive ([`SealPurpose`]; replica-copies-7); the one draw of random bytes
+//! ([`Keystore::random`]; gate-g6-1); the file key found by a name kept beside the store
+//! ([`Keystore::file_key_for_folder`]; gate-g6-2); a use bound to the Grant's binding and the
+//! verb's purpose (`broker::admit_bound_use`; gate-g7-11, gate-g7-12); wipes by `zeroize`.
+//!
+//! FIXED SURFACE (other crates are built against it; extend, do not break): [`PublicKey`],
+//! [`Signature`], [`KeyHandle`], [`Keystore`] with `generate`, `public`, `sign`; [`verify`];
+//! [`SIGNATURE_FORMAT`]; [`FileKey`] with `generate`, `seal`, `open` (the key for the Store's files).
+//!
+//! [`Life`]: core_register::Life
+
+use core_fingerprint::{Id, Purpose};
+use core_register::{Invariant, Name};
+use ed25519_dalek::Verifier;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub mod acts;
+pub mod broker;
+mod codec;
+pub mod custody;
+pub mod envelope;
+mod keystore;
+pub mod scan;
+
+pub use custody::{
+    CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState, LentValue,
+    RevealedValue, SecretValue, ValueState, committed_body_digest,
+};
+pub use envelope::{ENVELOPE_FORMAT, Envelope};
+pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
+pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
+pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
+
+core_fingerprint::typed_id!(
+    /// A kept value in custody. Made from random bytes, never from the value (SE-6).
+    pub SecretId, "secret.kept_value"
+);
+core_fingerprint::typed_id!(
+    /// One lend of a kept value.
+    pub LendId, "secret.lend"
+);
+core_fingerprint::typed_id!(
+    /// The handle of a wrapping key in the keystore: one per version of a kept value. Made from
+    /// random bytes, never from the key.
+    pub WrapKeyHandle, "secret.wrapping_key"
+);
+core_fingerprint::typed_id!(
+    /// The name of a file key, made with it from random bytes and kept beside the store's files,
+    /// so the key is found before the store opens (gate-g6-2). Not secret.
+    pub FileKeyName, "secret.file_key_name"
+);
+
+/// The version of the signature format. A new format is added beside the old one.
+pub const SIGNATURE_FORMAT: u8 = 1;
+
+/// A public key (format 1: Ed25519). Safe to store, show and send.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PublicKey {
+    format: u8,
+    bytes: [u8; 32],
+}
+
+impl PublicKey {
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+    pub fn format(&self) -> u8 {
+        self.format
+    }
+    /// The id of this key, the same on every machine.
+    pub fn id(&self) -> Id {
+        Id::of(PURPOSE_PUBLIC_KEY, &[&[self.format], &self.bytes])
+    }
+}
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PublicKey({})", self.id().short())
+    }
+}
+
+/// The purpose under which a public key's id is made.
+pub const PURPOSE_PUBLIC_KEY: Purpose = Purpose::new("secret.public_key");
+
+/// A signature in the one versioned format.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signature {
+    format: u8,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signature(format {}, {} bytes)", self.format, self.bytes.len())
+    }
+}
+
+/// What is signed: the format version, the purpose, and the message, framed by Fingerprint's rule
+/// so that a signature made for one purpose never verifies for another.
+pub(crate) fn signed_bytes(purpose: Purpose, message: &[u8]) -> [u8; 32] {
+    *Id::of(purpose, &[&[SIGNATURE_FORMAT], message]).as_bytes()
+}
+
+/// Checks a signature. Pure: no key is held.
+pub fn verify(key: &PublicKey, purpose: Purpose, message: &[u8], signature: &Signature) -> bool {
+    if key.format != SIGNATURE_FORMAT || signature.format != SIGNATURE_FORMAT {
+        return false;
+    }
+    let Ok(vk) = ed25519_dalek::VerifyingKey::from_bytes(&key.bytes) else {
+        return false;
+    };
+    let Ok(sig) = ed25519_dalek::Signature::from_slice(&signature.bytes) else {
+        return false;
+    };
+    vk.verify(&signed_bytes(purpose, message), &sig).is_ok()
+}
+
+pub(crate) fn signature_of(sig: ed25519_dalek::Signature) -> Signature {
+    Signature { format: SIGNATURE_FORMAT, bytes: sig.to_bytes().to_vec() }
+}
+
+/// A handle to a private key kept in a [`Keystore`]. The handle is not the key: it can be stored
+/// and passed, and shows nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct KeyHandle(pub Id);
+
+pub(crate) fn public_of(key: &ed25519_dalek::SigningKey) -> PublicKey {
+    PublicKey { format: SIGNATURE_FORMAT, bytes: key.verifying_key().to_bytes() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Purposes, words, invariants, kinds
+// ---------------------------------------------------------------------------------------------
+
+/// Every purpose this crate declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+pub fn purposes() -> Vec<Purpose> {
+    vec![
+        PURPOSE_PUBLIC_KEY,
+        SecretId::PURPOSE,
+        LendId::PURPOSE,
+        WrapKeyHandle::PURPOSE,
+        envelope::PURPOSE_ENVELOPE_FRAME,
+        custody::PURPOSE_KEPT_VALUE_SEAL,
+        custody::PURPOSE_COMMITTED_BODY,
+        keystore::PURPOSE_KNOWN_VALUE,
+        keystore::PURPOSE_FILE_PIECE,
+        keystore::PURPOSE_KEYSTORE_FILE,
+        FileKeyName::PURPOSE,
+        PURPOSE_COMMIT_WITNESS,
+        PURPOSE_IMAGE_SEAL,
+        PURPOSE_ARCHIVE_SEAL,
+        custody::PURPOSE_ARCHIVED_VALUES,
+    ]
+}
+
+/// The words a refusal of Secret can end in.
+pub mod words {
+    use core_register::Name;
+    /// The value is not in custody now: it was taken back or erased.
+    pub const NOT_KEPT: Name = Name::new("secret.not_kept");
+    /// An empty value cannot be kept.
+    pub const EMPTY_VALUE: Name = Name::new("secret.empty_value");
+    /// A use names no binding: "A missing binding refuses the call" (ARCH-0069 `#broker-grant-check`).
+    pub const NO_BINDING: Name = Name::new("secret.no_binding");
+    /// The binding the Grant names is not one of the kept value's bindings.
+    pub const BINDING_NOT_ON_RECORD: Name = Name::new("secret.binding_not_on_record");
+    /// The request goes to a host the binding does not name.
+    pub const WRONG_DESTINATION: Name = Name::new("secret.wrong_destination");
+    /// A paid use or lend names no hold on a line (LN-4).
+    pub const PAID_WITHOUT_HOLD: Name = Name::new("secret.paid_without_hold");
+    /// A lend names neither a further Grant nor an Owner's yes.
+    pub const LEND_WITHOUT_BASIS: Name = Name::new("secret.lend_without_basis");
+    /// A reveal names neither a covering Grant nor an Owner's yes.
+    pub const REVEAL_WITHOUT_BASIS: Name = Name::new("secret.reveal_without_basis");
+    /// The end of a lend is not later than now.
+    pub const LEND_END_NOT_LATER: Name = Name::new("secret.lend_end_not_later");
+    /// The lend is not open.
+    pub const LEND_NOT_OPEN: Name = Name::new("secret.lend_not_open");
+    /// A lend, a ticket or a record of another kept value was given.
+    pub const WRONG_SECRET: Name = Name::new("secret.wrong_secret");
+    /// The commit that must come before the bytes does not hold the row (SE-7).
+    pub const NOT_COMMITTED: Name = Name::new("secret.not_committed");
+    /// A take back or an erase was not given every open lend of the value (SE-5).
+    pub const OPEN_LENDS_UNLISTED: Name = Name::new("secret.open_lends_unlisted");
+    /// The sealed bytes cannot be opened here: the wrapping key is retired or not on this machine.
+    pub const CANNOT_OPEN: Name = Name::new("secret.cannot_open");
+    /// The keystore folder could not be read or written.
+    pub const KEYSTORE_IO: Name = Name::new("secret.keystore_io");
+    /// Another process holds the keystore folder.
+    pub const KEYSTORE_LOCKED: Name = Name::new("secret.keystore_locked");
+    /// The keystore file does not open under the machine key, or is not of a known form.
+    pub const KEYSTORE_DAMAGED: Name = Name::new("secret.keystore_damaged");
+    /// The keystore file is there and the machine key file is not.
+    pub const MACHINE_KEY_MISSING: Name = Name::new("secret.machine_key_missing");
+    /// A signed act of a kind Secret does not keep.
+    pub const ACT_KIND_UNKNOWN: Name = Name::new("secret.act_kind_unknown");
+    /// The payload of a signed act does not read as its kind's payload.
+    pub const ACT_UNREADABLE: Name = Name::new("secret.act_unreadable");
+    /// The signer had not the standing the kind needs, in the state before the act.
+    pub const SIGNER_WITHOUT_STANDING: Name = Name::new("secret.signer_without_standing");
+    /// A wrap names a machine that may not hold the world's key.
+    pub const RECIPIENT_MAY_NOT_HOLD: Name = Name::new("secret.recipient_may_not_hold");
+    /// The act goes back behind what the folded state already holds; it counts for nothing.
+    pub const ACT_STALE: Name = Name::new("secret.act_stale");
+    /// The act was already counted (a request or its result, a second time).
+    pub const ACT_REPEATED: Name = Name::new("secret.act_repeated");
+    /// The act names something the folded state does not hold yet; it waits for proof.
+    pub const ACT_WAITS_FOR_PROOF: Name = Name::new("secret.act_waits_for_proof");
+    /// The proof carries no witness of the store's writer, where one is required (store-15).
+    pub const WITNESS_MISSING: Name = Name::new("secret.witness_missing");
+    /// The witness is not this keystore's: another keystore's key, another store, or changed.
+    pub const WITNESS_INVALID: Name = Name::new("secret.witness_invalid");
+    /// This keystore already gave its one witness key in this process.
+    pub const WITNESS_ALREADY_GIVEN: Name = Name::new("secret.witness_already_given");
+    /// No sandbox is filled: no lend (gate-j1-3).
+    pub const NO_SANDBOX: Name = Name::new("secret.no_sandbox");
+    /// No recipient of a reveal is filled: no reveal (gate-j1-3).
+    pub const NO_RECIPIENT: Name = Name::new("secret.no_recipient");
+    /// The sandbox has not seen an ended lend's clean-up done yet.
+    pub const CLEANUP_NOT_SEEN: Name = Name::new("secret.cleanup_not_seen");
+    /// No file key of that name is kept on this machine.
+    pub const FILE_KEY_UNKNOWN: Name = Name::new("secret.file_key_unknown");
+    /// A store's folder holds files and no file key's name (gate-g6-2).
+    pub const FILE_KEY_NAME_MISSING: Name = Name::new("secret.file_key_name_missing");
+    /// The file key's name beside a store does not read.
+    pub const FILE_KEY_NAME_UNREADABLE: Name = Name::new("secret.file_key_name_unreadable");
+    /// An archive's sealed values do not open under the key and the archive given, or are not of a known form.
+    pub const ARCHIVE_UNREADABLE: Name = Name::new("secret.archive_unreadable");
+    /// The verb declares no purpose for a use of a kept value (gate-g7-12).
+    pub const NO_DECLARED_PURPOSE: Name = Name::new("secret.no_declared_purpose");
+    /// The Grant's binding names another purpose than the one the verb declared.
+    pub const PURPOSE_NOT_DECLARED: Name = Name::new("secret.purpose_not_declared");
+}
+
+/// Every word of [`words`].
+pub fn words() -> Vec<Name> {
+    use words::*;
+    vec![
+        NOT_KEPT,
+        EMPTY_VALUE,
+        NO_BINDING,
+        BINDING_NOT_ON_RECORD,
+        WRONG_DESTINATION,
+        PAID_WITHOUT_HOLD,
+        LEND_WITHOUT_BASIS,
+        REVEAL_WITHOUT_BASIS,
+        LEND_END_NOT_LATER,
+        LEND_NOT_OPEN,
+        WRONG_SECRET,
+        NOT_COMMITTED,
+        OPEN_LENDS_UNLISTED,
+        CANNOT_OPEN,
+        KEYSTORE_IO,
+        KEYSTORE_LOCKED,
+        KEYSTORE_DAMAGED,
+        MACHINE_KEY_MISSING,
+        ACT_KIND_UNKNOWN,
+        ACT_UNREADABLE,
+        SIGNER_WITHOUT_STANDING,
+        RECIPIENT_MAY_NOT_HOLD,
+        ACT_STALE,
+        ACT_REPEATED,
+        ACT_WAITS_FOR_PROOF,
+        WITNESS_MISSING,
+        WITNESS_INVALID,
+        WITNESS_ALREADY_GIVEN,
+        NO_SANDBOX,
+        NO_RECIPIENT,
+        CLEANUP_NOT_SEEN,
+        FILE_KEY_UNKNOWN,
+        FILE_KEY_NAME_MISSING,
+        FILE_KEY_NAME_UNREADABLE,
+        ARCHIVE_UNREADABLE,
+        NO_DECLARED_PURPOSE,
+        PURPOSE_NOT_DECLARED,
+    ]
+}
+
+/// The invariants of Secret (step 3, 1.2), by id.
+pub const INVARIANTS: &[Invariant] = &[
+    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, and where a receipted reveal put them." },
+    Invariant { id: "SE-2", says: "Custody rows do not travel between machines as ordinary rows, and a custody row is not closed by another machine's delete mark alone." },
+    Invariant { id: "SE-3", says: "Every use is judged at the Gate when it happens: the Grant live, the binding current." },
+    Invariant { id: "SE-4", says: "A value that was rotated or taken back stays masked wherever it once appeared, also after a restore." },
+    Invariant { id: "SE-5", says: "A take-back ends every open lend. A rotation reaches a process that holds the old value only when its lend is renewed." },
+    Invariant { id: "SE-6", says: "An erased secret leaves no fingerprint anywhere." },
+    Invariant { id: "SE-7", says: "The lend and its receipt are written before the bytes are handed over." },
+];
+
+/// The declaration of one kind of row of Secret, in the terms this crate can name.
+///
+/// TRIAL[secret-1]: `core_store::kinds::KindDecl` is above Secret and cannot be named here; the Gate turns each of these into a `KindDecl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindOfRow {
+    pub name: Name,
+    pub table: Name,
+    /// The reason its rows stay on one machine (every Secret kind stays: SE-2).
+    pub stays_on_one_machine: &'static str,
+}
+
+/// Secret's kinds of row. Both stay on the machine that holds the custody (SE-2; ARCH-0069
+/// `#custody-seal-built`: "raw custody rows stay out of replication").
+pub fn kinds() -> Vec<KindOfRow> {
+    vec![
+        KindOfRow {
+            name: custody::KIND_CUSTODY_RECORD,
+            table: custody::TABLE_CUSTODY,
+            stays_on_one_machine: "custody rows stay out of replication; a peer cannot prove the owner wrote a custody body (SE-2)",
+        },
+        KindOfRow {
+            name: custody::KIND_LEND,
+            table: custody::TABLE_LEND,
+            stays_on_one_machine: "a lend is of bytes handed over on this machine; its clean-up runs here (SE-2)",
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,287 @@
+//! Vault's own kinds of signed act and its part of the folded state (step 2, 3.3; step 3, 1.4:
+//! "Vault: the first act, a move of the root, an appointed root, a join of branches").
+//!
+//! The Gate folds. For every act, in the order of [`crate::order::fold_order`]: [`fold_frame`]
+//! (the frame against Vault's part: the vault's id, the signer's sequence), then the standing of
+//! the signer (People, Machine, Grant, with the [`Ancestry`] handed to them), then the rule of the
+//! notion whose kind it is; for Vault's kinds, [`fold_act`].
+
+use crate::life::{ROOT_LIFE, RootMove, RootState};
+use crate::order::Ancestry;
+use crate::words;
+use crate::{ActId, SignedAct, VaultId, vault_id_of};
+use core_register::{Name, Refusal};
+use core_secret::PublicKey;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The first signed act: it makes the vault's id (its fingerprint) and its root.
+pub const KIND_FIRST_ACT: Name = Name::new("vault.first_act");
+/// The root handed on by the key that is the root now.
+pub const KIND_ROOT_HANDED_ON: Name = Name::new("vault.root_handed_on");
+/// A root appointed by the anchor in the owner's printed kit, after a fork left no root key.
+pub const KIND_ROOT_APPOINTED: Name = Name::new("vault.root_appointed");
+/// A join of branches: an act whose parents are several heads, that changes nothing else.
+pub const KIND_BRANCHES_JOINED: Name = Name::new("vault.branches_joined");
+
+/// Vault's own kinds of signed act.
+// CHOICE[C7]: Vault holds the frame and these four kinds; every other kind's rule is its notion's, and the Gate folds.
+// CHOICE[C24]: Vault does not answer "is this an owner's proof"; Grant does, with People.
+pub const ACT_KINDS: &[Name] = &[KIND_FIRST_ACT, KIND_ROOT_HANDED_ON, KIND_ROOT_APPOINTED, KIND_BRANCHES_JOINED];
+
+/// How the vault is rooted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RootedBy {
+    /// Start A: the owner's own key signed the first act ("A self-host vault roots in the owner's box").
+    OwnerKey,
+    /// Start B: our host's key signed it ("A managed vault roots in the host we run").
+    OurHost,
+}
+
+/// The payload of the first signed act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstAct {
+    /// Handed in by the host. Two first acts of one key still make two vaults (VA-1: "The genesis
+    /// entry includes a random 256-bit nonce").
+    pub nonce: [u8; 32],
+    pub rooted_by: RootedBy,
+}
+
+/// The payload of a hand-over of the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootHandedOn {
+    pub to: PublicKey,
+}
+
+/// The payload of an appointed root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootAppointed {
+    pub to: PublicKey,
+}
+
+/// The payload of a join of branches: nothing; the heads it joins are its parents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchesJoined;
+
+/// The key that is the root, and the act that made it the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootKey {
+    pub key: PublicKey,
+    pub since: ActId,
+}
+
+/// One step of the root's succession.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Succession {
+    pub act: ActId,
+    /// The root before; `None` for an appointment after a fork left none.
+    pub from: Option<PublicKey>,
+    pub to: PublicKey,
+}
+
+/// Vault's part of the folded state: the root and its succession, how the vault is rooted, and
+/// each signer's sequence (step 2, 4.3, the row "Vault").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultPart {
+    state: RootState,
+    vault: Option<VaultId>,
+    first: Option<ActId>,
+    rooted_by: Option<RootedBy>,
+    root: Option<RootKey>,
+    succession: Vec<Succession>,
+    /// Hand-overs that fenced one another (VA-6): none installed its successor.
+    fenced: Vec<ActId>,
+    seqs: BTreeMap<PublicKey, (u64, ActId)>,
+}
+
+/// What the Gate hands to Vault's rule (step 2, 4.1 rule 2).
+// TRIAL[vault-10]: the frame cannot judge the signer's standing; the Gate hands this ancestry to People, Machine and Grant for VA-11.
+#[derive(Clone, Copy, Debug)]
+pub struct Handed<'a> {
+    /// The ancestry of the WHOLE log this machine holds, not only of the acts folded so far:
+    /// VA-11 counts "every end ... which this machine holds".
+    pub ancestry: &'a Ancestry,
+    /// The anchor key of the owner's printed kit, from People's part (the recovery root is
+    /// People's, step 2, 3.3). `None` when the vault has none.
+    // TRIAL[vault-11]: the appointment of a root is Vault's kind, but its signer's standing (the kit's anchor) is People's part.
+    pub kit_anchor: Option<PublicKey>,
+}
+
+impl VaultPart {
+    /// The part of an empty folder, before the first commit.
+    pub fn empty() -> VaultPart {
+        VaultPart {
+            state: RootState::EmptyFolder,
+            vault: None,
+            first: None,
+            rooted_by: None,
+            root: None,
+            succession: Vec::new(),
+            fenced: Vec::new(),
+            seqs: BTreeMap::new(),
+        }
+    }
+
+    /// The part after the first commit: made, not rooted (start C, and every vault before its
+    /// rooting). The first commit writes no row of Vault's: no signed act, no vault id.
+    pub fn made() -> VaultPart {
+        let mut p = VaultPart::empty();
+        p.state = ROOT_LIFE
+            .go(RootState::EmptyFolder, RootMove::FirstCommit, RootState::MadeNotRooted)
+            .expect("the first commit is a row of the root table");
+        p
+    }
+
+    pub fn state(&self) -> RootState {
+        self.state
+    }
+    pub fn vault(&self) -> Option<VaultId> {
+        self.vault
+    }
+    pub fn first(&self) -> Option<ActId> {
+        self.first
+    }
+    pub fn rooted_by(&self) -> Option<RootedBy> {
+        self.rooted_by
+    }
+    pub fn root(&self) -> Option<RootKey> {
+        self.root
+    }
+    pub fn succession(&self) -> &[Succession] {
+        &self.succession
+    }
+    pub fn fenced(&self) -> &[ActId] {
+        &self.fenced
+    }
+    pub fn is_rooted(&self) -> bool {
+        self.vault.is_some()
+    }
+    /// The signer's last sequence number in the fold, and its act.
+    pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {
+        self.seqs.get(signer).copied()
+    }
+
+    /// The owner's first key is enrolled and bound (People's two acts of start B counted): from
+    /// now on the account alone no longer vouches (ARCH-0096 section 1.5). The Gate calls it when
+    /// People's rule has counted the owner's own binding; the root key stays our host's.
+    pub fn owner_key_enrolled(&mut self) -> Result<(), Refusal> {
+        self.state = ROOT_LIFE.go(self.state, RootMove::OwnersFirstKey, RootState::Rooted)?;
+        Ok(())
+    }
+}
+
+/// The frame against the folded state, for every act of every kind, in fold order: the vault's
+/// id and the signer's sequence. The Gate calls it before the standing and the kind's rule.
+pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> {
+    if !act.verify() {
+        return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
+    }
+    match act.body.vault {
+        None => {
+            if part.first.is_some() {
+                return Err(Refusal::new(words::SECOND_FIRST_ACT, "this vault already has its first act"));
+            }
+            if act.body.kind != KIND_FIRST_ACT || act.body.seq != 1 || !act.body.parents.is_empty() {
+                return Err(Refusal::new(words::FIRST_ACT_MALFORMED, "an act that names no vault must be a first act"));
+            }
+        }
+        Some(v) => match part.vault {
+            None => return Err(Refusal::new(words::NOT_ROOTED, "the vault has no first act yet")),
+            Some(ours) if ours != v => return Err(Refusal::new(words::WRONG_VAULT, "the act names another vault")),
+            Some(_) => {}
+        },
+    }
+    let expected = part.seqs.get(&act.body.signer).map(|(s, _)| s + 1).unwrap_or(1);
+    if act.body.seq != expected {
+        let word = if act.body.seq < expected { words::SEQUENCE_REUSED } else { words::SEQUENCE_GAP };
+        return Err(Refusal::new(word, format!("the signer's next number is {expected}, not {}", act.body.seq)));
+    }
+    part.seqs.insert(act.body.signer, (act.body.seq, act.id()));
+    Ok(())
+}
+
+/// Vault's rule for its own kinds. `Err` means the act counts for nothing, with the word why.
+pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let id = act.id();
+    let kind = &act.body.kind;
+    if *kind == KIND_FIRST_ACT {
+        let first: FirstAct = read(act)?;
+        if part.first.is_some() {
+            return Err(Refusal::new(words::SECOND_FIRST_ACT, "this vault already has its first act"));
+        }
+        let (by, to) = match first.rooted_by {
+            RootedBy::OwnerKey => (RootMove::RootWithOwnerKey, RootState::Rooted),
+            RootedBy::OurHost => (RootMove::RootOnOurHost, RootState::RootedNoOwnerKey),
+        };
+        part.state = ROOT_LIFE.go(part.state, by, to)?;
+        part.vault = Some(vault_id_of(act));
+        part.first = Some(id);
+        part.rooted_by = Some(first.rooted_by);
+        part.root = Some(RootKey { key: act.body.signer, since: id });
+        Ok(())
+    } else if *kind == KIND_ROOT_HANDED_ON {
+        let handed_on: RootHandedOn = read(act)?;
+        let root = root_signs(part, act, handed.ancestry)?;
+        // VA-6: another hand-over by the same root that this machine holds and that neither
+        // builds on this one nor is built on by it fences this one.
+        let rivals: Vec<ActId> = handed
+            .ancestry
+            .acts_of(&KIND_ROOT_HANDED_ON, &root.key)
+            .into_iter()
+            .filter(|h| handed.ancestry.concurrent(h, &id))
+            .collect();
+        if !rivals.is_empty() {
+            // TRIAL[vault-6]: the first hand-over in fold order counts as closing the fence; the rivals then count for nothing.
+            part.state = ROOT_LIFE.go(part.state, RootMove::HandOversConflict, RootState::RootedNoRootKey)?;
+            part.root = None;
+            part.fenced.push(id);
+            part.fenced.extend(rivals);
+            part.fenced.sort();
+            part.fenced.dedup();
+            return Ok(());
+        }
+        part.state = ROOT_LIFE.go(part.state, RootMove::HandRootOn, RootState::Rooted)?;
+        part.succession.push(Succession { act: id, from: Some(root.key), to: handed_on.to });
+        part.root = Some(RootKey { key: handed_on.to, since: id });
+        Ok(())
+    } else if *kind == KIND_ROOT_APPOINTED {
+        let appointed: RootAppointed = read(act)?;
+        let next = ROOT_LIFE.go(part.state, RootMove::AppointRoot, RootState::Rooted)?;
+        if part.rooted_by != Some(RootedBy::OwnerKey) {
+            // "on a vault he hosts himself or runs over a relay" (step 3, 1.4); no staff override (VA-7).
+            return Err(Refusal::new(words::APPOINTMENT_NOT_HERE, "a root is appointed only on a vault rooted by the owner's key"));
+        }
+        if handed.kit_anchor != Some(act.body.signer) {
+            return Err(Refusal::new(words::NOT_THE_ANCHOR, "only the anchor in the owner's printed kit appoints a root"));
+        }
+        part.state = next;
+        part.succession.push(Succession { act: id, from: None, to: appointed.to });
+        part.root = Some(RootKey { key: appointed.to, since: id });
+        Ok(())
+    } else if *kind == KIND_BRANCHES_JOINED {
+        let _: BranchesJoined = read(act)?;
+        if act.body.parents.len() < 2 {
+            return Err(Refusal::new(words::JOIN_MALFORMED, "a join of branches has two or more parents"));
+        }
+        Ok(())
+    } else {
+        Err(Refusal::new(words::NOT_VAULT_KIND, format!("{kind} is not a kind of Vault's")))
+    }
+}
+
+/// The signer is the root now, and the act that made it the root is among this act's ancestors
+/// (VA-11, for the one power Vault keeps: the root's).
+fn root_signs(part: &VaultPart, act: &SignedAct, ancestry: &Ancestry) -> Result<RootKey, Refusal> {
+    let root = part.root.ok_or_else(|| Refusal::new(words::NOT_THE_ROOT, "the vault has no root key now"))?;
+    if root.key != act.body.signer {
+        return Err(Refusal::new(words::NOT_THE_ROOT, "the signer is not the root now"));
+    }
+    if !ancestry.is_ancestor(&root.since, &act.id()) {
+        return Err(Refusal::new(words::NOT_ON_ROOT_CHAIN, "the act does not build on the act that made its signer the root"));
+    }
+    Ok(root)
+}
+
+fn read<T: for<'a> Deserialize<'a>>(act: &SignedAct) -> Result<T, Refusal> {
+    act.read::<T>().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, format!("the payload is not a {}", act.body.kind)))
+}

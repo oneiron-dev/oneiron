@@ -1,0 +1,246 @@
+# Step 4's pilot on the Store: call-sequence fuzzing against a reference model
+
+Job core-trial-build, host sel. Built in wave w2 (against the first-wave Store), extended and run again in wave w3 (store-3)
+against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time": the Store, ST-1 to ST-3 and ST-8.
+
+- Where: `proofs/store-pilot/` in `/home/lexi/orchestrator-rack/work/core-trial-build/build/w3/store-3/core`.
+- Tool: `proptest` 1.12.0 and `proptest-state-machine` 0.9.0, from the installed sources in
+  `/home/lexi/tools/verification/proptest`. One model, one system under test, no other tool.
+- Run: `PROPTEST_CASES=2000 nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
+  `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. Without
+  `PROPTEST_CASES` the main run is 16 cases, so the workspace's tests stay quick. The logs: `runs/`.
+
+## What is checked
+
+**The system under test** is the real Store on disk in a fresh temporary folder per case: `Store::open` (the journal), or
+`Store::open_lmdb`, with the Store's feature `crash-points`. Nothing is mocked; the pilot calls only the public door.
+
+**The model** (`src/model.rs`, 280 lines) is what the door must answer and hold, written from the Store's contract (its doc
+comments and `NOTES.md`) and step 3, part 1.3, never from the Store's code: plain maps of rows and markers, a counter for
+marker tokens, the feed as a list, the prune floor, the cursors, the set of kinds known, the uses of each blob and the files
+beside the rows. Each step of a change is applied in order and sees the steps before it; any refusal refuses the whole change.
+Where several rules refuse one call the contract does not say which word wins, so the model gives the set of words it allows.
+Since the third pass the model holds the lead's two rules of PF-1's mend (below). Two parts of the model are its own reading of
+a contract sentence: the bodies a proof of commit lists ("at each key, the last put of the change, unless a delete of that key
+comes after it") and the bounded scan (a filter of the model's rows).
+
+**The calls** (`src/calls.rs`) draw from small spaces so that they collide: 4 keys in 2 tables, 3 kinds (the third declared only
+when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places. A case is 1 to 60 calls, weighted (out of 123):
+
+| Weight | Call | What it does |
+|---|---|---|
+| 30 | `Apply` | a change of 1 to 4 steps (put, delete, owe, clear, use and drop a blob, acknowledge), with 0 to 2 expectations (absent, present, the current version, an old or a made-up one) |
+| 6 | `ApplyProved` (w3) | the same through `apply_proved`; the proof must list exactly the bodies the commit put |
+| 10 | `CrashApply` | a change with the engine stopped after step 1 to 7 of its commit, then an open; 30 % through `apply_proved` (w3), which must give no proof |
+| 2 | `CrashSetKinds` | a table of kinds with a stop after step 1 to 7 (step 7 since w3: a step the call has not) |
+| 2 | `CrashPrune` | a prune with a stop after step 1 to 7 (likewise) |
+| 3 | `Compact` (w3) | a clean compaction |
+| 4 | `CrashCompact` (w3) | a compaction stopped after step 1 to 7 of it, then an open |
+| 3 | `CompactWhenLarger` (w3) | `compact_when_larger` with a limit of 0, 512, 4,096, 32,768 or no limit; 40 % with a compaction step armed |
+| 5 | `ScanRange` (w3) | `scan_range` over 8 x 9 ends and limits 0 to 4, on the raw view, the shown view or a held snapshot |
+| 5 | `Reopen` | a clean close and open, half of them first with another build's stamp |
+| 2 | `SecondOpen` | two more opens of the open folder |
+| 6, 6 | `TakeMarker`, `ClearTaken` | a worker takes a marker and later clears it (10 % with a made-up token) |
+| 8, 8 | `Acknowledge`, `ReadFeed` | a cursor moved back, to the same place, forward, to the last commit or past it; a page of 1 to 3 items, 70 % then acknowledged |
+| 5, 5 | `Prune`, `Resync` | a prune with retention 0, 2, 6, 20 or unbounded; a resync from a fresh state, a held one or a commit not yet made |
+| 4 | `SetKinds` | a table of kinds from the 8 subsets of the 3 kinds |
+| 4, 2 | `TakeSnapshot`, `DropSnapshot` | up to 4 snapshots held, raw or shown |
+| 3 | `StageBlob` | large bytes kept before a commit uses them |
+
+**The comparison after every call** (`Pilot::check`): the commit number; every row raw, and every row of the shown view through
+`get` and `scan` of both tables; the rows of unknown kinds; which kinds are known (store and snapshot); every marker with its
+token, bound to the model's token the first time it is seen and required to be a token never given before (ST-3); the feed
+kept, entry by entry; the prune floor; each reader's cursor and everything it may read next; each blob's uses, its bytes, and
+whether its file is beside the rows; every held snapshot still shows its moment, rows, kinds and markers (ST-5); no cursor ever
+moves back, across crashes, compactions and opens (ST-8); and each reader that resynced from a state and applied every page it
+acknowledged, plus what it may still read, holds exactly the rows the shown view holds, on every key (ST-8 end to end). The
+calls with an outcome are compared too: every refusal's word against the model's set, every page of the feed (whole commits,
+every entry of a known kind and nothing else, ends at a commit's end when full), every prune's floor, the commit number of
+every table of kinds, every proof's list of bodies (SE-7), every bounded scan against the model and against the provided body
+of `View::scan_range` (schedule-8), every compaction's numbers, and the log's size across a clean open.
+
+**Crashes: before or after, whole.** A crash point is armed for one call; the call must answer `store.stopped` and so must the
+next change (the dead engine takes nothing); then the store is opened again and must hold exactly the model before the call or
+the model after it, whole; the model then follows what the Store kept. For a commit the run also checks from which step the
+change is there (journal: from step 4, "written"; LMDB: from step 5, "synced"), and that a proved change cut at any step, step 7
+included, gave no proof. For a compaction it checks that the moment is the same before and after the open, that the store
+follows the old log whole before step 6 and the new image from step 6 ("the fresh log in place"), and that no temporary file and
+at most one image are left. A crash point armed for a call that refuses or has nothing to write must go with that call: since the
+third pass the run goes on after such a call without opening again, so a point left armed would cut the next commit and the run
+would fail there.
+
+## Runs
+
+| Pass | Store | Engine, disk | Cases | Calls | Crash points armed | Time | Faults |
+|---|---|---|---|---|---|---|---|
+| w2 | first wave | journal, tmpfs | 2,000 | 61,062 | 8,175 | 48.5 s | none beside PF-1 (its keys left out) |
+| w2 | first wave | journal, ext4 | 2,000 | 61,644 | 8,606 | 306 s | none beside PF-1 |
+| w2 | first wave | journal, tmpfs | 20,000 | 607,383 | 82,773 | 473 s | none beside PF-1 |
+| w3 | third pass | journal, tmpfs (short) | 200 | 6,067 | 919 | 4.3 s | none |
+| w3 | third pass | journal, tmpfs | 2,000 | 60,586 | 9,463 | 42.6 s | none |
+| w3 | third pass | journal, ext4 | 2,000 | 59,610 | 9,164 | 375.4 s | none |
+| w3 | third pass | journal, tmpfs | 20,000 | 615,047 | 96,196 | 436.7 s | none |
+| w3 | third pass | LMDB, tmpfs (short) | 200 | 6,127 | 964 | 4.4 s | none |
+| w3 | third pass | LMDB, tmpfs | 2,000 (stopped at 1,024) | 32,082 | 5,040 | 22.7 s | **PF-2** (the 1,024th new store did not open) |
+| w3 | third pass | LMDB, ext4 | 200 | 5,932 | 933 | 33.7 s | none |
+| w3 | third pass, PF-2 mended | LMDB, tmpfs | 2,000 | 61,660 | 9,705 | 44.0 s | none |
+| w3 | third pass, PF-2 mended | LMDB, ext4 | 2,000 | 62,018 | 9,640 | 338.7 s | none |
+
+The w2 runs left out the keys a reader passed unseen (PF-1), so that the run could look on for other faults. The w3 runs compare
+every key, and have the second wave's moves (proofs, compactions and their crashes, the bounded scan). "Crash points armed"
+counts every armed call: in the w2 run of 2,000 cases on tmpfs, 2,990 of its 8,175 had nothing to write (and the pilot then
+opened the store again to get round the seam's trap); in w3 the column splits as in the log: cut a commit, cut a compaction,
+went with a call that did not reach them.
+
+The w3 run of 20,000 cases on the journal, in full (`runs/third_pass_runs.log` has every run): 615,047 calls, 155,681
+commits, 147,234 refusals; 96,196 crash points armed: 40,462 cut a commit (landed/all by step 1:0/6152 2:0/6162 3:0/6140
+4:5924/5924 5:6010/6010 6:6048/6048 7:4026/4026), 21,779 cut a compaction (new image/all by step 1:0/2858 2:0/2749 3:0/2860
+4:0/2762 5:0/2845 6:2818/2818 7:2843/2843; 2,044 with an empty log, alike), 33,955 went with a call that did not reach them;
+87,128 opens again, 10,083 second opens, 13,508 gaps told, 33,939 resyncs, 16,552 proofs checked, 8,339 cut changes that gave
+no proof, 17,720 compactions, 10,335 compactions not needed, 25,207 bounded scans, 55,072 puts that changed a kind (rule (a)),
+22,556 tables of kinds that changed what is shown (rule (b)). Refusals by word: `store.marker_not_yours` 37,083, `store.stale`
+32,371, `store.no_cursor` 19,450, `store.feed_gap` 19,139, `store.blob_not_in_use` 13,209, `store.blob_missing` 12,263,
+`register.no_such_move` 7,383, `store.cursor_ahead` 4,385, `store.cursor_back` 1,951.
+
+All w3 runs together: 29,624 cases started, 909,129 calls (journal 741,310 in 24,200 cases; LMDB 167,819 in 5,424 cases),
+no difference from the model in any of them; one fault of the Store's code (PF-2), in the LMDB engine.
+
+## What it found
+
+**PF-1, a fault of a rule (ST-8 with ST-7), found by the w2 run.** A reader (an index, a hook) is never told that a row it holds
+has left its sight.
+- Form 1: a row is put under a known kind and told to a reader; a second put of the same key under a kind this machine does
+  not know writes a feed entry under the NEW kind, which `read_feed` passes over (ST-7: shown to nobody). The reader keeps a row
+  that no longer exists in its sight. Shrunk to three calls: a table of kinds, a put under a known kind, a put of the same key
+  under the unknown one.
+- Form 2: a row's kind is made unknown, the row is deleted (an entry of an unknown kind, passed over), the kind is made known
+  again; the Store's reveal (store-13) tells only rows that are still there. The reader keeps the deleted row for ever.
+- For an index or a hook this is the shape the plan fears most: bytes that come back after an erase.
+- Whose fault: the contract's, not the code's. The per-call comparison with the model passed: the Store did what its notes
+  said. ST-7 ("shown to nobody until the declaration arrives") and ST-8 ("each change it may see at least once, or a gap") are
+  silent on a row that LEAVES a reader's sight; only the end-to-end comparison of a reader's copy shows the hole.
+- The mend and the ruling. The lead ruled (a choice with no cash on the home fleet; it goes to the owner as a trial point) to mend
+  it by two rules in the Store, built in the third pass and marked `TRIAL[store-20]`:
+  (a) a put that changes the kind of the row at a key writes two feed entries in the same commit, a delete under the old kind,
+  then the put under the new kind; (b) a table of kinds that makes any kind known or unknown puts every reader's place in a gap:
+  its next read answers `store.feed_gap`, and it takes a fresh state taken after the change ("a gap, never a skip", carried to a
+  change of what is shown). Both forms are now tests that pass, in the pilot (`pf_1_*`, no longer ignored) and in the Store
+  (`st_8_pf_1_form_1_*`, `st_8_pf_1_form_2_*`); the strict comparison is on in every run.
+- A third shape the same rule (b) closes, kept as a test (`pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place`): a
+  new reader that takes its first place from a state held from before a change of the kinds (shown by the old table). The
+  Store now refuses that resync with `store.feed_gap`, as the model says.
+
+**The trap of the crash-point seam, a fault of the test seam, found by the w2 pilot's builder.** `stop_after_step` stayed armed
+when the call refused or had nothing to write, and then cut the NEXT commit. Mended in the third pass (an arming goes with the
+one call that commits or compacts); the pilot now depends on the mend, and it arms step 7 for a table of kinds and a prune,
+which have no step 7.
+
+**Third pass:** the journal runs (24,200 cases, 741,310 calls) found no difference from the model. The LMDB run found one
+new fault, **PF-2, a fault of the Store's code** (`crates/store/src/lmdb.rs`), and the runs after its mend found none.
+- What the run showed: after 1,023 cases (one new store each) the next new store did not open: `store.io`, "could not open the
+  LMDB environment: operation would block". It does not shrink to a short sequence, because it depends on every store the
+  process opened before; the cut-down form is a Store test that opens 1,100 stores one after another in one process.
+- The cause: heed 0.20 keeps a clone of every environment it opened in a table of the process and closes one only after
+  `Env::prepare_for_closing`, which the Store's LMDB engine never called. Every LMDB store a process opened stayed open for the
+  life of the process after its store was dropped (open files, a 1 GiB map, its pages on tmpfs after its folder was removed,
+  one thread key). LMDB's open takes a thread key (`pthread_key_create`); glibc has 1,024 a process; hence EAGAIN at the 1,024th.
+- What it meant for a caller, beyond the leak: a store folder erased and made again in the same process opened to heed's cached
+  environment of the deleted files, and the erased rows came back (a test now shows the store at commit 1 with its row, before
+  the mend). And the writer lock went before the environment was closed, against the safety condition of the engine's one
+  `unsafe` block (store-17).
+- Whose fault: the Store's code. Mended: the engine holds its environment in `OwnedEnv`, whose drop calls
+  `prepare_for_closing`, so it closes with the store, before the writer lock, and on every refusal inside `open`. Kept as two
+  Store tests (feature `lmdb`): `lmdb_a_store_folder_erased_and_made_again_opens_empty`,
+  `lmdb_a_process_opens_more_than_1024_stores_one_after_another`; both fail with the close taken out.
+- Why the second wave's tests could not see it: they open a few stores each, and a reopen of one folder in one process is served
+  by the cached environment, so every reopen "worked".
+
+**What differed between the two engines** (step 4 of the brief), on the same calls: (1) a commit cut after step 4 ("written")
+is there after the open on the journal and absent on LMDB (by step 4: journal 5,924/5,924 landed, LMDB 0/573), as the Store's
+notes say; (2) a compaction switches at step 6 on both (on LMDB steps 2 to 5 are inside one uncommitted transaction); (3) the
+leak above, LMDB only; (4) time: alike on tmpfs (2,000 cases 44.0 s against 42.6 s), LMDB a little faster on ext4 (338.7 s
+against 375.4 s). Every other comparison with the model was the same.
+
+**By reading, not by a run (for the lead).** PF-1's shape stands one level up, in the Gate's narrowing of the feed, which the
+pilot cannot reach: a put that moves a row to a place a reader may not see (the feed item carries only the new place), a put that
+raises a row's level above a reader's floor, and a change of a reader's own sight each leave a reader holding a row it is no
+longer told about. The same two rules carry over (an item narrowed out of sight is told as a delete; a change of a reader's
+sight is a gap for that reader). See the Store's `NOTES.md`, third pass.
+
+## That the run can fail
+
+Three tests break the model on purpose and require the run to fail within 1,024 cases with the right reason; they pass
+(that is, the run fails each time): a model that clears a marker with any token (caught by `store.marker_not_yours`), one that
+lets a cursor move back (`store.cursor_back`), and one whose delete tells the feed nothing (a difference of the feed). PF-1
+itself is the fourth: the run found a fault nobody had put there.
+
+For this pass's rules the run was also pointed at a Store with one mend taken out at a time (`runs/mend_removed_checks.sh`, log beside it; the file put back and compared byte for byte after each): without rule (a) it
+failed in the 5th case, shrunk to one call (a change that puts a key under kind 0 then kind 1, cut at step 4: the feed lacks
+the delete); without rule (b) in the 2nd case, shrunk to one call (a table of kinds cut at step 4: the commit number differs);
+without the disarm of the seam in the 3rd case, shrunk to two calls (an armed call that wrote nothing, then a change refused
+`store.stopped`). And PF-2's two Store tests fail with the LMDB close taken out.
+
+## What it cannot show
+
+- Two live processes: ST-1 is shown by opens in one process (the OS lock treats them the same), not by two processes racing.
+- A real power cut against fsync: a crash point stops the process, not the disk cache. The journal's step 4 ("written, not
+  flushed") counts as landed because the same machine's page cache still has it.
+- Reads racing a write: the pilot is one thread. ST-5 is shown by snapshots held across later calls, not by a reader thread
+  during a commit.
+- The off-record overlay (ST-6): not among the calls; the Store's own tests cover it.
+- The Gate's narrowing of the feed (by place, level and a reader's sight): the pilot reads the feed as the Store gives it.
+- Also outside it: a full disk, a damaged file (the Store's own tests tear and flip records), stores larger than a few rows,
+  LMDB's map running full, a vault folder on NFS.
+
+## How long one run takes
+
+On sel (16 threads, the run on one, `nice -n 10`, load 5 to 8 from other builders), debug build: 2,000 cases of up to 60
+calls take 43 to 44 s on tmpfs (about 0.7 ms a call, every call followed by the whole comparison) and 339 to 375 s on the ext4
+disk (about 6 ms a call: an fsync on every commit and on every step of a compaction); 20,000 cases take 437 s on tmpfs (the time
+grows with the number of calls). A build of the pilot after a change of the Store takes 1 to 6 s, the first build with its
+dependencies 18 s. The main run at its default of 16 cases, as part of the workspace's tests, takes 0.3 s.
+
+## Advice for the plan's question Q3
+
+Keep call-sequence fuzzing against a reference model for every notion that keeps state on one machine (on the Store it
+found a hole in the rules, PF-1, and an engine that never closed, PF-2, each in the first run that could reach it, faults
+that the unit tests written from the same notes passed), keep a TLA+ model only for the rules between machines, where two processes' interleavings
+are the point and one process cannot run them, and leave the model checker on the Rust code out of the Store, whose door is one
+writer behind one lock with no interleaving to search.
+
+# Fourth pass (wave w8, store-4, Sun 29 to Mon 30 Nov 2026)
+
+Copy `build/w8/store-4/core`. Three new moves against the Store's fourth pass; every check of the third pass stays.
+
+- **A witnessed proof.** At every open (the first and each one after a close or a crash) the pilot takes a new `Keystore` and
+  hands its witness key to the write handle (`WriteHandle::take_witness_key`). Each `ApplyProved` then checks with
+  `Keystore::verify_commit`: every body the model says was put verifies, naming this store and the commit's number; a body
+  never put is `secret.not_committed`; a type outside the Store that says yes is `secret.witness_missing`; and a second store in
+  memory, witnessed by another keystore under the SAME store name, commits the same puts, and its proof is `secret.witness_invalid`.
+- **A use of a blob by row.** Two new steps of a change, `Op::UseBlobFor { key, hash }` and `Op::DropBlobFor`, over the four
+  keys and two blobs. The model keeps the blobs each row uses; a delete drops them; `DropBlob` cannot take a row's use. After
+  every call: `blobs_in_use()` and `blobs_of_row(k)` for each key against the model, and the unused blob files that
+  `old_carriers()` names against the model's files with no use.
+- **Scrub.** `WriteHandle::scrub()`: it compacts exactly when the log is not empty, its image holds the model's last commit, it
+  removes exactly the blob files the model has with no use, and nothing it leaves is a carrier it says it removes.
+
+Runs (`runs/fourth_pass_runs.sh`, log `runs/fourth_pass_runs.log`), `nice -n 10`, stores on tmpfs, debug build:
+
+| Run | Cases | Calls | Commits | Refusals | Witnessed proofs | Foreign refused | Commits with a use by row | Scrubs (files removed) | Wall |
+|---|---|---|---|---|---|---|---|---|---|
+| journal, short | 16 | 539 | 134 | 133 | 17 | 10 | 4 | 6 (1) | 0.9 s |
+| journal | 2,000 | 61,363 | 13,075 | 16,664 | 1,253 | 956 | 52 | 948 (94) | 48.1 s |
+| LMDB, short | 16 | 475 | 118 | 128 | 8 | 6 | 1 | 9 (0) | 9.5 s (with the build) |
+
+The 2,000-case run: 3,342 commits cut at a crash point (landed by step: 0/510, 0/509, 0/528, 467/467, 564/564, 477/477,
+287/287), 2,079 compactions cut (new image only from step 6), 7,943 opens again, 1,311 gaps told; refusals by word include
+`store.blob_row_missing` 1,125 and `store.blob_not_in_use` 2,084.
+
+**It found nothing.** Every run passed: no difference between the Store and the model after any call. What that is worth:
+the uses by row are thin (52 commits of 13,075 in the long run), because a use needs its row standing and its blob staged in
+the same few calls; most such steps are refused (`store.blob_row_missing`). A crash point cut inside a commit with a use by row
+is reached only by chance here; the Store's own `st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all`
+cuts one at every step on each engine. The witness is checked on every proof, but in one process; a proof that outlives a
+restart is not among the calls (Secret's notes: none should). Scrub is checked against the model's blob files and the moment;
+whether the erased bytes are gone from the files is the Store's own test (`memory_19_...`), not the pilot's (the model has no
+bytes of files).

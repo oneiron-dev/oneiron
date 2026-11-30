@@ -1,0 +1,144 @@
+//! Notion 19: **Gate** (DESIGN.md 3.10; step 2, 5.1 row 19, parts 4.4 and 4.5, seams 3, 4, 5;
+//! step 3, 1.17).
+//!
+//! The one decision it hides: what ties an allowed effect to its proof in one commit. Nothing
+//! takes effect without the proof of who acted and under which power, and that proof is written
+//! with the effect or not at all.
+//!
+//! The Gate is the top. It holds the four entries (`open`, `call`, `tick`, `receive`), the fold
+//! step over the authority log, the held act and the spending of a settled answer, the check of a
+//! route before a call leaves, and the ONLY write handle of the Store. It fetches what a
+//! judgement needs and hands it down as values; no notion below it reaches up.
+//!
+//! The modules and who builds each are in `ARCHITECTURE-GATE.md` beside the workspace. The seams
+//! between the modules are the items of [`types`] and the `pub(crate)` functions each module's
+//! head lists. `types.rs`, `words.rs`, `kinds.rs`, `life.rs` and this file are the lead's.
+
+pub mod kinds;
+pub mod life;
+pub mod types;
+pub mod words;
+
+pub mod tables; // G2: the core's own declaration; the tables of declarations
+pub mod verbs; // G2: the table of verbs for the bodies this machine has
+
+pub mod judge; // G3: fetching values and judging one call
+pub mod view; // G3: the narrowed view and the list of rows served
+
+pub mod fold; // G4: the fold step
+pub mod folded; // G4: the folded state as one value
+
+pub mod commit; // G5: the only use of the Store's write handle
+
+pub mod core_body; // the core's own verbs, declared like a pack's
+
+pub mod call; // G6
+pub mod open; // G6
+
+pub mod effect; // G7
+pub mod receive; // G7
+pub mod tick; // G7
+
+pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
+pub use types::*;
+
+use std::sync::Arc;
+
+/// One open vault on one machine. Every entry takes `&mut Gate`: the host sends calls one at a
+/// time (the design texts do not state the Gate's thread rule; TRIAL[gate-1]).
+///
+/// Build it with [`Gate::open`] (in tests of one module: [`Gate::from_parts`]); the fields
+/// below the first block have defaults there.
+pub struct Gate {
+    pub(crate) store: core_store::Store,
+    pub(crate) writer: commit::Writer,
+    pub(crate) keystore: core_secret::Keystore,
+    pub(crate) folded: folded::Folded,
+    pub(crate) tables: Arc<core_pack::Tables>,
+    pub(crate) verbs: Arc<verbs::VerbTable>,
+    /// The machine's id when it has a profile; before that the storage id of this copy.
+    pub(crate) machine: core_fingerprint::Id,
+    pub(crate) copy: core_replica::CopyState,
+    pub(crate) ports: Ports,
+
+    /// The compiled packs of this build: their declarations and their bodies (the bodies this
+    /// machine has). Kept so that the tables and the table of verbs can be built again after an
+    /// install (the marker `pack.rebuild_verb_table`).
+    pub(crate) compiled: Vec<core_pack::Declaration>,
+    pub(crate) bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>,
+    /// A number made at each `open`: Run's journal tells a try of this process from one of an
+    /// earlier process by it (Run's notes, run-10).
+    pub(crate) boot: core_fingerprint::Id,
+    /// The places whose public rows anyone may be shown (no notion says which they are: scope-7).
+    pub(crate) public_places: Vec<core_scope::Place>,
+    /// The key this machine signs with: the owner's key in start A, our host's key in start B,
+    /// the machine's own key once it has a profile. `None` in start C.
+    pub(crate) signing_key: Option<core_secret::KeyHandle>,
+}
+
+impl Gate {
+    /// Puts a Gate together from parts already made. For `open.rs`, and for the tests of one
+    /// module; a host uses [`Gate::open`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        store: core_store::Store,
+        handle: core_store::WriteHandle,
+        keystore: core_secret::Keystore,
+        folded: folded::Folded,
+        tables: Arc<core_pack::Tables>,
+        verbs: Arc<verbs::VerbTable>,
+        machine: core_fingerprint::Id,
+        copy: core_replica::CopyState,
+        ports: Ports,
+    ) -> Gate {
+        Gate {
+            store,
+            writer: commit::Writer::new(handle),
+            keystore,
+            folded,
+            tables,
+            verbs,
+            machine,
+            copy,
+            ports,
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            boot: core_fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),
+            public_places: Vec::new(),
+            signing_key: None,
+        }
+    }
+
+    /// One read state at this moment: the newest snapshot with the folded state that belongs to
+    /// it. Every judgement of one step reads this one value.
+    pub(crate) fn read_state(&self, times: Times) -> ReadState {
+        ReadState {
+            snapshot: self.store.snapshot(),
+            folded: self.folded.clone(),
+            tables: self.tables.clone(),
+            verbs: self.verbs.clone(),
+            copy: self.copy,
+            machine: self.machine,
+            times,
+        }
+    }
+
+    /// The store's commit number now.
+    pub fn seq(&self) -> u64 {
+        use core_store::View;
+        self.store.snapshot().seq()
+    }
+
+    /// This machine's id (the storage id of this copy while it has no profile).
+    pub fn machine(&self) -> core_fingerprint::Id {
+        self.machine
+    }
+}
+
+/// The purpose of the boot number.
+pub const PURPOSE_BOOT: core_fingerprint::Purpose = core_fingerprint::Purpose::new("gate.boot");
+
+/// The walk through the Gate's four entries, end to end (the ten things a bare node can do, and
+/// the GA invariants across entries). Tests only.
+#[cfg(test)]
+mod walk;

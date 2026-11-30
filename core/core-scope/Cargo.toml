@@ -1,0 +1,12 @@
+[package]
+name = "core-scope"
+description = "Notion 3, Scope: the axes of where a thing sits, and how two places compare. Leans on Fingerprint, Register."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }

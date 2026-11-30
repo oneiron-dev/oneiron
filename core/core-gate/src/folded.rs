@@ -1,0 +1,261 @@
+//! G4: the folded state as one value, kept in step with the log (step 2, 4.1 and 4.3).
+//!
+//! FIXED for the other modules: the type [`Folded`] and its public fields below. G4 adds fields
+//! and methods (each part must also record the acts that started and ended a standing; see
+//! vault's NOTES, TRIAL[vault-10]).
+//!
+//! G4's items for the builders of `open`, `call`, `tick` and `receive`:
+//! - [`FoldContext`]: what every fold step is handed besides a view and an act;
+//! - [`Folded::from_log`] (a rooted vault at `open`), [`Folded::from_rows`] (start C at `open`),
+//!   [`Folded::at_open`] (picks one by whether the store holds a vault id);
+//! - values made once per folded state, for every judgement of standing: [`Folded::rooting`],
+//!   [`Folded::owners`], [`Folded::role_value`], [`Folded::role_table`], [`Folded::ancestry`],
+//!   [`Folded::order`], [`Folded::standing_of`].
+//!
+//! `store_seq` of a value the fold step gives is the seq of the view it was folded on; the commit
+//! that applies the step's batch sets it to the seq that landed.
+
+use crate::types::{ReadState, Times};
+use core_fingerprint::Id;
+use core_grant::{KEY_ROLE_TABLE, RoleTable};
+use core_pack::Tables;
+use core_people::{PersonId, Rooting};
+use core_register::{Name, Refusal};
+use core_replica::CopyState;
+use core_secret::PublicKey;
+use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead, Value};
+use core_store::View;
+use core_vault::part::RootedBy;
+use core_vault::{ActId, Ancestry, VaultPart};
+use std::collections::BTreeMap;
+
+/// A store that holds a vault id is folded from its log, never from its rows (VA-12).
+pub const ROOTED_STORE: Name = Name::new("gate.rooted_store");
+
+/// The folded state: each notion's own part. With a root it is made from the authority log
+/// through the fold step; with no root (start C) from the rows of this one machine. Each notion
+/// is handed the same value either way.
+#[derive(Clone, Debug)]
+pub struct Folded {
+    pub vault: core_vault::VaultPart,
+    pub people: core_people::PeoplePart,
+    pub grant: core_grant::GrantPart,
+    pub machine: core_machine::MachinePart,
+    pub setting: core_setting::SettingPart,
+    pub secret: core_secret::acts::SecretPart,
+    /// True when the vault has an authority root (starts A and B); false in start C.
+    pub rooted: bool,
+    /// The store commit this value belongs to.
+    pub store_seq: u64,
+    /// Replica's part: the copies that joined on the owner's word (Replica keeps the rule of
+    /// `replica.no_other_machine_left`; the fixed fields have no place for it).
+    pub copies: core_replica::copies::CopiesPart,
+    /// The values judgements keep asking for, made once per folded state.
+    pub(crate) values: Values,
+}
+
+/// The act that started a key's standing in the fold, and the act that ended it. A key stands
+/// for an act when `since` is among the act's ancestors and no end is held (VA-11). Read from the
+/// notion that keeps the key: the root Vault's, a person's key People's, a machine's Machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyStanding {
+    pub since: ActId,
+    pub until: Option<ActId>,
+}
+
+/// What the Gate makes once per folded state and hands to every rule and judgement.
+#[derive(Clone, Debug)]
+pub(crate) struct Values {
+    /// The ancestry of every act of the log this state was folded from (Vault's `Ancestry`).
+    pub(crate) ancestry: Ancestry,
+    /// The acts of the log in the order they were folded (Vault's `fold_order`).
+    pub(crate) order: Vec<ActId>,
+    /// The value of `grant.role_scope` in force at the vault, and the table read from it once
+    /// (Grant's notes: reading the value on every act cost about 15 times the judgement).
+    pub(crate) role_value: Value,
+    pub(crate) roles: Result<RoleTable, Refusal>,
+    /// Grant's answer `owners`, made once per state.
+    pub(crate) owners: Vec<PersonId>,
+    /// The last key that was the root, kept when a fork leaves no root key (VA-6), so that
+    /// People still knows how the vault is rooted.
+    pub(crate) last_root: Option<PublicKey>,
+}
+
+impl Values {
+    fn empty() -> Values {
+        let role_value = Value::Map(BTreeMap::new());
+        Values {
+            ancestry: Ancestry::new(),
+            order: Vec::new(),
+            roles: RoleTable::read(&role_value),
+            role_value,
+            owners: Vec::new(),
+            last_root: None,
+        }
+    }
+}
+
+/// What every fold step is handed besides a view and an act: the tables of declarations (the
+/// key table for Setting's rule), the two clocks, this machine and this copy.
+#[derive(Clone, Copy)]
+pub struct FoldContext<'a> {
+    pub tables: &'a Tables,
+    pub times: Times,
+    /// This machine's id (the storage id of this copy while the vault has no root).
+    pub machine: Id,
+    pub copy: &'a CopyState,
+}
+
+impl<'a> FoldContext<'a> {
+    pub fn of(read: &'a ReadState) -> FoldContext<'a> {
+        FoldContext { tables: &read.tables, times: read.times, machine: read.machine, copy: &read.copy }
+    }
+}
+
+impl Folded {
+    /// The folded state of a store with nothing in it.
+    pub fn empty() -> Folded {
+        Folded {
+            vault: core_vault::VaultPart::empty(),
+            people: Default::default(),
+            grant: Default::default(),
+            machine: Default::default(),
+            setting: Default::default(),
+            secret: Default::default(),
+            rooted: false,
+            store_seq: 0,
+            copies: Default::default(),
+            values: Values::empty(),
+        }
+    }
+
+    /// The state the fold of a log starts from: the first commit is in (made, not rooted) and
+    /// no part holds anything. The first signed act empties every part again, so a vault of
+    /// start C that is rooted folds its rooting commit into empty parts (People's notes).
+    pub(crate) fn base(view: &dyn View, keys: &KeyTable) -> Folded {
+        let mut f = Folded::empty();
+        f.vault = VaultPart::made();
+        f.store_seq = view.seq();
+        f.refresh_role_table(view, keys);
+        f
+    }
+
+    /// The whole log, folded in Vault's order, each act through the same step as `call` and
+    /// `receive` use (step 2, 4.4 `open`). Nothing is written: the verdicts on disk are the ones
+    /// the commits of these acts wrote.
+    // TRIAL[gate-g4-2]: the brief's `from_log(view)` cannot fold: Setting's rule needs the key table and People's the clock, so the context is handed in. No checkpoint: the trial folds from the first act (a real open starts at the last checkpoint, which holds every part).
+    pub fn from_log(view: &dyn View, cx: &FoldContext<'_>) -> Result<Folded, Refusal> {
+        Ok(crate::fold::fold_log(view, cx)?.0)
+    }
+
+    /// Start C, no root: each notion's part made from the rows of this one machine (step 2, 4.5;
+    /// VA-12). People and Grant make theirs with `part_from_rows`, Setting with `from_rows`.
+    /// Machine's part is `MachinePart::one_machine(storage id)`: "This copy is the one machine: it
+    /// has no profile, and its storage id names it" (step 2, 4.5): it is in and is the home, with
+    /// no record (Machine's second pass; line-8 closed for this machine).
+    pub fn from_rows(view: &dyn View, cx: &FoldContext<'_>) -> Result<Folded, Refusal> {
+        if core_vault::log::identity(view).is_some() {
+            return Err(Refusal::new(ROOTED_STORE, "this store holds a vault id: its folded state is made from its log"));
+        }
+        let mut f = Folded::empty();
+        f.vault = VaultPart::made();
+        f.people = core_people::person::part_from_rows(view);
+        // Rows of Grant that do not read give nothing (GR-1); Grant names them, the fold drops them.
+        f.grant = core_grant::rows::part_from_rows(view).0;
+        f.setting = SettingPart::from_rows(view);
+        f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
+        f.store_seq = view.seq();
+        f.refresh_role_table(view, &cx.tables.keys);
+        f.refresh_owners();
+        Ok(f)
+    }
+
+    /// At `open`: from the log when the store holds a vault id (a rooted vault, or a machine that
+    /// was paired), else from the rows (start C).
+    pub fn at_open(view: &dyn View, cx: &FoldContext<'_>) -> Result<Folded, Refusal> {
+        match core_vault::log::identity(view) {
+            Some(_) => Folded::from_log(view, cx),
+            None => Folded::from_rows(view, cx),
+        }
+    }
+
+    /// How the vault is rooted, in People's form of it (Vault's part, handed down).
+    pub fn rooting(&self) -> Rooting {
+        let key = self.vault.root().map(|r| r.key).or(self.values.last_root);
+        match (self.vault.rooted_by(), key) {
+            (Some(RootedBy::OwnerKey), Some(root)) => Rooting::SelfHosted { root },
+            (Some(RootedBy::OurHost), Some(host)) => Rooting::Hosted { host },
+            _ => Rooting::None,
+        }
+    }
+
+    /// The Owners who are in (Grant's answer), in id order.
+    pub fn owners(&self) -> &[PersonId] {
+        &self.values.owners
+    }
+
+    /// The value of the role table in force at the vault: the strictest (no role) when the key is
+    /// not declared or its value cannot be read ("Bottom: the mint is refused").
+    pub fn role_value(&self) -> &Value {
+        &self.values.role_value
+    }
+
+    /// The role table read once from [`Folded::role_value`], for `core_grant::judge_with`.
+    pub fn role_table(&self) -> Result<&RoleTable, &Refusal> {
+        self.values.roles.as_ref()
+    }
+
+    /// The ancestry of the whole log this state was folded from.
+    pub fn ancestry(&self) -> &Ancestry {
+        &self.values.ancestry
+    }
+
+    /// The acts of the log, in the order they were folded.
+    pub fn order(&self) -> &[ActId] {
+        &self.values.order
+    }
+
+    /// When a key's standing started and ended in the fold, if it ever stood: the root's by
+    /// Vault's part, a person's key by People's `key_standing_acts`, a machine's by Machine's
+    /// `standing_acts` (gate-g4-1: the Gate keeps no record of its own).
+    pub fn standing_of(&self, key: &PublicKey) -> Option<KeyStanding> {
+        if let Some(r) = self.vault.root().filter(|r| r.key == *key) {
+            return Some(KeyStanding { since: r.since, until: None });
+        }
+        if let (Some(since), until) = self.people.key_standing_acts(key) {
+            return Some(KeyStanding { since, until });
+        }
+        let m = self.machine.machine_of_key(key)?;
+        match self.machine.standing_acts(&m) {
+            (Some(since), until) => Some(KeyStanding { since, until }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn refresh_owners(&mut self) {
+        self.values.owners = core_grant::owners(&self.grant, &self.people);
+    }
+
+    /// The role table in force: Setting's part at the vault's slot, over the accepted default
+    /// the first commit wrote; a lost default reads as the strictest (SG-2).
+    pub(crate) fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
+        let value = match keys.get(&KEY_ROLE_TABLE) {
+            None => Value::Map(BTreeMap::new()),
+            Some(decl) => {
+                let empty = match view.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).and_then(|r| r.read::<DefaultRow>()) {
+                    Some(d) if d.key == KEY_ROLE_TABLE => SlotRead::Value(d.value),
+                    _ => SlotRead::Unreadable,
+                };
+                let slot = SlotId { key: KEY_ROLE_TABLE, place: SettingPlace::Vault };
+                match self.setting.read(&slot, keys, &empty) {
+                    Some((SlotRead::Value(v), _)) => v,
+                    _ => decl.strictest.clone(),
+                }
+            }
+        };
+        if value != self.values.role_value {
+            self.values.roles = RoleTable::read(&value);
+            self.values.role_value = value;
+        }
+    }
+}

@@ -1,0 +1,160 @@
+# core-schedule: the builder's notes (notion 14, Schedule)
+
+Builder: Claude Opus 5.5, wave 1, Sun 29 Nov 2026. Copy: `build/w1/schedule/core`. Read: DESIGN.md 3.14, 4.2 item 4,
+4.3 item 7, part 5 (restore row); step 2 parts 3.9, 3.11, 4.3 to 4.5, 5.1 row 14; step 3 1.12, 1.13 (the copy brought
+back), 1.14; ARCH-0086 1.1 to 1.4; LIFT-MAP section 8.
+
+## Built
+
+- **Table 1.12** as `DUE_ROW_LIFE`: states `Absent`, `Armed`, `Due`, `Started` (read from the row's times by `state_of`,
+  as the table says a row has no state field); moves `Arm`, `AskForRunNow`, `Disarm`, `Start`, `Refuse`, `Finish`,
+  `StopAtBudget`, `Fail`, `Lapse`, `Rebase`. The table's rows in its order ("any" of rebase is three rows), then five rows
+  the table lacks, marked TRIAL (schedule-1, schedule-2). `INVARIANTS`: SC-1 to SC-9. Every move calls the table before
+  it builds its batch.
+- **The declaration of a job**, `JobDecl` (the pack contract's handle; Pack holds it as data): name; `When` (a fixed
+  interval, a one-time deadline, a trigger named per arming, or a Setting key that holds the cadence); `Late` (run once
+  late, or lapse after a fixed window or a window held by a Setting key); `wakes_stopped_vault`; `Backoff`; `RunsOn`
+  (every machine, or the home machine only); `may_be_taken_again` (read by Run); `ArmBy` (the core, or a power over the
+  class of job, judged by the Gate). `check()` refuses an interval of zero, a back-off of zero (SC-9) and a home-machine
+  job that may not be taken again (CHOICE C12).
+- **The due row**: table `schedule.due`, key = job name, 0x00, subject id. It holds the job, the subject, a copy of the
+  trigger, a copy of the lapse window, the back-off and the wake flag (so firing reads no Setting and no declaration), the
+  occurrence it serves, the resume and run-now times, the start marker, the last finish, failures, cursor, the armer and
+  its Grant, the copy that armed it, a retry (reason, tries) and whether the refusal notice was owed. **The due index**:
+  table `schedule.due_index`, key = due time u64 big-endian, then the row key, so key order is due order. One helper
+  writes both in every move, with an expectation on the prior row's version (SC-1). `index_faults` checks SC-1 over a view.
+- **Moves** (each gives a `Batch`): `arm`, `arm_jobs_in_force` (first commit, install, `open`), `arm_again_from_changed_key`
+  (a key's hook as data: takes the new `Value`, gives the batch), `arm_retry`, `ask_for_run_now`, `disarm`, `start`,
+  `refuse`, `finish`, `stop_at_budget`, `fail`, `lapse`, `rebase`.
+- **Reads** (pure, write nothing): `due(view, now, this_copy)` in due order, each with a verdict (start or lapse) and all
+  the firing needs; `started`; `next_wake` (the host's idle call); `after_absence(row, now, away, this_copy)`, the two
+  rules of DESIGN.md 3.14 and the rule for a copy that has not joined as one function.
+- `kinds()`: both kinds stay on one machine (step 3 1.12: a due row "never leaves the install that runs the job"); the due
+  row is `Live` over a live vault, the index `NotImaged` (ARCH-0086 1.3). `words()`: 13 words. A marker of work owed,
+  `schedule.notice_firing_refused`.
+- By invariant: SC-1 the one write helper, checked after every applied batch in the tests; SC-2 `Trigger::next_after` in
+  `finish`; SC-3 deadlines fire late in index order, `lapse`; SC-4 `rebase`; SC-5 `armed_on` and `ThisCopy`; SC-6 `due`
+  is an answer, `start` owes nothing; SC-7 the armer carried to `tick`, `refuse`; SC-8 `not_due` and the row's own floor;
+  SC-9 the back-off, never zero.
+
+## Not built as designed
+
+- **schedule-1** Step 3 1.12 has `arm` only from absent and `disarm` only from armed. But its own row says a key's hook
+  arms the job (the row exists, in any state), and a row whose time has come is as disarmable as one that waits. Built:
+  rows armed/due/started `--arm-->` armed (started stays started) and due `--disarm-->` absent. A started row is not
+  disarmed; its Run is cancelled first.
+- **schedule-2** The row "refuse" starts from due, but the row "start" writes the marker before the work and the armer's
+  power is looked up in `call`, which comes after the start (step 2, 4.4 `tick`). Built: refuse also from started.
+- **schedule-3** SC-5 says no due row "that came with the image" starts, but nothing in a row says where it came from, and
+  `joined: bool` alone cannot tell the image's rows from a row the copy armed after it landed (the join's own retry).
+  Built: each row keeps `armed_on`, the storage id of the copy that armed it, kept by every move; the Gate hands
+  `ThisCopy { id, joined }`. A due row never travels, so a row armed on another copy came with an image.
+- **schedule-4** "A start marker found at the next pass is a run that was interrupted" (ARCH-0086 1.3) holds when the run
+  happens inside one pass. With every firing a Run (C12), a run may span passes or park; the marker alone cannot say
+  whether the try is still open. Built: `started()` lists the rows with a marker; `tick` asks Run and calls `fail` only
+  when the try closed without a result.
+- **schedule-5** The design does not say where a job armed again counts from. The engine makes a re-armed job due at once,
+  which runs a late job twice when the tick comes before the changed key (see trial point 2). Built: a changed trigger is
+  due at its first occurrence after the last run.
+- **schedule-6** ARCH-0086 has `Late::Lapse(Setting)`, and "the runner never reads settings". Both hold only if the window
+  is copied into the row like the trigger, and its key's hook arms the job again. Built so.
+- **schedule-7** `core_setting::Value` has no trigger type. Built: a cadence value is `Map {every_ms, first_at_ms?}` or
+  `Map {at_ms}` (`Trigger::from_value`, `to_value`); a lapse window is `Int` milliseconds. The Setting builder must declare
+  cadence keys of this form.
+- **schedule-8** "A scan by time is a prefix scan": the index key starts with the due time, so its key order is due
+  order, but `View` has only `scan(table, prefix)`. "Due at now" is no prefix; the scan reads the whole index and stops in
+  memory at the first later entry.
+- **schedule-9** The design gives a due row no place; the Store's form puts one on every row, and the firing needs one
+  (trial point 3). Built: `Arming.place`, kept on re-arm, given back in each `DueItem`.
+- **schedule-10** Two tables retry a failed firing: Schedule's back-off (SC-9) and Run's "next try" (RN-5). Built: a
+  retry by back-off keeps the occurrence, so `DueItem::work_key()` is the same and Run's enqueue returns the run that
+  exists; whether Run then makes a next try or the Schedule's firing is a new piece of work is for the lead with Run.
+
+## The three trial points
+
+1. **A due row that travels cannot be fired "once, on one machine" without Run.** Two machines would each read their own
+   copy, each see it due, and each write its own start marker in its own Store; a marker reaches the other machine only
+   after the fact. So the design keeps the row on one machine (`kinds()`). What the Schedule must leave to Run: naming one
+   executor on the work's row with a lease end and a fence number, which travels; the claim in one transaction on that
+   machine (RN-2); the journal entry "started" before the work, which is what keeps a try from starting twice after a
+   crash (RN-1, RN-9) — the Schedule's marker says only "a start was written here and no end", never whether an effect
+   left (unconfirmed, RN-4; GA-5); the take-over when a lease runs out, only for work that may be taken again (RN-5); and
+   settling two executors after a split (RN-12). Even on one machine "once in the vault" is not the Schedule's: such a job
+   has its row on the home machine, and two machines acting as home (1.13) both fire it, so `check()` requires "may be
+   taken again" (C12). The Schedule gives Run one work key per occurrence.
+2. **"Counts on from now" when the cadence Setting changed while the vault was down.** The Setting travels, the due row
+   does not; the change arrives by `receive` after the vault is up, and until the hook arms the job again the row fires
+   from its old copy, as designed. If `tick` comes first, the job runs once on the old trigger and counts on along the old
+   grid, then the hook arms it with the new one; if the change comes first, the job is armed again, is late, and runs
+   once. With the rule built (count the new trigger from the last run), both orders run it once and the next due time is
+   within one new period after now (test: next due 140 in one order, 120 in the other). So "now" counts with whichever
+   copy the row holds when it runs; the design does not say which, and the two orders give different next times. A
+   restore cannot split them: the hook writes the due row in the commit of the change (seam 9), so an image never holds
+   a cadence and a due row that disagree.
+3. **A due row needs a place.** The Store wants one on every row; `call` judges the firing at a place (DESIGN.md 4.3
+   item 2) and looks the armer's power up there (SC-7); a list of schedules is a read the view narrows by place. The
+   Schedule itself never compares places. For a job about nothing (the core's upkeep) the Gate must still pick one;
+   `Place::whole_world` names one world, and a vault with several worlds has no single place for "the vault".
+
+## What runs on a copy that has not joined
+
+Built by the page (ARCH-0038 `#restore-unjoined-work`) and step 3 1.13: no due row that came with the image starts,
+none of them wakes the vault, and `after_absence` says `WaitsForJoin`. That includes the core's own upkeep jobs that
+came with it. A row the copy arms after it landed (Replica's retry of the join's exchange) does run. The design leaves
+open: which jobs are upkeep of the copy itself and may run before the join (step 2, 3.11 leaves the list to step 3;
+step 3 1.13 names only the copy's own drains, which are markers, not due rows; today's code lets some run,
+`src/attempt_queue/engine/unjoined_hold.rs`); and the join's own work when it is a periodic job that came with the image:
+by the page it waits, so Replica must arm the join's work as a new row on the copy. A declared field "runs before the
+join" would be where such a list goes; not built, since the design adds no exception.
+
+## Open questions and choices marked
+
+`OPEN[B2-02]` (lib.rs, `kinds`); `CHOICE[C12]` (declaration.rs `check`; moves.rs `start`); `CHOICE[C35]` (moves.rs
+`refuse`); `CHOICE[C55]` (row.rs `floor`). TRIAL ids schedule-1 to schedule-10 as above.
+
+## Invariants not tested here
+
+- SC-6, its second half (`tick` claims each as a Run and passes it through `call`): the Gate's and Run's.
+- SC-7, the look-up of the armer's Grant as it fires: the Gate's; here only the armer carried to `tick` and `refuse`.
+- SC-8, a recording clock that jumps back across commits: the Gate's floor; here only the row's own start and end.
+- SC-5 at `call` (no send leaves an unjoined copy) and for runs that came with the image: the Gate's and Run's.
+- SC-1 across a crash: the Store's one commit (ST-2); here the batch holds both writes.
+
+## Left to build
+
+- Wall-clock triggers (`Civil`: an hour and minute in a zone, on some days): ARCH-0086 has them; they need a zone table
+  handed in as a value (`civil.rs` and `ZoneRules` lift as they are). The task's three shapes do not include them.
+- The declarations of the verbs `vault.schedules.list/arm/disarm/run`: the form of a verb's declaration is Pack's.
+- Removing the rows about an erased subject, or armed by an erased person (the engine's `erase_schedule_subject`,
+  `erase_schedule_actor`): seam 8 does not name due rows; nothing needs it yet.
+- The engine's `pulled_to`/`due_by`, `once_per_pass`, `at_open`, `Drive::Host`, `runs_here`: the design is silent.
+- A cadence that differs by place: the hook takes one value for every row of the job (ARCH-0086 reads the key at the vault).
+
+## Lifted
+
+- `trigger.rs`: `Trigger::first_due`, `next_due` (here `next_after`), the refusal of a zero interval, `retry_after`, from
+  `crates/oneiron-schedule-contract/src/trigger.rs`; seconds became milliseconds, `Civil` left out.
+- `row.rs`: the fields of `ScheduleRow` and `due_at` from `crates/oneiron/src/schedule/arm.rs:33-104`; the two key layouts
+  from `arm.rs:117-147`; `next_occurrence` and the back-off and interruption handling of `start_in_txn` and `finished`
+  from `crates/oneiron/src/schedule/run.rs:518-700`, rewritten as moves that give batches.
+- Not lifted: `JOBS` and `WAIT_WHILE_UNJOINED` (P41), the separate timers (P34 to P37), the engine's direct writes. The
+  engine has no rebase; `rebase` is written from ARCH-0086 1.3.
+
+## For the lead
+
+- Store: `View` needs a bounded scan (`scan_from(table, start, limit)`) for "what is due" and the wake time (schedule-8).
+- Setting: declare cadence keys of the form of `Trigger::from_value` and lapse windows as `Int` ms (schedule-7); a key's
+  hook as data names the jobs, and the Gate calls `arm_again_from_changed_key` with the new value in the commit.
+- Gate: hand `ThisCopy` (this copy's storage id and Replica's "joined") and `Arming.place`; call `arm_jobs_in_force` in the
+  first commit, at an install and at `open` (with "is this the home machine"); call `rebase` when a restore lands; apply
+  `start` before the claim; call `refuse` when the armer's power is gone, before or after the start; for a row in
+  `started()`, ask Run and call `fail` when the try closed without a result.
+- Run: enqueue with `DueItem::work_key()`; read `JobDecl::may_be_taken_again`; settle schedule-10.
+- Replica: a retry is `arm_retry` with a deadline job of its own and a reason word; no timer of its own.
+- Pack: hold `JobDecl` in the bundle and call `JobDecl::check` at install.
+- No outside crate added.
+
+## Size
+
+Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`), 25 tests, all pass. Last runs, warm:
+`nice -n 10 cargo check -p core-schedule` 0.26 s, `nice -n 10 cargo test -p core-schedule` 0.56 s (first cold check 8.7 s).

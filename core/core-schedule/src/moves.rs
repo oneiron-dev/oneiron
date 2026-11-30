@@ -1,0 +1,344 @@
+//! The moves of step 3's table 1.12. Each takes a view, the values the Gate hands down and the
+//! moment, and gives a `Batch`; none writes (step 2, 4.1 rule 1). Each checks its row of
+//! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.
+
+use crate::declaration::{JobDecl, LapseAfter, Late, RunsOn, When, window_from_value};
+use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
+use crate::trigger::Trigger;
+use crate::{InForce, KIND_DUE, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
+use core_fingerprint::Id;
+use core_register::{Name, Register, Refusal};
+use core_scope::{Moment, Place};
+use core_setting::Value;
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Arms `job` about `subject`, or arms it again (the row "arm"). `given` is the trigger an arming
+/// names (a deadline's moment, an actor's own timer); a job with a fixed interval or a cadence key
+/// takes none, and a cadence key's value comes from `in_force`.
+///
+/// Arming again keeps one due row: the same key, its index entry moved. A row armed by one armer
+/// is armed again only by the same one; another disarms it first, under the power the Gate judges.
+pub fn arm(
+    view: &dyn View,
+    job: &JobDecl,
+    subject: Option<Id>,
+    given: Option<Trigger>,
+    in_force: &InForce,
+    arming: &Arming,
+) -> Result<Batch, Refusal> {
+    job.check()?;
+    let trigger = job.trigger_for(given, in_force)?;
+    let lapse = job.lapse_for(in_force)?;
+    let key = DueKey::new(job.name.clone(), subject);
+    match find(view, &key)? {
+        None => arm_new(&key, job, trigger, lapse, arming, None),
+        Some(found) => {
+            if found.due.armed_by != arming.armed_by {
+                return Err(Refusal::new(
+                    words::ARMED_BY_ANOTHER,
+                    format!("the due row of {} carries another armer's authority", job.name),
+                ));
+            }
+            arm_again(&found, &key, job, trigger, lapse, arming.now)
+        }
+    }
+}
+
+fn arm_new(
+    key: &DueKey,
+    job: &JobDecl,
+    trigger: Trigger,
+    lapse: Option<u64>,
+    arming: &Arming,
+    retry: Option<Retry>,
+) -> Result<Batch, Refusal> {
+    crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
+    let mut row = DueRow::armed(key, job, trigger, lapse, arming);
+    row.retry = retry;
+    Ok(write(None, key, Some(&row), arming.place))
+}
+
+fn arm_again(
+    found: &Found,
+    key: &DueKey,
+    job: &JobDecl,
+    trigger: Trigger,
+    lapse: Option<u64>,
+    now: Moment,
+) -> Result<Batch, Refusal> {
+    let Some(row) = found.due.armed_again(job, trigger, lapse, now) else {
+        return Ok(Batch::new());
+    };
+    let to = if found.due.started_at.is_some() { State::Started } else { State::Armed };
+    found.go(now, Move::Arm, to)?;
+    Ok(write(Some(found), key, Some(&row), found.stored.place))
+}
+
+/// Arms every job of `jobs` that the core arms by itself (an interval or a cadence key, about
+/// nothing), when its declaration comes into force: the first commit for the core's own jobs, an
+/// install for a pack's, and `open` for both (step 2, 4.5; ARCH-0086 1.3: "armed by the engine
+/// from the key's value in force, at open and from the key's `on_change` hook"). A job wanted once
+/// in the vault is armed only when `home_machine` says this is the home machine. A job armed
+/// already with the same trigger is left as it is, so `open` may call this every time.
+pub fn arm_jobs_in_force(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    in_force: &InForce,
+    arming: &Arming,
+    home_machine: bool,
+) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for declared in jobs.iter() {
+        let job = &declared.what;
+        if !job.repeats_by_itself() || (job.runs_on == RunsOn::HomeMachine && !home_machine) {
+            continue;
+        }
+        batch = batch.and(arm(view, job, None, None, in_force, arming)?);
+    }
+    Ok(batch)
+}
+
+/// The hook of a changed key, as data (step 2, seam 9; ARCH-0086 1.2: "one hook: re-arm a
+/// schedule"): every due row of every job whose cadence or lapse window is `key` is armed again
+/// from `value`, in the commit of the change. A value that is not a cadence refuses the change.
+/// It keeps one due row per job and subject (SC-1), and arms no job that is not armed here.
+pub fn arm_again_from_changed_key(
+    view: &dyn View,
+    jobs: &Register<JobDecl>,
+    key: &Name,
+    value: &Value,
+    now: Moment,
+) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for declared in jobs.iter() {
+        let job = &declared.what;
+        let cadence = matches!(&job.when, When::Setting(k) if k == key);
+        let window = matches!(&job.late, Late::Lapse(LapseAfter::Setting(k)) if k == key);
+        if !cadence && !window {
+            continue;
+        }
+        let new_trigger = if cadence { Some(Trigger::from_value(value)?) } else { None };
+        let new_window = if window { Some(window_from_value(value)?) } else { None };
+        for (bytes, stored) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
+            let row_key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
+            let found = Found::read(stored)?;
+            let trigger = new_trigger.clone().unwrap_or_else(|| found.due.trigger.clone());
+            let lapse = new_window.map_or(found.due.lapse_after_ms, Some);
+            batch = batch.and(arm_again(&found, &row_key, job, trigger, lapse, now)?);
+        }
+    }
+    Ok(batch)
+}
+
+/// A retry as a due row (step 2, 4.2: "Replica → Schedule ... a retry is a due row"): a one-time
+/// row of `job` (a deadline job of the notion that asks) about `subject`, due after the back-off of
+/// its count of tries, with the reason. Asked again before it ran, it stays one row and counts one
+/// more try. When the retried work fails as it fires, [`fail`] counts the try.
+pub fn arm_retry(
+    view: &dyn View,
+    job: &JobDecl,
+    subject: Option<Id>,
+    reason: Name,
+    in_force: &InForce,
+    arming: &Arming,
+) -> Result<Batch, Refusal> {
+    job.check()?;
+    if job.when != When::Deadline {
+        return Err(Refusal::new(
+            words::WRONG_TRIGGER,
+            format!("a retry is a one-time due row; the job {} is not a deadline", job.name),
+        ));
+    }
+    let key = DueKey::new(job.name.clone(), subject);
+    let prior = find(view, &key)?;
+    let tries = prior.as_ref().and_then(|f| f.due.retry.as_ref()).map_or(1, |r| r.tries.saturating_add(1));
+    let wait = job.backoff.delay(tries, &Trigger::At(arming.now));
+    let at = Moment(arming.now.0.saturating_add(wait));
+    let lapse = job.lapse_for(in_force)?;
+    let retry = Retry { reason, tries };
+    let Some(found) = prior else {
+        return arm_new(&key, job, Trigger::At(at), lapse, arming, Some(retry));
+    };
+    if found.due.started_at.is_some() {
+        return Err(Refusal::new(words::RUNNING, "a retry is asked again once the run of the one before has ended"));
+    }
+    if found.due.armed_by != arming.armed_by {
+        return Err(Refusal::new(words::ARMED_BY_ANOTHER, "the retry's due row carries another armer's authority"));
+    }
+    found.go(arming.now, Move::Arm, State::Armed)?;
+    let mut row = found.due.clone();
+    row.trigger = Trigger::At(at);
+    row.next_due = at;
+    row.resume_at = None;
+    row.requested_at = None;
+    row.lapse_after_ms = lapse;
+    row.retry = Some(retry);
+    Ok(write(Some(&found), &key, Some(&row), found.stored.place))
+}
+
+/// "Ask for a run now" (an Owner, or a holder of the power over the class of job; the Gate judges).
+/// A row whose time has come already is due: nothing to write.
+pub fn ask_for_run_now(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    if crate::state_of(Some(&found.due), now) == State::Due {
+        return Ok(Batch::new());
+    }
+    found.go(now, Move::AskForRunNow, State::Due)?;
+    let mut row = found.due.clone();
+    row.requested_at = Some(now);
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Disarm: the row and its index entry go. A narrowing, so it never asks (the Gate's part). A row
+/// whose run is in flight is not disarmed: its run is cancelled through Run first.
+pub fn disarm(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    found.go(now, Move::Disarm, State::Absent)?;
+    Ok(write(Some(&found), key, None, found.stored.place))
+}
+
+/// Start: the start marker, in a batch of its own, before the work (the row "start"). The Gate's
+/// `tick` then claims the work as a Run and passes it through `call`, where the armer's power is
+/// looked up again (SC-6, SC-7). Refused before the due time (SC-8), for a row that came with an
+/// image on a copy that has not joined (SC-5), and past its window (then [`lapse`] is the move).
+// CHOICE[C12]: every scheduled firing claims a Run and passes the Gate; the claim is Run's, so nothing of it is here.
+pub fn start(view: &dyn View, key: &DueKey, now: Moment, copy: &crate::ThisCopy) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    if crate::state_of(Some(&found.due), now) == State::Armed {
+        return Err(Refusal::new(words::NOT_DUE, format!("{} is not due before {:?}", key.job, found.due.due_at())));
+    }
+    if !found.due.may_start_on(copy) {
+        return Err(Refusal::new(
+            words::WAITS_FOR_JOIN,
+            format!("{} came with the image and waits until this copy joins", key.job),
+        ));
+    }
+    if found.due.past_its_window(now) {
+        return Err(Refusal::new(words::PAST_ITS_WINDOW, format!("{} is later than its job allows", key.job)));
+    }
+    found.go(now, Move::Start, State::Started)?;
+    let mut row = found.due.clone();
+    row.started_at = Some(now);
+    row.requested_at = None;
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Refuse: the armer no longer holds the power, as the Gate found when it looked it up again
+/// (SC-7). One failure, so the next due time is later (SC-9); the row stays until someone disarms
+/// it; and a notice to the armer and to the project's lead is owed once.
+/// CHOICE[C35]: refuse with a receipt, count a failure, tell the armer and the lead once, keep the row.
+pub fn refuse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    found.go(now, Move::Refuse, State::Armed)?;
+    let mut row = found.due.clone();
+    row.failed_once(found.due.floor(now));
+    let notice = !row.refusal_noticed;
+    row.refusal_noticed = true;
+    let batch = write(Some(&found), key, Some(&row), found.stored.place);
+    Ok(if notice { batch.owe(WORK_NOTICE_FIRING_REFUSED, key.bytes()) } else { batch })
+}
+
+/// Finish: the run ended done. A repeating job is next due at the first occurrence after now, so
+/// a job that was late ran once and counts on from now (SC-2); a one-time row is removed.
+pub fn finish(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    let floor = found.due.floor(now);
+    // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish").
+    let next = if found.due.trigger.is_once() { None } else { found.due.next_occurrence(floor) };
+    let Some(next_due) = next else {
+        found.go(now, Move::Finish, State::Absent)?;
+        return Ok(write(Some(&found), key, None, found.stored.place));
+    };
+    found.go(now, Move::Finish, State::Armed)?;
+    let mut row = found.due.clone();
+    row.next_due = next_due;
+    row.started_at = None;
+    row.resume_at = None;
+    row.requested_at = None;
+    row.cursor = None;
+    row.failures = 0;
+    row.finished_at = Some(floor);
+    row.refusal_noticed = false;
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Stop at its budget: "due again at once and keeps its cursor" (ARCH-0086 1.3).
+pub fn stop_at_budget(view: &dyn View, key: &DueKey, now: Moment, cursor: Vec<u8>) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    found.go(now, Move::StopAtBudget, State::Due)?;
+    let mut row = found.due.clone();
+    row.started_at = None;
+    row.cursor = Some(cursor);
+    row.resume_at = Some(found.due.floor(now));
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Fail: the run failed, or its start marker was found with no end. One failure, and a later next
+/// due time by the back-off; never a loop (SC-9). The cursor is kept.
+/// TRIAL[schedule-4]: a marker found at the next pass is a failure only once Run says the try closed without a result.
+pub fn fail(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    found.go(now, Move::Fail, State::Armed)?;
+    let floor = found.due.floor(now);
+    let mut row = found.due.clone();
+    row.failed_once(floor);
+    row.finished_at = Some(floor);
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Lapse: the occurrence came later than its job allows; it does not run (SC-3). A repeating job
+/// keeps its row for the next occurrence after now; a one-time row is removed. The line in the
+/// run's report is the Gate's.
+pub fn lapse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let found = find_armed(view, key)?;
+    if !found.due.past_its_window(now) {
+        return Err(Refusal::new(words::WITHIN_ITS_WINDOW, format!("{} is still inside its window", key.job)));
+    }
+    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now) else {
+        found.go(now, Move::Lapse, State::Absent)?;
+        return Ok(write(Some(&found), key, None, found.stored.place));
+    };
+    found.go(now, Move::Lapse, State::Armed)?;
+    let mut row = found.due.clone();
+    row.next_due = next_due;
+    row.resume_at = None;
+    row.requested_at = None;
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
+/// Rebase, when an owner's restore lands, before the vault opens (SC-4; ARCH-0086 1.3, "After an
+/// owner restore"): every repeating job is next due after `now`, its marker, failures, request and
+/// cursor cleared, so no missed occurrence runs, not even once; a one-time deadline stands. The due
+/// index is built again from the rows (it is `not_imaged`), so no stale due time comes back.
+pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    let mut wanted: BTreeMap<Vec<u8>, Place> = BTreeMap::new();
+    for (bytes, stored) in view.scan(&TABLE_DUE, &[]) {
+        let key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
+        let found = Found::read(stored)?;
+        let after = match found.due.rebased(now) {
+            Some(row) => {
+                found.go(now, Move::Rebase, State::Armed)?;
+                batch = batch
+                    .expect(key.row_key(), Expected::Version(found.stored.version()))
+                    .put(Draft::of(key.row_key(), KIND_DUE, found.stored.place, &row));
+                row
+            }
+            None => found.due.clone(),
+        };
+        wanted.insert(key.index_key(after.due_at()).key, found.stored.place);
+    }
+    let present: BTreeSet<Vec<u8>> = view.scan(&TABLE_DUE_INDEX, &[]).into_iter().map(|(k, _)| k).collect();
+    for stale in present.iter().filter(|k| !wanted.contains_key(*k)) {
+        batch = batch.delete(RowKey::new(TABLE_DUE_INDEX, stale.clone()));
+    }
+    for (missing, place) in wanted.iter().filter(|(k, _)| !present.contains(*k)) {
+        batch = batch.put(index_draft(RowKey::new(TABLE_DUE_INDEX, missing.clone()), *place));
+    }
+    Ok(batch)
+}
+
+fn unreadable() -> Refusal {
+    Refusal::new(words::UNREADABLE_ROW, "a due row's key could not be read")
+}

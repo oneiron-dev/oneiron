@@ -1,0 +1,616 @@
+//! Step 3 of the tick: what is due (step 2, 4.4 `tick`; step 3, 1.12 and 1.14; DESIGN.md 3.14,
+//! 3.15; SC-1 to SC-9, RN-1 to RN-10).
+//!
+//! For each due row, in due order (SC-3), as far as the budget goes:
+//! 1. its job's declaration from [`jobs_here`] (the tables' jobs that run here, PK-4, with the
+//!    core's own table of jobs laid over them: the declarations the core lacks, and "may be taken
+//!    again"); a row of a job nobody declares here is left alone;
+//! 2. past its window: Schedule's `lapse`, one line in the report, it never runs (SC-3);
+//! 3. may it be claimed here (`core_run::may_claim_here`: in the vault, the home machine for a
+//!    job wanted once, nothing that came with the image on a copy that has not joined, GA-10);
+//! 4. commit A: Schedule's `start` and Run's claim, one batch in that order (`claim_due`);
+//! 5. commit B: Run's `start`, "started" in the journal before the work exists (RN-1), with the
+//!    armer's Grant looked up again (SC-7, RN-10): gone, the try is closed as revoked;
+//! 6. the firing as an act: a job that is a pack's verb through `call::run` with `Origin::Job`
+//!    ("each occurrence is judged again when it fires"); a core job that is not a verb by its
+//!    notion's own move from [`CORE_JOBS`] (commit C);
+//! 7. commit D: Run's `end` (done, or failed with the refusal's word), or `park` on a held act;
+//! 8. then, for every due row whose start marker is written, Run's answer to the Schedule
+//!    (`answer_for_schedule`, `schedule_answer_batch`): `finish` with the next due time, `fail`
+//!    with the back-off, `refuse`, or wait (schedule-4). This also closes what a crash or an
+//!    earlier tick left started.
+
+use super::{CoreCommit, PURPOSE_TICK, Pass, land, words};
+use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
+use crate::Gate;
+use core_fingerprint::Id;
+use core_grant::{GrantId, GrantState};
+use core_machine::MachineId;
+use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_run::{EndHow, TryRef, WaitFor, WorkId};
+use core_schedule::{DueItem, DueKey, InForce, JobDecl, Late, LapseAfter, ThisCopy, Verdict, When};
+use core_scope::Moment;
+use core_store::{Batch, Marker, RowKey, View};
+use core_vault::SignedAct;
+
+/// What a core job's move answers: the rows it writes, the signed acts it appends, and the markers
+/// it clears, all in the commit of the firing's act (commit C). Empty: nothing was left to do.
+#[derive(Default)]
+pub(crate) struct CoreMove {
+    pub batch: Batch,
+    pub acts: Vec<SignedAct>,
+    pub clear: Vec<Marker>,
+}
+
+impl CoreMove {
+    pub fn batch(batch: Batch) -> CoreMove {
+        CoreMove { batch, ..CoreMove::default() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.batch.wants.is_empty() && self.batch.expects.is_empty() && self.acts.is_empty() && self.clear.is_empty()
+    }
+}
+
+/// One of the core's jobs that is not a verb: the job's name, what it is, its declaration when the
+/// core's declaration does not hold it yet, whether it may be taken again, and the notion's own
+/// move that runs it. The move reads the newest snapshot and answers like a body.
+pub(crate) struct CoreJob {
+    pub job: Name,
+    /// Read by the tests and the notes: which notion's move runs the job.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub what: &'static str,
+    /// The job's declaration, for a job of a notion below Schedule that cannot declare one
+    /// (People, Memory). `None`: the core's declaration holds it (`tables::core_declaration`).
+    pub declare: Option<fn() -> JobDecl>,
+    /// "May be taken again" (step 3, 1.14; RN-5): laid over the declaration, whoever made it.
+    pub taken_again: bool,
+    pub run: fn(&mut Gate, &DueItem, Times) -> Result<CoreMove, Refusal>,
+}
+
+/// The core's jobs that are not verbs, by name. Every job the core declares is here, and the jobs
+/// of notions that cannot declare one, with their declarations.
+///
+/// Every one of them may be taken again: each does nothing outside the vault but a commit in the
+/// Store (Check-in's moves, Memory's sweep, People's two), or sends to the vault's own machines
+/// what they take in twice as once (Replica's retry: RP-2). Step 3, 1.14 lets such a kind declare
+/// it ("when it does nothing outside the vault"), and C12 requires it of a job wanted once.
+// CHOICE[C12]: the core's own jobs are declared "may be taken again"; a crash between the claim and the end makes a next try, not a lost occurrence.
+// TRIAL[gate-j2-1]: Check-in's and Replica's jobs are declared with `JobDecl::new` (not taken again) in their crates and no Gate module may change them; built: this table lays "may be taken again" over their declarations for the tick, so the claim's work row carries it.
+pub(crate) const CORE_JOBS: &[CoreJob] = &[
+    CoreJob {
+        job: core_checkin::JOB_RUNG_WAIT,
+        what: "Check-in: a rung's wait ran out; on_due climbs, holds or goes ahead, never a yes (CK-3)",
+        declare: None,
+        taken_again: true,
+        run: checkin_on_due,
+    },
+    CoreJob {
+        job: core_checkin::JOB_CUTOFF,
+        what: "Check-in: the asker's cutoff came; on_due lets the ask go",
+        declare: None,
+        taken_again: true,
+        run: checkin_on_due,
+    },
+    CoreJob {
+        job: core_checkin::JOB_WINDOW,
+        what: "Check-in: a delay window ended; on_due settles by the proof of delay, or holds on an objection",
+        declare: None,
+        taken_again: true,
+        run: checkin_on_due,
+    },
+    CoreJob {
+        job: core_replica::path::JOB_RETRY_EXCHANGE,
+        what: "Replica: an exchange with a peer tried again; units_for the peer sent through the path port",
+        declare: None,
+        taken_again: true,
+        run: replica_retry_exchange,
+    },
+    CoreJob {
+        job: super::erase::JOB_ERASE_SWEEP,
+        what: "Memory: the old carriers of this machine swept (the Store's log compacted), then sweep_done and this machine's confirmation",
+        declare: None, // the core's declaration holds it since the join (tables.rs)
+        taken_again: true,
+        run: super::erase::sweep,
+    },
+    CoreJob {
+        job: super::people_jobs::JOB_INVITATION_END,
+        what: "People: an invitation's end came; run_out closes it",
+        declare: None, // the core's declaration holds it since the join (tables.rs)
+        taken_again: true,
+        run: super::people_jobs::invitation_end,
+    },
+    CoreJob {
+        job: super::people_jobs::JOB_WAY_BACK_LANDING,
+        what: "People: the wait of a way back in by sign-in ended; land_way_back, signed by this machine's key",
+        declare: None, // the core's declaration holds it since the join (tables.rs)
+        taken_again: true,
+        run: super::people_jobs::way_back_landing,
+    },
+];
+
+/// The jobs that may run here: the tables' (`tables::jobs_for_schedule`: the core's and those of
+/// packs that run here, PK-4), with `core_jobs` laid over them: a job the core declares and the
+/// table marks "may be taken again" is so for the tick; a job the table declares and the tables do
+/// not is added under the core.
+pub(crate) fn jobs_here(gate: &Gate, core_jobs: &[CoreJob]) -> Register<JobDecl> {
+    let base = crate::tables::jobs_for_schedule(&gate.tables, &gate.verbs);
+    let mut b = RegisterBuilder::new("job");
+    for d in base.iter() {
+        let mut decl = d.what.clone();
+        if d.owner == core_pack::CORE && core_jobs.iter().any(|c| c.job == d.name && c.taken_again) {
+            decl.may_be_taken_again = true;
+        }
+        b.declare(&d.owner, d.name.clone(), decl).expect("the jobs come from one closed register");
+    }
+    for c in core_jobs {
+        let Some(declare) = c.declare else { continue };
+        if base.contains(&c.job) {
+            continue;
+        }
+        let mut decl = declare();
+        decl.may_be_taken_again |= c.taken_again;
+        // A name the tables hold already was skipped above; two entries of one table never share a name.
+        let _ = b.declare(&core_pack::CORE, c.job.clone(), decl);
+    }
+    b.close()
+}
+
+/// Schedule's `arm_jobs_in_force` for the jobs that may run here, with the values in force at the
+/// vault of the keys they name (a key the tables do not declare is left out: Schedule refuses the
+/// job that needs it). A job wanted once in the vault is armed only on the home machine.
+pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, Refusal> {
+    let view = gate.store.snapshot();
+    let jobs = jobs_here(gate, pass.core_jobs);
+    let keys = &gate.tables.keys;
+    let mut in_force = InForce::new();
+    for job in jobs.iter() {
+        let named = [
+            match &job.what.when {
+                When::Setting(k) => Some(k),
+                _ => None,
+            },
+            match &job.what.late {
+                Late::Lapse(LapseAfter::Setting(k)) => Some(k),
+                _ => None,
+            },
+        ];
+        for key in named.into_iter().flatten() {
+            if keys.get(key).is_some() {
+                let v = core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault())?;
+                in_force.insert(key.clone(), v.value);
+            }
+        }
+    }
+    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let arming = core_schedule::Arming {
+        now: pass.times.recording,
+        place: crate::open::vault_place(),
+        this_copy: gate.copy.storage,
+        armed_by: None,
+    };
+    core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)
+}
+
+pub(super) fn this_copy(gate: &Gate) -> ThisCopy {
+    ThisCopy { id: gate.copy.storage, joined: gate.copy.joined }
+}
+
+pub(super) fn run_here(gate: &Gate, now: Moment) -> core_run::Here {
+    core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now }
+}
+
+/// The worker of this boot that holds the tries the tick claims (RN-9 tells them from an earlier
+/// process's by the boot).
+pub(super) fn worker(gate: &Gate) -> core_run::Holder {
+    let id = Id::of(PURPOSE_TICK, &[b"worker", &gate.boot.to_stored()]);
+    core_run::Holder::worker(MachineId(gate.machine), id, gate.boot)
+}
+
+/// Step 3.
+// CHOICE[C46]: on a copy that has not joined, tick claims no work that came with the image; the copy's own rows run.
+// TRIAL[gate-g7-tick-16]: Replica's `may_run(Claim)` refuses every claim on a copy that has not joined, the join's own retry included; Schedule and Run leave out only what came with the image (GA-10); built: theirs, and `may_run` is not asked for claims.
+pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
+    let jobs = jobs_here(gate, pass.core_jobs);
+    for item in &items {
+        let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
+        // A firing before this one may have disarmed this row (a settled ask disarms its other waits).
+        if gate.store.snapshot().get(&item.key.row_key()).is_none() {
+            continue;
+        }
+        if !pass.take() {
+            break;
+        }
+        fire_one(gate, pass, item, &job);
+        if pass.stopped {
+            return;
+        }
+    }
+    answer_started(gate, pass);
+}
+
+/// The commit of one firing's step: the job's name as the verb, at the row's place, by this
+/// machine for the core. No Grant is named on it: the armer's power is judged at Run's `start`
+/// (SC-7) and, for a pack's verb, again by `call` itself, so a Grant taken back makes the try
+/// revoked instead of a claim refused at every tick.
+fn firing(gate: &Gate, item: &DueItem, step: &[u8]) -> CoreCommit {
+    let mut subject = item.key.bytes();
+    subject.extend_from_slice(&item.occurrence.0.to_be_bytes());
+    subject.extend_from_slice(step);
+    let mut c = CoreCommit::new(gate, item.key.job.clone(), &subject);
+    c.place = item.place;
+    c
+}
+
+/// What the firing itself ended in.
+enum Fired {
+    Ended(EndHow),
+    /// The act is held for an ask: the try waits for the held act's row to change.
+    Parked(WaitFor),
+}
+
+fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl) {
+    let now = pass.now();
+    if item.verdict == Verdict::Lapse {
+        lapse(gate, pass, item);
+        return;
+    }
+    let here = run_here(gate, now);
+    let holder = worker(gate);
+    let view = gate.store.snapshot();
+    if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine) {
+        // Waiting for the join and the home machine's own jobs are states, not faults.
+        if r.word != core_run::words::WAITS_FOR_JOIN && r.word != core_run::words::HOME_MACHINE_ONLY {
+            pass.refuse(r);
+        }
+        return;
+    }
+    let work = core_run::work_of_due(item);
+    // One act per occurrence, whatever the try: a firing again after a crash or a failure is a
+    // repeat of the same act (GA-3), so an act that landed before the crash is not done twice.
+    // TRIAL[gate-j2-16]: the first builder made the act from the work and the count of failures, so a next try after a crash was a new act and ran its effect again; built: the occurrence's work alone (a refusal is not kept, so a failed act still runs again).
+    let act = Id::of(PURPOSE_TICK, &[b"firing", &work.0.to_stored()]);
+    // CHOICE[C12]: every scheduled firing claims a Run; Schedule's start and Run's claim land in one commit.
+    // TRIAL[gate-g7-tick-17]: a job's declaration cannot say that money may leave for it, so no firing is paid and no hold is taken for one.
+    let lease_ms = match super::lease_ms(gate) {
+        Ok(ms) => ms,
+        Err(r) => return pass.refuse(r),
+    };
+    let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None };
+    // Commit A: the start marker, the claim and "started", before the work exists (Run's
+    // `claim_due_and_start`, run-12: one commit where there were two).
+    let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
+        Ok(claim) => claim,
+        Err(r) if r.word == core_run::words::GRANT_GONE => {
+            // CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.
+            let refused = core_schedule::refuse(&view, &item.key, now);
+            drop(view);
+            match refused {
+                Ok(batch) => match land(gate, firing(gate, item, b"refuse").batch(batch), pass.times) {
+                    Ok(done) => pass.landed(done),
+                    Err(r) => pass.refuse(r),
+                },
+                Err(r) => pass.refuse(r),
+            }
+            return;
+        }
+        Err(r) => return pass.refuse(r),
+    };
+    drop(view);
+    let c = firing(gate, item, b"claim").batch(claim.batch);
+    match land(gate, c, pass.times) {
+        Ok(done) => pass.landed(done),
+        Err(r) => return pass.refuse(r),
+    }
+    if pass.stops_after(b"claim") || pass.stops_after(b"start") {
+        return;
+    }
+    let view = gate.store.snapshot();
+    let Some(fence) = core_run::read_try(&view, claim.try_id).map(|t| t.fence()) else {
+        return pass.refuse(Refusal::new(core_run::words::NO_SUCH_TRY, "the try just claimed is not in the store"));
+    };
+    drop(view);
+    let at = TryRef { try_id: claim.try_id, fence };
+    // The firing, then commit D.
+    // TRIAL[gate-g7-tick-18]: RN-6 wants the receipt of a try's end signed by the machine that ran it; the commit door's `Receipt` has no signature, so it is written unsigned.
+    let fired = fire(gate, pass, item, job, act, work);
+    if pass.stops_after(b"act") {
+        return;
+    }
+    let view = gate.store.snapshot();
+    let here = run_here(gate, pass.now());
+    // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
+    // held act's try is parked and answered later (`answer_started`).
+    let closing = match fired {
+        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).map(|(_, batch)| batch),
+        Fired::Parked(waits_for) => core_run::park(&view, &here, at, waits_for),
+    };
+    drop(view);
+    match closing {
+        Ok(batch) => {
+            let c = firing(gate, item, b"end").batch(batch);
+            match land(gate, c, pass.times) {
+                Ok(done) => pass.landed(done),
+                Err(r) => pass.refuse(r),
+            }
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+/// The try of a due job's firing that was held, once its held act is over (`markers::settle_one`):
+/// woken by the held row's change (its one wait) and ended as the act ended, each in a commit of
+/// the firing, so that Run's answer to the Schedule (`answer_started`) moves the job on. A try that
+/// is no longer parked or running (lapsed, reclaimed, ended by an earlier tick) needs nothing.
+// TRIAL[gate-j2-14]: no verb continues a woken try and the tick ended only the firings it ran to the end itself, so a held firing's try stayed running and its job never fired again; built: the tick that resumes or drops the held act wakes and ends its try. An executor's lease that ran out while the try was parked (RN-15, C52) makes Run refuse the wake: that try stays parked (the report says why).
+pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, held: crate::types::HeldId, how: EndHow) {
+    let lease_ms = match super::lease_ms(gate) {
+        Ok(ms) => ms,
+        Err(r) => return pass.refuse(r),
+    };
+    let view = gate.store.snapshot();
+    let Some(latest) = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)) else { return };
+    let Some(tr) = core_run::read_try(&view, latest) else { return };
+    let here = run_here(gate, pass.now());
+    let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
+    if tr.state() == core_run::TryState::Parked {
+        let signal = WaitFor::Row(crate::call::held_key(&held));
+        let woken = core_run::wake(&view, &here, latest, &signal, lease_ms);
+        drop(view);
+        match woken {
+            Ok(batch) => {
+                let c = CoreCommit::new(gate, core_run::KIND_TRY, &subject(b"wake")).batch(batch);
+                match land(gate, c, pass.times) {
+                    Ok(done) => pass.landed(done),
+                    Err(r) => return pass.refuse(r),
+                }
+            }
+            Err(r) => return pass.refuse(r),
+        }
+    } else {
+        drop(view);
+    }
+    let view = gate.store.snapshot();
+    let Some(tr) = core_run::read_try(&view, latest) else { return };
+    if tr.state() != core_run::TryState::Running {
+        return;
+    }
+    let Some(holder) = tr.holder() else { return };
+    let ended = core_run::end(&view, &here, tr.reference(), &holder, how);
+    drop(view);
+    match ended {
+        Ok(batch) => {
+            let c = CoreCommit::new(gate, core_run::KIND_TRY, &subject(b"end")).batch(batch);
+            match land(gate, c, pass.times) {
+                Ok(done) => pass.landed(done),
+                Err(r) => pass.refuse(r),
+            }
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+/// SC-3: the occurrence came later than its job allows; it is dropped with one line in the report
+/// and never runs.
+fn lapse(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem) {
+    match core_schedule::lapse(&gate.store.snapshot(), &item.key, pass.now()) {
+        Ok(batch) => {
+            let c = firing(gate, item, b"lapse").batch(batch);
+            match land(gate, c, pass.times) {
+                Ok(done) => {
+                    pass.landed(done);
+                    pass.refuse(Refusal::new(
+                        core_schedule::words::PAST_ITS_WINDOW,
+                        format!("an occurrence of {} lapsed and did not run", item.key.job),
+                    ));
+                }
+                Err(r) => pass.refuse(r),
+            }
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+/// SC-7, RN-10: the armer's Grant, looked up again as the work starts. A row the core armed, or
+/// one armed with no Grant named, has nothing to look up.
+fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
+    let Some(grant) = item.armed_by.and_then(|a| a.grant) else { return true };
+    let id = GrantId(grant);
+    let part = &gate.folded.grant;
+    let standing = part.grant(&id).map(|(_, s)| s).or_else(|| part.own_data_grant(&id).map(|(_, s)| s));
+    standing == Some(GrantState::Standing) && !core_grant::lapse_due(part, &id, now)
+}
+
+/// The firing as an act.
+fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> Fired {
+    let owner = gate.tables.jobs.declared(&job.name).map_or(core_pack::CORE, |d| d.owner.clone());
+    if owner == core_pack::CORE {
+        // TRIAL[gate-g7-tick-7]: a core job that is not a verb has no verb, no Grant and no judgement of its own: "judged again as it fires" is only the armer's Grant at Run's start (none for the core).
+        let Some(core) = pass.core_jobs.iter().find(|c| c.job == job.name) else {
+            let r = Refusal::new(words::NO_CORE_MOVE, format!("the core declares {} and has no move for it", job.name));
+            pass.refuse(r.clone());
+            return Fired::Ended(EndHow::Failed { cause: r.word });
+        };
+        // The move's commit carries the act's call key: found, the move landed before a crash
+        // cut the try short, and the firing is done (Run's journal says "started"; the act's
+        // commit says "applied": the two together tell it, which RN-4 leaves to a person).
+        if crate::commit::find_call(&gate.store.snapshot(), &CallId(act)).is_some() {
+            return Fired::Ended(EndHow::Done);
+        }
+        let run = core.run;
+        return match run(gate, item, pass.times) {
+            Ok(mv) if mv.is_empty() => Fired::Ended(EndHow::Done),
+            Ok(mv) => {
+                let mut c = firing(gate, item, b"move").batch(mv.batch);
+                c.call = Some(CallId(act));
+                c.acts = mv.acts;
+                c.clear = mv.clear;
+                match land(gate, c, pass.times) {
+                    Ok(done) => {
+                        pass.landed(done);
+                        Fired::Ended(EndHow::Done)
+                    }
+                    Err(r) => {
+                        let cause = r.word.clone();
+                        pass.refuse(r);
+                        Fired::Ended(EndHow::Failed { cause })
+                    }
+                }
+            }
+            Err(r) => {
+                let cause = r.word.clone();
+                pass.refuse(r);
+                Fired::Ended(EndHow::Failed { cause })
+            }
+        };
+    }
+    // A pack's job: its body is called by the job's name (`CompiledBody::call`), as an act.
+    let input = core_pack::ActInput {
+        place: None,
+        audience: Vec::new(),
+        payer: None,
+        amount: None,
+        args: item.cursor.clone().unwrap_or_default(),
+    }
+    .encode();
+    let req = CallReq {
+        call: CallId(act),
+        verb: job.name.clone(),
+        input,
+        // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+        place: item.place,
+    };
+    let origin = Origin::Job { pack: owner, job: job.name.clone(), work: work.0 };
+    match crate::call::run(gate, req, origin, pass.times) {
+        CallAnswer::Done { receipt, .. } => {
+            pass.receipt(receipt);
+            Fired::Ended(EndHow::Done)
+        }
+        CallAnswer::Held { held, receipt } => {
+            pass.receipt(receipt);
+            // The held act's row by `call`'s own key (gate-g7-tick-9 checked: `held_key` is `by_id(gate.held, HeldId)`).
+            Fired::Parked(WaitFor::Row(crate::call::held_key(&held)))
+        }
+        CallAnswer::Refused { refusal, receipt } => {
+            if let Some(receipt) = receipt {
+                pass.receipt(receipt);
+            }
+            let cause = refusal.word.clone();
+            pass.refuse(refusal);
+            Fired::Ended(EndHow::Failed { cause })
+        }
+    }
+}
+
+/// Run's answer to the Schedule for every row whose start marker is written (schedule-4: a marker
+/// is a failure only once Run says the try closed without a result; Run's rule settles
+/// schedule-10: "the Schedule says when, the Run says whether"), by both tables
+/// (`core_run::started_work`, `answer_for_started`). Part of the firing that started it, so it
+/// takes nothing from the budget. A firing the tick ran to its end was answered in its close.
+fn answer_started(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.now();
+    for started in core_run::started_work(&gate.store.snapshot()) {
+        let view = gate.store.snapshot();
+        let answer = match core_run::answer_for_started(&view, &started) {
+            Ok(answer) => answer,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let key = started.key;
+        let batch = match core_run::schedule_answer_batch(&view, &key, now, answer) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => continue,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let mut subject = key.bytes();
+        subject.extend_from_slice(b"answer");
+        let mut c = CoreCommit::new(gate, key.job.clone(), &subject).batch(batch);
+        if let Some(stored) = view.get(&key.row_key()) {
+            c.place = stored.place;
+        }
+        drop(view);
+        match land(gate, c, pass.times) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The core's own moves
+// ---------------------------------------------------------------------------------------------
+
+/// Check-in's three waits: the fired row's ask (`ask_of_due`), moved by `on_due` (the cutoff
+/// first, then the window, then the rung, CHOICE C54). The fired row is started, so `on_due`
+/// leaves it to the answer step, which finishes it. No ask waits on the row any more (it settled,
+/// climbed, or a firing before a crash moved it already): nothing is left to do, and the firing
+/// is done, so that a next try after a crash ends the occurrence instead of failing for ever.
+pub(super) fn checkin_on_due(gate: &mut Gate, item: &DueItem, times: Times) -> Result<CoreMove, Refusal> {
+    let view = gate.store.snapshot();
+    let Some(ask) = core_checkin::ask_of_due(&view, &item.key) else { return Ok(CoreMove::default()) };
+    let here = core_checkin::Here { machine: gate.machine, copy: gate.copy.storage, now: times.authority };
+    core_checkin::on_due(&view, ask, &here).map(CoreMove::batch)
+}
+
+/// Replica's retry of an exchange: what this machine would send the peer now (`units_for`), sent
+/// through the path port. No port, or a peer that cannot be reached, fails the try.
+fn replica_retry_exchange(gate: &mut Gate, item: &DueItem, times: Times) -> Result<CoreMove, Refusal> {
+    let peer = item
+        .key
+        .subject
+        .map(MachineId)
+        .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "an exchange's retry names no peer"))?;
+    let units = gate.units_for(peer, times);
+    let from = MachineId(gate.machine);
+    let path = gate
+        .ports
+        .path
+        .as_mut()
+        .ok_or_else(|| Refusal::new(core_replica::words::PEER_UNREACHABLE, "this machine has no path to other machines"))?;
+    path.send(from, peer, units)?;
+    Ok(CoreMove::default())
+}
+
+/// The key of the marker whose subject id is `subject`, among the markers of `work` (a due row's
+/// subject is an id; the marker keeps the key the work names).
+pub(super) fn marker_of(gate: &Gate, work: &Name, subject: Option<Id>) -> Option<Marker> {
+    let subject = subject?;
+    gate.store.markers(work).into_iter().find(|m| subject_of(&m.key) == subject)
+}
+
+/// The id a due row about a marker's key is armed under.
+pub(super) fn subject_of(key: &[u8]) -> Id {
+    Id::of(PURPOSE_TICK, &[b"subject", key])
+}
+
+/// Arms a one-time due row of `job` about `subject` at `at`, unless one is armed already; `None`
+/// when there is nothing to write.
+pub(super) fn arm_once(gate: &Gate, pass: &Pass<'_>, job: &Name, subject: Id, at: Moment) -> Result<Option<Batch>, Refusal> {
+    let view = gate.store.snapshot();
+    if view.get(&DueKey::new(job.clone(), Some(subject)).row_key()).is_some() {
+        return Ok(None);
+    }
+    let jobs = jobs_here(gate, pass.core_jobs);
+    let decl = jobs.get(job).ok_or_else(|| Refusal::new(words::NO_CORE_MOVE, format!("no job {job} is declared here")))?;
+    let arming = core_schedule::Arming {
+        now: pass.times.recording,
+        place: crate::open::vault_place(),
+        this_copy: gate.copy.storage,
+        armed_by: None,
+    };
+    let trigger = core_schedule::Trigger::At(at);
+    core_schedule::arm(&view, decl, Some(subject), Some(trigger), &InForce::new(), &arming).map(Some)
+}
+
+/// A due row's key as the row it is about: the marker key read back (`RowKey` in postcard).
+pub(super) fn row_key_of(marker: &Marker) -> Result<RowKey, Refusal> {
+    postcard::from_bytes::<RowKey>(&marker.key).map_err(|_| Refusal::new(words::MARKER_UNREADABLE, "the marker names no row"))
+}

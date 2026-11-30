@@ -1,0 +1,137 @@
+//! Steps 7 and 8 of the tick: upkeep of the Store, and when to wake next.
+
+use super::due::this_copy;
+use super::waits::tries_here;
+use super::{Pass, words};
+use crate::Gate;
+use core_register::Refusal;
+use core_scope::Moment;
+use core_secret::LendRecord;
+use core_secret::custody::TABLE_LEND;
+use core_store::View;
+
+/// Step 7. `prune_feed` with the Setting `store.feed_retention_ms` in force (ST-8: an idle
+/// cursor holds the feed back no longer than that), and `compact_when_larger` with the Setting
+/// `store.compaction_threshold_bytes` in force at this machine. Neither is a commit of rows, so
+/// neither writes a receipt; a prune moves no commit number. A retention that cannot be read
+/// prunes nothing: a longer retention loses no reader's place; a threshold that cannot be read
+/// compacts nothing (a compaction loses no row, so waiting costs only room).
+pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let view = gate.store.snapshot();
+    let key = crate::tables::keys::FEED_RETENTION_MS;
+    let retention = core_setting::value_in_force(&view, &gate.tables.keys, &key, &core_setting::ReadAt::vault())
+        .and_then(|in_force| {
+            in_force
+                .value
+                .as_int()
+                .and_then(|ms| u64::try_from(ms).ok())
+                .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number of milliseconds")))
+        });
+    drop(view);
+    match retention {
+        Ok(ms) => {
+            if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {
+                pass.refuse(r);
+            }
+        }
+        Err(r) => pass.refuse(r),
+    }
+    match super::number_in_force(gate, &crate::tables::keys::COMPACTION_THRESHOLD_BYTES, crate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES) {
+        Ok(bytes) => {
+            if let Err(r) = crate::commit::compact_when_larger(gate, bytes) {
+                pass.refuse(r);
+            }
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+impl Gate {
+    /// True when work is owed that the next `tick` does at once: a marker whose drain needs no
+    /// port, no other machine and no person (the tables to build again, an act held aside, a
+    /// held act whose ask has settled, index entries, a purge, a notice, a stop, an erase's
+    /// confirmations to fold). Every `call` may owe such work, and `TickReport::next_wake` was
+    /// computed before it: a host ticks again when this says so, and otherwise at `next_wake`.
+    /// Work that waits (a vector with no embedder, a clean-up no port can see, a send waiting for
+    /// an answer) is not counted, so a host that follows this never ticks in a loop.
+    // TRIAL[gate-j2-18]: the design says `tick` is the host's clock and gives no way for a host to learn that a call owed work at once; `next_wake` names due rows only, so a held act answered between two ticks would wait for the next due row (a rung's wait: a day); built: this function, which a host calls after each call.
+    pub fn owes_work(&self) -> bool {
+        use core_store::View as _;
+        let view = self.store.snapshot();
+        let at_once = [
+            core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
+            core_vault::log::WORK_RETRY_HELD,
+            core_memory::index::WORK_INDEX_OWED,
+            core_replica::WORK_INDEX_ARRIVAL,
+            core_replica::copies::WORK_INDEX_OWED,
+            core_replica::copies::WORK_MADE_CURRENT,
+            core_memory::words::WORK_ERASE_PURGE,
+            core_checkin::WORK_NOTICE,
+            core_run::WORK_ASK_STOP,
+            core_schedule::WORK_NOTICE_FIRING_REFUSED,
+        ];
+        if at_once.iter().any(|w| !view.markers(w).is_empty()) {
+            return true;
+        }
+        if self.ports.embedder.is_some() && !view.markers(&core_memory::index::WORK_VECTOR).is_empty() {
+            return true;
+        }
+        let settled = view.markers(&core_checkin::WORK_SETTLED).into_iter().any(|m| {
+            core_fingerprint::Id::from_stored(&m.key)
+                .and_then(|id| core_checkin::read_ask(&view, core_checkin::AskId(id)).ok())
+                .is_some_and(|(ask, _)| !ask.state.is_waiting())
+        });
+        if settled {
+            return true;
+        }
+        let sweep_unarmed = view.markers(&core_memory::words::WORK_ERASE_SWEEP).into_iter().any(|m| {
+            let key = core_schedule::DueKey::new(super::erase::JOB_ERASE_SWEEP, Some(super::due::subject_of(&m.key)));
+            view.get(&key.row_key()).is_none()
+        });
+        sweep_unarmed || super::erase::confirmations_to_fold(self)
+    }
+}
+
+/// Step 8. When the budget ran out: now. Otherwise the earliest moment after now at which this
+/// tick would have something to do: Schedule's `next_wake` (a job that wakes a stopped vault),
+/// and, for a host that keeps running, the next due row this machine may claim, the next lease
+/// of its tries to run out, the next lend cutoff and the next end of a Grant.
+// TRIAL[gate-g7-tick-15]: Schedule's `next_wake` names only the rows that wake a stopped vault; a host that sleeps until it would miss a rung's wait, so the earliest of the other due times is added.
+pub(super) fn next_wake(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.now();
+    // Work a later step owes an earlier one (a firing's ask settled, a notice owed) waits for the
+    // next tick: that tick is now.
+    if pass.report.more || gate.owes_work() {
+        pass.report.next_wake = Some(now);
+        return;
+    }
+    let view = gate.store.snapshot();
+    let copy = this_copy(gate);
+    let jobs = super::due::jobs_here(gate, pass.core_jobs);
+    let mut later: Vec<Moment> = Vec::new();
+    later.extend(core_schedule::next_wake(&view, &copy));
+    // Every row, whatever its window: `due` at the end of time reads each row's own due time.
+    later.extend(
+        core_schedule::due(&view, Moment(u64::MAX), &copy)
+            .into_iter()
+            .filter(|item| jobs.contains(&item.key.job))
+            .map(|item| item.due_at)
+            .find(|at| *at > now),
+    );
+    later.extend(tries_here(gate).into_iter().filter(|tr| tr.state().is_open()).filter_map(|tr| tr.lease_end()));
+    later.extend(
+        view.scan(&TABLE_LEND, &[])
+            .into_iter()
+            .filter_map(|(_, row)| row.read::<LendRecord>())
+            .filter(|lend| lend.state == core_secret::LendState::Open)
+            .map(|lend| lend.until),
+    );
+    later.extend(
+        gate.folded
+            .grant
+            .all()
+            .filter(|(_, s)| *s == core_grant::GrantState::Standing)
+            .filter_map(|(g, _)| g.kind.ends()),
+    );
+    pass.report.next_wake = later.into_iter().filter(|at| *at > now).min();
+}

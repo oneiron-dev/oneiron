@@ -1,0 +1,639 @@
+//! Tests of Line: step 3's invariants LN-1 to LN-7 by id, and each move, on a Store in memory.
+
+use super::*;
+use core_fingerprint::Purpose;
+use core_machine::{MachineId, MachinePart};
+use core_register::Refusal;
+use core_scope::{Moment, Place};
+use core_setting::{KeyTable, ReadAt, SettingPlace, Value, first_commit, set, value_in_force};
+use core_store::{Batch, Change, Snapshot, Stamp, Store, WriteHandle};
+
+use std::collections::BTreeMap;
+
+const P: Purpose = Purpose::new("test.line");
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+fn machine(s: &str) -> MachineId {
+    MachineId::of(&[s.as_bytes()])
+}
+fn usd() -> Unit {
+    Unit::new(UnitClass::Cash, Name::new("usd"))
+}
+fn credit() -> Unit {
+    Unit::new(UnitClass::Credit, Name::new("api_credit"))
+}
+
+// Machine's part of the folded state, made through its serde layout: Line may not lean on
+// Secret, whose `PublicKey` a `MachineRecord` needs (see NOTES.md, "For the lead").
+#[derive(Serialize)]
+struct KeyMirror {
+    format: u8,
+    bytes: [u8; 32],
+}
+#[derive(Serialize)]
+#[allow(dead_code)]
+enum ClassMirror {
+    Yours,
+    Work,
+    Rented,
+    Hosted,
+    ExecutionNode,
+}
+#[derive(Serialize)]
+#[allow(dead_code)]
+enum StandingMirror {
+    In,
+    Removed,
+}
+#[derive(Serialize)]
+struct RecordMirror {
+    id: MachineId,
+    key: KeyMirror,
+    class: ClassMirror,
+    residence: u8,
+    standing: StandingMirror,
+}
+#[derive(Serialize)]
+struct PartMirror {
+    machines: BTreeMap<MachineId, RecordMirror>,
+    home: Option<MachineId>,
+}
+
+fn part(machines_in: &[MachineId], removed: &[MachineId], home: Option<MachineId>) -> MachinePart {
+    // Built through Machine's own door (the first form mirrored the stored layout, which broke
+    // when Machine's part gained fields).
+    let mut keystore = core_secret::Keystore::in_memory();
+    let mut record = |m: &MachineId| {
+        let handle = keystore.generate();
+        core_machine::MachineRecord {
+            id: *m,
+            key: keystore.public(&handle).expect("a key just made is kept"),
+            class: core_machine::MachineClass::Yours,
+            residence: core_machine::Residence(6),
+            standing: core_machine::MachineStanding::In,
+        }
+    };
+    let mut part = MachinePart::default();
+    for m in machines_in {
+        let r = record(m);
+        part.admit(r);
+    }
+    for m in removed {
+        let r = record(m);
+        part.admit(r);
+        part.remove(m);
+    }
+    if let Some(h) = home {
+        part.set_home(h);
+    }
+    for m in machines_in {
+        assert!(part.is_in(m), "a machine that was admitted is in");
+    }
+    part
+}
+
+struct World {
+    store: Store,
+    write: WriteHandle,
+    keys: KeyTable,
+    machines: MachinePart,
+    a: MachineId,
+    b: MachineId,
+    clock: u64,
+    acts: u64,
+}
+
+impl World {
+    fn new() -> World {
+        let (store, write) = Store::open_in_memory();
+        let keys = KeyTable::build([(Name::new("line"), cap_key())]).expect("Line's key holds together");
+        let (a, b) = (machine("a"), machine("b"));
+        let mut world = World { store, write, keys, machines: part(&[a, b], &[], Some(a)), a, b, clock: 1_000, acts: 0 };
+        let first = first_commit(&world.keys);
+        world.apply(first, a).expect("the first commit lands");
+        world
+    }
+    fn view(&self) -> Snapshot {
+        self.store.snapshot()
+    }
+    fn act(&mut self) -> Id {
+        self.acts += 1;
+        id(&format!("act-{}", self.acts))
+    }
+    fn apply(&mut self, batch: Batch, on: MachineId) -> Result<(), Refusal> {
+        self.clock += 1;
+        let stamp = Stamp { who: id("owner"), when: Moment(self.clock), basis: id("receipt"), machine: on.0 };
+        self.write.apply(Change::from_batch(batch, &stamp)).map(|_| ())
+    }
+    fn open(&mut self, unit: Unit, issuer: Option<MachineId>) -> LineId {
+        let spec = LineSpec { payer: id("payer"), unit, place: Place::whole_world(id("world")), issuer };
+        let act = self.act();
+        let machines = self.machines.clone();
+        let here = ThisMachine { machine: self.a, machines: &machines };
+        let (line, batch) = open_line(&self.view(), &here, &spec, act).expect("the line opens");
+        self.apply(batch, self.a).expect("the line lands");
+        line
+    }
+    fn set_cap(&mut self, line: &LineId, cap: i64) {
+        let view = self.view();
+        let now = value_in_force(&view, &self.keys, &KEY_CAP, &ReadAt::vault()).expect("the cap key is declared");
+        let mut map = now.value.as_map().cloned().unwrap_or_default();
+        map.insert(cap_entry(line), Value::Int(cap));
+        let batch = set(&view, &self.keys, &KEY_CAP, SettingPlace::Vault, Value::Map(map)).expect("the cap is set");
+        self.apply(batch, self.a).expect("the cap lands");
+    }
+    fn cap(&self, line: &LineId) -> Cap {
+        let view = self.view();
+        let row = read_line(&view, line).expect("the line is there");
+        cap_in_force(&view, &self.keys, &row).expect("the cap reads")
+    }
+    fn request(&self, line: &LineId, amount: u64, held_for: HeldFor) -> HoldRequest {
+        let unit = read_line(&self.view(), line).expect("the line is there").unit;
+        HoldRequest { line: *line, amount, unit, held_for }
+    }
+    /// Holds on `on` and applies the batch there.
+    fn hold(&mut self, on: MachineId, line: &LineId, amount: u64, held_for: HeldFor) -> Result<HoldSummary, Refusal> {
+        let request = self.request(line, amount, held_for);
+        let cap = self.cap(line);
+        let machines = self.machines.clone();
+        let here = ThisMachine { machine: on, machines: &machines };
+        match hold(&self.view(), &here, &request, cap, None)? {
+            HoldAnswer::Held { batch, hold } => {
+                self.apply(batch, on)?;
+                Ok(hold)
+            }
+            HoldAnswer::Exists(hold) => Ok(hold),
+            HoldAnswer::AskIssuer(r) => panic!("asked of the issuer {:?}", r.issuer),
+        }
+    }
+    fn hold_act(&mut self, line: &LineId, amount: u64) -> Result<HoldSummary, Refusal> {
+        let act = self.act();
+        self.hold(self.a, line, amount, HeldFor::Act(act))
+    }
+    fn with<T>(&self, on: MachineId, f: impl FnOnce(&Snapshot, &ThisMachine) -> T) -> T {
+        let view = self.view();
+        f(&view, &ThisMachine { machine: on, machines: &self.machines })
+    }
+    fn count(&self, line: &LineId) -> LineCount {
+        read_line_count(&self.view(), line).expect("the count reads")
+    }
+}
+
+fn word(r: Result<impl std::fmt::Debug, Refusal>) -> Name {
+    r.expect_err("a refusal").word
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tables
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_tables_have_no_faults_and_name_every_invariant_they_keep() {
+    assert!(HOLD_LIFE.faults(INVARIANTS).is_empty(), "{:?}", HOLD_LIFE.faults(INVARIANTS));
+    assert!(ISSUER_LIFE.faults(INVARIANTS).is_empty(), "{:?}", ISSUER_LIFE.faults(INVARIANTS));
+    let ids: Vec<&str> = INVARIANTS.iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["LN-1", "LN-2", "LN-3", "LN-4", "LN-5", "LN-6", "LN-7", "LN-8"]);
+    assert_eq!(HOLD_LIFE.rows.len(), 7, "six rows of the table for a hold, the fifth written as two");
+    assert!(!HOLD_LIFE.allows(HoldStage::Spent, HoldMove::Settle), "a spent hold is settled once");
+    assert!(!HOLD_LIFE.allows(HoldStage::Held, HoldMove::WriteOff), "a write-off is only of a hold whose outcome is unknown");
+    for end in [HoldStage::Spent, HoldStage::GivenBack, HoldStage::WrittenOff] {
+        assert!(HOLD_LIFE.is_end(end));
+    }
+}
+
+#[test]
+fn words_kinds_and_the_cap_key_are_declared_once() {
+    let words = words();
+    let mut sorted = words.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), words.len());
+    assert!(words.iter().all(|w| w.first_segment() == "line"));
+    let kinds = kinds();
+    assert_eq!(kinds.len(), 4);
+    assert!(kinds.iter().all(|k| k.travels() && k.name.first_segment() == "line" && k.table.first_segment() == "line"));
+    let key = cap_key();
+    assert!(key.check().is_ok(), "the cap's default refuses work and names its carrier");
+    let mut no_carrier = cap_key();
+    no_carrier.refuses_work.as_mut().expect("the cap refuses work").carrier = None;
+    assert_eq!(word(KeyTable::build([(Name::new("line"), no_carrier)])), core_setting::words::DEFAULT_WITHOUT_CARRIER);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-1
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let view = w.view();
+    let (first, second) = (w.act(), w.act());
+    let ask = |act| {
+        let request = w.request(&line, 60, HeldFor::Act(act));
+        w.with(w.a, |_, here| hold(&view, here, &request, w.cap(&line), None)).expect("each alone fits under the cap")
+    };
+    let (HoldAnswer::Held { batch: one, .. }, HoldAnswer::Held { batch: two, .. }) = (ask(first), ask(second)) else {
+        panic!("both are held on the issuer");
+    };
+    let a = w.a;
+    w.apply(one, a).expect("the first lands");
+    assert_eq!(word(w.apply(two, a)), core_store::words::STALE, "the second is refused as stale, not merged");
+    assert_eq!(w.count(&line), LineCount { held: 60, spent: 0 });
+    // Tried again on a fresh view, it is judged against the count the first left.
+    assert_eq!(word(w.hold(a, &line, 60, HeldFor::Act(second))), words::OVER_CAP);
+}
+
+#[test]
+fn ln_1_only_the_issuer_writes_a_line() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let act = w.act();
+    let request = w.request(&line, 10, HeldFor::Act(act));
+    let answer = w.with(w.b, |view, here| hold(view, here, &request, w.cap(&line), None)).expect("asked of the issuer");
+    assert_eq!(answer, HoldAnswer::AskIssuer(IssuerRequest { issuer: w.a, generation: 1, hold: request.clone() }));
+    let held = w.hold(w.a, &line, 10, HeldFor::Act(act)).expect("held on the issuer");
+    assert!(w.with(w.a, |view, here| check_issuer(view, &line, 1, here)).is_ok());
+    assert_eq!(word(w.with(w.b, |view, here| check_issuer(view, &line, 1, here))), words::NOT_THE_ISSUER);
+    assert_eq!(word(w.with(w.b, |view, here| settle(view, here, &held.hold, Some(5)))), words::NOT_THE_ISSUER);
+    assert_eq!(word(w.with(w.b, |view, here| give_back(view, here, &held.hold, NotHappened::SurelyNotSent))), words::NOT_THE_ISSUER);
+    assert_eq!(word(w.with(w.b, |view, here| record_charge(view, here, &line, 5, id("by hand")))), words::NOT_THE_ISSUER);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-2
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_2_a_hold_is_admitted_only_within_the_cap_and_held_is_neither_spent_nor_free() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let first = w.hold_act(&line, 60).expect("within the cap");
+    assert_eq!(word(w.hold_act(&line, 50)), words::OVER_CAP, "held counts against the cap");
+    w.hold_act(&line, 40).expect("exactly up to the cap");
+    let a = w.a;
+    let batch = w.with(a, |view, here| settle(view, here, &first.hold, Some(20))).expect("settles");
+    w.apply(batch, a).expect("lands");
+    assert_eq!(w.count(&line), LineCount { held: 40, spent: 20 });
+    w.hold_act(&line, 40).expect("what the settle did not charge is room again");
+    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+    // A cap lowered later leaves the line over it; then nothing new is held.
+    w.set_cap(&line, 50);
+    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+}
+
+#[test]
+fn ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely() {
+    let mut w = World::new();
+    let cash = w.open(usd(), None);
+    assert_eq!(w.cap(&cash), Cap::AtMost(0), "a cash line starts at zero until he raises it");
+    assert_eq!(word(w.hold_act(&cash, 1)), words::OVER_CAP);
+    let other = w.open(usd(), None);
+    w.set_cap(&other, 500);
+    assert_eq!(w.cap(&cash), Cap::AtMost(0), "raising one line's cap leaves a new line at zero");
+    let paid = w.open(credit(), None);
+    assert_eq!(w.cap(&paid), Cap::Uncapped);
+    w.hold_act(&paid, 1_000_000_000).expect("credit spends freely");
+    // A capped line handed no cap holds nothing.
+    let act = w.act();
+    let request = w.request(&cash, 1, HeldFor::Act(act));
+    assert_eq!(word(w.with(w.a, |view, here| hold(view, here, &request, Cap::Uncapped, None))), words::CAP_MISSING);
+}
+
+#[test]
+fn ln_2_a_charge_recorded_by_hand_may_pass_the_cap_and_then_nothing_new_is_held() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let a = w.a;
+    let refund = id("refund paid by hand");
+    let batch = w.with(a, |view, here| record_charge(view, here, &line, 150, refund)).expect("money that left is recorded");
+    w.apply(batch, a).expect("lands");
+    assert_eq!(w.count(&line), LineCount { held: 0, spent: 150 });
+    let again = w.with(a, |view, here| record_charge(view, here, &line, 150, refund)).expect("a replay");
+    assert!(again.is_empty(), "a replay of the same entry writes nothing");
+    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+    let entry = read_hold_row(&w.view(), &HeldFor::Act(refund).hold_id()).expect("the entry is a row");
+    assert_eq!((entry.stage, entry.charged), (HoldStage::Spent, 150));
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-3
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 1_000);
+    let a = w.a;
+    let first = w.hold_act(&line, 60).expect("held");
+    let batch = w.with(a, |view, here| settle(view, here, &first.hold, Some(500))).expect("settles");
+    w.apply(batch, a).expect("lands");
+    let row = read_hold_row(&w.view(), &first.hold).expect("the hold");
+    assert_eq!((row.stage, row.charged, row.reported), (HoldStage::Spent, 60, Some(500)), "the charge stops at the hold");
+    assert_eq!(w.count(&line), LineCount { held: 0, spent: 60 });
+    let replay = w.with(a, |view, here| settle(view, here, &first.hold, Some(500))).expect("a replay");
+    assert!(replay.is_empty(), "the same settle again writes nothing");
+    assert_eq!(word(w.with(a, |view, here| settle(view, here, &first.hold, Some(10)))), words::ALREADY_CLOSED);
+    assert_eq!(
+        word(w.with(a, |view, here| give_back(view, here, &first.hold, NotHappened::SurelyNotSent))),
+        words::ALREADY_CLOSED
+    );
+    // A reply that reports no usage pays its hold, never zero.
+    let second = w.hold_act(&line, 70).expect("held");
+    let batch = w.with(a, |view, here| settle(view, here, &second.hold, None)).expect("settles");
+    w.apply(batch, a).expect("lands");
+    assert_eq!(read_hold_row(&w.view(), &second.hold).expect("the hold").charged, 70);
+    // Two settles of one hold from one view: one lands.
+    let third = w.hold_act(&line, 10).expect("held");
+    let view = w.view();
+    let one = w.with(a, |_, here| settle(&view, here, &third.hold, Some(3))).expect("settles");
+    let two = w.with(a, |_, here| give_back(&view, here, &third.hold, NotHappened::RefusedBeforeSent)).expect("gives back");
+    w.apply(one, a).expect("the first lands");
+    assert_eq!(word(w.apply(two, a)), core_store::words::STALE);
+    assert_eq!(read_hold(&w.view(), &third.hold).expect("the hold").state, HoldState::Spent);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-4
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_4_an_effect_that_can_make_money_leave_needs_a_hold() {
+    let payer = Charged::Payer(id("cloud account"));
+    assert_eq!(needs_hold(UnitClass::Cash, payer, true), HoldNeed::Hold { capped: true });
+    assert_eq!(needs_hold(UnitClass::ComputeSeconds, payer, true), HoldNeed::Hold { capped: true });
+    assert_eq!(needs_hold(UnitClass::Credit, payer, true), HoldNeed::Hold { capped: false });
+    assert_eq!(
+        needs_hold(UnitClass::ComputeSeconds, Charged::OwnersOwnMachine, true),
+        HoldNeed::NoHold(NoHoldBecause::OwnersOwnMachine),
+        "free work on his own machines never meets the check"
+    );
+    assert_eq!(needs_hold(UnitClass::Cash, payer, false), HoldNeed::NoHold(NoHoldBecause::MoneyCannotLeave));
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-5
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_5_unknown_is_never_zero_and_never_given_back() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let a = w.a;
+    let lost = w.hold_act(&line, 80).expect("held");
+    let stays = on_unknown_outcome(&w.view(), &lost.hold).expect("the hold stays");
+    assert_eq!(stays.state, HoldState::Held);
+    assert_eq!(w.count(&line), LineCount { held: 80, spent: 0 }, "unknown frees no room");
+    assert_eq!(word(w.hold_act(&line, 30)), words::OVER_CAP);
+    let held_at = w.clock;
+    let bound = 3_600_000;
+    let early = Moment(held_at + bound - 1);
+    assert_eq!(word(w.with(a, |view, here| write_off(view, here, &lost.hold, early, bound))), words::BOUND_NOT_REACHED);
+    let late = Moment(held_at + bound);
+    let batch = w.with(a, |view, here| write_off(view, here, &lost.hold, late, bound)).expect("an Owner writes it off");
+    w.apply(batch, a).expect("lands");
+    let row = read_hold_row(&w.view(), &lost.hold).expect("the hold");
+    assert_eq!((row.stage, row.charged), (HoldStage::WrittenOff, 0), "closed at zero");
+    assert_eq!(read_hold(&w.view(), &lost.hold).expect("the hold").state, HoldState::GivenBack, "TRIAL[line-1]");
+    assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
+    let evidence = w.with(a, |view, here| settle_late(view, here, &lost.hold, Some(80))).expect("a receipt after a write-off");
+    assert!(evidence.is_empty(), "is evidence and charges nothing");
+    assert_eq!(word(on_unknown_outcome(&w.view(), &lost.hold)), words::NOT_HELD);
+}
+
+#[test]
+fn ln_5_a_late_receipt_charges_a_hold_whose_outcome_was_unknown() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let a = w.a;
+    let held = w.hold_act(&line, 50).expect("held");
+    on_unknown_outcome(&w.view(), &held.hold).expect("stays");
+    let batch = w.with(a, |view, here| settle_late(view, here, &held.hold, Some(45))).expect("the receipt arrives");
+    w.apply(batch, a).expect("lands");
+    assert_eq!(w.count(&line), LineCount { held: 0, spent: 45 });
+    let batch = w.with(a, |view, here| write_off(view, here, &held.hold, Moment(u64::MAX / 2), 0));
+    assert_eq!(word(batch), words::ALREADY_CLOSED);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-6
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_6_one_act_has_one_hold_and_one_piece_of_work_one_held_hold() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    let other = w.open(usd(), None);
+    w.set_cap(&line, 1_000);
+    w.set_cap(&other, 1_000);
+    let a = w.a;
+    let act = w.act();
+    let first = w.hold(a, &line, 100, HeldFor::Act(act)).expect("held");
+    let replay = w.hold(a, &line, 100, HeldFor::Act(act)).expect("a replay");
+    assert_eq!(replay, first, "a replay returns the hold that exists");
+    assert_eq!(w.count(&line).held, 100, "and holds nothing more");
+    assert_eq!(word(w.hold(a, &line, 99, HeldFor::Act(act))), words::ACT_HAS_A_HOLD);
+    assert_eq!(word(w.hold(a, &other, 100, HeldFor::Act(act))), words::ACT_HAS_A_HOLD, "on any line");
+
+    let work = id("work");
+    let try_1 = HeldFor::Try { work, try_id: id("try 1") };
+    let try_2 = HeldFor::Try { work, try_id: id("try 2") };
+    let held = w.hold(a, &line, 10, try_1).expect("the first try holds");
+    assert_eq!(word(w.hold(a, &line, 10, try_2)), words::WORK_HAS_A_HELD_HOLD);
+    let batch = w.with(a, |view, here| give_back(view, here, &held.hold, NotHappened::RefusedBeforeSent)).expect("given back");
+    w.apply(batch, a).expect("lands");
+    w.hold(a, &line, 10, try_2).expect("the next try takes a new hold once the first is closed");
+
+    // Two tries of one piece of work asked at once, on two lines, from one view: one lands.
+    let work = id("work 2");
+    let view = w.view();
+    let ask = |line: &LineId, try_name: &str| {
+        let request = w.request(line, 5, HeldFor::Try { work, try_id: id(try_name) });
+        match w.with(a, |_, here| hold(&view, here, &request, w.cap(line), None)).expect("held") {
+            HoldAnswer::Held { batch, .. } => batch,
+            other => panic!("{other:?}"),
+        }
+    };
+    let (one, two) = (ask(&line, "try a"), ask(&other, "try b"));
+    w.apply(one, a).expect("the first lands");
+    assert_eq!(word(w.apply(two, a)), core_store::words::STALE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// LN-7
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ln_7_nothing_new_starts_while_the_issuer_cannot_be_reached() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let held = w.hold_act(&line, 30).expect("held on the issuer");
+    let act = w.act();
+    let request = w.request(&line, 10, HeldFor::Act(act));
+    let HoldAnswer::AskIssuer(asked) = w.with(w.b, |view, here| hold(view, here, &request, w.cap(&line), None)).expect("asked") else {
+        panic!("another machine asks the issuer");
+    };
+    assert_eq!(issuer_unreachable(&asked).word, words::ISSUER_UNREACHABLE, "the path failed: nothing new starts");
+    // No election: an issuer that is still in is not replaced from another machine.
+    let b = w.b;
+    let refused = w.with(b, |view, here| move_issuer(view, here, &line, b, HandOnBasis::IssuerRemoved));
+    assert_eq!(word(refused), words::ISSUER_STILL_IN);
+    // An issuer that is no longer in: nothing new starts there.
+    w.machines = part(&[w.b], &[w.a], Some(w.b));
+    assert_eq!(word(w.hold(b, &line, 10, HeldFor::Act(act))), words::ISSUER_NOT_IN);
+    assert_eq!(word(w.with(b, |view, here| settle(view, here, &held.hold, Some(1)))), words::ISSUER_NOT_IN);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The issuer handed on
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_issuer_is_handed_on_to_a_new_generation_and_the_old_one_settles_what_it_holds() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let (a, b) = (w.a, w.b);
+    let old = w.hold_act(&line, 60).expect("held in generation 1");
+    let refused = w.with(a, |view, here| move_issuer(view, here, &line, b, HandOnBasis::EveryHoldSettled));
+    assert_eq!(word(refused), words::HOLDS_OUT);
+    let refused = w.with(b, |view, here| move_issuer(view, here, &line, b, HandOnBasis::EndOfGeneration));
+    assert_eq!(word(refused), words::NOT_THE_ISSUER, "the hand-on is written on the issuer, which stops in that write");
+    let batch = w.with(a, |view, here| move_issuer(view, here, &line, b, HandOnBasis::EndOfGeneration)).expect("handed on");
+    w.apply(batch, a).expect("lands");
+    let row = read_line(&w.view(), &line).expect("the line");
+    assert_eq!((row.issuer, row.generation), (b, 2));
+    assert_eq!(read_count(&w.view(), &line, 1).expect("generation 1").issuer, a);
+
+    let act = w.act();
+    let request = w.request(&line, 10, HeldFor::Act(act));
+    let asked = w.with(a, |view, here| hold(view, here, &request, w.cap(&line), None)).expect("asked");
+    assert!(matches!(asked, HoldAnswer::AskIssuer(IssuerRequest { issuer, generation: 2, .. }) if issuer == b));
+    assert_eq!(word(w.hold(b, &line, 50, HeldFor::Act(act))), words::OVER_CAP, "the cap counts every generation");
+    let new = w.hold(b, &line, 40, HeldFor::Act(act)).expect("held in generation 2");
+    assert_eq!(read_hold_row(&w.view(), &new.hold).expect("the hold").generation, 2);
+
+    assert_eq!(word(w.with(b, |view, here| settle(view, here, &old.hold, Some(60)))), words::NOT_THE_ISSUER);
+    let batch = w.with(a, |view, here| settle(view, here, &old.hold, Some(25))).expect("generation 1's issuer settles it");
+    w.apply(batch, a).expect("lands");
+    assert_eq!(w.count(&line), LineCount { held: 40, spent: 25 });
+    // With nothing out, the issuer may be moved on that basis too.
+    let batch = w.with(b, |view, here| settle(view, here, &new.hold, Some(40))).expect("settles");
+    w.apply(batch, b).expect("lands");
+    let batch = w.with(b, |view, here| move_issuer(view, here, &line, a, HandOnBasis::EveryHoldSettled)).expect("handed back");
+    w.apply(batch, b).expect("lands");
+    assert_eq!(read_line(&w.view(), &line).expect("the line").generation, 3);
+}
+
+#[test]
+fn an_issuer_removed_for_good_hands_its_holds_to_the_machine_that_takes_the_line() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let (a, b) = (w.a, w.b);
+    let out = w.hold_act(&line, 60).expect("held on a");
+    w.machines = part(&[b], &[a], Some(b));
+    let refused = w.with(b, |view, here| move_issuer(view, here, &line, machine("c"), HandOnBasis::IssuerRemoved));
+    assert_eq!(word(refused), words::ISSUER_NOT_IN);
+    let batch = w.with(b, |view, here| move_issuer(view, here, &line, b, HandOnBasis::IssuerRemoved)).expect("taken over");
+    w.apply(batch, b).expect("lands");
+    assert_eq!(read_count(&w.view(), &line, 1).expect("generation 1").issuer, b);
+    let batch = w.with(b, |view, here| write_off(view, here, &out.hold, Moment(u64::MAX / 2), 0)).expect("written off by b");
+    w.apply(batch, b).expect("lands");
+    assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
+}
+
+#[test]
+fn a_hold_and_a_hand_on_from_one_view_do_not_both_land() {
+    let mut w = World::new();
+    let line = w.open(usd(), Some(machine("a")));
+    w.set_cap(&line, 100);
+    let (a, b) = (w.a, w.b);
+    let view = w.view();
+    let act = w.act();
+    let request = w.request(&line, 10, HeldFor::Act(act));
+    let Ok(HoldAnswer::Held { batch: held, .. }) = w.with(a, |_, here| hold(&view, here, &request, w.cap(&line), None)) else {
+        panic!("held");
+    };
+    let moved = w.with(a, |_, here| move_issuer(&view, here, &line, b, HandOnBasis::EveryHoldSettled)).expect("nothing is out yet");
+    w.apply(moved, a).expect("the hand-on lands");
+    assert_eq!(word(w.apply(held, a)), core_store::words::STALE, "the hold judged on the old issuer does not land");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rest of the notion
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_line_opens_with_the_home_machine_as_its_issuer_by_default() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    let row = read_line(&w.view(), &line).expect("the line");
+    assert_eq!((row.issuer, row.generation, row.payer), (w.a, 1, id("payer")));
+    assert_eq!(read_count(&w.view(), &line, 1).expect("its count").held, 0);
+    let homeless = part(&[w.a], &[], None);
+    let spec = LineSpec { payer: id("payer"), unit: usd(), place: Place::whole_world(id("world")), issuer: None };
+    let here = ThisMachine { machine: w.a, machines: &homeless };
+    assert_eq!(word(open_line(&w.view(), &here, &spec, id("another act"))), words::NO_ISSUER);
+    let gone = ThisMachine { machine: w.a, machines: &w.machines };
+    let spec = LineSpec { issuer: Some(machine("stranger")), ..spec };
+    assert_eq!(word(open_line(&w.view(), &gone, &spec, id("a third act"))), words::ISSUER_NOT_IN);
+}
+
+#[test]
+fn a_grant_maximum_bounds_each_hold_beside_the_cap() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let a = w.a;
+    let grant = GrantMaximum { grant: id("agent grant"), line, maximum: 45 };
+    let ask = |w: &mut World, amount| {
+        let act = w.act();
+        let request = w.request(&line, amount, HeldFor::Act(act));
+        let answer = w.with(a, |view, here| hold(view, here, &request, w.cap(&line), Some(&grant)))?;
+        match answer {
+            HoldAnswer::Held { batch, .. } => w.apply(batch, a),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(word(ask(&mut w, 50)), words::OVER_GRANT_MAXIMUM);
+    ask(&mut w, 45).expect("within both");
+    ask(&mut w, 45).expect("the maximum bounds one hold, not their sum");
+    assert_eq!(word(ask(&mut w, 45)), words::OVER_CAP, "the cap bounds the sum");
+}
+
+#[test]
+fn a_quote_in_another_unit_or_of_nothing_is_refused() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let act = w.act();
+    let eur = HoldRequest { line, amount: 10, unit: Unit::new(UnitClass::Cash, Name::new("eur")), held_for: HeldFor::Act(act) };
+    assert_eq!(word(w.with(w.a, |view, here| hold(view, here, &eur, w.cap(&line), None))), words::UNIT_MISMATCH);
+    assert_eq!(word(w.hold_act(&line, 0)), words::ZERO_AMOUNT);
+    assert_eq!(word(w.with(w.a, |view, here| settle(view, here, &HoldId::of(&[b"none"]), None))), words::NO_SUCH_HOLD);
+}
+
+#[test]
+fn the_reads_give_the_hold_the_line_and_the_count() {
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, 100);
+    let act = w.act();
+    let held = w.hold(w.a, &line, 30, HeldFor::Act(act)).expect("held");
+    let read = read_hold(&w.view(), &held.hold).expect("the summary");
+    assert_eq!(read, HoldSummary { hold: held.hold, line, amount: 30, state: HoldState::Held, held_for: act, payer: id("payer") });
+    assert_eq!(read_line(&w.view(), &line).expect("the line").unit, usd());
+    assert_eq!(w.count(&line), LineCount { held: 30, spent: 0 });
+    assert!(read_count(&w.view(), &line, 1).expect("the count").out.contains(&held.hold), "the hold is listed");
+    assert_eq!(read_hold(&w.view(), &HoldId::of(&[b"none"])), None);
+}

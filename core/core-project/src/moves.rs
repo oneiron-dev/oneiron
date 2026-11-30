@@ -1,0 +1,584 @@
+//! The moves of table 1.10, each answering with a `Batch` the Gate applies (step 2, 4.1 rule 1).
+//!
+//! A move that puts a revision also rewrites this machine's state in force in the same batch
+//! ([`refresh`]), so a commit never leaves the two apart. Signing happens before a move: a draft
+//! gives the body ([`draft_change`], [`draft_resolution`], [`draft_seal`], [`birth_of`]), the
+//! signer's device signs it ([`SignedRevision::sign`]), and the move checks and records it.
+
+use crate::fold::{Handed, InForce, counts_after, in_force, moves_between, signer_of};
+use crate::graph::{Link, check_no_cycle, chain_from_links};
+use crate::life::{PROJECT_LIFE, ProjectMove, ProjectState};
+use crate::read::{
+    effective_slice, held_ids, history, in_force_key, links, read_in_force, read_revision, revision_key, root_key, root_project,
+    through_parent, unknown_project,
+};
+use crate::revision::{
+    CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
+};
+use crate::{KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD, TABLE_REVISION, normalized, powers, project_kind, words};
+use core_fingerprint::Id;
+use core_grant::{Holder, Reach, RoleTable};
+use core_memory::{DeleteCause, EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_people::{PeoplePart, PersonId, PersonKind};
+use core_register::Refusal;
+use core_scope::{Moment, Place};
+use core_store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+// ---------------------------------------------------------------------------------------------
+// The card: proposed, confirmed or dismissed
+// ---------------------------------------------------------------------------------------------
+
+/// Where a card stands. Open is the table's "proposed"; a dismissed card is closed and kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardState {
+    Open,
+    Confirmed(ProjectId),
+    Dismissed,
+}
+
+/// What a card proposes (step 3 1.10: "a card: goal, lead, board, people, what it starts with").
+/// What a project starts with beyond its seats (skills, a budget share) is a pack's and is not here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewCard {
+    /// The name shown to people: the project entity's label.
+    pub name: String,
+    pub goal: Option<GoalRecord>,
+    pub lead: Option<PersonId>,
+    pub board: Vec<PersonId>,
+    pub members: Vec<PersonId>,
+    pub parents: Vec<ProjectId>,
+    /// The world the project's rows sit in.
+    pub world: Id,
+    pub slice: Slice,
+}
+
+/// The row body of `project.card`. "A card gives nothing" (step 3 1.10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub card: CardId,
+    pub shown_to: PersonId,
+    pub proposer: PersonId,
+    pub proposed: NewCard,
+    pub at: Moment,
+    pub state: CardState,
+}
+
+fn card_key(card: CardId) -> RowKey {
+    RowKey::by_id(TABLE_CARD, card.0)
+}
+
+/// The project a card makes when confirmed: one per card, so "a confirm sent twice makes one
+/// project" (PJ-5).
+pub fn project_of_card(card: CardId) -> ProjectId {
+    ProjectId::of(&[b"card", &card.0.to_stored()])
+}
+
+fn check_seated(people: &PeoplePart, seats: &Seats) -> Result<(), Refusal> {
+    let all = seats.lead.iter().chain(seats.board.iter()).chain(seats.members.iter());
+    for p in all {
+        if !people.is_in(p) {
+            return Err(Refusal::new(words::NOT_IN_VAULT, "a seat names someone who is not in the vault"));
+        }
+    }
+    Ok(())
+}
+
+/// Propose: a card for `shown_to`. "A person drafts a card for themselves; on a person's card 'Only
+/// the agent that was asked may propose'" (step 3 1.10; ARCH-0067 `#promise-gate-05`). Whether an
+/// agent was asked is the Gate's knowledge, handed in.
+pub fn propose(
+    view: &dyn View,
+    proposed: NewCard,
+    shown_to: PersonId,
+    proposer: PersonId,
+    proposer_was_asked: bool,
+    people: &PeoplePart,
+    at: Moment,
+) -> Result<(CardId, Batch), Refusal> {
+    PROJECT_LIFE.go(ProjectState::None, ProjectMove::Propose, ProjectState::Proposed)?;
+    let asked_agent = people.kind(&proposer) == Some(PersonKind::Agent) && proposer_was_asked;
+    if proposer != shown_to && !asked_agent {
+        return Err(Refusal::new(words::PROPOSER_NOT_ASKED, "only the person, or the agent they asked, proposes their card"));
+    }
+    if !people.is_in(&shown_to) || !people.is_in(&proposer) {
+        return Err(Refusal::new(words::NOT_IN_VAULT, "the card's person and its proposer are in the vault"));
+    }
+    let seats = Seats { lead: proposed.lead, board: proposed.board.clone(), members: proposed.members.clone(), parents: proposed.parents.clone() };
+    check_seated(people, &seats)?;
+    if proposed.parents.is_empty() {
+        return Err(Refusal::new(words::NO_PARENT, "a project other than the vault sits inside at least one parent"));
+    }
+    if proposed.parents.iter().any(|p| read_in_force(view, *p).is_none()) {
+        return Err(unknown_project());
+    }
+    let card = CardId::of(&[&shown_to.0.to_stored(), &proposer.0.to_stored(), &at.0.to_le_bytes(), proposed.name.as_bytes()]);
+    let key = card_key(card);
+    let place = place_of(project_of_card(card), proposed.world);
+    let row = Card { card, shown_to, proposer, proposed, at, state: CardState::Open };
+    Ok((card, Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_CARD, place, &row))))
+}
+
+/// A card as stored.
+pub fn card(view: &dyn View, card: CardId) -> Option<Card> {
+    view.get(&card_key(card))?.read()
+}
+
+fn read_card(view: &dyn View, card: CardId) -> Result<(core_store::Row, Card), Refusal> {
+    let row = view.get(&card_key(card)).ok_or_else(|| Refusal::new(words::CARD_MISSING, "no such card"))?;
+    let body = row.read::<Card>().ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "the card does not read"))?;
+    Ok((row, body))
+}
+
+/// Dismiss: the card closed, by the human it was shown to ("no agent confirms or dismisses that card").
+pub fn dismiss(view: &dyn View, card: CardId, by: PersonId, people: &PeoplePart) -> Result<Batch, Refusal> {
+    let (row, mut body) = read_card(view, card)?;
+    if body.state != CardState::Open {
+        return Err(Refusal::new(words::CARD_CLOSED, "the card is no longer open"));
+    }
+    PROJECT_LIFE.go(ProjectState::Proposed, ProjectMove::Dismiss, ProjectState::None)?;
+    shown_to_a_human(&body, by, people)?;
+    body.state = CardState::Dismissed;
+    let key = card_key(card);
+    Ok(Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_CARD, row.place, &body)))
+}
+
+fn shown_to_a_human(card: &Card, by: PersonId, people: &PeoplePart) -> Result<(), Refusal> {
+    if by != card.shown_to {
+        return Err(Refusal::new(words::NOT_SHOWN_TO, "only the person the card was shown to answers it"));
+    }
+    if people.kind(&by) != Some(PersonKind::Human) {
+        return Err(Refusal::new(words::AGENT_NEVER_CONFIRMS, "no agent confirms or dismisses that card"));
+    }
+    Ok(())
+}
+
+/// The birth revision a card's confirm signs. It is made from the card alone, so the same confirm
+/// on two machines signs the same bytes (Secret's signature is deterministic) and is one revision.
+pub fn birth_of(card: &Card) -> Revision {
+    let project = project_of_card(card.card);
+    let p = &card.proposed;
+    Revision {
+        project,
+        kind: RevisionKind::Birth,
+        follows: None,
+        seats: normalized(&Seats { lead: p.lead, board: p.board.clone(), members: p.members.clone(), parents: p.parents.clone() }),
+        goal: p.goal.clone(),
+        home_room: home_room_of(project),
+        place: place_of(project, p.world),
+        slice: p.slice.clone(),
+        at: card.at,
+    }
+}
+
+/// The values the confirm's judgement of Grant is handed: the Gate's role table (already read;
+/// Project cannot name Setting's `Value`) and Grant's part.
+pub struct StartValues<'a> {
+    pub grant: &'a core_grant::GrantPart,
+    pub role_table: Result<&'a RoleTable, &'a Refusal>,
+    pub now: Moment,
+}
+
+/// What a confirm made. The Gate makes the home room with Scope's `RoomRoster::make` under
+/// `home_room` (its roster is [`crate::read::roster`]) and the project's Grants, in the same commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmed {
+    pub project: ProjectId,
+    pub home_room: Id,
+    pub batch: Batch,
+}
+
+/// Confirm: the project with its first signed revision, its row and its state in force, together.
+/// "The person the card was shown to, as a proved holder of the Grant to start a project there"
+/// (step 3 1.10): Grant judges `project.start` at every parent. A confirm of a card already
+/// confirmed gives the same project and writes nothing (PJ-5).
+// TRIAL[project-10]: "start a project there" with two parents is judged at each parent; the design names one place.
+pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &StartValues, handed: &Handed) -> Result<Confirmed, Refusal> {
+    let (card_row, mut body) = read_card(view, card)?;
+    match body.state {
+        CardState::Confirmed(project) => return Ok(Confirmed { project, home_room: home_room_of(project), batch: Batch::new() }),
+        CardState::Dismissed => return Err(Refusal::new(words::CARD_CLOSED, "the card was dismissed")),
+        CardState::Open => {}
+    }
+    PROJECT_LIFE.go(ProjectState::Proposed, ProjectMove::Confirm, ProjectState::Started)?;
+    birth.check_form()?;
+    let confirmer = signer_of(birth, handed)?;
+    shown_to_a_human(&body, confirmer, handed.people)?;
+    let draft = birth_of(&body);
+    if birth.body != draft {
+        return Err(Refusal::new(words::BIRTH_NOT_CARD, "the signed birth is not the card's"));
+    }
+    let project = draft.project;
+    check_seated(handed.people, &draft.seats)?;
+    check_links_and_slice(view, project, &draft)?;
+    let root = root_project(view);
+    let all = links(view);
+    for parent in &draft.seats.parents {
+        let at = if Some(*parent) == root {
+            Reach::Vault
+        } else {
+            Reach::At(all.get(parent).map(|l| l.place).ok_or_else(unknown_project)?)
+        };
+        let parent_chain = chain_from_links(*parent, &all)?;
+        // TRIAL[project-14]: Project does not lean on Setting, so it cannot name the role table's `Value` that `judge` takes; it calls `judge_with` with the table the Gate read.
+        core_grant::judge_with(&Holder::person(confirmer), &powers::START, &at, start.grant, start.role_table, handed.people, &parent_chain, start.now)
+            .into_result()?;
+    }
+
+    let cx = WriteContext { writer: Writer { id: confirmer.0, class: WriterClass::Human }, at: start.now };
+    let entity = core_memory::put_entity(view, &project_kind(), &cx, EntityId(project.0), draft.place, &EntityBody::new(KIND_PROJECT, body.proposed.name.clone()), &[])?;
+    body.state = CardState::Confirmed(project);
+    let key = card_key(card);
+    let batch = entity
+        .and(put_revision(birth))
+        .expect(key.clone(), Expected::Version(card_row.version()))
+        .put(Draft::of(key, KIND_CARD, card_row.place, &body))
+        .and(refresh_with(view, project, std::slice::from_ref(birth), handed)?.1);
+    Ok(Confirmed { project, home_room: home_room_of(project), batch })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Revisions of a started project
+// ---------------------------------------------------------------------------------------------
+
+fn put_revision(signed: &SignedRevision) -> Batch {
+    let key = revision_key(signed.body.project, signed.id());
+    Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_REVISION, signed.body.place, signed))
+}
+
+/// The links and the slice of a revision checked against the graph as it stands: the vault names
+/// no parent, every other project at least one it knows; no cycle; and PJ-3, the slice no wider
+/// than each parent's slice in force. Gives the chain of the project with the new links.
+fn check_links_and_slice(view: &dyn View, project: ProjectId, next: &Revision) -> Result<core_scope::ParentChain, Refusal> {
+    let parents = &next.seats.parents;
+    let is_root = root_project(view) == Some(project);
+    if is_root && !parents.is_empty() {
+        return Err(Refusal::new(words::ROOT_HAS_NO_PARENT, "the vault is the outermost project"));
+    }
+    // TRIAL[project-11]: "the vault itself is the outermost project" is read as: every other project names at least one parent.
+    if !is_root && parents.is_empty() {
+        return Err(Refusal::new(words::NO_PARENT, "a project other than the vault sits inside at least one parent"));
+    }
+    let mut all = links(view);
+    for p in parents {
+        if !all.contains_key(p) {
+            return Err(unknown_project());
+        }
+    }
+    check_no_cycle(&all, project, parents)?;
+    all.insert(project, Link { place: next.place, parents: parents.clone() });
+    let chain = chain_from_links(project, &all)?;
+    for p in parents {
+        let theirs = effective_slice(view, *p).ok_or_else(unknown_project)?;
+        if !next.slice.fits_under(&theirs, &chain) {
+            return Err(Refusal::new(words::SLICE_WIDER, "a sub-project's slice of authority is no wider than each parent's"));
+        }
+    }
+    Ok(chain)
+}
+
+fn started_head(f: &InForce) -> Result<RevisionId, Refusal> {
+    match (f.state, f.head) {
+        (ProjectState::Started, Some(head)) => Ok(head),
+        _ => Err(Refusal::new(words::FORKED, "the project is forked: only the board's resolution or an Owner's seal moves it")),
+    }
+}
+
+/// The body of the next change, from the revision in force; the caller edits it, then signs.
+pub fn draft_change(view: &dyn View, project: ProjectId, at: Moment) -> Result<Revision, Refusal> {
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    let head = started_head(&f)?;
+    let mut body = read_revision(view, project, head).ok_or_else(unknown_project)?.body;
+    body.kind = RevisionKind::Change;
+    body.follows = Some(head);
+    body.at = at;
+    Ok(body)
+}
+
+/// Revise (table 1.10: add a member, remove a member, change the lead; and the board's other
+/// changes): a signed change that follows the revision in force. Refused when the signer's seat
+/// does not allow what it changes (PJ-2), when the project is forked, or when it would not count.
+pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
+    let project = signed.body.project;
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    if signed.body.kind != RevisionKind::Change {
+        return Err(Refusal::new(words::MALFORMED, "a change is revised; a resolution is resolved and a seal sealed"));
+    }
+    let head = started_head(&f)?;
+    if signed.body.follows != Some(head) {
+        return Err(Refusal::new(words::NOT_ON_HEAD, "a change follows the revision in force"));
+    }
+    signed.check_form()?;
+    let signer = signer_of(signed, handed)?;
+    let followed = read_revision(view, project, head).ok_or_else(unknown_project)?;
+    let mut at_followed = handed.clone();
+    at_followed.through_parent = through_parent(view, followed.body.seats.parents.iter().copied());
+    counts_after(&followed.body, signed, signer, &at_followed)?;
+    let moves = moves_between(&followed.body, &signed.body);
+    if moves.is_empty() {
+        return Err(Refusal::new(words::NO_CHANGE, "the revision changes nothing"));
+    }
+    for m in &moves {
+        PROJECT_LIFE.go(f.state, *m, ProjectState::Started)?;
+    }
+    check_seated(handed.people, &signed.body.seats)?;
+    if signed.body.seats.parents != followed.body.seats.parents || signed.body.slice != followed.body.slice {
+        check_links_and_slice(view, project, &signed.body)?;
+    }
+    Ok(put_revision(signed).and(refresh_with(view, project, std::slice::from_ref(signed), handed)?.1))
+}
+
+/// The body of a resolution of the fork in force: the state now in force (the meet), following the
+/// fork's anchor and naming every branch. The board edits it to the state it chooses, then signs.
+pub fn draft_resolution(view: &dyn View, project: ProjectId, at: Moment) -> Result<Revision, Refusal> {
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    let fork = f.fork.clone().ok_or_else(|| Refusal::new(words::NOT_FORKED, "the project is not forked"))?;
+    let anchor = fork.anchor.ok_or_else(|| Refusal::new(words::SEAL_NEEDED, "two births or two seals tie: an Owner's seal settles them"))?;
+    Ok(Revision {
+        project,
+        kind: RevisionKind::Resolution { seen: fork.branches.iter().copied().collect() },
+        follows: Some(anchor),
+        seats: f.seats,
+        goal: f.goal,
+        home_room: f.home_room,
+        place: f.place,
+        slice: f.slice,
+        at,
+    })
+}
+
+/// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it
+/// names the fork's anchor and every branch, and unless it becomes the revision in force
+/// (ARCH-0067 `#project-history-built`, "Board resolution").
+pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
+    let project = signed.body.project;
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    let fork = f.fork.clone().filter(|_| f.state == ProjectState::Forked).ok_or_else(|| Refusal::new(words::NOT_FORKED, "the project is not forked"))?;
+    PROJECT_LIFE.go(f.state, ProjectMove::Resolve, ProjectState::Started)?;
+    let RevisionKind::Resolution { seen } = &signed.body.kind else {
+        return Err(Refusal::new(words::MALFORMED, "a resolution is resolved"));
+    };
+    let anchor = fork.anchor.ok_or_else(|| Refusal::new(words::SEAL_NEEDED, "two births or two seals tie: an Owner's seal settles them"))?;
+    if signed.body.follows != Some(anchor) {
+        return Err(Refusal::new(words::NOT_ON_HEAD, "a resolution follows the fork's anchor"));
+    }
+    if !fork.branches.iter().all(|b| seen.contains(b)) {
+        return Err(Refusal::new(words::RESOLUTION_MUST_SEE_EVERY_BRANCH, "a resolution names every branch of the fork"));
+    }
+    signed.check_form()?;
+    let signer = signer_of(signed, handed)?;
+    let followed = read_revision(view, project, anchor).ok_or_else(unknown_project)?;
+    let mut at_anchor = handed.clone();
+    at_anchor.through_parent = through_parent(view, followed.body.seats.parents.iter().copied());
+    counts_after(&followed.body, signed, signer, &at_anchor)?;
+    check_seated(handed.people, &signed.body.seats)?;
+    check_links_and_slice(view, project, &signed.body)?;
+    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+}
+
+/// The body of an Owner's seal over the state in force, naming every seal held. At the rooting, a
+/// project whose unsigned history no longer counts is drafted from that history as it folded with
+/// no root.
+pub fn draft_seal(view: &dyn View, project: ProjectId, at: Moment, handed: &Handed) -> Result<Revision, Refusal> {
+    let held = history(view, project);
+    let f = match read_in_force(view, project) {
+        Some(f) => f,
+        None => {
+            let mut unrooted = handed.clone();
+            unrooted.rooted = false;
+            unrooted.through_parent = through_parent(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>());
+            in_force(project, &held, &unrooted).ok_or_else(unknown_project)?
+        }
+    };
+    let seen = held.iter().filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. })).map(|r| r.id()).collect();
+    Ok(Revision {
+        project,
+        kind: RevisionKind::Seal { seen },
+        follows: f.head,
+        seats: f.seats,
+        goal: f.goal,
+        home_room: f.home_room,
+        place: f.place,
+        slice: f.slice,
+        at,
+    })
+}
+
+/// Seal: an Owner re-roots the project's history; the fold restarts at the seal. Used to settle a
+/// fork (table 1.10) and by the rooting, for every project whose history was unsigned.
+pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
+    let project = signed.body.project;
+    let f = read_in_force(view, project);
+    let held = history(view, project);
+    if f.is_none() && held.is_empty() {
+        return Err(unknown_project());
+    }
+    // A project whose unsigned history stopped counting at the rooting has no state in force; its
+    // seal starts from what it held, as a started project.
+    PROJECT_LIFE.go(f.as_ref().map_or(ProjectState::Started, |f| f.state), ProjectMove::Seal, ProjectState::Started)?;
+    let RevisionKind::Seal { seen } = &signed.body.kind else {
+        return Err(Refusal::new(words::MALFORMED, "a seal is sealed"));
+    };
+    signed.check_form()?;
+    let signer = signer_of(signed, handed)?;
+    if !handed.owners.contains(&signer) {
+        return Err(Refusal::new(words::SEAL_OWNER_ONLY, "only an Owner seals a project's history"));
+    }
+    let seals: BTreeSet<RevisionId> = held.iter().filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. })).map(|r| r.id()).collect();
+    if !seals.is_subset(seen) {
+        return Err(Refusal::new(words::SEAL_MUST_SEE_EVERY_SEAL, "a seal names every seal it supersedes"));
+    }
+    let fixed = match &f {
+        Some(f) => signed.body.home_room == f.home_room && signed.body.place == f.place,
+        None => signed.body.home_room == home_room_of(project) && held.iter().any(|r| r.body.place == signed.body.place),
+    };
+    if !fixed {
+        return Err(Refusal::new(words::HOME_ROOM_FIXED, "a seal keeps the project's home room and place"));
+    }
+    check_seated(handed.people, &signed.body.seats)?;
+    check_links_and_slice(view, project, &signed.body)?;
+    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+}
+
+/// The revision's batch, once its fold makes it the revision in force ("The live write then refuses
+/// unless the chosen state becomes the head").
+fn installed(signed: &SignedRevision, (after, refresh): (Option<InForce>, Batch)) -> Result<Batch, Refusal> {
+    if after.and_then(|f| f.head) != Some(signed.id()) {
+        return Err(Refusal::new(words::DID_NOT_INSTALL, "the revision would not be the one in force"));
+    }
+    Ok(put_revision(signed).and(refresh))
+}
+
+/// Receive: a revision from another machine. Its form and signature are checked; whether it counts
+/// is the fold's, run again in the same batch. Nothing else is judged again on arrival.
+pub fn receive(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
+    signed.check_form()?;
+    let project = signed.body.project;
+    if view.get(&revision_key(project, signed.id())).is_some() {
+        return Ok(Batch::new());
+    }
+    Ok(put_revision(signed).and(refresh_with(view, project, std::slice::from_ref(signed), handed)?.1))
+}
+
+/// Folds `project` again from the revisions the view holds, and rewrites this machine's state in
+/// force. The Gate runs it when a value the fold is handed changed (an Owner, the rooting, a parent's
+/// state in force: [`crate::read::descendants`]).
+pub fn refresh(view: &dyn View, project: ProjectId, handed: &Handed) -> Result<Batch, Refusal> {
+    Ok(refresh_with(view, project, &[], handed)?.1)
+}
+
+fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+    let mut held = history(view, project);
+    held.extend(extra.iter().cloned());
+    let mut ids = held_ids(view, project);
+    ids.extend(extra.iter().map(SignedRevision::id));
+    let mut values = handed.clone();
+    values.through_parent = through_parent(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>());
+    let key = in_force_key(project);
+    let current = view.get(&key);
+    let expect = current.as_ref().map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let torn_down = core_memory::mark_of(view, &RowKey::by_id(TABLE_ENTITY, project.0)).is_some_and(|m| m.keeps_out());
+    match in_force(project, &held, &values).filter(|_| !torn_down) {
+        Some(mut f) => {
+            f.folded = folded_digest(&ids);
+            let batch = Batch::new().expect(key.clone(), expect).put(Draft::of(key, KIND_IN_FORCE, f.place, &f));
+            Ok((Some(f), batch))
+        }
+        None if current.is_some() => Ok((None, Batch::new().expect(key.clone(), expect).delete(key))),
+        None => Ok((None, Batch::new())),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tearing down, and what may never be deleted
+// ---------------------------------------------------------------------------------------------
+
+/// How a project's row is torn down: by Memory's delete or Memory's erase (table 1.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TearDown {
+    Delete,
+    Erase,
+}
+
+/// Tear down the project's row. PJ-7: the chain of signed revisions is captured first: the batch
+/// expects every revision row exactly as held, and never touches one; then Memory's delete or erase
+/// of the entity, and this machine's state in force goes. Who may delete or erase is the Gate's.
+// TRIAL[project-12]: an erase of a project leaves its signed history, which holds names and the goal's text; whether the history is erased with it is not said.
+pub fn tear_down(view: &dyn View, project: ProjectId, how: TearDown, cx: &WriteContext) -> Result<Batch, Refusal> {
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    let to = match how {
+        TearDown::Delete => ProjectState::Deleted,
+        TearDown::Erase => ProjectState::Erased,
+    };
+    PROJECT_LIFE.go(f.state, ProjectMove::TearDown, to)?;
+    let mut batch = Batch::new();
+    for (key, row) in view.scan(&TABLE_REVISION, &project.0.to_stored()) {
+        batch = batch.expect(RowKey::new(TABLE_REVISION, key), Expected::Version(row.version()));
+    }
+    let entity = RowKey::by_id(TABLE_ENTITY, project.0);
+    let removal = match how {
+        TearDown::Delete => core_memory::delete(view, cx, &entity, DeleteCause::Asked)?,
+        TearDown::Erase => core_memory::erase_begin(view, cx, &entity)?.1,
+    };
+    let key = in_force_key(project);
+    let current = view.get(&key).ok_or_else(unknown_project)?;
+    Ok(batch.and(removal).expect(key.clone(), Expected::Version(current.version())).delete(key))
+}
+
+/// Refuses a delete from another machine of a project's revision (PJ-7; RP-3). Replica asks it at
+/// `receive` for every delete mark before it applies one.
+pub fn admit_peer_delete(key: &RowKey) -> Result<(), Refusal> {
+    if key.table == TABLE_REVISION {
+        return Err(Refusal::new(words::HISTORY_IS_KEPT, "a project's signed history is never deleted by another machine"));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The root project: Project's share of the first commit
+// ---------------------------------------------------------------------------------------------
+
+/// The id of the root project of a vault whose first person is `first`.
+pub fn root_id(first: PersonId) -> ProjectId {
+    ProjectId::of(&[b"root", &first.0.to_stored()])
+}
+
+/// Project's share of the first commit (step 2, 4.5; PJ-6): the root project, the vault itself, at
+/// the vault's place; its board the first person; its lead empty until one is named, because the
+/// vault's companion comes with a pack; its birth unsigned, like the rest of the first commit.
+// CHOICE[C42]: the vault, its root project and its first Owner are made together, with no Grant; the maker is on the root's board.
+// OPEN[C-07]: the root's rows sit at the one place the Gate hands in for the whole vault (Place names one world).
+pub fn first_commit(view: &dyn View, first: PersonId, first_kind: PersonKind, vault_place: Place, at: Moment) -> Result<(ProjectId, Batch), Refusal> {
+    PROJECT_LIFE.go(ProjectState::None, ProjectMove::FirstCommit, ProjectState::Started)?;
+    let root = root_id(first);
+    let body = Revision {
+        project: root,
+        kind: RevisionKind::Birth,
+        follows: None,
+        seats: Seats { lead: None, board: vec![first], members: vec![first], parents: Vec::new() },
+        goal: None,
+        home_room: home_room_of(root),
+        place: vault_place,
+        slice: Slice::whole(),
+        at,
+    };
+    let birth = SignedRevision::unsigned(body, first);
+    let mut people = PeoplePart::default();
+    people.admit(first, first_kind);
+    let handed = Handed::new(&people, [first], false);
+    let class = match first_kind {
+        PersonKind::Human => WriterClass::Human,
+        PersonKind::Agent => WriterClass::Agent,
+    };
+    let cx = WriteContext { writer: Writer { id: first.0, class }, at };
+    let entity = core_memory::put_entity(view, &project_kind(), &cx, EntityId(root.0), vault_place, &EntityBody::new(KIND_PROJECT, "vault"), &[])?;
+    let (_, state) = refresh_with(view, root, std::slice::from_ref(&birth), &handed)?;
+    let marker = root_key();
+    let batch = entity
+        .and(put_revision(&birth))
+        .and(state)
+        .expect(marker.clone(), Expected::Absent)
+        .put(Draft::of(marker, KIND_ROOT, vault_place, &root));
+    Ok((root, batch))
+}

@@ -1,0 +1,631 @@
+//! The declaration: ONE data type that lists everything a pack may declare, and nothing else
+//! (DESIGN.md 4.1 and 4.2 items 1 to 9; step 2, 5.2 handles D1, D2, D3, D5, D10). It is vault data:
+//! installed, pinned by name, version and content hash, held by every machine of the vault.
+//!
+//! The kinds, keys and jobs are the lower notions' own declaration types (`core_store::KindDecl`,
+//! `core_setting::KeyDecl`, `core_schedule::JobDecl`; step 2, 4.2: "each notion defines the
+//! declaration of its own handle"). Pack defines the form of a verb's declaration, the hooks, the
+//! ports, the words, the Grants asked for, the files, and the bundle that holds them all.
+
+use crate::words;
+use core_register::{Name, Refusal};
+use core_schedule::JobDecl;
+use core_secret::broker::RequestTable;
+use core_setting::{KeyDecl, Loss, Value};
+use core_store::KindDecl;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+
+/// The version of the canonical encoding below. A new encoding is added beside the old one.
+pub const DECLARATION_FORMAT: u8 = 1;
+
+/// The version of a pack. A newer version of the same pack is an upgrade, not a clash (DESIGN.md 4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl Version {
+    pub const fn new(major: u32, minor: u32, patch: u32) -> Version {
+        Version { major, minor, patch }
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// A plain BLAKE3 hash of bytes (`core_fingerprint::file_hash`): of a declaration's canonical
+/// bytes, of a file, of a body's code.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ContentHash(pub [u8; 32]);
+
+impl ContentHash {
+    pub fn of(bytes: &[u8]) -> ContentHash {
+        ContentHash(core_fingerprint::file_hash(bytes))
+    }
+    pub fn short(&self) -> String {
+        self.0[..6].iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl fmt::Debug for ContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ContentHash({})", self.short())
+    }
+}
+
+/// A pack pinned by name, version and content hash (ARCH-0070 `#two-planes-h`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Pin {
+    pub name: Name,
+    pub version: Version,
+    pub hash: ContentHash,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 2: verbs
+// ---------------------------------------------------------------------------------------------
+
+/// Whether a verb reads or writes. A read is no act class: check-in is never asked for it
+/// (ARCH-0082 `#read-no-act-class`), so a read carries neither a class nor a way to be undone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    Read,
+    Write {
+        /// Its class for check-in, by name (ARCH-0082 "The act table": `checkin.reversible_work`,
+        /// `checkin.outbound_send`, ...).
+        // TRIAL[pack-1]: Check-in's act class is a type of a notion not in Pack's manifest; held as a Name the Gate looks up in Check-in's table.
+        class: Name,
+        undo: Undo,
+    },
+}
+
+/// How a write is undone, or that it cannot be (DESIGN.md 3.7 "Silence": "Every verb says how it
+/// is undone; one that does not holds on silence"; ARCH-0082's undo classes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Undo {
+    /// Undone by this declared verb (a remove by its put, a Grant by its take-back).
+    ByVerb { verb: Name },
+    /// Undone by this verb until the window the Setting key holds closes (undo-send; a delete kept
+    /// in backup for a number of days), then one-way.
+    ByVerbWithin { verb: Name, window: Name },
+    /// It says it cannot be undone.
+    OneWay,
+    /// It names no way: "a write whose undo path is not shown carries `unstated`, which holds on
+    /// silence" (ARCH-0082 `#unstated-class`).
+    Unstated,
+}
+
+impl Undo {
+    /// True when an act of this verb that was only asked "when unsure" may NOT go ahead on
+    /// silence: only an act that can be undone does (DESIGN.md 3.7).
+    pub fn holds_on_silence(&self) -> bool {
+        matches!(self, Undo::OneWay | Undo::Unstated)
+    }
+    pub fn verb(&self) -> Option<&Name> {
+        match self {
+            Undo::ByVerb { verb } | Undo::ByVerbWithin { verb, .. } => Some(verb),
+            Undo::OneWay | Undo::Unstated => None,
+        }
+    }
+}
+
+/// Where the place of an act is read from (DESIGN.md 4.2 item 2, A18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaceFrom {
+    /// The place the call was made at.
+    Call,
+    /// The place the input's frame names ([`crate::ActInput::place`]).
+    Input,
+}
+
+/// Who an act shows something to, besides the caller (DESIGN.md 4.2 item 2; step 2, D2: "the
+/// audience read from the input may be people or contacts").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShownTo {
+    /// Nobody but the caller.
+    Caller,
+    /// The audience the input's frame lists ([`crate::ActInput::audience`]), of the sorts declared.
+    Input { people: bool, contacts: bool },
+}
+
+/// How the amount of a verb that can make money leave is quoted (step 2, seam 1 and D2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quote {
+    /// The Setting key holds the amount held for each call (every number is a Setting).
+    Setting { key: Name, unit: Name },
+    /// The input's frame carries the amount ([`crate::ActInput::amount`]).
+    Input { unit: Name },
+}
+
+/// How the payer's line is read from the input (step 2, D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PayerLine {
+    /// The input's frame names the line ([`crate::ActInput::payer`]).
+    Input,
+    /// The line of the act's place, in the quote's unit; Line finds it.
+    OfPlace,
+}
+
+/// What a verb that can make money leave says (step 2, seam 1: "how the amount is quoted and how
+/// the payer's line is read from its input").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoneyOut {
+    pub quote: Quote,
+    pub payer: PayerLine,
+}
+
+/// The declaration of one verb (DESIGN.md 4.2 item 2; step 2, D2; step 3, 1.14 and 1.17).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerbDecl {
+    pub name: Name,
+    /// The names of its input and output forms. The forms are the pack's; the core reads only
+    /// the frame around the input ([`crate::ActInput`]).
+    pub input: Name,
+    pub output: Name,
+    pub access: Access,
+    /// The effects it can reach, by declared name. A guarded act is bound to the effect, not to the
+    /// verb's name (DESIGN.md 3.7).
+    // CHOICE[C16]: guarded rows are tied to the effect, not the verb's name; a pack cannot opt out of a guard or a receipt.
+    pub effects: Vec<Name>,
+    /// Which of the four losses it can reach.
+    pub losses: Vec<Loss>,
+    pub place: PlaceFrom,
+    pub shows_to: ShownTo,
+    /// Present for a verb that can make money leave.
+    pub money: Option<MoneyOut>,
+    /// Its effect outside the vault does no more when sent again under the same act's id
+    /// (step 3, 1.14 and GA-5).
+    // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
+    pub idempotent_outside: bool,
+    /// Its answer is not kept for a repeat of the same call (step 2, D2; #7603).
+    // CHOICE[C74]: a verb may say its answer is not kept for a repeat; a hook's end "could not start" stands apart from "failed".
+    pub answer_not_kept: bool,
+    /// The power a caller's Grant must name (a power is a verb's name: ARCH-0082 `#powers-title`).
+    pub power: Name,
+}
+
+impl VerbDecl {
+    /// A read that shows only to the caller, reaches no effect and no loss, at the call's place,
+    /// under a power of its own name.
+    pub fn read(name: Name, input: Name, output: Name) -> VerbDecl {
+        VerbDecl {
+            power: name.clone(),
+            name,
+            input,
+            output,
+            access: Access::Read,
+            effects: Vec::new(),
+            losses: Vec::new(),
+            place: PlaceFrom::Call,
+            shows_to: ShownTo::Caller,
+            money: None,
+            idempotent_outside: false,
+            answer_not_kept: false,
+        }
+    }
+    /// A write of the class and undo given, reaching the effects given, under a power of its own name.
+    pub fn write(name: Name, input: Name, output: Name, class: Name, undo: Undo, effects: &[Name]) -> VerbDecl {
+        VerbDecl { access: Access::Write { class, undo }, effects: effects.to_vec(), ..VerbDecl::read(name, input, output) }
+    }
+    pub fn is_write(&self) -> bool {
+        matches!(self.access, Access::Write { .. })
+    }
+    /// A write that names no way to be undone, or says it cannot be, holds on silence. A read is
+    /// never asked, so it never holds (DESIGN.md 3.7).
+    pub fn holds_on_silence(&self) -> bool {
+        match &self.access {
+            Access::Read => false,
+            Access::Write { undo, .. } => undo.holds_on_silence(),
+        }
+    }
+    pub fn can_make_money_leave(&self) -> bool {
+        self.losses.contains(&Loss::MoneyLeaving)
+    }
+}
+
+/// An effect a pack's verbs can reach, declared once by its owner. `guarded` names a row of the
+/// guarded acts bound to it (DESIGN.md 3.7: "the two that belong to a pack's verbs (signing; the
+/// protected ref) arrive with that pack").
+// TRIAL[pack-2]: DESIGN.md 4.2 does not list effects as a thing a pack declares; 3.7 needs a pack's guarded rows to arrive with it, so they are an item here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectDecl {
+    pub name: Name,
+    pub guarded: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 3: values for keys that exist
+// ---------------------------------------------------------------------------------------------
+
+/// A value a pack brings for a key that exists: "A pack installed while the vault runs brings
+/// values, not keys" (DESIGN.md 4.2 item 3). It lands as the pack's own default, under the
+/// pack-trust Grant when it is looser (ARCH-0093 1.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyValue {
+    pub key: Name,
+    pub value: Value,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item 5: hooks (ARCH-0080)
+// ---------------------------------------------------------------------------------------------
+
+/// Actor classes, the closed set of ARCH-0067 section 4 (ARCH-0080 "The selector").
+// TRIAL[pack-3]: Scope's ActorKind has no System and is no serde type; this closed set is Pack's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ActorClass {
+    Human,
+    Agent,
+    System,
+}
+
+/// Before or after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Before,
+    After,
+}
+
+/// The host's own moments that no verb causes (ARCH-0080 section 5, the six host verbs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum HostMoment {
+    TurnGenerate,
+    SessionOpen,
+    SessionClose,
+    Compact,
+    Wake,
+    BudgetHit,
+}
+
+/// Which verbs a hook binds to: a name, or every verb under a prefix (ARCH-0080's glob, cut to
+/// what a `Name` can spell).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerbPattern {
+    Exact(Name),
+    Under(Name),
+}
+
+impl VerbPattern {
+    pub fn matches(&self, verb: &Name) -> bool {
+        match self {
+            VerbPattern::Exact(n) => n == verb,
+            VerbPattern::Under(prefix) => verb.is_under(prefix),
+        }
+    }
+}
+
+/// The verbs a hook binds to, and, for a hook before the core's set verb, the keys it is bound to
+/// (step 2, D5: "A hook before the core's set verb may be bound to the pack's own keys").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct VerbSelector {
+    pub verbs: Vec<VerbPattern>,
+    pub keys: Vec<Name>,
+}
+
+/// Where a hook attaches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookAt {
+    Before(VerbSelector),
+    After(VerbSelector),
+    Host { moment: HostMoment, phase: Phase },
+}
+
+impl HookAt {
+    pub fn phase(&self) -> Phase {
+        match self {
+            HookAt::Before(_) => Phase::Before,
+            HookAt::After(_) => Phase::After,
+            HookAt::Host { phase, .. } => *phase,
+        }
+    }
+}
+
+/// The kinds of outcome a hook may return (DESIGN.md 4.2 item 5). There is no kind that grants:
+/// "A hook never grants".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OutcomeKind {
+    /// Before or after: go on.
+    Continue,
+    /// Before: rewrite the arguments, which are then checked and judged again.
+    Rewrite,
+    /// Before: do not run the verb; the caller gets the reason.
+    Skip,
+    /// Before: ask, through the one ask.
+    Ask,
+    /// Before or after: add a note for the model.
+    AddNote,
+    /// After: annotate the receipt.
+    Annotate,
+    /// After: redact what the caller sees. The vault keeps the real result.
+    Redact,
+    /// After: propose, through the Gate as a proposal.
+    Propose,
+    /// After: enqueue work for later.
+    Enqueue,
+}
+
+impl OutcomeKind {
+    /// True when the kind may be returned in this phase (DESIGN.md 4.2 item 5; ARCH-0080 "Outcomes":
+    /// AddBlock and Continue in both phases).
+    pub fn allowed_in(self, phase: Phase) -> bool {
+        use OutcomeKind::*;
+        match phase {
+            Phase::Before => matches!(self, Continue | Rewrite | Skip | Ask | AddNote),
+            Phase::After => matches!(self, Continue | AddNote | Annotate | Redact | Propose | Enqueue),
+        }
+    }
+}
+
+/// The declaration of one hook (ARCH-0080 "The selector").
+// TRIAL[pack-11]: ARCH-0080's `scope`, `budget_ms` and `blocking` are not here: a place is a vault's own id, a budget is a Setting, blocking is the owner's dial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookDecl {
+    pub name: Name,
+    pub at: HookAt,
+    /// The actor classes it fires for; empty: every class.
+    pub actors: Vec<ActorClass>,
+    /// Higher runs first; ties break on the content hash of the declaration.
+    pub priority: i32,
+    /// The outcome kinds it may return. The engine refuses any other kind.
+    pub outcomes: Vec<OutcomeKind>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Items 6 to 9
+// ---------------------------------------------------------------------------------------------
+
+/// A port a pack offers for others to fill (DESIGN.md 4.2 item 6). It is called with a context as
+/// narrow as a verb's; it is not a second way in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortDecl {
+    pub name: Name,
+    pub input: Name,
+    pub output: Name,
+}
+
+/// A role preset for the pack's own verbs: these powers of its own join the role's row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolePreset {
+    /// A role of the role table (`member`, `steward`, ...).
+    pub role: Name,
+    pub powers: Vec<Name>,
+}
+
+/// Item 7: purposes for fingerprints, the words a receipt of its verbs can end in, its error
+/// words, role presets for its own verbs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Words {
+    // TRIAL[pack-4]: `core_fingerprint::Purpose` holds a `&'static str` and has no serde form, so a stored declaration names its purposes as `Name`s.
+    pub purposes: Vec<Name>,
+    pub receipt_words: Vec<Name>,
+    pub error_words: Vec<Name>,
+    pub role_presets: Vec<RolePreset>,
+}
+
+/// Item 8, first half: the Grant the pack asks for itself, for work no person started (its jobs
+/// and hooks). Given at install or later, shown, revocable (DESIGN.md 4.3 item 13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GrantAsked {
+    pub powers: BTreeSet<Name>,
+}
+
+/// Item 8, second half: the pack-trust Grant under which its looser defaults may land: the
+/// setting classes it may change by default (ARCH-0093 1.7, SETTING-PACK-TRUST = A).
+// TRIAL[pack-5]: Setting's KeyDecl has no class, so the Gate cannot tell which keys a class names; the classes are held as names only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TrustAsked {
+    pub setting_classes: BTreeSet<Name>,
+}
+
+/// Item 9: a file (text for models, a skill). The core stores and hashes it and does not read it.
+/// The bytes are kept beside the rows under their hash; the declaration pins them by hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDecl {
+    /// A relative path inside the pack's folder (`skills/triage/SKILL.md`).
+    pub path: String,
+    pub hash: ContentHash,
+    pub len: u64,
+}
+
+impl FileDecl {
+    pub fn of(path: &str, bytes: &[u8]) -> FileDecl {
+        FileDecl { path: path.to_string(), hash: ContentHash::of(bytes), len: bytes.len() as u64 }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The body's form (DESIGN.md 4.6)
+// ---------------------------------------------------------------------------------------------
+
+/// The form a pack's body takes: one declaration, a body in one of four forms (DESIGN.md 4.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyForm {
+    /// No code: words and data, the pack as the docs define it.
+    None,
+    /// Sandboxed code that can only propose (ARCH-0080). Its code is rows in the vault, pinned here.
+    Sandboxed { code: ContentHash },
+    /// An organ, a process of its own (ARCH-0075): a pinned build the organ host starts.
+    Organ { build: ContentHash },
+    // OPEN[S1-Q3]: answer A built; under B this variant goes and a compiled pack's verbs become organs, the declaration unchanged.
+    /// Compiled code in a crate of its own that arrives with a build ([`crate::CompiledBody`]).
+    Compiled,
+}
+
+impl BodyForm {
+    /// "Code that is installed lands as a candidate" (DESIGN.md 4.3 item 17).
+    pub fn carries_code(&self) -> bool {
+        !matches!(self, BodyForm::None)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The declaration
+// ---------------------------------------------------------------------------------------------
+
+/// Everything a pack may declare, and nothing else (DESIGN.md 4.2; step 2, 5.2). A field that is
+/// not here cannot be declared. In particular there is no field that takes a verb out of a guarded
+/// effect or out of a receipt (DESIGN.md 4.4, A34), and no field that grants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declaration {
+    /// The pack's own name: every name it declares sits under it.
+    pub name: Name,
+    pub version: Version,
+    pub body: BodyForm,
+    /// Item 1 (D1).
+    pub kinds: Vec<KindDecl>,
+    /// Item 2 (D2).
+    pub verbs: Vec<VerbDecl>,
+    /// The effects its verbs reach that it declares itself (TRIAL[pack-2]).
+    pub effects: Vec<EffectDecl>,
+    /// Item 3 (D3), for a pack whose code arrives with a build.
+    pub keys: Vec<KeyDecl>,
+    /// Item 3, for a pack installed while the vault runs.
+    pub values: Vec<KeyValue>,
+    /// Item 4.
+    pub jobs: Vec<JobDecl>,
+    /// Item 5 (D5).
+    pub hooks: Vec<HookDecl>,
+    /// The kinds whose committed changes it hears, from a cursor the core keeps for it
+    /// (DESIGN.md 4.3 item 8: "an ordered feed of committed changes to the kinds it named").
+    // TRIAL[pack-13]: 4.3 item 8 relies on "the kinds it named" and 4.2 lists no item that names them; added here.
+    pub hears: Vec<Name>,
+    /// Item 6: the ports it offers, and the ports of others it fills (by name).
+    pub ports_offered: Vec<PortDecl>,
+    pub ports_filled: Vec<Name>,
+    /// Item 7.
+    pub words: Words,
+    /// Item 8.
+    pub grant_asked: GrantAsked,
+    pub trust_asked: TrustAsked,
+    /// Item 9.
+    pub files: Vec<FileDecl>,
+    /// D10: the shapes of the outside requests its verbs make with a secret, each with its class.
+    // CHOICE[C73]: D10 is pack data, Secret's own `RequestTable`; placing the key and stripping the answer stay the broker's.
+    pub requests: RequestTable,
+}
+
+impl Declaration {
+    /// An empty declaration of a pack of this name and version, with no body.
+    pub fn new(name: Name, version: Version) -> Declaration {
+        Declaration {
+            name,
+            version,
+            body: BodyForm::None,
+            kinds: Vec::new(),
+            verbs: Vec::new(),
+            effects: Vec::new(),
+            keys: Vec::new(),
+            values: Vec::new(),
+            jobs: Vec::new(),
+            hooks: Vec::new(),
+            hears: Vec::new(),
+            ports_offered: Vec::new(),
+            ports_filled: Vec::new(),
+            words: Words::default(),
+            grant_asked: GrantAsked::default(),
+            trust_asked: TrustAsked::default(),
+            files: Vec::new(),
+            requests: RequestTable::default(),
+        }
+    }
+
+    /// The same declaration with every list in one order, so that two declarations that say the
+    /// same thing encode to the same bytes. Lists are sorted by their name (a file by its path, a
+    /// request shape by host, method and path); lists inside the lower notions' types that are
+    /// sets are sorted too. A list a duplicate sits in keeps both copies: `validate` refuses it.
+    pub fn canonical(&self) -> Declaration {
+        let mut d = self.clone();
+        d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
+        for k in &mut d.kinds {
+            k.erased_with.sort();
+        }
+        d.verbs.sort_by(|a, b| a.name.cmp(&b.name));
+        for v in &mut d.verbs {
+            v.effects.sort();
+            v.losses.sort_by_key(|l| loss_rank(*l));
+        }
+        d.effects.sort_by(|a, b| a.name.cmp(&b.name));
+        d.keys.sort_by(|a, b| a.name.cmp(&b.name));
+        for k in &mut d.keys {
+            k.places.sort();
+            k.on_change.jobs_armed_again.sort();
+            k.on_change.waits_cleared.sort();
+        }
+        d.values.sort_by(|a, b| a.key.cmp(&b.key));
+        d.jobs.sort_by(|a, b| a.name.cmp(&b.name));
+        d.hooks.sort_by(|a, b| a.name.cmp(&b.name));
+        for h in &mut d.hooks {
+            h.actors.sort();
+            h.outcomes.sort();
+            if let HookAt::Before(s) | HookAt::After(s) = &mut h.at {
+                s.keys.sort();
+            }
+        }
+        d.hears.sort();
+        d.ports_offered.sort_by(|a, b| a.name.cmp(&b.name));
+        d.ports_filled.sort();
+        d.words.purposes.sort();
+        d.words.receipt_words.sort();
+        d.words.error_words.sort();
+        d.words.role_presets.sort_by(|a, b| a.role.cmp(&b.role));
+        for p in &mut d.words.role_presets {
+            p.powers.sort();
+        }
+        d.files.sort_by(|a, b| a.path.cmp(&b.path));
+        d.requests.shapes.sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
+        d
+    }
+
+    /// The canonical bytes: the format byte, then the postcard encoding of [`Self::canonical`].
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![DECLARATION_FORMAT];
+        out.extend(postcard::to_allocvec(&self.canonical()).expect("a declaration encodes: every field is plain data"));
+        out
+    }
+
+    /// The content hash: the plain hash of the canonical bytes.
+    pub fn content_hash(&self) -> ContentHash {
+        ContentHash::of(&self.encode())
+    }
+
+    pub fn pin(&self) -> Pin {
+        Pin { name: self.name.clone(), version: self.version, hash: self.content_hash() }
+    }
+
+    /// Reads canonical bytes back. Only bytes that are exactly the canonical encoding of what they
+    /// decode to are taken, so one declaration has one form and one hash.
+    pub fn decode(bytes: &[u8]) -> Result<Declaration, Refusal> {
+        let unreadable = |why: &str| Refusal::new(words::DECLARATION_UNREADABLE, why.to_string());
+        let (format, rest) = bytes.split_first().ok_or_else(|| unreadable("the declaration is empty"))?;
+        if *format != DECLARATION_FORMAT {
+            return Err(unreadable("the declaration is in a format this build does not read"));
+        }
+        let decl: Declaration = postcard::from_bytes(rest).map_err(|_| unreadable("the declaration does not decode"))?;
+        if decl.encode() != bytes {
+            return Err(unreadable("the bytes are not the declaration's canonical form"));
+        }
+        Ok(decl)
+    }
+
+    /// The effects its verbs reach, each once.
+    pub fn effects_reached(&self) -> BTreeSet<Name> {
+        self.verbs.iter().flat_map(|v| v.effects.iter().cloned()).collect()
+    }
+}
+
+/// A fixed order of the four losses, for the canonical form (Setting's `Loss` has no `Ord`).
+pub(crate) fn loss_rank(loss: Loss) -> u8 {
+    match loss {
+        Loss::DataWithNoCopy => 0,
+        Loss::MoneyLeaving => 1,
+        Loss::SecretLeaving => 2,
+        Loss::OwnerLockedOut => 3,
+    }
+}

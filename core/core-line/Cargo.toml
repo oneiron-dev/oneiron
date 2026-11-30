@@ -1,0 +1,21 @@
+[package]
+name = "core-line"
+description = "Notion 13, Line: how an amount that may leave is held before an effect, settled after it, and counted. Leans on Scope, Setting, Machine, Store."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-store = { workspace = true }
+core-setting = { workspace = true }
+core-machine = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# Tests only: a real public key for a machine record (not a lean of the notion).
+core-secret = { workspace = true }

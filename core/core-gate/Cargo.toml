@@ -1,0 +1,31 @@
+[package]
+name = "core-gate"
+description = "Notion 19, Gate: what ties an allowed effect to its proof in one commit. Leans on all above."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+core-memory = { workspace = true }
+core-people = { workspace = true }
+core-setting = { workspace = true }
+core-grant = { workspace = true }
+core-machine = { workspace = true }
+core-project = { workspace = true }
+core-line = { workspace = true }
+core-schedule = { workspace = true }
+core-replica = { workspace = true }
+core-run = { workspace = true }
+core-checkin = { workspace = true }
+core-pack = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

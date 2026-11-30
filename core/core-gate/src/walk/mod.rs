@@ -1,0 +1,23 @@
+//! The walk: end-to-end tests through `Gate::open`, `call`, `tick` and `receive`. Written by its own builder.
+//!
+//! One file per item of DESIGN.md's "What a bare node can do", each walking the item's sentences
+//! in order through the four entries only; `ga_across_entries.rs` walks GA-1 to GA-10 of step 3,
+//! 1.17 where one entry alone cannot show them. A sentence that passes is a passing test; one that
+//! does not is a test of its own, `#[ignore]`d with its diagnosis above it. The table of all of
+//! them is `crates/gate/NOTES-WALK.md`.
+
+mod bench;
+
+mod ga_across_entries;
+
+mod item_01_made_and_opened;
+mod item_02_people_and_grants;
+mod item_03_projects;
+mod item_04_machines;
+mod item_05_memory;
+mod item_06_judgement;
+mod item_07_secrets_and_money;
+mod item_08_settings_and_schedule;
+mod item_09_export_import;
+mod item_10_packs;
+mod test_pack;

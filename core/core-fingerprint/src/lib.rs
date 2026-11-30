@@ -1,0 +1,241 @@
+//! Notion 1: **Fingerprint** (DESIGN.md 3.18; step 2, 5.1 row 1; step 3, 1.18: no table).
+//!
+//! The one decision it hides: the versioned rule from bytes to id, the hash and the framing of
+//! its parts together. Nothing outside this crate starts a hash by hand.
+//!
+//! - The same parts under the same purpose give the same id on every machine.
+//! - A purpose is declared by whoever uses it (a notion or a pack). This crate keeps no list of
+//!   purposes; [`check_purposes_distinct`] is run when a build is put together (the Gate's `open`).
+//! - An id made under an old rule version stays valid: the version is part of the id's bytes.
+//! - A plain hash of a file's bytes ([`file_hash`]) stays a plain BLAKE3 hash that any outside tool
+//!   can repeat.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The version of the framing rule below. A new rule is added beside the old one, never in its place.
+pub const RULE_VERSION: u8 = 1;
+
+/// A purpose: what kind of thing an id names. Declared once by its owner, as a constant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Purpose(&'static str);
+
+impl Purpose {
+    /// Declares a purpose. Fails at compile time (in a `const`) when the text is empty, longer
+    /// than 64 bytes, or holds anything but `a-z`, `0-9`, `.`, `_`, `-`.
+    pub const fn new(text: &'static str) -> Purpose {
+        let b = text.as_bytes();
+        assert!(!b.is_empty() && b.len() <= 64, "a purpose is 1 to 64 bytes");
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            assert!(
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'.' || c == b'_' || c == b'-',
+                "a purpose holds only a-z, 0-9, '.', '_' and '-'"
+            );
+            i += 1;
+        }
+        Purpose(text)
+    }
+    pub const fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Debug for Purpose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Purpose({})", self.0)
+    }
+}
+
+/// An id: the rule version and 32 bytes. The universal id of the core.
+///
+/// A notion wraps it for its own things with [`typed_id!`]. A value that only *names* a thing of a
+/// notion further down the order holds the plain `Id` ("an id is not a lean", step 2, 4.1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Id {
+    rule: u8,
+    bytes: [u8; 32],
+}
+
+impl Id {
+    /// The id of `parts` under `purpose`, by the current rule.
+    ///
+    /// Framing (rule 1): `rule version (1 byte) | purpose length (u16 LE) | purpose | count of
+    /// parts (u32 LE) | for each part: length (u64 LE) | bytes`, hashed with BLAKE3.
+    /// Lengths are framed, so `["ab","c"]` and `["a","bc"]` never meet.
+    pub fn of(purpose: Purpose, parts: &[&[u8]]) -> Id {
+        let mut h = blake3::Hasher::new();
+        h.update(&[RULE_VERSION]);
+        h.update(&(purpose.0.len() as u16).to_le_bytes());
+        h.update(purpose.0.as_bytes());
+        h.update(&(parts.len() as u32).to_le_bytes());
+        for p in parts {
+            h.update(&(p.len() as u64).to_le_bytes());
+            h.update(p);
+        }
+        Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() }
+    }
+
+    /// An id read back from stored bytes (33 bytes: the rule version, then the hash).
+    pub fn from_stored(bytes: &[u8]) -> Option<Id> {
+        if bytes.len() != 33 || bytes[0] == 0 || bytes[0] > RULE_VERSION {
+            return None;
+        }
+        let mut b = [0u8; 32];
+        b.copy_from_slice(&bytes[1..]);
+        Some(Id { rule: bytes[0], bytes: b })
+    }
+
+    /// The stored form: 33 bytes, ordered the same way as the id.
+    pub fn to_stored(&self) -> [u8; 33] {
+        let mut out = [0u8; 33];
+        out[0] = self.rule;
+        out[1..].copy_from_slice(&self.bytes);
+        out
+    }
+
+    pub fn rule(&self) -> u8 {
+        self.rule
+    }
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+
+    /// Hex text of the full id (66 characters).
+    pub fn to_hex(&self) -> String {
+        let mut s = String::with_capacity(66);
+        for b in self.to_stored() {
+            s.push_str(&format!("{b:02x}"));
+        }
+        s
+    }
+
+    /// Short text for logs and receipts shown to people (the first 6 bytes of the hash).
+    pub fn short(&self) -> String {
+        self.bytes[..6].iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl fmt::Debug for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Id({})", self.short())
+    }
+}
+impl fmt::Display for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.short())
+    }
+}
+
+/// A plain BLAKE3 hash of bytes, with no framing: for a file's content, so that any outside tool
+/// can repeat it (DESIGN.md 3.18, N124).
+pub fn file_hash(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// A purpose that was declared twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurposeDeclaredTwice {
+    pub purpose: &'static str,
+    pub first_owner: String,
+    pub second_owner: String,
+}
+
+/// Checks that no purpose is declared by two owners. Run when a build is put together.
+/// `declared` is `(owner, purpose)`.
+pub fn check_purposes_distinct(declared: &[(&str, Purpose)]) -> Result<(), PurposeDeclaredTwice> {
+    let mut seen: std::collections::BTreeMap<&'static str, &str> = std::collections::BTreeMap::new();
+    for (owner, p) in declared {
+        if let Some(first) = seen.insert(p.0, owner) {
+            return Err(PurposeDeclaredTwice {
+                purpose: p.0,
+                first_owner: first.to_string(),
+                second_owner: owner.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Declares an id type of a notion: a newtype over [`Id`] with one purpose.
+///
+/// ```
+/// core_fingerprint::typed_id!(
+///     /// A thing of mine.
+///     pub ThingId, "example.thing"
+/// );
+/// let a = ThingId::of(&[b"x"]);
+/// assert_eq!(a, ThingId::of(&[b"x"]));
+/// assert_eq!(ThingId::PURPOSE.as_str(), "example.thing");
+/// ```
+#[macro_export]
+macro_rules! typed_id {
+    ($(#[$meta:meta])* $vis:vis $name:ident, $purpose:literal) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize)]
+        $vis struct $name(pub $crate::Id);
+        impl $name {
+            pub const PURPOSE: $crate::Purpose = $crate::Purpose::new($purpose);
+            /// The id of these parts under this type's purpose.
+            pub fn of(parts: &[&[u8]]) -> Self { $name($crate::Id::of(Self::PURPOSE, parts)) }
+            pub fn id(&self) -> $crate::Id { self.0 }
+        }
+        impl ::std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                write!(f, concat!(stringify!($name), "({})"), self.0.short())
+            }
+        }
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Display::fmt(&self.0, f)
+            }
+        }
+        impl From<$name> for $crate::Id { fn from(v: $name) -> $crate::Id { v.0 } }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P: Purpose = Purpose::new("test.thing");
+    const Q: Purpose = Purpose::new("test.other");
+
+    #[test]
+    fn same_parts_same_id() {
+        assert_eq!(Id::of(P, &[b"a", b"b"]), Id::of(P, &[b"a", b"b"]));
+    }
+
+    #[test]
+    fn framing_keeps_parts_apart() {
+        assert_ne!(Id::of(P, &[b"ab", b"c"]), Id::of(P, &[b"a", b"bc"]));
+        assert_ne!(Id::of(P, &[b"abc"]), Id::of(P, &[b"abc", b""]));
+    }
+
+    #[test]
+    fn purpose_separates() {
+        assert_ne!(Id::of(P, &[b"a"]), Id::of(Q, &[b"a"]));
+    }
+
+    #[test]
+    fn stored_form_round_trips_and_orders() {
+        let a = Id::of(P, &[b"a"]);
+        assert_eq!(Id::from_stored(&a.to_stored()), Some(a));
+        assert_eq!(Id::from_stored(&[0u8; 33]), None);
+        assert_eq!(Id::from_stored(&[1u8; 5]), None);
+    }
+
+    #[test]
+    fn a_purpose_declared_twice_is_refused() {
+        let err = check_purposes_distinct(&[("vault", P), ("mail", Q), ("gpu", P)]).unwrap_err();
+        assert_eq!(err.purpose, "test.thing");
+        assert_eq!((err.first_owner.as_str(), err.second_owner.as_str()), ("vault", "gpu"));
+        assert!(check_purposes_distinct(&[("vault", P), ("mail", Q)]).is_ok());
+    }
+
+    #[test]
+    fn file_hash_is_plain_blake3() {
+        assert_eq!(file_hash(b"abc"), *blake3::hash(b"abc").as_bytes());
+    }
+}

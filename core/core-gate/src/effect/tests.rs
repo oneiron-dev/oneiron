@@ -1,0 +1,781 @@
+//! Tests of the outside effect, over `Store::open_in_memory()`, a Gate made by hand and a port a
+//! test scripts. Every test counts the port's sends: none ends with two sends of an act whose verb
+//! is not idempotent.
+
+use super::rows::{KIND_SEND_WORK, read_intent};
+use super::step::SEND_LEASE_MS;
+use super::*;
+use crate::commit;
+use crate::folded::Folded;
+use crate::types::{CommitPlan, Ports, ReceiptEnd};
+use crate::verbs::VerbTable;
+use core_checkin::{AskState, ProofKind, Reply, SettledBy, Settlement, classes};
+use core_fingerprint::Purpose;
+use core_grant::{Holder, HolderKind};
+use core_line::{Cap, HeldFor, HoldAnswer, HoldId, HoldRequest, HoldState, LineSpec, ThisMachine, Unit, UnitClass};
+use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
+use core_pack::{BodyForm, Declaration, EffectDecl, PortDecl, Tables, VerbDecl, Version};
+use core_people::PersonId;
+use core_run::{Started, StartedUnder, TryState, WorkKind};
+use core_scope::route::Route;
+use core_scope::{Moment, Place, level};
+use core_secret::broker::{Binding, Destination, Placement};
+use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, TABLE_CUSTODY};
+use core_secret::{Keystore, SecretValue};
+use core_store::{Draft, Expected, RowKey, Store};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+const P: Purpose = Purpose::new("test.g7_effect");
+const MAIL: Name = Name::new("mail");
+const MAIL_SEND: Name = Name::new("mail.send");
+const MAIL_SEND_IDEMPOTENT: Name = Name::new("mail.send_idempotent");
+const SMTP: Name = Name::new("mail.smtp");
+/// A made-up value for the tests: never a real key.
+const FAKE_KEY: &str = "sk-trialfake-0123456789abcdefABCDEF";
+
+fn id(text: &str) -> Id {
+    Id::of(P, &[text.as_bytes()])
+}
+fn place() -> Place {
+    Place::whole_world(id("world"))
+}
+fn person(text: &str) -> Holder {
+    Holder { kind: HolderKind::Person, id: id(text) }
+}
+fn owner() -> PersonId {
+    PersonId(id("owner"))
+}
+fn times(at: u64) -> Times {
+    Times { recording: Moment(at), authority: Moment(at) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scripted port
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Script {
+    sends: Mutex<Vec<(Id, Vec<u8>)>>,
+    send_answers: Mutex<VecDeque<SendOutcome>>,
+    look_ups: Mutex<Vec<Id>>,
+    look_up_answers: Mutex<VecDeque<LookUp>>,
+    /// Answer every send with the header the broker placed, as a careless far side would.
+    echo_header: bool,
+}
+
+impl Script {
+    fn new() -> Arc<Script> {
+        Arc::new(Script::default())
+    }
+    fn echoing() -> Arc<Script> {
+        Arc::new(Script { echo_header: true, ..Script::default() })
+    }
+    fn on_send(self: &Arc<Self>, answers: Vec<SendOutcome>) -> Arc<Self> {
+        self.send_answers.lock().expect("the script's lock").extend(answers);
+        self.clone()
+    }
+    fn on_look_up(self: &Arc<Self>, answers: Vec<LookUp>) -> Arc<Self> {
+        self.look_up_answers.lock().expect("the script's lock").extend(answers);
+        self.clone()
+    }
+    fn sends_under(&self, act: Id) -> usize {
+        self.sends.lock().expect("the script's lock").iter().filter(|(a, _)| *a == act).count()
+    }
+    fn sends(&self) -> usize {
+        self.sends.lock().expect("the script's lock").len()
+    }
+    fn look_ups(&self) -> usize {
+        self.look_ups.lock().expect("the script's lock").len()
+    }
+    fn last_wire(&self) -> WireRequest {
+        let sends = self.sends.lock().expect("the script's lock");
+        WireRequest::read(&sends.last().expect("a send was made").1).expect("the port is handed a wire request")
+    }
+}
+
+struct ScriptedPort(Arc<Script>);
+
+impl OutsidePort for ScriptedPort {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
+        if self.0.echo_header {
+            let wire = WireRequest::read(request).expect("a wire request");
+            let mut answer = b"accepted with ".to_vec();
+            answer.extend(wire.header.map(|(_, v)| v).unwrap_or_default());
+            return SendOutcome::Sent { answer };
+        }
+        self.0.send_answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 42".to_vec() })
+    }
+    fn look_up(&self, act: Id) -> LookUp {
+        self.0.look_ups.lock().expect("the script's lock").push(act);
+        self.0.look_up_answers.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Gate made by hand
+// ---------------------------------------------------------------------------------------------
+
+fn tables() -> Tables {
+    let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
+    core.body = BodyForm::Compiled;
+    core.kinds = crate::kinds::kinds();
+    let mut mail = Declaration::new(MAIL, Version::new(1, 0, 0));
+    mail.body = BodyForm::Compiled;
+    let effect = Name::new("mail.message_sent");
+    mail.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    let verb = |name: Name| {
+        VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack::Undo::OneWay, &[effect.clone()])
+    };
+    let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
+    idempotent.idempotent_outside = true;
+    mail.verbs = vec![verb(MAIL_SEND), idempotent];
+    mail.ports_offered = vec![PortDecl { name: SMTP, input: Name::new("mail.message"), output: Name::new("mail.sent") }];
+    core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
+}
+
+fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
+    let (store, handle) = Store::open_in_memory();
+    let mut ports = Ports::default();
+    if let Some(s) = script {
+        ports.outside.insert(SMTP, Arc::new(ScriptedPort(s.clone())));
+    }
+    let mut g = Gate::from_parts(
+        store,
+        handle,
+        Keystore::in_memory(),
+        Folded::empty(),
+        Arc::new(tables()),
+        Arc::new(VerbTable::default()),
+        id("machine"),
+        core_replica::CopyState { storage: id("copy"), joined },
+        ports,
+    );
+    g.boot = id("boot now");
+    // This machine is in the vault and its home, so that it is a line's issuer.
+    let key = g.keystore.generate();
+    let record = MachineRecord {
+        id: MachineId(g.machine),
+        key: g.keystore.public(&key).expect("a key just made is kept"),
+        class: MachineClass::Yours,
+        residence: Residence(6),
+        standing: MachineStanding::In,
+    };
+    g.folded.machine.admit(record);
+    g.folded.machine.set_home(MachineId(g.machine));
+    g.folded.values.owners = vec![owner()];
+    g
+}
+
+fn gate(script: &Arc<Script>) -> Gate {
+    gate_with(Some(script), true)
+}
+
+fn header(call: &str, verb: Name, origin: Origin) -> ActHeader {
+    ActHeader { call: CallId(id(call)), verb, actor: person("ada"), for_whom: person("ada"), place: place(), under: Vec::new(), origin }
+}
+
+fn frame(payload: &[u8]) -> Vec<u8> {
+    RequestFrame { destination: "smtp.example".into(), method: "POST".into(), path: "/send".into(), secret: None, payload: payload.to_vec() }
+        .encode()
+}
+
+fn request(payload: &[u8]) -> OutsideRequest {
+    OutsideRequest { port: SMTP, request: frame(payload) }
+}
+
+/// The act's own commit with its intents (end "intent written"), as `call` makes it.
+fn journal_act(g: &mut Gate, h: &ActHeader, requests: &[OutsideRequest], hold: Option<HoldId>, facts: &JournalFacts, at: u64) -> Receipt {
+    let view = g.store.snapshot();
+    let batch = journal_with(&view, h, requests, hold, facts, times(at)).expect("the intents journal");
+    let plan = CommitPlan {
+        header: h.clone(),
+        end: ReceiptEnd::IntentWritten,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_call_at(g, plan, times(at), id("request digest")).expect("the act's commit lands").receipt
+}
+
+/// A commit of rows a test sets up (a line, a hold, a custody record, an ask, a crashed try).
+fn commit_rows(g: &mut Gate, batch: Batch, at: u64) -> Receipt {
+    let plan = CommitPlan {
+        header: header("set up", Name::new("test.set_up"), Origin::Host),
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_at(g, plan, times(at)).expect("the set-up rows land").receipt
+}
+
+/// A line this machine issues and the act's one hold on it (LN-6), each in a commit of its own.
+fn hold_for(g: &mut Gate, call: &str) -> HoldId {
+    let unit = Unit::new(UnitClass::Cash, Name::new("usd"));
+    let spec = LineSpec { payer: id("payer"), unit: unit.clone(), place: place(), issuer: None };
+    let here = ThisMachine { machine: MachineId(g.machine), machines: &g.folded.machine };
+    let (line, batch) = core_line::open_line(&g.store.snapshot(), &here, &spec, id(&format!("{call} line"))).expect("a line opens");
+    commit_rows(g, batch, 10);
+    let here = ThisMachine { machine: MachineId(g.machine), machines: &g.folded.machine };
+    let ask = HoldRequest { line, amount: 500, unit, held_for: HeldFor::Act(id(call)) };
+    let HoldAnswer::Held { batch, hold } = core_line::hold(&g.store.snapshot(), &here, &ask, Cap::AtMost(10_000), None).expect("a hold") else {
+        panic!("this machine is the issuer, so the hold is written here")
+    };
+    commit_rows(g, batch, 11);
+    hold.hold
+}
+
+fn hold_state(g: &Gate, hold: &HoldId) -> HoldState {
+    core_line::read_hold(&g.store.snapshot(), hold).expect("the hold is stored").state
+}
+
+fn intent(g: &Gate, key: IntentKey) -> IntentRow {
+    read_intent(&g.store.snapshot(), &key).expect("the intent reads").expect("the intent is stored")
+}
+
+fn key(call: &str, number: u16) -> IntentKey {
+    IntentKey { call: CallId(id(call)), number }
+}
+
+fn tick(g: &mut Gate, at: u64) -> EffectReport {
+    work_report(g, times(at))
+}
+
+/// A try of the intent's work, claimed and started by a worker of an EARLIER boot of this
+/// machine, with its "started" entry journalled; then the process "crashed".
+fn crash_after_start(g: &mut Gate, k: IntentKey, at: u64) {
+    let here = core_run::Here { machine: MachineId(g.machine), copy: g.copy, now: Moment(at) };
+    let old = core_run::Holder::worker(MachineId(g.machine), id("old worker"), id("old boot"));
+    let row = intent(g, k);
+    let new = core_run::NewWork {
+        work: k.work(),
+        kind: WorkKind::new(KIND_SEND_WORK),
+        place: place(),
+        paid: row.hold.is_some(),
+        named: [MachineId(g.machine)].into_iter().collect(),
+        root: None,
+        started_under: StartedUnder { act: k.call.0, grant: None },
+        parent: None,
+    };
+    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, SEND_LEASE_MS).expect("the work enqueues");
+    commit_rows(g, batch, at);
+    let hold = row.hold.and_then(|h| core_line::read_hold(&g.store.snapshot(), &h));
+    let batch = core_run::claim(&g.store.snapshot(), &here, try_id, old, SEND_LEASE_MS, hold.as_ref()).expect("the old boot claims");
+    commit_rows(g, batch, at);
+    let view = g.store.snapshot();
+    let tr = core_run::read_try(&view, try_id).expect("the try");
+    let Started::Running(batch) = core_run::start(&view, &here, tr.reference(), &old, true, hold.as_ref()).expect("it starts") else {
+        panic!("the Grant is live")
+    };
+    commit_rows(g, batch, at);
+}
+
+/// The owner's answer to an ask, as Check-in's `answer` would leave it, with its marker.
+fn answer_ask(g: &mut Gate, ask: AskId, reply: Reply, at: u64) {
+    let view = g.store.snapshot();
+    let (mut row, stored) = core_checkin::read_ask(&view, ask).expect("the ask");
+    row.state = AskState::Answered;
+    row.settlement = Some(Settlement {
+        reply,
+        by: vec![owner()],
+        proof: Some(ProofKind::ConfirmByHand),
+        how: SettledBy::Answer,
+        effect: row.act.effect,
+        at: Moment(at),
+    });
+    let k = core_checkin::ask_key(ask);
+    let batch = Batch::new()
+        .expect(k.clone(), Expected::Version(stored.version()))
+        .put(Draft::of(k, core_checkin::KIND_ASK, row.act.place, &row))
+        .owe(core_checkin::WORK_SETTLED, ask.0.to_stored().to_vec());
+    commit_rows(g, batch, at);
+}
+
+fn asks(g: &Gate) -> usize {
+    g.store.snapshot().scan(&core_checkin::TABLE_ASK, &[]).len()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn outcome_receipts(report: &EffectReport) -> Vec<&Receipt> {
+    report.receipts.iter().filter(|r| r.end == ReceiptEnd::OutcomeRecorded).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bind and journal
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_1_the_intents_of_one_act_land_with_the_acts_own_commit_or_not_at_all() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    let h = header("act", MAIL_SEND, Origin::Host);
+    let receipt = journal_act(&mut g, &h, &[request(b"one"), request(b"two")], Some(hold), &JournalFacts::default(), 100);
+    let view = g.store.snapshot();
+    for n in 0..2 {
+        let stored = view.get(&key("act", n).row_key()).expect("the intent is stored");
+        assert_eq!(stored.stamp.basis, receipt.id.0, "the intent is written by the act's own commit");
+        let row: IntentRow = stored.read().expect("it reads");
+        assert_eq!(row.state, IntentState::IntentWritten);
+        assert_eq!(row.hold, Some(hold), "both requests carry the act's one hold (LN-6)");
+        assert_eq!((row.verb.clone(), row.actor, row.for_whom, row.place, row.port.clone()), (MAIL_SEND, person("ada"), person("ada"), place(), SMTP));
+        assert_eq!(row.work, key("act", n).work());
+    }
+    assert_eq!(view.markers(&crate::kinds::WORK_INTENT_OPEN).len(), 2, "one marker per intent");
+    // The same act journalled again lands nothing: its intents are expected absent (GA-6).
+    let again = journal_with(&view, &h, &[request(b"one")], None, &JournalFacts::default(), times(101)).expect("a batch");
+    let plan = CommitPlan { header: h, end: ReceiptEnd::IntentWritten, word: None, batch: again, arrived: Vec::new(), acts: Vec::new(), clear: Vec::new(), keep_answer: None };
+    assert_eq!(commit::commit_at(&mut g, plan, times(101)).unwrap_err().word, crate::words::STALE);
+    assert!(journal_with(&view, &header("empty", MAIL_SEND, Origin::Host), &[], None, &JournalFacts::default(), times(1)).is_err());
+    assert_eq!(script.sends(), 0, "nothing leaves at the bind");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Send and record the outcome
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    let report = tick(&mut g, 1_000);
+    assert_eq!(script.sends_under(id("act")), 1, "sent once, under the act's id");
+    let outcome = outcome_receipts(&report);
+    assert_eq!(outcome.len(), 1);
+    let receipt = outcome[0];
+    let view = g.store.snapshot();
+    let row = view.get(&key("act", 0).row_key()).expect("the intent");
+    assert_eq!(row.stamp.basis, receipt.id.0, "the outcome is written by the receipt's commit");
+    assert_eq!(row.read::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    let tr_key = core_run::try_key(core_run::read_work(&view, key("act", 0).work()).expect("the work").latest().expect("a try").id);
+    assert_eq!(view.get(&tr_key).expect("the try").stamp.basis, receipt.id.0, "the try is closed in the same commit");
+    assert_eq!(view.get(&core_line::hold_key(&hold)).expect("the hold").stamp.basis, receipt.id.0, "the hold is settled in it");
+    assert!(view.markers(&crate::kinds::WORK_INTENT_OPEN).is_empty(), "the marker is cleared");
+    let seq_of = |k: &RowKey| g.store.feed_since(0).into_iter().filter(|e| &e.key == k).map(|e| e.seq).max();
+    assert_eq!(seq_of(&key("act", 0).row_key()), seq_of(&crate::commit::receipt_key(&receipt.id)), "one commit number");
+    // "Started" was journalled in a commit BEFORE the send, on its own.
+    let started = report.receipts.iter().filter(|r| r.end == ReceiptEnd::IntentWritten).count();
+    assert_eq!(started, 1, "the work, its try claimed and started, and the intent: one commit before the send (Run's enqueue_and_start)");
+    assert!(tick(&mut g, 2_000).receipts.is_empty(), "a closed intent is not worked again");
+    assert_eq!(script.sends(), 1);
+}
+
+#[test]
+fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    // The seam's own `journal` (no facts: the flag is read from the tables at the first move).
+    let h = header("act", MAIL_SEND, Origin::Host);
+    let batch = journal(&g.store.snapshot(), &h, &[request(b"hello")], None, times(100)).expect("the intents journal");
+    let plan = CommitPlan { header: h, end: ReceiptEnd::IntentWritten, word: None, batch, arrived: Vec::new(), acts: Vec::new(), clear: Vec::new(), keep_answer: None };
+    commit::commit_call_at(&mut g, plan, times(100), id("request digest")).expect("the act's commit lands");
+    let receipts = work(&mut g, times(1_000));
+    assert_eq!(receipts.last().map(|r| r.end), Some(ReceiptEnd::OutcomeRecorded));
+    assert_eq!(intent(&g, key("act", 0)).idempotent_outside, Some(false), "frozen before the first send");
+    let kept = commit::find_call(&g.store.snapshot(), &CallId(id("act"))).expect("the key of the call");
+    assert_eq!(kept.end, ReceiptEnd::OutcomeRecorded);
+    let answer: Vec<(u16, IntentOutcome)> = postcard::from_bytes(&kept.answer.expect("an answer is kept")).expect("it reads");
+    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: b"queued as 42".to_vec() })]);
+    assert_eq!(script.sends(), 1);
+}
+
+#[test]
+fn ln_3_a_sent_request_settles_its_hold_once() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let view = g.store.snapshot();
+    let row = core_line::read_hold_row(&view, &hold).expect("the hold");
+    assert_eq!((row.stage, row.charged), (core_line::HoldStage::Spent, 500), "no cost reported pays the whole hold");
+    tick(&mut g, 2_000);
+    assert_eq!(core_line::read_hold_row(&g.store.snapshot(), &hold).expect("the hold"), row, "settled once");
+    assert_eq!(script.sends(), 1);
+}
+
+#[test]
+fn ln_4_a_failed_send_gives_the_hold_back() {
+    let script = Script::new().on_send(vec![SendOutcome::Failed { why: "mailbox full".into() }]);
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+    let row = core_line::read_hold_row(&g.store.snapshot(), &hold).expect("the hold");
+    assert_eq!(row.given_back, Some(core_line::NotHappened::SurelyNotSent));
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { before_send: false, .. })));
+    assert_eq!(script.sends(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unknown: look it up; send again only what is idempotent; else ask once
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_5_an_unknown_send_that_cannot_be_told_is_not_sent_again_and_the_owner_is_asked_once() {
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::CannotTell]);
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    let first = tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "looked up by its id before anything else");
+    let row = intent(&g, key("act", 0));
+    assert_eq!(row.state, IntentState::Unknown);
+    let asked = row.ask.expect("an ask is open");
+    assert!(first.receipts.iter().any(|r| r.end == ReceiptEnd::Held), "the act waits for the ask");
+    assert_eq!(asks(&g), 1);
+    let (ask, _) = core_checkin::read_ask(&g.store.snapshot(), asked.ask).expect("the ask");
+    assert_eq!(ask.rungs[0].people, vec![owner()], "the owner is asked");
+    assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: unknown is never given back");
+    for at in [2_000, 3_000] {
+        let later = tick(&mut g, at);
+        assert!(later.receipts.is_empty() && later.waiting == vec![key("act", 0)]);
+    }
+    assert_eq!((script.sends(), script.look_ups(), asks(&g)), (1, 1, 1), "no second send, no second look-up, no second ask");
+}
+
+#[test]
+fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
+    let script = Script::new().on_send(vec![SendOutcome::Unknown, SendOutcome::Sent { answer: b"queued".to_vec() }]);
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND_IDEMPOTENT, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "looked up first; one send in one tick");
+    assert_eq!(intent(&g, key("act", 0)).state, IntentState::IntentWritten, "it may be sent again");
+    assert_eq!(asks(&g), 0, "an idempotent verb asks nobody");
+    tick(&mut g, 2_000);
+    assert_eq!(script.sends_under(id("act")), 2, "sent again under the same act's id");
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued".to_vec() }));
+    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
+    assert_eq!(intent(&g, key("act", 0)).tries, 2);
+}
+
+#[test]
+fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: b"found 42".to_vec() }]);
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"found 42".to_vec() }));
+    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
+    tick(&mut g, 2_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A crash after the intent (GA-9)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_9_an_intent_found_after_a_crash_is_unknown_and_never_sent_by_itself() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (0, 1), "not sent: looked up by its id");
+    let view = g.store.snapshot();
+    let work = core_run::read_work(&view, key("act", 0).work()).expect("the work");
+    assert_eq!(work.latest().expect("the try").state, TryState::Unconfirmed, "RN-9: a started try of an earlier boot is unconfirmed");
+    assert_eq!(intent(&g, key("act", 0)).state, IntentState::Unknown);
+    assert_eq!(hold_state(&g, &hold), HoldState::Held);
+    tick(&mut g, 2_000);
+    assert_eq!((script.sends(), script.look_ups(), asks(&g)), (0, 1, 1), "asked once, and still never sent");
+}
+
+#[test]
+fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
+    let script = Script::new().on_look_up(vec![LookUp::NotThere]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "not there: intent written, and sent");
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    let work = core_run::read_work(&g.store.snapshot(), key("act", 0).work()).expect("the work");
+    assert_eq!(work.tries(), 2, "the crashed try closed by the check, a next try for the send");
+}
+
+#[test]
+fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
+    let early = settle_unknown(&mut g, key("act", 0), true, times(1_100)).unwrap_err();
+    assert_eq!(early.word, words::ASK_NOT_SETTLED);
+    // The owner answers a day later: the executor's lease ran out meanwhile.
+    let day = 86_400_000;
+    answer_ask(&mut g, asked.ask, Reply::ApproveOnce, day);
+    let receipt = route_settled(&mut g, asked.ask, times(day + 100)).expect("the ask is an intent's").expect("settled");
+    assert_eq!(receipt.end, ReceiptEnd::IntentWritten);
+    let view = g.store.snapshot();
+    assert_eq!(core_checkin::read_ask(&view, asked.ask).expect("the ask").0.state, AskState::Spent, "the go is spent once");
+    assert!(view.markers(&core_checkin::WORK_SETTLED).is_empty(), "the settled marker is cleared");
+    let latest = core_run::read_work(&view, key("act", 0).work()).expect("the work").latest().cloned().expect("a try");
+    assert_eq!(latest.state, TryState::WrittenOff, "RN-4: the owner's word writes the unconfirmed try off");
+    assert_eq!(script.sends(), 0, "nothing is sent by the answer itself");
+    tick(&mut g, day + 1_000);
+    assert_eq!(script.sends_under(id("act")), 1, "sent once, under the act's id");
+    assert_eq!(intent(&g, key("act", 0)).state, IntentState::Closed);
+    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
+    let work = core_run::read_work(&g.store.snapshot(), key("act", 0).work()).expect("the work");
+    assert_eq!(work.executor().map(|e| e.fence), Some(2), "taken again under the next fence before the send");
+}
+
+#[test]
+fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
+    answer_ask(&mut g, asked.ask, Reply::Deny, 1_200);
+    assert_eq!(settle_unknown(&mut g, key("act", 0), true, times(1_250)).unwrap_err().word, words::ASK_SETTLED_OTHERWISE);
+    let receipt = route_settled(&mut g, asked.ask, times(1_300)).expect("the ask is an intent's").expect("settled");
+    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::OutcomeRecorded, Some(words::SEND_NOT_CONFIRMED)));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed));
+    assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never zero and never given back");
+    assert!(g.store.snapshot().markers(&crate::kinds::WORK_INTENT_OPEN).is_empty());
+    assert!(tick(&mut g, 2_000).receipts.is_empty());
+    assert_eq!(script.sends(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The copy, the fence, the port
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_10_on_a_copy_that_has_not_joined_nothing_is_sent() {
+    let script = Script::new();
+    let mut g = gate_with(Some(&script), false);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let report = tick(&mut g, 1_000);
+    assert_eq!(report.refused[0].word, crate::words::COPY_NOT_JOINED);
+    assert!(report.receipts.is_empty(), "no try is made either");
+    assert!(core_run::read_work(&g.store.snapshot(), key("act", 0).work()).is_none());
+    assert_eq!((script.sends(), script.look_ups()), (0, 0));
+}
+
+#[test]
+fn rn_13_an_intent_whose_work_another_machine_executes_is_not_sent_here() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let other = MachineId(id("other machine"));
+    let there = core_run::Here { machine: other, copy: g.copy, now: Moment(200) };
+    let new = core_run::NewWork {
+        work: key("act", 0).work(),
+        kind: WorkKind::new(KIND_SEND_WORK),
+        place: place(),
+        paid: false,
+        named: [MachineId(g.machine), other].into_iter().collect(),
+        root: None,
+        started_under: StartedUnder { act: id("act"), grant: None },
+        parent: None,
+    };
+    let (_, batch) = core_run::enqueue(&g.store.snapshot(), &there, new, SEND_LEASE_MS).expect("the other machine names itself");
+    commit_rows(&mut g, batch, 200);
+    let report = tick(&mut g, 1_000);
+    assert_eq!(report.fenced, vec![key("act", 0)]);
+    assert_eq!(script.sends(), 0);
+}
+
+#[test]
+fn a_port_not_filled_here_is_reported_once_and_the_intent_is_left_as_it_is() {
+    let mut g = gate_with(None, true);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let first = tick(&mut g, 1_000);
+    assert_eq!(first.receipts.len(), 1);
+    assert_eq!(first.receipts[0].word, Some(crate::words::NOT_AVAILABLE_HERE));
+    let second = tick(&mut g, 2_000);
+    assert!(second.receipts.is_empty() && second.not_here == vec![key("act", 0)]);
+    assert_eq!(intent(&g, key("act", 0)).state, IntentState::IntentWritten);
+}
+
+#[test]
+fn a_route_that_may_not_carry_a_row_the_act_was_served_refuses_before_the_send() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    let served = CarriedRow { row: id("a private row"), place: place(), written: Moment(1), level: level::PRIVATE };
+    let carried = Carried { route: Route::new(Name::new("route.provider"), Place::whole_world(id("another world")), level::PUBLIC), rows: vec![served] };
+    let facts = JournalFacts { idempotent_outside: Some(false), carried: Some(carried) };
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &facts, 100);
+    tick(&mut g, 1_000);
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { before_send: true, .. })));
+    let row = core_line::read_hold_row(&g.store.snapshot(), &hold).expect("the hold");
+    assert_eq!(row.given_back, Some(core_line::NotHappened::RefusedBeforeSent));
+    assert_eq!(script.sends(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Secrets
+// ---------------------------------------------------------------------------------------------
+
+fn binding(account: &str) -> Binding {
+    Binding { account: id(account), destination: Destination { host: "smtp.example".into(), subdomains: false }, purpose: MAIL_SEND }
+}
+
+/// A value put into custody, its record written as a row (the core's `secret.put` would).
+fn kept_secret(g: &mut Gate) -> core_secret::SecretId {
+    let ask = PutAsk { place: place(), bindings: vec![binding("account")], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(5) };
+    let kept = core_secret::custody::put(&mut g.keystore, SecretValue::from_text(FAKE_KEY), ask).expect("the value is kept");
+    let k = RowKey::by_id(TABLE_CUSTODY, kept.record.id.0);
+    let batch = Batch::new().expect(k.clone(), Expected::Absent).put(Draft::of(k, KIND_CUSTODY_RECORD, place(), &kept.record));
+    commit_rows(g, batch, 6);
+    kept.record.id
+}
+
+fn request_with_secret(secret: core_secret::SecretId, account: &str) -> OutsideRequest {
+    let frame = RequestFrame {
+        destination: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        secret: Some(SecretUse { secret, binding: binding(account) }),
+        payload: b"hello".to_vec(),
+    };
+    OutsideRequest { port: SMTP, request: frame.encode() }
+}
+
+#[test]
+fn a_secret_is_placed_only_at_the_send_and_stripped_from_the_answer_before_it_is_written() {
+    let script = Script::echoing();
+    let mut g = gate(&script);
+    let secret = kept_secret(&mut g);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request_with_secret(secret, "account")], None, &JournalFacts::default(), 100);
+    let stored = g.store.snapshot().get(&key("act", 0).row_key()).expect("the intent");
+    assert!(!contains(&stored.body, FAKE_KEY.as_bytes()), "the intent holds the handle, never the value");
+    tick(&mut g, 1_000);
+    let wire = script.last_wire();
+    let (name, value) = wire.header.expect("the broker placed the value");
+    assert_eq!(name, "authorization");
+    assert!(value == [b"Bearer ".as_slice(), FAKE_KEY.as_bytes()].concat(), "the port got the value in the header");
+    let row = intent(&g, key("act", 0));
+    let Some(IntentOutcome::Sent { answer }) = &row.outcome else { panic!("sent") };
+    assert!(!contains(answer, FAKE_KEY.as_bytes()), "the answer is stripped of the value");
+    assert!(matches!(row.used, Some(core_secret::custody::CustodyReceipt::Used { .. })), "the use has its receipt");
+    let view = g.store.snapshot();
+    for (k, r) in view.raw_rows() {
+        assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the value: {}", k.table);
+    }
+    assert_eq!(script.sends(), 1);
+}
+
+#[test]
+fn a_secret_named_under_a_binding_that_is_not_the_values_is_refused_before_the_send() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let secret = kept_secret(&mut g);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request_with_secret(secret, "another account")], Some(hold), &JournalFacts::default(), 100);
+    let report = tick(&mut g, 1_000);
+    assert_eq!(report.refused[0].word, core_secret::words::BINDING_NOT_ON_RECORD);
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { before_send: true, .. })));
+    assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+    assert!(core_run::read_work(&g.store.snapshot(), key("act", 0).work()).is_none(), "no try was made for it");
+    assert_eq!(script.sends(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bound answer; two requests of one act
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_9_the_answer_of_a_held_act_is_bound_before_the_effect_and_spent_after_it() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let held = crate::types::HeldId(id("held act"));
+    let act = core_checkin::Act {
+        held_act: held.0,
+        effect: id("the exact effect"),
+        class: classes::OUTBOUND_SEND,
+        reaches: Default::default(),
+        undo: core_checkin::Undo::OneWayOnceSent,
+        reach: core_grant::Reach::At(place()),
+        place: place(),
+        reads_only: false,
+        own_data: None,
+        owner_own: None,
+        statutory_request: false,
+    };
+    let plan = core_checkin::AskPlan {
+        to: core_checkin::AskTo::Ladder,
+        proof: core_checkin::ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
+        silence: core_checkin::Silence::Hold,
+        mode: core_checkin::Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    };
+    let asker = core_checkin::Asker {
+        person: PersonId(id("ada")),
+        kind: core_people::PersonKind::Agent,
+        lineage: Default::default(),
+        run: None,
+        fork: None,
+        pack: None,
+        slot: None,
+        longer_wait_ms: None,
+        cutoff: None,
+    };
+    let ladder = core_checkin::Ladder { rungs: vec![core_checkin::Rung { kind: core_checkin::RungKind::Owners, people: vec![owner()], waits_ms: None }], skipped: Vec::new() };
+    let here = core_checkin::Here { machine: g.machine, copy: g.copy.storage, now: Moment(50) };
+    let (ask, batch) = core_checkin::open(&g.store.snapshot(), &plan, &act, &asker, ladder, &here).expect("the ask opens");
+    commit_rows(&mut g, batch, 50);
+    answer_ask(&mut g, ask.id, Reply::ApproveOnce, 60);
+
+    let journalled = journal_act(&mut g, &header("act", MAIL_SEND, Origin::HeldResume(held)), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let view = g.store.snapshot();
+    let (bound, stored) = core_checkin::read_ask(&view, ask.id).expect("the ask");
+    assert_eq!((bound.state, bound.bound_to), (AskState::Bound, Some(held.0)), "bound to this one act BEFORE the effect");
+    assert_eq!(stored.stamp.basis, journalled.id.0, "in the act's own commit, with its intent");
+    assert_eq!(intent(&g, key("act", 0)).answer_bound.map(|a| a.ask), Some(ask.id));
+    let report = tick(&mut g, 1_000);
+    let outcome = outcome_receipts(&report)[0];
+    let view = g.store.snapshot();
+    let (spent, stored) = core_checkin::read_ask(&view, ask.id).expect("the ask");
+    assert_eq!(spent.state, AskState::Spent, "spent AFTER the effect");
+    assert_eq!(stored.stamp.basis, outcome.id.0, "in the commit of the outcome");
+    assert_eq!(script.sends(), 1);
+}
+
+#[test]
+fn two_requests_of_one_act_carry_one_hold_settled_once_and_go_under_two_ids() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"one"), request(b"two")], Some(hold), &JournalFacts::default(), 100);
+    let report = tick(&mut g, 1_000);
+    assert_eq!(script.sends_under(id("act")), 1, "the first request goes under the act's id");
+    assert_eq!(script.sends_under(key("act", 1).sent_under()), 1, "the second under an id made from it");
+    let outcomes = outcome_receipts(&report);
+    assert_eq!(outcomes.len(), 2);
+    let hold_row = g.store.snapshot().get(&core_line::hold_key(&hold)).expect("the hold");
+    assert_eq!(hold_row.stamp.basis, outcomes[1].id.0, "the one hold is settled with the act's last outcome");
+    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
+    // The issuer's move when the act arrives again settled: a replay writes nothing (LN-3).
+    let again = hold_move_for_act(&g, &g.store.snapshot(), &CallId(id("act"))).expect("the hold's move").expect("every intent has an outcome");
+    assert!(again.is_empty());
+    assert_eq!(script.sends(), 2);
+}

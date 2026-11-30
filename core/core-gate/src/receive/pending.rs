@@ -1,0 +1,132 @@
+//! One run of arriving units that share a commit: the raw snapshot the run started from, with
+//! what the units taken so far will write laid over it, so that Replica judges each unit on the
+//! state the ones before it leave (as the fold's own overlay does for a run of acts).
+//!
+//! The commit door applies a plan's arriving ops before its stamped batch. So a run must never
+//! hold a unit that carries a row onto a key an earlier unit's BATCH writes ([`RowRun::conflicts`]):
+//! the earlier write would land after the later one. Every other order is kept: arriving ops among
+//! themselves in unit order, batches among themselves in unit order, and an arriving row before a
+//! later unit's batch.
+
+use super::handed::HandedValues;
+use super::Receiving;
+use crate::Gate;
+use core_fingerprint::{Id, Purpose};
+use core_register::Name;
+use core_replica::{Taken, Then, Unit};
+use core_scope::Moment;
+use core_store::{Batch, Op, Row, RowKey, Snapshot, Stamp, View, Want};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const PURPOSE_PENDING: Purpose = Purpose::new("gate.receive_pending");
+
+pub(crate) struct RowRun {
+    base: Snapshot,
+    /// What the units of the run write, by key; `None` for a delete.
+    laid: BTreeMap<RowKey, Option<Row>>,
+    /// The keys the run's batch writes or deletes (stamped by the commit, after the arriving ops).
+    batch_written: BTreeSet<RowKey>,
+    pub(crate) carried: Vec<Op>,
+    pub(crate) batch: Batch,
+    pub(crate) thens: Vec<Then>,
+    pub(crate) units: Vec<Unit>,
+    pub(crate) handed: HandedValues,
+}
+
+impl RowRun {
+    /// A run over the store as it is now, with the values handed down fetched from the folded
+    /// state as it is now (an act run before it may have changed who is in and who carries what).
+    pub(crate) fn start(gate: &Gate, cx: &Receiving) -> RowRun {
+        let base = gate.store.snapshot();
+        let handed = HandedValues::of(gate, &base, cx.from, cx.times.recording);
+        RowRun {
+            base,
+            laid: BTreeMap::new(),
+            batch_written: BTreeSet::new(),
+            carried: Vec::new(),
+            batch: Batch::new(),
+            thens: Vec::new(),
+            units: Vec::new(),
+            handed,
+        }
+    }
+
+    /// True when the unit would carry a row onto a key an earlier unit's batch writes.
+    pub(crate) fn conflicts(&self, taken: &Taken) -> bool {
+        taken.carried.iter().any(|op| match op {
+            Op::Put { key, .. } | Op::Delete { key } => self.batch_written.contains(key),
+            _ => false,
+        })
+    }
+
+    /// Lays one unit's arriving ops and batch over the run. Its expectations on keys an earlier
+    /// unit of the run writes are dropped: they were read from this overlay, and the Store checks
+    /// every expectation against the store before the commit (the Gate is the one writer, GA-6
+    /// holds for the run as a whole through the expectations of the first unit on each key).
+    pub(crate) fn lay(&mut self, carried: Vec<Op>, batch: Batch) {
+        let expects = batch.expects.into_iter().filter(|e| !self.laid.contains_key(&e.key)).collect();
+        for op in &carried {
+            match op {
+                Op::Put { key, row } => {
+                    self.laid.insert(key.clone(), Some(row.clone()));
+                }
+                Op::Delete { key } => {
+                    self.laid.insert(key.clone(), None);
+                }
+                _ => {}
+            }
+        }
+        for want in &batch.wants {
+            match want {
+                Want::Put(d) => {
+                    // The commit's stamp is not known before the commit: a row the batch writes is
+                    // laid with a stamp of no one at moment 0, so any arriving row merged with it
+                    // wins and is caught by `conflicts`, and is judged again on the true row.
+                    let row = Row { kind: d.kind.clone(), place: d.place, stamp: pending_stamp(), body: d.body.clone() };
+                    self.laid.insert(d.key.clone(), Some(row));
+                    self.batch_written.insert(d.key.clone());
+                }
+                Want::Delete(key) => {
+                    self.laid.insert(key.clone(), None);
+                    self.batch_written.insert(key.clone());
+                }
+                Want::Owe { .. } => {}
+            }
+        }
+        self.carried.extend(carried);
+        self.batch = std::mem::take(&mut self.batch).and(Batch { expects, wants: batch.wants });
+    }
+}
+
+fn pending_stamp() -> Stamp {
+    let nobody = Id::of(PURPOSE_PENDING, &[]);
+    Stamp { who: nobody, when: Moment(0), basis: nobody, machine: nobody }
+}
+
+impl View for RowRun {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        match self.laid.get(key) {
+            Some(r) => r.clone(),
+            None => self.base.get(key),
+        }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> = self.base.scan(table, prefix).into_iter().collect();
+        for (k, r) in &self.laid {
+            if &k.table == table && k.key.starts_with(prefix) {
+                match r {
+                    Some(row) => {
+                        merged.insert(k.key.clone(), row.clone());
+                    }
+                    None => {
+                        merged.remove(&k.key);
+                    }
+                }
+            }
+        }
+        merged.into_iter().collect()
+    }
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+}

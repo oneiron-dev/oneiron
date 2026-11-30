@@ -1,0 +1,510 @@
+//! People's verbs (DESIGN.md 3.2; step 3, 1.6 and the way back in of 1.4; "What a bare node can
+//! do" items 1 and 2): invite a person, human or agent, with ONE verb; accept; decline; withdraw;
+//! put a person out (never the last Owner); enrol and remove a key; set the recovery root; start
+//! the way back in by sign-in and cancel it; read who is in.
+//!
+//! For the Gate: `invite_draft` is the invite's first step in a rooted vault (the inviter's
+//! admission is signed, NOT appended, and carried in the invitation's row: `InviteDraft::batch`).
+//! [`arm_deadline`] arms the due row of a deadline People names (an invitation's end, a way back's
+//! landing) in the commit of the act that starts it: People sits below Schedule and declares no
+//! job, the core's declaration holds both (`tables::jobs`).
+
+use super::{act, args, effects, needs_root, output, person_of, read, write, words};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::{classes, effects as guarded};
+use core_grant::powers;
+use core_pack::{ActContext, Undo};
+use core_people::acts::{KeyClass, PutOutHow};
+use core_people::invitation::{InvitationId, InviteDraft};
+use core_people::{PersonId, PersonKind};
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_secret::{PublicKey, Signature};
+use core_setting::Loss;
+use core_store::{Batch, View};
+use core_vault::ActId;
+use serde::{Deserialize, Serialize};
+
+pub const INVITE: Name = Name::new("people.invite");
+pub const ACCEPT: Name = Name::new("people.accept");
+/// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`).
+pub const ACCEPT_INVITE: Name = Name::new("people.accept_invite");
+pub const DECLINE: Name = Name::new("people.decline");
+pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
+pub const PUT_OUT: Name = Name::new("people.put_out");
+pub const ENROL_KEY: Name = Name::new("people.enrol_key");
+pub const REMOVE_KEY: Name = Name::new("people.remove_key");
+pub const SET_RECOVERY_ROOT: Name = Name::new("people.set_recovery_root");
+pub const START_WAY_BACK: Name = Name::new("people.start_way_back");
+pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
+pub const READ: Name = Name::new("people.read");
+
+/// The recovery wait when no Setting is handed in: 24 hours, the identity hub's default.
+// TRIAL[verbs-b-4]: no notion declares the owner Setting of the recovery wait (0, 1 h, 24 h, 72 h) that `start_way_back_by_sign_in` is handed; read from `people.recovery_wait_ms` when the Gate hands it, else 24 h.
+const RECOVERY_WAIT_KEY: Name = Name::new("people.recovery_wait_ms");
+const RECOVERY_WAIT_DEFAULT_MS: u64 = 24 * 3_600_000;
+
+// --- Input and output forms -------------------------------------------------------------------
+
+/// `people.invite`: one verb for a human and for an agent (DESIGN.md "What a bare node can do", 2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteArgs {
+    pub kind: PersonKind,
+    pub label: String,
+    /// How long it waits, on the recording clock.
+    // TRIAL[verbs-b-5]: People's `invite` is handed `lasts` "a Setting", and no key declares it; the caller names it.
+    pub lasts: u64,
+    /// True: an invitation by a link (`core_people::invitee::invite_by_link`), which the invitee
+    /// accepts on their own proof with `people.accept_invite`; the Gate makes the link's secret and
+    /// hands it to the inviter once, beside the answer (`call::hands::HandedValue`), never kept.
+    /// False: the first pass's invitation, which a holder of `people.accept` accepts for them.
+    pub by_link: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invited {
+    pub invitation: InvitationId,
+    /// The id the person will have once in.
+    pub person: PersonId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationArgs {
+    pub invitation: InvitationId,
+}
+
+/// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
+/// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
+/// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
+/// with no root).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptInviteArgs {
+    pub invitation: InvitationId,
+    /// The link's secret.
+    pub secret: [u8; 32],
+    pub class: KeyClass,
+    pub signed: Option<core_vault::SignedAct>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutOutArgs {
+    pub person: PersonId,
+    pub how: PutOutHow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Option<Signature>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRootArgs {
+    pub person: PersonId,
+    pub root: PublicKey,
+    pub possession: Option<Signature>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackArgs {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Signature,
+    pub remove: Vec<PublicKey>,
+}
+
+/// What the start of a way back in answers: the end of the wait (the Gate writes Schedule's due row
+/// there) and the keys that may cancel (the Gate opens a Check-in ask to them).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackStarted {
+    pub due: Moment,
+    pub may_cancel: Vec<PublicKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldArgs {
+    pub hold: ActId,
+}
+
+/// `people.read`: who is in, with their kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoIsIn {
+    pub people: Vec<(PersonId, PersonKind)>,
+}
+
+// --- Declarations -----------------------------------------------------------------------------
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    let roster = [effects::ROSTER];
+    let keys = [effects::KEYS, guarded::KEYS_OR_RECOVERY_CHANGE];
+    let locked = [Loss::OwnerLockedOut];
+    vec![
+        // A stranger let in, and with that data and secrets leaving (PE-4's loss).
+        CoreVerb {
+            decl: write(INVITE, "people.invite_args", "people.invited", classes::MEMBER_ADD, Undo::ByVerb { verb: WITHDRAW }, &roster, &[Loss::SecretLeaving], powers::INVITE),
+            run: invite,
+        },
+        // TRIAL[verbs-b-6]: the first pass's accept, by a holder of `people.accept` for the person the invitation names; the invitee's own accept is `people.accept_invite` (People's `prove_invitee`, `judge::prove_invitee`).
+        CoreVerb {
+            decl: write(ACCEPT, "people.invitation_args", "people.person", classes::MEMBER_ADD, Undo::ByVerb { verb: PUT_OUT }, &roster, &[Loss::SecretLeaving], ACCEPT),
+            run: accept,
+        },
+        // The invitee's own accept: proved by `core_people::invitee::prove_invitee`, signed by their new key (the Gate's prepare and land steps, `call::invitee`).
+        CoreVerb {
+            decl: write(ACCEPT_INVITE, "people.accept_invite_args", "people.person", classes::MEMBER_ADD, Undo::ByVerb { verb: PUT_OUT }, &roster, &[Loss::SecretLeaving], ACCEPT_INVITE),
+            run: accept_invite,
+        },
+        CoreVerb { decl: write(DECLINE, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], DECLINE), run: decline },
+        CoreVerb { decl: write(WITHDRAW, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], powers::INVITE), run: withdraw },
+        CoreVerb {
+            decl: write(PUT_OUT, "people.put_out_args", "people.nothing", classes::MEMBER_REMOVE, Undo::ByVerb { verb: INVITE }, &[effects::ROSTER, effects::GRANTS], &locked, powers::REMOVE),
+            run: put_out,
+        },
+        CoreVerb { decl: write(ENROL_KEY, "people.enrol_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: enrol_key },
+        CoreVerb { decl: write(REMOVE_KEY, "people.remove_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, REMOVE_KEY), run: remove_key },
+        CoreVerb {
+            decl: write(SET_RECOVERY_ROOT, "people.recovery_root_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, SET_RECOVERY_ROOT),
+            run: set_recovery_root,
+        },
+        CoreVerb {
+            decl: write(START_WAY_BACK, "people.way_back_args", "people.way_back_started", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: CANCEL_WAY_BACK }, &keys, &locked, START_WAY_BACK),
+            run: start_way_back,
+        },
+        CoreVerb { decl: write(CANCEL_WAY_BACK, "people.hold_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, CANCEL_WAY_BACK), run: cancel_way_back },
+        CoreVerb { decl: read(READ, "people.nothing", "people.who_is_in", powers::READ), run: read_who_is_in },
+    ]
+}
+
+// --- Bodies -----------------------------------------------------------------------------------
+
+/// The invite's draft, for both starts: the invitation and, in a rooted vault, the admission the
+/// inviter signs. Admitted on this machine (PE-5, CHOICE C53 in People).
+pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<InviteDraft, Refusal> {
+    let a: InviteArgs = args(&INVITE, input)?;
+    let inviter = person_of(cx)?;
+    core_people::invitation::invite(
+        &facts.folded.people,
+        inviter,
+        a.kind,
+        &a.label,
+        facts.machine,
+        cx.at,
+        a.lasts,
+        super::bytes_of_act(cx),
+        facts.folded.rooted,
+    )
+}
+
+/// A one-time due row of the core's `job` about `subject` at `at`, for the act's own commit (step
+/// 3, 1.6: "The Gate writes a due row of Schedule for it, so that `tick` runs it out"; 1.4: the wait
+/// of a way back in ends at `tick`). Nothing to write when the row is armed already.
+pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
+    let Some(decl) = facts.tables.jobs.get(job) else {
+        return Err(Refusal::new(core_schedule::words::NOT_ARMED, format!("the core's declaration holds no job {job}, so its deadline cannot be armed")));
+    };
+    if view.get(&core_schedule::DueKey::new(job.clone(), Some(subject)).row_key()).is_some() {
+        return Ok(Batch::new());
+    }
+    let arming = core_schedule::Arming { now: facts.times.recording, place: super::vault_place(), this_copy: facts.copy.storage, armed_by: None };
+    core_schedule::arm(view, decl, Some(subject), Some(core_schedule::Trigger::At(at)), &core_schedule::InForce::new(), &arming)
+}
+
+/// The due row of an invitation's end, disarmed in the commit of its answer (an accept, a
+/// decline, a withdrawal): the deadline lives while the invitation waits.
+pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
+    let key = core_schedule::DueKey::new(crate::tables::jobs::INVITATION_END, Some(invitation.0));
+    if view.get(&key.row_key()).is_none() {
+        return Ok(Batch::new());
+    }
+    core_schedule::disarm(view, &key, facts.times.recording)
+}
+
+/// The due row of an invitation's end, armed in the invite's commit.
+pub(crate) fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
+    arm_deadline(view, facts, &crate::tables::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
+}
+
+fn invite(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    if args::<InviteArgs>(&INVITE, input)?.by_link {
+        // A body draws no random bytes (rule 3): the link's secret is the Gate's (`call::hands`).
+        return Err(Refusal::new(words::BODY_NEEDS_SIGNED_ACT, "an invitation by a link needs a secret only the Gate makes; the Gate's step runs it"));
+    }
+    let d = invite_draft(cx, input, facts)?;
+    if d.admission.is_some() {
+        // TRIAL[verbs-b-7]: in a rooted vault the invitation's row carries the inviter's SIGNED admission (people-7), appended only at the accept; `CoreAnswer.acts` are appended in this act's commit, so the body cannot give it. The Gate calls `invite_draft`, signs the admission without appending it, then `InviteDraft::batch`.
+        return Err(Refusal::new(
+            words::BODY_NEEDS_SIGNED_ACT,
+            "in a rooted vault the invitation carries the inviter's signed admission; the Gate signs it without appending and writes the row with InviteDraft::batch",
+        ));
+    }
+    let invited = Invited { invitation: d.invitation.id, person: d.invitation.person };
+    let ends = arm_invitation_end(view, facts, &d.invitation)?;
+    let batch = d.batch(None, cx.place)?.and(ends);
+    Ok(CoreAnswer { output: output(&invited), batch, acts: Vec::new() })
+}
+
+fn accept(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: InvitationArgs = args(&ACCEPT, input)?;
+    let accepted = core_people::invitation::accept(view, &a.invitation, facts.machine, cx.at, cx.place)?;
+    if accepted.admission.is_some() {
+        // TRIAL[verbs-b-8]: the accept's commit appends the admission the INVITER signed (people-7); `ActDraft` is re-signed by the acting key, so an act signed by someone else cannot travel in a `CoreAnswer`. The Gate calls `core_people::invitation::accept` itself and appends `Accepted::admission` as it is.
+        return Err(Refusal::new(
+            words::ANSWER_CANNOT_CARRY_SIGNED_ACT,
+            "the accept appends the inviter's signed admission as it is; a core answer carries only drafts the Gate signs",
+        ));
+    }
+    let ends = disarm_invitation_end(view, facts, &a.invitation)?;
+    Ok(CoreAnswer { output: output(&accepted.person), batch: accepted.batch.and(ends), acts: Vec::new() })
+}
+
+/// Never run: the accept needs the proved invitee's key and appends an act their device signed, so
+/// the Gate's step runs in its place (`call::hands`, `Step::AcceptInvite`).
+fn accept_invite(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    Err(Refusal::new(words::ANSWER_CANNOT_CARRY_SIGNED_ACT, "the invitee's accept appends the act their own device signed; the Gate's step runs it"))
+}
+
+fn decline(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: InvitationArgs = args(&DECLINE, input)?;
+    let batch = core_people::invitation::decline(view, &a.invitation, cx.place)?;
+    let ends = disarm_invitation_end(view, facts, &a.invitation)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: batch.and(ends), acts: Vec::new() })
+}
+
+fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: InvitationArgs = args(&WITHDRAW, input)?;
+    let batch = core_people::invitation::withdraw(view, &a.invitation, cx.place)?;
+    let ends = disarm_invitation_end(view, facts, &a.invitation)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: batch.and(ends), acts: Vec::new() })
+}
+
+/// Leave, or remove (step 3, 1.6). The last Owner can never be removed (DESIGN.md part 5; GR-5,
+/// TRIAL[grant-8]): the body asks Grant before anything is drafted. Their Grants end in the same
+/// act; an Owner's owner keys are removed with them (TRANSFER-REVOKE = A, People's notes).
+fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: PutOutArgs = args(&PUT_OUT, input)?;
+    let f = facts.folded;
+    if core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {
+        return Err(Refusal::new(core_grant::words::LAST_OWNER, "the last Owner can never be removed"));
+    }
+    let by = person_of(cx)?;
+    if a.how == PutOutHow::Leave && by != a.person {
+        return Err(Refusal::new(words::LEAVE_IS_OWN, "only the person themself leaves; another puts them out by a removal"));
+    }
+    let moved = core_people::person::put_out(view, &f.people, a.person, a.how, cx.place, f.rooted)?;
+    let holder = core_grant::Holder::person(a.person);
+    let standing: Vec<core_grant::GrantId> = f.grant.standing_of(&holder).iter().map(|g| g.id).collect();
+    if f.rooted {
+        // TRIAL[verbs-b-9]: one act carries several signed acts that depend on each other (the owner keys' removals, the put-out, then Grant's take-backs); the Gate must sign them in this order, each with the one before as a parent, and fold each before the next in the one commit.
+        let mut acts = Vec::new();
+        for key in f.people.owner_keys_of(&a.person) {
+            acts.push(act(core_people::keys::remove_key(&f.people, a.person, key)?));
+        }
+        acts.extend(moved.act.map(act));
+        for grant in standing {
+            acts.push(super::draft(core_grant::act_kinds::TAKE_BACK, &core_grant::fold::TakeBack { grant }));
+        }
+        return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });
+    }
+    // One machine with no root: Grant's rule on rows, one take-back after the other.
+    let mut part = f.grant.clone();
+    let mut grants_batch = Batch::new();
+    for grant in standing {
+        let payload = core_grant::fold::payload(&core_grant::fold::TakeBack { grant });
+        let (next, batch) = core_grant::rows::apply_on_one_machine(
+            view,
+            &part,
+            Some(by),
+            &core_grant::act_kinds::TAKE_BACK,
+            &payload,
+            super::act_id(cx),
+            cx.at,
+            &f.people,
+            &super::grant::role_table(cx),
+            &super::chain_of(&core_grant::Reach::Vault),
+            &super::vault_place(),
+        )?;
+        part = next;
+        grants_batch = batch;
+    }
+    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
+}
+
+fn enrol_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&ENROL_KEY, facts)?;
+    let a: EnrolKeyArgs = args(&ENROL_KEY, input)?;
+    let d = core_people::keys::enrol_key(&facts.folded.people, a.person, a.key, a.class, a.possession)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+}
+
+fn remove_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&REMOVE_KEY, facts)?;
+    let a: RemoveKeyArgs = args(&REMOVE_KEY, input)?;
+    let d = core_people::keys::remove_key(&facts.folded.people, a.person, a.key)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+}
+
+fn set_recovery_root(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&SET_RECOVERY_ROOT, facts)?;
+    let a: RecoveryRootArgs = args(&SET_RECOVERY_ROOT, input)?;
+    let d = core_people::keys::set_recovery_root(&facts.folded.people, a.person, a.root, a.possession)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+}
+
+/// The way back in by sign-in and recovery PIN (step 3, 1.4; VA-4). The draft must be signed by
+/// the person's recovery root key as the recovery box releases it, not by the acting key: the
+/// signer People names for this kind (`core_people::signer_for`, read in `call/sign.rs`), and the Gate's
+/// step arms the landing's due row once the act has its id (`call/hands.rs`, `Step::WayBack`).
+pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&START_WAY_BACK, facts)?;
+    let a: WayBackArgs = args(&START_WAY_BACK, input)?;
+    let wait = match cx.settings.get(&RECOVERY_WAIT_KEY) {
+        Some(core_setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
+        _ => RECOVERY_WAIT_DEFAULT_MS,
+    };
+    let start = core_people::keys::start_way_back_by_sign_in(&facts.folded.people, a.person, a.new_key, a.class, a.possession, a.remove, cx.at, wait)?;
+    let started = WayBackStarted { due: start.due, may_cancel: start.ask };
+    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
+}
+
+fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&CANCEL_WAY_BACK, facts)?;
+    let a: HoldArgs = args(&CANCEL_WAY_BACK, input)?;
+    let d = core_people::keys::cancel_way_back(&facts.folded.people, a.hold)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+}
+
+fn read_who_is_in(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let part = &facts.folded.people;
+    let people = part.everyone_in().into_iter().filter_map(|p| part.kind(&p).map(|k| (p, k))).collect();
+    Ok(CoreAnswer { output: output(&WhoIsIn { people }), batch: Batch::new(), acts: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+    use core_people::invitation::read_invitation;
+    use core_people::{InvitationState, PersonKind};
+
+    fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> T {
+        postcard::from_bytes(bytes).expect("the output decodes")
+    }
+
+    #[test]
+    fn one_verb_invites_a_human_or_an_agent_and_the_accept_lets_them_in() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let invite = verb("people.invite");
+        for (n, kind) in [("bob", PersonKind::Human), ("scout", PersonKind::Agent)] {
+            let a = bed.run(&invite, ann, n, &InviteArgs { kind, label: n.into(), lasts: 1_000, by_link: false }).expect("the invite");
+            assert!(a.acts.is_empty(), "no signed act with no root");
+            let invited: Invited = decode(&a.output);
+            bed.apply(a.batch);
+            let (inv, _) = read_invitation(&bed.store.snapshot(), &invited.invitation).expect("the invitation row");
+            assert_eq!((inv.kind, inv.state), (kind, InvitationState::Waiting));
+            let accepted = bed.run(&verb("people.accept"), invited.person, &format!("{n} accepts"), &InvitationArgs { invitation: invited.invitation }).expect("the accept");
+            bed.apply(accepted.batch);
+            let row = core_people::person::read_person(&bed.store.snapshot(), &invited.person).expect("the person's row");
+            assert_eq!(row.kind, kind);
+        }
+        let in_now = core_people::person::part_from_rows(&bed.store.snapshot());
+        assert_eq!(in_now.everyone_in().len(), 3);
+    }
+
+    #[test]
+    fn a_withdrawn_invitation_is_not_accepted() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false }).unwrap();
+        let invited: Invited = decode(&a.output);
+        bed.apply(a.batch);
+        let w = bed.run(&verb("people.withdraw_invitation"), ann, "w", &InvitationArgs { invitation: invited.invitation }).unwrap();
+        bed.apply(w.batch);
+        let again = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation });
+        assert_eq!(word(again), core_people::words::INVITATION_CLOSED);
+    }
+
+    #[test]
+    fn the_last_owner_cannot_be_put_out() {
+        let bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        for how in [PutOutHow::Leave, PutOutHow::Remove] {
+            let r = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: ann, how });
+            assert_eq!(word(r), core_grant::words::LAST_OWNER);
+        }
+    }
+
+    #[test]
+    fn a_member_is_put_out_with_the_end_of_their_grants() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false }).unwrap();
+        let invited: Invited = decode(&a.output);
+        bed.apply(a.batch);
+        let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
+        bed.apply(acc.batch);
+        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
+        let bob = invited.person;
+        let give = core_grant::fold::Give {
+            holder: core_grant::Holder::person(bob),
+            role: Some(core_grant::roles::MEMBER),
+            powers: Default::default(),
+            reach: core_grant::Reach::Vault,
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let g = bed.run(&verb("grant.give_role"), ann, "give", &super::super::grant::RoleArgs { holder: give.holder, role: core_grant::roles::MEMBER, reach: give.reach }).unwrap();
+        bed.apply(g.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+        assert_eq!(bed.folded.grant.standing_of(&give.holder).len(), 1);
+
+        // Only the person leaves: ann cannot make bob leave.
+        let r = bed.run(&verb("people.put_out"), ann, "leave", &PutOutArgs { person: bob, how: PutOutHow::Leave });
+        assert_eq!(word(r), words::LEAVE_IS_OWN);
+        let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
+        bed.apply(out.batch);
+        let row = core_people::person::read_person(&bed.store.snapshot(), &bob).unwrap();
+        assert_eq!(row.standing, core_people::Standing::Out);
+        let (grants, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
+        assert!(grants.standing_of(&give.holder).is_empty(), "the removal took back bob's Grant in the same batch");
+    }
+
+    #[test]
+    fn a_key_move_is_a_signed_act_and_needs_a_root() {
+        let bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let h = ks.generate();
+        let key = ks.public(&h).unwrap();
+        let r = bed.run(&verb("people.enrol_key"), person("ann"), "k", &EnrolKeyArgs { person: person("ann"), key, class: KeyClass::Device, possession: None });
+        assert_eq!(word(r), words::NEEDS_ROOT);
+        let mut rooted = Bed::with_owner("ann");
+        rooted.folded.rooted = true;
+        let a = rooted
+            .run(&verb("people.enrol_key"), person("ann"), "k", &EnrolKeyArgs { person: person("ann"), key, class: KeyClass::Device, possession: None })
+            .expect("the draft");
+        assert_eq!(a.acts.len(), 1);
+        assert_eq!(a.acts[0].kind, core_people::acts::KIND_KEY_ENROLLED);
+        assert!(a.batch.is_empty());
+    }
+
+    #[test]
+    fn in_a_rooted_vault_the_invite_says_it_needs_the_signed_admission_first() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let r = bed.run(&verb("people.invite"), person("ann"), "inv", &InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false });
+        assert_eq!(word(r), words::BODY_NEEDS_SIGNED_ACT);
+        let d = invite_draft(&bed.cx(person("ann"), "inv"), &frame(&InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false }), &bed.facts())
+            .expect("the Gate's first step");
+        assert_eq!(d.admission.expect("an admission to sign").kind, core_people::acts::KIND_PERSON_ADMITTED);
+    }
+}

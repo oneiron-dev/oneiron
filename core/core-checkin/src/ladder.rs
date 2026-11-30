@@ -1,0 +1,248 @@
+//! The ladder: who is asked, in what order (ARCH-0082 `#ladder-title`), from values the Gate hands
+//! in: a spawned agent's proved parent (Run), the project's seats (Project), who pays (Line), the
+//! holders of the power (Grant), the Owners (Grant with People).
+//!
+//! "One rule covers every rung: a holder may answer only what it could do itself without asking.
+//! If its own check_in for the same act says ask, the ask passes up." So each person on a rung is
+//! judged with the same composition as the asker ([`may_answer`]); a rung left with nobody is
+//! skipped at once, and the skip is kept on the ask for its receipt.
+
+use crate::act::{Act, Actor};
+use crate::decide::AskTo;
+use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force};
+use core_fingerprint::Id;
+use core_grant::{GrantPart, GrantState, Reach, RoleTable, is_owner, judge_with};
+use core_line::HoldSummary;
+use core_people::{PeoplePart, PersonId, PersonKind};
+use core_project::Seats;
+use core_register::Name;
+use core_run::SpawnParent;
+use core_scope::{Moment, ParentChain};
+use core_setting::Value;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The kind of a rung, in the ladder's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RungKind {
+    /// Rung 2: the parent of a spawned child, the person behind a companion, the binder of an
+    /// org's companion.
+    Grantor,
+    /// For an ask about money: whoever pays, read from the line (step 3, 1.15 row "open").
+    Payer,
+    /// The project's lead, then its board (step 2, 4.3: Check-in reads "Project (lead, board)").
+    // TRIAL[checkin-4]: the page's ladder names no project seat; built as two rungs after the grantor, before the holders of the power.
+    Lead,
+    Board,
+    /// Rung 3: the holders of the power, all at once; the first valid answer lands.
+    Holders,
+    /// Rung 4: the Owner role, where the chain ends, person or agent.
+    Owners,
+    /// A person's own data: that person only (CK-9).
+    DataOwner,
+    /// An agent's widening of a world: the people it affects.
+    Affected,
+    /// The other Owners, who may object inside a veto window.
+    OtherOwners,
+}
+
+/// One rung: who is asked on it, and how long it waits before the ask climbs. `None`: no wait
+/// runs out on it (a person's own data; the people a widening affects; a window's objectors).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rung {
+    pub kind: RungKind,
+    pub people: Vec<PersonId>,
+    pub waits_ms: Option<u64>,
+}
+
+/// What the Gate knows of a person who may be asked, looked up at opening and again inside the
+/// write of an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub actor: Actor,
+    /// Grant's verdict on the act's power for this person, as a yes or no.
+    pub holds_power: bool,
+}
+
+/// The values the ladder is made from.
+pub struct LadderValues<'a> {
+    /// A spawned agent's proved parent, as its run keeps it.
+    pub spawn_parent: Option<SpawnParent>,
+    /// The person behind a companion, or the binder of an org's companion.
+    pub companion_of: Option<PersonId>,
+    pub seats: Option<&'a Seats>,
+    /// The hold of an act that may spend money: its payer is asked.
+    pub pays: Option<&'a HoldSummary>,
+    /// The holders of the act's power ([`holders_of_power`]).
+    pub holders: Vec<PersonId>,
+    /// The Owners in id order (`core_grant::owners`).
+    pub owners: Vec<PersonId>,
+    /// For an agent's widening of a world: the people it affects (the settings holders).
+    pub affected: Vec<PersonId>,
+    /// The facts of every person named above.
+    // TRIAL[checkin-16]: Seats, SpawnParent, HoldSummary and the Owners carry ids only; "could do it itself without asking" needs each one's kind, role and power, so the Gate must judge every person named and hand the facts in.
+    pub candidates: &'a BTreeMap<PersonId, Candidate>,
+}
+
+/// The ladder of one ask, fixed at opening.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ladder {
+    pub rungs: Vec<Rung>,
+    /// Rungs left out because nobody on them could answer without asking themselves.
+    pub skipped: Vec<RungKind>,
+}
+
+/// "A holder may answer only what it could do itself without asking": the person holds the power
+/// and its own mode for the same act is NeverAsk; an Owner is where the chain ends and may answer.
+pub fn may_answer(candidate: &Candidate, act: &Act, rows: &ModeRows, defaults: &RoleDefaults, chain: &ParentChain) -> bool {
+    if candidate.actor.is_owner {
+        return true;
+    }
+    candidate.holds_power && mode_in_force(rows, defaults, act, &candidate.actor, chain).mode == Mode::NeverAsk
+}
+
+/// Builds the ladder for an ask going `to`, every rung waiting `rung_wait_ms`. Nobody in `never`
+/// (the asker, its lineage and its forks, CK-2) is ever on it, and nobody is on two rungs; the one
+/// exception is the actor of an [`AskTo::OwnProof`], whose own confirm is the proof.
+#[allow(clippy::too_many_arguments)]
+pub fn ladder(
+    to: AskTo,
+    values: &LadderValues<'_>,
+    act: &Act,
+    never: &BTreeSet<Id>,
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    chain: &ParentChain,
+    rung_wait_ms: u64,
+) -> Ladder {
+    ladder_with_waits(to, values, act, never, rows, defaults, chain, RungWaits { person_ms: rung_wait_ms, agent_ms: rung_wait_ms })
+}
+
+/// The waits of the rungs, from the Settings in force: a person rung's (`checkin.rung_wait_ms`) and
+/// an agent rung's (`checkin.agent_rung_wait_ms`). A rung on which everyone is an agent is an agent
+/// rung; a rung with a human on it is a person rung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RungWaits {
+    pub person_ms: u64,
+    pub agent_ms: u64,
+}
+
+/// [`ladder`] with an agent rung's wait apart from a person rung's (checkin-17).
+#[allow(clippy::too_many_arguments)]
+pub fn ladder_with_waits(
+    to: AskTo,
+    values: &LadderValues<'_>,
+    act: &Act,
+    never: &BTreeSet<Id>,
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    chain: &ParentChain,
+    waits: RungWaits,
+) -> Ladder {
+    let allowed = |p: &PersonId| !never.contains(&p.0);
+    let mut out = Ladder { rungs: Vec::new(), skipped: Vec::new() };
+    match to {
+        AskTo::OwnProof(actor) => {
+            // The actor's own confirm, with no wait that runs out ("C rows wait as long as it
+            // takes", ARCH-0082 `#human-owner-deputy`); then the other Owners, told at once, who
+            // may object inside a veto window and never answer.
+            out.rungs.push(Rung { kind: RungKind::Owners, people: vec![actor], waits_ms: None });
+            let others: Vec<PersonId> = dedup(values.owners.iter().copied().filter(|p| *p != actor && allowed(p)));
+            if !others.is_empty() {
+                out.rungs.push(Rung { kind: RungKind::OtherOwners, people: others, waits_ms: None });
+            }
+            return out;
+        }
+        AskTo::OwnData(about) => {
+            if allowed(&about) {
+                out.rungs.push(Rung { kind: RungKind::DataOwner, people: vec![about], waits_ms: None });
+            }
+            return out;
+        }
+        AskTo::Affected => {
+            let people: Vec<PersonId> = dedup(values.affected.iter().copied().filter(allowed));
+            if people.is_empty() {
+                out.skipped.push(RungKind::Affected);
+            } else {
+                out.rungs.push(Rung { kind: RungKind::Affected, people, waits_ms: None });
+            }
+            return out;
+        }
+        AskTo::OtherOwners => {
+            let people: Vec<PersonId> = dedup(values.owners.iter().copied().filter(allowed));
+            out.rungs.push(Rung { kind: RungKind::OtherOwners, people, waits_ms: None });
+            return out;
+        }
+        AskTo::Ladder => {}
+    }
+    let grantor: Vec<PersonId> =
+        values.spawn_parent.map(|s| PersonId(s.parent)).into_iter().chain(values.companion_of).collect();
+    // TRIAL[checkin-5]: a hold's payer is a plain Id (a person, an org, another vault?); read here as a person of this vault.
+    let payer: Vec<PersonId> = values.pays.map(|h| PersonId(h.payer)).into_iter().collect();
+    let lead: Vec<PersonId> = values.seats.and_then(|s| s.lead).into_iter().collect();
+    let board: Vec<PersonId> = values.seats.map(|s| s.board.clone()).unwrap_or_default();
+    let plan: [(RungKind, Vec<PersonId>); 6] = [
+        (RungKind::Grantor, grantor),
+        (RungKind::Payer, payer),
+        (RungKind::Lead, lead),
+        (RungKind::Board, board),
+        (RungKind::Holders, values.holders.clone()),
+        (RungKind::Owners, values.owners.clone()),
+    ];
+    let mut seen: BTreeSet<PersonId> = BTreeSet::new();
+    for (kind, named) in plan {
+        if named.is_empty() {
+            continue;
+        }
+        let people: Vec<PersonId> = dedup(named.into_iter().filter(|p| {
+            allowed(p)
+                && !seen.contains(p)
+                && values.candidates.get(p).is_some_and(|c| may_answer(c, act, rows, defaults, chain))
+        }));
+        if people.is_empty() {
+            out.skipped.push(kind);
+            continue;
+        }
+        seen.extend(people.iter().copied());
+        // TRIAL[checkin-17]: "No wait is ruled for an agent rung" (R2); an agent rung waits `checkin.agent_rung_wait_ms`, whose default is the person rung's 24 hours.
+        let agents_only = people.iter().all(|p| values.candidates.get(p).is_some_and(|c| c.actor.kind == PersonKind::Agent));
+        let wait = if agents_only { waits.agent_ms } else { waits.person_ms };
+        out.rungs.push(Rung { kind, people, waits_ms: Some(wait) });
+    }
+    out
+}
+
+fn dedup(people: impl IntoIterator<Item = PersonId>) -> Vec<PersonId> {
+    let mut seen = BTreeSet::new();
+    people.into_iter().filter(|p| seen.insert(*p)).collect()
+}
+
+/// The people who hold `power` at `at` now, other than the Owners (who are their own rung), from
+/// Grant's part: each standing person holder judged by Grant's one judgement.
+// TRIAL[checkin-8]: the page asks "the next holders up the grant chain"; built as every holder of the power at the place, since a chain of givers names who gave, not who holds.
+#[allow(clippy::too_many_arguments)]
+pub fn holders_of_power(
+    part: &GrantPart,
+    power: &Name,
+    at: &Reach,
+    role_table: &Value,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Vec<PersonId> {
+    let table = RoleTable::read(role_table);
+    let mut out: BTreeSet<PersonId> = BTreeSet::new();
+    for (grant, state) in part.all() {
+        if state != GrantState::Standing {
+            continue;
+        }
+        let Some(person) = grant.holder.as_person() else { continue };
+        if out.contains(&person) || is_owner(person, part, people) {
+            continue;
+        }
+        if judge_with(&grant.holder, power, at, part, table.as_ref(), people, chain, now).is_yes() {
+            out.insert(person);
+        }
+    }
+    out.into_iter().collect()
+}

@@ -1,0 +1,488 @@
+//! A copy that is behind (step 3, 1.13, "one machine's copy of a part of the vault"), and what a
+//! peer may be sent: decided by the machine that sends, from the peer's Grant and residence level
+//! (RP-6). A machine behind an erase is given a fresh state of the part, in which nothing that was
+//! erased can be, and is never sent what was erased (RP-4).
+
+use crate::copies::copy_state;
+use crate::holding::{Carriage, follows_of};
+use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
+use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
+use crate::reach::{MarkChain, Removal, is_mark_table, kept_out_here};
+use crate::receive::{Outcome, Taken, index_marker, owes_index};
+use crate::residence::{level_row, residence_level};
+use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
+use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
+use core_fingerprint::Id;
+use core_machine::{MachineId, MachinePart, Residence};
+use core_memory::index;
+use core_memory::shapes::{TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD};
+use core_memory::{Mark, TABLE_ENTITY, WayIn, lineage_key, mark_of, parts_of};
+use core_register::{Name, Refusal};
+use core_scope::Moment;
+use core_store::{Batch, Draft, Expected, Op, Row, RowKey, Snapshot, View};
+use core_vault::SignedAct;
+use core_vault::log::{TABLE_ACT, log_place};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+
+/// The six levels of the dial, thin to full copy (CROSS-ARCH-0024 `#my-network`, item 02). What
+/// each holds, its number and whether it may become the home: [`crate::RESIDENCE_LEVELS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Level {
+    /// No local vault: it asks a serving machine over the wire.
+    Thin,
+    /// The default: the vault's structure, and content written since the window's start.
+    Shallow,
+    /// Every row of the worlds it follows.
+    FollowWorlds,
+    /// Every row written since the window's start.
+    RecentMonths,
+    /// The structure, and the content the graph walk predicts it will need.
+    Predicted,
+    /// Everything its Grant admits. Only a full copy can become the home machine.
+    FullCopy,
+}
+
+impl Level {
+    /// The level of Machine's number (1 the least), read from [`crate::RESIDENCE_LEVELS`].
+    pub fn of(r: Residence) -> Level {
+        residence_level(r).level
+    }
+    /// Machine's number for the level, read from [`crate::RESIDENCE_LEVELS`].
+    pub fn residence(self) -> Residence {
+        Residence(level_row(self).number)
+    }
+}
+
+/// What the sender knows of one peer: its Grant, its level and the window of its level.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerWants {
+    pub machine: MachineId,
+    pub level: Level,
+    pub carriage: Carriage,
+    /// The worlds it follows (for [`Level::FollowWorlds`]).
+    pub follows: BTreeSet<Id>,
+    /// The start of its window (for [`Level::Shallow`] and [`Level::RecentMonths`]).
+    pub since: Option<Moment>,
+    /// The rows predicted for it (for [`Level::Predicted`]; [`crate::path::predict`]).
+    pub predicted: BTreeSet<RowKey>,
+}
+
+/// The notions of the core (ARCHITECTURE.md, the nineteen crates): a table's name starts with its
+/// notion's name.
+const CORE_NOTIONS: &[&str] = &[
+    "fingerprint", "register", "scope", "secret", "store", "vault", "memory", "people", "setting", "grant", "machine", "project",
+    "line", "schedule", "replica", "run", "checkin", "pack", "gate",
+];
+
+/// Remembered content: Memory's tables of content and their index entries (a machine makes its
+/// own entries for what it is sent, in the arriving commit), and every pack's own table (a row of
+/// a pack lives in the windows of its world, as Memory's do). Every other table is the vault's
+/// structure, the core's stand-in for the page's "root document".
+// TRIAL[replica-6]: what each level holds is read from the pages (third pass: ARCH-0023b `#partial-sync`, `#predicted-residence`, ARCH-0068 `#sync-kinds`; the table in `crate::RESIDENCE_LEVELS`); "the root document" is read as the core notions' tables, and a pack's table as content (the second pass sent it as structure).
+fn is_content(table: &Name) -> bool {
+    [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
+        || table.is_under(&Name::new("memory.index"))
+        || !CORE_NOTIONS.contains(&table.first_segment())
+}
+
+/// What the sender knows of one peer's wishes: the Gate's [`PeerWants`] joined with the peer's own
+/// word ([`crate::Follows`], third pass). A value the Gate hands wins over the row; the sets join.
+struct Wants {
+    follows: BTreeSet<Id>,
+    since: Option<Moment>,
+    /// What it opened, each entity with its parts.
+    opened: BTreeSet<RowKey>,
+    predicted: BTreeSet<RowKey>,
+}
+
+fn wants_of(snapshot: &Snapshot, peer: &PeerWants) -> Wants {
+    let said = follows_of(snapshot, peer.machine);
+    let mut opened = BTreeSet::new();
+    for key in said.iter().flat_map(|f| f.opened.iter()) {
+        opened.insert(key.clone());
+        opened.extend(parts_of(snapshot, key));
+    }
+    Wants {
+        follows: peer.follows.iter().chain(said.iter().flat_map(|f| f.worlds.iter())).copied().collect(),
+        since: peer.since.or(said.as_ref().and_then(|f| f.since)),
+        opened,
+        predicted: peer.predicted.clone(),
+    }
+}
+
+/// What a level holds of one row the peer's Grant admits, by the table [`crate::RESIDENCE_LEVELS`].
+/// Every level above thin holds the base: the structure, a thin index of the current windows
+/// (an entity written since the window's start: what exists, its title, its time) and what it
+/// opened ("Every other machine holds the root document, a thin index and what it opened",
+/// CROSS-ARCH-0024 `#path-e-residence`); the other levels add to it ("It extends OF-534 along the
+/// world and month windows", `#my-network` item 02).
+// TRIAL[replica-27]: the core has no form for a thin index entry (what exists, titles and times, without the body); built: the entity row itself, without its parts; a record, a claim, an edge or a document in the window comes only by another rule.
+fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
+    let in_window = want.since.is_some_and(|s| row.stamp.when >= s);
+    let base = !is_content(&key.table) || want.opened.contains(key) || (key.table == TABLE_ENTITY && in_window);
+    match level {
+        Level::Thin => false,
+        Level::Shallow => base,
+        Level::FollowWorlds => base || want.follows.contains(&row.place.world),
+        Level::RecentMonths => base || in_window,
+        Level::Predicted => base || want.predicted.contains(key),
+        Level::FullCopy => true,
+    }
+}
+
+/// True when a mark here keeps the row out: the row is in an erase, or deleted.
+fn kept_out(snapshot: &Snapshot, key: &RowKey) -> bool {
+    [TABLE_MARK, TABLE_DELETE_MARK].into_iter().any(|t| {
+        snapshot.get(&mark_key_in(t.clone(), key)).and_then(|m| AnyMark::read(&m, &t)).is_some_and(|m| m.keeps_out())
+    })
+}
+
+/// The units a peer may be sent from this machine's store, decided here (RP-6): nothing to a
+/// machine that is out or whose Grant admits nothing; the authority log and the catalogue to
+/// every other machine above thin; the marks its Grant admits; and the rows its Grant admits and
+/// its level holds. A row of a kind that stays on one machine is never sent; a row of a kind this
+/// machine does not know is sent untouched. A row in an erase is never sent (RP-4). An eviction
+/// writes no mark, so it is never sent as a delete (RP-7).
+///
+/// What the peer follows (its worlds, its window, what it opened) is read from its own row
+/// ([`crate::Follows`]) and joined with what `peer` hands; the peer's word chooses only inside
+/// what its Grant admits (the carriage is checked first) and what its level holds.
+///
+/// A copy that has not joined sends nothing (RP-12, seam 11: "no send leaves"): its rows came with
+/// an image and are bounds and nothing more until it joins (RP-16), and the join's own work needs
+/// no send of this path (pairing carries the enrolment).
+// OPEN[B2-02]: a row of a kind this machine does not know is sent as if it travels ("replicate by default"); if he rules otherwise, such rows wait for their declaration.
+// CHOICE[C61]: the declaration alone (or none, for a kind not yet known) is enough to carry a pack's rows; no body is asked.
+// CHOICE[C46]: on a copy that has not joined no send leaves; here, sync's own sends wait too.
+// TRIAL[replica-22]: seam 11 names the sends of `call` and the claims of `tick`; sync's own sends are read as sends too, so the join needs none of them (pairing carries the enrolment); if a join needs an exchange, the design must say which units may leave first.
+pub fn units_for_peer(snapshot: &Snapshot, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> Vec<Unit> {
+    if !copy_state(snapshot).joined || !machines.is_in(&peer.machine) || peer.carriage.is_nothing() || peer.level == Level::Thin {
+        return Vec::new();
+    }
+    let want = wants_of(snapshot, peer);
+    let mut out = Vec::new();
+    for (key, row) in snapshot.raw_rows() {
+        let kind = snapshot.kind(&row.kind);
+        if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
+            continue;
+        }
+        if key.table == TABLE_ACT {
+            if let Some(act) = row.read::<SignedAct>() {
+                out.push(Unit::Act(act));
+            }
+            continue;
+        }
+        if catalogue_table == Some(&key.table) {
+            out.push(Unit::Catalogue(CatalogueUnit::new(key.clone(), row.clone())));
+            continue;
+        }
+        if row.place == log_place() {
+            out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
+            continue;
+        }
+        if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
+            if !peer.carriage.admits_world(row.place.world) {
+                continue;
+            }
+            match AnyMark::read(row, &key.table) {
+                Some(m) if m.is_erase() => out.push(Unit::EraseMark(MarkUnit::new(key.clone(), row.clone()))),
+                Some(m) if m.keeps_out() => out.push(Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone()))),
+                _ => out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new()))),
+            }
+            continue;
+        }
+        if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, &want, key, row) {
+            continue;
+        }
+        let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
+        let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
+        out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)));
+    }
+    out
+}
+
+/// The digest of what a peer should hold of this machine's store: compared on both sides before
+/// either says "caught up" (RP-11). It covers each unit's key and content, not the stamps of acts
+/// (Vault stamps an act on each machine) and not lineage (sealed may differ by machine, ME-7).
+pub fn holding_digest(units: &[Unit]) -> Id {
+    let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    for u in units {
+        let (k, v) = match u {
+            Unit::Row(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
+            Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
+            Unit::DeleteMark(m) | Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),
+            Unit::Catalogue(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
+        };
+        items.insert(k.expect("a key encodes"), v.expect("a row encodes"));
+    }
+    let flat: Vec<&[u8]> = items.iter().flat_map(|(k, v)| [k.as_slice(), v.as_slice()]).collect();
+    Id::of(PURPOSE_HOLDING_DIGEST, &flat)
+}
+
+// ---------------------------------------------------------------------------------------------
+// This machine's copy against one peer
+// ---------------------------------------------------------------------------------------------
+
+/// The stored state of this machine's copy against one peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCopy {
+    pub peer: MachineId,
+    pub state: StoredBehind,
+    /// When both sides last found the same digest.
+    pub compared_at: Option<Moment>,
+}
+
+/// [`BehindState`] as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StoredBehind {
+    NotFilled,
+    Behind,
+    CaughtUp,
+    BehindErase,
+}
+
+impl From<StoredBehind> for BehindState {
+    fn from(s: StoredBehind) -> BehindState {
+        match s {
+            StoredBehind::NotFilled => BehindState::NotFilled,
+            StoredBehind::Behind => BehindState::Behind,
+            StoredBehind::CaughtUp => BehindState::CaughtUp,
+            StoredBehind::BehindErase => BehindState::BehindErase,
+        }
+    }
+}
+impl From<BehindState> for StoredBehind {
+    fn from(s: BehindState) -> StoredBehind {
+        match s {
+            BehindState::NotFilled => StoredBehind::NotFilled,
+            BehindState::Behind => StoredBehind::Behind,
+            BehindState::CaughtUp => StoredBehind::CaughtUp,
+            BehindState::BehindErase => StoredBehind::BehindErase,
+        }
+    }
+}
+
+fn peer_key(peer: MachineId) -> RowKey {
+    RowKey::by_id(TABLE_PEER, peer.0)
+}
+
+/// This machine's copy against `peer`: "not yet filled" until a first fill.
+pub fn peer_copy(view: &dyn View, peer: MachineId) -> PeerCopy {
+    view.get(&peer_key(peer))
+        .and_then(|r| r.read())
+        .unwrap_or(PeerCopy { peer, state: StoredBehind::NotFilled, compared_at: None })
+}
+
+/// Moves this machine's copy against `peer` by one row of the table.
+pub fn move_copy(view: &dyn View, peer: MachineId, by: BehindMove, to: BehindState, at: Option<Moment>) -> Result<Batch, Refusal> {
+    let now = peer_copy(view, peer);
+    BEHIND_LIFE.go(now.state.into(), by, to)?;
+    let next = PeerCopy { peer, state: to.into(), compared_at: at.or(now.compared_at) };
+    let key = peer_key(peer);
+    let is = view.get(&key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
+    Ok(Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_PEER, log_place(), &next)))
+}
+
+/// After an exchange: caught up only when both sides found the same digest (RP-11).
+pub fn exchanged(view: &dyn View, peer: MachineId, mine: Id, theirs: Id, at: Moment) -> Result<Batch, Refusal> {
+    if mine == theirs {
+        move_copy(view, peer, BehindMove::Exchange, BehindState::CaughtUp, Some(at))
+    } else {
+        move_copy(view, peer, BehindMove::Exchange, BehindState::Behind, None)
+    }
+}
+
+/// "Caught up" is said only from the stored state, never assumed.
+pub fn caught_up(view: &dyn View, peer: MachineId) -> Result<(), Refusal> {
+    match peer_copy(view, peer).state {
+        StoredBehind::CaughtUp => Ok(()),
+        _ => Err(Refusal::new(words::NOT_COMPARED, "the two sides have not both found the same holding")),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A machine behind an erase: a fresh state of the part
+// ---------------------------------------------------------------------------------------------
+
+/// The fresh state of a part for a machine behind an erase, or behind the oldest history kept:
+/// only the home machine sends one ("Replacements go from home to device only", ARCH-0023b). It
+/// is what the peer may be sent now: the rows as they stand, the marks, no history. What was
+/// erased is not among the rows, so it is never sent (RP-4).
+pub fn fresh_state_for(
+    snapshot: &Snapshot,
+    this: MachineId,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    catalogue_table: Option<&Name>,
+) -> Result<Vec<Unit>, Refusal> {
+    if machines.home() != Some(this) {
+        return Err(Refusal::new(words::NOT_HOME, "only the home machine sends a fresh state of a part"));
+    }
+    if !copy_state(snapshot).joined {
+        return Err(Refusal::new(crate::copies::words::WAITS_FOR_JOIN, "this copy has not joined: no fresh state leaves it"));
+    }
+    Ok(units_for_peer(snapshot, machines, peer, catalogue_table))
+}
+
+/// A write of this machine that gave way when a part was replaced, kept for its writer (RP-14).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub key: RowKey,
+    pub row: Row,
+}
+
+fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
+    let mut k = postcard::to_allocvec(key).expect("a row key encodes");
+    k.extend_from_slice(&row.version().to_stored());
+    Draft::of(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() })
+}
+
+/// The rows a replacement brings, by key, with the marks among them.
+fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>) {
+    let mut rows = BTreeMap::new();
+    let mut marked = BTreeSet::new();
+    for u in units {
+        match u {
+            Unit::Row(c) => {
+                rows.insert(c.key.clone(), c.row.clone());
+                for (k, r) in &c.with {
+                    rows.insert(k.clone(), r.clone());
+                }
+            }
+            Unit::DeleteMark(m) | Unit::EraseMark(m) => {
+                rows.insert(m.key.clone(), m.mark.clone());
+                if let Some(k) = m.marked() {
+                    marked.insert(k);
+                }
+            }
+            Unit::Catalogue(c) => {
+                rows.insert(c.key.clone(), c.row.clone());
+            }
+            // The authority log is not replaced: its acts come in through `receive`.
+            Unit::Act(_) => {}
+        }
+    }
+    (rows, marked)
+}
+
+/// A machine behind an erase takes a fresh state of the part it holds (`carriage`): it never merges
+/// its old copy. Its own writes it had not yet sent (`unsent`) are applied again on top: one that
+/// provably wins (a later stamp, and no mark keeps it out) is carried over; one that loses, or
+/// cannot be ordered, gives way and is kept for its writer (RP-14). Every mark held here stays,
+/// joined with the fresh state's by strength (a mark never weakens), and a row a mark keeps out is
+/// never put back (RP-3, RP-4). What the fresh state's marks reach on THIS machine (rows derived
+/// here from an erased row, parts written here) goes with them, each with its mark; a row an
+/// erase reaches is never kept as a conflict, since that would keep its bytes. Every removal and
+/// every replaced row's index entries go under ONE index upkeep; the rows that land owe their
+/// index entries by marker (`replica.index_arrival`), since one commit lands many rows.
+// CHOICE[C57]: writes displaced by a replacement are kept and shown to their writers.
+pub fn take_replacement(
+    snapshot: &Snapshot,
+    peer: MachineId,
+    carriage: &Carriage,
+    units: &[Unit],
+    unsent: &BTreeSet<RowKey>,
+) -> Result<Taken, Refusal> {
+    let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
+    let (fresh, marked) = replacement_rows(units);
+    // The fresh state's own marks land as they came (below); Memory's moves for them write marks
+    // only for the rows of this machine's own reach that the fresh state does not mark.
+    let mut chain = MarkChain::new(snapshot);
+    for key in fresh.keys().filter(|k| is_mark_table(k)) {
+        chain.given(key);
+    }
+    // This machine's own reach of every mark of the fresh state that keeps a row out, by Memory's
+    // move (third pass): rows derived here from an erased row, parts written here.
+    for (key, row) in fresh.iter().filter(|(k, _)| k.table == TABLE_MARK) {
+        if row.read::<Mark>().is_some_and(|m| m.keeps_out()) {
+            chain.take(key, row)?;
+        }
+    }
+    let (reached, erased) = (chain.reached.clone(), chain.erased.clone());
+    let erased_here = |k: &RowKey| erased.contains(k) || matches!(mark_of(snapshot, k), Some(Mark::Erased { .. }));
+    let marked_here = |k: &RowKey| marked.contains(k) || reached.contains(k) || kept_out_here(snapshot, k, WayIn::Arrival).is_err();
+    let owes = |row: &Row, key: &RowKey| owes_index(snapshot.kind(&row.kind), &key.table);
+    let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
+    let mut carried = Vec::new();
+    // The old copy of the part: every row that travels, in the part, that is not a mark.
+    for (key, row) in snapshot.raw_rows() {
+        let travels = snapshot.kind(&row.kind).is_none_or(|k| k.travels());
+        let part = row.place == log_place() || carriage.admits(&row.place);
+        if !travels || !part || is_mark_table(key) || key.table == TABLE_ACT || index::INDEX_TABLES.contains(&key.table) {
+            continue;
+        }
+        let own_unsent = unsent.contains(key);
+        if reached.contains(key) {
+            // Taken out above, with its mark; a write of this machine that a delete took out is
+            // kept for its writer (RP-14), one an erase took out is not.
+            if own_unsent && !erased_here(key) {
+                batch = batch.put(conflict_draft(key, row));
+            }
+            continue;
+        }
+        match fresh.get(key) {
+            Some(new) if new == row => {}
+            Some(new) => {
+                if own_unsent && !marked_here(key) && later(row, new) == Ordering::Greater {
+                    // Provably wins: it stays, and a fresh exchange sends it on.
+                    continue;
+                }
+                if own_unsent && !erased_here(key) {
+                    batch = batch.put(conflict_draft(key, row));
+                }
+                batch = batch.expect(key.clone(), Expected::Version(row.version()));
+                carried.push(Op::Put { key: key.clone(), row: new.clone() });
+                unindexed.push(key.clone());
+                if owes(new, key) {
+                    batch = index_marker(batch, key);
+                }
+            }
+            None => {
+                if own_unsent && !marked_here(key) {
+                    continue;
+                }
+                if own_unsent && !erased_here(key) {
+                    batch = batch.put(conflict_draft(key, row));
+                }
+                removed.push(key.clone());
+            }
+        }
+    }
+    let removals = chain.finish(|r| {
+        unindexed.iter().for_each(|k| r.unindex(k));
+        removed.iter().for_each(|k| r.remove(k));
+    });
+    // The fresh state's marks against the marks held here: the stronger stands (RP-3).
+    for (key, new) in fresh.iter().filter(|(k, _)| is_mark_table(k)) {
+        if let Some(held) = snapshot.get(key)
+            && let Merged::Take(row) = merge_rows(MergeRule::StrongerMark, key, &held, new)?
+        {
+            batch = batch.expect(key.clone(), Expected::Version(held.version()));
+            carried.push(Op::Put { key: key.clone(), row });
+        }
+    }
+    // What the fresh state has that the old copy lacks; a row a mark here keeps out stays out.
+    for (key, row) in &fresh {
+        if snapshot.get(key).is_none() && (is_mark_table(key) || !marked_here(key)) {
+            batch = batch.expect(key.clone(), Expected::Absent);
+            carried.push(Op::Put { key: key.clone(), row: row.clone() });
+            if owes(row, key) {
+                batch = index_marker(batch, key);
+            }
+        }
+    }
+    Ok(Taken { outcome: Outcome::Applied, carried, batch: batch.and(removals), then: Vec::new() })
+}
+
+/// Drops a local copy of rows (an eviction, a change of level): the rows, their lineage and their
+/// index entries go here, under ONE index upkeep, and no mark is written, so nothing of it travels
+/// as a delete (RP-7).
+pub fn eviction(view: &dyn View, keys: &[RowKey]) -> Batch {
+    let mut removal = Removal::new(view);
+    for key in keys.iter().filter(|k| view.get(k).is_some()) {
+        removal.remove(key);
+    }
+    removal.finish()
+}

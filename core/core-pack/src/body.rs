@@ -1,0 +1,273 @@
+//! What a body may rely on while it runs, and how it answers (DESIGN.md 4.3 items 2, 4 and 11;
+//! 4.6; 4.7).
+//!
+//! A compiled body ([`CompiledBody`]) is called with ONE context ([`ActContext`]), a view already
+//! narrowed by the Gate, and its input bytes, and ANSWERS with its output bytes and a `Batch`. It
+//! never writes, never checks a permission, never asks on its own. What it may ask of the core
+//! while it runs is the narrow [`CoreCalls`], which the Gate implements.
+//!
+//! The core reads what it must judge (the place, the audience, the amount and the payer's line)
+//! from a frame around the input ([`ActInput`]), as the verb's declaration says; the arguments
+//! inside the frame are the pack's and the core never reads them.
+
+use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Quote, ShownTo, VerbDecl};
+use crate::words;
+use core_fingerprint::Id;
+use core_grant::Holder;
+use core_register::{Name, Refusal};
+use core_scope::{Moment, Place};
+use core_setting::Value;
+use core_store::{Batch, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The Settings in force for an act, by key, as values (read by the Gate at one moment: SG-3).
+pub type SettingsInForce = BTreeMap<Name, Value>;
+
+/// The one context a verb's body is called with: what a pack may rely on (DESIGN.md 4.3 item 2).
+/// The power was judged before the body ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActContext {
+    /// The proved actor: a person, or for work no person started the pack under its own Grant.
+    // TRIAL[pack-9]: People's PersonId is not in Pack's manifest; the proved person is Grant's `Holder` (a person, a machine or a pack, by id).
+    pub actor: Holder,
+    /// Who the act is for (the person an agent acts for; the actor itself otherwise).
+    pub for_whom: Holder,
+    /// The place of the act, as its declaration reads it (`PlaceFrom`).
+    pub place: Place,
+    /// The Settings in force, as values: the keys the pack declared, read at one moment.
+    pub settings: SettingsInForce,
+    /// The moment of the act, on the recording clock.
+    pub at: Moment,
+    /// The act's id: the key an outside effect is sent under (idempotent sends; GA-5).
+    pub act: Id,
+}
+
+// CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
+/// What a body answers with: its output bytes, and the rows it wants changed with what it expects
+/// to be still true. The Gate applies the batch whole, with the receipt, or refuses a stale one
+/// (DESIGN.md 4.7; GA-6).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Answer {
+    pub output: Vec<u8>,
+    pub batch: Batch,
+}
+
+// CHOICE[C63]: a body reads through a narrowed view and reaches others only by a declared verb or a port; every caller's limits travel.
+/// What a body may ask of the core while it runs (DESIGN.md 4.3 item 11): a declared verb of
+/// another pack, through the Gate; a port. The limits of the first caller and of every pack on the
+/// way travel with the call (A16); the Gate judges it like any call and applies its batch as an act
+/// of its own. There is no third way: no write, no permission check, no ask.
+pub trait CoreCalls {
+    /// Calls a declared verb (of another pack, or of the core) through the Gate.
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
+    /// Calls a port. Its context is as narrow as a verb's; the Gate checks the route it takes and
+    /// takes the floor of what it may carry from what the view served (step 2, R5 and R14).
+    fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
+}
+
+/// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
+// OPEN[S1-Q3]: answer A built; under B no pack implements this trait and the same calls cross to an organ.
+pub trait CompiledBody {
+    /// The pack whose body this is, and the pin it was compiled with: the build makes "the bodies
+    /// this machine has" from these (DESIGN.md 4.5).
+    fn pin(&self) -> crate::Pin;
+
+    /// Runs a verb, or a job (by the job's name), of this pack.
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal>;
+
+    /// Runs a hook of this pack. A hook never grants: its outcomes are only those of
+    /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
+    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal>;
+}
+
+/// What a hook reads at its point: the verb and its arguments; after the verb also the result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookPoint {
+    pub verb: Name,
+    pub phase: Phase,
+    pub args: Vec<u8>,
+    pub result: Option<Vec<u8>>,
+}
+
+/// What a hook returns (ARCH-0080 "Outcomes"; DESIGN.md 4.2 item 5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookOutcome {
+    Continue,
+    /// New arguments; the Gate checks and judges them again as if the caller sent them.
+    Rewrite(Vec<u8>),
+    Skip { reason: String },
+    Ask { question: String },
+    AddNote(String),
+    Annotate(String),
+    /// Field names removed from this caller's view of the result. The vault keeps the real result.
+    Redact { fields: Vec<String> },
+    /// Rows proposed; they go through the Gate as a proposal, never applied as they are.
+    Propose(Batch),
+    /// A call of a declared verb, for later.
+    Enqueue { verb: Name, input: Vec<u8> },
+}
+
+impl HookOutcome {
+    pub fn kind(&self) -> OutcomeKind {
+        match self {
+            HookOutcome::Continue => OutcomeKind::Continue,
+            HookOutcome::Rewrite(_) => OutcomeKind::Rewrite,
+            HookOutcome::Skip { .. } => OutcomeKind::Skip,
+            HookOutcome::Ask { .. } => OutcomeKind::Ask,
+            HookOutcome::AddNote(_) => OutcomeKind::AddNote,
+            HookOutcome::Annotate(_) => OutcomeKind::Annotate,
+            HookOutcome::Redact { .. } => OutcomeKind::Redact,
+            HookOutcome::Propose(_) => OutcomeKind::Propose,
+            HookOutcome::Enqueue { .. } => OutcomeKind::Enqueue,
+        }
+    }
+}
+
+/// How one run of a hook ended, as the receipt records it. "Could not start" is apart from
+/// "failed" (step 2, D5; #9805): a hook whose body is not here, or whose runner is empty, did not
+/// fail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookEnd {
+    Returned(Vec<HookOutcome>),
+    Failed { why: String },
+    CouldNotStart { why: String },
+}
+
+/// The engine refuses any outcome kind a hook did not declare, or that its phase does not allow
+/// (ARCH-0080 "The selector": `outcomes`).
+pub fn check_outcomes(decl: &HookDecl, outcomes: &[HookOutcome]) -> Result<(), Refusal> {
+    let phase = decl.at.phase();
+    for o in outcomes {
+        let k = o.kind();
+        if !decl.outcomes.contains(&k) || !k.allowed_in(phase) {
+            return Err(Refusal::new(
+                words::HOOK_OUTCOME_NOT_ALLOWED,
+                format!("the hook {} returned {k:?}, which it did not declare for this point", decl.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The frame around a verb's input
+// ---------------------------------------------------------------------------------------------
+
+/// Someone an act shows something to (step 2, D2: people or contacts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Audience {
+    /// A person of the vault, by id.
+    Person(Id),
+    /// A contact, a party outside the vault, by its entity's id.
+    Contact(Id),
+}
+
+/// The frame around a verb's input: what the core must read to judge the act, in a form the core
+/// knows; and the arguments, which only the body reads.
+// TRIAL[pack-10]: an opaque input cannot be read by data alone; the place, audience, amount and payer are read from this frame the core defines, never from the pack's bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ActInput {
+    pub place: Option<Place>,
+    pub audience: Vec<Audience>,
+    /// The payer's line, by its plain id ("an id is not a lean").
+    pub payer: Option<Id>,
+    pub amount: Option<u64>,
+    pub args: Vec<u8>,
+}
+
+impl ActInput {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).expect("a frame encodes: every field is plain data")
+    }
+}
+
+/// What the core reads off an input for one verb, as its declaration says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputRead {
+    pub place: Place,
+    pub audience: Vec<Audience>,
+    pub money: Option<MoneyRead>,
+    pub args: Vec<u8>,
+}
+
+/// The amount to hold and the line that pays, for a verb that can make money leave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyRead {
+    pub amount: Amount,
+    pub unit: Name,
+    pub line: LineRead,
+}
+
+/// Where the amount is: in the input, or in a Setting the Gate reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Amount {
+    Given(u64),
+    Setting(Name),
+}
+
+/// Which line pays: one the input names, or the line of the act's place (Line finds it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineRead {
+    Line(Id),
+    OfPlace,
+}
+
+/// Reads the frame of an input as the verb's declaration says. A frame that does not carry what
+/// the declaration says is refused; a frame that carries what the declaration does not read is
+/// refused too, so nothing the core would judge is silently passed by.
+pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<InputRead, Refusal> {
+    let bad = |why: &str| Err(Refusal::new(words::INPUT_FRAME, format!("the input of {}: {why}", verb.name)));
+    let Ok(frame) = postcard::from_bytes::<ActInput>(bytes) else { return bad("the frame does not decode") };
+    let place = match (verb.place, frame.place) {
+        (PlaceFrom::Call, None) => *call_place,
+        (PlaceFrom::Input, Some(p)) => p,
+        (PlaceFrom::Call, Some(_)) => return bad("it names a place, and the verb acts at the call's place"),
+        (PlaceFrom::Input, None) => return bad("it names no place, and the verb reads its place from the input"),
+    };
+    match verb.shows_to {
+        ShownTo::Caller if !frame.audience.is_empty() => return bad("it names an audience, and the verb shows only to the caller"),
+        ShownTo::Input { people, contacts } => {
+            for a in &frame.audience {
+                let fits = match a {
+                    Audience::Person(_) => people,
+                    Audience::Contact(_) => contacts,
+                };
+                if !fits {
+                    return bad("it names someone of a sort the verb does not show to");
+                }
+            }
+        }
+        ShownTo::Caller => {}
+    }
+    let money = match &verb.money {
+        None => {
+            if frame.amount.is_some() || frame.payer.is_some() {
+                return bad("it carries an amount or a payer, and the verb makes no money leave");
+            }
+            None
+        }
+        Some(m) => {
+            let (amount, unit) = match &m.quote {
+                Quote::Setting { key, unit } => {
+                    if frame.amount.is_some() {
+                        return bad("it carries an amount, and the verb's amount is a Setting");
+                    }
+                    (Amount::Setting(key.clone()), unit.clone())
+                }
+                Quote::Input { unit } => match frame.amount {
+                    Some(a) => (Amount::Given(a), unit.clone()),
+                    None => return bad("it carries no amount, and the verb quotes it from the input"),
+                },
+            };
+            let line = match (m.payer, frame.payer) {
+                (PayerLine::Input, Some(l)) => LineRead::Line(l),
+                (PayerLine::Input, None) => return bad("it names no payer's line, and the verb reads it from the input"),
+                (PayerLine::OfPlace, None) => LineRead::OfPlace,
+                (PayerLine::OfPlace, Some(_)) => return bad("it names a payer's line, and the verb pays from the line of its place"),
+            };
+            Some(MoneyRead { amount, unit, line })
+        }
+    };
+    Ok(InputRead { place, audience: frame.audience, money, args: frame.args })
+}

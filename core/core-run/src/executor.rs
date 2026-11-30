@@ -1,0 +1,331 @@
+//! Step 3 1.14, the first table: the executor of a piece of work, a fact on the work's row that
+//! travels (RN-11). One machine is named; only it makes tries of the work, in its own Store; when
+//! it gives the work up or its lease runs out, another machine named for the work takes it over
+//! under the next fence number (ARCH-0023b `#handover-takeover-open`, his ruling of 19 Oct 2026).
+//!
+//! The lease end is a moment on the clock of the machine that wrote it; every other machine
+//! compares it with its own clock. No invariant here rests on the two clocks agreeing: the fence
+//! number does the fencing, the lease only says when another machine may try (`NOTES.md`, trial
+//! point 2).
+
+use crate::rows::{
+    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, state_of, try_draft, work_draft,
+};
+use crate::tries::{after_close, close_try, new_try, put_new_try};
+use crate::wait::read_wait;
+use crate::{
+    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, WORK_ASK_STOP,
+    WorkId, words,
+};
+use core_machine::{MachineId, MachinePart};
+use core_register::Refusal;
+use core_scope::Moment;
+use core_store::{Batch, Row, View};
+
+/// The state of the first table for a work's row at `now`.
+pub fn executor_state(work: &WorkRow, now: Moment) -> ExecutorState {
+    state_of(work.executor, now)
+}
+
+/// True when `machine` may run work of the vault: a machine that is in, or the one machine of a
+/// vault whose part names none yet (step 2, 4.5 start C).
+pub(crate) fn machine_in(machines: &MachinePart, machine: MachineId) -> bool {
+    machines.everyone_in().is_empty() || machines.is_in(&machine)
+}
+
+/// RN-3: a move of a try changes something only while the try is open, is this machine's, and
+/// runs under the fence number that stands for its work here. Gives the executor that stands.
+pub(crate) fn fence_stands(work: &WorkRow, root: Option<&WorkRow>, tr: &TryRow, here: MachineId) -> Result<Executor, Refusal> {
+    if !tr.state.is_open() {
+        return Err(Refusal::new(words::TRY_CLOSED, "a closed try changes nothing"));
+    }
+    if tr.machine != here {
+        return Err(Refusal::new(words::NOT_THE_EXECUTOR, "the try was made on another machine"));
+    }
+    let Some(executor) = governing(work, root) else {
+        return Err(Refusal::new(words::NOT_THE_EXECUTOR, "the work names no executor"));
+    };
+    if executor.machine != here || executor.fence != tr.fence {
+        return Err(Refusal::new(
+            words::FENCE_STOOD_DOWN,
+            format!("the try runs under fence {}; fence {} stands for its work", tr.fence, executor.fence),
+        ));
+    }
+    Ok(executor)
+}
+
+/// RN-13, the check before every effect outside the vault: on this machine's own copy of the
+/// rows, this machine is still the executor at the fence number of its try, the try is running,
+/// and neither the executor's lease nor the claim's lease has run out by this machine's clock.
+/// A refusal means: send nothing; stand down, or take the work again first.
+pub fn may_act(work: &WorkRow, root: Option<&WorkRow>, tr: &TryRow, here: MachineId, now: Moment) -> Result<(), Refusal> {
+    let executor = fence_stands(work, root, tr, here)?;
+    if work.is_cancelled() {
+        return Err(Refusal::new(words::CANCELLED, "the work was cancelled; a stop is asked for"));
+    }
+    if tr.state != TryState::Running {
+        return Err(Refusal::new(words::NOT_RUNNING, format!("a try acts only while running; it is {:?}", tr.state)));
+    }
+    if !executor.lease_live(now) {
+        return Err(Refusal::new(words::LEASE_OVER, "the executor's lease has run out"));
+    }
+    if tr.lease_end.is_some_and(|end| end <= now) {
+        return Err(Refusal::new(words::LEASE_OVER, "the claim's lease has run out"));
+    }
+    Ok(())
+}
+
+/// [`may_act`] on the rows of a view, for the try and the fence number a holder names.
+pub fn fence_check(view: &dyn View, here: &Here, at: crate::TryRef) -> Result<(), Refusal> {
+    let loaded = Loaded::read(view, at.try_id)?;
+    if at.fence != loaded.tr.value.fence {
+        return Err(Refusal::new(words::FENCE_STOOD_DOWN, "the move names another fence number than its try's"));
+    }
+    may_act(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here.machine, here.now)
+}
+
+fn root_only(work: &WorkRow) -> Result<(), Refusal> {
+    match work.root {
+        Some(root) => Err(Refusal::new(
+            words::CHILD_HAS_NO_EXECUTOR,
+            format!("a child runs under its root {root}; only a root has an executor of its own"),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn own_executor(work: &WorkRow, here: MachineId) -> Result<Executor, Refusal> {
+    match work.executor {
+        Some(e) if e.machine == here => Ok(e),
+        Some(_) => Err(Refusal::new(words::NOT_THE_EXECUTOR, "another machine is the executor")),
+        None => Err(Refusal::new(words::NOT_THE_EXECUTOR, "the work names no executor")),
+    }
+}
+
+/// Renew (the first table): the executor, and only it, moves its lease end later. A lease that
+/// has run out is not renewed: the executor takes the work again under the next fence number.
+/// The Gate's `tick` calls it for the work this machine executes, also while its try is parked
+/// (RN-15: what runs out when the machine is gone is this lease).
+pub fn renew_executor(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> Result<Batch, Refusal> {
+    let stored = load_work(view, work)?;
+    let mut row = stored.value.clone();
+    root_only(&row)?;
+    let mut executor = own_executor(&row, here.machine)?;
+    let state = state_of(row.executor, here.now);
+    if state == ExecutorState::Free {
+        return Err(Refusal::new(words::LEASE_OVER, "the executor's lease has run out; take the work again"));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::Renew, ExecutorState::Held)?;
+    executor.lease_end = executor.lease_end.max(Moment(here.now.0.saturating_add(lease_ms)));
+    row.executor = Some(executor);
+    Ok(stored.expect_unchanged(Batch::new()).put(work_draft(stored.place(), &row)))
+}
+
+/// Give up (the first table): the executor closes its try first, a parked one too, and sets the
+/// lease end to now. The wait a parked try was on is handed on on the row, so the next
+/// executor's try parks again on it.
+pub fn give_up(view: &dyn View, here: &Here, work: WorkId) -> Result<Batch, Refusal> {
+    let stored = load_work(view, work)?;
+    let mut row = stored.value.clone();
+    root_only(&row)?;
+    let mut executor = own_executor(&row, here.machine)?;
+    let state = state_of(row.executor, here.now);
+    let mut batch = stored.expect_unchanged(Batch::new());
+    if let Some(open) = row.open_try {
+        let found = load_try(view, open)?;
+        let mut tr = found.value.clone();
+        match tr.state {
+            TryState::Unconfirmed => {
+                return Err(Refusal::new(words::UNCONFIRMED, "an unconfirmed try is never read as stopped (RN-4)"));
+            }
+            TryState::Stopping => {
+                return Err(Refusal::new(words::OPEN_TRY, "a stop is asked for; the try ends first"));
+            }
+            _ => {}
+        }
+        TRY_LIFE.go(tr.state, TryMove::GiveBack, TryState::Closed)?;
+        if tr.state == TryState::Parked {
+            row.handed_on = read_wait(view, open).map(|w| w.waits_for);
+        }
+        batch = close_try(view, &mut tr, ClosedAs::GivenBack, found.expect_unchanged(batch))?;
+        after_close(&mut row, &tr);
+        batch = batch.put(try_draft(found.place(), &tr));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::GiveUp, ExecutorState::Free)?;
+    executor.lease_end = here.now;
+    row.executor = Some(executor);
+    Ok(batch.put(work_draft(stored.place(), &row)))
+}
+
+/// Take over (the first table): a machine named for the work, for a kind that may be taken again,
+/// once the executor gave it up or its lease end has passed by `wait_ms` on this machine's
+/// clock. One local write: it expects the exact old row, checks that the work has no outcome,
+/// names itself, raises the fence number and makes a new try that names what it goes on from
+/// (RN-7). `wait_ms` is this machine's place in the order of who goes first, a Setting the Gate
+/// reads.
+pub fn take_over(
+    view: &dyn View,
+    here: &Here,
+    work: WorkId,
+    machines: &MachinePart,
+    wait_ms: u64,
+    lease_ms: u64,
+) -> Result<(TryId, Batch), Refusal> {
+    let stored = load_work(view, work)?;
+    let mut row = stored.value.clone();
+    root_only(&row)?;
+    if !row.named.contains(&here.machine) || !machine_in(machines, here.machine) {
+        return Err(Refusal::new(words::NOT_NAMED, "this machine is not named for the work"));
+    }
+    refuse_if_over(&row)?;
+    if !row.kind.may_be_taken_again {
+        return Err(Refusal::new(words::NEEDS_A_PERSON, "this kind of work keeps manual take-over (RN-5)"));
+    }
+    if row.latest.as_ref().is_some_and(|s| s.state == TryState::Unconfirmed) {
+        return Err(Refusal::new(words::UNCONFIRMED, "the latest try is unconfirmed (RN-4)"));
+    }
+    if row.executor.is_some_and(|e| e.machine == here.machine) {
+        return Err(Refusal::new(words::ALREADY_THE_EXECUTOR, "this machine is the executor; it takes the work again"));
+    }
+    let judged_at = Moment(here.now.0.saturating_sub(wait_ms));
+    let state = state_of(row.executor, judged_at);
+    if state == ExecutorState::Held {
+        return Err(Refusal::new(words::LEASE_LIVE, "the executor's lease has not run out for this machine yet"));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::TakeOver, ExecutorState::Held)?;
+    let fence = row.executor.map_or(0, |e| e.fence) + 1;
+    let executor = Executor { machine: here.machine, fence, lease_end: Moment(here.now.0.saturating_add(lease_ms)) };
+    row.executor = Some(executor);
+    TRY_LIFE.go(TryState::None, TryMove::Enqueue, TryState::Ready)?;
+    let goes_on_from = row.latest.as_ref().map(|s| s.id);
+    let tr = new_try(&mut row, executor, here, goes_on_from);
+    let batch = put_new_try(stored.expect_unchanged(Batch::new()), stored.place(), &tr).put(work_draft(stored.place(), &row));
+    Ok((tr.id, batch))
+}
+
+/// Take again (the first table): the executor's own lease ran out and nobody took the work. Its
+/// open try is closed as lapsed, then the next fence number and a new try. A kind that may not be
+/// taken again is refused: its try goes to [`lease_over`](crate::lease_over) first, which marks it
+/// unconfirmed (RN-5). Gives the new try, if one was made.
+pub fn take_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> Result<(Option<TryId>, Batch), Refusal> {
+    let stored = load_work(view, work)?;
+    let mut row = stored.value.clone();
+    root_only(&row)?;
+    let old = own_executor(&row, here.machine)?;
+    if row.is_cancelled() {
+        return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));
+    }
+    let state = state_of(row.executor, here.now);
+    if state == ExecutorState::Held {
+        return Err(Refusal::new(words::LEASE_LIVE, "the lease has not run out; renew it"));
+    }
+    EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
+    let executor = Executor { fence: old.fence + 1, lease_end: Moment(here.now.0.saturating_add(lease_ms)), ..old };
+    let mut batch = stored.expect_unchanged(Batch::new());
+    let mut made = None;
+    if let Some(open) = row.open_try {
+        let found = load_try(view, open)?;
+        let mut tr = found.value.clone();
+        if tr.state == TryState::Unconfirmed {
+            return Err(Refusal::new(words::UNCONFIRMED, "an unconfirmed try blocks the next try (RN-4)"));
+        }
+        if !row.kind.may_be_taken_again {
+            return Err(Refusal::new(words::NEEDS_A_PERSON, "this kind of work is not taken again without a person (RN-5)"));
+        }
+        TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;
+        if tr.state == TryState::Parked {
+            row.handed_on = read_wait(view, open).map(|w| w.waits_for);
+        }
+        batch = close_try(view, &mut tr, ClosedAs::Lapsed, found.expect_unchanged(batch))?;
+        after_close(&mut row, &tr);
+        batch = batch.put(try_draft(found.place(), &tr));
+        TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
+        let next = new_try(&mut row, executor, here, Some(tr.id));
+        batch = put_new_try(batch, stored.place(), &next);
+        made = Some(next.id);
+    }
+    row.executor = Some(executor);
+    Ok((made, batch.put(work_draft(stored.place(), &row))))
+}
+
+fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
+    match &row.outcome {
+        Some(crate::WorkOutcome::Cancelled) => Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)")),
+        Some(outcome) => Err(Refusal::new(words::HAS_OUTCOME, format!("the work has an outcome: {outcome:?}"))),
+        None => Ok(()),
+    }
+}
+
+/// Settle (the first table; RN-12): two copies of one work's row meet, and every machine keeps
+/// the same one. The higher fence number stands; of two equal numbers, the row's own merge, here
+/// the later stamp, then the higher machine id, then the higher version. Taken from both: the
+/// count of tries, and the stronger outcome (a cancel is never lost, RN-14). Replica calls it for
+/// rows of `run.work` and writes the answer; it reads nothing and writes nothing.
+// CHOICE[C50]: on sync the higher fence number wins and a tie goes to the row's own merge; only the loser's open try ends (`stand_down`).
+// TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
+pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refusal> {
+    let unreadable = || Refusal::new(words::UNREADABLE_ROW, "a work row to settle could not be read");
+    let a: WorkRow = local.read().ok_or_else(unreadable)?;
+    let b: WorkRow = arriving.read().ok_or_else(unreadable)?;
+    if a.work != b.work {
+        return Err(Refusal::new(words::UNREADABLE_ROW, "two rows of different work cannot be settled"));
+    }
+    let order = |row: &WorkRow, stored: &Row| {
+        (row.executor.map_or(0, |e| e.fence), stored.stamp.when, stored.stamp.machine, stored.version())
+    };
+    let (winner, loser) = if order(&b, arriving) > order(&a, local) { (&b, &a) } else { (&a, &b) };
+    let mut out = winner.clone();
+    out.tries = a.tries.max(b.tries);
+    out.outcome = a.outcome.clone().max(b.outcome.clone());
+    if let (Some(w), Some(l)) = (winner.executor, loser.executor)
+        && w.machine == l.machine
+        && w.fence == l.fence
+    {
+        out.executor = Some(Executor { lease_end: w.lease_end.max(l.lease_end), ..w });
+    }
+    // The pointer to a signed end is kept from either copy while it names the latest try (RN-6).
+    out.signed_end = winner
+        .signed_end
+        .or(loser.signed_end)
+        .filter(|signed| out.latest.as_ref().is_some_and(|latest| latest.id == signed.try_id));
+    EXECUTOR_LIFE.go(state_of(a.executor, now), ExecutorMove::Settle, state_of(out.executor, now))?;
+    Ok(out)
+}
+
+/// The tries of this machine that lost (RN-12): open, not unconfirmed, and under a fence number
+/// that no longer stands for their work here. `tick` closes each with [`stand_down`].
+pub fn stood_down(view: &dyn View, here: MachineId) -> Vec<TryId> {
+    view.scan(&TABLE_TRY, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<TryRow>())
+        .filter(|tr| tr.machine == here && tr.state.is_open() && tr.state != TryState::Unconfirmed)
+        .filter(|tr| {
+            Loaded::read(view, tr.id).is_ok_and(|l| {
+                fence_stands(&l.work.value, l.root.as_ref().map(|r| &r.value), &l.tr.value, here)
+                    .is_err_and(|r| r.word == words::FENCE_STOOD_DOWN)
+            })
+        })
+        .map(|tr| tr.id)
+        .collect()
+}
+
+/// Stand down (the first table's "settle"; RN-12): the loser closes its open try of that work,
+/// and no other try. A running one is also asked to stop. The work's row is not written: it names
+/// the executor that stands. An unconfirmed try is never stood down (RN-4).
+pub fn stand_down(view: &dyn View, here: &Here, try_id: TryId) -> Result<Batch, Refusal> {
+    let loaded = Loaded::read(view, try_id)?;
+    let mut tr = loaded.tr.value.clone();
+    if tr.state == TryState::Unconfirmed {
+        return Err(Refusal::new(words::UNCONFIRMED, "an unconfirmed try is never read as stopped (RN-4)"));
+    }
+    match fence_stands(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &tr, here.machine) {
+        Ok(_) => return Err(Refusal::new(words::FENCE_STANDS, "the try's fence still stands here")),
+        Err(r) if r.word != words::FENCE_STOOD_DOWN => return Err(r),
+        Err(_) => {}
+    }
+    let was_running = tr.state == TryState::Running;
+    TRY_LIFE.go(tr.state, TryMove::StandDown, TryState::Closed)?;
+    let batch = close_try(view, &mut tr, ClosedAs::StoodDown, loaded.expect_unchanged(Batch::new()))?;
+    let batch = batch.put(try_draft(loaded.tr.place(), &tr));
+    Ok(if was_running { batch.owe(WORK_ASK_STOP, try_id.0.to_stored().to_vec()) } else { batch })
+}

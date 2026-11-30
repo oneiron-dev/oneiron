@@ -1,0 +1,198 @@
+//! The join of Memory's rows and its index kernels (second pass): what the index is told of each
+//! of Memory's shapes, in one place, for a row being written and for a row already stored (one
+//! that arrived from another machine, came back from an archive, or was restored from Memory's
+//! own archive mark).
+//!
+//! One rule holds every entry to the scoped read: an entry admits a reader only where
+//! `crate::read::read_row` would show the row. So the index holds only rows that are shown (no
+//! archived, deleted, erasing or sealed row), each entry carries the moment of the row's stamp,
+//! and the marks of every source of the words indexed. Then `index::search` narrows exactly, and
+//! `crate::plain_search` may hand it the cut.
+
+use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
+use crate::life::{ApprovalState, PresenceState};
+use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_of};
+use crate::marks::presence;
+use crate::moves::{document_edits, splice};
+use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, entity_key};
+use crate::{EntityBody, EntityId, TABLE_ENTITY};
+use core_fingerprint::Id;
+use core_register::{Name, Register};
+use core_scope::{Moment, Place};
+use core_store::{Batch, Indexed, KindDecl, RowKey, View};
+use std::collections::BTreeSet;
+
+/// True when a kind declares anything indexed.
+pub(crate) fn indexes_anything(indexed: &Indexed) -> bool {
+    indexed.words || indexed.vector || indexed.graph
+}
+
+/// Joins one row onto the batch's upkeep when its kind declares something indexed.
+pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
+    if indexes_anything(&kind.indexed) {
+        ix.index(doc, &kind.indexed);
+    }
+}
+
+/// What a row of a kind was indexed with, read from its per-row list: the words when it has a
+/// word document, the vector when it has a text entry, the graph when it has edges. `None` when
+/// nothing of it is indexed.
+fn indexed_before(view: &dyn View, key: &RowKey) -> Option<Indexed> {
+    let list: RowEntries = view.get(&RowKey::new(TABLE_ROW, encode_row_key(key)))?.read()?;
+    Some(Indexed { words: list.length.is_some(), vector: list.text, graph: !list.edges.is_empty() })
+}
+
+/// Rewrites the entries of a row that is rewritten in place (a claim's close): the same text and
+/// the same parts of the index as before, under the new moment its stamp will carry. Without it
+/// the entries would keep the old moment, and a reader whose window ends between the two would be
+/// counted a row the read does not show.
+pub(crate) fn reindex_in_place(view: &dyn View, ix: &mut Upkeep<'_>, doc: &IndexDoc) {
+    if let Some(indexed) = indexed_before(view, &doc.row) {
+        ix.index(doc, &indexed);
+    }
+}
+
+/// What the word index is told of an entity: its label, its fields and its document, with an
+/// edit not yet stored spliced in.
+pub(crate) fn entity_text(view: &dyn View, entity: EntityId, body: &EntityBody, pending: Option<&DocumentEdit>) -> String {
+    let mut doc = crate::moves::document_text(view, entity);
+    if let Some(e) = pending {
+        doc = splice(&doc, e.offset, e.remove, &e.insert);
+    }
+    let mut parts = vec![body.label.clone()];
+    parts.extend(body.fields.values().cloned());
+    if !doc.is_empty() {
+        parts.push(doc);
+    }
+    parts.join(" ")
+}
+
+/// The marks of one lineage as an index entry carries them: a sealed lineage admits no one.
+fn lineage_marks(lineage: &Lineage) -> Vec<SourceMark> {
+    let mut marks = lineage.marks();
+    if lineage.sealed.is_some() {
+        marks.push(SourceMark::Unknown);
+    }
+    marks
+}
+
+/// An edit about to be stored with an entity's new index entry: where it sits, the moment its
+/// stamp will carry, and its lineage.
+pub(crate) struct PendingEdit<'a> {
+    pub place: Place,
+    pub at: Moment,
+    pub lineage: &'a Lineage,
+}
+
+/// The marks an entity's index entry carries. Its indexed text holds its document, and the read
+/// of the document admits a reader only where every edit and every edit's source does
+/// (`crate::read_document`); so besides the entity's own lineage, each edit counts as a source,
+/// at its own place, moment and the entity's level, with its lineage's marks.
+// TRIAL[memory-17]: a reader who may see an entity but not one edit of its document finds the entity by no word, its label included.
+pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: &Lineage, pending: Option<PendingEdit<'_>>) -> Vec<SourceMark> {
+    let mut marks = lineage_marks(own);
+    for (key, row, _) in document_edits(view, entity) {
+        marks.push(SourceMark::Seen { place: row.place, written: row.stamp.when, level });
+        if let Some(l) = lineage_of(view, &key) {
+            marks.extend(lineage_marks(&l));
+        }
+    }
+    if let Some(p) = pending {
+        marks.push(SourceMark::Seen { place: p.place, written: p.at, level });
+        marks.extend(lineage_marks(p.lineage));
+    }
+    canonical_marks(marks)
+}
+
+/// What the index is told of a row of Memory that is stored here and shown, with the name of its
+/// kind. `None` for a row that is not shown (archived, deleted, erasing, sealed), a claim that is
+/// not approved, and a row that is not of Memory's shapes (a pack's own table: Memory cannot read
+/// its body).
+pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDoc)> {
+    let row = view.get(key)?;
+    if presence(view, key) != Some(PresenceState::Shown) {
+        return None;
+    }
+    let lineage = lineage_of(view, key).unwrap_or_default();
+    let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, 0);
+    doc.sources = lineage_marks(&lineage);
+    let t = &key.table;
+    if *t == TABLE_RECORD {
+        let b = row.read::<RecordBody>()?;
+        (doc.level, doc.text) = (b.level, Some(b.text));
+    } else if *t == TABLE_CLAIM {
+        let b = row.read::<ClaimBody>()?;
+        if b.approval != ApprovalState::Approved {
+            return None;
+        }
+        (doc.level, doc.text) = (b.level, Some(b.value));
+    } else if *t == TABLE_ENTITY {
+        let b = row.read::<EntityBody>()?;
+        let id = EntityId(Id::from_stored(&key.key)?);
+        doc.level = b.level;
+        doc.text = Some(entity_text(view, id, &b, None));
+        doc.sources = entity_sources(view, id, b.level, &lineage, None);
+    } else if *t == TABLE_EDGE {
+        let b = row.read::<EdgeBody>()?;
+        doc.level = b.level;
+        doc.edges = vec![(b.from.0, b.to.0, b.weight)];
+    } else {
+        return None;
+    }
+    Some((row.kind, doc))
+}
+
+/// Makes the index entries of a row that is already stored, from its key alone: a row that
+/// arrived from another machine (Replica's `replica.index_arrival`), one that came back from an
+/// archive (`replica.index_owed`), one restored from Memory's own archive mark
+/// ([`crate::index::WORK_INDEX_OWED`]). The Gate drains each of those markers with this, at `tick`,
+/// with the table of kinds in force; every marker's key is `index::encode_row_key` of the row.
+///
+/// The row is indexed as its kind declares when it is shown here; otherwise its entries, if any,
+/// are taken out (a row that arrived sealed, an archived one, a claim still proposed, a row whose
+/// kind this machine does not know). An edit of an entity's document indexes the entity. The
+/// batch expects every index row it read, so one built on an old moment is refused stale.
+pub fn index_arrived(view: &dyn View, row: &RowKey, kinds: &Register<KindDecl>) -> Batch {
+    let Some(key) = indexed_key_of(view, row) else { return Batch::new() };
+    let mut ix = Upkeep::new(view);
+    index_stored(view, &mut ix, &key, kinds);
+    ix.finish()
+}
+
+/// [`index_arrived`] for many rows that arrived in one commit, under ONE upkeep (third pass,
+/// gate-g7r-3), so the counts a partition shares are read once and carried through every row:
+/// the batch counts each row once, as the same rows indexed one commit at a time would. A row
+/// named twice, or two edits of one entity's document, index the row or the entity once. The view
+/// must hold the rows (the Gate's view of the run, with the rows laid over the store).
+pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<KindDecl>) -> Batch {
+    let mut ix = Upkeep::new(view);
+    let mut seen: BTreeSet<RowKey> = BTreeSet::new();
+    for key in rows.iter().filter_map(|row| indexed_key_of(view, row)) {
+        if seen.insert(key.clone()) {
+            index_stored(view, &mut ix, &key, kinds);
+        }
+    }
+    ix.finish()
+}
+
+/// The row whose index entries an arrived row changes: an edit of a document changes its
+/// entity's; any other row its own. `None` for an edit that does not read as one.
+fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
+    if row.table == TABLE_DOCUMENT {
+        return view.get(row).and_then(|r| r.read::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
+    }
+    Some(row.clone())
+}
+
+/// Indexes one stored row as its kind declares when it is shown here, else takes its entries out.
+fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Register<KindDecl>) {
+    let declared = stored_doc(view, key).and_then(|(kind, doc)| kinds.get(&kind).map(|k| (k.indexed.clone(), doc)));
+    match declared {
+        Some((indexed, doc)) if indexes_anything(&indexed) => {
+            ix.index(&doc, &indexed);
+        }
+        _ => {
+            ix.remove(key);
+        }
+    }
+}

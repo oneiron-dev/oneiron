@@ -1,0 +1,907 @@
+//! The rules of People's own kinds of signed act (step 2, seam 3): keys, the binding of a person
+//! to a key, the recovery root, and the wait of a way back in.
+//!
+//! The Gate folds (step 2, 3.3, "The Gate folds"). For one act: Vault checks the frame (form,
+//! hash, the vault's id, the signer's sequence, the parents, the signature); then this rule is
+//! called with the part as it stood at the act's parents and the values the Gate fills
+//! ([`Handed`]). The rule checks what is People's: the form, who may sign which kind, what
+//! vouches for a key. Whether a signer HOLDS A POWER (to add people, to remove a person, to vouch
+//! for another person's first key) and who is an Owner are Grant's judgements, handed in.
+// CHOICE[C7]: People keeps the rule of its own kinds of signed act; the Gate folds; the rule takes values.
+// CHOICE[C24]: "is this an owner's proof" is Grant's with People: People marks a key owner-grade, Grant says who is an Owner.
+
+use crate::{PeoplePart, PersonId, PersonKind, words};
+use crate::invitation::InvitationId;
+use crate::invitee::InviteeAccepted;
+use core_fingerprint::Purpose;
+use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_scope::Moment;
+use core_secret::{PublicKey, Signature};
+use core_vault::{ActBody, ActId, SignedAct, VaultId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// A person admitted.
+pub const KIND_PERSON_ADMITTED: Name = Name::new("people.person_admitted");
+/// A person put out (left, or removed).
+pub const KIND_PERSON_PUT_OUT: Name = Name::new("people.person_put_out");
+/// A key enrolled for a person.
+pub const KIND_KEY_ENROLLED: Name = Name::new("people.key_enrolled");
+/// A key removed.
+pub const KIND_KEY_REMOVED: Name = Name::new("people.key_removed");
+/// The human binding of a person to a key, signed by that key.
+pub const KIND_HUMAN_BINDING: Name = Name::new("people.human_binding");
+/// The recovery root set.
+pub const KIND_RECOVERY_ROOT_SET: Name = Name::new("people.recovery_root_set");
+/// The way back in by sign-in and recovery PIN started: a wait (TRIAL[people-2]).
+pub const KIND_WAY_BACK_HELD: Name = Name::new("people.way_back_held");
+/// The wait of a way back in cancelled (TRIAL[people-2]).
+pub const KIND_WAY_BACK_CANCELLED: Name = Name::new("people.way_back_cancelled");
+/// The wait of a way back in ended, and what it held landed (TRIAL[people-2], TRIAL[people-12]).
+pub const KIND_WAY_BACK_LANDED: Name = Name::new("people.way_back_landed");
+/// "Switch back to web sign-in", made with a key (TRIAL[people-2]).
+pub const KIND_SIGN_IN_SWITCH: Name = Name::new("people.sign_in_switch");
+/// An invitee admitted and their first key bound, in one act signed by that key (second pass,
+/// [`crate::invitee`]; TRIAL[people-17]).
+pub const KIND_INVITEE_ACCEPTED: Name = Name::new("people.invitee_accepted");
+
+/// People's kinds of signed act. The last one is the second pass's.
+pub const ACT_KINDS: &[Name] = &[
+    KIND_PERSON_ADMITTED,
+    KIND_PERSON_PUT_OUT,
+    KIND_KEY_ENROLLED,
+    KIND_KEY_REMOVED,
+    KIND_HUMAN_BINDING,
+    KIND_RECOVERY_ROOT_SET,
+    KIND_WAY_BACK_HELD,
+    KIND_WAY_BACK_CANCELLED,
+    KIND_WAY_BACK_LANDED,
+    KIND_SIGN_IN_SWITCH,
+    KIND_INVITEE_ACCEPTED,
+];
+
+/// The purpose under which a new key signs that its holder holds it.
+pub const PURPOSE_KEY_POSSESSION: Purpose = Purpose::new("people.key_possession");
+
+// ---------------------------------------------------------------------------------------------
+// Values handed down
+// ---------------------------------------------------------------------------------------------
+
+/// How the vault is rooted: Vault's part, handed down (step 2, 4.3, People's row).
+// TRIAL[people-15]: relay mode (DESIGN.md 3.1 names it) is not a start of step 2 4.5; not built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rooting {
+    /// Start C: no root yet. Nothing is signed; the Gate makes the part from rows (VA-12).
+    None,
+    /// Start A: the owner's own machine; the root is the owner's key.
+    SelfHosted { root: PublicKey },
+    /// Start B: our host; the root is our host's key. Our host is no person of the vault.
+    Hosted { host: PublicKey },
+}
+
+impl Rooting {
+    pub fn root_key(&self) -> Option<PublicKey> {
+        match self {
+            Rooting::None => None,
+            Rooting::SelfHosted { root } => Some(*root),
+            Rooting::Hosted { host } => Some(*host),
+        }
+    }
+    pub(crate) fn is_host(&self, key: &PublicKey) -> bool {
+        matches!(self, Rooting::Hosted { host } if host == key)
+    }
+}
+
+/// Grant's judgement of the signer for the power the act's kind needs, filled by the Gate from
+/// Grant at the act's parents. People does not judge powers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    Holds,
+    Lacks,
+}
+
+/// The values the Gate hands to [`fold_act`]. Each field says whose it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handed {
+    /// Vault's: how the vault is rooted.
+    pub rooting: Rooting,
+    /// Grant's: does the signer (or the person our host vouched for, when our host signs) hold
+    /// the power the kind needs: for an admission, to add people; for a removal, to remove; for a
+    /// key vouched for another person, to add people. Read only by those.
+    // TRIAL[people-11]: the frame of a signed act does not say for whom our host signed; the Gate must know it to fill this.
+    pub power: Power,
+    /// Grant's: is the person the act is about an Owner, at the act's parents.
+    pub person_is_owner: bool,
+    /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
+    pub person_is_last_owner: bool,
+    /// Machine's: is the signer a machine of this vault (for the landing of a wait).
+    pub signer_is_machine: bool,
+    /// This machine's own clock. A wait's end counts only when it has passed here too (as GR-7).
+    pub now: Moment,
+}
+
+impl Handed {
+    /// The strictest values: no power, nobody an Owner, the signer no machine.
+    pub fn new(rooting: Rooting, now: Moment) -> Handed {
+        Handed { rooting, power: Power::Lacks, person_is_owner: false, person_is_last_owner: false, signer_is_machine: false, now }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Payloads
+// ---------------------------------------------------------------------------------------------
+
+/// `people.person_admitted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Admitted {
+    pub person: PersonId,
+    pub kind: PersonKind,
+    /// The invitation accepted, when it came by one.
+    pub invitation: Option<InvitationId>,
+    /// Signed by the root in the rooting commit, for a row the first commit (or the one machine)
+    /// wrote. Needs no Grant: none exists yet (DESIGN.md 3.1, "The first act").
+    pub rooting: bool,
+    /// The first person.
+    pub first: bool,
+}
+
+/// Leave (the person) or remove (a holder of the power).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PutOutHow {
+    Leave,
+    Remove,
+}
+
+/// `people.person_put_out`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutOut {
+    pub person: PersonId,
+    pub how: PutOutHow,
+}
+
+/// What kind of key it is (ARCH-0096 1.3: "a device's key, their passkey, or the authority key of
+/// their recovery root").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyClass {
+    Device,
+    /// TRIAL[people-10]: a key of Secret's one signature format standing for a passkey.
+    Passkey,
+    /// The authority key of the person's recovery root: an ordinary key that rests off every device.
+    RecoveryRoot,
+}
+
+/// `people.key_enrolled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyEnrolment {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub class: KeyClass,
+    /// The new key's signature over [`possession_message`]. Not needed when the new key signs
+    /// the act itself.
+    pub possession: Option<Signature>,
+}
+
+/// `people.key_removed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRemoval {
+    pub person: PersonId,
+    pub key: PublicKey,
+}
+
+/// `people.human_binding`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanBinding {
+    pub person: PersonId,
+    pub key: PublicKey,
+}
+
+/// `people.recovery_root_set`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRootSet {
+    pub person: PersonId,
+    /// The authority key of the recovery root.
+    pub root: PublicKey,
+    /// The root key's signature over [`possession_message`]. Not needed when the root signs.
+    pub possession: Option<Signature>,
+}
+
+/// `people.way_back_held`: the new key's enrolment and the lost keys' removal, as one attempt
+/// that waits (step 3 1.4, "The way back in"; identity hub `#way-back-recovery-wait`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackHeld {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Signature,
+    pub remove: Vec<PublicKey>,
+    /// The end of the wait, on the authority clock. The wait is an owner Setting (0, 1 h, 24 h,
+    /// 72 h), handed to the move that makes this act.
+    pub ends_at: Moment,
+}
+
+/// `people.way_back_cancelled` and `people.way_back_landed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackAnswer {
+    pub hold: ActId,
+}
+
+/// `people.sign_in_switch`: the account vouches again, for the owner keys the switch saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInSwitch {
+    pub saw: Vec<PublicKey>,
+}
+
+/// What a new key signs to show that its holder holds it: the vault, the person, the key, its
+/// class. Bound to the vault so it cannot be replayed into another.
+pub fn possession_message(vault: Option<VaultId>, person: PersonId, key: PublicKey, class: KeyClass) -> Vec<u8> {
+    postcard::to_allocvec(&(vault, person, key, class)).expect("a possession statement encodes")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The folded rows of keys and waits
+// ---------------------------------------------------------------------------------------------
+
+/// The states of one key of a person (step 3, 1.6, "an owner's key"; TRIAL[people-3]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyState {
+    /// Not on the roster.
+    None,
+    /// Enrolled on our host's word; it speaks for nobody until the person's own binding (PE-6).
+    Enrolled,
+    /// "In, with that key": it speaks for the person.
+    With,
+    /// "In, without it": removed, for good (PE-9).
+    Without,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMove {
+    Enrol,
+    Bind,
+    Remove,
+}
+
+/// Step 3, 1.6, "an owner's key", with the hosted state between (TRIAL[people-3]): the first and
+/// fourth rows are 1.6's; the second, third and fifth carry 1.4's "the owner's first key" and
+/// ARCH-0043 `#owner-enrol`.
+pub static OWNER_KEY_LIFE: Life<KeyState, KeyMove> = Life {
+    of: "People, step 3 1.6 (an owner's key)",
+    rows: &[
+        LifeRow { from: KeyState::None, by: KeyMove::Enrol, to: KeyState::With, keeps: &["PE-3", "PE-8", "PE-9"] },
+        LifeRow { from: KeyState::None, by: KeyMove::Enrol, to: KeyState::Enrolled, keeps: &["PE-3", "PE-6", "PE-9"] },
+        LifeRow { from: KeyState::Enrolled, by: KeyMove::Bind, to: KeyState::With, keeps: &["PE-6", "PE-7"] },
+        LifeRow { from: KeyState::With, by: KeyMove::Remove, to: KeyState::Without, keeps: &["PE-9", "PE-10", "PE-11"] },
+        LifeRow { from: KeyState::Enrolled, by: KeyMove::Remove, to: KeyState::Without, keeps: &["PE-9"] },
+    ],
+};
+
+/// What the roster remembers of one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRecord {
+    pub person: PersonId,
+    pub class: KeyClass,
+    pub state: KeyState,
+    /// Enrolled for an Owner, vouched for as PE-3 asks: it may carry owner-grade acts. A key of a
+    /// person who was no Owner when it was enrolled never becomes owner-grade by a role change.
+    pub owner_grade: bool,
+    /// A passkey, or a key only a passkey vouched for (PE-10).
+    pub limited: bool,
+    /// It once spoke for the person. "Has had an owner key" reads this (PE-7).
+    pub was_bound: bool,
+}
+
+impl KeyRecord {
+    fn live(&self) -> bool {
+        self.state == KeyState::With
+    }
+}
+
+/// The states of the way back in (step 3, 1.4, its third table; TRIAL[people-1]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WayBackState {
+    /// No wait.
+    Rooted,
+    Waiting,
+    Cancelled,
+    Landed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WayBackMove {
+    /// By sign-in and recovery PIN.
+    Start,
+    Cancel,
+    WaitEnds,
+}
+
+/// Step 3, 1.4, "The way back in", row by row.
+pub static WAY_BACK_LIFE: Life<WayBackState, WayBackMove> = Life {
+    of: "People, step 3 1.4 (the way back in)",
+    rows: &[
+        LifeRow { from: WayBackState::Rooted, by: WayBackMove::Start, to: WayBackState::Waiting, keeps: &["VA-4", "VA-7"] },
+        LifeRow { from: WayBackState::Waiting, by: WayBackMove::Cancel, to: WayBackState::Cancelled, keeps: &["VA-5"] },
+        LifeRow { from: WayBackState::Waiting, by: WayBackMove::WaitEnds, to: WayBackState::Landed, keeps: &["VA-4", "PE-9"] },
+    ],
+};
+
+/// One wait of a way back in, as folded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldRecord {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub remove: Vec<PublicKey>,
+    pub ends_at: Moment,
+    pub state: WayBackState,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The draft of an act
+// ---------------------------------------------------------------------------------------------
+
+/// The kind and payload of a signed act a move wants made. The Gate fills the frame (the vault,
+/// the signer, its sequence, the parents, the authority clock), has it signed and folds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActDraft {
+    pub kind: Name,
+    pub payload: Vec<u8>,
+}
+
+impl ActDraft {
+    pub fn of<T: Serialize>(kind: Name, payload: &T) -> ActDraft {
+        ActDraft { kind, payload: postcard::to_allocvec(payload).expect("a payload encodes") }
+    }
+    /// The body to sign.
+    pub fn body(self, vault: Option<VaultId>, signer: PublicKey, seq: u64, parents: Vec<ActId>, at: Moment) -> ActBody {
+        ActBody { vault, kind: self.kind, payload: self.payload, signer, seq, parents, at }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fold
+// ---------------------------------------------------------------------------------------------
+
+/// Folds one of People's signed acts into People's part. On a refusal the part is unchanged: the
+/// act counts for nothing. An act that counts records, for every key whose standing it started or
+/// ended, its own id ([`PeoplePart::key_standing_acts`]).
+pub fn fold_act(part: &mut PeoplePart, act: &SignedAct, handed: &Handed) -> Result<(), Refusal> {
+    let mut next = part.clone();
+    fold_into(&mut next, act, handed)?;
+    next.note_standing(part, act.id());
+    *part = next;
+    Ok(())
+}
+
+/// The person a People act is about, read from its payload: the person the Gate asks Grant about
+/// for `Handed::person_is_owner` and `person_is_last_owner`. For the invitee's accept it is the
+/// invitee. `None` for a kind that is not People's or a payload that does not read. With it the
+/// Gate need not read People's payloads itself (gate-g4-5).
+pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
+    let k = &act.body.kind;
+    if *k == KIND_PERSON_ADMITTED {
+        act.read::<Admitted>().map(|a| a.person)
+    } else if *k == KIND_PERSON_PUT_OUT {
+        act.read::<PutOut>().map(|a| a.person)
+    } else if *k == KIND_KEY_ENROLLED {
+        act.read::<KeyEnrolment>().map(|a| a.person)
+    } else if *k == KIND_KEY_REMOVED {
+        act.read::<KeyRemoval>().map(|a| a.person)
+    } else if *k == KIND_HUMAN_BINDING {
+        act.read::<HumanBinding>().map(|a| a.person)
+    } else if *k == KIND_RECOVERY_ROOT_SET {
+        act.read::<RecoveryRootSet>().map(|a| a.person)
+    } else if *k == KIND_WAY_BACK_HELD {
+        act.read::<WayBackHeld>().map(|a| a.person)
+    } else if *k == KIND_WAY_BACK_CANCELLED || *k == KIND_WAY_BACK_LANDED {
+        act.read::<WayBackAnswer>().and_then(|a| part.hold(&a.hold).map(|h| h.person))
+    } else if *k == KIND_SIGN_IN_SWITCH {
+        part.person_of_key(&act.body.signer)
+    } else if *k == KIND_INVITEE_ACCEPTED {
+        act.read::<InviteeAccepted>().map(|a| a.admission.terms.person)
+    } else {
+        None
+    }
+}
+
+/// The person whose power `Handed::power` must give for this act: the person the signing key
+/// speaks for, except for the invitee's accept, which needs the INVITER's power to add people at
+/// the accept's parents (the invitee is not in yet, and holds no Grant).
+// TRIAL[people-11]: for an act our host signs, the frame does not say for whom; `None` then.
+pub fn power_judged_for(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
+    if act.body.kind == KIND_INVITEE_ACCEPTED {
+        return act.read::<InviteeAccepted>().map(|a| a.admission.terms.inviter);
+    }
+    part.person_of_key(&act.body.signer)
+}
+
+fn read<T: for<'a> Deserialize<'a>>(act: &SignedAct) -> Result<T, Refusal> {
+    act.read::<T>().ok_or_else(|| Refusal::new(words::BAD_PAYLOAD, format!("the payload of {} does not read", act.body.kind)))
+}
+
+fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
+    Err(Refusal::new(word, why))
+}
+
+fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed) -> Result<(), Refusal> {
+    if h.rooting == Rooting::None {
+        return refuse(words::NO_ROOT, "a vault with no root folds no signed act");
+    }
+    let k = &act.body.kind;
+    if *k == KIND_PERSON_ADMITTED {
+        admitted(p, act, read(act)?, h)
+    } else if *k == KIND_PERSON_PUT_OUT {
+        put_out(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_ENROLLED {
+        key_enrolled(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_REMOVED {
+        key_removed(p, act, read(act)?, h)
+    } else if *k == KIND_HUMAN_BINDING {
+        human_binding(p, act, read(act)?, h)
+    } else if *k == KIND_RECOVERY_ROOT_SET {
+        recovery_root_set(p, act, read(act)?, h)
+    } else if *k == KIND_WAY_BACK_HELD {
+        way_back_held(p, act, read(act)?)
+    } else if *k == KIND_WAY_BACK_CANCELLED {
+        way_back_cancelled(p, act, read(act)?)
+    } else if *k == KIND_WAY_BACK_LANDED {
+        way_back_landed(p, act, read(act)?, h)
+    } else if *k == KIND_SIGN_IN_SWITCH {
+        sign_in_switch(p, act, read(act)?, h)
+    } else if *k == KIND_INVITEE_ACCEPTED {
+        invitee_accepted(p, act, read(act)?, h)
+    } else {
+        refuse(words::NOT_PEOPLES_KIND, "this kind of signed act is not People's")
+    }
+}
+
+/// True when our host signs for this person and the account still vouches for them: always for
+/// a person who is no Owner ("their sign-in is theirs", ARCH-0096 7); for an Owner only while
+/// the vault does not ask for an owner key (PE-7).
+fn host_vouches(p: &PeoplePart, h: &Handed, signer: &PublicKey) -> bool {
+    h.rooting.is_host(signer) && (!h.person_is_owner || !p.owner_key_required())
+}
+
+fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
+    match p.standing(person) {
+        None => refuse(words::PERSON_UNKNOWN, "the person is not on the roster"),
+        Some(crate::Standing::Out) => refuse(words::PERSON_NOT_IN, "the person is not in"),
+        Some(crate::Standing::In) => Ok(()),
+    }
+}
+
+fn require_fresh(p: &PeoplePart, key: &PublicKey) -> Result<(), Refusal> {
+    if p.roster.contains_key(key) || p.keys.contains_key(key) {
+        return refuse(words::KEY_NOT_FRESH, "this key was enrolled before; a key is never enrolled twice");
+    }
+    Ok(())
+}
+
+fn check_possession(
+    act: &SignedAct,
+    person: PersonId,
+    key: PublicKey,
+    class: KeyClass,
+    possession: Option<&Signature>,
+) -> Result<(), Refusal> {
+    if act.body.signer == key {
+        return Ok(());
+    }
+    let msg = possession_message(act.body.vault, person, key, class);
+    match possession {
+        Some(sig) if core_secret::verify(&key, PURPOSE_KEY_POSSESSION, &msg, sig) => Ok(()),
+        _ => refuse(words::NO_POSSESSION, "the new key did not prove that its holder holds it"),
+    }
+}
+
+fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let from = state_in(p, &a.person);
+    if from == PersonState::In {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is already in: one record per person");
+    }
+    if a.rooting {
+        // The rows the first commit wrote, signed by the root in the rooting commit: only by the
+        // root, and only before any key is on the roster, so our host cannot admit anyone later
+        // by this path (VA-7).
+        if h.rooting.root_key() != Some(act.body.signer) || !p.roster.is_empty() {
+            return refuse(words::NOT_THE_ROOTING, "only the root admits by the rooting, before any key is enrolled");
+        }
+        // A row of the one machine other than the first came in by an accept there.
+        let (from, by) = match (a.first, from) {
+            (true, from) => (from, PersonMove::FirstCommit),
+            (false, PersonState::Outside) => (PersonState::Invited, PersonMove::Accept),
+            (false, from) => (from, PersonMove::Accept),
+        };
+        PERSON_LIFE.go(from, by, PersonState::In)?;
+        if a.first && p.first.is_some_and(|f| f != a.person) {
+            return refuse(words::NOT_THE_ROOTING, "the vault has another first person");
+        }
+    } else {
+        if a.first {
+            return refuse(words::NOT_THE_ROOTING, "only the rooting admits the first person");
+        }
+        if h.power != Power::Holds {
+            return refuse(words::SIGNER_LACKS_POWER, "the signer does not hold the power to add people");
+        }
+        // The accept move has closed the invitation in this same commit (Invited -> In).
+        let from = if from == PersonState::Outside { PersonState::Invited } else { from };
+        PERSON_LIFE.go(from, PersonMove::Accept, PersonState::In)?;
+    }
+    p.admit(a.person, a.kind);
+    if a.first {
+        p.first = Some(a.person);
+    }
+    Ok(())
+}
+
+fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let by = match x.how {
+        PutOutHow::Leave => PersonMove::Leave,
+        PutOutHow::Remove => PersonMove::Remove,
+    };
+    PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
+    if h.person_is_last_owner {
+        return refuse(words::LAST_OWNER, "the last Owner can never be removed");
+    }
+    let signer = act.body.signer;
+    let allowed = match x.how {
+        PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, &signer),
+        PutOutHow::Remove => h.power == Power::Holds,
+    };
+    if !allowed {
+        return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");
+    }
+    p.put_out(&x.person);
+    Ok(())
+}
+
+/// What vouches for a new key.
+enum Voucher {
+    /// A live key already bound to the same person.
+    OwnKey(KeyRecord),
+    /// The person's recovery root (the kit): no wait.
+    RecoveryRoot,
+    /// Our host, on the person's sign-in, while the account vouches.
+    Host,
+    /// Start A: the owner's key that roots the vault enrols itself, in the rooting commit.
+    FirstAct,
+    /// TRIAL[people-6]: a holder of the power to add people, for a person who holds no key yet.
+    PowerHolder(KeyRecord),
+}
+
+fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKey, h: &Handed) -> Result<Voucher, Refusal> {
+    let signer = act.body.signer;
+    let signer_rec = p.roster.get(&signer).copied().filter(|r| r.live() && p.is_in(&r.person));
+    if let Some(r) = signer_rec {
+        if r.person == *person {
+            return Ok(if r.class == KeyClass::RecoveryRoot { Voucher::RecoveryRoot } else { Voucher::OwnKey(r) });
+        }
+    }
+    if h.rooting.is_host(&signer) {
+        return if host_vouches(p, h, &signer) {
+            Ok(Voucher::Host)
+        } else {
+            // PE-7 and VA-7: once the vault has held an owner key, our host never enrols one alone.
+            refuse(words::HOST_ALONE, "once the vault has held an owner key, the account alone no longer vouches")
+        };
+    }
+    if matches!(h.rooting, Rooting::SelfHosted { root } if root == signer && root == *key)
+        && p.roster.is_empty()
+        && p.first == Some(*person)
+    {
+        return Ok(Voucher::FirstAct);
+    }
+    let holds_none = !p.roster.values().any(|r| r.person == *person);
+    match signer_rec {
+        Some(r) if holds_none && h.power == Power::Holds => Ok(Voucher::PowerHolder(r)),
+        _ => refuse(words::NO_VOUCHER, "nothing that is already the person's vouches for the new key"),
+    }
+}
+
+fn key_enrolled(p: &mut PeoplePart, act: &SignedAct, e: KeyEnrolment, h: &Handed) -> Result<(), Refusal> {
+    require_in(p, &e.person)?;
+    require_fresh(p, &e.key)?;
+    if e.class == KeyClass::RecoveryRoot {
+        return refuse(words::BAD_PAYLOAD, "a recovery root is set by its own kind of act");
+    }
+    check_possession(act, e.person, e.key, e.class, e.possession.as_ref())?;
+    let hosted = matches!(h.rooting, Rooting::Hosted { .. });
+    // (binds now, owner-grade, limited)
+    let (bind, grade, limited) = match voucher_of(p, act, &e.person, &e.key, h)? {
+        // TRIAL[people-22]: a member's key vouches only a member's key, so an Owner added later gets an owner key only through their recovery root.
+        Voucher::OwnKey(r) => {
+            if r.limited && r.class != KeyClass::Passkey {
+                return refuse(words::LIMITED_KEY, "a key only a passkey vouched for vouches for no further key");
+            }
+            (true, r.owner_grade, r.limited)
+        }
+        Voucher::RecoveryRoot => (true, true, false),
+        Voucher::Host => (false, true, false),
+        Voucher::FirstAct => (true, true, false),
+        Voucher::PowerHolder(r) => {
+            if r.limited {
+                return refuse(words::LIMITED_KEY, "a passkey vouches for no other person's key");
+            }
+            if h.person_is_owner && !r.owner_grade {
+                return refuse(words::NOT_AN_OWNER_KEY, "an Owner's first key is vouched for by an owner key");
+            }
+            (!hosted, r.owner_grade, false)
+        }
+    };
+    let to = if bind { KeyState::With } else { KeyState::Enrolled };
+    OWNER_KEY_LIFE.go(KeyState::None, KeyMove::Enrol, to)?;
+    let rec = KeyRecord {
+        person: e.person,
+        class: e.class,
+        state: to,
+        owner_grade: h.person_is_owner && grade,
+        limited: limited || e.class == KeyClass::Passkey,
+        was_bound: bind,
+    };
+    p.roster.insert(e.key, rec);
+    if bind {
+        p.bind_key(e.person, e.key);
+    }
+    Ok(())
+}
+
+fn human_binding(p: &mut PeoplePart, act: &SignedAct, b: HumanBinding, _h: &Handed) -> Result<(), Refusal> {
+    require_in(p, &b.person)?;
+    let Some(rec) = p.roster.get(&b.key).copied().filter(|r| r.person == b.person) else {
+        return refuse(words::KEY_NOT_LIVE, "the key is not enrolled for this person");
+    };
+    if act.body.signer != b.key {
+        // PE-6: "a Hosted fold refuses a human binding the host signs alone".
+        return refuse(words::BINDING_NOT_SELF, "a binding is signed by the key it binds, never by the host alone");
+    }
+    OWNER_KEY_LIFE.go(rec.state, KeyMove::Bind, KeyState::With)?;
+    p.roster.insert(b.key, KeyRecord { state: KeyState::With, was_bound: true, ..rec });
+    p.bind_key(b.person, b.key);
+    Ok(())
+}
+
+fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -> Result<(), Refusal> {
+    let Some(rec) = p.roster.get(&r.key).copied().filter(|x| x.person == r.person && x.state != KeyState::Without) else {
+        return refuse(words::KEY_NOT_LIVE, "the key is not live for this person");
+    };
+    let signer = act.body.signer;
+    let signer_rec = p.roster.get(&signer).copied().filter(|x| x.live() && p.is_in(&x.person));
+    let held_owner_key = rec.owner_grade && rec.was_bound;
+    let allowed = if signer == r.key {
+        true
+    } else if let Some(s) = signer_rec {
+        if s.limited {
+            return refuse(words::LIMITED_KEY, "a passkey, or a key only a passkey vouched for, removes no other key");
+        }
+        if s.person == r.person {
+            true
+        } else {
+            if held_owner_key && !s.owner_grade {
+                return refuse(words::NOT_AN_OWNER_KEY, "only an owner key removes an owner key");
+            }
+            h.power == Power::Holds
+        }
+    } else if h.rooting.is_host(&signer) {
+        if held_owner_key {
+            return refuse(words::HOST_ALONE, "the host never removes an owner key");
+        }
+        host_vouches(p, h, &signer)
+    } else {
+        false
+    };
+    if !allowed {
+        return refuse(words::NO_VOUCHER, "the signer may not remove this key");
+    }
+    OWNER_KEY_LIFE.go(rec.state, KeyMove::Remove, KeyState::Without)?;
+    p.roster.insert(r.key, KeyRecord { state: KeyState::Without, ..rec });
+    p.unbind_key(&r.key);
+    if p.recovery_roots.get(&r.person) == Some(&r.key) {
+        p.recovery_roots.remove(&r.person);
+    }
+    Ok(())
+}
+
+fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h: &Handed) -> Result<(), Refusal> {
+    require_in(p, &s.person)?;
+    require_fresh(p, &s.root)?;
+    let signer = act.body.signer;
+    let Some(sr) = p.roster.get(&signer).copied().filter(|x| x.live() && x.person == s.person) else {
+        // VA-7: the root is the person's own; our host never sets it.
+        return refuse(words::NO_VOUCHER, "the recovery root is set by a key of the person's own");
+    };
+    if sr.limited {
+        return refuse(words::LIMITED_KEY, "a passkey sets no recovery root");
+    }
+    check_possession(act, s.person, s.root, KeyClass::RecoveryRoot, s.possession.as_ref())?;
+    if let Some(old) = p.recovery_roots.get(&s.person).copied()
+        && let Some(oldr) = p.roster.get(&old).copied()
+    {
+        OWNER_KEY_LIFE.go(oldr.state, KeyMove::Remove, KeyState::Without)?;
+        p.roster.insert(old, KeyRecord { state: KeyState::Without, ..oldr });
+        p.unbind_key(&old);
+    }
+    OWNER_KEY_LIFE.go(KeyState::None, KeyMove::Enrol, KeyState::With)?;
+    let rec = KeyRecord {
+        person: s.person,
+        class: KeyClass::RecoveryRoot,
+        state: KeyState::With,
+        owner_grade: h.person_is_owner && sr.owner_grade,
+        limited: false,
+        was_bound: true,
+    };
+    p.roster.insert(s.root, rec);
+    p.bind_key(s.person, s.root);
+    p.recovery_roots.insert(s.person, s.root);
+    Ok(())
+}
+
+fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld) -> Result<(), Refusal> {
+    require_in(p, &w.person)?;
+    // VA-7: only the person's recovery root, released to them after sign-in and recovery PIN,
+    // starts this way back in; our host's key never does.
+    let Some(root) = p.recovery_roots.get(&w.person).copied() else {
+        return refuse(words::NO_RECOVERY_ROOT, "the person has no recovery root");
+    };
+    if act.body.signer != root || !p.roster.get(&root).is_some_and(|r| r.live()) {
+        return refuse(words::NO_RECOVERY_ROOT, "only the person's live recovery root starts the way back in");
+    }
+    require_fresh(p, &w.new_key)?;
+    if w.class == KeyClass::RecoveryRoot {
+        return refuse(words::BAD_PAYLOAD, "the way back in enrols a device key or a passkey");
+    }
+    check_possession(act, w.person, w.new_key, w.class, Some(&w.possession))?;
+    for k in &w.remove {
+        if *k == root || !p.roster.get(k).is_some_and(|r| r.person == w.person && r.state != KeyState::Without) {
+            return refuse(words::KEY_NOT_LIVE, "a key to remove is not a live key of this person");
+        }
+    }
+    if w.ends_at < act.body.at {
+        return refuse(words::BAD_PAYLOAD, "the wait ends before it starts");
+    }
+    WAY_BACK_LIFE.go(WayBackState::Rooted, WayBackMove::Start, WayBackState::Waiting)?;
+    p.holds.insert(
+        act.id(),
+        HoldRecord { person: w.person, new_key: w.new_key, class: w.class, remove: w.remove, ends_at: w.ends_at, state: WayBackState::Waiting },
+    );
+    Ok(())
+}
+
+fn way_back_cancelled(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer) -> Result<(), Refusal> {
+    let Some(hold) = p.holds.get(&a.hold).cloned() else {
+        return refuse(words::HOLD_NOT_WAITING, "no such wait");
+    };
+    // VA-5: any other key of the owner (a device, a passkey) or the kit's root key.
+    if p.person_of_key(&act.body.signer) != Some(hold.person) {
+        return refuse(words::NO_VOUCHER, "only a key of the person, or their kit, cancels their wait");
+    }
+    WAY_BACK_LIFE.go(hold.state, WayBackMove::Cancel, WayBackState::Cancelled)?;
+    p.holds.insert(a.hold, HoldRecord { state: WayBackState::Cancelled, ..hold });
+    Ok(())
+}
+
+fn way_back_landed(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer, h: &Handed) -> Result<(), Refusal> {
+    let Some(hold) = p.holds.get(&a.hold).cloned() else {
+        return refuse(words::HOLD_NOT_WAITING, "no such wait");
+    };
+    if hold.state != WayBackState::Waiting {
+        return refuse(words::HOLD_NOT_WAITING, "the wait is no longer waiting; a cancel is final");
+    }
+    if act.body.at < hold.ends_at || h.now < hold.ends_at {
+        return refuse(words::WAIT_NOT_OVER, "the wait has not ended");
+    }
+    if !(h.signer_is_machine || p.person_of_key(&act.body.signer) == Some(hold.person)) {
+        return refuse(words::NO_VOUCHER, "a machine of the vault, or a key of the person, carries the landing");
+    }
+    require_in(p, &hold.person)?;
+    require_fresh(p, &hold.new_key)?;
+    WAY_BACK_LIFE.go(hold.state, WayBackMove::WaitEnds, WayBackState::Landed)?;
+    OWNER_KEY_LIFE.go(KeyState::None, KeyMove::Enrol, KeyState::With)?;
+    let grade = p.recovery_roots.get(&hold.person).and_then(|r| p.roster.get(r)).is_some_and(|r| r.owner_grade);
+    p.roster.insert(
+        hold.new_key,
+        KeyRecord {
+            person: hold.person,
+            class: hold.class,
+            state: KeyState::With,
+            owner_grade: h.person_is_owner && grade,
+            limited: hold.class == KeyClass::Passkey,
+            was_bound: true,
+        },
+    );
+    p.bind_key(hold.person, hold.new_key);
+    for k in &hold.remove {
+        if let Some(r) = p.roster.get(k).copied().filter(|r| r.state != KeyState::Without) {
+            OWNER_KEY_LIFE.go(r.state, KeyMove::Remove, KeyState::Without)?;
+            p.roster.insert(*k, KeyRecord { state: KeyState::Without, ..r });
+            p.unbind_key(k);
+        }
+    }
+    p.holds.insert(a.hold, HoldRecord { state: WayBackState::Landed, ..hold });
+    Ok(())
+}
+
+fn sign_in_switch(p: &mut PeoplePart, act: &SignedAct, s: SignInSwitch, h: &Handed) -> Result<(), Refusal> {
+    if !matches!(h.rooting, Rooting::Hosted { .. }) {
+        return refuse(words::NOT_HOSTED, "the switch back to web sign-in exists only on our host");
+    }
+    // "counts ONLY with the cosign of a live owner proof key": a web session alone never turns it.
+    let Some(r) = p.roster.get(&act.body.signer).copied().filter(|r| r.live() && r.owner_grade && p.is_in(&r.person)) else {
+        return refuse(words::NOT_AN_OWNER_KEY, "the switch is made with an owner key, never without one");
+    };
+    if r.limited {
+        return refuse(words::LIMITED_KEY, "a passkey turns no switch");
+    }
+    p.sign_in_switch = Some(s.saw.into_iter().collect::<BTreeSet<_>>());
+    Ok(())
+}
+
+/// `people.invitee_accepted` (second pass): the inviter's yes is the co-signed terms inside the
+/// act; the link's secret opens their commitment; the invitee's new key signs the act and is bound
+/// in it. `Handed::power` is the INVITER's power to add people at the act's parents
+/// ([`power_judged_for`]); `Handed::person_is_owner` says whether the same commit makes the
+/// invitee an Owner (Grant's rows of that commit).
+// TRIAL[people-18]: PE-5 is not checked here: the act does not say which machine carried it; only the named machine's accept move holds it.
+fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: &Handed) -> Result<(), Refusal> {
+    use crate::invitee::{CoSigner, co_signer, secret_commitment};
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let t = &a.admission.terms;
+    if t.vault != act.body.vault {
+        return refuse(words::ADMISSION_MISMATCH, "the invitation's terms are another vault's");
+    }
+    if !a.admission.verifies() {
+        return refuse(words::BAD_PROOF, "the co-signature over the invitation's terms does not verify");
+    }
+    let cosigner = co_signer(p, &h.rooting, &a.admission)?;
+    if h.power != Power::Holds {
+        return refuse(words::SIGNER_LACKS_POWER, "the inviter does not hold the power to add people");
+    }
+    if secret_commitment(&t.invitation, &a.secret) != t.secret {
+        return refuse(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation");
+    }
+    if act.body.signer != a.key {
+        return refuse(words::BINDING_NOT_SELF, "the invitee's own new key signs the accept that binds it");
+    }
+    if t.invitee_key.is_some_and(|k| k != a.key) {
+        return refuse(words::NOT_THE_INVITEE, "the invitation names another key for its invitee");
+    }
+    if act.body.at >= t.ends_at {
+        return refuse(words::INVITATION_RAN_OUT, "the invitation had run out when the accept was signed");
+    }
+    if p.accepted.contains(&t.invitation) {
+        return refuse(words::INVITATION_CLOSED, "the invitation was accepted already");
+    }
+    if state_in(p, &t.person) != PersonState::Outside {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
+    }
+    require_fresh(p, &a.key)?;
+    if a.class == KeyClass::RecoveryRoot {
+        return refuse(words::BAD_PAYLOAD, "the invitee's first key is a device key or a passkey");
+    }
+    // PE-3: an Owner's first key is vouched for by an owner key; our host's word never makes one.
+    let vouch_grade = match cosigner {
+        CoSigner::Key(r) => r.owner_grade,
+        CoSigner::Host => false,
+    };
+    if h.person_is_owner && !vouch_grade {
+        return refuse(words::NOT_AN_OWNER_KEY, "an Owner's first key is vouched for by an owner key");
+    }
+    // The invitation's own row closed in the commit of the accept (Invited -> In).
+    PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
+    OWNER_KEY_LIFE.go(KeyState::None, KeyMove::Enrol, KeyState::With)?;
+    p.admit(t.person, t.kind);
+    p.roster.insert(
+        a.key,
+        KeyRecord {
+            person: t.person,
+            class: a.class,
+            state: KeyState::With,
+            owner_grade: h.person_is_owner && vouch_grade,
+            limited: a.class == KeyClass::Passkey,
+            was_bound: true,
+        },
+    );
+    p.bind_key(t.person, a.key);
+    p.accepted.insert(t.invitation);
+    Ok(())
+}

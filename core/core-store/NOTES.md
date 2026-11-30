@@ -1,0 +1,497 @@
+# core-store: notes of the builder (notion 5, Store)
+
+## Built
+
+The fixed surface is unchanged in name, signature and behaviour; the four tests it came with pass as written. The insides
+are split into modules: `door` (Store, WriteHandle, Snapshot), `state` (one moment and how a change is applied to it, the
+same code live and at replay), `engine` (a private trait `Engine`, the engine in memory, the crash seam), `journal` (the
+engine on disk), `overlay`, `life`.
+
+- **The engine on disk behind the same door.** `Store::open(folder, key, format_stamp) -> Result<(Store, WriteHandle), Refusal>`.
+  An append-only journal `oneiron.journal`: a header (piece 0, proves the key), then one frame per record: length (u32 LE)
+  with a 4-byte check of its own, the BLAKE3 hash of the sealed bytes, and the record sealed with `FileKey::seal(record number, ..)`.
+  A record is the `Change` as applied (its ops, without the expectations), or the table of kinds, or a prune of the feed.
+  `sync_data` on every commit before the new moment is published. Replay at open applies every record with the same code as
+  a live commit. A torn or damaged LAST record is dropped and the file cut back; a damaged record with records after it, or a
+  record moved to another place, refuses the open with `store.damaged` and cuts nothing. A wrong key gives `store.key_mismatch`.
+  After any failed write the engine stops (`store.stopped`) until the store is opened again, so nothing is appended after a
+  partial frame. The in-memory engine is the second implementation of the trait; `open_in_memory` is the same door over it.
+- **ST-1.** `oneiron.writer.lock`, an OS lock (`std::fs::File::try_lock`, flock on Linux) held for the life of the open store
+  (shared by `Store` clones and the `WriteHandle`); a second open, from another process or the same one, gives
+  `store.writer_locked`. The process number in the file is for a person only. A snapshot outlives the close.
+- **ST-4.** `oneiron.format` holds the engine's line (`core-store journal 1`) and the build's line (`build <stamp>`). Strict
+  equality in both directions; a journal without a stamp is refused, never stamped anew; `store.format_mismatch`.
+- **ST-2 with crash points.** Seven steps of a commit (a private enum): checked, sealed, part written (a torn write), written,
+  synced, published, blobs freed. Under `#[cfg(any(test, feature = "crash-points"))]`: `WriteHandle::COMMIT_STEPS`,
+  `commit_step_name(n)`, `stop_after_step(n)`. The test cuts a commit with rows, a delete, a marker, feed entries and a blob's
+  last use at every step, opens again, and finds it whole (steps 4 to 7) or not at all (steps 1 to 3), and the journal goes on.
+- **ST-3.** Markers as before, durable; tokens are the same formula; a clear with an old token is refused after a restart too.
+- **ST-5.** A `Snapshot` is one moment of rows, markers and the table of kinds (shared maps; the writer copies a map only when
+  a step changes it, and holds no lock while it writes the disk).
+- **ST-8.** A cursor per reader, kept by the Store (`Store::cursor`), moved only inside a commit by `Op::Acknowledge` (forward
+  only, never past the last commit: `store.cursor_back`, `store.cursor_ahead`) or `Op::Resync` (a reader in a gap, or a new
+  reader, puts its cursor at the `seq` of the fresh snapshot it took; a state older than the kept feed is refused, so no change
+  falls between). `WriteHandle::prune_feed(now, retention)`: a cursor moved within `retention` (the Setting `feeds.retention`, in
+  ms) holds the feed at its place; an idle one does not. The prune floor is kept on disk. `Store::read_feed(reader, limit)`
+  answers `store.feed_gap` when the feed no longer keeps what follows the cursor, else a `FeedPage` of whole commits: each
+  `FeedItem` holds the `FeedEntry` (key, kind, deleted) plus the place and the written moment of the row (for a delete, of the
+  row that went). The Gate narrows each item with the reader's `ScopeValue` as it hands it over.
+- **ST-7.** `WriteHandle::set_kinds(&Register<KindDecl>)`. The table is kept in the journal. `Snapshot` has a mode:
+  `Store::snapshot()` stays `Raw` (every row); `Store::shown()` / `Snapshot::shown()` show only rows of known kinds through
+  `View`; `raw_rows`, `unknown_rows` give Replica and export the untouched bytes. `read_feed` passes over entries of unknown
+  kinds; when a table makes a kind known, its rows are told to the feed in one commit (replaced in the third pass by a gap
+  for every reader, store-20). `Store::kind(name)` gives a kind's
+  declaration, its travel class included, as data.
+- **ST-6.** `Overlay`: `go_off_the_record(snapshot)`, `write`, a `View` over its snapshot, `rebase`, `save_stretch(keys)` gives a
+  `SavedStretch` whose `batch` goes through the Gate, `confirm_saved(saved, view_after)` drops a turn only when the view after
+  the commit holds it as saved and it was not written again, `close`. It has no path to the engine; its drop clears it.
+- **Large bytes.** `WriteHandle::stage_blob(bytes)` writes `blobs/<hex of file_hash>`, sealed under a number derived from the
+  hash; `Op::UseBlob` / `Op::DropBlob` change the count of rows that use it inside the commit; the file goes after the commit
+  that drops the last use; files no row uses are swept at open. `Store::blob`, `Store::blob_uses`.
+- **Step 3's table 1.3** as `STORE_LIFE`, `CHANGE_LIFE`, `FEED_PLACE_LIFE`, `OVERLAY_LIFE`, `INVARIANTS` ST-1 to ST-8; every change
+  of state calls `go`. `kinds()` (the storage id, stays on one machine), `storage_id_draft`, `read_storage_id` for the first
+  commit (step 2, 4.5). `words()` lists all 15 words.
+
+**What a real engine must add.** Compaction: the journal only grows, and a store opened again replays every record from the
+first; a real engine writes a checkpoint of the moment and drops the records before it. A size bound: the trial keeps the
+whole vault in RAM (the door's moment) and copies a changed map on each commit; a real engine reads pages from disk, so the
+trait must then cover reads too (today it covers durability and blobs only). Also: a bound on a record's size (u32 length),
+a bound on the feed kept when no reader prunes, and directory identity checks of the folder as today's lease has them.
+
+## Not built as designed
+
+- **store-1** `Store::open` takes the key as `impl Into<Arc<FileKey>>`, not `&FileKey` (the brief). The Store seals every commit
+  long after `open`, `FileKey` is not `Clone`, and a borrow would put a lifetime on `Store` and `WriteHandle` (fixed surface).
+- **store-2** The cursor is "a row of a table that stays on this machine" (`store.feed_cursor`), kept in the journal beside the
+  vault's rows, not a `Row` in a `View`: as a row it would need a place and a stamp, and each acknowledge would write a feed
+  entry of its own. Replica cannot carry it, because it is not among the rows.
+- **store-3** What the feed must hold for the Gate to narrow it: the fixed `FeedEntry` has key and kind only. A delete cannot be
+  narrowed afterwards, because the row is gone, so `FeedItem` adds the row's place and written moment. Still missing: a row's
+  sensitivity level is Memory's (in the body), so for a delete the Gate has no level; it must either be kept in the feed (the
+  Store would then read a body) or a delete is shown only where the place is shown at the lowest floor.
+- **store-4** "Handed the table of kinds" and "kept untouched" fit one view type with a mode, but not one default. The fixed
+  `snapshot()` must stay raw (other crates use it, and Replica and export need the bytes), so ST-7's "shown to nobody" holds
+  only if the Gate hands every body and reader `shown()`. A `&dyn View` cannot tell which mode it has.
+- **store-5** Step 3: "a reader's place, not acknowledged for longer than the feed is kept, read: gap". Built: retention is how
+  long an idle cursor holds the feed back; the read answers gap once the feed was pruned past the cursor. A lapsed reader
+  whose entries are still there reads them. The rule reads no clock at read time (`feed_since` has no moment).
+- **store-6** One row of the table ("open, apply a change, committed or nothing") spans two lives (the store stays open; the
+  change becomes committed) and has two ends, one of which is no state. Built as `STORE_LIFE` open to open plus three rows of
+  `CHANGE_LIFE`. "Committed, work owed, drain" is per marker, not per change: the change's state is stored nowhere, so
+  `CHANGE_LIFE` is checked per step and cannot see when all of a change's markers are drained.
+- **store-7** The table has no ordinary read of the feed (a place stays a place) and no first place of a new reader. Both are
+  added as rows. A reader at a place may not resync (no such row); a reader that lost its own data has no way to start over.
+- **store-8** Gap cannot be a stored state: "not acknowledged for longer than the feed is kept" and "a later place" are
+  conditions on values (age, prune floor, forward only), which a `Life` row cannot hold. `FeedPlace` is derived each time.
+- **store-9** Writing a turn into a live overlay is not a row of the table; added as live to live.
+- **store-10** A body's `Batch` cannot say that a row uses large bytes (`Want` is fixed), so the Gate (or Memory's helper)
+  must add `Op::UseBlob` / `Op::DropBlob` to the `Change`.
+- **store-11** `Op` gained four variants (`Acknowledge`, `Resync`, `UseBlob`, `DropBlob`), as the brief asked. A `match` on `Op`
+  in another crate needs them or a `_` arm. No crate in this copy matches on `Op`.
+- **store-12** "Close, stop or crash" (overlay) and "close" (store) are not moves anyone calls: they happen in `Drop` or at the
+  end of the process, where no refusal can be returned. `go` is called there and its answer ignored.
+- **store-13** (withdrawn in the third pass: the pilot's PF-1 showed it does not keep ST-8; see store-20.) The design hands the table of kinds in at open. To show a row whose kind arrives later and still keep ST-8, the
+  Store keeps the last table in its journal and writes a commit with a feed entry per row of a kind that became known.
+  The design is silent on what a reader that passed a hidden entry hears; this is the builder's answer.
+- **store-14** The body of a `Change` is readable at replay without knowing any kind: a row's body is opaque bytes and a kind
+  is a `Name`. But postcard is not self-describing: the journal's format is the serde layout of `Op`, `Row`, `Place`, `Stamp`,
+  `Id`, `Name` and `KindDecl`. `kinds.rs` allows adding a field to `KindDecl` with a default; that would make old journals
+  unreadable. Any such change must change `ENGINE_FORMAT` (ST-4 then refuses the old store).
+- **Left out:** an entity's text document with stamped edits (DESIGN.md 3.12). Nothing in this copy needs it yet.
+
+## Open questions and choices marked
+
+`OPEN[A2-04]` (the overlay is memory only), `CHOICE[C60]` (at least once or a gap; old changes expire by one Setting),
+`CHOICE[C74]` (undeclared kinds hidden). Sequential checking of `Op::Clear` inside one change is the builder's (see the lead's list).
+
+## Invariants not tested here
+
+All eight have a test named after them, except: ST-1 between two processes (tested between two opens in one process, which
+the OS lock treats the same way); ST-2 against a real power loss (the crash points cut the process, not the disk cache:
+step 4 = written but not synced counts as landed); ST-6's "no index, no other machine, no export" rests on the Gate never
+writing overlay entries, which only the Gate's tests can show.
+
+## Lifted
+
+No code was copied. Rules taken from the engine clone (`/home/lexi/orchestrator-rack/work/engine-limits-audit-neon/repo`):
+the lock file name, the OS lock as authority with the process number as diagnostics, unlocking before close
+(`crates/oneiron-store/src/writer_lease.rs`); strict equality of the stamp, no stamping of an existing store
+(`crates/oneiron/src/store/open_gates/manifest_storage_gates.rs`, per the lift map); gap on a cursor idle past retention, the kept
+pruned-past mark, resync before the snapshot (`crates/oneiron/src/feeds/mod.rs:25-30, 589, 686`); the token compare of a
+marker (`crates/oneiron/src/store/pending_embedding.rs:147`, already in the first form).
+
+## For the lead
+
+- The Gate must hand bodies and readers `store.shown()` (or `snapshot().shown()`), and only Replica and export `snapshot()`.
+- The Gate must call `set_kinds` at `open` (and after an install), `prune_feed(now, feeds.retention)` at `tick`, and give each
+  reader its `Op::Resync` before its first `read_feed`.
+- `Store::open` takes `Arc<FileKey>` (store-1); Secret's `FileKey` would need `Clone`, or the brief's `&FileKey` a lifetime.
+- `Op` has four more variants (store-11); `FeedEntry` cannot carry the place (store-3): `read_feed` gives `FeedItem` instead.
+- One behaviour of `apply` changed in an edge case: the steps of a change are checked in order against the moment being built,
+  so a `Clear` after an `Owe` of the same marker in one change is refused (the first form checked clears against the moment
+  before the change). Nothing in this copy does that.
+- No outside crate added (the lock is `std`, the checksum is `core_fingerprint::file_hash`). New feature: `crash-points`.
+
+## Size
+
+Code 2,085 lines (`src/*.rs` without `tests.rs`, `kinds.rs` included), tests 696 lines (23 tests). Last `cargo check -p
+core-store` 0.5 s and `cargo test -p core-store` 1.0 s after a touch of `lib.rs` (the first check with dependencies: 8.5 s).
+
+# Second pass (wave w2, store-followups, Sun 29 Nov 2026)
+
+Every public name, signature and behaviour of the first pass stays. Added only: `WriteHandle::apply_proved`,
+`ProofOfCommit`, `View::scan_range` (a provided method), `WriteHandle::compact`, `compact_when_larger`, `log_bytes`,
+`Compacted`, `Store::open_lmdb` (feature `lmdb`), and under `crash-points` `COMPACTION_STEPS`, `compaction_step_name`,
+`stop_after_compaction_step`; one variant `StoreMove::Compact` with its row. One behaviour on disk changed on purpose: the
+journal's format line is now `core-store journal 2` (the head names an image), so a folder written by the first pass is refused
+with `store.format_mismatch` (ST-4; nothing outside tests has such a folder).
+
+## Added
+
+1. **The proof of a commit (Secret's SE-7, secret-5).** `WriteHandle::apply_proved(change) -> Result<ProofOfCommit, Refusal>`
+   applies exactly as `apply` and gives a `ProofOfCommit`: private fields, no constructor, no `Default`, `Clone` or serde (a
+   `compile_fail` doc test shows a forged one does not build). It lists `core_secret::committed_body_digest` of every body the
+   change put that the moment after it holds (a put overwritten in the same change, a delete or a marker is not listed), and
+   implements `core_secret::CommitProof`. It is given only after the record is durable, published and the blobs are freed; at a
+   crash point there is no proof. Tests: the bytes of a real lend (`core_secret::custody::lend` / `hand_over`) come out only
+   against the proof of the commit that put the lend row; a commit of the custody record alone is refused `secret.not_committed`;
+   a stale change gives no proof; at every commit step, on each engine, a stop gives no proof.
+2. **A bounded range read (schedule-8).** `View::scan_range(table, from, to: Option<&[u8]>, limit)`: from `from` (kept) up to
+   `to` (left out; `None` to the end of the table), at most `limit` rows, in key order. The provided body scans the prefix the
+   two ends share and cuts in memory, so the Vault's own `Overlay<'_>` and every other `View` have it unchanged; `Snapshot`
+   overrides it with a real `BTreeMap::range` that stops at the end key or the limit (a hidden row of an unknown kind is not
+   counted); the Store's `Overlay` merges its own range with the base's. Tested against each other on 9 x 10 x 5 ranges.
+   Schedule asked for `scan_from(table, start, limit)`: that is `scan_range(table, start, None, limit)`.
+3. **Compaction.** `compact()` writes the whole moment (rows, markers with their tokens, the kept feed, cursors, prune floor,
+   table of kinds, blob counts) as one sealed image and starts a fresh log after it; the moment readers see does not change.
+   Journal: `oneiron.image.<g>` (one frame sealed under the generation's own piece number) is written under `.tmp`, flushed,
+   renamed; then a fresh journal whose sealed head names the generation, the image's BLAKE3 hash and the first record number is
+   written under `oneiron.journal.tmp`, flushed, opened for appending and renamed over the journal (the one switching step);
+   then the old image goes. Open reads the image the head names (refused `store.damaged` when it is missing or is another),
+   replays the journal after it, and removes leftovers (temporary files, images no head names). Record numbers go on across
+   images, so a record can never be moved from an old journal into a new one. Seven crash points of a compaction (image sealed,
+   image part written, image written, image in place, fresh log written, fresh log in place, old image removed). The test cuts a
+   filled store at each step on each engine, opens it, and finds exactly the moment before (= after), the old log whole before
+   step 6 and the new one from step 6, no leftover file, and a store that commits and compacts again. `compact_when_larger(limit)`
+   compacts only when `log_bytes()` (the records after the last image) exceeds the caller's number; `None` otherwise.
+4. **ST-8 and ST-3 across a compaction and a reopen.** Tests: a cursor keeps its place and its moment, the kept feed is the same
+   and in commit order, a reader in a gap is still in it (the prune floor is in the image) and resyncs with nothing falling
+   between, an acknowledge back is refused; a marker keeps its token, a rewrite after the image gets a new token (commit numbers
+   go on), the old token is refused, the new one clears.
+5. **LMDB behind the same private trait** (`src/lmdb.rs`, feature `lmdb`, off by default; heed 0.20.5 built offline from the
+   cache in about 6 s). `Store::open_lmdb(folder, key, format_stamp)`: the same writer lock, format stamp (engine line
+   `core-store lmdb 1`), file key, blobs folder and door. One environment `oneiron.lmdb/` with `records` (number, big-endian, to
+   the record sealed under its number) and `meta` (`head` sealed as piece 0, `image` sealed under its generation). A commit is one
+   write transaction; a compaction is one write transaction (image, head, and the removal of every record). The shared tests take
+   an open function (`tests::Disk`, `disks()`): ST-1, ST-2 at every commit step, ST-3, ST-4, sealing and the key, ST-5, ST-6,
+   ST-7, ST-8, blobs, compaction at every step, ST-3/ST-8 across compaction, SE-7 at every step, all run against both engines; a
+   journal folder opened as LMDB and the other way round is refused `store.format_mismatch`. The torn, damaged and moved record
+   tests stay journal only (LMDB has no frames to tear).
+6. Code shared by the two engines on disk moved from `journal.rs` to `files.rs` (writer lock, format stamp, whole-file write,
+   blobs); `#![deny(unsafe_code)]` for the crate, with one `#[allow]` at heed's open.
+
+## What the two engines differ in, that a caller could notice
+
+- **Crash points.** In the journal, a commit cut after "written" (whole frame, no fsync) is there at the next open of the same
+  machine; in LMDB it is there only once its transaction committed ("synced"). "Part written" leaves half a frame in the journal
+  (cut away at open) and nothing in LMDB. The tests carry this as `lands_from_commit_step` (4 or 5). The 7 compaction steps
+  are real files in the journal; in LMDB steps 2 to 5 are inside one uncommitted transaction, so only "committed or not" exists.
+- **Sealing at rest.** The same: every record and the image are sealed with the file key in both, and no row text is in any file
+  (tested). LMDB's own pages hold the plain record numbers and the names `records`, `meta`, `head`, `image`; and LMDB keeps freed
+  pages (old sealed records) in its file until they are reused.
+- **Size.** LMDB has a fixed map (1 GiB here); a commit past it is refused `store.io` and the store goes on (the journal grows
+  until the disk is full, and a failed write stops it). LMDB's file does not shrink after a compaction (2.6 MB before, 5.0 MB
+  after in the measurement below, the freed pages kept for reuse); the journal's folder does (2.57 MB to 2.39 MB). A failed put
+  in LMDB leaves nothing to cut; a failed commit (flush) stops the engine like the journal.
+- **Where it may live.** LMDB must not be on a network file system (its own rule); the journal only needs fsync and rename.
+  sel serves NFS to the fleet: a vault folder on NFS works with the journal, not with LMDB.
+- Not noticeable: words, refusals, the feed, markers, overlay, kinds and blobs behave the same; the door is the same code.
+
+## Measured (release build, `/tmp` on tmpfs, sel, `--ignored measure`)
+
+A store of 10,000 small commits (one row each, a 5-byte body; no reader, so the whole feed is kept), opened three times each:
+
+| Engine | open before compaction (best of 3) | compaction | open after | log before | image |
+|---|---|---|---|---|---|
+| journal | 50.2 ms | 9.7 ms | 15.6 ms | 2,569,873 bytes | 2,389,884 bytes |
+| LMDB | 46.4 ms | 8.8 ms | 14.9 ms | 2,169,873 bytes | 2,389,884 bytes |
+
+Writing the 10,000 commits took 14.8 s (journal) and 13.3 s (LMDB): about 1.4 ms a commit on tmpfs, nearly all of it the door,
+not the engine. Each commit copies every map it changes (rows and the feed, O(rows) each time), because the moment readers hold
+shares those maps. The image is nearly as large as the log because every row carries its stamp (four ids) and the feed is kept
+whole when no reader prunes it.
+
+## Not built as designed (second pass)
+
+- **store-15** (the proof of a commit, the way round). Secret, below the Store, defines `CommitProof`; the Store, above it,
+  implements it for `ProofOfCommit`. That is the only shape the order of the crates allows (a lower crate cannot name a higher
+  one's type), and the knowledge sits where it should: only the Store knows what committed. But Secret's `hand_over` takes any
+  `&dyn CommitProof`, so the unforgeable type does not make the check unforgeable: any crate can `impl CommitProof for` a type of
+  its own that says yes (`trial_store_15_hand_over_believes_any_type_that_implements_commit_proof` shows the bytes leaving with no
+  commit; Secret's own tests do the same with `TestCommit`). The proof also does not say which store committed: a scratch
+  `open_in_memory` store would give one. The type system forces the order against a Gate that forgets, not against code that
+  cheats. A MAC under the file key does not mend it (the Gate holds that key). Mends that would: a workspace check (as
+  `tools/check_notion_order.py`) that `impl CommitProof` appears only in core-store and in Secret's tests; or the hand-over moved
+  into the Store (`WriteHandle` calls `core_secret::custody::hand_over` itself after its commit), with `hand_over` made callable
+  only through a capability Secret gives the Store at open.
+- **store-16** Step 3's table 1.3 has no compaction. Built as the added row "open, compact, open" (keeps ST-2, ST-3, ST-8).
+- **store-17** heed 0.20 opens an environment only inside `unsafe` (`EnvOpenOptions::open`: a memory map whose file another
+  writer could change). The builders' rule is "no unsafe". Built: one `unsafe` block at the open, `#[allow(unsafe_code)]` on that
+  one function, the crate under `#![deny(unsafe_code)]`, its condition held by the writer lock (the environment is dropped
+  before the lock). heed also keeps a process-wide table of open environments: global state inside a dependency below the Gate.
+- **store-18** (where the door does not hide the engine). The private trait fits LMDB without change only because it asks so
+  little: make a record durable, keep one image, keep blobs. The door keeps the whole moment in RAM and applies every change
+  itself; reads never reach the engine. So LMDB is used as a sealed log: its B-tree, its read transactions (which would give
+  ST-5 natively) and its page reads go unused, and an open still replays the log into RAM. To use LMDB as the store of rows the
+  trait would need reads (`get`, a range), the ops of a change instead of opaque record bytes, and a `Snapshot` over an engine
+  read transaction (LMDB's are tied to a thread and borrow the environment, which a `Snapshot` that outlives the store, as ST-1's
+  test has, cannot be). That is a change of the door, not of the trait.
+- **store-19** (sealing and an engine that owns its pages). Sealing every commit fits LMDB only as sealed values under plain
+  record numbers. With rows as LMDB keys, the keys (table and row key) would either be plain on disk or sealed and out of order
+  (no range read, no prefix scan); every read would open a seal (a copy, never LMDB's read in place); and `FileKey::seal` binds
+  a `u64` piece number, so a row-keyed value would need a binding to its key that the fixed `FileKey` does not take.
+- Not mended, still open from the first pass: the feed kept when no reader prunes is in every image whole; an image is one frame
+  (u32 length, so under 4 GiB) built whole in RAM; the RAM moment copies a changed map on each commit (measured above).
+
+## Open questions and choices marked (second pass)
+
+None new. The first pass's `OPEN[A2-04]`, `CHOICE[C60]`, `CHOICE[C74]` stand; compaction keeps all three (an overlay is never
+in an image; the kept feed and the prune floor are; unknown kinds stay hidden and untouched in the image).
+
+## Invariants not tested here (second pass)
+
+- ST-2 against a real power loss for compaction: the crash points cut the process, not the disk cache. The journal flushes the
+  image, the fresh journal and the folder before and after the switching rename; LMDB flushes on commit.
+- SE-7 against code that implements `CommitProof` itself (store-15): only a check across the workspace can show it.
+
+## For the lead (second pass)
+
+- Secret: SE-7 now has its proof (`apply_proved`). Decide store-15: a workspace check of `impl CommitProof`, or the hand-over
+  inside the Store. Secret's NOTES "For the lead, core-store" is done.
+- Schedule: `scan_range(table, start, None, limit)` is the `scan_from` schedule-8 asked for.
+- Gate: at `tick`, call `compact_when_larger(<a Setting, in bytes>)`; compaction is cheap (under 10 ms for 10,000 rows) but holds
+  the write handle while it runs. Hand bodies `shown()` as before; `scan_range` respects the mode.
+- Outside crates: `heed` 0.20.5 (with `default-features = false`), optional, only with the feature `lmdb`; it brings
+  `lmdb-master-sys` (the LMDB C library, built with `cc`). `Cargo.lock` gained its tree (url and icu crates appear only for
+  Windows targets). Nothing is built without the feature.
+- If the lead wants the door to use LMDB as LMDB (store-18), that is the Store's next rebuild, not a change of other crates:
+  the public surface can stay.
+
+## Lifted (second pass)
+
+None. The compaction's rule (temporary file, flush, rename, flush the folder; the head names what it follows) is the same
+whole-file rule the first pass took for the format stamp.
+
+## Size (second pass)
+
+Code 2,979 lines (`src/*.rs` without the two test files; `lmdb.rs` 245, `files.rs` 193), tests 1,341 lines (`tests.rs` 782,
+`tests_second_pass.rs` 559): 34 tests, 35 with `lmdb`, one measurement test under `--ignored`, one `compile_fail` doc test.
+Last `nice -n 10 cargo check -p core-store` 0.5 s and `cargo test -p core-store` 1.3 s after a touch of `lib.rs` (1.4 s with
+`--features lmdb,crash-points`; the first build of heed and LMDB about 6 s; the release build for the measurement 25 s).
+
+# Third pass (wave w3, store-3, Sun 29 Nov 2026)
+
+Every public name and signature of the first two passes stays. Added: one variant `FeedMove::ChangeWhatIsShown` with two rows
+of `FEED_PLACE_LIFE`. Behaviour changed on purpose in four places, all listed under "What changed for a caller". Step 4's pilot
+(`proofs/store-pilot/`, report in `proofs/store-pilot/PILOT.md`) now runs against this Store with the second pass's moves.
+
+## Built
+
+1. **The mend of the pilot's finding PF-1, by the lead's ruling (TRIAL[store-20]).** PF-1 (ST-8 with ST-7): a reader was never
+   told that a row it held had left its sight. Form 1: a second put of the same key under a kind this machine does not know wrote
+   its feed entry under the new kind, which `read_feed` passes over. Form 2: a row's kind made unknown, the row deleted, the kind
+   made known again: the reveal of store-13 told only rows still there, and the reader kept the deleted row for ever.
+   - Rule (a), in `State::steps` (the same code live and at replay): a put that changes the kind of the row at a key writes two
+     feed entries in the same commit, a delete under the old kind (with the old row's place and written moment), then the put
+     under the new kind. "The row at the key" is the row the change's earlier steps left, so a change that puts kind A, then B,
+     then A again tells each change of kind. A put under the same kind is one entry, as before.
+   - Rule (b), in `State::with_kinds`: a table of kinds that makes any kind known or unknown is a commit of its own (the answer of
+     `set_kinds` has `seq` one more), after which every reader's place is a gap. Built in the form store-8 asks for, a condition on
+     values: the feed is cut through that commit (`pruned_through` = its number), so every cursor, which is at most the commit
+     before, is older than the kept feed. Its next `read_feed` and `Acknowledge` answer `store.feed_gap`; a `Resync` must name a
+     state taken after the change (`through` at least that commit), so a state shown by the old table cannot be used, also not by a
+     new reader. The rows are `a place, change what is shown, gap` (ST-7, ST-8) and `gap, change what is shown, gap` (ST-8); the
+     move is checked for every cursor. Rule (a) moves no reader, so it has no row of its own; the row `a place, read, a place` now
+     names ST-7 beside ST-8. The reveal of store-13 is gone (withdrawn): the fresh state shows rows that came into sight.
+   - Two cases take no commit and move no reader: a table that changes only the declarations of kinds already known (a travel
+     class), and any table handed in before the first commit (commit 0). At commit 0 there is no row, no cursor and no feed, and
+     every state ever taken is the empty one, so no reader can hold anything the change hides or lack anything it shows. This keeps
+     "a new store waits for its first commit at 0" whatever order the Gate's `open` uses (the builder's choice, inside the ruling:
+     with no reader, "every reader is in a gap" holds already).
+   - Tests (`tests_third_pass.rs`, on each engine on disk): `st_8_pf_1_form_1_...` (the two entries, the reader's copy against the
+     shown view, three changes of kind in one change, a kind made known again, the same feed after replay and from an image),
+     `st_8_pf_1_form_2_...` (both readers in a gap, the one at the last commit too; a state from before refused; the delete while
+     unknown leaves the reader holding nothing; a new reader placed only after the change; the gap kept across an open and a
+     compaction; a prune never lowers it), `a_table_that_changes_no_kind_known_...`. `st_7_...` of the first pass is rewritten
+     for the gap; `the_four_lives_...` now requires every invariant, ST-7 too, to be kept by some row.
+2. **The trap of the crash-point seam (found by the pilot's builder in the second wave).** `stop_after_step` and
+   `stop_after_compaction_step` stayed armed when the call refused or had nothing to write, and then cut the NEXT commit. Mended:
+   every call that commits or compacts (`apply`, `apply_proved`, `set_kinds`, `prune_feed`, `compact`, `compact_when_larger`)
+   holds a `WritingCall` whose drop disarms the seam, so an arming lasts for exactly one such call. `stage_blob` is not such a call
+   (it reaches no step). Test: `a_crash_point_armed_for_a_call_that_ends_without_reaching_it_cuts_no_later_call` (memory and each
+   disk engine: a refused change, a refused proved change, the same table of kinds, a prune with nothing to prune, a compaction not
+   needed, a table of kinds armed at step 7 it does not have, a compaction step armed before a commit; and a call that does reach
+   its step still stops). Not a design point, so no TRIAL mark.
+3. **Format lines.** The same records now replay to another feed and other commit numbers, so ST-4 asks for new lines: `core-store
+   journal 3`, `core-store lmdb 2`. A folder of the second pass is refused with `store.format_mismatch` (nothing outside tests has
+   one).
+4. **PF-2, a fault of the Store's code in the LMDB engine, found by this pass's LMDB run of the pilot.** The run of 2,000 cases
+   stopped after 1,023: a NEW store did not open, `store.io`, "could not open the LMDB environment: operation would block". Cause:
+   heed 0.20 keeps a clone of every environment it opened in a table of the process (`OPENED_ENV`) and closes one only after
+   `Env::prepare_for_closing`, which `LmdbEngine` never called. So every LMDB store a process opened stayed open for the life of
+   the process after its store was dropped: its files open and mapped (1 GiB of address each), its pages held on tmpfs after its
+   folder was removed, and one thread key each; LMDB's open calls `pthread_key_create`, and glibc has 1,024 keys a process, so the
+   1,024th store failed (EAGAIN). Worse for a caller: a folder erased and made again in the same process was opened to heed's
+   cached environment of the deleted files, so the erased rows came back (an erased store opened at commit 1 with its row). And
+   the safety comment of the one `unsafe` block (store-17: "the engine drops the environment before the lock") was untrue: the
+   environment outlived the writer lock. Mended: the engine holds its environment in `OwnedEnv`, whose drop calls
+   `prepare_for_closing`, so the environment closes with the store, before the writer lock goes, and on every refusal inside
+   `open` too. Tests (feature `lmdb`): `lmdb_a_store_folder_erased_and_made_again_opens_empty` and
+   `lmdb_a_process_opens_more_than_1024_stores_one_after_another`; with the close taken out, both fail as the run did (commit 1
+   instead of 0; store 1,022 refused with EAGAIN). The second pass's tests could not see it: each opens a few stores, and a
+   reopen of the same folder in one process is served by the cached environment.
+
+## What changed for a caller
+
+- The feed: a put that changes a row's kind is two `FeedEntry`s of one commit (delete under the old kind, then the put). A reader
+  of the old kind is told the delete; a reader that knows neither kind is told nothing. `feed_since` gives both.
+- `set_kinds`: a table that makes a kind known or unknown takes a commit number and cuts the feed through it; EVERY reader must
+  then take a fresh state (`Store::shown()` after the call) and `Op::Resync` to its `seq`. For an index or a hook that is a rebuild
+  from the state, after every pack install or removal that adds or drops a kind. Rows of a kind that becomes known are no longer
+  told to the feed (the fresh state has them).
+- Crash points (tests and the pilot only): an arming lasts for one call.
+- LMDB (feature `lmdb`): a store's environment is closed when the store and its handle are dropped (before: never, in that
+  process). A folder erased and made again opens as a new store.
+- `FeedMove` has a fourth variant; a `match` on it outside this crate needs it. No crate in this copy matches on it.
+
+## Not built as designed (third pass)
+
+- **store-20** (PF-1, a fault of a rule; the lead's ruling). Step 3, 1.3: ST-7 "shown to nobody until the kind's declaration
+  arrives" and ST-8 "a reader gets the committed changes it may see ... each at least once; or it is told there is a gap". The two
+  together are silent on a row that LEAVES a reader's sight: by a put under another kind, or by a table that makes its kind
+  unknown. The first pass's answer (store-13) covered only rows that come INTO sight. Built: the lead's two rules above. What it
+  costs: the feed before a change of the kinds known is dropped, and every reader starts again from a state (step 3's own move
+  for a gap); the Gate should hand in one table per install, not one per kind. The ruling goes to the owner as a trial point.
+- Not built, for the lead (found by reading, not by a run): the same shape stands one level up, in the Gate's narrowing of the
+  feed. A put that moves a row to a place a reader may not see (the item carries the new place only), a put that raises a row's
+  level above a reader's floor (store-3: the level is in the body), and a change of a reader's own sight (a grant taken back) each
+  leave the reader holding a row it is no longer told about. The two rules carry over: an item narrowed out of a reader's sight
+  where the reader may hold the key is told as a delete of it (the Store can write a delete before a put that changes the place,
+  as it does for the kind, if the lead wants it in the Store); a change of a reader's sight puts that reader in a gap.
+
+## Open questions and choices marked (third pass)
+
+None new. `TRIAL[store-20]` four times (rule (a) in `state.rs`, rule (b) in `state.rs`, the move and its row in `life.rs`).
+
+## Invariants not tested here (third pass)
+
+- ST-8 through the Gate's narrowing (the shape above): only the Gate's tests can show it.
+
+## For the lead (third pass)
+
+- Gate (`open`, `tick`, pack install): after any `set_kinds` whose answer's `seq` moved, every reader (each index, each hook) takes
+  `store.shown()` and resyncs to it; check `seq() == 0` for "a new store" before or after `set_kinds`, both work.
+- Decide the Gate's part of PF-1's shape (place, level, a reader's sight), above.
+- heed: any other use of heed in the core must call `prepare_for_closing` (PF-2); heed's table of the process is global state
+  below the Gate (store-17), and here it was a fault, not only a note.
+- `cargo update` was not run; one crate came from the network for `--features lmdb` (`siphasher` 1.0.4, already in the lock).
+
+## Lifted (third pass)
+
+None.
+
+## Size (third pass)
+
+Code 3,080 lines (`src/*.rs` without the three test files), tests 1,646 lines (`tests.rs` 784, `tests_second_pass.rs` 559,
+`tests_third_pass.rs` 303): 38 tests, 41 with `lmdb`, one measurement under `--ignored`, one `compile_fail` doc test. Last
+`nice -n 10 cargo check -p core-store` 0.3 s and `cargo test -p core-store` 0.9 s after a touch of `lib.rs` (1.6 s with
+`--features lmdb`; its two PF-2 tests open 1,101 stores in 0.5 s). The pilot: 2,008 lines, 8 tests, 1.3 s at 16 cases.
+
+# Fourth pass (wave w8, store-4, Sun 29 to Mon 30 Nov 2026)
+
+Every public name, signature and behaviour of the first three passes stays, with one narrowing (`DropBlob`, below). Added
+only. The engine lines move to `core-store journal 4` and `core-store lmdb 3` (ST-4: the image now holds the uses by row, so
+a folder of the third pass is refused `store.format_mismatch`; nothing outside tests has one).
+
+## Added, and for whom
+
+1. **The witness of a commit (Secret's second pass, item 2; store-15).** `WriteHandle::take_witness_key(CommitWitnessKey)`
+   (Secret's three lines, as its notes wrote them) and `WriteHandle::witnessed_store()`. `apply_proved` builds
+   `key.witness(seq, &bodies)` once the change is durable and published, and `ProofOfCommit` implements
+   `CommitProof::witness`. The existing opens are unchanged; a handle without a key gives proofs without a witness, as before.
+   Tests (`tests_fourth_pass.rs`, memory and each disk engine), with Secret's real functions: a lend's bytes (`hand_over`) and
+   a two-phase erase's `finish_erase` go through on the witnessed proof; a proof of ANOTHER store with the same rows is
+   `secret.witness_invalid` (another keystore under the same store name), a store with no key `secret.witness_missing`; a type
+   outside the Store is `secret.witness_missing`, and one carrying a cloned real witness of another commit `secret.not_committed`.
+2. **Blobs in use, by row (Replica's replica-28, store-10).** No other crate matches on `Op` without a `_` arm (checked with rg
+   across `crates/`: replica `copies/pending.rs`, gate `receive.rs`, `receive/pending.rs`, `commit/hook.rs`, `commit/receipt.rs`
+   all have one), so two variants were added: `Op::UseBlobFor { key, hash }` (the row must stand at that step,
+   `store.blob_row_missing`; a row uses a blob once, a second use changes nothing) and `Op::DropBlobFor { key, hash }`. A delete
+   of the row drops its uses; the file goes after the commit that drops the last use, as before. Read: `Snapshot::blobs_in_use()`
+   and `Store::blobs_in_use()` (hash and count, in hash order), `blobs_of_row(key)` (empty for a row a shown snapshot hides),
+   and `Store::blob_at(&snapshot, &hash)`, the bytes for an archive of that snapshot's moment, raw snapshots only
+   (`store.raw_view_only`). Tests: the uses go with the delete and the file with the last use; replay and image give the same
+   moment; ST-2 at every commit step on each engine for a change with a delete that drops a use and a new use by row (whole or
+   absent, and the open's sweep leaves exactly the files in use).
+3. **The old carriers and the scrub (Memory's memory-19).** `Store::old_carriers() -> Result<Vec<Carrier>, Refusal>`, as data:
+   `Log { bytes }` (records after the last image), `Image { generation }` (while records follow it), `FreePages { bytes }`
+   (LMDB: file length less the pages its trees use), `UnusedBlobFiles { hashes }`, `FreedFileBlocks`; each with
+   `removed_by()` (`Compaction`, `RemoveUnusedBlobFiles`, `CopyCompaction`, `RetireTheFileKey`) and `scrub_removes_it()`.
+   `WriteHandle::scrub() -> Result<Scrubbed, Refusal>` compacts when the log is not empty, removes every blob file no use holds,
+   and returns what it did and `left`, the carriers it cannot remove. Tests: on the journal, an erased row that was in an image
+   and in the log, with its blob: before the scrub every sealed piece of the folder opened with the file key shows the marker in
+   some piece; after it, no piece holds it, every piece opened, and no raw file holds it. On LMDB: the live values (`records`,
+   `meta`) opened with the key hold no marker after the scrub, and the exact sealed value that held it before (the old image)
+   IS still in `data.mdb` (1 of 1 in the run), in free pages, which `left` reports. A scrub of unused staged files on each engine.
+4. **The pilot** (`proofs/store-pilot/PILOT.md`, "Fourth pass"): the three moves; 2,000 cases on the journal and the short runs
+   pass; it found nothing.
+
+## The exact calls to switch to
+
+- Secret's owner: nothing to change; `take_witness_key` is the line its notes named. Its "SE-7 with the real Store" is now tested here.
+- The Gate's `open` (after `file_key_for_folder`): `handle.take_witness_key(keystore.commit_witness_key(name.id())?);` (in memory: any fresh id).
+- The Gate's commit of a row with large bytes: `Op::UseBlobFor { key: <the row's key>, hash }` in place of `Op::UseBlob { hash }`; when the body drops the file, `Op::DropBlobFor { key, hash }`; a delete needs nothing more.
+- Replica's archive: `snapshot.blobs_in_use()` for the files and their counts, `store.blob_at(&snapshot, &hash)` for each file's bytes, `snapshot.blobs_of_row(&key)` to name a row's files.
+- Memory's erase (the Gate's sweep step): `handle.scrub()` after the purge's commit; record `scrubbed.left` as what this machine could not remove; `store.old_carriers()` to report before.
+
+## Not built as designed (fourth pass)
+
+- **store-21** The Store cannot check that a witness key's store is itself: the name is Secret's (the file key's name, outside
+  the sealed files) and the Gate pairs the key with the handle. A Gate that hands store A's key to store B's handle makes B's
+  proofs pass for A. `take_witness_key` returns nothing, as Secret's notes asked, so a second key replaces the first.
+- **store-22** The use that names its row is an op the Gate writes, beside `UseBlob`: a body's `Batch` still cannot say that a
+  row uses a blob (`Want` is fixed, store-10). Narrowed: `DropBlob` no longer takes away a use written with a row's key
+  (`store.blob_not_in_use`); with no such use it behaves as before. A row's put that changes its body keeps its uses until
+  `DropBlobFor`: the Store does not read bodies, so it cannot know the body no longer names the file.
+- **store-23** LMDB's free pages keep old sealed records and images after a compaction (the test finds the old image's exact
+  sealed bytes in `data.mdb` after the scrub). A copy with compaction (heed's `Env::copy_to_file(.., CompactionOption::Enabled)`)
+  to a new file, the environment closed and opened on it, would remove them; not built: it needs the environment and its two
+  databases behind a lock to be swapped while the store is open. The scrub reports `FreePages` as left.
+- **store-24** What no Store call removes: blocks of files it removed or replaced (old journals, images, blob files), the page
+  cache, swap, snapshots of the file system and backups of the folder. All sealed under the same file key, so readable while
+  it lives; only a copy of the store under a new file key with the old one retired (Secret and the Gate) ends them.
+- **store-25** The test of item 3 has no store without sealing to grep (no such mode exists), and a grep of sealed files
+  shows nothing on its own. It opens every sealed piece of the journal's files with the file key (frames parsed, piece numbers
+  tried), and for LMDB, whose file the test cannot parse, it searches for the exact sealed values that held the marker. It
+  cannot show the file system's freed blocks or the page cache (store-24), nor LMDB pages freed before the values were captured.
+- Not listed as a carrier: the feed and the image keep the KEYS of deleted rows (`FeedItem`: key, kind, place, moment) until
+  the feed is pruned; a key is not a body, but a key made of a name would carry it. Memory's erase should not put erased text in
+  a key.
+
+## Invariants not tested here (fourth pass)
+
+- SE-7 across a restart: the witness key is per process; a proof is spent in the process that committed (Secret's design).
+- That the erased bytes are gone from the disk's freed blocks (store-24): no test in a process can show it.
+
+## For the lead (fourth pass)
+
+- A workspace check that `impl CommitProof` appears only in core-store and in tests is no longer needed for SE-7 once the Gate
+  hands in the key: a keystore that gave its key refuses every proof without a witness.
+- Decide store-23 (build LMDB's copy-compaction, or keep LMDB off any vault that erases) and store-24 (re-keying a store).
+- No outside crate added. Test-only: `files::blob_piece`, `lmdb::open_env` and `lmdb::OwnedEnv` are `pub(crate)`.
+
+## Size (fourth pass)
+
+Code 3,426 lines (`src/*.rs` without the four test files; `carriers.rs` 77), tests 2,087 lines (`tests_fourth_pass.rs` 441):
+47 tests, 51 with `lmdb`, one measurement under `--ignored`, one `compile_fail` doc test. `nice -n 10 cargo test -p core-store
+--features lmdb,crash-points` 1.4 s after a build. The pilot: 2,196 lines, 8 tests; 2,000 cases in 48 s on tmpfs.

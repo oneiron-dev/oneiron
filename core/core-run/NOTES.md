@@ -1,0 +1,460 @@
+# core-run: the builder's notes (notion 16, Run)
+
+Two passes: the first (wave 2) is the parts up to "For the lead"; the second (wave 5) is the part "Second pass".
+
+Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/run/core`. Read: DESIGN.md 3.15, 4.3 items 7 and 12,
+part 5; step 2 parts 3.6, 3.11, 4.4, 5.1 row 16, 5.2 R7; step 3 1.14 in full, "How to read this file", 1.19 ranks 2 and 3,
+part 5 choices 1 to 5, 13, 22; `crates/schedule/NOTES.md`; LIFT-MAP section 9.
+
+## Built
+
+- **The work's row** (`run.work`, travels; `rows.rs` `WorkRow`): the work, a copy of its kind's declaration (`WorkKind`:
+  "may be taken again", and which failures are tried again), paid or not, the machines named for it, its root (a child),
+  the act and Grant it started under, its proved parent, its ONE executor (`Executor { machine, fence, lease_end }`), the
+  count of tries, the open try, the status of the latest try, its outcome, and the wait handed on to a next executor.
+- **Table 1.14 "the executor"** as `EXECUTOR_LIFE` (states `NoExecutor`, `Held`, `Free`, read from the lease end and the
+  moment handed in). Moves: naming at the first try, `renew_executor`, `give_up` (closes its try first, hands its wait on),
+  `take_over` (named machine, kind that may be taken again, no outcome, lease over by this machine's wait; exact old row
+  expected; fence + 1; a new try that names what it goes on from), `take_again`, `settle` (RN-12), `stood_down` and
+  `stand_down` (the loser closes only its open try of that work). `may_act` / `fence_check`: the pure check of RN-13.
+- **Table 1.14 "one try"** as `TRY_LIFE`, every row in the table's order, then 8 rows marked TRIAL. Moves, each giving a
+  `Batch` that expects the try, its work (and a child's root) exactly as read: `enqueue` (the same work twice returns the
+  run that exists), `claim` (one transaction; two claims from one view: one lands, the other is `store.stale`), `start`
+  ("started" as journal entry 0, expected absent, before the work; a Grant that is gone closes the try as revoked),
+  `renew` (journalled), `park`, `wake`, `give_back`, `end`, `next_try` (core or person), `lease_over` (reclaim, or
+  unconfirmed), `after_restart`, `confirm` (a late receipt or a check), `write_off`, `cancel`, `stop_confirmed`, `revoke`,
+  `result_lands`. Every move calls the table before it builds its batch.
+- **The run's record** (seam 6, R7): `RunRecord { act, grant, parent, hold }` on each try; the renewals are the journal
+  (`renewals`); what the view served is a per-try list (`record_served`, `served`); the parent of a spawned agent is a row
+  keyed by the agent (`read_spawn_parent(view, agent: Id)` for Check-in); rows that end with the try (`own_row`,
+  `owned_rows`), dropped in every closing batch.
+- **The wait** (`wait.rs`): `WaitFor` is a row key, a kind, a due time or a person. Wait row plus an index keyed by the
+  signal (length-framed, so one signal is exactly one prefix). `waking(view, feed entries, now)` gives each try to wake
+  once; a person's pause never wakes from the feed. No polling, no timer.
+- **Claiming what is due** (`due.rs`): `work_of_due` (one piece of work per occurrence), `may_claim_here` and
+  `claimable_here` (in the vault; home machine only for a job wanted once; nothing that came with the image on a copy
+  that has not joined, neither the due row nor a try of its work), `claim_due` (one batch: Schedule's `start` first, then
+  Run's work, try and claim), `answer_for_schedule` and `schedule_answer_batch` (finish, fail, refuse, or wait).
+- **A paid try**: claim and start refuse unless the `HoldSummary` handed in is `Held`, for this try, its work or its act,
+  and the one the try already names. A next try takes a new hold.
+- `kinds()` (9 kinds; the work row and the spawn row travel, the 7 others stay with a reason), `words()` (27),
+  `INVARIANTS` RN-1 to RN-17 (step 3 has 17, not 14; all are listed).
+- **schedule-10 settled by a rule: the Schedule says when, the Run says whether.** A failed or lapsed firing is retried
+  only by the Schedule's back-off, and only when the job may be taken again; the firing after the back-off is the same
+  work, and its claim is that work's next try (`TriedAgain::ByTheSchedule`; `next_try` by the core is refused for it, and a
+  lapse makes no next try at once). Otherwise the occurrence is over (`Finish`) and a person asks again.
+
+## Not built as designed
+
+- **run-1** Step 3 1.14 has "the machine that first claims the work" name the executor. But a try is named by the fence
+  number it was made under, so the fence must exist when try 1 is made (`enqueue`). Built: the executor is named at fence 1
+  in the batch that makes the first try; only that machine can claim it anyway.
+- **run-2** The table marks a claimed try whose lease is over unconfirmed when its kind may not be taken again. The
+  journal on the same machine proves a try with no "started" entry never began (LIFT-MAP 9 asks for this distinction).
+  Built: such a try is closed as lapsed, with no next try unless RN-5 allows one; it does not wait for a write-off.
+- **run-3** The loser's open try is closed "as stood down" in table 1's row "settle"; table 2 has no row for it. Built:
+  five rows `StandDown` (ready, claimed, running, parked, stopping to closed). An unconfirmed try is never stood down.
+- **run-4** "Take again" closes the old try as lapsed, but table 2 reclaims only claimed or running tries. Built: rows
+  ready and parked `Reclaim` closed, used only by `take_again`.
+- **run-5** "Give up" closes the executor's try first; table 2's "give back" is the holder's, from claimed, running or
+  parked. A ready try has no holder. Built: a row ready `GiveBack` closed, used by `give_up`.
+- **run-6** RN-17: Run cannot close a pack's row (a pad is sealed by its pack's rule). Built: Run keeps the list
+  (`run.owned`) and drops it in every closing batch; the Gate must join the pack's close of each listed row to that commit.
+- **run-7** Step 3's "next try" needs the causes a kind tries again; a job's declaration (`JobDecl`) has no such list,
+  only a back-off. Built: for scheduled work every failure of a job that may be taken again is tried again, by the
+  Schedule.
+- **run-8** An `Expectation` is a whole row's version. Every move expects the work row exactly as read, so a change of the
+  row that does not touch the fence (a renewal, a cancel that arrived, another move's status) also refuses a move built
+  before it; the Gate rebuilds it from a new view. Every try move also rewrites the work row (its status travels), so
+  each move costs a write of a row that travels. A field expectation, or a split of the row into executor and status,
+  would end both.
+- **run-9** "The higher fence number, then the row's own merge" (RN-12): a kind's declaration has no merge rule, and the
+  row's own merge is not defined anywhere. Built: `settle(local, arriving, now)`, the higher fence, then the later stamp,
+  then the higher machine id, then the version; the count of tries and the stronger outcome are taken from both (a cancel
+  is never lost). Replica must call it for `run.work`.
+- **run-10** RN-9 says "if the same boot still runs it, it goes on"; the design names no boot. Built: `Holder.boot`, an id
+  the Gate makes at `open` from the randomness it is handed.
+- **run-11** Step 3 names two leases with one word: the executor's (on the row that travels) and the claim's (on the
+  try). The design does not say how they move together. Built: a try's `renew` also moves the executor's lease end;
+  `renew_executor` keeps it alive while the try is parked (RN-15); the claim's lease is `None` while parked and for a
+  person.
+- Built as the design says, but worth his eye: `claim_due` puts the Schedule's start marker and Run's claim in ONE commit
+  (step 3 1.12 says the marker is "a transaction of its own, before the work"; the work starts later, after `call`, and
+  its "started" is a commit of its own). The take-over order of machines is a value `wait_ms` handed in (a Setting the
+  Gate reads); no Setting key is declared here.
+
+## The trial points
+
+1. **Which RN invariants need two machines.** On one Store and shown here: RN-1, RN-2, RN-3, RN-4, RN-5, RN-8, RN-9,
+   RN-10, RN-14, RN-15 (first half), RN-16, RN-17 (Run's part). Shown only with two Stores whose work rows are carried by
+   hand through `settle` (so they show the rule, not the exchange): RN-7, RN-12, RN-13 (a machine that learned of a
+   higher fence stands down), RN-15 (second half: the lease runs out, another machine takes over). Not showable here at
+   all: RN-11 (that the row reaches every machine is Replica's; here only the declaration and the fields), RN-12's
+   "once two machines have exchanged" (needs Replica's exchange, with loss and delay, and the call of `settle`), RN-6's
+   signature (the Gate's). The window "what is not promised" (two executors until copies meet) can be stated but not
+   bounded on one Store.
+2. **A lease without a shared clock.** `Executor.lease_end` is a `Moment` on the recording clock of the machine that
+   wrote it; `Here.now` is the recording clock of the machine that reads it. The holder compares its own lease with its
+   own clock: sound. Another machine compares the holder's lease end with its own clock before a take-over: a skew of d
+   makes the take-over d early or late. No RN invariant rests on that comparison. RN-13 is judged by the holder on its
+   own copy and clock; a take-over only raises the fence, and RN-12 settles by fence, not by time. So skew widens the
+   window of two executors (and repeated work) by d, and moves no money twice (LN, the issuer's hold). The claim's lease
+   (`TryRow.lease_end`) is set and judged on one machine: one clock. What a lease needs is a clock that does not jump back
+   on its own machine (the Gate's floor, as SC-8); a clock set back makes a holder believe longer that it holds.
+3. **The cutoff per attempt (B2-01).** No RN invariant needs it. Unknown never becomes a retry (RN-4); effects stop at
+   the lease and the fence (RN-13); a cancel never retries (RN-14). A cutoff bounds how long a job runs and spends on the
+   machine: that is the compute pack's and the line's cap. Not built; it would be one more field of the claim
+   (`OPEN[B2-01]` at `claim_in_memory`).
+4. **What "what it was served" costs.** One Store row per distinct row served to a try: key = try id (33 bytes) + the
+   served row's table and key; body = that key, its version (33 bytes) and its place (about 140 bytes). About 200 to 300
+   bytes per served row, written in the commit of the step that read it, on the executor's machine only (it never
+   travels). A try that reads 10,000 rows writes 10,000 rows (2 to 3 MB). A row served again is one entry. When the
+   rows may be dropped is not designed (they serve the floor of a later send and the receipt); nothing drops them yet.
+   Keeping only the floor (the strictest place) would cost one row per try, and would lose #9395 (an answer naming the
+   rows it was given).
+
+## Open questions and choices marked
+
+`OPEN[B2-02]` (lib.rs `kinds`), `OPEN[B2-01]` (tries.rs `claim_in_memory`). `CHOICE[C12]` (due.rs), `CHOICE[C31]` (tries.rs
+`cancel`, `result_lands`), `CHOICE[C37]` (`check_hold`), `CHOICE[C50]` (`settle`), `CHOICE[C51]` (`lapse`), `CHOICE[C52]`
+(`park`), `CHOICE[C75]` (`WorkKind`). TRIAL run-1 to run-11 as above. The design is silent on a restore over a live vault
+for Run's kinds: all are `OverLive::Live` (an old try never comes back), unmarked.
+
+## Invariants not tested here
+
+- RN-6: the receipt is the Gate's, signed with the machine's key; here only that `end` is refused on another machine.
+- RN-10: the Grant is looked up at claim and start by the Gate; here `grant_live` is handed in, and `revoke`.
+- RN-11, RN-12 (the exchange), RN-13 (at the real send, the Gate's last point before the bytes): see trial point 1.
+- RN-16: the landing itself is the Gate's; here `result_lands` says where.
+- RN-17: the pack's close of its rows is joined by the Gate; here the list ends in the closing batch.
+
+## Left to build
+
+- The two declarations for step 4 sketched in 1.14 (not asked). Interrupt and Redirect (moves of the holder's machine
+  that change no state). A pack's finer states over this table (compute's attempt). Retention of the journal, the served
+  list and closed tries. The Setting keys for the lease length and the order of take-over (values handed in here).
+
+## Lifted
+
+No code copied. Three shapes taken and rewritten as values and batches: the executor's fields and "expired at"
+(`crates/oneiron-records/src/agent_dispatch/run_task.rs:14-36`: `node_id`, `generation`, `held_until` became `machine`,
+`fence`, `lease_end`); the take-over that expects the exact old lease and makes a try in the same write
+(`crates/oneiron/src/agent_dispatch/run_handover.rs`); the fence before every send
+(`crates/oneiron/src/outbound/dispatch_pipeline/transport.rs:125-182`) as the pure `may_act`. The queue's read-then-recheck
+claim (`attempt_queue/engine/enqueue_claim.rs`) is replaced by the batch's expectation. Not lifted: lapse as the same try
+(choice 3), the reaper's timers, the feature hooks of the old queue.
+
+## For the lead
+
+- Replica: call `core_run::settle` when a `run.work` row arrives and a copy is there (run-9).
+- Gate, `open`: make a boot id; call `after_restart(view, here, boot)`. Hand every move `Here { machine, copy, now }`.
+- Gate, `tick`, in step 2 4.4's order: `core_schedule::due` → `claimable_here` → `claim_due` (lease and hold handed in)
+  → `call` → `start` (its own commit) → effects, each after `fence_check` → `end`; then `answer_for_schedule` and
+  `schedule_answer_batch` for each row in `core_schedule::started`. Also at `tick`: `waking` over the feed since its
+  cursor, then `wake`; `ready` then `claim`; `lease_over` for tries whose claim's lease passed; `renew_executor` for its own
+  work; `stood_down` then `stand_down`; `cancel` again for cancelled work with an open try here; the markers `run.ask_stop`.
+- Gate: join the pack's close of `owned_rows` to every batch that closes a try (run-6); sign the receipt of `end` (RN-6);
+  look the Grant up for `start` and call `revoke` on a take-back.
+- Check-in: `read_spawn_parent(view, agent: Id) -> Option<SpawnParent>`.
+- Store: a field expectation (or a version of part of a row) would end run-8's needless refusals.
+- Machine: tests here build a `MachinePart` with a home through its stored form; a constructor for tests would be simpler.
+- Schedule: `JobDecl` could name the causes it tries again (run-7). `DueItem` does not say whether its row came with the
+  image; `may_claim_here` reads the due row for it.
+- No outside crate added.
+
+## Second pass
+
+Builder: Claude Opus 5.5, wave 5, Sun 29 Nov 2026. Copy: `build/w5/run-2/core`. Read again: DESIGN.md 3.15; step 2 seam 3.6
+and R7 in 5.2; step 3 1.14 in full, 1.12 (for the crash cases), 1.17's rows from "bind and journal" on, 1.19 ranks 2 and 3;
+`crates/gate/NOTES-G7-TICK.md`, `NOTES-G7-EFFECT.md`, `crates/gate/src/tick/due.rs`, `crates/gate/src/effect/step.rs`,
+`crates/schedule/NOTES.md`. Every public name, signature and behaviour of the first pass stays; the 27 first-pass tests pass
+unchanged. Inside the crate, `end`, `confirm`, `start`, `claim_due` and the paid check were split into their in-memory part
+and their batch, so that the new moves share them; their batches are the same as before.
+
+### What was added, and for whom
+
+1. **Fewer commits per try** (gate-g7-15; gate-g7-tick trial point 4). `claim_and_start(view, here, try_id, holder,
+   lease_ms, grant_live, hold) -> Batch`: the claim, its lease, the ready entry removed, the hold bound, and "started" as
+   journal entry 0, in one batch. `enqueue_and_start(view, here, new, holder, lease_ms, grant_live, hold) -> (TryId,
+   Batch)`: the same for new work, with the work's row and try 1; no ready entry is ever written. `claim_due_and_start(..,
+   start, grant_live)`: the Schedule's start marker, Run's claim and "started" in one batch. `close_and_answer(view, here,
+   at, holder, how, key, signed) -> (ScheduleAnswer, Batch)`: Run's end and the Schedule's finish, fail or refuse in one
+   batch (optionally with the signed end, item 6). Invariants kept, as the doc comments and tests show: RN-1 (entry 0
+   expected absent: two such batches from one view land once; a started try is never started again), RN-2 (the try and its
+   ready entry expected as read and the entry removed: one claim per try), RN-3 (the fence that stands is checked, the work
+   row expected as read), RN-9 ("started" names the boot), RN-10 (`grant_live` is the Gate's look-up inside the commit; gone,
+   the claim is refused and nothing starts), RN-13 (`fence_check` before the effect is unchanged), LN-4 (the hold).
+   **Is it a new row?** No. It compresses two sentences of the one-try table, "ready | claim | ... the holder and the lease
+   end; the ready entry is removed: one transaction | claimed" and "claimed | start | ... "started" in its journal, before
+   the work exists | running" (and "none | enqueue" for `enqueue_and_start`). Every check of each row is made in the
+   table's order and `TRY_LIFE` is passed through both rows in memory; only the state "claimed" is never written. The table
+   asks for "one transaction" for the claim and for "started" before the work; it never asks for two commits. What it
+   changes is said as run-12. With these a send is two commits of Run (before and after the send) plus the act's own, and a
+   firing is three (claim and start; the act; end and answer), two when the Gate joins a core job's batch into the last.
+2. **A next try after an unknown outcome** (gate-g7-1, gate-g7-2, gate-g7-16). `outcome_unknown(view, here, at, holder)`:
+   the live holder says its effect's outcome is unknown; the try ends as RN-9 says for its kind (lapsed with its next try
+   when it may be taken again, else unconfirmed), never "failed". `next_try_after_unknown(view, here, work, basis,
+   lease_ms)` with `AfterUnknown` as data: `MayBeTakenAgain` (RN-5: no person; an unconfirmed try n closed as lapsed),
+   `Idempotent { act }` (the same act's id; try n closed by "a check" that could not tell, cause `run.outcome_unknown`; the
+   work keeps no outcome), `PersonAnswered { ask, owner }` (try n written off by that Owner, RN-4; the next try is that
+   person's ask; the settled ask's id is kept on the new try, `TryRow::again`). One batch: try n closed, the executor taken
+   again under the next fence when its own lease ran out (the row "take again": "every effect the old try may have been
+   making is checked first (GA-5)"), try n+1 ready. **Sent again under the same act's id is a NEW try**: RN-1 ("A try
+   starts at most once") and the row "claimed | start | "started" in its journal, before the work exists": a send again is
+   work again, and only a "started" of its own tells after a crash in the middle of it that the second send may have left
+   (RN-9). The act stays the same: the new try's record names the act the work started under, which it "uses again and
+   never swaps" (RN-10, R7). Tests: `rn_5_...`, `rn_1_an_idempotent_effect_is_sent_again_by_a_new_try_under_the_same_acts_id`,
+   `rn_4_neither_needs_an_owners_answer_...`.
+3. **The work of a started occurrence** (gate-g7-tick-10). `work_of_occurrence(key, occurrence) -> WorkId` (Run's rule;
+   `work_of_due(item)` now calls it, same ids), `StartedOccurrence { key, started_at, occurrence, work }`,
+   `started_occurrence(view, key)`, `started_work(view)` (Schedule's `started` with the work of each), and
+   `answer_for_started(view, started)` (the answer by both tables, item 7). Nobody rebuilds a work id outside Run.
+4. **A try's lease as a Setting** (gate-g7-tick-6, gate-g7-7). `keys() -> Vec<KeyDecl>`: `run.lease_ms` (default 15 min,
+   today's executor lease of a send) and `run.take_over_wait_ms` (default 5 min, today's grace before a machine that is not
+   the home takes a run over). Both `CompareRule::NotComparable`, at the vault and at a machine (the narrowest row decides),
+   restore live, refusing no work. `lease_ms_of(value)`, `take_over_wait_ms_of(value)` read a value in force (refused with
+   `run.not_a_duration`); `take_over_wait(machines, machine, others_wait_ms)` is the order: the home machine at the lease
+   end, every other after the wait (`run_handover.rs:13-15`).
+5. **A paid try** (gate-g7-tick-17). `may_claim_paid(work, tr, hold)` is the one rule (it was the private `check_hold`;
+   every claim and start calls it, nothing else decides it), and `hold_for(PaidTry { try_id, work, act, named }, hold)` the
+   same rule on ids, which the Gate can ask before a firing's try exists. The hold is bound to the try once, at its claim,
+   and every later look finds that one. **The one field `JobDecl` would need**: `pub paid: bool`, "money may leave for a
+   firing of this job": the Gate then takes the hold for the firing's act (Line's `HeldFor::Act`; a firing again after a
+   back-off is a new act, so a new hold, as "takes a new hold each time" asks), quoted as the job's verb declares (D2), and
+   hands `DueStart { paid: job.paid, hold }`.
+6. **The end of a try, signed** (gate-g7-tick-18). See "RN-6 between two machines" below. `EndClaim { work, try_id, fence,
+   machine, how }` and `signed_bytes()` (prefix `run.end\0`, then postcard), `EndVerdict { act, signer, claim }` (the Gate's,
+   made only for a signature it verified), `SignedEnd { try_id, act }` on the work's row (`WorkRow::signed_end`; `settle`
+   keeps it while it names the latest try), `check_signed_end(work, verdict, machines)` (pure), `end_signed` and
+   `confirm_signed` (the moves with the verdict as a parameter), `arriving_end_carried(local, arriving, verdict, machines)`
+   (for `receive`).
+7. **The two crash cases** (gate-g7-tick trial point 4). See "The two crash cases" below. `reclaim_unstarted(view, here,
+   try_id, boot)`, `take_again_unconfirmed(view, here, try_id, kind_in_force, lease_ms)`, `recover_after_restart(view,
+   here, boot)`, and `answer_for_started`. One first-pass behaviour is widened: `claim_due` of an occurrence whose latest try
+   never started (closed as lapsed or given back, no "started" in the journal) now makes the next try also for a job that
+   may not be taken again; it refused with `run.needs_a_person`. Only `answer_for_started` leads there.
+8. **What the run was served** (R7). `drop_served(view, here, try_id, need: ServedNeed { sends_unfrozen, replay_until })`:
+   the try is closed or written off, no send of it still takes its floor from the list, no replay reads it; one batch that
+   deletes every `run.served` row of the try. The condition is the Gate's value. See "What the design must decide" below.
+
+New words (10): `run.work_exists`, `run.not_the_same_act`, `run.end_not_signed`, `run.still_needed`, `run.not_a_duration`,
+`run.has_started`, `run.not_claimed`, `run.not_unconfirmed`, `run.another_kind`, and the cause `run.outcome_unknown`. One new
+row of `TRY_LIFE`: `Unconfirmed --Reclaim--> Closed` (run-21). New private fields of stored rows: `WorkRow.signed_end`,
+`TryRow.again`, `TryRow.end_act`. Tests: 15 new (42 in all), all pass.
+
+### New TRIAL points
+
+- **run-12** (one_commit.rs, due.rs `claim_due_and_start`, occurrence.rs `close_and_answer`). Step 3 1.14's claim and start
+  are two rows; built as one commit (not a new row, above). What changes: RN-10's look-up "at the claim and at the start" is
+  one look-up at one moment; step 3's "a crash between claim and start" has no window left. For a firing, step 3 1.12 says
+  the start marker is "a transaction of its own, before the work"; `claim_due` (first pass) already joins it to the claim,
+  and `claim_due_and_start` joins "started" too. The close of a try and the Schedule's next due time are two moves of two
+  notions; nothing asks for two commits.
+- **run-13** (unknown.rs `outcome_unknown`). The table marks a try unconfirmed only "the lease is over"; a holder that knows
+  its outcome is unknown says so at once, by the same rows (`Running --MarkUnconfirmed--> Unconfirmed`, or the reclaim row).
+- **run-14** (unknown.rs, `Idempotent`). The look-up that could not tell closes try n without a receipt, and the core makes
+  try n+1 of a kind not declared "may be taken again": RN-4 ("blocks the next try until a receipt or an Owner's write-off")
+  and RN-5 are bent for an effect declared idempotent, as step 3 1.17 ("A verb declared idempotent is sent again") asks.
+  The design must say which of the two tables wins; built: 1.17, through 1.14's row "a check".
+- **run-15** (unknown.rs, `PersonAnswered`). The Owner's answer is the write-off and the ask again, in one batch. Run keeps
+  the settled ask's id and cannot check it: Check-in is above Run. The Gate judges that the ask settled with a go, by an
+  Owner who holds the power.
+- **run-16** (occurrence.rs). The name `work_of_due` is the first pass's, for a `DueItem`; the rule on a key and an
+  occurrence is `work_of_occurrence`. A started row's occurrence is read from its `next_due`: a row armed again while
+  started keeps its marker and moves `next_due` (schedule-5), and its work is then not found. Schedule's marker should keep
+  the occurrence it started.
+- **run-17** (settings.rs). The design names the lease and the order of take-over as Settings and gives no key, default or
+  order. Built: two keys with no order, defaults lifted from today's code. One key serves both leases (run-11).
+- **run-18** (paid.rs). A job cannot be declared paid; the rule is reached by a due row only through `DueStart::paid`, which
+  the Gate sets false today. The work id is still accepted as a hold's `held_for` (first pass); Line never makes such a hold
+  (its `HeldFor` is an act or a try), so in practice a hold carries one try, or the tries of one act.
+- **run-19** (signed.rs). Run cannot check a signature (no lean on Secret or Vault) and the Gate's receipt has none. Built:
+  the signed bytes fixed here; the check of the Gate's verdict.
+- **run-20** (recovery.rs `reclaim_unstarted`, due.rs `fired_again`). The table reclaims a lapsed claim only for a kind
+  that may be taken again and marks any other unconfirmed (1.14, and "a crash between claim and start: ... reclaim or
+  unconfirmed by RN-5"); 1.12 says "the start marker is found at the next pass: fail" (SC-9, "also a start that was cut
+  short"). A claim with no "started" entry did nothing, so built: every kind goes back to ready (the row "give back" does
+  the same without RN-5), and RN-5 is read as asking for a person only after a try that started.
+- **run-21** (lib.rs, recovery.rs `take_again_unconfirmed`, unknown.rs). RN-9 says a started try with no end is "closed as
+  lapsed when its kind may be taken again"; a try that stands unconfirmed while the kind in force says so (the row's copy
+  of the kind is old, CHOICE C75) is closed as lapsed by a new row `Unconfirmed --Reclaim--> Closed`, without the receipt or
+  the write-off RN-4 asks for.
+- **run-22** (record.rs `drop_served`). What a run was served is kept and never said until when; built: dropped on the
+  Gate's word, with the condition as a value.
+
+### RN-6 between two machines: what must be signed, by whom, and what Run checks
+
+- **What is signed**: the end of a try, `EndClaim { work, try_id, fence, machine, how }` (`signed_bytes()`), and nothing
+  else of the try: "who ran it and how it ended, not that the result is good".
+- **By whom**: the machine that ran the try, with its own machine key, the one Machine's record holds for it
+  (`MachineRecord.key`), in the commit that ends the try (the Gate's receipt of that commit should carry it: gate-g7-tick-18);
+  for a late receipt of an unconfirmed try, the old holder's machine when it can be reached again (`confirm_signed`).
+- **What travels**: the work's row says the latest try ended and names the act that carries the signature
+  (`SignedEnd`). A machine that receives that row believes the end only with the verdict its own Gate made of that act:
+  it verified the signature with the key its Machine part holds for the signer, and the signer is a machine of the vault.
+- **What Run checks, with the verdict as a parameter**: the signer is the claim's machine (RN-6: "signed by the machine
+  that ran the work"); that machine is in the vault (`MachinePart`); the claim is of this work; the row's latest try is the
+  claim's try, at its fence number, on its machine, closed as ended exactly as the claim says (`check_signed_end`); and, for
+  an arriving row, it names that act (`arriving_end_carried`). A row whose end this machine knows already needs nothing; a
+  change that is not an end (a new executor, a cancel, a write-off) is not RN-6's.
+- **Not covered by RN-6**: a take-over is not signed. A machine of the vault that writes a higher fence number becomes the
+  executor by RN-12 on every copy; the design trusts every machine of the vault for that, as Machine's classes say.
+
+### The two crash cases
+
+**1. A crash after the claim, before the start** (commit A of today's tick landed, commit B did not).
+Rows as they stand: the due row is started (marker at the claim's moment; `next_due` the occurrence); `run.work` names
+this machine at fence 1 with the claim's lease end, `tries` 1, `open_try` try 1, latest {try 1, claimed}, no outcome;
+`run.try` try 1 is claimed by the tick's worker of the old boot, with a claim lease, `started` false; no `run.journal`
+entry, no `run.ready` entry. What `after_restart` does today: `lapse` sees no "started" and closes it as lapsed (run-2),
+with no next try (scheduled work). Then `answer_for_schedule`: a job that may be taken again gets `Fail`, the back-off, and
+its next firing is the same work's try 2 (the tables' answer); every other job (all four of the core's today) gets
+`Finish`: the occurrence ends without having run, and a one-time row (a Check-in rung's wait) is removed. Does the table
+say? Twice, and differently: 1.14 "a crash between claim and start: the lease runs out, then reclaim or unconfirmed by
+RN-5" (for a kind that may not be taken again: unconfirmed, which would block the row for ever); 1.12 "started | fail; or
+the start marker is found at the next pass | one failure, and a later next due time" with SC-9. Neither says `Finish`.
+Built (the move the table supports, "a lapsed claim goes back to ready"): `reclaim_unstarted` and `recover_after_restart`
+close it as lapsed and make the next try ready at once for work that is not scheduled, of any kind (run-20); for a due row
+`answer_for_started` answers `Fail` for a try closed before it started, and the next firing makes try 2. Tests from
+hand-made rows: `rn_1_a_claim_that_lapsed_before_its_start_goes_back_to_ready`,
+`sc_9_a_scheduled_claim_that_lapsed_before_its_start_fires_again_as_the_same_works_next_try`.
+
+**2. A crash after the start** (commit B landed, the act's commit or the end did not).
+Rows as they stand: the due row is started; `run.work` latest {try 1, running}; `run.try` try 1 running, `started`, held by
+the old boot; `run.journal` entry 0 "started" by the old boot. What `after_restart` does today: a job that may be taken
+again: closed as lapsed, `Fail`, the next firing is try 2 (both tables' answer); any other job: unconfirmed, and
+`answer_for_schedule` says `Wait` for ever: the due row stays started, `due` never offers it, and a repeating job never
+fires again until an Owner writes the try off (then `Finish`, and it counts on). Does the table say? Yes, and it says what
+is built: RN-9 "unconfirmed when it may not", RN-4 "blocks the next try until a receipt or an Owner's write-off". And 1.12,
+"Where order matters": "A crash between the start marker and the result: SC-9; the job's work must be one that may be taken
+again, or must itself go through GA-5." So the table expects every scheduled job to be declared "may be taken again" or to
+be guarded by GA-5; the core's four jobs are neither (gate-g7-tick-19). Built (the move the table supports, "an
+unconfirmed try of work that may be taken again gets its next try without a person"): `take_again_unconfirmed`, with the
+kind's declaration in force handed in: closed as lapsed (RN-9's end for that kind, run-21), the row's copy of the kind
+replaced, the next try at once, or for a due row `Fail` and the next firing. Tests from hand-made rows:
+`rn_9_an_unconfirmed_try_of_work_declared_may_be_taken_again_gets_its_next_try_without_a_person`,
+`rn_9_a_repeating_job_whose_try_stands_unconfirmed_fires_again_once_declared_may_be_taken_again`.
+
+**What the design must decide for work that may not be taken again.** (a) Whether a claim with no "started" is unconfirmed
+(1.14) or a failure the Schedule backs off from (1.12); built: back to ready (run-20). (b) Whether a repeating job's due
+row waits on an unconfirmed occurrence (built, `Wait`) or counts on: the next occurrence is ANOTHER piece of work, which
+RN-4 does not block (it blocks the next try of the same work); counting on would leave the unconfirmed work to its Owner
+and keep the job alive. (c) Whether "a check" (the row "unconfirmed | a late receipt; or a check") may be a look-up in the
+Store for a job whose whole effect is a commit inside it: that commit is found or not, so the try can be confirmed done or
+not-run with `confirm`, without a person and without declaring the job "may be taken again". (d) Whether the core's own
+jobs are declared "may be taken again" (1.12 says they must be, or be GA-5's); that is a line in each notion's `jobs()`.
+
+### What the design must decide about what the run was served
+
+(a) The floor of a send: G7-effect freezes the route and the rows served into the intent when it is bound, so the list is
+not needed for a floor once the try is closed and its sends are written; if the Gate did not freeze them, it is needed
+until every intent of the try's act is closed (`sends_unfrozen`). (b) Exact replays (#9395): whether a replay reads a closed
+try's list, and for how long; no Setting is declared (`replay_until`). (c) Erase (seam 8): a served entry names a row's key
+and version, not its bytes; whether an erase must drop the entries that name an erased row. (d) Whether the end's receipt
+("what changed") names what was read. Until (b) and (c) are decided, the move exists and nothing calls it.
+
+### The trial points asked, plainly
+
+- **Is Run's table right for a plain send, or is a send another kind of thing?** After building both: a send is another
+  kind of thing, which can ride a Run try only as a narrow profile of its table. A send uses four of the table's rows
+  (enqueue, claim and start fused; end; mark unconfirmed; and the next try's three grounds), and never reaches ready,
+  claimed, park, wake, give back, reclaim, take over or settle: the Gate names one machine for it, its kind is not taken
+  again, and its next send is decided by GA-5 (look-up, idempotent, the owner), not by RN-5. What Run gives it is real but
+  small: "started" with the boot before the bytes leave (so a crash before the send is told from one after it, which saves a
+  look-up), and the fence before the bytes (RN-13). The Gate's intent already is the act's journal (GA-9: an intent with no
+  outcome is unknown). Where a Run try does earn its place for a send is a send made by a run that can move: the agent's run
+  on machine A asks for a send, its root is taken over by B, and A's send must stand down. That holds only if the send's
+  work is a CHILD of the run's work (`NewWork.root = Some(<the run's work>)`), so that `fence_check` reads the root's fence;
+  the effect builder makes every send a root named for one machine, so this is not checked today. My recommendation: keep
+  the send in Run as a declared profile (two commits: `enqueue_and_start`, then the end or `outcome_unknown`), make it a
+  child of the run that asked for it, and let 1.17 (GA-5) rather than RN-5 decide its next try, as `next_try_after_unknown`
+  now lets it.
+- **Which RN invariants remain shown only by hand-carried rows between two stores**: RN-7 (a take-over), RN-12 (settle and
+  stand down), RN-13 (a machine that learned of a higher fence sends nothing), RN-15's second half (the lease runs out and
+  another machine takes over), and now RN-6 between two machines (a work row carried by hand and a verdict written by hand:
+  no signature is made or verified in Run's tests). Not showable here at all: RN-11 (the travel itself), RN-12's "once two
+  machines have exchanged", RN-6's signature, RN-10 (the Grant's look-up is a value handed in).
+
+### For the owners of `tick.rs` and `effect.rs`: the calls that replace their own work
+
+`tick` (`crates/gate/src/tick/due.rs`, `waits.rs`; `open.rs`):
+- `LEASE_MS` (tick-6): the value in force of `core_run::KEY_LEASE_MS` (`core_setting::value_in_force` at this machine), read
+  by `core_run::lease_ms_of(&in_force.value)?`. In `tables.rs`, Run's part: `p.part.keys = core_run::keys();`.
+- Commits A and B of `fire_one`: `core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start,
+  armer_grant_live(gate, item, now))`; on a refusal with `core_run::words::GRANT_GONE`, `core_schedule::refuse(&view,
+  &item.key, now)` in its own commit (C35), in place of a try closed as revoked. The try's reference after it lands:
+  `core_run::read_try(&view, claim.try_id)` then `.reference()`.
+- Commit D and the answer: `core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)` (or `Some((&verdict,
+  &gate.folded.machine))` once the Gate signs ends) gives `(answer, batch)`, one commit; a held act still `core_run::park`.
+- `answer_started`: `for s in core_run::started_work(&view)` then `core_run::answer_for_started(&view, &s)` and
+  `core_run::schedule_answer_batch(&view, &s.key, now, answer)`; `work_of_started` and `work_of` go (tick-10).
+- At `open`: `core_run::recover_after_restart(&view, &here, gate.boot)` in place of `after_restart`.
+- The lapsed step: for a claimed try, `core_run::reclaim_unstarted(&view, &here, try_id, gate.boot)` first; on
+  `run.has_started` or `run.not_claimed`, `core_run::lease_over` as today.
+- Rows that stand unconfirmed once a job is declared "may be taken again": `core_run::take_again_unconfirmed(&view, &here,
+  try_id, &core_run::WorkKind { name: job.name.clone(), may_be_taken_again: true, tried_again: core_run::TriedAgain::ByTheSchedule },
+  lease_ms)`.
+- A take-over's `wait_ms`: `core_run::take_over_wait(&gate.folded.machine, here.machine,
+  core_run::take_over_wait_ms_of(&<value in force of core_run::KEY_TAKE_OVER_WAIT_MS>)?)`.
+- A paid firing (tick-17), once `JobDecl.paid` exists: the hold for the firing's act first, `core_run::hold_for(PaidTry {
+  try_id, work, act, named: None }, Some(&hold))` to ask, then `DueStart { paid: job.paid, hold: Some(&hold), .. }`.
+
+`effect` (`crates/gate/src/effect/step.rs`):
+- `SEND_LEASE_MS` (g7-7): as `LEASE_MS` above.
+- The first move of `written` and `start_and_send`'s start (g7-15): `core_run::enqueue_and_start(&view, &here,
+  new_work(gate, &row), sender(gate), lease_ms, true, hold.as_ref())`, joined with `put_intent` in one commit; the commit
+  door's look-up of the Grants stays the GA-2 check (a refused commit wrote nothing, and `power_ended` refuses the intent).
+- A ready next try: `core_run::claim_and_start(&view, &here, open, sender(gate), lease_ms, true, hold.as_ref())` in place of
+  `claim` then `start`.
+- The port said "unknown" while the try runs (g7-16): `core_run::outcome_unknown(&view, &here, tr.reference(), &holder)` in
+  place of `close_try(.., EndHow::Failed { cause: SEND_OUTCOME_UNKNOWN })`: the try is unconfirmed, not failed.
+- The look-up cannot tell and the verb is idempotent (g7-2): `core_run::next_try_after_unknown(&view, &here, row.work,
+  core_run::AfterUnknown::Idempotent { act: row.key.call.0 }, lease_ms)`, in place of the close as failed, the later
+  `take_again` and `next_try(Asker::Person(actor))` (g7-1 for this case).
+- The Owner's "send again" (`settle_unknown`): `core_run::next_try_after_unknown(&view, &here, row.work,
+  core_run::AfterUnknown::PersonAnswered { ask: <the settled ask's id>, owner }, lease_ms)`, joined with Check-in's `spend`
+  in one commit, in place of `write_off`, the later `take_again` and `next_try(Asker::Person(again_by))`.
+- A try of an earlier boot found claimed: `core_run::reclaim_unstarted(&view, &here, open, gate.boot)`: nothing was sent,
+  so the send may go at once, with no look-up; found running: `after_restart`'s lapse as today (unconfirmed, then GA-5).
+- Still a bend after this pass: the look-up's "not there" closes the try (`confirm`) and the next try is a person's ask in
+  Run (g7-1). By run-20's reading (a try that did nothing asks for no person) the design could let the core make it; not
+  one of the three grounds asked for, not built.
+- A send of an agent's run: `NewWork.root = Some(<the run's work>)`, so it stands down with its root (above).
+
+`receive` (`crates/gate/src/receive.rs`), before `core_run::settle` of a `run.work` row: `core_run::arriving_end_carried(
+local.as_ref(), &arriving, verdict.as_ref(), &cx.folded.machine)?`, the verdict made from the act `arriving.signed_end()`
+names.
+
+### For the lead (second pass)
+
+- Join Run's keys into the core's table (`core_run::keys()`, two keys); `core_run::words()` has grown by 10.
+- Schedule: keep the occurrence on the start marker (run-16); `JobDecl.paid: bool` (run-18). The core's four jobs: declare
+  them "may be taken again" (1.12 says so), or decide design point (c) of the crash cases.
+- Gate: a signature on the receipt of a try's end over `EndClaim::signed_bytes()` (gate-g7-tick-18); `arriving_end_carried`
+  in `receive`.
+- The stored form of `run.work` and `run.try` gained fields; a store written by the first pass does not read in this build
+  (no such store exists in the trial).
+- `answer_for_schedule` is unchanged (it still says `Finish` for a claim of a job that may not be taken again, cut short);
+  `answer_for_started` is the tables' answer. `ScheduleAnswer` has no new variant.
+- No outside crate added.
+
+### Marks and lifted pieces (second pass)
+
+Marks: TRIAL run-12 to run-22 as above (`rg 'TRIAL\[run-'`); `CHOICE[C37]` moved with the paid rule to `paid.rs`; no new
+OPEN or CHOICE mark. Lifted, as values and one rule, no code: the default lease, `SEND_EXECUTOR_LEASE_HOLD_SECS = 15 * 60`
+(`crates/oneiron/src/outbound/connector_task.rs:154`); the default wait, `AGENT_RUN_HANDOVER_GRACE_SECS = 5 * 60`
+(`crates/oneiron/src/agent_dispatch/run_placement.rs:150`); the order "at expiry when it is the vault's elected home node,
+else a grace later" (`crates/oneiron/src/agent_dispatch/run_handover.rs:13-15`) as `take_over_wait`.
+
+### Invariants not tested here (second pass)
+
+- RN-6's signature: made and verified by the Gate; here only the verdict is checked.
+- RN-10 at `claim_and_start`: `grant_live` is a value; the look-up inside the commit is the commit door's (GA-2).
+- The two crash cases across a real crash of the Gate: the rows are hand-made as the crash leaves them.
+
+## Size
+
+Both passes: code 3,665 lines (`src/*.rs` without `tests.rs`; the second pass added 853 in seven new files and about 220 in
+the old ones), tests 1,230 lines (`src/tests.rs` and `src/tests/second_pass.rs`), 42 tests, all pass. Last runs, warm, after a
+touch of `lib.rs`: `nice -n 10 cargo check -p core-run` 6.1 s, `nice -n 10 cargo test -p core-run` 5.6 s (the first pass:
+0.42 s and 1.03 s on a quieter machine).

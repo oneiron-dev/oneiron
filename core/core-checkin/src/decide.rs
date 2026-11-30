@@ -1,0 +1,280 @@
+//! The decision "does this act wait": a pure function from what the Gate found to go, ask (with
+//! which proof, of whom, and what silence does) or refuse (DESIGN.md 3.7; ARCH-0082 `#modes-title`,
+//! `#ladder-title`, `#no-answer-title`, `#catastrophe-floor`).
+
+use crate::act::{Act, ActClassDecl, Actor, GuardedEffect, ModelUse, OwnerOwnAct, ProofKind, floor_answer_proofs};
+use crate::mode::{Mode, ModeInForce, ModeRowId};
+use crate::port::Sureness;
+use core_grant::Verdict;
+use core_people::{PersonId, PersonKind};
+use core_register::Refusal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// On what a go stands; the Gate writes it in the receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoBasis {
+    /// A read never waits (GA-8).
+    Read,
+    /// The mode in force is NeverAsk; `bypassed_by` names an Owner's loosening rows it went under.
+    NeverAsk { bypassed_by: Vec<ModeRowId> },
+    /// Rung 0: a standing row covers this exact act.
+    StandingRow(ModeRowId),
+    /// Rung 1: the model was sure. It routes the act; it proves no one's right (A6).
+    ModelSure,
+    /// The person the data is about acts on it.
+    ItsOwnData,
+    /// That person's standing yes covers it.
+    OwnDataYes,
+    /// One of the Owner's two acts that skip the guarded ask, with a receipt and an undo where one
+    /// exists (ARCH-0082 `#owner-own-acts`).
+    OwnerOwnAct(OwnerOwnAct),
+    /// The Owner on a guarded act other than erase: "own: it acts on its own proof". The Gate takes
+    /// the caller's proof only at owner grade, and the strongest available. An Owner's erase is
+    /// held for his one confirm instead ([`AskTo::OwnProof`]).
+    OwnersOwnProof,
+}
+
+/// Whom an ask goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskTo {
+    /// The ladder: grantor, the project's lead and board, the holders of the power, the Owners.
+    Ladder,
+    /// A person's own data: only that person; no ladder, no wait that runs out (CK-9).
+    OwnData(PersonId),
+    /// An agent's widening of a world: the people it affects.
+    Affected,
+    /// The other Owners, who may object inside the veto window.
+    OtherOwners,
+    /// The actor himself, an Owner, for the one confirm on his own proof over the exact effect
+    /// ("An Owner erases with one confirm on its own proof: H, or K when the Owner is an agent",
+    /// DEC-0006 `#ladder-grants`). Only he settles it; the other Owners are told and, inside a veto
+    /// window, may object.
+    OwnProof(PersonId),
+}
+
+/// The proofs an Owner's one confirm on his own proof may carry: "H, or K when the Owner is an
+/// agent" (DEC-0006 `#ladder-grants`; ARCH-0082 `#ai-owner`: "K replaces H"; "On C rows, K is the
+/// 'one confirm by hand'"). A person's key over the effect digest is a stronger confirm than H.
+pub fn own_proofs(kind: PersonKind) -> BTreeSet<ProofKind> {
+    match kind {
+        PersonKind::Agent => [ProofKind::HolderKey].into_iter().collect(),
+        PersonKind::Human => [ProofKind::ConfirmByHand, ProofKind::HolderKey].into_iter().collect(),
+    }
+}
+
+/// The proof an ask wants before it settles with a go.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofWanted {
+    /// The proofs one answer may carry; `None` when no answer is wanted (a delay window alone).
+    pub answer: Option<BTreeSet<ProofKind>>,
+    /// The number of distinct live holders whose answers make a quorum, when one is asked for.
+    // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when it is wanted; [`decide`] never asks for one, the Gate may set it.
+    pub quorum: Option<u32>,
+    /// A delay window with notice, in milliseconds: silence at its end is the proof.
+    pub window_ms: Option<u64>,
+}
+
+/// What silence does when the ladder is used up (ARCH-0082 `#no-answer-title`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Silence {
+    /// "It holds. A card explains the hold."
+    Hold,
+    /// "Chain exhausted, undoable act, AskWhenUnsure: the act proceeds with a receipt and an undo."
+    GoAheadWithUndo,
+}
+
+/// An ask to open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskPlan {
+    pub to: AskTo,
+    pub proof: ProofWanted,
+    pub silence: Silence,
+    pub mode: Mode,
+    pub bypassed_by: Vec<ModeRowId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Go(GoBasis),
+    Ask(AskPlan),
+    Refuse(Refusal),
+}
+
+/// Everything the decision is a function of, as values the Gate fetched.
+pub struct DecideIn<'a> {
+    pub act: &'a Act,
+    pub actor: &'a Actor,
+    /// Grant's verdict on the power, judged before (CK-7).
+    pub power: &'a Verdict,
+    pub mode: &'a ModeInForce,
+    /// The declaration of the act's class; `None` for a class nobody declared.
+    pub class: Option<&'a ActClassDecl>,
+    /// Rung 0, from [`crate::mode::standing_row`].
+    pub standing: Option<ModeRowId>,
+    /// The model's answer, read by [`crate::port::sureness`]; `None` when no model answered.
+    pub model: Option<Sureness>,
+    /// How many live Owners the vault has now.
+    pub live_owners: usize,
+    /// The veto window in force (`checkin.veto_window_ms`).
+    pub veto_window_ms: u64,
+}
+
+fn proofs_of(class: Option<&ActClassDecl>, guarded: bool) -> BTreeSet<ProofKind> {
+    let mut kinds = class.map(|c| c.answer_proofs.clone()).unwrap_or_default();
+    // An answer is never proved by a model, whatever a declaration says (A6).
+    kinds.remove(&ProofKind::ModelJudgement);
+    kinds.remove(&ProofKind::DelayWindow);
+    if kinds.is_empty() || guarded {
+        kinds.extend(floor_answer_proofs());
+    }
+    kinds
+}
+
+fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) -> bool {
+    let by_effect = guarded.contains(&GuardedEffect::VaultDelete) || guarded.contains(&GuardedEffect::Erase);
+    let by_class = input.class.is_some_and(|c| c.veto_window_with_two_owners);
+    let skipped = input.act.statutory_request && (guarded.contains(&GuardedEffect::Erase) || input.class.is_some_and(|c| c.statutory_request_skips_window));
+    (by_effect || by_class) && input.live_owners >= 2 && !skipped
+}
+
+/// Does this act wait? In order: the power; a read; a person's own data; the guarded acts and the
+/// Owner's carve-outs; then the mode with rung 0 and rung 1 of the ladder.
+pub fn decide(input: &DecideIn<'_>) -> Decision {
+    // CHOICE[C17]: the power is judged by Grant apart from the ask; Check-in takes the verdict as a value.
+    // CK-7: "A missing power is a missing verb": an ask never supplies it; asking for a Grant is
+    // another act.
+    if let Verdict::No(refusal) = input.power {
+        return Decision::Refuse(refusal.clone());
+    }
+    let act = input.act;
+    let actor = input.actor;
+    if act.reads_only {
+        return Decision::Go(GoBasis::Read);
+    }
+    let guarded = act.guarded(actor.kind);
+    let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+
+    if let Some(own) = act.own_data {
+        if own.about == actor.person {
+            return Decision::Go(GoBasis::ItsOwnData);
+        }
+        if own.standing_yes {
+            return Decision::Go(GoBasis::OwnDataYes);
+        }
+        return Decision::Ask(AskPlan {
+            to: AskTo::OwnData(own.about),
+            proof: ProofWanted { answer: Some(proofs_of(input.class, false)), quorum: None, window_ms: None },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        });
+    }
+
+    // "for widening, yeah, it can really fuck up someone so we always ask" (his, 19 Oct 2026):
+    // the people it affects, whoever the agent is, under every mode and every row.
+    // TRIAL[checkin-7]: an agent that is itself an Owner asks too; the page says only that no bypass covers it.
+    if guarded.contains(&GuardedEffect::WorldWideningByAgent) {
+        return Decision::Ask(AskPlan {
+            to: AskTo::Affected,
+            proof: ProofWanted { answer: Some(proofs_of(input.class, true)), quorum: None, window_ms: None },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        });
+    }
+
+    if actor.is_owner && !guarded.is_empty() {
+        // TRIAL[checkin-29]: "The ask stays for everyone else and for agents" may mean an AI Owner's own two acts ask; built: any Owner's skip, since "The table and the ladder do not change" for an AI Owner.
+        if let Some(own) = act.owner_own {
+            let skips = match own {
+                OwnerOwnAct::OwnGuardOff => guarded.iter().all(|g| *g == GuardedEffect::SecurityControlOff),
+                OwnerOwnAct::OwnExport => guarded.iter().all(|g| *g == GuardedEffect::SecretsOutInBulk),
+            };
+            if skips {
+                return Decision::Go(GoBasis::OwnerOwnAct(own));
+            }
+        }
+        // An Owner's own erase is held for his one confirm on his own proof over the exact effect,
+        // with the veto window when there are two or more Owners ("own, plus veto window"). No row
+        // of his loosens it: "No standing grant, bypass grant or approve once covers it" (DEC-0006).
+        // TRIAL[checkin-19]: the Owner settles the hold of his own erase, which CK-2 forbids for an answer; built as an ask of its own kind (`AskTo::OwnProof`) that only the actor settles, by his confirm, while CK-2 holds for every other ask.
+        // TRIAL[checkin-20]: the page's "On C rows, K is the 'one confirm by hand'" covers every C row; changed here for erase only, the other C rows still go on the Owner's own proof.
+        if guarded.contains(&GuardedEffect::Erase) {
+            return Decision::Ask(AskPlan {
+                to: AskTo::OwnProof(actor.person),
+                proof: ProofWanted { answer: Some(own_proofs(actor.kind)), quorum: None, window_ms: window },
+                silence: Silence::Hold,
+                mode: Mode::AlwaysAsk,
+                bypassed_by: Vec::new(),
+            });
+        }
+        // "own, plus veto window": with two or more Owners the others may object inside it.
+        if let Some(ms) = window {
+            return Decision::Ask(AskPlan {
+                to: AskTo::OtherOwners,
+                proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
+                silence: Silence::Hold,
+                mode: Mode::AlwaysAsk,
+                bypassed_by: Vec::new(),
+            });
+        }
+        return Decision::Go(GoBasis::OwnersOwnProof);
+    }
+
+    let mut mode = input.mode.mode;
+    // The floor, held here as well as in the composition: a mode handed in that did not pass
+    // `mode_in_force` cannot loosen a guarded act.
+    if !guarded.is_empty() && !actor.is_owner && input.mode.bypassed_by.is_empty() {
+        mode = Mode::AlwaysAsk;
+    }
+    let model_use = input.class.map_or(ModelUse::UnsureTest, |c| c.model);
+    let plan = |mode: Mode, silence: Silence| {
+        Decision::Ask(AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted { answer: Some(proofs_of(input.class, !guarded.is_empty())), quorum: None, window_ms: window },
+            silence,
+            mode,
+            bypassed_by: input.mode.bypassed_by.clone(),
+        })
+    };
+    // A delay window is part of the proof: no mode lets the act go before it ends. Under an Owner's
+    // loosening row to NeverAsk nobody is asked for an answer, and the Owners may still object.
+    // TRIAL[checkin-11]: the page does not say whether a loosened erase or vault delete still asks the ladder inside the window; built: NeverAsk waits out the window only, any other mode asks and waits.
+    if let Some(ms) = window {
+        if mode == Mode::NeverAsk {
+            return Decision::Ask(AskPlan {
+                to: AskTo::OtherOwners,
+                proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
+                silence: Silence::Hold,
+                mode,
+                bypassed_by: input.mode.bypassed_by.clone(),
+            });
+        }
+        return plan(Mode::AlwaysAsk, Silence::Hold);
+    }
+    match mode {
+        Mode::NeverAsk => Decision::Go(GoBasis::NeverAsk { bypassed_by: input.mode.bypassed_by.clone() }),
+        Mode::AskWhenUnsure | Mode::AlwaysAsk => {
+            if let Some(row) = input.standing {
+                return Decision::Go(GoBasis::StandingRow(row));
+            }
+            if mode == Mode::AlwaysAsk {
+                return plan(mode, Silence::Hold);
+            }
+            let model_counts = match model_use {
+                ModelUse::UnsureTest => true,
+                ModelUse::OnlyAfterOwnerRow => !input.mode.bypassed_by.is_empty(),
+                // "sampled audit after the fact" is for reversible work, NeverAsk by default; a row
+                // that makes it AskWhenUnsure gets no go from the model.
+                ModelUse::SampledAuditAfter | ModelUse::Never => false,
+            };
+            // No answer from the model is unsure, which asks (ARCH-0082 `#modes-title`).
+            if model_counts && input.model == Some(Sureness::Sure) {
+                return Decision::Go(GoBasis::ModelSure);
+            }
+            let silence = if act.undo.can_be_undone() { Silence::GoAheadWithUndo } else { Silence::Hold };
+            plan(mode, silence)
+        }
+    }
+}

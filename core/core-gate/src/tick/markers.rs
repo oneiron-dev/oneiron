@@ -1,0 +1,544 @@
+//! Steps 1 and 2 of the tick: the copy's join, and the markers of work owed (step 2, 4.4: "a
+//! marker, not a callback"; step 3, 1.3 ST-3).
+//!
+//! Each marker is drained by its notion's own function, and its batch is committed with the
+//! marker cleared in the SAME commit (`CommitPlan.clear`). The clear names the token that was
+//! taken: a marker written again between the read and the commit is no longer the one taken, the
+//! Store refuses the whole commit (`store.marker_not_yours`), and the new marker is left for the
+//! next tick (ST-3). One commit per marker: two of Memory's index batches over one partition must
+//! not be joined (Memory's notes: one `Upkeep` per batch), and a stale one must not take the
+//! others with it.
+
+use super::{CoreCommit, Pass, land, words};
+use crate::types::{CallAnswer, HeldId, Times};
+use crate::Gate;
+use core_checkin::{AskId, AskRow, AskState, Reply};
+use core_fingerprint::Id;
+use core_memory::index::{Embedder, VectorFill};
+use core_register::{Name, Refusal};
+use core_store::{Marker, RowKey};
+
+/// One family of markers and the function that drains it.
+// The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct MarkerDrain {
+    pub work: Name,
+    /// Who writes it, and what draining it means.
+    pub what: &'static str,
+    pub drain: fn(&mut Gate, &mut Pass<'_>),
+}
+
+/// The marker families of step 2, in the order the tick drains them. The order is this module's:
+/// the tables first (every later step judges under them), then the fold (an act held aside whose
+/// parent arrived may be the Grant a resumed act or a firing needs), then the held acts, then the
+/// copy's own index work, then what leaves for people and the far side.
+pub(crate) const MARKERS: &[MarkerDrain] = &[
+    MarkerDrain {
+        work: core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
+        what: "Pack: the catalogue changed; the tables and the table of verbs are built again (open::rebuild_tables), once",
+        drain: rebuild_verb_table,
+    },
+    MarkerDrain {
+        work: core_vault::log::WORK_RETRY_HELD,
+        what: "Vault: an act held aside may now fold; fold::retry_held, the steps' batches joined into one commit",
+        drain: retry_held,
+    },
+    MarkerDrain {
+        work: core_checkin::WORK_SETTLED,
+        what: "Check-in: an ask settled or ended; call::resume_held on a go, call::drop_held otherwise",
+        drain: settled_asks,
+    },
+    MarkerDrain {
+        work: core_memory::index::WORK_VECTOR,
+        what: "Memory: a vector owed; index::vector_fill through the embedder port",
+        drain: vectors,
+    },
+    MarkerDrain {
+        work: core_memory::index::WORK_INDEX_OWED,
+        what: "Memory: index entries owed for a stored row (a restore); index_arrived",
+        drain: index_entries,
+    },
+    MarkerDrain {
+        work: core_replica::WORK_INDEX_ARRIVAL,
+        what: "Replica: a row arrived; index_arrived",
+        drain: index_entries_of_arrival,
+    },
+    MarkerDrain {
+        work: core_replica::copies::WORK_INDEX_OWED,
+        what: "Replica: a row came back from an archive; index_arrived",
+        drain: index_entries_of_archive,
+    },
+    MarkerDrain {
+        work: core_memory::words::WORK_ERASE_PURGE,
+        what: "Memory: an erase whose purge has not landed; core_memory::purge (ME-12)",
+        drain: erase_purges,
+    },
+    MarkerDrain {
+        work: core_memory::words::WORK_ERASE_CARRY,
+        what: "Memory: a purged erase to carry on; Replica's carry_erase, the marks sent to every machine that must confirm, then Memory's case folded one confirmation per commit; cleared when complete in the vault",
+        drain: super::erase::carry_erases,
+    },
+    MarkerDrain {
+        work: core_memory::words::WORK_ERASE_SWEEP,
+        what: "Memory: the old carriers to sweep; a due row of memory.erase_sweep armed, run as a Run by the due step, which clears the marker",
+        drain: super::erase::arm_sweeps,
+    },
+    MarkerDrain {
+        work: core_secret::custody::WORK_RETIRE_KEYS,
+        what: "Secret: an erase's keys owed their retire (two-phase erase); resume_erases retires them and the marker is cleared",
+        drain: super::owed::keys_to_retire,
+    },
+    MarkerDrain {
+        work: core_secret::custody::WORK_LEND_CLEANUP,
+        what: "Secret: an ended lend's clean-up; cleared when the lend needs none (no row, not ended, seen done); a clean-up owed stays: no port sees it done",
+        drain: super::owed::lend_cleanups,
+    },
+    MarkerDrain {
+        work: core_run::WORK_ASK_STOP,
+        what: "Run: a stop asked of a running try's holder; the tick stands for every holder of this process (nothing runs between two entries): stop_confirmed for a stopping try, cleared",
+        drain: super::owed::stops_asked,
+    },
+    MarkerDrain {
+        work: core_schedule::WORK_NOTICE_FIRING_REFUSED,
+        what: "Schedule: the armer and the lead to be told that a firing was refused; one line in the tick's report, cleared",
+        drain: super::owed::refused_firings,
+    },
+    MarkerDrain {
+        work: core_checkin::WORK_NOTICE,
+        what: "Check-in: people to be told of an ask; notice() to the notifier port",
+        drain: notices,
+    },
+    MarkerDrain {
+        work: crate::kinds::WORK_INTENT_OPEN,
+        what: "Gate: an intent whose outcome is not recorded; effect::work, called once",
+        drain: open_intents,
+    },
+];
+
+/// Step 2: every family of [`MARKERS`], in order.
+pub(super) fn drain_all(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for family in MARKERS {
+        (family.drain)(gate, pass);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 1: has this copy joined
+// ---------------------------------------------------------------------------------------------
+
+/// Step 1. The join landed (Replica's `replica.made_current`, written with "joined"): the Gate's
+/// copy state is read again from Replica's row, so that from this tick on the work that came with
+/// the image may be claimed ("queued work starts on join, and nothing is lost"). Until then every
+/// later step reads `gate.copy` as it is: on a copy that has not joined, `due` and `claim_due`
+/// leave out every row and try that came with the image (GA-10, SC-5, RP-12), while the copy's own
+/// drains (step 2) run (`may_run(DrainOwnMarkers)`).
+// CHOICE[C58]: until the copy joins, the join's own work and the copy's own drains run; the rest waits.
+pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let markers = gate.store.markers(&core_replica::copies::WORK_MADE_CURRENT);
+    if markers.is_empty() || !pass.take() {
+        return;
+    }
+    let view = gate.store.snapshot();
+    if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
+        gate.copy = core_replica::CopyState { storage: row.storage, joined: row.joined };
+    }
+    let n = markers.len();
+    let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");
+    for m in markers {
+        c = c.clear(m);
+    }
+    match land(gate, c, pass.times) {
+        Ok(done) => {
+            pass.landed(done);
+            pass.drained(n);
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pack, Vault
+// ---------------------------------------------------------------------------------------------
+
+/// `pack.rebuild_verb_table`: the tables are built again once for every marker there is, then
+/// every marker is cleared in one commit, with the due rows of the jobs that came into force
+/// (Schedule's `arm_jobs_in_force`: "an install for a pack's"; a job armed already is left as it
+/// is). A refusal leaves them all for the next tick.
+fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let work = core_pack::catalogue::WORK_REBUILD_VERB_TABLE;
+    let markers = gate.store.markers(&work);
+    if markers.is_empty() || !pass.take() {
+        return;
+    }
+    if let Err(r) = crate::open::rebuild_tables(gate, pass.times) {
+        pass.refuse(r);
+        return;
+    }
+    // TRIAL[gate-j2-6]: `open` arms the jobs in force only at a later open, and the install's commit arms none; built: the rebuild that the install owes arms them, in the commit that clears its marker.
+    let armed = match super::due::arm_jobs_in_force(gate, pass) {
+        Ok(batch) => batch,
+        Err(r) => {
+            pass.refuse(r);
+            return;
+        }
+    };
+    let n = markers.len();
+    let mut c = CoreCommit::new(gate, work, b"").batch(armed);
+    for m in markers {
+        c = c.clear(m);
+    }
+    match land(gate, c, pass.times) {
+        Ok(done) => {
+            pass.landed(done);
+            pass.drained(n);
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+/// `vault.retry_held`: G4's `retry_held` folds every act whose wait landed, chained, from one read
+/// state; its steps' batches are joined in order into ONE commit that clears exactly the markers
+/// that read state held. The commit door folds only the plan's own acts, so the folded state the
+/// steps leave is put on the Gate here, at the number of the commit that landed (G4's notes).
+// TRIAL[gate-g7-tick-3]: `retry_held` takes every marker at once, so the budget counts it as one step however many acts it folds.
+fn retry_held(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let read = gate.read_state(pass.times);
+    let markers = read.snapshot.markers(&core_vault::log::WORK_RETRY_HELD);
+    if markers.is_empty() || !pass.take() {
+        return;
+    }
+    let steps = match crate::fold::retry_held(&read) {
+        Ok(steps) => steps,
+        Err(r) => {
+            pass.refuse(r);
+            return;
+        }
+    };
+    drop(read);
+    let n = markers.len();
+    let next = steps.last().map(|s| s.next.clone());
+    let mut c = CoreCommit::new(gate, core_vault::log::WORK_RETRY_HELD, b"");
+    for s in steps {
+        c = c.batch(s.batch);
+    }
+    for m in markers {
+        c = c.clear(m);
+    }
+    match land(gate, c, pass.times) {
+        Ok(done) => {
+            if let Some(mut next) = next {
+                next.store_seq = done.committed.seq;
+                gate.folded = next;
+            }
+            pass.landed(done);
+            pass.drained(n);
+        }
+        Err(r) => pass.refuse(r),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check-in
+// ---------------------------------------------------------------------------------------------
+
+/// True when the ask settled with a go the held act may go on from (step 3, 1.15: answered with a
+/// go, the window passed, gone ahead on silence; bound and spent are a go the Gate already used,
+/// and `resume_held` finds it spent, GA-4).
+fn is_go(ask: &AskRow) -> bool {
+    match ask.state {
+        AskState::Answered => ask.settlement.as_ref().is_some_and(|s| s.reply != Reply::Deny),
+        AskState::WindowPassed | AskState::GoneAhead | AskState::Bound | AskState::Spent => true,
+        _ => false,
+    }
+}
+
+/// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
+/// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
+fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&core_checkin::WORK_SETTLED) {
+        if !pass.take() {
+            return;
+        }
+        match settle_one(gate, &marker, pass) {
+            Ok(true) => pass.drained(1),
+            Ok(false) => {}
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// One settled ask. First G7-effect's own asks (about a send whose outcome is unknown):
+/// `effect::route_settled` settles them and clears their marker in that commit; an ask of its
+/// that still waits keeps its marker. Every other ask belongs to a held act.
+///
+/// The held act is resumed (or dropped) with its marker cleared in the act's own commit
+/// (`call::resume_held_clearing`): the answer's spend, the act's rows and the clear land together.
+/// A commit that ends the act always carries the clear (applied, or refused with a receipt). When
+/// nothing was committed because the held act is gone already (GA-4), the marker is cleared in a
+/// commit of its own; any other refusal with no receipt (a stale commit, a marker written again)
+/// keeps it for the next tick (ST-3).
+///
+/// A held act that was a due job's firing has its try parked on the held row (j2-14): once the act
+/// is over, the try is woken and ended (done when the act applied, failed with the word
+/// otherwise), so the Schedule's answer at the due step moves the job to its next occurrence.
+pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Refusal> {
+    let id = Id::from_stored(&marker.key)
+        .map(AskId)
+        .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "a settled ask's marker names no ask"))?;
+    if let Some(routed) = crate::effect::route_settled(gate, id, pass.times) {
+        return match routed {
+            Ok(receipt) => {
+                pass.receipt(receipt);
+                Ok(true)
+            }
+            Err(r) if r.word == crate::effect::words::ASK_NOT_SETTLED => Ok(false),
+            Err(r) => Err(r),
+        };
+    }
+    let (ask, _) = core_checkin::read_ask(&gate.store.snapshot(), id)?;
+    if ask.state.is_waiting() {
+        // Nothing settled yet; the marker stays until the ask settles.
+        return Ok(false);
+    }
+    let held = HeldId(ask.act.held_act);
+    let firing = crate::call::read_held(&gate.store.snapshot(), &held).and_then(|(row, _)| match row.origin {
+        crate::call::FrozenOrigin::Job { work, .. } => Some(core_run::WorkId(work)),
+        _ => None,
+    });
+    // Check-in's `owed_markers` (its second pass, item 2; tick-4): the settled marker taken here and
+    // the ask's notice marker, if still owed, leave in the act's own commit, not in commits of their own.
+    let mut clear = vec![marker.clone()];
+    for (work, key) in core_checkin::owed_markers(id) {
+        clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key && m != marker));
+    }
+    let (end, how) = if is_go(&ask) {
+        match crate::call::resume_held_clearing(gate, held, clear, pass.times) {
+            CallAnswer::Done { receipt, .. } => {
+                pass.receipt(receipt);
+                (Ended::InTheActsCommit, Some(core_run::EndHow::Done))
+            }
+            CallAnswer::Held { receipt, .. } => {
+                pass.receipt(receipt);
+                (Ended::InTheActsCommit, None)
+            }
+            CallAnswer::Refused { refusal, receipt } => {
+                let cause = refusal.word.clone();
+                let end = match receipt {
+                    Some(receipt) => {
+                        pass.receipt(receipt);
+                        Ended::InTheActsCommit
+                    }
+                    None if refusal.word == crate::words::HELD_ACT_GONE => Ended::Gone,
+                    None => Ended::NotYet,
+                };
+                pass.refuse(refusal);
+                (end, Some(core_run::EndHow::Failed { cause }))
+            }
+        }
+    } else {
+        let word = ask.closed.clone().unwrap_or(words::ASK_DENIED);
+        match crate::call::drop_held_clearing(gate, held, word.clone(), clear, pass.times) {
+            Ok(receipt) => {
+                pass.receipt(receipt);
+                (Ended::InTheActsCommit, Some(core_run::EndHow::Failed { cause: word }))
+            }
+            Err(refusal) => {
+                let end = if refusal.word == crate::words::HELD_ACT_GONE { Ended::Gone } else { Ended::NotYet };
+                pass.refuse(refusal);
+                (end, None)
+            }
+        }
+    };
+    if let (Some(work), Some(how), Ended::InTheActsCommit) = (firing, how, end) {
+        super::due::end_held_firing(gate, pass, work, held, how);
+    }
+    match end {
+        Ended::InTheActsCommit => Ok(true),
+        Ended::NotYet => Ok(false),
+        Ended::Gone => {
+            let c = CoreCommit::new(gate, core_checkin::WORK_SETTLED, &marker.key).clear(marker.clone());
+            let done = land(gate, c, pass.times)?;
+            pass.landed(done);
+            Ok(true)
+        }
+    }
+}
+
+/// How the held act of a settled ask ended, for its marker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// A commit ended the act and cleared the marker with it.
+    InTheActsCommit,
+    /// The held act was gone already: nothing committed, the marker is cleared alone.
+    Gone,
+    /// Nothing committed for another reason: the marker stays for the next tick.
+    NotYet,
+}
+
+/// `checkin.notice`: `notice` handed to the notifier port. With no notifier the host lists the
+/// open asks (`open_asks`), so nothing is owed and the marker goes; a notifier that did not send
+/// keeps it for the next tick. An ask that no longer waits needs no notice.
+fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&core_checkin::WORK_NOTICE) {
+        if !pass.take() {
+            return;
+        }
+        let Some(id) = Id::from_stored(&marker.key).map(AskId) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a notice's marker names no ask"));
+            continue;
+        };
+        let told = match core_checkin::notice(&gate.store.snapshot(), id) {
+            None => true,
+            Some(notice) => match &gate.ports.notifier {
+                None => true,
+                Some(notifier) => notifier.send(&notice) == core_checkin::port::Delivery::Sent,
+            },
+        };
+        if !told {
+            continue;
+        }
+        let c = CoreCommit::new(gate, core_checkin::WORK_NOTICE, &marker.key).clear(marker.clone());
+        match land(gate, c, pass.times) {
+            Ok(done) => {
+                pass.landed(done);
+                pass.drained(1);
+            }
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Memory and Replica: the index
+// ---------------------------------------------------------------------------------------------
+
+/// `memory.index.vector`: with no embedder port the markers stay (the port's empty state: no
+/// vectors; the word index and the graph walk answer meanwhile).
+fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let Some(embedder) = gate.ports.embedder.clone() else { return };
+    for marker in gate.store.markers(&core_memory::index::WORK_VECTOR) {
+        if !pass.take() {
+            return;
+        }
+        match vector_one(gate, &marker, embedder.as_ref(), pass.times) {
+            Ok(Some(done)) => {
+                pass.landed(done);
+                pass.drained(1);
+            }
+            Ok(None) => {}
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// One vector marker (Memory's notes): `Filled`, the batch and the clear in one commit;
+/// `NothingOwed`, the clear alone; `NoAnswer`, nothing, and the marker stays.
+pub(crate) fn vector_one(
+    gate: &mut Gate,
+    marker: &Marker,
+    embedder: &dyn Embedder,
+    times: Times,
+) -> Result<Option<crate::types::CommitDone>, Refusal> {
+    let commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
+    let commit = match core_memory::index::vector_fill(&gate.store.snapshot(), &marker.key, embedder) {
+        VectorFill::Filled(batch) => commit.batch(batch),
+        VectorFill::NothingOwed => commit,
+        VectorFill::NoAnswer => return Ok(None),
+    };
+    land(gate, commit, times).map(Some)
+}
+
+fn index_entries(gate: &mut Gate, pass: &mut Pass<'_>) {
+    index_family(gate, pass, core_memory::index::WORK_INDEX_OWED);
+}
+
+fn index_entries_of_arrival(gate: &mut Gate, pass: &mut Pass<'_>) {
+    index_family(gate, pass, core_replica::WORK_INDEX_ARRIVAL);
+}
+
+fn index_entries_of_archive(gate: &mut Gate, pass: &mut Pass<'_>) {
+    index_family(gate, pass, core_replica::copies::WORK_INDEX_OWED);
+}
+
+/// The three markers of index entries owed for a stored row name one thing (Memory's notes): each
+/// is drained by `index_arrived` with the table of kinds in force, plus its clear.
+fn index_family(gate: &mut Gate, pass: &mut Pass<'_>, work: Name) {
+    for marker in gate.store.markers(&work) {
+        if !pass.take() {
+            return;
+        }
+        match index_one(gate, &marker, pass.times) {
+            Ok(done) => {
+                pass.landed(done);
+                pass.drained(1);
+            }
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// One marker of index entries owed. A key that names no row can never be drained: its marker is
+/// cleared alone and the report says so.
+pub(crate) fn index_one(gate: &mut Gate, marker: &Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+    let commit = CoreCommit::new(gate, marker.work.clone(), &marker.key).clear(marker.clone());
+    let commit = match core_memory::index::decode_row_key(&marker.key) {
+        Some(row) => commit.batch(core_memory::index_arrived(&gate.store.snapshot(), &row, &gate.tables.kinds)),
+        None => commit,
+    };
+    land(gate, commit, times)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Memory: the erase
+// ---------------------------------------------------------------------------------------------
+
+/// `memory.erase.purge`: the purge tried again until it lands (ME-12, CHOICE C36). The purge
+/// commit owes `memory.erase.carry` and `memory.erase.sweep`, drained next in this same step
+/// (`tick::erase`).
+// CHOICE[C36]: an owed purge is tried again at every tick until it lands.
+// TRIAL[gate-g7-tick-5]: Memory's writer has the classes human, agent and outside, none for the core's own upkeep; the retried purge is written by this machine as `Outside`.
+fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
+    for marker in gate.store.markers(&core_memory::words::WORK_ERASE_PURGE) {
+        if !pass.take() {
+            return;
+        }
+        let Ok(asked) = postcard::from_bytes::<RowKey>(&marker.key) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "an erase's marker names no row"));
+            continue;
+        };
+        let cx = core_memory::WriteContext {
+            writer: core_memory::Writer { id: gate.machine, class: core_memory::WriterClass::Outside },
+            at: pass.times.recording,
+        };
+        let batch = match core_memory::purge(&gate.store.snapshot(), &cx, &asked) {
+            Ok(batch) => batch,
+            Err(r) => {
+                pass.refuse(r);
+                continue;
+            }
+        };
+        let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch).clear(marker.clone());
+        match land(gate, c, pass.times) {
+            Ok(done) => {
+                pass.landed(done);
+                pass.drained(1);
+            }
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Gate's own
+// ---------------------------------------------------------------------------------------------
+
+/// `gate.intent_open` is `effect::work`'s: called once per tick when an intent is open; it claims,
+/// sends, records and clears by itself.
+fn open_intents(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if gate.store.markers(&crate::kinds::WORK_INTENT_OPEN).is_empty() || !pass.take() {
+        return;
+    }
+    for receipt in crate::effect::work(gate, pass.times) {
+        pass.receipt(receipt);
+    }
+}

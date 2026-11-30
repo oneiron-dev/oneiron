@@ -1,0 +1,325 @@
+//! Machine's verbs (DESIGN.md 3.4; step 3, 1.9; "What a bare node can do" item 4): show a pairing
+//! link; redeem it (the machine's Grant is given in the same act); say whose a paired machine is
+//! and what it is for (the owner's answer given later, a change of its role, the settling of two
+//! answers); remove a machine (with the take-backs of its Grants in the same act); pick the home
+//! machine; set a machine's residence level (in a rooted vault a signed Setting act, so that it
+//! travels); name a machine for an agent; read the machines.
+//!
+//! A machine joins only on the owner's yes, and pairing alone never makes it run work (DESIGN.md
+//! part 5): `redeem` gives `machine.hold` and nothing else (MA-4, Machine's `PAIRING_GIVES`).
+
+use super::{act, args, draft, effects, needs_root, output, read, this_machine, write, words};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
+use core_checkin::classes;
+use core_grant::{Reach, powers as grant_powers};
+use core_machine::acts::{AgentNamed, HomePick, KIND_AGENT_NAMED, KIND_HOME_PICKED, KIND_PROFILE, ProfileAnswer, RemovalReason};
+use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, TemporaryUse};
+use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
+use core_pack::{ActContext, Undo};
+use core_people::PersonId;
+use core_register::{Name, Refusal};
+use core_setting::{Loss, SettingActPayload, SettingPlace, SlotId, SlotWrite};
+use core_store::{Batch, View};
+use core_vault::checkpoint::{PairingPin, QuorumPolicy};
+use serde::{Deserialize, Serialize};
+
+pub const SHOW_LINK: Name = Name::new("machine.show_link");
+pub const REDEEM: Name = Name::new("machine.redeem");
+pub const ANSWER: Name = Name::new("machine.answer");
+pub const REMOVE: Name = Name::new("machine.remove");
+pub const PICK_HOME: Name = Name::new("machine.pick_home");
+pub const SET_RESIDENCE: Name = Name::new("machine.set_residence");
+pub const NAME_AGENT: Name = Name::new("machine.name_agent");
+pub const READ: Name = Name::new("machine.read");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowLinkArgs {
+    pub reach: Reach,
+    pub answer: Option<LinkAnswer>,
+    pub temporary: Option<TemporaryUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineArgs {
+    pub machine: MachineId,
+}
+
+/// `machine.answer`: whose the machine is and what it is for (table 1.9, "say whose it is and what
+/// it is for"; "change its role"; "settle").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerArgs {
+    pub machine: MachineId,
+    pub owner: PersonId,
+    pub class: MachineClass,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResidenceArgs {
+    pub machine: MachineId,
+    pub level: ResidenceLevel,
+}
+
+/// One machine as `machine.read` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineSeen {
+    pub machine: MachineId,
+    /// The class in force: only an answered machine has one (MA-3).
+    pub class: Option<MachineClass>,
+    pub home: bool,
+}
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    let machines = [effects::MACHINES];
+    // A new machine is a computer that data and secrets go to (DESIGN.md part 5).
+    let to_a_machine = [Loss::SecretLeaving];
+    vec![
+        CoreVerb {
+            decl: write(SHOW_LINK, "machine.show_link_args", "machine.challenge_bound_pin", classes::MEMBER_ADD, Undo::Unstated, &machines, &to_a_machine, SHOW_LINK),
+            run: show_link,
+        },
+        CoreVerb {
+            decl: write(REDEEM, "machine.pairing_answer", "machine.machine_id", classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE }, &[effects::MACHINES, effects::GRANTS], &to_a_machine, REDEEM),
+            run: redeem,
+        },
+        // Only an answered machine has a class (MA-3); "yours" lets data and secrets go to it.
+        CoreVerb {
+            decl: write(ANSWER, "machine.answer_args", "machine.nothing", classes::MEMBER_ADD, Undo::ByVerb { verb: ANSWER }, &machines, &to_a_machine, ANSWER),
+            run: answer,
+        },
+        CoreVerb {
+            decl: write(REMOVE, "machine.machine_args", "machine.nothing", classes::MEMBER_REMOVE, Undo::OneWay, &[effects::MACHINES, effects::GRANTS], &[], REMOVE),
+            run: remove,
+        },
+        // Only a full copy can become the home machine (DESIGN.md part 5: data with no copy).
+        CoreVerb {
+            decl: write(PICK_HOME, "machine.machine_args", "machine.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: PICK_HOME }, &machines, &[Loss::DataWithNoCopy], PICK_HOME),
+            run: pick_home,
+        },
+        CoreVerb {
+            decl: write(SET_RESIDENCE, "machine.residence_args", "machine.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_RESIDENCE }, &machines, &[Loss::DataWithNoCopy], SET_RESIDENCE),
+            run: set_residence,
+        },
+        // An agent acts on a machine only when that machine is named for it (GR-8).
+        CoreVerb {
+            decl: write(NAME_AGENT, "machine.agent_named", "machine.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: NAME_AGENT }, &machines, &to_a_machine, powers::NAME_AGENT),
+            run: name_agent,
+        },
+        CoreVerb { decl: read(READ, "machine.nothing", "machine.machines_seen", grant_powers::READ), run: read_machines },
+    ]
+}
+
+/// The pin a joining machine receives: the vault, no checkpoint (it takes the log from the first
+/// act), and the quorum of the root that is in force.
+// TRIAL[verbs-b-12]: no notion keeps the pairing pin's checkpoint and its eligible roots as a value the Gate hands down; built from Vault's part: no checkpoint, the one root key in force.
+fn pin_of(facts: &CoreFacts<'_>) -> Result<PairingPin, Refusal> {
+    let vault = facts.folded.vault.vault().ok_or_else(|| Refusal::new(words::NEEDS_ROOT, "a vault with no root has no id to pin"))?;
+    let root = facts.folded.vault.root().ok_or_else(|| Refusal::new(words::NEEDS_ROOT, "the vault has no root key"))?;
+    let quorum = match facts.folded.vault.rooted_by() {
+        Some(core_vault::RootedBy::OurHost) => QuorumPolicy::our_host(root.key),
+        _ => QuorumPolicy::owner_roots([root.key]),
+    };
+    Ok(PairingPin { vault, checkpoint: None, quorum })
+}
+
+fn show_link(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&SHOW_LINK, facts)?;
+    let a: ShowLinkArgs = args(&SHOW_LINK, input)?;
+    let (link, batch) = core_machine::pairing::show_link(
+        view,
+        &facts.folded.machine,
+        this_machine(facts),
+        super::bytes_of_act(cx),
+        pin_of(facts)?,
+        a.reach,
+        a.answer,
+        a.temporary,
+        cx.at,
+        cx.place,
+    )?;
+    let offer: ChallengeBoundPin = link.offer();
+    Ok(CoreAnswer { output: output(&offer), batch, acts: Vec::new() })
+}
+
+/// The redeem's commit: the link's row removed (MA-5), and the drafts `machine.paired`, Grant's
+/// give to the machine, and the owner's answer when the link carried one, in that order.
+// TRIAL[verbs-b-13]: the drafts depend on each other (the give names the machine `machine.paired` admits); the Gate must sign them in order with the acting Owner's key, chain each to the one before, and fold each before the next in one commit, else the give is folded for a holder the fold has not seen.
+fn redeem(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&REDEEM, facts)?;
+    let a: PairingAnswer = args(&REDEEM, input)?;
+    let r = core_machine::pairing::redeem(view, this_machine(facts), &a)?;
+    Ok(CoreAnswer { output: output(&r.machine), batch: r.batch, acts: r.acts.into_iter().map(act).collect() })
+}
+
+/// The owner's answer about a machine that is in, as Machine's signed profile at a revision above
+/// every answer this machine has folded about it: a paired machine is answered (the owner's yes
+/// given after the pairing), an answered one changes its role, two answers at one revision are
+/// settled (the act's parents are this machine's heads, so it saw every answer folded here).
+fn answer(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&ANSWER, facts)?;
+    let a: AnswerArgs = args(&ANSWER, input)?;
+    if !facts.folded.machine.is_in(&a.machine) {
+        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
+    }
+    let revision = facts.folded.machine.answers(&a.machine).iter().map(|x| x.revision).max().unwrap_or(0) + 1;
+    let profile = ProfileAnswer { machine: a.machine, owner: a.owner, class: a.class, revision };
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(KIND_PROFILE, &profile)] })
+}
+
+fn remove(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&REMOVE, facts)?;
+    let a: MachineArgs = args(&REMOVE, input)?;
+    if !facts.folded.machine.is_in(&a.machine) {
+        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
+    }
+    let drafts = core_machine::pairing::removal_drafts(&facts.folded.grant, a.machine, RemovalReason::ByOwner);
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: drafts.into_iter().map(act).collect() })
+}
+
+fn pick_home(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&PICK_HOME, facts)?;
+    let a: MachineArgs = args(&PICK_HOME, input)?;
+    if !facts.folded.machine.is_in(&a.machine) {
+        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
+    }
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(KIND_HOME_PICKED, &HomePick { machine: a.machine })] })
+}
+
+/// The residence is a Setting at the machine's slot (`machine.residence`, a key that travels with
+/// the vault), capped by the machine's Grant: a full copy needs a Grant on the whole vault
+/// (Machine's check). In a rooted vault Setting changes a key that travels only by a signed act
+/// (its notes; Machine's notes machine-13, machine-14), so the level is Setting's own act for the
+/// machine's slot, seeing the slot's heads: every machine folds it, the paired machine learns
+/// what it is to hold and a third machine what to send it. With no root the vault is one machine
+/// and the level is Setting's row.
+fn set_residence(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ResidenceArgs = args(&SET_RESIDENCE, input)?;
+    core_machine::residence_within_grant(a.level, &facts.folded.grant, &a.machine, cx.at)?;
+    let place = SettingPlace::Machine(a.machine.0);
+    if !facts.folded.rooted {
+        let batch = core_setting::set(view, &facts.tables.keys, &core_machine::KEY_RESIDENCE, place, a.level.value())?;
+        return Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() });
+    }
+    if !facts.folded.machine.is_in(&a.machine) {
+        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
+    }
+    // TRIAL[gate-jb-1]: the Owner sets ANOTHER machine's slot here; part A's `setting.set` refuses that (`core_body/setting.rs` `slot_fits`: `SettingPlace::Machine(id) => *id == facts.machine`), Setting's fold (`core_setting::slot::fold_act`) has no rule on whose slot, so Machine's verb is the one door to a machine's level.
+    let seen = facts.folded.setting.heads(&SlotId { key: core_machine::KEY_RESIDENCE, place });
+    let write = SlotWrite::set(core_machine::KEY_RESIDENCE, place, &a.level.value(), seen);
+    let act = ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() };
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act] })
+}
+
+fn name_agent(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&NAME_AGENT, facts)?;
+    let a: AgentNamed = args(&NAME_AGENT, input)?;
+    if !facts.folded.machine.is_in(&a.machine) {
+        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
+    }
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(KIND_AGENT_NAMED, &a)] })
+}
+
+fn read_machines(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let part = &facts.folded.machine;
+    let home = part.home();
+    let seen: Vec<MachineSeen> =
+        part.everyone_in().into_iter().map(|m| MachineSeen { machine: m, class: part.class_in_force(&m), home: home == Some(m) }).collect();
+    Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+    use core_grant::Holder;
+    use core_machine::{MachineRecord, MachineStanding, Residence};
+
+    /// Machine's dial and Replica's are one table read by both halves (Machine's notes, second
+    /// pass): only the Gate sees both, so the Gate compares them row by row (number, name, what a
+    /// level holds, whether it may become the home; each level's own name, as the two enums differ).
+    #[test]
+    fn machines_residence_levels_and_replicas_agree_row_by_row() {
+        let (m, r) = (core_machine::RESIDENCE_LEVELS, core_replica::RESIDENCE_LEVELS);
+        assert_eq!(m.len(), r.len(), "the same number of levels");
+        for (a, b) in m.iter().zip(r) {
+            assert_eq!((a.number, a.name, a.holds, a.may_become_home), (b.number, b.name, b.holds, b.may_become_home), "level {}", a.number);
+            assert_eq!(format!("{:?}", a.level), format!("{:?}", b.level), "level {}", a.number);
+        }
+    }
+
+    fn machine_in(bed: &mut Bed, ks: &mut core_secret::Keystore) -> MachineId {
+        let h = ks.generate();
+        let key = ks.public(&h).unwrap();
+        let m = MachineId::of_key(&key);
+        bed.folded.machine.admit(MachineRecord { id: m, key, class: MachineClass::Yours, residence: Residence(2), standing: MachineStanding::In });
+        m
+    }
+
+    #[test]
+    fn removing_a_machine_drafts_its_removal_and_the_take_backs_of_its_grants() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        // The machine holds one Grant: given by hand to the part, as the fold would have.
+        let give = core_machine::pairing::pairing_give(m, Reach::Vault, None);
+        let payload = core_grant::fold::payload(&give);
+        let mut part = bed.folded.grant.clone();
+        let (next, _) = core_grant::rows::apply_on_one_machine(
+            &bed.store.snapshot(),
+            &part,
+            Some(person("ann")),
+            &core_grant::act_kinds::GIVE,
+            &payload,
+            id("give"),
+            core_scope::Moment(5),
+            &bed.folded.people,
+            &core_grant::default_role_table(),
+            &core_scope::ParentChain::alone(super::super::vault_place()),
+            &super::super::vault_place(),
+        )
+        .expect("the pairing Grant");
+        part = next;
+        bed.folded.grant = part;
+        assert_eq!(bed.folded.grant.standing_of(&Holder::machine(m.0)).len(), 1);
+
+        let a = bed.run(&verb("machine.remove"), person("ann"), "rm", &MachineArgs { machine: m }).expect("the removal");
+        let kinds: Vec<Name> = a.acts.iter().map(|d| d.kind.clone()).collect();
+        assert_eq!(kinds, vec![core_machine::acts::KIND_REMOVED, core_grant::act_kinds::TAKE_BACK]);
+    }
+
+    #[test]
+    fn a_machine_not_in_is_neither_removed_nor_picked_as_home() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let stranger = MachineId(id("stranger"));
+        assert_eq!(word(bed.run(&verb("machine.remove"), person("ann"), "rm", &MachineArgs { machine: stranger })), words::MACHINE_NOT_IN);
+        assert_eq!(word(bed.run(&verb("machine.pick_home"), person("ann"), "pick", &MachineArgs { machine: stranger })), words::MACHINE_NOT_IN);
+    }
+
+    #[test]
+    fn with_no_root_no_machine_pairs() {
+        let bed = Bed::with_owner("ann");
+        let r = bed.run(&verb("machine.show_link"), person("ann"), "link", &ShowLinkArgs { reach: Reach::Vault, answer: None, temporary: None });
+        assert_eq!(word(r), words::NEEDS_ROOT);
+    }
+
+    #[test]
+    fn a_full_copy_needs_a_grant_on_the_whole_vault() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        let r = bed.run(&verb("machine.set_residence"), person("ann"), "res", &ResidenceArgs { machine: m, level: ResidenceLevel::FullCopy });
+        assert!(r.is_err(), "a machine with no Grant holds nothing");
+    }
+
+    #[test]
+    fn read_lists_the_machines_in() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        let a = bed.run(&verb("machine.read"), person("ann"), "read", &()).unwrap();
+        let seen: Vec<MachineSeen> = postcard::from_bytes(&a.output).unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].machine, m);
+    }
+}

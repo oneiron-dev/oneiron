@@ -1,0 +1,25 @@
+[package]
+name = "proof-store-pilot"
+description = "Step 4's pilot: one proof on the core's Store (call-sequence fuzzing against a reference model, with crash points)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-fingerprint = { workspace = true }
+core-register = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+core-store = { workspace = true, features = ["crash-points"] }
+tempfile = { workspace = true }
+
+[features]
+# The same calls against the Store's second engine (`Store::open_lmdb`), chosen at run time with
+# `STORE_PILOT_ENGINE=lmdb`.
+lmdb = ["core-store/lmdb"]
+
+# The one tool of the pilot (the lead's choice): call-sequence fuzzing with a reference model.
+# proptest 1.12 and proptest-state-machine 0.9, from the workspace.
+[dev-dependencies]
+proptest = { workspace = true, features = ["handle-panics"] }
+proptest-state-machine = { workspace = true }

@@ -1,0 +1,386 @@
+# core-grant: notes of the builder (notion 10, Grant)
+
+Job core-trial-build, wave w1, Sun 29 Nov 2026. Builder: Claude Opus 5.5.
+
+## Built
+
+- **The Grant** (`src/types.rs`): a holder (a plain `Id` with a `HolderKind`: person, machine, pack), a role and named powers, a
+  `Reach` (the whole vault, or one `Place` and what lies under it), a `Giver` (the root, a build's default with its table
+  digest, or a person), the parent Grant (the next link back to an Owner), a `GrantKind`, maxima on lines, narrowings.
+  `GrantKind` is closed: `Ordinary` has no end field; only `Delegate`, `Support` and `ComputePermit` carry `ends` (GR-7 by type).
+- **The person's own data** (`OwnDataGrant`): a Grant whose type has no giver field; `about` is the giver. Judged only by
+  `judge_own_data`, where an Owner, a role or a ladder never passes; taken back only by that person or the holder.
+- **The guest namespace**: `Pact` with its `GuestGrant`s (powers are the closed enum `GuestPower { Read, Propose }`, so a guest
+  Grant cannot widen by encoding). The vault's `judge` never reads it; `judge_guest` reads only the pact. Its own table
+  `grant.guest`.
+- **Roles as data** (`src/role_table.rs`): the key `grant.role_scope`, the seven presets as the default table (a `Value::Map`
+  of role name to `Value::List` of `Value::Name`), `RoleTable::read` (anything else is unreadable) and `read_in_force(None)`
+  (missing). A missing or unreadable table refuses every give of a role; a Grant of a role gives nothing while the table
+  cannot be read; the Owner, fixed by structure, still holds every power, so a bad table never shuts the Owner out.
+  The default table is read from ARCH-0082 `#role-defaults` and ARCH-0043 `#shared-vault-authority`, with what each never
+  inherits written by absence (a test checks each).
+- **Act kinds** (`ACT_KINDS`, 15): first grants, give (also widen), narrow, take back (also give up), lapse, own-data give, pass
+  make / bind / spend / take back / end, pact make, guest give, guest take back, pact end. Payloads in `src/fold.rs`.
+- **`GrantPart` and `fold_act`**: every Grant by holder (ended ones stay), own-data yeses, passes, pacts, take-backs by holder.
+  A refused act leaves the part unchanged. Rules: giving needs someone who holds each power given, at the Grant's reach (through
+  the chain handed in), by a Grant that lets them pass it on (never a Delegate's), plus `grant.give` for named powers and
+  `grant.role.assign` for a role; GR-4; only an Owner makes an Owner or a support Grant or a pact; a give carries no more on a
+  line than its giver holds; taking back is free for the giver or the holder, otherwise an Owner or a holder of
+  `grant.take_back` there, and an Owner's Grant only by an Owner; GR-3 both ways (below); GR-5; GR-6; a Delegate's Grant ends
+  within 90 days and is met with its parent at each use (an end of the parent ends the child, no write).
+- **The one judgement** (`src/judge.rs`): `judge(actor, power, at, part, role_table, people, parents, now) -> Verdict`
+  (`Yes(Allowed { under, line_maxima })` or `No(Refusal)`), `judge_with` (the table already read), `judge_all` (several
+  holders, the strictest: yes only if every one says yes, the lowest maximum per line), `is_owner`, `owners`.
+  A Grant at a parent project reaches into its sub-projects; a narrowing at ANY ancestor on the chain removes the power there
+  (the strictest along the chain wins, for a sub-project with two parents too).
+- **Tables of step 3** as `Life` statics: `GRANT_LIFE` (none, standing, ended; 7 rows) and `PASS_LIFE` (none, live, bound,
+  spent, taken back, ended; 6 rows; "bound: no take-back and no end by time" is the absence of any move out of `Bound` but
+  spend). Every change of state passes `go`.
+- **The pass** (`src/pass.rs`): pure moves on `Pass` (bind, spend, take back, end), used by the fold; and the row moves for one
+  machine with no root (`make_pass`, `bind_pass`, `spend_pass`, `take_back_pass`, `end_pass`), each answering a `Batch` that
+  expects the row exactly as read, so two spends at once leave one stale at the Store (OP-1).
+- **Rows** (`src/rows.rs`): `rewrite_rows(view, part, vault_place)` (the view of the part; puts only what differs, each put
+  expects the row as seen; leaves rows the part does not hold untouched; never writes a pass row back to an earlier state);
+  `part_from_rows` (start C, names unreadable rows); `first_commit` (the first person is Owner of the vault; the engine's
+  default Grants given by the build; every row expected absent); `apply_on_one_machine` (start C: the same rule as the fold).
+- `kinds()` (three tables, all travel, `over_live: Live` so a restore never rolls back live authority), `words()` (35),
+  `INVARIANTS` (GR-1, GR-3 to GR-10, OP-1 to OP-4; GR-2 moved to Vault as VA-9), `place_of_act` (which chain the Gate must
+  hand in), `chain_to_owner` (GR-10), `would_leave_no_owner` and `lapse_due` (checks the Gate runs, see grant-8, grant-10).
+- Tests: 27, all passing, each invariant testable here by name (`gr_1_...`, `gr_3_...` to `gr_10_...` but GR-8, `op_1_...` to
+  `op_4_...`), plus the role table, the strictest of several holders, line maxima, the chain of parents, own data, guests,
+  start C.
+
+## Not built as designed
+
+- **grant-1, the holder is an untyped id.** DESIGN.md 3.6: the holder is "a person or a machine or an installed pack". Machine
+  (row 11) and Pack (row 18) sit above Grant, so a holder is `Id` plus `HolderKind`. What it costs: Grant cannot tell a paired
+  machine or an installed pack from a gone one (for a person, People's part says who is in); a machine or a pack cannot give up
+  its own Grant through the fold, because only People maps a key to someone; so the Gate must take back a machine's or a pack's
+  Grants in the same commit as the unpairing or the removal, and must prove a machine's or a pack's act itself. Nothing in the
+  type stops a caller from putting a person's id under `Machine`.
+- **grant-2, `Place` cannot name the whole vault.** An Owner's and an Admin's Grant reach the whole vault; `core_scope::Place`
+  names exactly one world (`world: Id`, no "every world"). Built `Reach::Vault | Reach::At(Place)`, and rows of the whole vault
+  sit at a place the Gate hands in (`vault_place`). This is step 0's C-07 (world against vault), his; marked OPEN[C-07]. The
+  same gap will meet Setting (a value at the vault's slot) and Project (the vault is the outermost project).
+- **grant-3, the Owner's row.** DESIGN.md 3.6 says the seven presets are rows of one Setting and that the core fixes the Owner by
+  structure. Both cannot be true of one row: if the Owner's row were read, a Setting change could narrow the Owner. Built: the
+  row is in the default table (for showing), and no judgement reads it; an Owner holds every power, a pack's too.
+- **grant-4, the fold needs the act's ancestry.** GR-3 ("a take-back is never undone by a give made without knowing of it, and a
+  use made without knowing of a take-back does not count once the two meet") cannot be decided from Grant's part alone: an act's
+  `parents` are only its direct parents, and many of them are other notions' acts. Built: `fold_act` takes one more value,
+  `history: &BTreeSet<ActId>` (every act this act was written after, as Vault's frame holds them). With it: a give folded after
+  a concurrent take-back of the same powers on the same holder is refused (`grant.concurrent_take_back`); a take-back folded
+  after concurrent gives ends the gives made under the taken Grant (and theirs, down the chain) and the gives of the same powers
+  to the same holder. "The same powers" is the same role or a shared named power; a looser or a finer test is a choice.
+- **grant-5, powers per act class, not per verb.** DESIGN.md says "a power is a verb a Grant names"; the docs' role tables are
+  per act class (ARCH-0082) and per capability (ARCH-0043), and the other notions' verbs are not declared yet. The 18 power names
+  of the default table (`memory.read`, `grant.give`, `vault.delete`, ...) are this crate's proposal. Each verb's declaration must
+  name the power it needs (step 2, seam 3: "as a verb says which power it needs"), or the names here must become the verbs.
+- **grant-6, the free-form compute permit.** Step 1 3.6 keeps it as one of three kinds that may end; choice C65 puts "expiring
+  permits for free-form commands in the compute pack, not the core"; and 3.6 also says a pack may not ship a kind of Grant. The
+  three cannot all hold. Built: `GrantKind::ComputePermit { ends }` in the core. If C65 stands, either the core keeps the kind for
+  the pack, or the end becomes the pack's own row beside an ordinary Grant.
+- **grant-7, ownership transfer.** ARCH-0082 gives the Deputy "ownership transfer: ask" (it holds the act, and it waits for an
+  Owner). The rule "giving needs someone who holds what is given" means only an Owner, who holds every power, can give the Owner
+  role. Built: only an Owner makes an Owner; the Deputy's cell is a proposal. The Deputy's row holds no transfer power.
+- **grant-8, the last Owner cannot be guarded by Grant alone.** GR-5 is held inside Grant for take-backs and give-ups, on one
+  machine and across two branches (a test has two Owners remove each other concurrently). But People's own act ("leave;
+  remove", step 3 1.6) puts a person out, and an Owner who is out is no Owner. People is below Grant and cannot be handed
+  Grant's part. So the Gate must ask `would_leave_no_owner` before it folds a People act that puts someone out. "One way to own
+  and one way to open both remain" is further from Grant: "a way to own" needs People's keys or hosted sign-in, "a way to open"
+  needs Secret's keys and the recovery root. Grant gives `owners()`; the check itself is the Gate's (choice C25, step 2 choice 19).
+- **grant-9, GR-8 is not carried here.** "An agent's Grant counts on a machine only where that machine is named for the agent"
+  needs the machine an act runs on and its naming (Machine's, Run's), which are not handed to the judgement. Not built; the Gate
+  must check it, or the judgement must be handed the machine and the set of machines named for the agent. (Second pass:
+  built as `judge_on_machine`, handed Machine's value; see "Second pass", item 6.)
+- **grant-10, a lapse and the reader's clock.** ARCH-0086 1.6: "A reader takes a lapse only when its own clock is past that
+  expiry too". `fold_act` is handed no clock. Built: the fold accepts a lapse only when the signer's own moment (`act.body.at`)
+  is past the end; `lapse_due(part, grant, now)` tells the Gate when to write the entry at `tick` and when it may fold an
+  entry that arrived; meanwhile `judge` already refuses the Grant once `now >= end`.
+- **Also not as written, smaller.** The "narrow" row of step 3 lets "the parent of the holder" narrow (a spawner its child):
+  who spawned whom is Run's or People's and is not handed in, so only the giver, the holder, an Owner or a holder of
+  `grant.take_back` narrows. A pact has no table in step 3; it is a flag (standing or not) with Grant's own life for its guest
+  Grants. On one machine a pass moves only by its row moves (`apply_on_one_machine` refuses pass kinds, word
+  `grant.pass_moves_by_rows`), so a pass has one carrier per start.
+
+## Open questions and choices marked
+
+- OPEN[C-07] (world against vault), in `types.rs` at `Reach`.
+- CHOICE[C42] (the maker is Owner) at `Giver::Root`; CHOICE[C24] (Grant with People answers "is this an owner's proof") at
+  `is_owner`; CHOICE[C53] (a pass names its one machine) at `Pass::machine`; CHOICE[C32] (a pass's end is written like a lapse)
+  at `Pass::end`. Choice C25 (step 2's 19) is the Gate's; Grant gives it `owners()` and `would_leave_no_owner`.
+- Docs that disagree, resolved by "the newest ruling wins" (ARCH-0043): the Steward deletes only its own items
+  (STEWARD-OWN-DELETE = B, 14 Nov 2026) against ARCH-0043's "Delete in scope". The Deputy's delegated Owner Grant (ARCH-0082
+  `#powers`) is flattened into the Deputy's row.
+- GR-9: only the support Grant's clock is ruled (the recording clock). `judge` takes one `now`, so every end is read on the
+  clock the Gate hands in; the other kinds' clocks stay open (DEC-0006), and B2-01 (whether a compute permit must always end) is his.
+- A line maximum: Grant carries the number and the strictest over holders. Whether it bounds one act, a period or the total
+  under the Grant is not said by the design; it is Line's rule, and Grant need not change for any answer.
+
+## Invariants not tested here
+
+- GR-8: needs the machine of the act and its naming (grant-9); the Gate's. (Second pass: tested through `judge_on_machine`.)
+- VA-9 (once GR-2): order independence of the whole fold is Vault's and the Gate's; Grant's part is folded in the order the frame gives.
+- OP-1's "the spend and the admission are one transaction" is tested at the Store (two spends from one moment: the second is
+  stale); that the Gate joins the spend with the effect's batch is the Gate's. OP-3 between two machines (that the other one
+  passes the call on) is the Gate's and Replica's; the refusal on the wrong machine is tested here. OP-4 after a crash (the act
+  is never started again by itself, GA-5) is the Gate's and Run's.
+- GR-5 against People's remove: the Gate's (grant-8).
+
+## Lifted
+
+Nothing. Sol's lift map names no Grant code worth lifting, and the engine's `src/access_grant/`, `src/authority/` and
+`crates/oneiron-authority` are the second ways this notion replaces.
+
+## For the lead
+
+- `fold_act` takes one more value than the brief: `history: &BTreeSet<ActId>` (grant-4). Vault's frame or the Gate must give
+  the closure of an act's parents. `place_of_act` says which place's `ParentChain` to hand in.
+- `judge` takes `at: &Reach`, not `&Place` (grant-2): `Reach::At(place)` for an ordinary act, `Reach::Vault` for an act on the
+  whole vault. If Scope gains a place for the whole vault, `Reach` can go.
+- The Gate must: keep one `RoleTable` per role-table value in force and call `judge_with` (reading the `Value` on every act cost
+  about 4.3 µs per judgement in release against 0.28 µs with the table read once, measured here on 20,000 judgements; 27 µs
+  against 2.6 µs in debug); run `would_leave_no_owner` before folding a People act that puts someone out; run the "one way to own
+  and one way to open" check (C25); check GR-8; use `lapse_due` at `tick`; take back a machine's or a pack's Grants when it is
+  unpaired or removed (grant-1); call `judge_own_data` instead of `judge` for an act on a person's own data (Memory or Scope must
+  say whose data a row is about: no notion says it yet).
+- Verbs (Pack's declaration and each notion's) must name the power they need (grant-5).
+- Setting's builder: the role table is read with `RoleTable::read`; `default_role_table()` is the accepted default the first
+  commit writes for `grant.role_scope`.
+- Outside crates added: none.
+
+## Left to build
+
+- A narrowing by the parent of the holder (needs Run's spawn chain handed in).
+- The table digest that proves a build's default Grants on another machine (ARCH-0093 1.5): carried as `Giver::Build { table }`,
+  not checked against the build.
+- An exact overlap test for GR-3 by powers at reach (today: same role or a shared named power).
+
+## Size
+
+- Code: 2,166 lines (`lib.rs`, `types.rs`, `role_table.rs`, `fold.rs`, `judge.rs`, `pass.rs`, `rows.rs`); tests: 732 lines
+  (`tests.rs`).
+- Last `nice -n 10 cargo check -p core-grant`: 0.3 s (after a touch of the crate; the first full check took 9 s). Last
+  `nice -n 10 cargo test -p core-grant`: 1.1 s, 27 tests in 0.01 s (the first full test build took 8.3 s).
+
+## Second pass
+
+Wave w6, Sun 29 Nov 2026, builder Claude Opus 5.5, copy `build/w6/grant-2/core`. Only `crates/grant/` changed. Every public
+name, signature and behaviour of the first pass stays: no enum that another crate matches on got a variant (the one variant
+added, `PassEndReason::AskClosed`, is matched by no other crate), no struct another crate builds by a literal got a field
+(`Give`, `TakeBack`, `PassMake`, `FirstGrants` unchanged). Tests: 42, all passing (the 27 of the first pass unchanged, 15 new
+in `src/tests_second.rs`).
+
+### What was added, and for whom
+
+1. **Our host as a signer in a hosted vault** (gate-j3-2, gate-j3-13; machine-3). `Handed { people, role_table, chain,
+   history, rooting }` and `fold_act_handed(part, act, &Handed)`: the same fold as `fold_act`, with how the vault is rooted
+   (People's `Rooting`, Vault's value). `person_signing(part, people, &rooting, &key) -> Result<PersonId, Refusal>` is the
+   rule, for the fold and for the Gate: a key bound to a person speaks for that person; our host's key, on a vault it roots,
+   speaks for the first person (People's `first_person()`), and for nobody else, while `!people.owner_key_required()` and
+   while that person is in and an Owner; otherwise `grant.owner_key_required` (an owner key exists) or
+   `grant.host_stands_for_nobody`. The act is the first person's: the giver is `Giver::Person(first)`, GR-4 holds against
+   that person, our host never appears as a giver or a holder. Tests: `a_give_signed_by_our_host_counts_for_the_first_owner_
+   while_no_owner_key_exists`, `a_give_signed_by_our_host_is_refused_once_an_owner_key_exists`,
+   `our_host_stands_for_nobody_when_the_first_person_is_no_owner`.
+2. **A pack's own Grant** (gate-j2-13; grant-1; DESIGN.md 4.3 item 13, 4.2 item 8). `pack_give(pack, &asked, reach) ->
+   Option<Give>` and `pack_give_draft(..) -> Option<ActDraft>` (the pack the holder, the asked powers, no role, no maximum;
+   `None` when it asks nothing), judged like any give when folded. `grants_of_holder(part, &Holder) -> Vec<GrantId>` (the
+   standing ones) and `take_back_drafts(part, &Holder) -> Vec<ActDraft>` for an unpaired machine or a removed pack. Test:
+   `a_packs_own_grant_is_given_from_what_it_asks_and_taken_back_when_it_is_removed`.
+3. **Stale rows and what travels** (gate-j3-6, gate-j3-7). `rows::rewrite_rows_with_deletes(view, part, vault_place)`: the
+   puts of `rewrite_rows` and a delete (expecting the row as seen) of every `grant.grant` row the part does not hold; pass and
+   guest rows are never deleted (they travel and may run ahead of their act). `kinds()`: `grant.grant` stays on one machine,
+   reason `GRANT_ROWS_STAY` ("a view of the fold: in a rooted vault each machine makes it again from the log (GR-1, VA-12);
+   with no root there is one machine and nothing travels"). Both kinds of vault say "stays": rooted, the view is made again
+   from the log; with no root, there is no vault id and `receive` takes nothing. For an export: the archive must carry the
+   log, and the rows are made again from it; with no root the rows are the state and the owner's archive still carries them
+   (Replica lands a kind that stays from the owner's own archive, replica-copies-11; Replica's archive buckets standing Grant
+   rows by kind, not by travel class), but an image restored into an empty place leaves a kind that stays out (grant-14).
+   `over_live` stays `Live`. Tests: `the_rewrite_with_deletes_removes_the_grant_rows_the_fold_does_not_hold`,
+   `the_rows_of_grant_grant_stay_on_one_machine_and_passes_travel`.
+4. **Roles and powers** (project's notes; gate-j3-1; grant-5; NOTES-VERBS-A and -B). 13 power names added in
+   `powers::OF_VERBS` (none of the 18 of `powers::CORE` changed its meaning); `pub fn powers() -> Vec<Name>` gives the 31,
+   each once; the default table's rows below. `machine.hold` (gate-j3-1) is Machine's power, held by machines through
+   pairing, in no role row. Test: `the_role_table_names_the_powers_the_cores_verbs_declare`.
+5. **The judgement at the act's parents** (gate-g4-6, gate-g4-13; GR-3, VA-11). Per Grant the act that started it and the
+   act that ended it (`GrantPart::standing_acts`), and each widening with the Grant before it; `GrantPart::stood_at(grant,
+   parents, &Ancestry) -> bool` (Machine's rule); `judge_at(actor, power, at, part, table, people, chain, now, parents,
+   &ancestry) -> Verdict` beside `judge_with`: a Grant (an Owner's too) counts only if its start is among the act's
+   ancestors and no end of it is held here; a widening the act did not know of does not count for it; every narrowing and
+   lowered maximum does. Tests: `va_11_a_give_counts_only_for_the_acts_that_know_of_it`,
+   `va_11_a_widening_counts_only_for_the_acts_that_know_of_it_and_a_narrowing_for_all`,
+   `gr_3_a_use_made_without_knowing_of_a_take_back_does_not_count_once_the_two_meet`.
+6. **GR-8** (grant-9). `AgentReach { Acts, Proposes }` (Machine's value of the same name, mirrored) and
+   `judge_on_machine(.., reach) -> Verdict`: for an agent whose reach is `Proposes`, a yes becomes `grant.machine_not_named`;
+   a missing power stays missing; a person who is no agent is judged as by `judge_with`. Test: `gr_8_an_agents_grant_counts_
+   on_a_machine_only_where_that_machine_is_named_for_it`. GR-8 leaves "Invariants not tested here".
+7. **The pass of an ask** (checkin-13; OP-ids). Read against step 3: the tables put "used once" on the PASS. Table 1.15's
+   answer row lands "approve once (on the asking fork's pass, for this effect)"; its withdraw row says "the pass of that go is
+   ended (1.8). A go that is already bound to its act is not withdrawn"; CK-5 spends the go "with the effect it allows (GA-4,
+   OP-1)"; the bind and spend rows are 1.8's pass table, and 1.15 has none for the ask (Check-in added them, checkin-3). Built
+   to keep them one fact: `pass_of_ask(ask) -> PassId` (the ask's id names its pass, so one ask carries one pass), the act kind
+   `grant.act.pass_make_for_ask` with `PassMakeForAsk { ask, make }`, `Pass::make_for_ask`, `Pass::carries`,
+   `PassUse::for_ask(ask, act, machine)` for the bind and the spend, `PassEndReason::AskClosed { ask }` (CK-12), the row
+   moves `bind_pass_for_ask`, `spend_pass_for_ask`, `end_pass_for_ask`, and the reads `GrantPart::pass_of_ask`,
+   `pass::pass_row_of_ask`. Tests: `op_1_an_asks_go_is_carried_by_one_pass_bound_and_spent_by_the_asks_id`,
+   `op_2_a_closed_ask_ends_its_live_pass_and_an_ended_pass_never_lives_again`,
+   `op_4_the_pass_of_an_ask_folded_from_signed_acts_is_bound_before_and_spent_after`.
+
+Also: four words (`grant.owner_key_required`, `grant.host_stands_for_nobody`, `grant.machine_not_named`,
+`grant.pass_of_another_ask`; 39 in all) and one kind of signed act (16 in all); test
+`the_second_pass_words_and_act_kinds_are_declared_once_under_grant`.
+
+### What behaviour changed
+
+- **Item 1 only, in the fold**: through `fold_act_handed` with `Rooting::Hosted { host }`, an act of Grant's kinds signed by
+  our host's key, while no owner key was ever bound (People's `owner_key_required()` false) and the first person is in and an
+  Owner, now COUNTS, as the first person's act. Before it was refused `grant.signer_unknown`. Once an owner key exists it is
+  refused `grant.owner_key_required`. `fold_act` itself is unchanged and still refuses it `grant.signer_unknown`.
+- Declared data the brief asked to change: the default role table's rows (item 4; the Owner's row is shown only) and the travel
+  class of `grant.grant` (item 3). A Gate test that judged one of the added powers for a role may now say yes.
+
+### What the pages say our host may do for an Owner with no key
+
+- ARCH-0095 3, item 3: "On a hosted vault with no owner key the managed node's word is the owner's for every act except making
+  a proof. This is ruled." ARCH-0095 2 (CARRIER-HOSTED-WEB-ACTS = C): "With no owner key enrolled the managed node is that
+  proof; once a key exists it is the only one." ARCH-0095 1.2: "Nothing makes itself a proof. A machine becomes the owner's, a
+  key becomes an owner key and a machine is named for an agent only by an act that is already proved ... A key in a host's
+  custody is not owner-held." ARCH-0086 1.6: "On a hosted vault with no enrolled owner key nothing waits, because the managed
+  node stands for him there." Identity hub `#cloud-agent-recovery`: "the operator root acts as nobody inside a customer's
+  vault ... never writes, reacts or sends as a person" and "Since 2026-10-19 the owner's own say-so from the hosted console
+  counts like one from his devices ... Ruled, not built." DEC-0005 `#last-owner-key`: "Once a vault has an owner device key,
+  removing keys never silently falls back to the managed node", with the owner's "Switch back to web sign-in".
+- Read so: our host's key may sign FOR the Owner every act of Grant's kinds (gives, narrowings, take-backs, passes, pacts and
+  guests, the first person's own-data yeses), as the first person, while no owner key exists. None of Grant's kinds "makes a
+  proof" in 1.2's sense (those are People's key acts and Machine's answers and namings). It never signs as itself.
+
+### The default role table (second pass)
+
+"own" stands for the eight powers every person's role holds over itself: `grant.give_own_data`, `checkin.answer`,
+`checkin.write_mode_row`, `people.enrol_key`, `people.remove_key`, `people.set_recovery_root`, `people.start_way_back`,
+`people.cancel_way_back` (whose key, whose data, whose row and which ask is each notion's own rule).
+
+| Role | Powers |
+|---|---|
+| Owner | every power Grant knows (`powers()`, 31); shown, never read: an Owner holds every power by structure |
+| Deputy | Admin's row, and `memory.erase`, `line.spend_above_cap`, `line.billing`, `vault.sign`, `vault.delete`, `vault.erase`, `secret.erase`, `line.write_off`, `line.move_issuer` |
+| Admin | `memory.read`, `memory.write`, `memory.archive`, `memory.delete_own`, `memory.delete`, `memory.share_own`, `gate.send_as_identity`, `people.invite`, `people.remove`, `grant.role.assign`, `grant.give`, `grant.take_back`, `project.start`, own |
+| Steward | `memory.read`, `memory.write`, `memory.derive`, `memory.archive`, `memory.delete_own`, `memory.share_own`, own |
+| Member | `memory.read`, `memory.write`, `memory.archive`, `memory.delete_own`, `memory.share_own`, `gate.send_as_identity`, `project.start`, own |
+| Delegate | `memory.read`, `memory.write`, `memory.archive`, own |
+| Guest | `memory.read` (a Guest "cannot become a roster member": no keys, no own data here) |
+
+Added this pass: own to Deputy, Admin, Steward, Member, Delegate; `project.start` to Deputy, Admin, Member; `memory.archive`
+to Delegate (reversible work: go); `vault.erase`, `secret.erase` (Erase: ask), `line.write_off`, `line.move_issuer`
+(Billing: unsure) to Deputy.
+
+### The core's verbs only an Owner can call (their power is in no role row), and whether the page wants that
+
+From the declarations in `gate/src/core_body/` (part A and part B). Wanted:
+- `machine.show_link`, `machine.redeem`, `machine.remove`, `machine.pick_home`, `machine.set_residence`: "A new machine joins
+  only on the owner's yes" (DESIGN.md 5), "the owner picks it" (3.4), Machine's acts need an Owner's key (MA-1).
+- `machine.name_agent`: "a counted act of the owner names that machine for that agent" (ARCH-0086); a named Grant may carry it.
+- `secret.put`, `secret.use`, `secret.use_paid`, `secret.lend`, `secret.reveal`, `secret.rotate`, `secret.take_back`: custody is
+  the owner's; "Members get doored USE via receipted grants" (ARCH-0069 S8); "a lease ... or a reveal is a further Grant"
+  (DESIGN.md 4.3 item 10). By named Grants, not roles.
+- `replica.export_with_secrets` ("his own export carries his secrets"), `replica.import`, `replica.seal_image`,
+  `replica.hand_over_home`, `replica.no_other_machine_left` ("the owner says, by an owner's act with a proof key"): owner
+  acts; the page names nobody else.
+- `vault.hand_root_on`: a Deputy "never holds the org root" (ARCH-0082 `#powers`).
+- `pack.install`, `pack.replace`, `pack.upgrade`, `pack.lift_hold`, `pack.switch_off`, `pack.switch_on`, `pack.remove`: "an
+  agent calls it when its Grant names it" (DESIGN.md 4.5): a named Grant, no role row.
+- `checkin.let_go`, `checkin.withdraw`: the core's moves at `tick` (table 1.15), no person's (verbs-b-21).
+Not wanted, or not wholly:
+- `people.accept`, `people.decline`: the invitee, who is not in, and whom no Grant can name yet (verbs-b-6).
+- `grant.make_owner`: the page gives the Deputy "ownership transfer: ask"; Grant's rule keeps it the Owner's (grant-7).
+- `replica.export`: "an export by anyone else follows that person's Grant" (DESIGN.md 5), but the export reads a whole view
+  (verbs-b-25), so a role holding it would export more than it may read.
+- `setting.set`, `setting.clear`: "A person who holds a Setting's key changes it" (ARCH-0086 1.5): per key (verbs-a-14).
+- `schedule.run_now`: "an Owner, or a holder of the power over the class of job" (verbs-a-22): per job.
+- `machine.hold` is held by no role by design: pairing gives it to a machine.
+Powers the role rows hold that no core verb declares yet: `memory.derive`, `memory.share_own`, `gate.send_as_identity`,
+`line.spend_above_cap`, `vault.sign` (a pack's send, a share verb, a signing verb must use these names). Every power Grant
+knows is held by some role other than the Owner (tested).
+
+### Can the role table be right while powers are per verb and the page's cells per act class?
+
+Not wholly. It is right where a verb's declared class is the page's act class and the rule is the role's (read, work, delete,
+membership, Grants, billing, erase). It cannot be right where the page's rule is "one's own", "the key's holder", "if named" or
+"propose" inside one verb: the row either gives the verb and leaves the narrowing to the notion's own rule (keys, own data,
+mode rows, answers: that is what was built), or keeps the verb the Owner's (settings, run now, export). And a verb's declared
+class can say less than the page: the key verbs declare reversible work, while the page's floor makes "key and recovery
+changes" a C row; `project.start` declares reversible work, while the page calls the tap "the Grant move". grant-12, grant-13.
+
+### New TRIAL points (from grant-11)
+
+- **grant-11** For whom our host signs. The frame does not say (people-11). Built: the first person, the one who signed up;
+  a second person's sign-in cannot sign through our host here, though People lets our host vouch for a person who is no Owner
+  (`host_vouches`). And the ruled trade-off, plainly: with no owner key, a support Grant our host signs to our own support in
+  the Owner's name cannot be told from the Owner's own say-so in the log (the identity hub's "the hosted console counts").
+- **grant-12** Per-verb powers against per-act-class cells (above).
+- **grant-13** `project.start`: no page names a role; read from ARCH-0067 "the tap is the Grant move" and ARCH-0082's row
+  "Widen another's grant" (Admin go, Member own items go; Steward kept out by ARCH-0043 "Cannot widen its own or anyone's
+  Grant"; Delegate and Guest have no verb there).
+- **grant-14** One travel class per kind. `grant.grant` is a view in a rooted vault and the state with no root; Replica's image
+  restore into an empty place leaves a kind that stays out (`image.rs`, `install_choices_left_out`), so it would drop a
+  vault-with-no-root's Grants. The owner's archive carries them.
+- **grant-15** `stood_at` sees only the ends folded before the act (as machine-8, gate-g4-13): an end concurrent with the act
+  and folded after it does not stop the act. Grant's own take-back still voids concurrent gives when folded (grant-4).
+- **grant-16** Grant's own rules still judge on the part folded so far (the giver holds what is given; the maker of a pass
+  holds its power). `judge_at` serves the Gate's judgement of other notions' acts; inside the fold GR-3 stays carried by
+  `history`. Moving the fold's own rules to the parents would change accepted acts, which this pass may not.
+- **grant-17** "Used once" is kept twice (checkin-13): the tables put it on the pass; Check-in's ask `Bound` and `Spent` must go
+  or be read from `pass_of_ask`.
+- **grant-18** A person's yes over their own data given to a pack or a machine outlives its removal: only that person or the
+  holder takes it back, and a removed pack signs nothing. `grants_of_holder` leaves it out.
+- **grant-19** "The owner holds no key yet" has two carriers: People's `owner_key_required()` (with the switch back) and
+  Vault's `RootState::RootedNoOwnerKey` (moved by the Gate at the binding). Grant reads People's.
+
+### The exact calls the Gate must make
+
+- `fold.rs`, `fold_grant`: `core_grant::fold_act_handed(&mut grant, act, &core_grant::Handed { people: &f.people,
+  role_table: &f.values.role_value, chain: &ParentChain::default(), history: &history, rooting: f.rooting() })` instead of
+  `fold_act` (gate-j3-13 then lands; the rooting of start B may give the first machine its Grant by a give signed by the root).
+- `fold.rs`, `signer_person` and `signer_holds`: the person by `core_grant::person_signing(&f.grant, &f.people, &f.rooting(),
+  &act.body.signer).ok()` (people-11, for our host's acts), and the power by `core_grant::judge_at(&Holder::person(p), power,
+  &Reach::Vault, &f.grant, f.role_table(), &f.people, &ParentChain::default(), cx.times.authority, &act.body.parents,
+  &f.values.ancestry)` instead of `judge_with` (gate-g4-6).
+- `fold.rs`, `views`, and the rooting: `core_grant::rows::rewrite_rows_with_deletes(view, &after.grant, &place)` instead of
+  `rewrite_rows` and the Gate's own delete (gate-j3-7). `receive::send::FOLD_VIEW_TABLES` may read `core_grant::kinds()`.
+- Unpairing a machine, removing a pack: `core_grant::take_back_drafts(&f.grant, &Holder::machine(m.0))` or
+  `&Holder::pack(id)`, signed by the remover in the same commit; `removed_machine_grants` may use `grants_of_holder`.
+- `pack.install` (and an upgrade that asks more): `core_grant::pack_give_draft(pack_id, &decl.grant_asked.powers, reach)`
+  among the install's acts, signed by the installer; if the give does not count the install is refused whole, or the give goes
+  through Check-in ("the powers a pack wants go through check-in", DESIGN.md 5).
+- `call` on a machine: `core_grant::judge_on_machine(.., reach)` with `reach` from `core_machine::naming::agent_reach(&f.machine,
+  &f.people, &f.rooting(), &person, Some(this_machine))` (Acts to Acts, Proposes to Proposes); `grant.machine_not_named`
+  holds the write as a proposal.
+- "Approve once": on a go, `grant.act.pass_make_for_ask` with `PassMakeForAsk { ask, make }` (rooted) or `Pass::make_for_ask`
+  then `pass::make_pass` (no root); the bind `PassUse::for_ask(ask, act, machine)` under `grant.act.pass_bind` or
+  `pass::bind_pass_for_ask`; the spend likewise; on withdraw, replace or let go, `PassEnd { pass: pass_of_ask(ask), reason:
+  PassEndReason::AskClosed { ask } }` or `pass::end_pass_for_ask` (a bound pass refuses: the withdraw must refuse too); read
+  `GrantPart::pass_of_ask` or `pass::pass_row_of_ask`, never the ask's `Bound`/`Spent`.
+- The build: refuse a verb whose power is in none of `core_grant::powers()`, `core_machine::powers::ALL`,
+  `core_project::powers::ALL` (taken as one set: `project.start` is in two lists) and is not the verb's own name.
+
+### For the lead (second pass)
+
+- Check-in: drop the ask's `Bound`/`Spent` or read them from the pass (grant-17).
+- Replica: an image restore into an empty place must carry `grant.grant` when the vault has no root (grant-14).
+- The Gate's tests that judge a role row for one of the powers added above may change from no to yes; `cargo test -p
+  core-gate` was not run here (the brief allows cargo for this crate only).
+- Outside crates added: none.
+
+### Left to build (second pass)
+
+- `judge_own_data` at the act's parents (own-data yeses keep no start act).
+- People's "is in" at the act's parents: People's part keeps no act per person, so a person put out concurrently still counts
+  as in for `judge_at`.
+
+### Size (second pass)
+
+- Code: 2,709 lines (`fold.rs` 1,074, `judge.rs` 452, `pass.rs` 281, `types.rs` 251, `role_table.rs` 242, `lib.rs` 209,
+  `rows.rs` 200), against 2,166 after the first pass; tests: 1,302 lines (`tests.rs` 732, `tests_second.rs` 570).
+- Last `nice -n 10 cargo check -p core-grant` after a touch: 1.6 s (the first check of this copy: 33 s). Last
+  `nice -n 10 cargo test -p core-grant` after a touch: 2.3 s, 42 tests in 0.04 s.

@@ -1,0 +1,706 @@
+//! Tests of Setting: the invariants of step 3, 1.7 by id, and each move.
+
+use super::*;
+use core_fingerprint::{Id, Purpose};
+use core_scope::{Axis, Moment, ParentChain, Place};
+use core_store::{Batch, Change, Draft, Stamp, Store, View, Want, WriteHandle};
+
+const P: Purpose = Purpose::new("test.setting");
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+
+const CORE: Name = Name::new("core");
+const GRANT: Name = Name::new("grant");
+const CAP: Name = Name::new("test.cap");
+const WAIT: Name = Name::new("test.wait");
+const SWITCH: Name = Name::new("test.switch");
+const MODEL: Name = Name::new("test.model");
+const ROLES: Name = Name::new("grant.role_scope");
+const RESIDENCE: Name = Name::new("test.residence");
+const PATHS: Name = Name::new("test.paths");
+const JOB: Name = Name::new("test.job.poll");
+const WAITS: Name = Name::new("run.wait.setting");
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+fn list(xs: &[&str]) -> Value {
+    Value::List(xs.iter().map(|x| text(x)).collect())
+}
+fn roles(entries: &[(&str, &[&str])]) -> Value {
+    Value::Map(entries.iter().map(|(r, ps)| (r.to_string(), list(ps))).collect())
+}
+
+fn decls() -> Vec<(Name, KeyDecl)> {
+    use PlaceKind::*;
+    vec![
+        (
+            CORE,
+            KeyDecl::new(CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter)
+                .at(&[Vault, Project, Person, Machine])
+                .refuses_work(WorkBound::Cap, Some(Carrier::Loss(Loss::MoneyLeaving)))
+                .on_change(ChangeHook { jobs_armed_again: vec![JOB], waits_cleared: vec![WAITS] }),
+        ),
+        (CORE, KeyDecl::new(WAIT, Value::Int(60), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&[Vault, Project])),
+        (CORE, KeyDecl::new(SWITCH, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&[Vault, Project, Person])),
+        (CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[Vault, Project])),
+        (
+            GRANT,
+            KeyDecl::new(ROLES, roles(&[("admin", &["read", "write"]), ("guest", &["read"])]), roles(&[]), CompareRule::SubsetPerEntryIsStricter),
+        ),
+        (CORE, KeyDecl::new(RESIDENCE, text("full"), text("none"), CompareRule::NotComparable).at(&[Machine]).sync(Sync::Install)),
+        (CORE, KeyDecl::new(PATHS, list(&["a", "b"]), list(&[]), CompareRule::SubsetIsStricter).restore(Restore::Content)),
+    ]
+}
+
+fn table() -> KeyTable {
+    KeyTable::build(decls()).expect("the test keys hold together")
+}
+
+fn stamp(basis: &str) -> Stamp {
+    Stamp { who: id("owner"), when: Moment(1), basis: id(basis), machine: id("this machine") }
+}
+
+fn apply(w: &mut WriteHandle, batch: Batch, basis: &str) {
+    w.apply(Change::from_batch(batch, &stamp(basis))).expect("the batch lands");
+}
+
+/// A store after the first commit, with the table of keys.
+fn opened() -> (Store, WriteHandle, KeyTable) {
+    let (store, mut w) = Store::open_in_memory();
+    let keys = table();
+    apply(&mut w, first_commit(&keys), "first commit");
+    (store, w, keys)
+}
+
+fn project(p: &str) -> SettingPlace {
+    SettingPlace::Project(id(p))
+}
+
+fn chain(links: &[(u32, &str)]) -> ParentChain {
+    let whole = Place::whole_world(id("world"));
+    ParentChain { ancestors: links.iter().map(|(d, p)| (*d, Place { project: Axis::One(id(p)), ..whole })).collect() }
+}
+
+fn at(links: &[(u32, &str)]) -> ReadAt {
+    ReadAt { chain: chain(links), person: None, machine: None }
+}
+
+fn read(store: &Store, keys: &KeyTable, key: &Name, at: &ReadAt) -> InForce {
+    value_in_force(&store.snapshot(), keys, key, at).expect("a declared key reads")
+}
+
+fn set_now(store: &Store, w: &mut WriteHandle, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) {
+    let batch = set(&store.snapshot(), keys, key, place, value).expect("the set is well formed");
+    apply(w, batch, "a set");
+}
+
+// --- the form of the notion --------------------------------------------------------------------
+
+#[test]
+fn the_slot_life_has_no_faults() {
+    assert!(SLOT_LIFE.faults(INVARIANTS).is_empty(), "{:?}", SLOT_LIFE.faults(INVARIANTS));
+    assert!(!SLOT_LIFE.allows(SlotStanding::Empty, SlotMove::ArriveConcurrent));
+    assert!(SLOT_LIFE.go(SlotStanding::Settled, SlotMove::ReplaceSeen, SlotStanding::Conflict).is_err());
+}
+
+#[test]
+fn words_kinds_and_act_kinds_are_setting_names() {
+    let setting = Name::new("setting");
+    let all = words();
+    assert!(all.iter().all(|w| w.is_under(&setting)));
+    let distinct: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(distinct.len(), all.len());
+    assert!(ACT_KINDS.iter().all(|k| k.is_under(&setting)));
+    let ks = kinds();
+    assert!(ks.iter().all(|k| k.name.is_under(&setting) && k.table.is_under(&setting)));
+    let value_kinds: Vec<_> = ks.iter().filter(|k| k.table == TABLE_VALUE).collect();
+    assert_eq!(value_kinds.len(), 2, "one kind of value row per restore class");
+    assert!(value_kinds.iter().all(|k| !k.travels()), "value rows are a view of the fold");
+}
+
+// --- the declaration of a key and the table of keys -------------------------------------------
+
+#[test]
+fn a_default_that_refuses_work_without_a_carrier_is_refused() {
+    let cap = || KeyDecl::new(CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
+    let err = KeyTable::build(vec![(CORE, cap().refuses_work(WorkBound::Count, None))]).unwrap_err();
+    assert_eq!(err.word, words::DEFAULT_WITHOUT_CARRIER);
+    let empty_words = Carrier::OwnerWords { words: " ".into(), said_on: "2026-11-28".into() };
+    let err = KeyTable::build(vec![(CORE, cap().refuses_work(WorkBound::Expiry, Some(empty_words)))]).unwrap_err();
+    assert_eq!(err.word, words::DEFAULT_WITHOUT_CARRIER);
+    let page = Carrier::AcceptedPage { page: "ARCH-0085".into(), anchor: "6.3".into() };
+    assert!(KeyTable::build(vec![(CORE, cap().refuses_work(WorkBound::Cap, Some(page)))]).is_ok());
+}
+
+#[test]
+fn a_key_declared_twice_is_refused_naming_both_owners() {
+    let cap = KeyDecl::new(CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
+    let err = KeyTable::build(vec![(CORE, cap.clone()), (GRANT, cap)]).unwrap_err();
+    assert_eq!(err.word, words::DECLARED_TWICE);
+    assert!(err.why.contains("core") && err.why.contains("grant"));
+}
+
+#[test]
+fn a_declaration_that_does_not_hold_together_is_refused() {
+    let wider_strictest = KeyDecl::new(CAP, Value::Int(10), Value::Int(50), CompareRule::SmallerIsStricter);
+    let rule_on_wrong_type = KeyDecl::new(CAP, text("x"), text("y"), CompareRule::LargerIsStricter);
+    let no_place = KeyDecl::new(CAP, Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter).at(&[]);
+    let bad_shape = KeyDecl::new(ROLES, Value::Map([("admin".to_string(), Value::Int(1))].into()), roles(&[]), CompareRule::SubsetPerEntryIsStricter);
+    let mixed = KeyDecl { strictest: Value::Bool(false), ..KeyDecl::new(MODEL, text("a"), text("b"), CompareRule::NotComparable) };
+    for decl in [wider_strictest, rule_on_wrong_type, no_place, bad_shape, mixed] {
+        assert_eq!(KeyTable::build(vec![(CORE, decl)]).unwrap_err().word, words::DECLARATION_INVALID);
+    }
+}
+
+#[test]
+fn a_declaration_is_data_that_a_pack_holds() {
+    for (_, decl) in decls() {
+        let bytes = postcard::to_allocvec(&decl).unwrap();
+        assert_eq!(postcard::from_bytes::<KeyDecl>(&bytes).unwrap(), decl);
+    }
+}
+
+// --- the rows -----------------------------------------------------------------------------------
+
+#[test]
+fn the_first_commit_writes_one_row_per_key() {
+    let (store, mut w, keys) = opened();
+    let view = store.snapshot();
+    assert_eq!(view.scan(&TABLE_DEFAULT, b"").len(), keys.len());
+    let accepted: AcceptedKeys = view.get(&accepted_row_key()).unwrap().read().unwrap();
+    assert_eq!(accepted.keys.len(), keys.len());
+    assert!(view.scan(&TABLE_VALUE, b"").is_empty(), "no value row: every key reads its default");
+    // The first commit lands on an empty store only.
+    let again = w.apply(Change::from_batch(first_commit(&keys), &stamp("again"))).unwrap_err();
+    assert_eq!(again.word, core_store::words::STALE);
+}
+
+#[test]
+fn set_refuses_an_unknown_key_a_place_not_admitted_and_a_wrong_type() {
+    let (store, _w, keys) = opened();
+    let v = store.snapshot();
+    assert_eq!(set(&v, &keys, &Name::new("test.nothing"), SettingPlace::Vault, Value::Int(1)).unwrap_err().word, words::UNKNOWN_KEY);
+    assert_eq!(set(&v, &keys, &WAIT, SettingPlace::Person(id("p")), Value::Int(1)).unwrap_err().word, words::PLACE_NOT_ADMITTED);
+    assert_eq!(set(&v, &keys, &CAP, SettingPlace::Vault, Value::Bool(true)).unwrap_err().word, words::WRONG_TYPE);
+    assert_eq!(clear(&v, &keys, &RESIDENCE, SettingPlace::Vault).unwrap_err().word, words::PLACE_NOT_ADMITTED);
+    let shape = Value::Map([("admin".to_string(), Value::Int(3))].into());
+    assert_eq!(set(&v, &keys, &ROLES, SettingPlace::Vault, shape).unwrap_err().word, words::WRONG_TYPE);
+}
+
+#[test]
+fn a_value_row_takes_the_kind_of_its_restore_class() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &PATHS, SettingPlace::Vault, list(&["a"]));
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    let v = store.snapshot();
+    assert_eq!(v.get(&value_row_key(&PATHS, &SettingPlace::Vault)).unwrap().kind, KIND_VALUE_CONTENT);
+    assert_eq!(v.get(&value_row_key(&CAP, &SettingPlace::Vault)).unwrap().kind, KIND_VALUE);
+}
+
+#[test]
+fn a_new_key_in_a_build_gets_its_default_and_a_lost_one_is_not_written_again() {
+    let (store, mut w, _old) = opened();
+    let later = Name::new("test.later");
+    let mut with_new = decls();
+    with_new.push((CORE, KeyDecl::new(later.clone(), Value::Int(4), Value::Int(0), CompareRule::SmallerIsStricter)));
+    let keys = KeyTable::build(with_new).unwrap();
+    // A default the vault accepted is lost.
+    apply(&mut w, Batch::new().delete(default_row_key(&CAP)), "loss");
+    let batch = keys_new_in_build(&store.snapshot(), &keys).unwrap();
+    let defaults_written: Vec<_> = batch
+        .wants
+        .iter()
+        .filter_map(|want| if let Want::Put(d) = want { (d.key.table == TABLE_DEFAULT).then_some(d.key.clone()) } else { None })
+        .collect();
+    assert_eq!(defaults_written, vec![default_row_key(&later)], "only the new key; the lost default stays lost");
+    apply(&mut w, batch, "open under the new build");
+    assert_eq!(read(&store, &keys, &later, &ReadAt::vault()).value, Value::Int(4));
+    assert!(keys_new_in_build(&store.snapshot(), &keys).unwrap().is_empty(), "nothing new the second time");
+    // With the list itself lost nothing is written from the build.
+    apply(&mut w, Batch::new().delete(accepted_row_key()), "list lost");
+    assert_eq!(keys_new_in_build(&store.snapshot(), &keys).unwrap_err().word, words::ACCEPTED_LIST_LOST);
+}
+
+#[test]
+fn a_pack_installed_while_the_vault_runs_brings_values_and_no_new_key() {
+    let keys = table();
+    let (_, cap) = decls().remove(0);
+    assert!(check_pack_install(&keys, std::slice::from_ref(&cap), &[(CAP, Value::Int(5))]).is_ok());
+    let new_key = KeyDecl::new(Name::new("mail.digest.every"), Value::Int(60), Value::Int(i64::MAX), CompareRule::LargerIsStricter);
+    assert_eq!(check_pack_install(&keys, &[new_key], &[]).unwrap_err().word, words::NEW_KEY_WHILE_RUNNING);
+    assert_eq!(
+        check_pack_install(&keys, &[], &[(Name::new("mail.digest.every"), Value::Int(5))]).unwrap_err().word,
+        words::NEW_KEY_WHILE_RUNNING
+    );
+    let changed = KeyDecl { default: Value::Int(99), ..cap };
+    assert_eq!(check_pack_install(&keys, &[changed], &[]).unwrap_err().word, words::DECLARATION_INVALID);
+    assert_eq!(check_pack_install(&keys, &[], &[(CAP, text("x"))]).unwrap_err().word, words::WRONG_TYPE);
+}
+
+#[test]
+fn a_feed_entry_names_the_slot_that_changed() {
+    let (store, mut w, keys) = opened();
+    let after = store.snapshot().seq();
+    set_now(&store, &mut w, &keys, &CAP, project("a"), Value::Int(3));
+    let entry = store.feed_since(after).pop().unwrap();
+    assert_eq!(slot_of_row_key(&entry.key), Some(SlotId { key: CAP, place: project("a") }));
+    assert_eq!(slot_of_row_key(&default_row_key(&CAP)), None);
+}
+
+// --- the value in force (SG-2, SG-3) ---------------------------------------------------------
+
+#[test]
+fn sg_2_a_missing_row_reads_as_the_accepted_default_at_the_vault() {
+    let (store, _w, keys) = opened();
+    let v = read(&store, &keys, &CAP, &ReadAt::vault());
+    assert_eq!((v.value, v.source), (Value::Int(10), Source::Default));
+    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "p")])).value, text("local"));
+}
+
+#[test]
+fn sg_2_a_missing_row_below_the_vault_is_no_bound_of_its_own() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(8));
+    let v = read(&store, &keys, &CAP, &at(&[(0, "p"), (1, "a")]));
+    assert_eq!((v.value, v.source), (Value::Int(8), Source::Row(SettingPlace::Vault)));
+}
+
+#[test]
+fn sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit() {
+    let (store, mut w, keys) = opened();
+    let garbage = Draft {
+        key: value_row_key(&CAP, &project("a")),
+        kind: KIND_VALUE,
+        place: store_place(&project("a")),
+        body: vec![0xff, 0xff, 0xff],
+    };
+    apply(&mut w, Batch::new().put(garbage), "a bad row");
+    let v = read(&store, &keys, &CAP, &at(&[(0, "p"), (1, "a")]));
+    assert_eq!((v.value, v.source), (Value::Int(0), Source::Unreadable(Some(project("a")))));
+    // A row of the wrong type reads the same way.
+    let wrong = ValueRow { key: SWITCH, place: project("a"), value: RowValue::Set(Value::Int(1)), standing: SlotStanding::Settled };
+    let draft = Draft::of(value_row_key(&SWITCH, &project("a")), KIND_VALUE, store_place(&project("a")), &wrong);
+    apply(&mut w, Batch::new().put(draft), "a wrong row");
+    assert_eq!(read(&store, &keys, &SWITCH, &at(&[(0, "a")])).value, Value::Bool(false));
+    // On a key with no order the unreadable row that decides reads as the declared strictest.
+    let bad = Draft { key: value_row_key(&MODEL, &project("a")), kind: KIND_VALUE, place: store_place(&project("a")), body: vec![9] };
+    apply(&mut w, Batch::new().put(bad), "a bad model row");
+    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "a")])).value, text("none"));
+}
+
+#[test]
+fn sg_2_a_lost_default_reads_as_the_strictest() {
+    let (store, mut w, keys) = opened();
+    apply(&mut w, Batch::new().delete(default_row_key(&CAP)), "loss");
+    let v = read(&store, &keys, &CAP, &ReadAt::vault());
+    assert_eq!((v.value, v.source), (Value::Int(0), Source::DefaultLost));
+    // A value row at the vault still decides: the default only stands in for a missing one.
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(6));
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(6));
+}
+
+#[test]
+fn sg_3_an_act_is_judged_on_the_settings_as_read_at_one_moment() {
+    let (store, mut w, keys) = opened();
+    let moment = store.snapshot();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    // The tightening binds the next act; the act judged on the earlier moment keeps what it read.
+    assert_eq!(value_in_force(&moment, &keys, &CAP, &ReadAt::vault()).unwrap().value, Value::Int(10));
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(3));
+    // A loosening after a moment does not reach back to it.
+    let tight = store.snapshot();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(30));
+    assert_eq!(value_in_force(&tight, &keys, &CAP, &ReadAt::vault()).unwrap().value, Value::Int(3));
+    // A change judged on a moment is refused when its row moved before it lands.
+    let stale = set(&tight, &keys, &CAP, SettingPlace::Vault, Value::Int(2)).unwrap();
+    let err = w.apply(Change::from_batch(stale, &stamp("late"))).unwrap_err();
+    assert_eq!(err.word, core_store::words::STALE);
+}
+
+#[test]
+fn the_strictest_wins_along_every_parent_of_a_project_with_two_parents() {
+    let (store, mut w, keys) = opened();
+    for (place, cap, wait) in [(SettingPlace::Vault, 10, 60), (project("a"), 7, 100), (project("b"), 5, 30), (project("r"), 8, 45)] {
+        set_now(&store, &mut w, &keys, &CAP, place, Value::Int(cap));
+        set_now(&store, &mut w, &keys, &WAIT, place, Value::Int(wait));
+    }
+    let p = at(&[(0, "p"), (1, "a"), (1, "b"), (2, "r")]);
+    let cap = read(&store, &keys, &CAP, &p);
+    assert_eq!((cap.value, cap.source), (Value::Int(5), Source::Row(project("b"))));
+    assert_eq!(read(&store, &keys, &WAIT, &p).value, Value::Int(100));
+    // The order the Gate lists the two parents in changes nothing.
+    let swapped = at(&[(2, "r"), (1, "b"), (1, "a"), (0, "p")]);
+    assert_eq!(read(&store, &keys, &CAP, &swapped).value, Value::Int(5));
+}
+
+#[test]
+fn a_person_and_a_machine_row_narrow_too() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
+    set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")) };
+    let cap = read(&store, &keys, &CAP, &reader);
+    assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
+    assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
+    assert_eq!(read(&store, &keys, &RESIDENCE, &ReadAt::vault()).value, text("full"), "another machine reads the default");
+}
+
+#[test]
+fn a_key_with_no_order_reads_the_narrowest_row() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("cloud"));
+    set_now(&store, &mut w, &keys, &MODEL, project("r"), text("x"));
+    set_now(&store, &mut w, &keys, &MODEL, project("a"), text("y"));
+    let v = read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (2, "r")]));
+    assert_eq!((v.value, v.source), (text("y"), Source::Row(project("a"))));
+    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "q")])).value, text("cloud"));
+}
+
+#[test]
+fn two_parents_at_one_distance_that_disagree_on_a_key_with_no_order_read_the_strictest() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &MODEL, project("a"), text("y"));
+    set_now(&store, &mut w, &keys, &MODEL, project("b"), text("z"));
+    let v = read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (1, "b")]));
+    assert_eq!((v.value, v.source, v.standing), (text("none"), Source::Conflict, SlotStanding::Conflict));
+    set_now(&store, &mut w, &keys, &MODEL, project("b"), text("y"));
+    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (1, "b")])).value, text("y"));
+}
+
+#[test]
+fn the_role_table_reads_entry_by_entry_and_an_unreadable_one_mints_nothing() {
+    let (store, mut w, keys) = opened();
+    assert_eq!(
+        read(&store, &keys, &ROLES, &ReadAt::vault()).value,
+        roles(&[("admin", &["read", "write"]), ("guest", &["read"])])
+    );
+    let bad = Draft { key: value_row_key(&ROLES, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![7, 7] };
+    apply(&mut w, Batch::new().put(bad), "a bad role table");
+    assert_eq!(read(&store, &keys, &ROLES, &ReadAt::vault()).value, roles(&[]), "no role holds a power");
+}
+
+// --- the classification the Gate judges by ----------------------------------------------------
+
+#[test]
+fn a_change_is_classified_by_the_key_rule_against_the_row_it_replaces() {
+    let (store, mut w, keys) = opened();
+    let owner = Actor::Person(id("owner"));
+    let kin = Kin::default();
+    let class = |store: &Store, key: &Name, place, after: Option<&Value>| {
+        classify_change(&store.snapshot(), &keys, &owner, &kin, key, place, after).unwrap().direction
+    };
+    // At the vault, against the default it stands in for.
+    assert_eq!(class(&store, &CAP, SettingPlace::Vault, Some(&Value::Int(5))), Direction::Tightens);
+    assert_eq!(class(&store, &CAP, SettingPlace::Vault, Some(&Value::Int(20))), Direction::Loosens);
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(5));
+    assert_eq!(class(&store, &CAP, SettingPlace::Vault, None), Direction::Loosens, "a clear leaves the default, 10");
+    // Below the vault: adding a row only narrows; clearing one drops a bound.
+    assert_eq!(class(&store, &CAP, project("a"), Some(&Value::Int(50))), Direction::Tightens);
+    set_now(&store, &mut w, &keys, &CAP, project("a"), Value::Int(50));
+    assert_eq!(class(&store, &CAP, project("a"), None), Direction::Loosens, "even a row that does not bind");
+    assert_eq!(class(&store, &CAP, project("a"), Some(&Value::Int(60))), Direction::Loosens);
+    // A key with no order has no safe move.
+    assert_eq!(class(&store, &MODEL, project("a"), Some(&text("y"))), Direction::CannotCompare);
+    assert_eq!(class(&store, &MODEL, SettingPlace::Vault, Some(&text("local"))), Direction::Same);
+    // A lost default stands as the strictest.
+    apply(&mut w, Batch::new().delete(default_row_key(&WAIT)), "loss");
+    assert_eq!(class(&store, &WAIT, SettingPlace::Vault, Some(&Value::Int(60))), Direction::Loosens);
+    // A pack's changed default, against the accepted one.
+    let pack = Actor::Pack(Name::new("mail"));
+    let pack_kin = Kin { pack_keys: [CAP].into(), ..Kin::default() };
+    let moved = classify_default(&store.snapshot(), &keys, &pack, &pack_kin, &CAP, &Value::Int(9)).unwrap();
+    assert_eq!(moved, MoveClass { direction: Direction::Tightens, relation: RowRelation::OwnLayer });
+}
+
+#[test]
+fn the_row_is_the_actors_own_its_childs_its_own_layer_or_another_ones() {
+    let me = id("agent");
+    let kin = Kin { children: [id("child")].into(), pack_keys: [CAP].into() };
+    let value = |place| SlotRef::Value { key: CAP, place };
+    assert_eq!(relation(&Actor::Person(me), &value(SettingPlace::Person(me)), &kin), RowRelation::Own);
+    assert_eq!(relation(&Actor::Person(me), &value(SettingPlace::Person(id("child"))), &kin), RowRelation::Child);
+    assert_eq!(relation(&Actor::Person(me), &value(SettingPlace::Person(id("stranger"))), &kin), RowRelation::Other);
+    assert_eq!(relation(&Actor::Person(me), &value(project("a")), &kin), RowRelation::Other, "a project's row has no subject");
+    assert_eq!(relation(&Actor::Machine(id("m")), &value(SettingPlace::Machine(id("m"))), &kin), RowRelation::Own);
+    let pack = Actor::Pack(Name::new("mail"));
+    assert_eq!(relation(&pack, &SlotRef::Default { key: CAP }, &kin), RowRelation::OwnLayer);
+    assert_eq!(relation(&pack, &SlotRef::Default { key: WAIT }, &kin), RowRelation::Other);
+    assert!(RowRelation::Child.tightens_freely() && !RowRelation::Other.tightens_freely());
+}
+
+// --- the signed slot (SG-1) -------------------------------------------------------------------
+
+fn owner_proofs() -> ActProofs {
+    ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() }
+}
+fn unproved() -> ActProofs {
+    ActProofs { decider: None, power_live: false, doubt: Doubt::None, kin: Kin::default() }
+}
+
+struct TestAct {
+    id: Id,
+    kind: Name,
+    payload: Vec<u8>,
+}
+
+fn act(name: &str, writes: Vec<SlotWrite>) -> TestAct {
+    let kind = if writes.len() == 1 { ACT_SET } else { ACT_BATCH };
+    TestAct { id: id(name), kind, payload: SettingActPayload { writes }.encode() }
+}
+
+fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_register::Refusal> {
+    fold_act(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload }, proofs, keys)
+}
+
+fn vault_slot(key: &Name) -> SlotId {
+    SlotId { key: key.clone(), place: SettingPlace::Vault }
+}
+
+const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+#[test]
+fn sg_1_two_machines_read_the_same_value_whatever_order_the_acts_arrived() {
+    let keys = table();
+    let acts = [
+        act("a0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(10), vec![])]),
+        act("a1", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(20), vec![id("a0")])]),
+        act("a2", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(5), vec![id("a0")])]),
+    ];
+    let mut parts = Vec::new();
+    for order in ORDERS {
+        let mut part = SettingPart::new();
+        for i in order {
+            fold(&mut part, &acts[i], &owner_proofs(), &keys).unwrap();
+        }
+        let (value, standing) = part.read(&vault_slot(&CAP), &keys, &SlotRead::Value(Value::Int(10))).unwrap();
+        assert_eq!((value, standing), (SlotRead::Value(Value::Int(5)), SlotStanding::Settled), "two acts that did not see each other meet at the stricter");
+        parts.push(part);
+    }
+    assert!(parts.windows(2).all(|p| p[0] == p[1]), "the same part whatever the order");
+}
+
+#[test]
+fn sg_1_on_a_key_with_no_order_concurrent_acts_conflict_and_the_last_agreed_value_stays() {
+    let keys = table();
+    let acts = [
+        act("m0", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("x"), vec![])]),
+        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![id("m0")])]),
+        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![id("m0")])]),
+    ];
+    for order in ORDERS {
+        let mut part = SettingPart::new();
+        for i in order {
+            fold(&mut part, &acts[i], &owner_proofs(), &keys).unwrap();
+        }
+        let read = part.read(&vault_slot(&MODEL), &keys, &SlotRead::Value(text("local"))).unwrap();
+        assert_eq!(read, (SlotRead::Value(text("x")), SlotStanding::Conflict));
+        // An act that saw them all replaces them.
+        let m3 = act("m3", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("w"), vec![id("m1"), id("m2")])]);
+        fold(&mut part, &m3, &owner_proofs(), &keys).unwrap();
+        assert_eq!(part.read(&vault_slot(&MODEL), &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(text("w")), SlotStanding::Settled));
+    }
+}
+
+#[test]
+fn a_replayed_act_changes_nothing() {
+    let keys = table();
+    let a = act("once", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
+    let mut part = SettingPart::new();
+    fold(&mut part, &a, &owner_proofs(), &keys).unwrap();
+    let before = part.clone();
+    fold(&mut part, &a, &owner_proofs(), &keys).unwrap();
+    assert_eq!(part, before);
+}
+
+#[test]
+fn a_proposal_changes_nothing_until_its_proof_arrives() {
+    let keys = table();
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("p0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(10), vec![])]), &owner_proofs(), &keys).unwrap();
+    let loosen = act("p1", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(40), vec![id("p0")])]);
+    fold(&mut part, &loosen, &unproved(), &keys).unwrap();
+    let empty = SlotRead::Value(Value::Int(10));
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &empty).unwrap(), (SlotRead::Value(Value::Int(10)), SlotStanding::Pending));
+    recount(&mut part, &id("p1"), &owner_proofs(), &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &empty).unwrap(), (SlotRead::Value(Value::Int(40)), SlotStanding::Settled));
+    assert_eq!(recount(&mut part, &id("nobody"), &owner_proofs(), &keys).unwrap_err().word, words::ACT_NOT_HELD);
+}
+
+#[test]
+fn a_held_head_reads_the_stricter_of_its_value_and_what_it_replaced() {
+    let keys = table();
+    let held = ActProofs { doubt: Doubt::OwnCounting, ..owner_proofs() };
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("h0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(10), vec![])]), &owner_proofs(), &keys).unwrap();
+    fold(&mut part, &act("h1", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(20), vec![id("h0")])]), &held, &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(Value::Int(10)), SlotStanding::Held));
+    fold(&mut part, &act("h2", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(4), vec![id("h1")])]), &held, &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &SlotRead::NoRow).unwrap().0, SlotRead::Value(Value::Int(4)));
+    // This machine's counting lets the chain through.
+    recount(&mut part, &id("h1"), &owner_proofs(), &keys).unwrap();
+    recount(&mut part, &id("h2"), &owner_proofs(), &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(Value::Int(4)), SlotStanding::Settled));
+}
+
+#[test]
+fn an_agent_on_its_own_row_makes_a_safe_move_and_elsewhere_proposes() {
+    let keys = table();
+    let agent = ActProofs { decider: Some(Actor::Person(id("agent"))), power_live: false, doubt: Doubt::None, kin: Kin::default() };
+    let own = SlotRef::Value { key: CAP, place: SettingPlace::Person(id("agent")) };
+    assert_eq!(counts_for(&agent, &own), CountsFor::SafeMove);
+    assert_eq!(counts_for(&agent, &SlotRef::Value { key: CAP, place: SettingPlace::Vault }), CountsFor::Proposal);
+    assert_eq!(counts_for(&ActProofs { doubt: Doubt::Entry, ..owner_proofs() }, &own), CountsFor::SafeMove);
+    let mut part = SettingPart::new();
+    let slot = SlotId { key: CAP, place: SettingPlace::Person(id("agent")) };
+    fold(&mut part, &act("g0", vec![SlotWrite::set(CAP, slot.place, &Value::Int(3), vec![])]), &agent, &keys).unwrap();
+    assert_eq!(part.read(&slot, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::Value(Value::Int(3)), "adding a row only narrows");
+    // Its loosening of its own row is held to what it replaced.
+    fold(&mut part, &act("g1", vec![SlotWrite::set(CAP, slot.place, &Value::Int(30), vec![id("g0")])]), &agent, &keys).unwrap();
+    assert_eq!(part.read(&slot, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::Value(Value::Int(3)));
+    // A safe move at the vault (an owner act whose carrier raced its removal) lands only as far
+    // as it narrows the accepted default.
+    let in_doubt = ActProofs { doubt: Doubt::Entry, ..owner_proofs() };
+    let accepted = SlotRead::Value(Value::Int(10));
+    let mut vault = SettingPart::new();
+    fold(&mut vault, &act("v0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(50), vec![])]), &in_doubt, &keys).unwrap();
+    assert_eq!(vault.read(&vault_slot(&CAP), &keys, &accepted).unwrap().0, SlotRead::Value(Value::Int(10)));
+    fold(&mut vault, &act("v1", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(4), vec![id("v0")])]), &in_doubt, &keys).unwrap();
+    assert_eq!(vault.read(&vault_slot(&CAP), &keys, &accepted).unwrap().0, SlotRead::Value(Value::Int(4)));
+    // A child's row is its parent's to tighten.
+    let parent = ActProofs { decider: Some(Actor::Person(id("lead"))), kin: Kin { children: [id("agent")].into(), ..Kin::default() }, ..agent };
+    assert_eq!(counts_for(&parent, &own), CountsFor::SafeMove);
+}
+
+#[test]
+fn an_unreadable_value_reads_the_strictest_and_a_holders_act_that_saw_it_replaces_it() {
+    let (store, mut w, keys) = opened();
+    let mut part = SettingPart::new();
+    let bad = TestAct {
+        id: id("bad"),
+        kind: ACT_SET,
+        payload: SettingActPayload { writes: vec![SlotWrite { key: SWITCH, place: SettingPlace::Vault, value: Written::Set(vec![0xff]), seen: vec![] }] }.encode(),
+    };
+    fold(&mut part, &bad, &owner_proofs(), &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&SWITCH), &keys, &SlotRead::NoRow).unwrap().1, SlotStanding::Unreadable);
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let v = read(&store, &keys, &SWITCH, &ReadAt::vault());
+    assert_eq!((v.value, v.standing), (Value::Bool(false), SlotStanding::Unreadable));
+    fold(&mut part, &act("fix", vec![SlotWrite::set(SWITCH, SettingPlace::Vault, &Value::Bool(true), vec![id("bad")])]), &owner_proofs(), &keys).unwrap();
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let v = read(&store, &keys, &SWITCH, &ReadAt::vault());
+    assert_eq!((v.value, v.standing), (Value::Bool(true), SlotStanding::Settled));
+}
+
+#[test]
+fn a_signed_act_on_a_key_of_one_machine_or_of_another_kind_is_refused_and_changes_nothing() {
+    let keys = table();
+    let mut part = SettingPart::new();
+    let install = act("i", vec![SlotWrite::set(RESIDENCE, SettingPlace::Machine(id("m")), &text("partial"), vec![])]);
+    assert_eq!(fold(&mut part, &install, &owner_proofs(), &keys).unwrap_err().word, words::INSTALL_KEY_DOES_NOT_TRAVEL);
+    let other = TestAct { id: id("o"), kind: Name::new("grant.mint"), payload: vec![] };
+    assert_eq!(fold(&mut part, &other, &owner_proofs(), &keys).unwrap_err().word, words::NOT_A_SETTING_ACT);
+    let garbage = TestAct { id: id("g"), kind: ACT_BATCH, payload: vec![1, 2, 3] };
+    assert_eq!(fold(&mut part, &garbage, &owner_proofs(), &keys).unwrap_err().word, words::ACT_UNREADABLE);
+    let twice = TestAct {
+        id: id("t"),
+        kind: ACT_BATCH,
+        payload: SettingActPayload {
+            writes: vec![
+                SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(1), vec![]),
+                SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(2), vec![]),
+            ],
+        }
+        .encode(),
+    };
+    assert_eq!(fold(&mut part, &twice, &owner_proofs(), &keys).unwrap_err().word, words::ACT_UNREADABLE);
+    let set_of_two = TestAct { kind: ACT_SET, ..act("s2", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(1), vec![]), SlotWrite::set(WAIT, SettingPlace::Vault, &Value::Int(1), vec![])]) };
+    assert_eq!(fold(&mut part, &set_of_two, &owner_proofs(), &keys).unwrap_err().word, words::ACT_UNREADABLE);
+    assert_eq!(part, SettingPart::new());
+}
+
+#[test]
+fn a_key_this_build_does_not_know_folds_inert_and_counts_when_the_build_learns_it() {
+    let later = Name::new("test.later");
+    let old = table();
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("l0", vec![SlotWrite::set(later.clone(), SettingPlace::Vault, &Value::Int(2), vec![])]), &owner_proofs(), &old).unwrap();
+    assert!(part.read(&vault_slot(&later), &old, &SlotRead::NoRow).is_none());
+    let mut with = decls();
+    with.push((CORE, KeyDecl::new(later.clone(), Value::Int(4), Value::Int(0), CompareRule::SmallerIsStricter)));
+    let new = KeyTable::build(with).unwrap();
+    assert_eq!(part.read(&vault_slot(&later), &new, &SlotRead::Value(Value::Int(4))).unwrap().0, SlotRead::Value(Value::Int(2)));
+}
+
+#[test]
+fn with_no_root_the_rows_are_the_state_and_the_rooting_signs_one_batch_for_them() {
+    let (store, mut w, keys) = opened();
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(7));
+    set_now(&store, &mut w, &keys, &CAP, project("a"), Value::Int(3));
+    set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
+    let bad = Draft { key: value_row_key(&SWITCH, &SettingPlace::Person(id("p"))), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xee] };
+    apply(&mut w, Batch::new().put(bad), "a bad row");
+    let view = store.snapshot();
+    // With no root the Gate makes Setting's part from the rows of this one machine.
+    let rows = SettingPart::from_rows(&view);
+    assert_eq!(rows.read(&SlotId { key: CAP, place: project("a") }, &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+    assert_eq!(projection(&view, &rows, &keys).wants.len(), 1, "only the unreadable row is not yet in the form the fold gives");
+    // The rooting install signs one batch act for the rows it holds; a machine's own rows stay.
+    let payload = rooting_payload(&view, &keys);
+    assert_eq!(payload.writes.len(), 3);
+    assert!(payload.writes.iter().all(|w| w.key != RESIDENCE));
+    let unreadable = payload.writes.iter().find(|w| w.key == SWITCH).unwrap();
+    assert_eq!(unreadable.value, Written::Set(encode_value(&Value::Bool(false))), "signed as the strictest, the value it read as");
+    let rooting = TestAct { id: id("rooting"), kind: ACT_BATCH, payload: payload.encode() };
+    let mut part = SettingPart::new();
+    fold(&mut part, &rooting, &owner_proofs(), &keys).unwrap();
+    let batch = projection(&view, &part, &keys);
+    assert_eq!(batch.wants.len(), 1, "every other row already is what the fold gives");
+    apply(&mut w, batch, "projection");
+    let reader = ReadAt { chain: chain(&[(0, "a")]), person: Some(id("p")), machine: None };
+    assert_eq!(read(&store, &keys, &SWITCH, &reader).value, Value::Bool(false), "the rooting loosened nothing");
+    assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(3));
+}
+
+#[test]
+fn the_projection_writes_the_rows_from_the_fold() {
+    let (store, mut w, keys) = opened();
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("c0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(4), vec![]), SlotWrite::set(CAP, project("a"), &Value::Int(2), vec![])]), &owner_proofs(), &keys).unwrap();
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(4));
+    assert_eq!(read(&store, &keys, &CAP, &at(&[(0, "a")])).value, Value::Int(2));
+    assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the same basis writes nothing");
+    // A clear at the vault leaves no row: the read follows the accepted default.
+    fold(&mut part, &act("c1", vec![SlotWrite::clear(CAP, SettingPlace::Vault, vec![id("c0")])]), &owner_proofs(), &keys).unwrap();
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let v = read(&store, &keys, &CAP, &ReadAt::vault());
+    assert_eq!((v.value, v.source), (Value::Int(10), Source::Default));
+}
+
+#[test]
+fn sg_2_a_proposal_on_the_vaults_empty_slot_writes_no_row_so_a_tighter_default_still_reaches_it() {
+    let (store, mut w, keys) = opened();
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("q0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(99), vec![])]), &unproved(), &keys).unwrap();
+    assert_eq!(part.read(&vault_slot(&CAP), &keys, &SlotRead::Value(Value::Int(10))).unwrap().1, SlotStanding::Pending);
+    assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the proposal gives nothing of its own");
+    apply(&mut w, accept_default(&store.snapshot(), &keys, &CAP, Value::Int(6)).unwrap(), "a tighter default");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(6));
+}
+
+// --- the hook (SG-4) ---------------------------------------------------------------------------
+
+#[test]
+fn sg_4_no_code_of_a_pack_runs_inside_the_write_the_hook_is_data() {
+    let (store, _w, keys) = opened();
+    let decl = keys.get(&CAP).unwrap();
+    assert_eq!(decl.on_change, ChangeHook { jobs_armed_again: vec![JOB], waits_cleared: vec![WAITS] });
+    let bytes = postcard::to_allocvec(&decl.on_change).unwrap();
+    assert_eq!(postcard::from_bytes::<ChangeHook>(&bytes).unwrap(), decl.on_change, "names only: it travels as data");
+    // The set writes the row and nothing else: the Gate applies the hook in the same commit.
+    let batch = set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(3)).unwrap();
+    assert!(batch.wants.iter().all(|w| matches!(w, Want::Put(d) if d.key.table == TABLE_VALUE)));
+    assert!(KeyTable::empty().is_empty());
+}

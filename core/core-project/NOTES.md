@@ -1,0 +1,170 @@
+# core-project: notes of the builder (notion 12, Project)
+
+Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read with the head of `src/lib.rs`.
+
+## Built
+
+- **The fixed surface is unchanged**: `ProjectId`, `Seats` (lead, board, members, parents). Beside it `normalized(&Seats)`:
+  each list in id order, each entry once, the form a revision is signed in.
+- **The project** is an entity of Memory of kind `project.project` in `memory.entity`, written with Memory's `put_entity`
+  (not `entity_draft` alone), label only. Its authority is in its **signed revisions** (`src/revision.rs`, table
+  `project.revision`, keyed project id then revision id): each `Revision` is the whole state (seats, goal record, home room id,
+  the project's place, its slice of authority, the signer's moment) and names the revision it `follows`. `SignedRevision`
+  holds the body, the signer (a person) and a `Proof`: signed with Secret's one format under Project's own purpose
+  `project.revision_signature` over (body, signer), or unsigned (start C only, TRIAL[project-2]). The id covers body, signer and
+  proof. Kinds: `Birth`, `Change`, `Resolution { seen }` (the board settles a fork), `Seal { seen }` (an Owner re-roots).
+- **The revision in force** (`src/fold.rs`, `in_force`): a pure function of the revisions held (any order, repeats) and the
+  values handed in (`Handed`: People's part, the Owners from Grant's `owners`, rooted or not, and who sits on a board through
+  each parent). No recursion, no clock, no moment read. The rule, from ARCH-0067 `#project-history-built` and PJ-4:
+  1. A revision counts when its form and signature hold, its key speaks for its signer (`PeoplePart::person_of_key`), and the
+     signer's seat at the revision it follows allows what it changes. Rank: Board for the board, the Owners and everyone seated
+     through a parent; Lead for the lead; anything else does not count. A revision that does not count is listed with its
+     word (`quarantined`); one the fold cannot reach is `held_aside`.
+  2. Each branch folds first; at each revision the counted children not excluded by a board resolution are ranked; a single
+     top-rank child wins; a top-rank tie gives the **meet** of every live child, of any rank, with the anchor: only the seats
+     all hold, the lead only if all name the same one, the slices met. The state is then `Forked`, with no head, and the fork
+     (anchor, branches) is kept for a resolution to name.
+  3. Seals by an Owner restart the fold; a seal supersedes the seals it names or follows; two births or two unsuperseded seals
+     tie and meet with no anchor.
+- **Who may revise what** (`counts_after`, `may_make`, `moves_between`): only the board adds a member (PJ-2,
+  `project.only_board_adds`); the lead may only remove one; a change of the lead, the board, the goal, the links or the slice
+  is the board's; the home room and the place are fixed at birth; a resolution is the board's, a seal an Owner's. The goal
+  record (`GoalRecord { goal, why }`) is optional and free text. One lead or nobody is the type (`Option<PersonId>`), and a
+  tie of two leads leaves nobody (PJ-1). Whether someone may **start** a project is Grant's: `confirm` calls
+  `core_grant::judge_with` for the power `project.start` (declared in `powers`) at every parent (`Reach::Vault` for the root).
+- **Table 1.10** (`src/life.rs`): `ProjectState` (none, proposed, started, forked, deleted, erased), `ProjectMove`,
+  `PROJECT_LIFE` with the table's ten rows in order and five added (marked), `INVARIANTS` PJ-1 to PJ-7. Every move calls `go`.
+- **The moves** (`src/moves.rs`), each giving a `Batch`: `propose` (a card, `project.card`; a person for themselves or an asked
+  agent), `dismiss` and `confirm` (the human the card was shown to; the birth is made from the card alone, so a confirm on two
+  machines signs the same bytes and is one revision; a confirm of a confirmed card writes nothing), `revise`, `resolve`,
+  `seal`, `receive` (form and signature only, then the fold), `refresh` (fold again after a value changed), `tear_down`
+  (Memory's delete or erase of the entity; every revision row expected as held and left), `admit_peer_delete` (refuses a
+  peer's delete of a revision), and `first_commit`. Drafts: `birth_of`, `draft_change`, `draft_resolution`, `draft_seal`.
+  A move that puts a revision rewrites this machine's state in force (`project.in_force`) in the same batch.
+- **The graph** (`src/graph.rs`): `Link`/`Links` as data; `check_no_cycle`; `chain_from_links` makes Scope's `ParentChain`
+  (the project at 0, every ancestor once at its shortest distance, ordered by distance then place, refused on a cycle or an
+  unknown parent); `inside_along` and the meet along a chain; `Slice::fits_under` (PJ-3) and `Slice::meet`.
+- **Reads** (`src/read.rs`): `read_seats(view, &ProjectId) -> Option<Seats>`, `read_in_force` (refused when a revision is held
+  that the row did not fold), `roster` (Scope's `Roster` for the home room: `of` is the home room id; lead, board and members
+  once each with a role `project.seat.*`), `links`, `parent_chain`, `through_parent`, `effective_slice` (the own slice met with
+  every ancestor's), `history`, `root_project`, `descendants`.
+- **The root project** (`first_commit`): the vault itself, at the vault place the Gate hands in, board and members the first
+  person, lead empty, parents none, slice whole, birth unsigned; plus the `project.root` row naming it (PJ-6).
+- `kinds()` (entity, revision, in force, card, root; the revision and root keep the live rows over a restore, the state in
+  force stays on one machine and is not imaged), `words()` (36), `purposes()` (6), `powers::START`, `roles`.
+- **Tests: 16, all pass** (`src/tests.rs`, stores in memory as the Gate would apply the batches): `pj_1_...`, `pj_2_...`,
+  `pj_3_...`, `pj_4_the_boards_revision_outranks_the_leads_and_a_tie_widens_nothing`,
+  `pj_4_two_revisions_made_at_once_on_two_machines_give_the_same_revision_in_force_on_both` (two stores, each revises, each
+  receives the other's in the other order: equal state in force, for a board-against-board tie and a board-against-lead fork),
+  `pj_5_...`, `pj_6_...`, `pj_7_...`, and the chain, the cycle, a parent's lead on the child's board, inside along the chain, two
+  parents in different places, a stale row, a forged and a misattributed revision, the home room's roster, the table's faults.
+
+## Not built as designed
+
+- **TRIAL[project-1] What decides between two forks, and what it cannot see.** Step 2 4.2: the seats are "signed revisions of
+  the project's own row, not acts of the vault's log". So the frame's fold order does not apply, and nothing of Vault orders a
+  project's revisions. Built: the revision's own `follows` is the order inside a project; between two branches the rank of
+  the signer's seat at the revision both follow, then a meet for a tie; moments are never read. What this cannot do: judge
+  standing "as it stood when the row was written" (DESIGN.md 3.13). A revision cannot name a point in the log (Project does
+  not lean on Vault, and the log is not its order), so the key's binding, the Owners and the parents' seats are read as they
+  stand now. A person put out, a key removed, an Owner demoted or a parent's lead changed later unseats their older
+  revisions, and what was built on them falls with them (a removal can come back: a widening). The docs carry parent heads
+  as signed witnesses on each revision for this reason (ARCH-0067, "Open residuals"); a revision would need the same for the
+  log (the act ids of the signer's standing), or the verdict on each revision kept when it is first judged.
+- **TRIAL[project-2] No signed history can start on a bare node.** Start C has no keys, and the first commit is not signed.
+  Built: `Proof::Unsigned`, counted only while the vault has no root; the root's birth is one. At the rooting the Gate must
+  have an Owner `seal` every project (`draft_seal` drafts from the unsigned history even after it stopped counting); until
+  then a rooted vault's projects serve no authority. Added the row `started --seal--> started`.
+- **TRIAL[project-3]** Table 1.10 has no row for the root's birth and none into the fork state. Added `none --first commit-->
+  started`, `started --meet--> forked`, `forked --meet--> forked`. The fold sets the state; only the local moves call `go`
+  (an arrival is not judged again). Read literally, the table lets a forked project take no change and no tear-down until it
+  is resolved or sealed; built so (`project.forked`).
+- **TRIAL[project-4]** The table names add a member, remove a member and change the lead. Who changes the board, the goal, the
+  links and the slice is not said. Built as the board's, one move `revise`.
+- **TRIAL[project-5] ParentChain and a graph** (scope's point scope-10). (a) An ancestor reached by two paths: the shortest
+  distance is kept. (b) Equal distances: ordered by place, not by reading order, so two machines agree. (c) The chain holds
+  places, not projects; a reader recovers the project only from the place's project axis, and the root's place (the vault
+  place, project axis whole) names no project at all.
+- **TRIAL[project-6] What Scope's `Place` lacks.** The project axis is one id or the whole, so a sub-project's place is apart
+  from its parent's, and a slice written at the child's place never fits under the parent's. Built here: `inside_along`
+  (inside if the place, with its project axis set to an ancestor's on the chain, is inside) and a meet along the chain. It
+  belongs in Scope (choice C3 puts the rules of where in Scope), as a compare that takes a `ParentChain`, or a project axis
+  that holds a path. Grant already has its own variant (`Reach::reaches`: reached when any ancestor's whole place is inside),
+  which ignores the inner place's facet: two answers to one question.
+- **TRIAL[project-7]** The docs' meet names seats, slices and depths. For the parents and the goal, built: they change in a tie
+  only when every branch agrees, else they stay as at the anchor. Depths (the engine's spawn depth) are not built: nothing in
+  the design asks for them.
+- **TRIAL[project-8]** Who of the seats sits in the home room, and from when, is not said. Built: lead, board and members, each
+  once, the full history (`Window::ALWAYS`), role `project.seat.lead|board|member`.
+- **TRIAL[project-9]** "Each parent leader sits on its board" and "the Owners sit on every board through the root" are read as:
+  the lead and the board of every ancestor rank Board below it; Owners rank Board everywhere (Grant's answer), as "the host
+  acting for the owner" does in the docs.
+- **TRIAL[project-10]** "A holder of the Grant to start a project there" with two parents: judged at each parent.
+- **TRIAL[project-11]** "The vault itself is the outermost project" is read as: every other project names at least one parent;
+  the root names none.
+- **TRIAL[project-12]** An erase of a project leaves its signed history (PJ-7), which holds names and the goal's text. Whether
+  the history is erased with it is not said.
+- **TRIAL[project-13]** `read_seats(view, id)` gets only a view, but the fold needs People's key bindings, which are People's
+  folded part and on no row (People's `part_from_rows` holds no keys). Step 2 4.3 says Project reads People's and Grant's rows
+  itself; for keys there is nothing to read. Built: the state in force is a row of this machine (`project.in_force`, stays on
+  one machine), rewritten in the batch of every revision; a read refuses it when the view holds a revision it did not fold.
+  The Gate must run `refresh` when a handed value changes (an Owner, the rooting, a parent's state: `descendants`).
+- **TRIAL[project-14]** Project does not lean on Setting, so it cannot name the `Value` that `core_grant::judge` takes. Built:
+  `judge_with` with the `RoleTable` the Gate read (`StartValues`).
+## The trial points asked for, plainly
+
+1. **A revision not of the vault's log: what decides between two forks.** Not the log and not the clock. The project's own
+   chain (`follows`) orders its revisions; at a fork the signer's seat at the revision both follow decides (board over lead),
+   and a tie of the top rank is met so that it widens nothing. Two machines that hold the same revisions and are handed the
+   same values agree (tested). What has no place: the standing of the signer at the moment of signing (TRIAL[project-1]).
+2. **"A slice no wider than each parent's" with two parents in different places.** "Each" is a meet. A child of a parent at
+   facet F1 and one at F2 can reach only what is inside both, which is nothing; only an empty slice fits under both (test
+   `two_parents_in_different_places_leave_the_child_no_place_that_fits_both`). The child's rows sit at one place, with one
+   world and one project axis, so with parents in two worlds no place of the child is inside both. If a child of two parents
+   is meant to act in either parent's part, the rule is "no wider than the union", which PJ-3 does not say.
+3. **What `Place` lacks to say "inside this sub-project and therefore inside its parent".** A project axis that can name a
+   path (or a compare that takes the `ParentChain`): today it is one id or the whole, so a sub-project's place is apart from its
+   parent's (TRIAL[project-6]). Built in Project as `inside_along`; Grant has another variant; it belongs in Scope.
+
+## Open questions and choices marked
+
+`OPEN[S3-Q2]` (`read.rs`, `read_seats`: the tasks pack reads the lead from here under A), `OPEN[C-07]` (`moves.rs`,
+`first_commit`: the root sits at the one vault place the Gate hands in). `CHOICE[C13]` (`life.rs`: no pause state),
+`CHOICE[C42]` (`moves.rs`, `first_commit`).
+
+## Invariants not tested here
+
+- **PJ-4 across real machines**: tested with two stores and the same rows carried by hand (`receive`); Replica's carrying and
+  the Gate's `receive` entry are not here.
+- **PJ-7, second half, at `receive`**: `admit_peer_delete` is tested; that Replica asks it before applying a peer's delete
+  mark is Replica's and the Gate's. The kinds also keep the live rows over a restore.
+- **PJ-5 "no tap"** across the card's own machine and a second one is tested; that the tap is a person's, at a surface, is the
+  Gate's.
+
+## Lifted
+
+Nothing as code. Read and followed: the rank and the meet of `crates/oneiron/src/workspace_roster/project/fold.rs:122-235`
+(`rank_at`, `ProjectEffective::meet_view`), and the fold's rules as ARCH-0067 `#project-history-built` states them.
+
+## For the lead
+
+- The Gate must: hand `Handed` (People's part, `core_grant::owners`, rooted) to every move; run `refresh` for a project and its
+  `descendants` when an Owner changes, at the rooting, and after a parent's revision; at the rooting, have an Owner `seal`
+  every project (TRIAL[project-2]); make the home room with Scope's `RoomRoster::make` under `Confirmed::home_room`, with
+  `read::roster` as its roster, and the project's Grants, in the confirm's commit; hand `parent_chain(view, project)` to
+  Setting and Grant; call `admit_peer_delete` for every delete that arrives; declare `kinds()`, `words()`, `purposes()`.
+- Scope: a compare of places along a `ParentChain` (TRIAL[project-6]), so that Project, Grant and Setting use one rule.
+- Grant's role table names no Project power; `project.start` is held by Owners only until a role lists it (grant-5).
+- Vault or People: a way for a revision to cite the standing it was signed under (TRIAL[project-1]).
+- Outside crates added: none.
+
+## Left to build
+
+The docs' fold has more than this: depositions, the history budget and its frozen frontier, a component of projects with a
+cycle solved together and its bound, parent heads as signed witnesses, the extra rooms a project groups, the card's "what it
+starts with" (skills, a budget share: packs), the goal interview, the delete guard that keeps a child's parent claim.
+
+## Size
+
+Code 1,775 lines (`src/*.rs` without tests), tests 579 lines (`src/tests.rs`). Last `nice -n 10 cargo check -p core-project`
+after a touch: 0.6 s; last `nice -n 10 cargo test -p core-project` after a touch: 1.8 s (16 tests in 0.6 s).

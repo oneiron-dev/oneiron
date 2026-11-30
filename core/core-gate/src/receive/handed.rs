@@ -1,0 +1,129 @@
+//! The values the Gate fetches and hands down for an arrival (step 2, 4.1 rule 2: values, not
+//! handles): Replica's `Handed`, and what a peer wants when this machine sends it units. Each value
+//! is filled from the read state; a value nothing in the Gate can give is handed as the strictest
+//! stand-in and marked.
+
+use crate::types::Times;
+use crate::Gate;
+use core_grant::GrantPart;
+use core_machine::settings::{KEY_RESIDENCE, residence_in_force};
+use core_machine::{MachineId, MachinePart, MachineStanding};
+use core_pack::Tables;
+use core_register::Name;
+use core_replica::{Carriage, Handed, Level, PeerWants};
+use core_scope::Moment;
+use core_setting::{ReadAt, value_in_force};
+use core_store::{RowKey, View};
+use core_vault::log;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Replica's `Handed`, held as owned values so that the Gate can commit between two arrivals.
+pub(crate) struct HandedValues {
+    pub(crate) this: MachineId,
+    pub(crate) from: MachineId,
+    pub(crate) machines: MachinePart,
+    pub(crate) this_carries: Carriage,
+    pub(crate) sender_carries: Carriage,
+    pub(crate) tables: Arc<Tables>,
+    pub(crate) under_hold: BTreeSet<RowKey>,
+    pub(crate) protected: Vec<Name>,
+    pub(crate) removed_through: BTreeMap<MachineId, Moment>,
+    pub(crate) pins: BTreeMap<RowKey, [u8; 32]>,
+    pub(crate) at: Moment,
+}
+
+impl HandedValues {
+    pub(crate) fn of(gate: &Gate, view: &dyn View, from: MachineId, at: Moment) -> HandedValues {
+        let this = MachineId(gate.machine);
+        HandedValues {
+            this,
+            from,
+            machines: gate.folded.machine.clone(),
+            this_carries: carriage_of(&gate.folded.grant, this),
+            sender_carries: carriage_of(&gate.folded.grant, from),
+            tables: gate.tables.clone(),
+            // TRIAL[gate-g7r-6]: no notion keeps the engine's own holds on a row (replica-15); the set is empty, so a replayed purge is never refused for a hold.
+            under_hold: BTreeSet::new(),
+            protected: protected_tables(),
+            removed_through: removal_cuts(&gate.folded.machine, view),
+            // TRIAL[gate-g7r-7]: the fold pins no catalogue row (`pack.install` has no rule, NOTES-G4); with no pin a catalogue row is proved by its own digest only, which proves the bytes and not who installed them.
+            pins: BTreeMap::new(),
+            at,
+        }
+    }
+
+    pub(crate) fn handed(&self) -> Handed<'_> {
+        Handed {
+            this: self.this,
+            from: self.from,
+            machines: &self.machines,
+            this_carries: &self.this_carries,
+            sender_carries: &self.sender_carries,
+            kinds: &self.tables.kinds,
+            under_hold: &self.under_hold,
+            protected: &self.protected,
+            removed_through: &self.removed_through,
+            pins: &self.pins,
+            at: self.at,
+        }
+    }
+}
+
+/// What a machine may carry by its standing Grants: Replica's own reading (`Carriage::of`, of the
+/// ONE power for holding, Machine's `machine.hold`, which pairing gives; gate-j3-1 closed). A
+/// narrowing that takes the power away stays an exception of the carriage.
+pub(crate) fn carriage_of(grants: &GrantPart, machine: MachineId) -> Carriage {
+    Carriage::of(grants, machine)
+}
+
+/// Tables of rows the engine protects beside the authority log (RP-3): Replica's list, each with
+/// its reason (`core_replica::PROTECTED_TABLES`; gate-g7r-9 closed, replica-26 for "their kin").
+pub(crate) fn protected_tables() -> Vec<Name> {
+    core_replica::protected_tables()
+}
+
+/// For each removed machine, the last moment of its rows that its remover saw (RP-13): the moment
+/// of the act that removed it. A removed machine whose removing act is not here is believed in
+/// nothing (moment 0), the strictest.
+// TRIAL[gate-g7r-10]: "the point the remover saw" is a point of the log (replica-7); the removing act's own moment stands in for it.
+fn removal_cuts(machines: &MachinePart, view: &dyn View) -> BTreeMap<MachineId, Moment> {
+    machines
+        .all_machines()
+        .into_iter()
+        .filter(|m| machines.record(m).is_some_and(|r| r.standing == MachineStanding::Removed))
+        .map(|m| {
+            let cut = machines.standing_acts(&m).1.and_then(|a| log::act(view, &a)).map_or(Moment(0), |a| a.body.at);
+            (m, cut)
+        })
+        .collect()
+}
+
+/// What `peer` wants, as this machine knows it: its Grant's reach, its residence level (the
+/// Setting `machine.residence` at the machine, capped by its Grant), and the rest of the dial.
+pub(crate) fn peer_wants(gate: &Gate, view: &dyn View, peer: MachineId, times: Times) -> PeerWants {
+    PeerWants {
+        machine: peer,
+        level: residence_level(gate, view, peer, times),
+        carriage: carriage_of(&gate.folded.grant, peer),
+        // TRIAL[gate-g7r-11]: no notion keeps which worlds a machine follows, the start of its window, or what is predicted for it (replica-6, machine-9); the strictest stand-ins are handed: no world, no window, nothing predicted.
+        follows: BTreeSet::new(),
+        since: None,
+        predicted: BTreeSet::new(),
+    }
+}
+
+/// The level in force for `peer`. A value that cannot be read reads as thin (SG-2: the strictest).
+fn residence_level(gate: &Gate, view: &dyn View, peer: MachineId, times: Times) -> Level {
+    level_in_force(view, &gate.tables, &gate.folded.grant, peer, times.authority)
+}
+
+/// The residence level in force for `machine`: the Setting `machine.residence` at the machine,
+/// capped by its Grant (Machine's `residence_in_force`), as Replica names it; thin when unread.
+pub(crate) fn level_in_force(view: &dyn View, tables: &Tables, grants: &GrantPart, machine: MachineId, now: Moment) -> Level {
+    let at = ReadAt { machine: Some(machine.0), ..ReadAt::default() };
+    match value_in_force(view, &tables.keys, &KEY_RESIDENCE, &at) {
+        Ok(in_force) => residence_in_force(&in_force.value, grants, &machine, now).map_or(Level::Thin, |l| Level::of(l.residence())),
+        Err(_) => Level::Thin,
+    }
+}

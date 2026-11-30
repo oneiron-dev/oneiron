@@ -1,0 +1,784 @@
+//! Tests of `call`, named after the invariants of step 3, 1.17. The bench is a vault with no root
+//! (start C) over `Store::open_in_memory()`: the first commit written with the lower crates' own
+//! first-commit functions (what `open` would write), the first person its Owner, a second person
+//! with no Grant, the core's 103 verbs and a compiled pack `notes` with a body, and `other`, a
+//! pack of one kind. The folded state is made from the rows (`Folded::from_rows`), as `open` makes
+//! it for start C.
+
+use super::*;
+use crate::core_body::part_a::memory::{PutRecordInput, SearchHit, SearchQuery};
+use crate::folded::{FoldContext, Folded};
+use crate::kinds::TABLE_RECEIPT;
+use crate::types::{CallAnswer, CallId, CallReq, Ports};
+use crate::verbs::build_verb_table;
+use core_checkin::{AskId, ProofKind, Reply};
+use core_fingerprint::Purpose;
+use core_grant::fold::{Give, TakeBack};
+use core_grant::{GrantId, GrantKind, Reach};
+use core_memory::Source;
+use core_pack::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, PackState, Pin,
+    PlaceFrom, Undo, VerbDecl, Verdict, Version,
+};
+use core_people::person::{PersonRow, first_person, part_from_rows, person_draft};
+use core_people::{PersonId, PersonKind, Presented, Standing};
+use core_replica::CopyState;
+use core_scope::{Moment, level};
+use core_store::{Change, Draft, KindDecl, Shape, Stamp, Store, WriteHandle};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+const P: Purpose = Purpose::new("test.gate.call");
+
+const NOTES: Name = Name::new("notes");
+const NOTE: Name = Name::new("notes.note");
+const MEMO: Name = Name::new("notes.memo");
+const NOTES_WRITE: Name = Name::new("notes.write");
+const NOTES_LIST: Name = Name::new("notes.list");
+const NOTES_TRESPASS: Name = Name::new("notes.trespass");
+const NOTES_RELAY: Name = Name::new("notes.relay");
+const OTHER: Name = Name::new("other");
+const OTHER_THING: Name = Name::new("other.thing");
+
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+fn world() -> Place {
+    Place::whole_world(id("world"))
+}
+fn at(ms: u64) -> Times {
+    Times { recording: Moment(ms), authority: Moment(ms) }
+}
+fn ann() -> PersonId {
+    PersonId::of(&[b"ann"])
+}
+fn bob() -> PersonId {
+    PersonId::of(&[b"bob"])
+}
+fn encode<T: Serialize>(v: &T) -> Vec<u8> {
+    postcard::to_allocvec(v).expect("a test value encodes")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test packs
+// ---------------------------------------------------------------------------------------------
+
+fn notes() -> Declaration {
+    let mut d = Declaration::new(NOTES, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let mut memo = KindDecl::new(MEMO, core_memory::shapes::TABLE_RECORD, Shape::Record);
+    memo.indexed = core_store::Indexed { words: true, vector: false, graph: false };
+    d.kinds = vec![KindDecl::new(NOTE, NOTE, Shape::Table), memo];
+    d.effects = vec![EffectDecl { name: Name::new("notes.keep"), guarded: false }];
+    let write = |name: Name| {
+        VerbDecl::write(name, Name::new("notes.text"), Name::new("notes.done"), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: NOTES_WRITE }, &[Name::new("notes.keep")])
+    };
+    d.verbs = vec![
+        write(NOTES_WRITE),
+        write(NOTES_TRESPASS),
+        write(NOTES_RELAY),
+        VerbDecl::read(NOTES_LIST, Name::new("notes.query"), Name::new("notes.count")),
+    ];
+    // The jobs `tick` fires as the verbs of the same names (gate-j1-1).
+    d.jobs = vec![
+        core_schedule::JobDecl::new(NOTES_WRITE, core_schedule::When::PerArming),
+        core_schedule::JobDecl::new(NOTES_LIST, core_schedule::When::PerArming),
+    ];
+    d.hooks = vec![core_pack::HookDecl {
+        name: Name::new("notes.guard"),
+        at: core_pack::HookAt::Before(core_pack::VerbSelector { verbs: vec![core_pack::VerbPattern::Exact(NOTES_WRITE)], keys: Vec::new() }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![core_pack::OutcomeKind::Continue, core_pack::OutcomeKind::Skip, core_pack::OutcomeKind::Rewrite],
+    }];
+    d
+}
+
+fn other() -> Declaration {
+    let mut d = Declaration::new(OTHER, Version::new(1, 0, 0));
+    d.kinds = vec![KindDecl::new(OTHER_THING, OTHER_THING, Shape::Table)];
+    d
+}
+
+/// The compiled body of `notes`.
+struct NotesBody;
+
+fn text_of(input: &[u8]) -> Result<String, Refusal> {
+    let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("notes.bad_input"), "no frame"))?;
+    postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("notes.bad_input"), "no text"))
+}
+
+impl CompiledBody for NotesBody {
+    fn pin(&self) -> Pin {
+        notes().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let note = |text: &str| {
+            let key = RowKey::new(NOTE, text.as_bytes().to_vec());
+            Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, NOTE, cx.place, &text.to_string()))
+        };
+        match name.as_str() {
+            "notes.write" => Ok(Answer { output: b"written".to_vec(), batch: note(&text_of(input)?) }),
+            "notes.list" => Ok(Answer { output: encode(&(view.scan(&NOTE, b"").len() as u32)), batch: Batch::new() }),
+            "notes.trespass" => {
+                let key = RowKey::new(OTHER_THING, b"t".to_vec());
+                Ok(Answer { output: Vec::new(), batch: Batch::new().put(Draft::of(key, OTHER_THING, cx.place, &"mine now".to_string())) })
+            }
+            "notes.relay" => {
+                // Another verb, through the Gate: the core's own put of a record.
+                let inner = core.call_verb(&core_memory_put(), &put_record_frame("relayed words", b"relay"))?;
+                Ok(Answer { output: inner, batch: note("relayed") })
+            }
+            _ => Err(Refusal::new(Name::new("notes.no_such_verb"), "not a verb of notes")),
+        }
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(match text_of(&point.args)?.as_str() {
+            "skip me" => vec![HookOutcome::Skip { reason: "the guard keeps this one out".into() }],
+            "rewrite me" => vec![HookOutcome::Rewrite(text_frame("rewritten"))],
+            _ => vec![HookOutcome::Continue],
+        })
+    }
+}
+
+fn core_memory_put() -> Name {
+    Name::new("memory.put_record")
+}
+
+fn put_record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
+    let args = PutRecordInput {
+        kind: MEMO,
+        text: text.into(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.to_vec(),
+    };
+    ActInput { place: Some(world()), args: encode(&args), ..ActInput::default() }.encode()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bench
+// ---------------------------------------------------------------------------------------------
+
+fn stamp() -> Stamp {
+    Stamp { who: ann().0, when: Moment(1), basis: id("the first commit"), machine: id("machine") }
+}
+
+fn apply(w: &mut WriteHandle, b: Batch) {
+    w.apply(Change::from_batch(b, &stamp())).expect("a setup batch applies");
+}
+
+fn install_active(store: &Store, w: &mut WriteHandle, decl: &Declaration) {
+    let (row, b) = core_pack::install(&store.snapshot(), decl, world()).expect("the pack installs");
+    apply(w, b);
+    if row.state == PackState::Candidate {
+        let verdict = Verdict { hash: decl.content_hash(), passed: true };
+        apply(w, core_pack::record_verdict(&store.snapshot(), &decl.name, verdict, world()).expect("its test passed"));
+    }
+}
+
+/// The core's declaration as the merge will make it: G2's `core_declaration` with what the two
+/// builders of the core's verbs and the Gate's modules give for it (their notes, "For the lead").
+fn merged_core(decls: &[VerbDecl]) -> Declaration {
+    let mut core = crate::tables::core_declaration(decls);
+    let effects = [crate::core_body::part_a::effects(), crate::core_body::part_b::effect_decls()].concat();
+    for e in effects {
+        if !core.effects.iter().any(|x| x.name == e.name) {
+            core.effects.push(e);
+        }
+    }
+    for k in crate::core_body::part_a::kinds() {
+        if !core.kinds.iter().any(|x| x.name == k.name) {
+            core.kinds.push(k);
+        }
+    }
+    let words = [
+        crate::core_body::part_a::words(),
+        crate::core_body::part_b::words(),
+        judge::words::words(),
+        commit::words::words(),
+        crate::fold::words(),
+        words::words(),
+    ]
+    .concat();
+    for w in words {
+        if !core.words.error_words.contains(&w) && !core.words.receipt_words.contains(&w) {
+            core.words.error_words.push(w);
+        }
+    }
+    for p in crate::core_body::part_a::purposes() {
+        if !core.words.purposes.contains(&p) {
+            core.words.purposes.push(p);
+        }
+    }
+    core
+}
+
+/// The vault of start C, as `open` would leave it after the first commit (no root).
+fn bench() -> Gate {
+    let core_verbs = crate::core_body::all();
+    let decls: Vec<VerbDecl> = core_verbs.iter().map(|v| v.decl.clone()).collect();
+    let core = merged_core(&decls);
+    let compiled = vec![notes(), other()];
+    let tables = core_pack::put_together(&core, &compiled).expect("the core and the test packs put together");
+    let (store, mut w) = Store::open_in_memory();
+    w.set_kinds(&tables.kinds).expect("the kinds are handed to the Store");
+    let copy = CopyState { storage: id("copy"), joined: true };
+
+    // The first commit, from the lower crates' own first-commit functions.
+    apply(&mut w, Batch::new().put(core_store::storage_id_draft(copy.storage, world())));
+    apply(&mut w, core_pack::first_commit(&core, world()).expect("the core's catalogue row"));
+    apply(&mut w, core_setting::first_commit(&tables.keys));
+    apply(&mut w, first_person(ann(), PersonKind::Human, "ann", world()));
+    let people = part_from_rows(&store.snapshot());
+    let (_, grants) = core_grant::rows::first_commit(ann(), Vec::new(), [1; 32], &core_vault::log::log_place(), id("receipt one"), &people)
+        .expect("the first Grants");
+    apply(&mut w, grants);
+    // A second person, admitted, with no Grant.
+    let bob_row = PersonRow { person: bob(), kind: PersonKind::Human, standing: Standing::In, label: "bob".into(), first: false };
+    apply(&mut w, Batch::new().put(person_draft(&bob_row, world())));
+    install_active(&store, &mut w, &notes());
+    install_active(&store, &mut w, &other());
+
+    let bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = vec![Arc::new(NotesBody)];
+    let verbs = build_verb_table(&tables, &core_verbs, &bodies, &store.snapshot()).expect("the table of verbs");
+    let snapshot = store.snapshot();
+    let cx = FoldContext { tables: &tables, times: at(10), machine: id("machine"), copy: &copy };
+    let folded = Folded::from_rows(&snapshot, &cx).expect("no root: the parts from rows");
+    let mut gate = Gate::from_parts(
+        store,
+        w,
+        core_secret::Keystore::in_memory(),
+        folded,
+        Arc::new(tables),
+        Arc::new(verbs),
+        id("machine"),
+        copy,
+        Ports::default(),
+    );
+    gate.bodies = bodies;
+    gate.compiled = compiled;
+    gate
+}
+
+fn req(call: &str, verb: Name, input: Vec<u8>, for_whom: Option<Holder>) -> CallReq {
+    CallReq { call: CallId::of(&[call.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom, place: world() }
+}
+
+fn args_frame<T: Serialize>(args: &T) -> Vec<u8> {
+    ActInput { args: encode(args), ..ActInput::default() }.encode()
+}
+
+fn text_frame(text: &str) -> Vec<u8> {
+    args_frame(&text.to_string())
+}
+
+fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+    match answer {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("the act was not applied: {other:?}"),
+    }
+}
+
+fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
+    match answer {
+        CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
+        other => panic!("the act was not refused: {other:?}"),
+    }
+}
+
+fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
+    match answer {
+        CallAnswer::Held { held, receipt } => (held, receipt),
+        other => panic!("the act was not held: {other:?}"),
+    }
+}
+
+fn record_key(origin: &[u8]) -> RowKey {
+    RowKey::by_id(core_memory::shapes::TABLE_RECORD, core_memory::record_id(&MEMO, origin).0)
+}
+
+/// The Owner gives `holder` the powers at the world (Grant's rows: the vault has no root).
+fn give(gate: &mut Gate, call: &str, holder: Holder, powers: &[Name]) -> GrantId {
+    let g = Give {
+        holder,
+        role: None,
+        powers: powers.iter().cloned().collect(),
+        reach: Reach::At(world()),
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    done(gate.call(req(call, Name::new("grant.give"), args_frame(&g), None), at(20)));
+    let standing = gate.folded.grant.standing_of(&holder);
+    standing.last().map(|g| g.id).expect("the Grant stands in the folded state made again from rows")
+}
+
+fn receipts(gate: &Gate) -> Vec<Receipt> {
+    gate.store.snapshot().scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+}
+
+/// The arguments of `checkin.answer`, in the layout of part B's own (private) form.
+#[derive(Serialize, Deserialize)]
+struct AnswerArgs {
+    ask: AskId,
+    reply: Reply,
+    proof: ProofKind,
+    effect: Id,
+}
+
+/// The Owner answers the ask of a held act with a go for exactly its effect.
+fn approve(gate: &mut Gate, call: &str, held: &HeldId) {
+    let (row, _) = read_held(&gate.store.snapshot(), held).expect("the held act is a row");
+    let a = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
+    done(gate.call(req(call, Name::new("checkin.answer"), args_frame(&a), None), at(40)));
+}
+
+/// A due job of `notes`, fired by `tick`: the job's name is the verb `notes` declares under it.
+fn job(verb: Name) -> Origin {
+    Origin::Job { pack: NOTES, job: verb, work: id("work") }
+}
+
+// ---------------------------------------------------------------------------------------------
+// GA-1
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_1_an_applied_act_and_its_receipt_land_at_one_commit_number() {
+    let mut gate = bench();
+    let before = gate.seq();
+    let (_, receipt) = done(gate.call(req("put", core_memory_put(), put_record_frame("the first words", b"o1"), None), at(30)));
+    assert_eq!(gate.seq(), before + 1, "one commit");
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert_eq!(receipt.actor, Holder::person(ann()));
+    assert!(!receipt.under.is_empty(), "the receipt names the Grant the act ran under");
+    let snap = gate.store.snapshot();
+    let row = snap.get(&record_key(b"o1")).expect("the record landed");
+    assert_eq!(row.stamp.basis, receipt.id.0, "the row's basis is the receipt of the same commit");
+    assert_eq!(commit::read_receipt(&snap, &receipt.id), Some(receipt.clone()));
+    assert!(receipt.changed.contains(&record_key(b"o1")));
+}
+
+#[test]
+fn ga_1_a_refused_act_has_a_receipt_and_no_row_of_its_own() {
+    let mut gate = bench();
+    let before = gate.seq();
+    // A person without the power: the Owner acts for bob, who holds no Grant (the stricter of two).
+    let (refusal, receipt) = refused(gate.call(req("for bob", core_memory_put(), put_record_frame("words", b"o2"), Some(Holder::person(bob()))), at(30)));
+    assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "Grant's word");
+    let receipt = receipt.expect("a refusal leaves a receipt");
+    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Refused, Some(core_grant::words::MISSING_POWER)));
+    assert!(receipt.changed.is_empty(), "nothing the act asked for");
+    assert_eq!(gate.seq(), before + 1, "the receipt's commit alone");
+    assert!(gate.store.snapshot().get(&record_key(b"o2")).is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// GA-2
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_writes_nothing() {
+    let mut gate = bench();
+    let grant = give(&mut gate, "give bob", Holder::person(bob()), &[core_grant::powers::WORK]);
+    let t = at(50);
+    let flight = admit(&gate, req("for bob", core_memory_put(), put_record_frame("words", b"o3"), Some(Holder::person(bob()))), Origin::Host, t)
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+    let read = gate.read_state(t);
+    let judged = judge_flight(&gate, &read, &flight, true).expect("bob holds the power at the call");
+    // Between the judgement and the write, the Owner takes the Grant back.
+    done(gate.call(req("take back", Name::new("grant.take_back"), args_frame(&TakeBack { grant }), None), at(51)));
+    let out = run_body(&mut gate, &flight, &judged, t).expect("the body ran");
+    let (refusal, receipt) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), t));
+    assert_eq!(refusal.word, crate::words::POWER_ENDED);
+    assert!(refusal.why.contains(core_grant::words::MISSING_POWER.as_str()), "Grant's word in the reason: {}", refusal.why);
+    assert!(gate.store.snapshot().get(&record_key(b"o3")).is_none(), "nothing of the batch was written");
+    assert_eq!(receipt.expect("a receipt").end, ReceiptEnd::Refused);
+}
+
+// ---------------------------------------------------------------------------------------------
+// GA-3
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_3_the_same_request_gives_the_first_answer_another_is_refused_a_refusal_runs_again() {
+    let mut gate = bench();
+    // 1. The same id and the same request after "applied": the first answer, nothing written.
+    let call = req("once", core_memory_put(), put_record_frame("words", b"o4"), None);
+    let (first, r1) = done(gate.call(call.clone(), at(30)));
+    let seq = gate.seq();
+    let (again, r2) = done(gate.call(call.clone(), at(31)));
+    assert_eq!((again, r2.id), (first, r1.id), "the first answer and its receipt");
+    assert_eq!(gate.seq(), seq, "writes nothing");
+    // 2. The same id with another request: refused, nothing written.
+    let mut other = call.clone();
+    other.input = put_record_frame("other words", b"o5");
+    let (refusal, receipt) = refused(gate.call(other, at(32)));
+    assert_eq!((refusal.word, receipt), (crate::words::CALL_ID_REUSED, None));
+    assert_eq!(gate.seq(), seq);
+    // 3. A refusal is not kept: the same request runs again once the power is there.
+    let for_bob = req("for bob", core_memory_put(), put_record_frame("bob's words", b"o6"), Some(Holder::person(bob())));
+    assert_eq!(refused(gate.call(for_bob.clone(), at(33))).0.word, core_grant::words::MISSING_POWER);
+    give(&mut gate, "give bob", Holder::person(bob()), &[core_grant::powers::WORK]);
+    done(gate.call(for_bob, at(34)));
+    assert!(gate.store.snapshot().get(&record_key(b"o6")).is_some());
+}
+
+// ---------------------------------------------------------------------------------------------
+// GA-4, GA-8, GA-9: the held act
+// ---------------------------------------------------------------------------------------------
+
+/// The notes pack, under its own Grant, as a due job: an agent with no role, whose writes always ask.
+fn pack_gate() -> Gate {
+    let mut gate = bench();
+    give(&mut gate, "give notes", judge::pack_holder(&NOTES), &[NOTES_WRITE, NOTES_LIST]);
+    gate
+}
+
+#[test]
+fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
+    let mut gate = pack_gate();
+    let (held, receipt) = held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("by the job"), None), job(NOTES_WRITE), at(30)));
+    assert_eq!(receipt.end, ReceiptEnd::Held);
+    let snap = gate.store.snapshot();
+    let (row, _) = read_held(&snap, &held).expect("the held act is a row");
+    assert!(core_checkin::read_ask(&snap, row.ask).is_ok(), "its ask is a row of the same commit");
+    assert!(snap.get(&RowKey::new(NOTE, b"by the job".to_vec())).is_none(), "nothing of the act yet");
+    // Before an answer the act is not admitted.
+    assert_eq!(refused(resume_held(&mut gate, held, at(35))).0.word, core_checkin::words::NOT_A_GO);
+    approve(&mut gate, "approve", &held);
+    let (output, applied) = done(resume_held(&mut gate, held, at(50)));
+    assert_eq!((output, applied.end), (b"written".to_vec(), ReceiptEnd::Applied));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"by the job".to_vec())).is_some(), "the effect landed with the spend");
+    assert!(read_held(&snap, &held).is_none(), "the held row went in the same commit");
+    let (ask, _) = core_checkin::read_ask(&snap, row.ask).expect("the ask");
+    assert_eq!(ask.state, core_checkin::AskState::Spent);
+    // The second resume.
+    let (refusal, receipt) = refused(resume_held(&mut gate, held, at(51)));
+    assert_eq!((refusal.word, receipt), (crate::words::HELD_ACT_GONE, None));
+    // GA-3 for the host: the key of the call now gives the applied answer.
+    let (again, _) = done(run(&mut gate, req("job write", NOTES_WRITE, text_frame("by the job"), None), job(NOTES_WRITE), at(52)));
+    assert_eq!(again, b"written".to_vec());
+}
+
+#[test]
+fn ga_8_a_read_with_always_ask_in_force_does_not_wait() {
+    let mut gate = pack_gate();
+    // The pack has no role: the mode in force for it is "always ask" (Check-in: no default).
+    let (output, receipt) = done(run(&mut gate, req("job list", NOTES_LIST, ActInput::default().encode(), None), job(NOTES_LIST), at(30)));
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert_eq!(postcard::from_bytes::<u32>(&output).expect("a count"), 0);
+    // The same pack's write waits.
+    held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("x"), None), job(NOTES_WRITE), at(31)));
+}
+
+#[test]
+fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
+    let mut gate = pack_gate();
+    let (a, _) = held_of(run(&mut gate, req("job a", NOTES_WRITE, text_frame("a"), None), job(NOTES_WRITE), at(30)));
+    let (b, _) = held_of(run(&mut gate, req("job b", NOTES_WRITE, text_frame("b"), None), job(NOTES_WRITE), at(31)));
+    approve(&mut gate, "approve a", &a);
+    // B's held row made to name A's settled ask: Check-in refuses to spend it for B.
+    let snap = gate.store.snapshot();
+    let (row_a, _) = read_held(&snap, &a).expect("a");
+    let (mut row_b, version_b) = read_held(&snap, &b).expect("b");
+    row_b.ask = row_a.ask;
+    let key = held_key(&b);
+    let plan = CommitPlan {
+        header: ActHeader { call: CallId(id("tamper")), verb: NOTES_WRITE, actor: Holder::person(ann()), for_whom: Holder::person(ann()), place: world(), under: Vec::new(), origin: Origin::Host },
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch: Batch::new().expect(key.clone(), Expected::Version(version_b)).put(Draft::of(key, crate::kinds::KIND_HELD, world(), &row_b)),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_at(&mut gate, plan, at(41)).expect("the test rewrites B's held row");
+    assert_eq!(refused(resume_held(&mut gate, b, at(42))).0.word, core_checkin::words::OTHER_ACT);
+    // A spends its own answer, once.
+    done(resume_held(&mut gate, a, at(43)));
+    assert_eq!(refused(resume_held(&mut gate, b, at(44))).0.word, core_checkin::words::OTHER_ACT);
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"b".to_vec())).is_none(), "B never took effect");
+}
+
+#[test]
+fn a_dropped_held_act_leaves_a_receipt_its_row_gone_and_its_ask_closed() {
+    let mut gate = pack_gate();
+    let (held, _) = held_of(run(&mut gate, req("job drop", NOTES_WRITE, text_frame("d"), None), job(NOTES_WRITE), at(30)));
+    let (row, _) = read_held(&gate.store.snapshot(), &held).expect("held");
+    let receipt = drop_held(&mut gate, held, core_checkin::words::CLOSED, at(31)).expect("dropped");
+    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Dropped, Some(core_checkin::words::CLOSED)));
+    let snap = gate.store.snapshot();
+    assert!(read_held(&snap, &held).is_none());
+    assert!(core_checkin::read_ask(&snap, row.ask).expect("the ask").0.state.is_closed());
+    assert_eq!(drop_held(&mut gate, held, core_checkin::words::CLOSED, at(32)).expect_err("gone").word, crate::words::HELD_ACT_GONE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// GA-6
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ga_6_a_stale_batch_lands_nothing_and_its_refusals_receipt_does() {
+    let mut gate = bench();
+    let t = at(30);
+    let flight = admit(&gate, req("first", core_memory_put(), put_record_frame("first words", b"same"), None), Origin::Host, t)
+        .unwrap_or_else(|a| panic!("admitted: {a:?}"));
+    let read = gate.read_state(t);
+    let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
+    let out = run_body(&mut gate, &flight, &judged, t).expect("the body ran on the old state");
+    // Another act lands the same row first.
+    let (_, second) = done(gate.call(req("second", core_memory_put(), put_record_frame("second words", b"same"), None), at(31)));
+    let (refusal, receipt) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), t));
+    assert_eq!(refusal.word, crate::words::STALE);
+    let receipt = receipt.expect("the refusal's receipt, in a second commit");
+    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Refused, Some(crate::words::STALE)));
+    assert!(receipt.changed.is_empty());
+    let row = gate.store.snapshot().get(&record_key(b"same")).expect("the second act's record");
+    assert_eq!(row.stamp.basis, second.id.0, "nothing of the stale batch landed");
+    // A stale refusal is not kept: the caller may call again (and is refused again, now by the row itself).
+    assert!(commit::find_call(&gate.store.snapshot(), &flight.call).is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The body: a pack's own tables, a nested call, the core's search
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_packs_body_cannot_write_another_packs_table() {
+    let mut gate = bench();
+    let (refusal, receipt) = refused(gate.call(req("trespass", NOTES_TRESPASS, text_frame("t"), None), at(30)));
+    assert_eq!(refusal.word, crate::words::NOT_YOUR_TABLE);
+    assert!(receipt.is_some());
+    assert!(gate.store.snapshot().get(&RowKey::new(OTHER_THING, b"t".to_vec())).is_none());
+    // Its own table it may write.
+    done(gate.call(req("write", NOTES_WRITE, text_frame("mine"), None), at(31)));
+    assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"mine".to_vec())).is_some());
+}
+
+#[test]
+fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
+    let mut gate = bench();
+    // Without a Grant of its own the pack on the way cannot carry the inner act (A16).
+    let (refusal, _) = refused(gate.call(req("relay early", NOTES_RELAY, text_frame("r"), None), at(25)));
+    assert_eq!(refusal.word, core_grant::words::MISSING_POWER);
+    give(&mut gate, "give notes", judge::pack_holder(&NOTES), &[core_grant::powers::WORK]);
+    let call = req("relay", NOTES_RELAY, text_frame("r"), None);
+    let (output, outer) = done(gate.call(call.clone(), at(30)));
+    assert_eq!(outer.end, ReceiptEnd::Applied);
+    let inner: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.outer == Some(call.call)).collect();
+    assert_eq!(inner.len(), 1, "the inner act's own receipt names the outer act");
+    assert_eq!(inner[0].verb, core_memory_put());
+    assert_eq!(inner[0].actor, Holder::person(ann()), "the first caller acts");
+    assert_ne!(inner[0].id, outer.id);
+    assert_eq!(postcard::from_bytes::<RowKey>(&output).expect("the inner answer reached the body"), record_key(b"relay"));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&record_key(b"relay")).is_some() && snap.get(&RowKey::new(NOTE, b"relayed".to_vec())).is_some());
+}
+
+#[test]
+fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_call() {
+    let mut gate = bench();
+    done(gate.call(req("put", core_memory_put(), put_record_frame("the heron flew over the marsh", b"heron"), None), at(30)));
+    let query = SearchQuery { words: Some("heron".into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let (output, receipt) = done(gate.call(req("search", Name::new("memory.search"), args_frame(&query), None), at(31)));
+    let hits: Vec<SearchHit> = postcard::from_bytes(&output).expect("hits");
+    assert_eq!(hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![record_key(b"heron")]);
+    assert!(receipt.changed.iter().all(|k| k.table.is_under(&Name::new("gate"))), "a read changes nothing but the key of its call");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The verbs that need the Gate's hands
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_verbs_that_need_the_gates_hands_are_routed() {
+    let gate = bench();
+    // Part B's fifteen, People's way back in, part A's two listings (join A), and the invitee's
+    // own accept (A2).
+    assert_eq!(hands::ROUTES.len(), 19);
+    let names: BTreeSet<&Name> = hands::ROUTES.iter().map(|r| &r.verb).collect();
+    assert_eq!(names.len(), 19, "each once");
+    for r in hands::ROUTES {
+        let row = gate.verbs.get(&r.verb).unwrap_or_else(|| panic!("{} is a declared core verb", r.verb));
+        assert!(matches!(row.body, VerbBody::Core(_)), "{} has a core body", r.verb);
+    }
+    // With no root, too, the invite is the Gate's step: an invitation by a link needs the secret
+    // only the Gate draws (a first-pass invitation runs its body as it is there).
+    assert!(hands::route_of(&Name::new("people.invite"), false).is_some());
+    assert!(hands::route_of(&Name::new("people.accept"), false).is_none());
+    assert!(hands::route_of(&Name::new("people.accept_invite"), false).is_some());
+}
+
+#[test]
+fn a_verb_that_needs_the_keystore_runs_with_the_gates_keystore_and_no_row_holds_the_value() {
+    use crate::core_body::part_b::secret::{PutArgs, PutDone};
+    let mut gate = bench();
+    let binding = core_secret::broker::Binding {
+        account: id("account"),
+        destination: core_secret::broker::Destination { host: "api.example.com".into(), subdomains: false },
+        purpose: Name::new("secret.use"),
+    };
+    let value = b"sk-trialfake-start-c-0001".to_vec();
+    let a = PutArgs { bindings: vec![binding], placement: core_secret::broker::Placement::BearerHeader, paid: false, value: value.clone() };
+    let (output, receipt) = done(gate.call(req("put a secret", Name::new("secret.put"), args_frame(&a), None), at(30)));
+    let put: PutDone = postcard::from_bytes(&output).expect("the put's answer");
+    assert!(put.handle.starts_with("[secret:"));
+    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert!(gate.keystore.is_saved());
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::by_id(core_secret::custody::TABLE_CUSTODY, put.secret.0)).is_some(), "the custody record landed");
+    // The kept answer is the handle; the value is in no row (the input is not kept, only its digest).
+    for (_, row) in snap.raw_rows() {
+        assert!(!row.body.windows(value.len()).any(|w| w == value.as_slice()), "a row of {} holds the value", row.kind);
+    }
+}
+
+#[test]
+fn the_words_of_this_module_are_declared_under_the_gate() {
+    let w = words::words();
+    assert_eq!(w.iter().collect::<BTreeSet<_>>().len(), w.len());
+    assert!(w.iter().all(|x| x.is_under(&Name::new("gate"))));
+    let _ = PlaceFrom::Call;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A rooted vault (start A): the drafts of a core verb, signed with the acting key
+// ---------------------------------------------------------------------------------------------
+
+/// The vault of start A: the first commit's rows, then the rooting commit folded through the
+/// fold step (the first act by the owner's key; on its chain the admission of the first person,
+/// the first Grants, the owner key's enrolment, the recovery root, this machine's profile), as
+/// NOTES-G4 says `open` must build it. The owner's key is the key this machine signs with.
+fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
+    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+    let core_verbs = crate::core_body::all();
+    let decls: Vec<VerbDecl> = core_verbs.iter().map(|v| v.decl.clone()).collect();
+    let core = merged_core(&decls);
+    let tables = core_pack::put_together(&core, &[]).expect("the core alone");
+    let (store, mut w) = Store::open_in_memory();
+    w.set_kinds(&tables.kinds).expect("kinds");
+    let copy = CopyState { storage: id("copy"), joined: true };
+    apply(&mut w, Batch::new().put(core_store::storage_id_draft(copy.storage, world())));
+    apply(&mut w, core_pack::first_commit(&core, world()).expect("the core's catalogue row"));
+    apply(&mut w, core_setting::first_commit(&tables.keys));
+    apply(&mut w, first_person(ann(), PersonKind::Human, "ann", world()));
+
+    let mut ks = core_secret::Keystore::in_memory();
+    let owner = ks.generate();
+    let recovery = ks.generate();
+    let machine_key = ks.generate();
+    let owner_pub = ks.public(&owner).expect("the owner's key");
+    let recovery_pub = ks.public(&recovery).expect("the recovery root");
+    let body = core_vault::start::first_act_body(owner_pub, [3; 32], core_vault::RootedBy::OwnerKey, Moment(1));
+    let first_act = SignedAct::sign(body, &ks, &owner).expect("the first act");
+    let vault = core_vault::vault_id_of(&first_act);
+    let rows = part_from_rows(&store.snapshot());
+    let admit = core_people::person::rooting_admissions(&rows).remove(0);
+    let enrol = core_people::keys::enrol_key(&rows, ann(), owner_pub, KeyClass::Device, None).expect("enrol");
+    let possession = ks
+        .sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(Some(vault), ann(), recovery_pub, KeyClass::RecoveryRoot))
+        .expect("the root signs its possession");
+    let root = core_people::keys::set_recovery_root(&rows, ann(), recovery_pub, Some(possession)).expect("recovery root");
+    let profile = core_machine::pairing::first_machine_draft(&ks, &machine_key, vault, ann(), core_machine::MachineClass::Yours)
+        .expect("the machine's profile");
+    let grants = core_grant::fold::payload(&core_grant::fold::FirstGrants { first_person: ann(), defaults: Vec::new(), build_table: [9; 32] });
+    // After the rooting, the Owner admits a second person.
+    let bob_in = core_people::acts::Admitted { person: bob(), kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+    let drafts = vec![
+        (admit.kind, admit.payload),
+        (core_grant::fold::act_kinds::FIRST_GRANTS, grants),
+        (enrol.kind, enrol.payload),
+        (root.kind, root.payload),
+        (profile.kind, profile.payload),
+        (core_people::acts::KIND_PERSON_ADMITTED, encode(&bob_in)),
+    ];
+    let mut acts = vec![first_act];
+    for (n, (kind, payload)) in drafts.into_iter().enumerate() {
+        let parent = acts.last().expect("the first act").id();
+        let body = core_vault::ActBody { vault: Some(vault), kind, payload, signer: owner_pub, seq: n as u64 + 2, parents: vec![parent], at: Moment(2) };
+        acts.push(SignedAct::sign(body, &ks, &owner).expect("signed"));
+    }
+    let empty = crate::types::ReadState {
+        snapshot: store.snapshot(),
+        folded: Folded::empty(),
+        tables: Arc::new(tables.clone()),
+        verbs: Arc::new(crate::verbs::VerbTable::default()),
+        copy,
+        machine: id("machine"),
+        times: at(5),
+    };
+    let base = Folded::from_rows(&empty.snapshot, &FoldContext::of(&empty)).expect("rows before the rooting");
+    let read = crate::types::ReadState { folded: base, ..empty };
+    let steps = crate::fold::fold_run(&read, &acts).expect("the rooting folds");
+    assert!(steps.iter().all(|s| s.outcome == crate::fold::FoldOutcome::Counted), "the rooting counts whole");
+    apply(&mut w, steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch)));
+
+    let verbs = build_verb_table(&tables, &core_verbs, &[], &store.snapshot()).expect("the table of verbs");
+    let snapshot = store.snapshot();
+    let cx = FoldContext { tables: &tables, times: at(10), machine: id("machine"), copy: &copy };
+    let folded = Folded::at_open(&snapshot, &cx).expect("a rooted vault folds from its log");
+    assert!(folded.rooted);
+    let mut gate = Gate::from_parts(store, w, ks, folded, Arc::new(tables), Arc::new(verbs), id("machine"), copy, Ports::default());
+    gate.signing_key = Some(owner);
+    (gate, owner)
+}
+
+fn by_key(gate: &Gate, key: &core_secret::KeyHandle, call: &str, verb: Name, input: Vec<u8>, t: Times) -> CallReq {
+    let call = CallId::of(&[call.as_bytes()]);
+    let message = gate.challenge_for(call, t).message();
+    let presented = Presented::Key {
+        key: gate.keystore.public(key).expect("a key of the bench"),
+        signature: gate.keystore.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("it signs"),
+    };
+    CallReq { call, verb, input, presented, for_whom: None, place: world() }
+}
+
+#[test]
+fn a_core_verbs_draft_is_signed_with_the_acting_key_and_folded_in_the_acts_one_commit() {
+    let (mut gate, owner) = rooted_bench();
+    let t = at(200);
+    let g = Give {
+        holder: Holder::person(bob()),
+        role: None,
+        powers: [core_grant::powers::WORK].into_iter().collect(),
+        reach: Reach::At(world()),
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    assert!(gate.folded.people.is_in(&bob()), "bob was admitted by a signed act");
+    let before = gate.folded.grant.standing_of(&Holder::person(bob())).len();
+    let call = by_key(&gate, &owner, "give, rooted", Name::new("grant.give"), args_frame(&g), t);
+    let (_, receipt) = done(gate.call(call, t));
+    assert_eq!(receipt.acts.len(), 1, "one signed act appended in the act's commit");
+    let snap = gate.store.snapshot();
+    let act = core_vault::log::act(&snap, &receipt.acts[0]).expect("in the log");
+    assert_eq!(act.body.signer, gate.keystore.public(&owner).expect("the owner's key"));
+    assert_eq!(act.body.kind, core_grant::fold::act_kinds::GIVE);
+    assert_eq!(core_vault::log::verdict(&snap, &act.id()), Some(core_vault::log::Verdict::Counted));
+    assert_eq!(gate.folded.grant.standing_of(&Holder::person(bob())).len(), before + 1, "the fold moved with the commit");
+    // With no key for the actor here, the draft cannot be signed.
+    gate.signing_key = None;
+    let call = by_key(&gate, &owner, "give again", Name::new("grant.give"), args_frame(&g), at(201));
+    assert_eq!(refused(gate.call(call, at(201))).0.word, crate::words::NO_KEY_HERE);
+}
+
+#[test]
+fn a_hook_before_the_verb_may_skip_it_or_rewrite_its_arguments_which_are_then_judged_again() {
+    let mut gate = bench();
+    let (refusal, receipt) = refused(gate.call(req("skip", NOTES_WRITE, text_frame("skip me"), None), at(30)));
+    assert_eq!(refusal.word, words::SKIPPED_BY_HOOK);
+    assert!(receipt.is_some());
+    assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"skip me".to_vec())).is_none());
+    done(gate.call(req("rewrite", NOTES_WRITE, text_frame("rewrite me"), None), at(31)));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"rewritten".to_vec())).is_some(), "the body ran with the rewritten arguments");
+    assert!(snap.get(&RowKey::new(NOTE, b"rewrite me".to_vec())).is_none());
+}

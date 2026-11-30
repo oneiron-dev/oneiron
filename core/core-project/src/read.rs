@@ -1,0 +1,166 @@
+//! Reads of Project's rows. A body is handed a view already narrowed by the Gate.
+//!
+//! The state in force is kept as a row of this machine (`project.in_force`), written by the moves
+//! of [`crate::moves`] in the commit of every revision they put. A read checks that row against
+//! the revisions the view holds: when one arrived that was not folded, the row is stale and the
+//! project serves no authority until the Gate runs [`crate::moves::refresh`] ("A machine that is
+//! behind shows an older roster and decides nothing from it", step 3 1.10).
+
+use crate::fold::InForce;
+use crate::graph::{Link, Links, chain_from_links};
+use crate::revision::{RevisionId, SignedRevision, Slice, folded_digest};
+use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
+use core_fingerprint::Id;
+use core_people::PersonId;
+use core_register::Refusal;
+use core_scope::{Member, ParentChain, Roster, Window};
+use core_store::{RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The key of one revision: the project's id, then the revision's, so one project's history is one
+/// prefix of the table.
+pub fn revision_key(project: ProjectId, revision: RevisionId) -> RowKey {
+    let mut key = project.0.to_stored().to_vec();
+    key.extend_from_slice(&revision.0.to_stored());
+    RowKey::new(TABLE_REVISION, key)
+}
+
+pub fn in_force_key(project: ProjectId) -> RowKey {
+    RowKey::by_id(TABLE_IN_FORCE, project.0)
+}
+
+pub(crate) fn root_key() -> RowKey {
+    RowKey::new(TABLE_ROOT, b"root".to_vec())
+}
+
+/// Every revision of `project` this view holds and can read.
+pub fn history(view: &dyn View, project: ProjectId) -> Vec<SignedRevision> {
+    view.scan(&TABLE_REVISION, &project.0.to_stored()).into_iter().filter_map(|(_, row)| row.read::<SignedRevision>()).collect()
+}
+
+/// The ids of every revision row of `project` in the view, readable or not.
+pub fn held_ids(view: &dyn View, project: ProjectId) -> BTreeSet<RevisionId> {
+    view.scan(&TABLE_REVISION, &project.0.to_stored())
+        .into_iter()
+        .filter_map(|(key, _)| key.get(33..).and_then(Id::from_stored).map(RevisionId))
+        .collect()
+}
+
+pub fn read_revision(view: &dyn View, project: ProjectId, revision: RevisionId) -> Option<SignedRevision> {
+    view.get(&revision_key(project, revision))?.read()
+}
+
+/// The state in force, if this machine's row of it folded every revision the view holds.
+// TRIAL[project-13]: the fold needs People's key bindings, which no row holds (they are People's folded part), so `read_seats(view, id)` reads a row the Gate keeps folded; a stale row serves nothing.
+pub fn read_in_force(view: &dyn View, project: ProjectId) -> Option<InForce> {
+    let row: InForce = view.get(&in_force_key(project))?.read()?;
+    (row.project == project && row.folded == folded_digest(&held_ids(view, project))).then_some(row)
+}
+
+/// The seats in force: the revision in force, or the meet of an unsettled tie.
+// OPEN[S3-Q2]: under A the tasks pack reads "the project's lead" for any task of the project from here; under B or C nothing here changes.
+pub fn read_seats(view: &dyn View, project: &ProjectId) -> Option<Seats> {
+    read_in_force(view, *project).map(|f| f.seats)
+}
+
+/// The roster of the project's home room, as Scope's value: "A project has one home room whose
+/// people are the project's" (DESIGN.md 3.3; step 2, 3.12). Each person once, with the highest of
+/// their seats as the role.
+// TRIAL[project-8]: who of the seats sits in the home room, and from when, is not said; built as lead, board and members, each with the full history.
+pub fn roster(view: &dyn View, project: ProjectId) -> Option<Roster> {
+    let f = read_in_force(view, project)?;
+    let mut seated: BTreeMap<PersonId, core_register::Name> = BTreeMap::new();
+    for m in &f.seats.members {
+        seated.insert(*m, roles::MEMBER);
+    }
+    for b in &f.seats.board {
+        seated.insert(*b, roles::BOARD);
+    }
+    if let Some(l) = f.seats.lead {
+        seated.insert(l, roles::LEAD);
+    }
+    let members = seated.into_iter().map(|(who, role)| Member { who: who.0, window: Window::ALWAYS, role: Some(role) }).collect();
+    Some(Roster { of: f.home_room, members })
+}
+
+/// The links of every project whose state in force this view can read.
+pub fn links(view: &dyn View) -> Links {
+    view.scan(&TABLE_IN_FORCE, b"")
+        .into_iter()
+        .filter_map(|(key, _)| Id::from_stored(&key).map(ProjectId))
+        .filter_map(|p| read_in_force(view, p).map(|f| (p, Link { place: f.place, parents: f.seats.parents })))
+        .collect()
+}
+
+/// The chain of parents of `project` (Scope's value, handed to Setting and Grant): every ancestor
+/// once with its distance. Refused for a cycle and for a parent this machine cannot read.
+pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, Refusal> {
+    chain_from_links(project, &links(view))
+}
+
+/// The ancestors of `project`, nearest first, by id (the project itself not among them).
+fn ancestors(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
+    let links = links(view);
+    let mut seen = BTreeSet::new();
+    let mut walk = links.get(&project).map(|l| l.parents.clone()).unwrap_or_default();
+    let mut out = Vec::new();
+    while let Some(p) = walk.pop() {
+        if p == project || !seen.insert(p) {
+            continue;
+        }
+        out.push(p);
+        if let Some(l) = links.get(&p) {
+            walk.extend(l.parents.iter().copied());
+        }
+    }
+    out
+}
+
+/// For each of `parents`: who is seated on a child's board through it: its lead and board, and
+/// those of every project above it. The Owners sit on every board through the root, whose board
+/// they are (ARCH-0067 `#agents`).
+// TRIAL[project-9]: "each parent leader sits on its board" and "the Owners sit on every board through the root" are read together as: the lead and the board of every ancestor rank Board below it.
+pub fn through_parent(view: &dyn View, parents: impl IntoIterator<Item = ProjectId>) -> BTreeMap<ProjectId, BTreeSet<PersonId>> {
+    let mut out = BTreeMap::new();
+    for p in parents {
+        let mut set = BTreeSet::new();
+        for a in std::iter::once(p).chain(ancestors(view, p)) {
+            if let Some(f) = read_in_force(view, a) {
+                set.extend(f.seats.board.iter().copied());
+                set.extend(f.seats.lead);
+            }
+        }
+        out.insert(p, set);
+    }
+    out
+}
+
+/// The slice of authority a project's seats hold now: its own, met with each parent's as each
+/// stands in force. "A parent's narrowing can remove the child's authority. It never widens the
+/// child" (ARCH-0067 `#project-history-built`, "Parents"). `None` when the project, a parent or the
+/// chain cannot be read: then it serves no authority.
+pub fn effective_slice(view: &dyn View, project: ProjectId) -> Option<Slice> {
+    let links = links(view);
+    let chain = chain_from_links(project, &links).ok()?;
+    let mut slice = read_in_force(view, project)?.slice;
+    for a in ancestors(view, project) {
+        slice = slice.meet(&read_in_force(view, a)?.slice, &chain);
+    }
+    Some(slice)
+}
+
+/// The root project: the vault itself (PJ-6).
+pub fn root_project(view: &dyn View) -> Option<ProjectId> {
+    view.get(&root_key())?.read()
+}
+
+/// Every project below `project`, for the Gate to fold again after a change of `project`'s seats
+/// (the board seated through a parent comes from the parent's state in force).
+pub fn descendants(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
+    let links = links(view);
+    links.keys().filter(|p| **p != project && ancestors(view, **p).contains(&project)).copied().collect()
+}
+
+pub(crate) fn unknown_project() -> Refusal {
+    Refusal::new(words::UNKNOWN_PROJECT, "no state in force of this project on this machine")
+}

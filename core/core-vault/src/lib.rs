@@ -1,0 +1,253 @@
+//! Notion 6: **Vault** (DESIGN.md 3.1; step 2, 5.1 row 6, seam 3 and 4.5; step 3, 1.4).
+//!
+//! The one decision it hides: what roots a vault, and how every signed act hangs from that root.
+//!
+//! After step 2 the Vault holds the FRAME of the authority log: the form of a signed act, the
+//! order of the fold, the container of a checkpoint. It does not hold the rules of the kinds of
+//! signed act: each notion keeps the rule of its own kinds, and the Gate folds (seam 3). The
+//! question "is this an owner's proof" is Grant's with People, not the Vault's.
+//!
+//! FIXED SURFACE (other crates are built against it; extend, do not break): [`ActId`],
+//! [`VaultId`], [`ActBody`], [`SignedAct`] with `sign`, `id`, `verify`, `read`; [`vault_id_of`];
+//! [`PURPOSE_ACT_SIGNATURE`].
+//!
+//! The convention for every notion that keeps a rule of its own kinds of signed act:
+//! `pub const ACT_KINDS: &[Name]`, a type `<Notion>Part` (its part of the folded state) and
+//! `pub fn fold_act(part: &mut <Notion>Part, act: &SignedAct, <values handed down>) ->
+//! Result<(), Refusal>`. The Gate calls it in the frame's order; a rule takes values, never a
+//! handle (step 2, 4.1 rule 2).
+//!
+//! The modules:
+//! - [`log`]: the log as rows (the signed acts, the heads, each signer's last number, the acts
+//!   held aside, the verdicts) and the frame's checks, as moves that answer with a batch;
+//! - [`order`]: the order of the fold and the ancestry of the log;
+//! - [`part`]: Vault's own kinds ([`ACT_KINDS`]), [`VaultPart`], [`fold_frame`], [`fold_act`];
+//! - [`start`]: Vault's share of the three starts (step 2, 4.5);
+//! - [`checkpoint`]: the container of a checkpoint and the checks of a joining machine;
+//! - [`end`]: the whole vault deleted or erased;
+//! - [`life`]: step 3's table 1.4 as `Life` statics, and [`INVARIANTS`].
+
+pub mod checkpoint;
+pub mod end;
+pub mod life;
+pub mod log;
+pub mod order;
+pub mod part;
+pub mod start;
+
+pub use life::INVARIANTS;
+pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
+pub use order::{Ancestry, Order, fold_order, refold_from};
+pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, fold_act, fold_frame};
+
+use core_fingerprint::Purpose;
+use core_register::Name;
+use core_scope::Moment;
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+
+core_fingerprint::typed_id!(
+    /// The id of one signed act: the fingerprint of its canonical bytes.
+    pub ActId, "vault.signed_act"
+);
+core_fingerprint::typed_id!(
+    /// The id of a vault: the fingerprint of its first signed act (identity hub `#vault-id`).
+    pub VaultId, "vault.id"
+);
+
+/// The purpose under which a signed act is signed.
+pub const PURPOSE_ACT_SIGNATURE: Purpose = Purpose::new("vault.act_signature");
+
+/// What is signed in a signed act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActBody {
+    /// The vault this act belongs to. `None` only in the first signed act, whose fingerprint IS
+    /// the vault's id.
+    pub vault: Option<VaultId>,
+    /// The kind of act: a registered name, declared by the notion the kind is about.
+    pub kind: Name,
+    /// The payload, in the form its kind declares. The frame does not read it.
+    pub payload: Vec<u8>,
+    /// The key that signs.
+    pub signer: PublicKey,
+    /// This signer's sequence number: 1 for its first act, then one more each time.
+    pub seq: u64,
+    /// The acts this one was written after (the heads the signer had seen).
+    pub parents: Vec<ActId>,
+    /// The authority clock at signing.
+    pub at: Moment,
+}
+
+impl ActBody {
+    fn canonical(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).expect("an act body encodes")
+    }
+}
+
+/// One signed act of the vault's authority log, in the frame every kind shares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedAct {
+    pub body: ActBody,
+    pub signature: Signature,
+}
+
+impl SignedAct {
+    /// Signs a body with a key the keystore holds. `None` when the key is not there, or is not
+    /// the body's signer.
+    pub fn sign(body: ActBody, keystore: &Keystore, key: &KeyHandle) -> Option<SignedAct> {
+        if keystore.public(key)? != body.signer {
+            return None;
+        }
+        let signature = keystore.sign(key, PURPOSE_ACT_SIGNATURE, &body.canonical())?;
+        Some(SignedAct { body, signature })
+    }
+
+    /// The act's id: the same on every machine.
+    pub fn id(&self) -> ActId {
+        let sig = postcard::to_allocvec(&self.signature).expect("a signature encodes");
+        ActId::of(&[&self.body.canonical(), &sig])
+    }
+
+    /// True when the signature is the signer's over this body. Says nothing about standing.
+    pub fn verify(&self) -> bool {
+        core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+    }
+
+    /// Reads the payload as a value of the kind's declared form.
+    pub fn read<T: for<'a> Deserialize<'a>>(&self) -> Option<T> {
+        postcard::from_bytes(&self.body.payload).ok()
+    }
+}
+
+/// The id of the vault that `first` roots: the fingerprint of the first signed act.
+pub fn vault_id_of(first: &SignedAct) -> VaultId {
+    VaultId::of(&[&first.id().0.to_stored()])
+}
+
+/// The words a refusal of the Vault can end in.
+pub mod words {
+    use core_register::Name;
+    pub const BAD_SIGNATURE: Name = Name::new("vault.bad_signature");
+    pub const PARENTS_NOT_CANONICAL: Name = Name::new("vault.parents_not_canonical");
+    pub const VAULT_MISSING: Name = Name::new("vault.vault_missing");
+    pub const WRONG_VAULT: Name = Name::new("vault.wrong_vault");
+    pub const FIRST_ACT_MALFORMED: Name = Name::new("vault.first_act_malformed");
+    pub const SECOND_FIRST_ACT: Name = Name::new("vault.second_first_act");
+    pub const FIRST_ACT_NOT_PINNED: Name = Name::new("vault.first_act_not_pinned");
+    pub const NOT_ROOTED: Name = Name::new("vault.not_rooted");
+    pub const NO_PARENTS: Name = Name::new("vault.no_parents");
+    pub const SEQUENCE_REUSED: Name = Name::new("vault.sequence_reused");
+    pub const SEQUENCE_GAP: Name = Name::new("vault.sequence_gap");
+    pub const SEQUENCE_OFF_CHAIN: Name = Name::new("vault.sequence_off_chain");
+    pub const ALREADY_IN_LOG: Name = Name::new("vault.already_in_log");
+    pub const KEY_NOT_HERE: Name = Name::new("vault.key_not_here");
+    pub const PAYLOAD_UNREADABLE: Name = Name::new("vault.payload_unreadable");
+    pub const NOT_VAULT_KIND: Name = Name::new("vault.not_vault_kind");
+    pub const NOT_THE_ROOT: Name = Name::new("vault.not_the_root");
+    pub const NOT_ON_ROOT_CHAIN: Name = Name::new("vault.not_on_root_chain");
+    pub const NOT_THE_ANCHOR: Name = Name::new("vault.not_the_anchor");
+    pub const APPOINTMENT_NOT_HERE: Name = Name::new("vault.appointment_not_here");
+    pub const JOIN_MALFORMED: Name = Name::new("vault.join_malformed");
+    pub const CHECKPOINT_NOT_PINNED: Name = Name::new("vault.checkpoint_not_pinned");
+    pub const CHECKPOINT_CONTENT: Name = Name::new("vault.checkpoint_content");
+    pub const CHECKPOINT_QUORUM: Name = Name::new("vault.checkpoint_quorum");
+    pub const NO_END_ASKED: Name = Name::new("vault.no_end_asked");
+    pub const WAIT_NOT_OVER: Name = Name::new("vault.wait_not_over");
+}
+
+/// Every word a refusal of the Vault can end in.
+pub fn words() -> Vec<Name> {
+    use words::*;
+    vec![
+        BAD_SIGNATURE, PARENTS_NOT_CANONICAL, VAULT_MISSING, WRONG_VAULT, FIRST_ACT_MALFORMED, SECOND_FIRST_ACT,
+        FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
+        KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
+        APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
+        NO_END_ASKED, WAIT_NOT_OVER,
+    ]
+}
+
+/// Every purpose Vault declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+pub fn purposes() -> Vec<Purpose> {
+    vec![
+        ActId::PURPOSE,
+        VaultId::PURPOSE,
+        PURPOSE_ACT_SIGNATURE,
+        log::PURPOSE_LOG_PLACE,
+        checkpoint::CheckpointId::PURPOSE,
+        checkpoint::PURPOSE_CHECKPOINT_ATTESTATION,
+        checkpoint::PURPOSE_CHECKPOINT_COVERED,
+        checkpoint::PURPOSE_CHECKPOINT_IMAGE,
+    ]
+}
+
+/// Vault's kinds of row, with how each travels and what a restore does with it.
+pub fn kinds() -> Vec<core_store::KindDecl> {
+    use core_store::{KindDecl, OverLive, Shape};
+    let derived = |kind: Name, table: Name, reason: &str| {
+        let mut k = KindDecl::new(kind, table, Shape::Table).stays_on_one_machine(reason);
+        k.over_live = OverLive::NotImaged;
+        k
+    };
+    // VA-8: a restore never rolls back who may do what; the live log stands, and an act the image
+    // holds and the live log lacks comes in through `log::append`, never as a raw row.
+    // TRIAL[vault-12]: `OverLive` has no "union" for an append-only log; `Live` is the nearest.
+    let mut act = KindDecl::new(log::KIND_SIGNED_ACT, log::TABLE_ACT, Shape::Record);
+    act.over_live = OverLive::Live;
+    let mut end = KindDecl::new(end::KIND_END, end::TABLE_END, Shape::Table);
+    end.over_live = OverLive::Live;
+    vec![
+        act,
+        derived(log::KIND_HEAD, log::TABLE_HEAD, "this machine's heads, made again from the acts it holds"),
+        derived(log::KIND_SIGNER_SEQ, log::TABLE_SIGNER_SEQ, "made again from the acts this machine holds"),
+        derived(log::KIND_IDENTITY, log::TABLE_IDENTITY, "made again from the first act, or from the pin of this machine's pairing"),
+        derived(log::KIND_HELD_ASIDE, log::TABLE_HELD, "an act held aside is not in the log; the machine that sent it sends it again"),
+        derived(log::KIND_HELD_WAIT, log::TABLE_HELD_WAIT, "an index of the acts held aside here"),
+        derived(log::KIND_VERDICT, log::TABLE_VERDICT, "each machine folds for itself; a peer's verdict is never believed"),
+        end,
+    ]
+}
+
+#[cfg(test)]
+mod tests_frame;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KIND: Name = Name::new("vault.test");
+
+    fn body(ks: &Keystore, h: &KeyHandle) -> ActBody {
+        ActBody {
+            vault: None,
+            kind: KIND,
+            payload: postcard::to_allocvec(&7u32).unwrap(),
+            signer: ks.public(h).unwrap(),
+            seq: 1,
+            parents: vec![],
+            at: Moment(5),
+        }
+    }
+
+    #[test]
+    fn a_signed_act_verifies_and_a_changed_one_does_not() {
+        let mut ks = Keystore::in_memory();
+        let h = ks.generate();
+        let act = SignedAct::sign(body(&ks, &h), &ks, &h).unwrap();
+        assert!(act.verify());
+        assert_eq!(act.read::<u32>(), Some(7));
+        let mut forged = act.clone();
+        forged.body.seq = 2;
+        assert!(!forged.verify());
+        assert_ne!(forged.id(), act.id());
+        assert_eq!(vault_id_of(&act), vault_id_of(&act.clone()));
+    }
+
+    #[test]
+    fn a_key_signs_only_as_itself() {
+        let mut ks = Keystore::in_memory();
+        let h = ks.generate();
+        let other = ks.generate();
+        assert!(SignedAct::sign(body(&ks, &h), &ks, &other).is_none());
+    }
+}

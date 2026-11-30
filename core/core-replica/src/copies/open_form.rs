@@ -1,0 +1,184 @@
+//! The open form of the vault archive: JSON lines, one file per kind, read by any tool
+//! (step 2, 3.2: "open, one file per kind"; DESIGN.md 4.2: each kind's "open form for export").
+//!
+//! A row's body is stored as postcard bytes of its notion's own type, and postcard does not say
+//! what its bytes are. So Replica cannot write any body in an open form by itself: the form of
+//! each kind is handed down as [`OpenForms`], from the notions and packs that declared the kinds.
+//! Every line also carries the stored bytes as hex, so that a machine with other packs carries a
+//! row it cannot read and brings it back byte for byte.
+// TRIAL[replica-copies-3]: Replica cannot render any body in an open form; the forms are handed in, and the bytes travel beside them as hex.
+
+use core_fingerprint::Id;
+use core_register::{Name, Refusal};
+use core_scope::Place;
+use core_secret::{PublicKey, Signature};
+use core_store::{BlobHash, Stamp};
+use serde::{Deserialize, Serialize};
+
+/// The open forms of the kinds this machine can read, handed down like the other tables of
+/// declarations. A pure reading: it starts nothing and writes nothing.
+pub trait OpenForms {
+    /// The body as JSON text in the kind's open form; `None` when this machine cannot read it.
+    fn open_form(&self, kind: &Name, body: &[u8]) -> Option<String>;
+}
+
+/// No open form for any kind: every body goes out as hex with a note.
+pub struct NoOpenForms;
+
+impl OpenForms for NoOpenForms {
+    fn open_form(&self, _kind: &Name, _body: &[u8]) -> Option<String> {
+        None
+    }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+pub(crate) fn id_hex(id: &Id) -> String {
+    id.to_hex()
+}
+
+pub(crate) fn id_unhex(text: &str) -> Option<Id> {
+    Id::from_stored(&unhex(text)?)
+}
+
+/// The note on a line whose body this machine could not read.
+pub const NOTE_BODY_NOT_READ: &str = "the body is given as hex: this machine has no open form for this kind";
+
+/// One row, one line of a kind's file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RowLine {
+    pub table: Name,
+    /// The row's key inside its table, hex.
+    pub key: String,
+    pub kind: Name,
+    pub place: Place,
+    pub stamp: Stamp,
+    /// The body in the kind's open form, when this machine could read it.
+    pub body: Option<serde_json::Value>,
+    /// The stored bytes of the body, hex: what a machine brings back.
+    pub bytes: String,
+    pub note: Option<String>,
+}
+
+/// One signed act, one line of the authority log's file, in the frame's fold order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ActLine {
+    pub id: String,
+    pub kind: Name,
+    /// The id of the signer's key.
+    pub signer: String,
+    pub seq: u64,
+    pub parents: Vec<String>,
+    pub at: u64,
+    /// The whole signed act in the frame's bytes, hex.
+    pub act: String,
+}
+
+/// One of the owner's secrets in his own export (taken from the Gate as a value).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SecretLine {
+    pub secret: String,
+    pub label: String,
+    pub value: String,
+}
+
+/// What an archive lacks, said in its manifest ("a list of anything missing", DESIGN.md "What a
+/// bare node can do", item 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Missing {
+    /// Rows of a kind no declaration on this machine names: their bodies are hex only, and a
+    /// machine that takes the archive in does not know what they do.
+    KindNotDeclared { kind: Name, rows: u64 },
+    /// Large bytes a row uses that this machine does not hold.
+    AttachedFileNotHere { hash: String },
+    /// A secret of the owner that could not be opened here for the export.
+    SecretNotOpened { secret: String },
+    /// A signed act held aside here: its parents never arrived.
+    ActHeldAside { act: String, waits_for: Vec<String> },
+    /// The copy the archive was taken from was not proved full.
+    NotProvedFull { why: String },
+}
+
+/// One file of the archive, as the manifest lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileEntry {
+    pub name: String,
+    /// The plain BLAKE3 hash of the file (`core_fingerprint::file_hash`), hex: any tool repeats it.
+    pub hash: String,
+    pub bytes: u64,
+}
+
+/// One kind's file, as the manifest lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KindEntry {
+    pub kind: Name,
+    pub file: String,
+    pub rows: u64,
+    /// True when a declaration on the machine that made the archive names the kind.
+    pub declared: bool,
+    /// How many of its rows carry the body in its open form.
+    pub open: u64,
+}
+
+/// The manifest of an archive. It is signed by the key that made it; the signature is over the
+/// manifest's JSON with `signature` empty.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    pub form: String,
+    pub version: u32,
+    /// The vault's id, hex; none for a vault with no root yet (step 2, 4.5 start C).
+    pub vault: Option<String>,
+    /// The storage id of the copy it was read from, hex.
+    pub storage: String,
+    /// The commit it was read at, on that copy.
+    pub seq: u64,
+    pub at: u64,
+    /// The person who took it out, hex.
+    pub by: String,
+    pub made_by: PublicKey,
+    pub full_copy: bool,
+    pub files: Vec<FileEntry>,
+    pub kinds: Vec<KindEntry>,
+    pub attached: Vec<String>,
+    pub missing: Vec<Missing>,
+    pub signature: Option<Signature>,
+}
+
+pub(crate) fn file_hash_hex(bytes: &[u8]) -> String {
+    hex(&core_fingerprint::file_hash(bytes))
+}
+
+pub(crate) fn blob_file_name(hash: &BlobHash) -> String {
+    format!("files/{}", hash.to_hex())
+}
+
+pub(crate) fn kind_file_name(kind: &Name) -> String {
+    format!("kinds/{}.jsonl", kind.as_str())
+}
+
+/// JSON lines: one value per line, each line ending in a newline.
+pub(crate) fn to_lines<T: Serialize>(items: &[T]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for item in items {
+        out.extend(serde_json::to_vec(item).expect("an archive line encodes"));
+        out.push(b'\n');
+    }
+    out
+}
+
+pub(crate) fn from_lines<T: for<'a> Deserialize<'a>>(bytes: &[u8], file: &str, unreadable: Name) -> Result<Vec<T>, Refusal> {
+    bytes
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).map_err(|_| Refusal::new(unreadable.clone(), format!("a line of {file} does not read"))))
+        .collect()
+}

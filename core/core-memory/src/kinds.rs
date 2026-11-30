@@ -1,0 +1,75 @@
+//! The declarations of Memory's own kinds: travel class, what is indexed, what is erased with each
+//! (DESIGN.md 4.2 item 1; step 2, 5.2 D1). A pack declares its own kinds of Memory's shapes with
+//! the same tables: records in `memory.record`, entities in `memory.entity`, claims in `memory.claim`.
+//! Since the second pass the list holds the index's kinds too (`index::index_kinds`), so the Gate
+//! reads one list of Memory's kinds.
+
+use crate::TABLE_ENTITY;
+use crate::contact::KIND_CONTACT;
+use crate::shapes::{
+    KIND_ARCHIVE_MARK, KIND_CLAIM, KIND_DELETE_MARK, KIND_DOCUMENT_EDIT, KIND_EDGE, KIND_ERASE_MARK, KIND_ERASE_SWEPT,
+    KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
+    TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
+};
+use core_store::{Indexed, KindDecl, OverLive, Shape};
+
+/// Memory's own kinds.
+pub fn kinds() -> Vec<KindDecl> {
+    // What goes with any content row: its lineage row and its archive mark (by its key). What was
+    // derived from it goes by lineage, whatever its kind; a declaration cannot list that.
+    let with_any_row = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+
+    let mut record = KindDecl::new(KIND_RECORD, TABLE_RECORD, Shape::Record);
+    record.indexed = Indexed { words: true, vector: true, graph: false };
+    record.erased_with = with_any_row.clone();
+
+    let mut claim = KindDecl::new(KIND_CLAIM, TABLE_CLAIM, Shape::Claim);
+    claim.indexed = Indexed { words: true, vector: false, graph: false };
+    claim.erased_with = with_any_row.clone();
+
+    let mut contact = KindDecl::new(KIND_CONTACT, TABLE_ENTITY, Shape::Entity { document: None });
+    contact.indexed = Indexed { words: true, vector: false, graph: true };
+    contact.erased_with = [vec![KIND_CLAIM, KIND_EDGE, KIND_DOCUMENT_EDIT], with_any_row.clone()].concat();
+
+    let mut edit = KindDecl::new(KIND_DOCUMENT_EDIT, TABLE_DOCUMENT, Shape::Table);
+    edit.erased_with = with_any_row.clone();
+
+    let mut edge = KindDecl::new(KIND_EDGE, TABLE_EDGE, Shape::Table);
+    edge.indexed = Indexed { words: false, vector: false, graph: true };
+    edge.erased_with = with_any_row.clone();
+
+    // A row leaves a machine with its lineage, or does not leave (ARCH-0099 C4).
+    let lineage = KindDecl::new(KIND_LINEAGE, TABLE_LINEAGE, Shape::Table);
+
+    // The marks travel and are kept for good; a restore over a live vault never lifts one (RP-3).
+    let mark = |name| {
+        let mut k = KindDecl::new(name, TABLE_MARK, Shape::Table);
+        k.over_live = OverLive::Live;
+        k
+    };
+
+    let archive = KindDecl::new(KIND_ARCHIVE_MARK, TABLE_ARCHIVED, Shape::Table)
+        .stays_on_one_machine("an archive is a local mark; it does not travel as a delete (step 3, 1.5)");
+
+    // Third pass: each machine sweeps its own old carriers; the record of it says nothing of another's.
+    let mut swept = KindDecl::new(KIND_ERASE_SWEPT, TABLE_ERASE_SWEPT, Shape::Table)
+        .stays_on_one_machine("a machine's sweep of its own old carriers says nothing of another machine's");
+    swept.over_live = OverLive::Live;
+
+    vec![
+        record,
+        claim,
+        contact,
+        edit,
+        edge,
+        lineage,
+        mark(KIND_REDACTION_MARK),
+        mark(KIND_DELETE_MARK),
+        mark(KIND_ERASE_MARK),
+        archive,
+        swept,
+    ]
+    .into_iter()
+    .chain(crate::index::index_kinds())
+    .collect()
+}
