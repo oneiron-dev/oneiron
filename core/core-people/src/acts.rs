@@ -317,7 +317,7 @@ pub struct RecoveryRootSet {
     /// The second public key of the root, made from the kit's seed and never given to the recovery
     /// box: an act of the authority key counts as the kit's only with this key's signature beside
     /// it ([`kit_second_verifies`]).
-    // TRIAL[join-T24-anchor]: `None` only from `keys::set_recovery_root`, which the Gate's rooting still calls with one key; such a root has no kit, its key opens holds only.
+    // TRIAL[join-T24-anchor]: `None` only from `keys::set_recovery_root`, which the Gate's rooting still calls with one key; such a root is the root of before the card, its one key kit and box at once.
     pub anchor: Option<PublicKey>,
 }
 
@@ -334,7 +334,7 @@ pub struct WayBackHeld {
     /// ([`Handed::recovery_wait`]).
     pub ends_at: Moment,
     /// The machine that settles the hold: the one whose Gate stamped it. Only its landing counts.
-    // TRIAL[join-T24-settles]: `None` only from `keys::start_way_back_by_sign_in`, which the Gate still calls without its machine; any machine of the vault lands such a hold, as before the card.
+    // TRIAL[join-T24-settles]: `None` only from `keys::start_way_back_by_sign_in`, which the Gate still calls without its machine; any machine of the vault, or a key of the person, lands such a hold, as before the card.
     pub settles: Option<Id>,
 }
 
@@ -968,7 +968,8 @@ fn way_back_landed(p: &mut PeoplePart, act: &SignedAct, a: WayBackAnswer, h: &Ha
     }
     let settles = match hold.settles {
         Some(machine) => h.signer_machine == Some(machine),
-        None => h.signer_is_machine,
+        // TRIAL[join-T24-settles]: a hold that names no settling machine keeps the rule of before the card.
+        None => h.signer_is_machine || p.person_of_key(&act.body.signer) == Some(hold.person),
     };
     if !settles {
         return refuse(words::NO_VOUCHER, "only the machine the hold names carries its landing");

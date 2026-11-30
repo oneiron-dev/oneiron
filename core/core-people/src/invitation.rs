@@ -105,6 +105,14 @@ pub fn read_invitation(view: &dyn View, id: &InvitationId) -> Option<(Invitation
     Some((inv, row.version()))
 }
 
+/// The invitations that wait at `now`, in id order: exactly what a list of pending invitations
+/// shows, for the vault or, filtered by `person`, for one invited person. One that was closed,
+/// or whose end has passed, is not shown, whether or not `tick` has run it out yet (PE-4).
+pub fn waiting(view: &dyn View, now: Moment) -> Vec<Invitation> {
+    let read = |(_, row): (Vec<u8>, core_rows::store::Row)| row.read_in_form::<Invitation>().ok();
+    view.scan(&TABLE_INVITATION, b"").into_iter().filter_map(read).filter(|i| i.state == InvitationState::Waiting && now < i.ends_at).collect()
+}
+
 /// What [`invite`] gives: the invitation, and in a rooted vault the admission for the inviter to
 /// sign. [`InviteDraft::batch`] then writes the row with the signed admission inside it.
 #[derive(Clone, Debug, PartialEq, Eq)]

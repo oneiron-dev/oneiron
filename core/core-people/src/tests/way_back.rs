@@ -296,3 +296,37 @@ fn an_erasure_of_a_person_reaches_their_row_their_invitation_and_every_key_they_
     assert_eq!(keys, want, "a removed key is reached too");
     assert_eq!(erasure_reach(&v.store.snapshot(), &v.part, &v.first).rows.len(), 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Old fixes kept as properties
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_list_of_invitations_shows_exactly_those_that_wait_and_have_not_run_out() {
+    let mut v = Vault::first_commit();
+    let mut made = Vec::new();
+    for (at, lasts) in [(10, 1_000), (10, 1_000), (10, 50)] {
+        let nonce = v.w.next_nonce();
+        let d = invite(&v.part, v.first, PersonKind::Human, "someone", machine("here"), Moment(at), lasts, nonce, false).unwrap();
+        made.push(d.invitation.id);
+        apply(&mut v.wh, d.batch(None, place()).unwrap()).unwrap();
+    }
+    apply(&mut v.wh, withdraw(&v.store.snapshot(), &made[1], place()).unwrap()).unwrap();
+    // At 100 the third is past its end and `tick` has not run it out yet: it is not shown.
+    let shown: Vec<_> = invitation::waiting(&v.store.snapshot(), Moment(100)).into_iter().map(|i| i.id).collect();
+    assert_eq!(shown, vec![made[0]]);
+    let mut early: Vec<_> = invitation::waiting(&v.store.snapshot(), Moment(20)).into_iter().map(|i| i.id).collect();
+    early.sort();
+    let mut want = vec![made[0], made[2]];
+    want.sort();
+    assert_eq!(early, want);
+}
+
+#[test]
+fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
+    // No clock, no random number and no machine id enters it: the same values give the same batch.
+    let agent = PersonId::of(&[b"seeded agent"]);
+    let one = first_person(agent, PersonKind::Agent, "the assistant", place());
+    assert_eq!(one, first_person(agent, PersonKind::Agent, "the assistant", place()));
+    assert_ne!(one, first_person(agent, PersonKind::Human, "the assistant", place()));
+}

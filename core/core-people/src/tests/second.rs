@@ -349,7 +349,8 @@ fn held_way_back() -> (Vault, KeyHandle, KeyHandle, ActId) {
     let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
     let (nh, nk) = v.w.key();
     let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let start = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap();
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
     let h = Handed { now: Moment(100), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
     (v, dh, rh, hold)
@@ -515,7 +516,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         return match s {
             Machine => {
                 let (mh, _) = v.w.key();
-                Case { v, by: mh, draft, h: Handed { signer_is_machine: true, ..late } }
+                Case { v, by: mh, draft, h: Handed { signer_machine: Some(machine("here")), ..late } }
             }
             ActingKey => Case { v, by: dh, draft, h: late },
             _ => panic!("no case for {k} by {s:?}"),

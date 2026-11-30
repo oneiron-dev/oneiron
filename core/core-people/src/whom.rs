@@ -97,7 +97,9 @@ pub fn whom_signer_proves(part: &PeoplePart, rooting: &Rooting, seen: &SignerSee
         }
         let rec = part.key_record(key);
         let owner_grade = rec.is_some_and(|r| r.owner_grade);
-        let by = match (part.recovery_root_holder(key).is_some(), seen.kit_second) {
+        // A root that names no second key is the root of before card T24 (TRIAL[join-T24-anchor]): an ordinary key.
+        let root_with_kit = part.recovery_root_holder(key).is_some_and(|p| part.kit_anchor_of(&p).is_some());
+        let by = match (root_with_kit, seen.kit_second) {
             (true, true) => ProvedBy::Kit { owner_grade },
             (true, false) => return None,
             (false, _) => ProvedBy::Key { class: rec.map_or(KeyClass::Device, |r| r.class), owner_grade, limited: rec.is_some_and(|r| r.limited) },

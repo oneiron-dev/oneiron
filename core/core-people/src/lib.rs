@@ -198,10 +198,15 @@ impl PeoplePart {
             .and_then(|person| self.anchors.get(&person))
             .is_some_and(|anchor| acts::kit_second_verifies(anchor, body))
     }
+    /// The second public key of a person's recovery root, when the root names one.
+    pub fn kit_anchor_of(&self, person: &PersonId) -> Option<PublicKey> {
+        self.anchors.get(person).copied()
+    }
     /// True when the act is signed by a recovery root's authority key ALONE: what the recovery
     /// box releases. It opens a hold and proves nobody for anything else (card T24).
+    // TRIAL[join-T24-anchor]: a root that names no second key is the recovery root of before the card: its one key is kit and box at once, and this is false for it.
     pub fn signed_by_box(&self, body: &core_vault::ActBody) -> bool {
-        self.recovery_root_holder(&body.signer).is_some() && !self.signed_by_kit(body)
+        self.recovery_root_holder(&body.signer).is_some_and(|person| self.anchors.contains_key(&person)) && !self.signed_by_kit(body)
     }
     /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
     /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
