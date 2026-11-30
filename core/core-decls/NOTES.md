@@ -27,7 +27,7 @@ None in this crate: it holds forms and their plain readers. Declarations are rea
 ## Points (id | kind | weight | one line)
 
 D02-1 | CONTRACT-GAP | medium | A job's `power` is a name and nothing here says which table declares a power that is no verb's name (card T15). `Declaration::names_used` lists it; brief 19 decides whether a job's own name is a power.
-D02-2 | TYPE-GAP | medium | `JobPlace::Subject` says that an arming names its subject; the arming's own form (`core-schedule`) still carries the trial's place. Brief 14 hands the subject as a `Location`.
+D02-2 | TYPE-GAP | medium | `JobPlace::Subject` says that an arming names its subject; the arming's own form (`core-schedule`) still carries the trial's place. Brief 15 hands the subject as a `Location`.
 D02-3 | CONTRACT-GAP | medium | "Paid" is one flag. The amount and the line of a paid run are those of the verb the job runs; a job that pays with no verb of its own has no way to quote. Left as the card says.
 D02-4 | TABLE-GAP | light | T30, position only: a key's power and its class are names of T15's tables and belong on `KeyDecl` as two optional items; "absent" is an `Option` at the read, not a seventh `Value`; a rule across keys is a declared item of its own (the keys and one closed rule), never code. None is built here.
 D02-5 | TYPE-GAP | light | `PlaceKind::Vault` (Setting's kinds of place) now names `Location::Vault` in its doc and is not yet the same value.
