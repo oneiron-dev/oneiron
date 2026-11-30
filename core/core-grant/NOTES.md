@@ -17,6 +17,7 @@ Check after a warm one-line edit: 0.46 s. Tests (`cargo test -p core-grant`): 2.
 - cw11-11 | CONTRACT-GAP | medium | Row bodies: one writer (`rows::draft`) and one reader per kind (`rows::read_body`, the stored form by field name, else the trial's positional body). The writer stays positional (`TRIAL[join-rows-in-form]`) until three readers outside this crate call `read_body`; then it is `Draft::in_form`. The bytes signed over do not change.
 - cw11-12 | CONTRACT-GAP | light | GR15: `judge_under(admitted, ..)` judges deferred work under exactly the Grant it was admitted under; `admitted_grant(own, parent)` gives a child its parent's when it has none.
 - cw11-13 | SILENT | light | Positional reads that remain: `fold::decode` reads act payloads (signed bytes, not a stored form) and `rows::read_body` falls back to `Row::read`; two places.
+- cw11-15 | CONTRACT-GAP | light | GR27 held by the trial's fold: a take-back leaves an approved one-time pass live and spendable, and passes its reach to no descendant (test `gr27_...`).
 - cw11-14 | CONTRACT-GAP | heavy | Not started (brief 11, PORT): the policy manifest as the one source of defaults (DEC-0005), replay windows for pass requests (GR11, GR28), outbound grants (scope dial), brief shares, the rebinding of deferred work (GR16). Of "task authority facts", only GR15 is built.
 
 

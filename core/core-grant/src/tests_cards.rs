@@ -159,3 +159,24 @@ fn gr15_deferred_work_runs_only_under_its_exact_admitted_grant_and_a_child_under
     let alice_owner = v.part.standing_of(&v.holder("alice"))[0].id;
     assert_eq!(word_of(under(&v, alice_owner, &powers::WORK)), words::MISSING_POWER, "another holder's Grant is not the actor's");
 }
+
+#[test]
+fn gr27_taking_back_a_standing_grant_leaves_an_approved_one_time_pass_and_passes_it_to_no_descendant() {
+    use crate::pass::{PassState, pass_of_ask};
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let admin = v.give("alice", bob, Some(roles::ADMIN), &[], vec![v.root]);
+    let to_carol = v.give("bob", carol, None, &[powers::INVITE], vec![admin.id()]);
+    // The Owner answers bob's ask with a go: one pass, for one effect.
+    let (ask, machine) = (id("bob's ask"), id("machine a"));
+    let make = PassMake { holder: bob, power: powers::VAULT_DELETE, reach: Reach::Vault, effect: id("effect"), machine, ends: None, fork: None };
+    let go = v.sign("alice", act_kinds::PASS_MAKE_FOR_ASK, payload(&PassMakeForAsk { ask, make }), vec![to_carol.id()]);
+    v.fold(&go).unwrap();
+    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&admin) }), vec![go.id()]);
+    v.fold(&take).unwrap();
+    assert_eq!(v.part.pass(&pass_of_ask(ask)).map(|p| p.state), Some(PassState::Live), "the approved one-time reach is unchanged");
+    let spend = v.sign("alice", act_kinds::PASS_SPEND, payload(&PassUse::for_ask(ask, id("the act"), machine)), vec![take.id()]);
+    v.fold(&spend).unwrap();
+    assert_eq!(v.part.pass(&pass_of_ask(ask)).map(|p| p.state), Some(PassState::Spent));
+    assert_eq!(word_of(v.judge_now(&carol, &powers::VAULT_DELETE)), words::MISSING_POWER, "no descendant gets the pass's reach");
+}
