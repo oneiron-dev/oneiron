@@ -73,12 +73,14 @@ impl Gate {
         let mut laid = Overlay::new(&view);
         laid.take_in(first.batch());
         let folded = Folded::at_open(&laid, &FoldContext { tables: &self.tables, times, machine: self.machine, copy: &self.copy })?;
-        let owner = folded
-            .owners()
-            .iter()
-            .copied()
-            .find(|p| folded.people.owner_keys_of(p).contains(&key))
-            .ok_or_else(|| Refusal::new(words::NOT_THE_OWNERS_ARCHIVE, "the key that proved the call is no owner key of an Owner in the archive's log"))?;
+        // Whom the key proves is People's one answer (card T23), asked of the archive's own log as it stands: the
+        // person must be an Owner there by Grant's answer, and the proof must carry owner-grade acts. The recovery
+        // box's key alone, a limited key and a key of a person who is out prove no owner.
+        let seen = core_people::SignerSeen { key, kit_second: false, at: core_people::At::Now };
+        let owner = core_people::whom_signer_proves(&folded.people, &folded.rooting(), &seen)
+            .filter(|proved| proved.owner_grade() && folded.owners().contains(&proved.person))
+            .map(|proved| proved.person)
+            .ok_or_else(|| Refusal::new(words::NOT_THE_OWNERS_ARCHIVE, "the key that proved the call proves no Owner at owner grade in the archive's log"))?;
         drop(laid);
         // Again, by the Owner the log names (the rows' stamps name who brought them in).
         let brought = core_replica::copies::bring_in(&view, &archive, &BringIn { kinds: &kinds, owner_keys: &owner_keys, now: times.authority, by: owner.0 })?;
