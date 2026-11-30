@@ -7,6 +7,20 @@
 //! of the space by key, so no row is shared by every writer of a space. A node row names rows its
 //! reader may not see, so it is given to no pack ([`super::entry_of`] reads none): behind a
 //! narrowed view a space has no graph and the scan answers.
+//!
+//! The lists are mended lazily (fourth run, cw4-1). A writer that takes a vector out deletes the
+//! vector's own node by its key ([`node_gone`]) and reads and expects nothing of the graph, so two
+//! writes of different rows never refuse each other over it, and a pack whose view shows no node
+//! still takes its node out. A list may then name a row that has no node: a search steps over it
+//! (it has no vector), and the next fill that rewrites that list drops it ([`SpaceGraph::link`]).
+//! The bound: a list holds at most `Sizes::neighbours_max` names, so a search pays at most that
+//! many reads that find nothing for each node it walks. Only the fill, the index's own step at
+//! tick, links and rewrites lists, each expected at the version it read.
+//!
+//! Two first fills of one space built on one empty moment both apply and leave two nodes that do
+//! not know each other; no row is shared to stop it, since such a row would outlive the last node
+//! (ME-10: no index row is left when every row is removed). The Gate's drain fills a space's
+//! markers one commit at a time (the notes, cw4-4).
 
 use super::vector::{VectorEntry, vector_key};
 use super::vector_graph::{self as kernel, GraphRead, Node, Sizes};
@@ -29,6 +43,24 @@ pub fn node_key(space: &Id, row: &[u8]) -> RowKey {
     let mut key = space.to_stored().to_vec();
     key.extend_from_slice(row);
     RowKey::new(TABLE_VECTOR_NODE, key)
+}
+
+/// The want that takes the node of `row` out of the graph of `space`, read from nothing: a list
+/// that names it is mended by a later fill (the crate's notes, cw4-1).
+pub fn node_gone(space: &Id, row: &[u8]) -> Want {
+    Want::Delete(node_key(space, row))
+}
+
+/// The end of the key range of `prefix`: the first key after every key that starts with it.
+fn range_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
 }
 
 /// The graph of one space as a batch sees it: the rows of the view, under the lists and vectors
@@ -68,15 +100,21 @@ impl<'v> SpaceGraph<'v> {
         SpaceGraph { view, space, prefix: space.to_stored().to_vec(), lists: BTreeMap::new(), vectors: BTreeMap::new(), places: BTreeMap::new() }
     }
 
+    /// The stored nodes of the space, in key order, at most `most` of them. The range ends at the
+    /// space's last key, so a view reads no row of another space.
+    fn stored_nodes(&self, most: usize) -> Vec<Node> {
+        let end = range_end(&self.prefix);
+        self.view
+            .scan_range(&TABLE_VECTOR_NODE, &self.prefix, end.as_deref(), most)
+            .into_iter()
+            .filter_map(|(key, _)| key.strip_prefix(self.prefix.as_slice()).map(<[u8]>::to_vec))
+            .collect()
+    }
+
     /// The first node by key that the graph holds now, `but` left out.
     fn first_node(&self, but: Option<&[u8]>) -> Option<Node> {
         let live = |node: &[u8]| Some(node) != but;
-        let stored = self
-            .view
-            .scan_range(&TABLE_VECTOR_NODE, &self.prefix, None, self.lists.len() + 2)
-            .into_iter()
-            .filter_map(|(key, _)| key.strip_prefix(self.prefix.as_slice()).map(<[u8]>::to_vec))
-            .find(|node| live(node) && !self.lists.contains_key(node));
+        let stored = self.stored_nodes(self.lists.len() + 2).into_iter().find(|node| live(node) && !self.lists.contains_key(node));
         let changed = self.lists.iter().find(|(node, list)| list.is_some() && live(node)).map(|(node, _)| node.clone());
         match (stored, changed) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -86,29 +124,26 @@ impl<'v> SpaceGraph<'v> {
 
     /// How many nodes the stored graph holds, counted up to `most`.
     pub(super) fn nodes_up_to(&self, most: usize) -> usize {
-        self.view.scan_range(&TABLE_VECTOR_NODE, &self.prefix, None, most).into_iter().filter(|(key, _)| key.starts_with(&self.prefix)).count()
+        self.stored_nodes(most).len()
+    }
+
+    /// The entry point of the stored graph when a search can start there: its vector is of this
+    /// space. `None` for an empty graph or an entry whose vector went another way (then the scan
+    /// answers).
+    pub(super) fn usable_entry(&self) -> Option<Node> {
+        self.entry().filter(|node| self.vector(node).is_some())
     }
 
     /// Links the node of `row` with `vector` (a node already there is taken out and put again).
+    /// Every list it rewrites loses the names of rows that have no vector of this space any more:
+    /// the lazy mend of a removal (the module's notes).
     pub(super) fn link(&mut self, row: &[u8], vector: Vec<f32>, place: Place) {
         self.vectors.insert(row.to_vec(), Some(vector.clone()));
         self.places.insert(row.to_vec(), place);
         let change = kernel::insert(self, Sizes::DEFAULT, row, &vector);
-        self.lists.extend(change.lists);
-    }
-
-    /// Takes the node of `row` out. Each node that was linked to it is put again, so that what the
-    /// gone node held together is linked through the nearest that are left.
-    pub(super) fn unlink(&mut self, row: &[u8]) {
-        let Some(former) = self.neighbours(row) else { return };
-        let change = kernel::delete(self, row);
-        self.lists.extend(change.lists);
-        self.vectors.insert(row.to_vec(), None);
-        for node in former {
-            if let Some(vector) = self.vector(&node) {
-                let change = kernel::insert(self, Sizes::DEFAULT, &node, &vector);
-                self.lists.extend(change.lists);
-            }
+        for (node, list) in change.lists {
+            let list = list.map(|names| names.into_iter().filter(|name| self.vector(name).is_some()).collect());
+            self.lists.insert(node, list);
         }
     }
 
