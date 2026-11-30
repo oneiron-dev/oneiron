@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: 0.42 | test_s: 1.07 | rust_lines: 5,178 (3,241 without the test files; 4,575 and 3,007 after the core wave's first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine; the workspace's check after a one-line edit here: 1.45 s.
+check_s: 0.40 | test_s: 1.93 | rust_lines: 5,236 (3,279 without the test files; 4,575 and 3,007 after the core wave's first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine (the tests measured 1.07 s in an earlier run of the same hour); the workspace's check after a one-line edit here: 1.44 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
