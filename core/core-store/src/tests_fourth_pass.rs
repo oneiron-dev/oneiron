@@ -469,3 +469,31 @@ fn a_whole_view_gives_the_commit_that_last_put_a_row() {
         assert_eq!(store.snapshot().written_at(&key("a")), at, "{}: from the image", d.name);
     }
 }
+
+/// Card T20, the held writer: a take-back that lands between the body's view and the commit is seen by
+/// the judgement at the commit's own moment, which refuses the write; two acts on unlike rows both land.
+#[test]
+fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
+    let (store, mut w) = Store::open_in_memory();
+    let body_view = store.snapshot();
+    // The take-back lands after the body read its view.
+    commit(&mut w, put("taken-back", "yes"));
+    let judge = |now: &Snapshot| {
+        if now.get(&key("taken-back")).is_some() {
+            return Err(core_base::register::Refusal::new(words::STALE, "the power was taken back"));
+        }
+        Ok(Change::from_batch(put("act", "1"), &stamp()))
+    };
+    assert!(body_view.get(&key("taken-back")).is_none(), "the body did not see it");
+    let seq = store.snapshot().seq();
+    assert_eq!(w.apply_judged(judge).unwrap_err().word, words::STALE);
+    assert_eq!(store.snapshot().seq(), seq, "a refused judgement writes nothing");
+    assert!(store.snapshot().get(&key("act")).is_none());
+    // Two acts on unlike rows both land, each judged at the moment the one before it left.
+    let one = w.apply_judged(|_| Ok(Change::from_batch(put("x", "1"), &stamp()))).unwrap();
+    let two = w.apply_judged(|now| {
+        assert!(now.get(&key("x")).is_some(), "the second judgement sees the first act");
+        Ok(Change::from_batch(put("y", "1"), &stamp()))
+    });
+    assert_eq!(two.unwrap().seq, one.seq + 1);
+}

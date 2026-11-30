@@ -384,6 +384,24 @@ impl WriteHandle {
         self.apply_change(change, false).map(|(committed, _)| committed)
     }
 
+    // CHOICE[T20]: the held writer is this handle under `&mut`: the judgement reads the newest moment and the change
+    // lands before any other write can, because every write of the store goes through the one handle.
+    /// The held writer (card T20: the power is live at the moment of the write). Reads the newest
+    /// moment, hands it to `judge`, and applies the change it answers, with no other write in
+    /// between: the handle is the store's one writer and is held, under `&mut`, from the read to
+    /// the publication. The Gate calls `judge_again` here at the commit's own moment; a refusal of
+    /// the judgement writes nothing. Keep the judgement short: no body, no ask, nothing outside,
+    /// no fold of the log (Secret's two phases run before and after this call, never inside it).
+    ///
+    /// The time the writer is held is from the read of the newest moment here to the publication
+    /// in `commit` (ST29); the meter of the hold hangs on this function.
+    pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
+        let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
+        let change = judge(&newest)?;
+        drop(newest);
+        self.apply(change)
+    }
+
     /// Applies a change as [`WriteHandle::apply`] does, and gives the proof that it landed: a
     /// [`ProofOfCommit`] that lists the digest of every row body the change put and that no
     /// other crate can make. Secret hands over the bytes of a lend or a reveal only against it
