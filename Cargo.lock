@@ -564,6 +564,7 @@ dependencies = [
  "core-store",
  "leaf-analyzer",
  "postcard",
+ "proptest",
  "serde",
  "tempfile",
 ]

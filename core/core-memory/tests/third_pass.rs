@@ -199,6 +199,9 @@ fn erase_case_of(reach: &[&RowKey]) -> Option<EraseCase> {
 // Item 1: an erase that arrives is Memory's move (step 3's first proof, on one store)
 // ---------------------------------------------------------------------------------------------
 
+/// ME15 and ME16: an erase that arrives takes the rows derived here, at any depth, in its one commit, with
+/// their index entries and vectors; and no late arrival or restore from a backup brings one of them back, a
+/// vector included. ME17: the keys of every row reached are named for retiring by the same move.
 #[test]
 fn first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_comes_back() {
     let mut b = Vault::new();
@@ -472,6 +475,8 @@ fn level_of_reads_a_row_of_any_of_memorys_tables() {
 // Item 4: many arrived rows indexed in one batch
 // ---------------------------------------------------------------------------------------------
 
+/// ME27 (with `me27_a_long_text_is_indexed_whole_and_found_by_its_last_word`): a whole cohort of arrived rows
+/// is indexed in one batch, none left out, with the counts of one commit for each.
 #[test]
 fn index_arrived_many_counts_as_the_rows_indexed_one_commit_at_a_time() {
     let mut a = Vault::new();

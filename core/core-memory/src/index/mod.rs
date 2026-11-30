@@ -37,6 +37,7 @@ mod graph;
 mod upkeep;
 mod vector;
 pub mod vector_graph;
+mod vector_rows;
 mod words;
 
 #[cfg(test)]
@@ -44,7 +45,8 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
 pub use upkeep::{RowEntries, Upkeep};
-pub use vector::{PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_fill, vector_key, vectors_owed_in};
+pub use vector_rows::{NodeEntry, node_key};
+pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_fill, vector_key, vectors_owed_in};
 pub use words::{
     BM25_B, BM25_K1, ByChannel, CHANNELS, ChannelRule, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, channel_terms,
     document_key, partition_key, partition_key_of, posting_key, sources_id, term_id, tokenise, counts_in,
@@ -90,9 +92,12 @@ pub const TABLE_TEXT: Name = Name::new("memory.index.vector.text");
 /// The vectors.
 pub const TABLE_VECTOR: Name = Name::new("memory.index.vector.entry");
 
+/// The nodes of the vector graph: one per vector, keyed by its embedding space, then its row.
+pub const TABLE_VECTOR_NODE: Name = Name::new("memory.index.vector.node");
+
 /// Every index table. Each is also the name of the one kind of row it holds.
 pub const INDEX_TABLES: &[Name] =
-    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR];
+    &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR, TABLE_VECTOR_NODE];
 
 /// The purposes this module declares (the Gate's `open` checks them against every other).
 pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES, PURPOSE_SPACE];
@@ -249,7 +254,7 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         words::score(view, narrowing, &tables, text, &mut scores);
     }
     if let Some(wanted) = &query.vector {
-        vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), &mut scores);
+        vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), query.limit, &mut scores);
     }
     let mut hits: Vec<Hit> = scores
         .into_iter()
@@ -281,16 +286,28 @@ pub(crate) enum Narrowing<'a> {
     View,
 }
 
-impl Narrowing<'_> {
-    /// True when an entry of the indexed row `of` may be scored, counted or walked for this reader:
-    /// by the marks the entry was written with, and by the row's lineage as it stands NOW. An entry
-    /// keeps the marks of its write; a lineage that stopped reading after it leaves the row's sources
-    /// unproved, and the scoped read admits no one to such a row, so no entry of it counts either.
-    pub(crate) fn admits(&self, view: &dyn View, of: &IndexedRow) -> bool {
-        match self {
-            Narrowing::Scope(scope) => of.admitted(scope) && !matches!(lineage_held(view, &of.row), Held::Unreadable),
-            Narrowing::View => true,
-        }
+/// The judgement on values: an entry of the indexed row `of` may be scored, counted, walked or given
+/// to `scope`'s reader by the marks the entry was written with AND by the row's lineage as it
+/// stands now (`held`, which the caller fetched with `crate::lineage_held`). An entry keeps the marks
+/// of its write; a lineage that stopped reading after it leaves the row's sources unproved, and the
+/// scoped read admits no one to such a row, so no entry of it counts either.
+pub fn row_admitted_as_held(scope: &ScopeValue, of: &IndexedRow, held: &Held) -> bool {
+    of.admitted(scope) && !matches!(held, Held::Unreadable)
+}
+
+/// [`entry_admitted`] with the lineage of the indexed row as it stands now: what a view that
+/// narrows a body's reads asks before it gives an index row, after it fetched the lineage of
+/// `entry_of(key, row)`'s row.
+pub fn entry_admitted_as_held(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::Row, held: &Held) -> bool {
+    key.table != TABLE_COUNT && entry_of(key, row).is_some_and(|of| row_admitted_as_held(scope, &of, held))
+}
+
+/// The fetch of the scan layer for [`row_admitted_as_held`]: one read of the lineage row for each
+/// entry of a scoped search; none behind a view the Gate narrowed.
+pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &IndexedRow) -> bool {
+    match narrowing {
+        Narrowing::Scope(scope) => row_admitted_as_held(scope, of, &lineage_held(view, &of.row)),
+        Narrowing::View => true,
     }
 }
 

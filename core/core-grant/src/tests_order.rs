@@ -61,7 +61,16 @@ fn t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orde
                 None => {
                     met_reached = true;
                     assert_eq!(end_said[1], Err(words::CONCURRENT_TAKE_BACK), "met after the end, a give under the Grant taken back counts for nothing");
-                    assert_eq!(give_first.end_of(&grant_of(&give)).map(|e| e.cause), Some(EndCause::ReachedByEnd));
+                    // What each order keeps of the give. Met first, it counted and the end then
+                    // reached it: an ended entry that names the end. Met after the end, it never
+                    // counted: no entry. Nothing stands under it either way, and no later act
+                    // revives it.
+                    let reached = give_first.end_of(&grant_of(&give)).expect("an ended entry");
+                    assert_eq!((reached.by, reached.cause), (Some(take.id()), EndCause::ReachedByEnd));
+                    assert!(end_first.grant(&grant_of(&give)).is_none(), "refused, the give leaves no entry");
+                    for part in [&end_first, &give_first] {
+                        assert!(part.standing_of(&carol).is_empty(), "Carol holds nothing in either order");
+                    }
                 }
             }
         }
@@ -160,10 +169,12 @@ fn t2_a_lowered_maximum_reaches_only_the_acts_it_had_not_seen_before_and_after_i
 
 #[test]
 fn t2_a_narrowing_and_a_take_back_of_one_grant_at_one_moment_fold_to_one_state_in_both_orders() {
+    // Two acts of one moment on two keys, each the next act of its own key, on the same parent:
+    // the holder gives its Grant up while the giver, not knowing, narrows it.
     let mut v = Log::new(&["alice", "bob"]);
     let bob = v.holder("bob");
     let give = v.give("alice", bob, None, &[powers::INVITE, powers::READ], vec![v.root]);
-    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&give) }), vec![give.id()]);
+    let take = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&give) }), vec![give.id()]);
     let lower = Narrow { grant: grant_of(&give), at: Reach::Vault, removes: set(&[powers::INVITE]), lower_maxima: BTreeMap::new() };
     let narrow = v.sign("alice", act_kinds::NARROW, payload(&lower), vec![give.id()]);
     v.ancestry.add(&take);

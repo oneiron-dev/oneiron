@@ -506,7 +506,7 @@ mod tests {
         let args = RecoveryRootArgs { person: person("ann"), root, anchor, possession: None };
         let set = bed.run(&verb("people.set_recovery_root"), person("ann"), "root", &args).expect("the draft");
         let named: core_people::acts::RecoveryRootSet = postcard::from_bytes(&set.acts[0].payload).expect("the payload reads");
-        assert_eq!((named.root, named.anchor), (root, Some(anchor)), "the act names the box's key and the kit's");
+        assert_eq!((named.root, named.anchor), (root, anchor), "the act names the box's key and the kit's");
         let signer = ks.generate();
         let possession = ks.sign(&signer, core_people::acts::PURPOSE_KEY_POSSESSION, b"a possession").unwrap();
         let way = WayBackArgs { person: person("ann"), new_key, class: KeyClass::Device, possession, remove: Vec::new() };

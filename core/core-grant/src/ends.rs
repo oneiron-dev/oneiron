@@ -46,27 +46,31 @@ pub enum Ends {
 /// `FoldRule::ends`); this says which Grant, pass, guest Grant or pact one act ends, read from its
 /// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer.
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
-    use act_kinds as k;
-    if *kind == k::TAKE_BACK {
-        fold::decode::<TakeBack>(payload).ok().map(|t| Ends::Grant(t.grant))
-    } else if *kind == k::LAPSE {
-        fold::decode::<Lapse>(payload).ok().map(|l| Ends::Grant(l.grant))
-    } else if *kind == k::NARROW {
-        fold::decode::<Narrow>(payload)
-            .ok()
-            .map(|n| Ends::Powers { grant: n.grant, at: n.at, removes: n.removes, lower_maxima: n.lower_maxima })
-    } else if *kind == k::PASS_TAKE_BACK {
-        fold::decode::<PassTakeBack>(payload).ok().map(|p| Ends::Pass(p.pass))
-    } else if *kind == k::PASS_END {
-        fold::decode::<PassEnd>(payload).ok().map(|p| Ends::Pass(p.pass))
-    } else if *kind == k::GUEST_TAKE_BACK {
-        fold::decode::<GuestTakeBack>(payload).ok().map(|g| Ends::Guest { pact: g.pact, grant: g.grant })
-    } else if *kind == k::PACT_END {
-        fold::decode::<PactEnd>(payload).ok().map(|p| Ends::Pact(p.pact))
-    } else {
-        None
-    }
+    ENDING_KINDS.iter().find(|(k, ..)| k == kind).and_then(|(_, _, which)| which(payload))
 }
+
+/// The standing a kind of Grant's ends, by the kind alone (the seam's `FoldRule::ends`).
+pub(crate) fn standing_ended_by(kind: &Name) -> Option<Name> {
+    ENDING_KINDS.iter().find(|(k, ..)| k == kind).map(|(_, standing, _)| standing.clone())
+}
+
+/// THE ONE MAPPING of Grant's ending kinds: the kind, the standing it ends, and the reader of
+/// which Grant, pass, guest Grant or pact one act of it ends.
+const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 7] = {
+    use crate::rule::standing;
+    use act_kinds as k;
+    [
+        (k::TAKE_BACK, standing::GRANT, |p| fold::decode::<TakeBack>(p).ok().map(|t| Ends::Grant(t.grant))),
+        (k::LAPSE, standing::GRANT, |p| fold::decode::<Lapse>(p).ok().map(|l| Ends::Grant(l.grant))),
+        (k::NARROW, standing::GRANT, |p| {
+            fold::decode::<Narrow>(p).ok().map(|n| Ends::Powers { grant: n.grant, at: n.at, removes: n.removes, lower_maxima: n.lower_maxima })
+        }),
+        (k::PASS_TAKE_BACK, standing::PASS, |p| fold::decode::<PassTakeBack>(p).ok().map(|t| Ends::Pass(t.pass))),
+        (k::PASS_END, standing::PASS, |p| fold::decode::<PassEnd>(p).ok().map(|e| Ends::Pass(e.pass))),
+        (k::GUEST_TAKE_BACK, standing::GUEST, |p| fold::decode::<GuestTakeBack>(p).ok().map(|g| Ends::Guest { pact: g.pact, grant: g.grant })),
+        (k::PACT_END, standing::PACT, |p| fold::decode::<PactEnd>(p).ok().map(|e| Ends::Pact(e.pact))),
+    ]
+};
 
 impl Ends {
     /// The standing this end takes away, by the name the seam gives it ([`crate::rule::standing`]).
@@ -124,11 +128,11 @@ impl ActAt<'_> {
     /// True when the end `end` does not reach this act: it had the act among its own ancestors, or
     /// it is the act itself (Vault's `Ancestry::reaches`: an end never reaches itself).
     fn seen_by(&self, end: &ActId) -> bool {
-        !self.ancestry.reaches(end, &self.act)
+        !self.reaches_by(end)
     }
-    /// True when the end `end` reaches this act (Vault's `Ancestry::reaches`).
+    /// True when the end `end` reaches this act: Vault's `Ancestry::reaches`, the one positive reading.
     pub(crate) fn reaches_by(&self, end: &ActId) -> bool {
-        !self.seen_by(end)
+        self.ancestry.reaches(end, &self.act)
     }
 }
 

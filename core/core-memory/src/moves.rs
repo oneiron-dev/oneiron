@@ -632,7 +632,12 @@ pub fn archive(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch
 /// move is not handed the row's kind).
 pub fn restore(view: &dyn View, key: &RowKey) -> Result<Batch, Refusal> {
     let from = presence(view, key).ok_or_else(no_such_row)?;
-    PRESENCE_LIFE.go(from, PM::Restore, PS::Shown)?;
+    // A restore lifts the local archive mark and nothing else. A row that was archived and then
+    // sealed reads as sealed (the seal stands above the mark), and the table of "whether a row is
+    // still there" has no row for it: its restore leaves it sealed, for the Owner to open.
+    if !(from == PS::Sealed && crate::marks::is_archived(view, key)) {
+        PRESENCE_LIFE.go(from, PM::Restore, PS::Shown)?;
+    }
     Ok(Batch::new()
         .expect(archive_key(key), Expected::Present)
         .delete(archive_key(key))

@@ -205,6 +205,10 @@ pub fn accept(view: &dyn View, id: &InvitationId, this_machine: Id, now: Moment,
     if now >= inv.ends_at {
         return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
     }
+    // An invitation made by a link asks for its invitee's own proof: no holder accepts it for them.
+    if inv.proof.is_some() {
+        return Err(Refusal::new(words::NOT_THE_INVITEE, "this invitation is accepted by its invitee, on the proof it asks for"));
+    }
     PERSON_LIFE.go(inv.state.person_state(), PersonMove::Accept, PersonState::In)?;
     let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false };
     let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
