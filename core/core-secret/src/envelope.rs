@@ -88,10 +88,10 @@ fn associated_data(purpose: Purpose, binding: &[u8], part: usize, of: usize) -> 
     Id::of(PURPOSE_ENVELOPE_FRAME, &[&[ENVELOPE_FORMAT], purpose.as_str().as_bytes(), binding, &part, &of]).to_stored()
 }
 
-/// Seals `plain` in parts, each under the key `key_of` gives.
-fn seal_parts<'k>(leaf_purpose: leaf_crypto::Purpose, key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Envelope, leaf_crypto::Error> {
+/// Seals `plain` in parts of at most `part_len` bytes, each under the key `key_of` gives.
+fn seal_parts<'k>(leaf_purpose: leaf_crypto::Purpose, key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>, purpose: Purpose, binding: &[u8], plain: &[u8], part_len: usize) -> Result<Envelope, leaf_crypto::Error> {
     let params = leaf_crypto::SealParams { suite: AEAD, purpose: leaf_purpose, epoch: EPOCH, key_id: HEADER_NAME, recipient: HEADER_NAME, vault_id: HEADER_NAME };
-    let chunks: Vec<&[u8]> = if plain.is_empty() { vec![plain] } else { plain.chunks(leaf_crypto::MAX_PLAINTEXT_LEN).collect() };
+    let chunks: Vec<&[u8]> = if plain.is_empty() { vec![plain] } else { plain.chunks(part_len).collect() };
     let mut bytes = vec![ENVELOPE_FORMAT];
     for (i, chunk) in chunks.iter().enumerate() {
         let aad = associated_data(purpose, binding, i, chunks.len());
@@ -136,7 +136,7 @@ fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapTyp
 /// Seals `plain` under `key` for `purpose` and `binding`.
 pub(crate) fn seal_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], plain: &[u8]) -> Envelope {
     let kek = leaf_crypto::Kek::from_bytes_ref(key);
-    seal_parts(UNDER_A_KEY, &|| leaf_crypto::SealKey::SymmetricKek(&kek), purpose, binding, plain)
+    seal_parts(UNDER_A_KEY, &|| leaf_crypto::SealKey::SymmetricKek(&kek), purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN)
         .expect("sealing in memory under a whole key does not fail")
 }
 
@@ -190,7 +190,7 @@ impl fmt::Debug for ReceivingKey {
 pub fn seal_for_machine(to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Envelope, Refusal> {
     let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
-    seal_parts(FOR_A_MACHINE, &|| leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: KEM }, purpose, binding, plain).map_err(unreadable)
+    seal_parts(FOR_A_MACHINE, &|| leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: KEM }, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN).map_err(unreadable)
 }
 
 /// Opens what [`seal_for_machine`] sealed for the machine that holds `key`.
@@ -267,5 +267,29 @@ mod tests {
         assert!(Envelope::from_bytes(vec![2; 10]).is_none(), "not whole parts");
         assert!(Envelope::from_bytes(env.as_bytes().to_vec()).is_some());
         assert!(!format!("{env:?}").contains("value"));
+    }
+
+    #[test]
+    fn a_long_plain_text_is_sealed_in_parts_that_cannot_be_moved_dropped_or_repeated() {
+        let key = fresh_bytes32();
+        let kek = leaf_crypto::Kek::from_bytes_ref(&key);
+        let env = seal_parts(UNDER_A_KEY, &|| leaf_crypto::SealKey::SymmetricKek(&kek), A, b"thing", b"ten bytes!", 4).unwrap();
+        assert_eq!(open_with(&key, A, b"thing", env.as_bytes()).as_deref(), Some(&b"ten bytes!"[..]));
+        let whole = parts(&env.as_bytes()[1..]).unwrap();
+        assert_eq!(whole.len(), 3);
+        let framed = |order: &[usize]| {
+            let mut bytes = vec![ENVELOPE_FORMAT];
+            for &i in order {
+                bytes.extend_from_slice(&(whole[i].len() as u32).to_le_bytes());
+                bytes.extend_from_slice(whole[i]);
+            }
+            bytes
+        };
+        assert_eq!(framed(&[0, 1, 2]), env.as_bytes());
+        for changed in [&[1, 0, 2][..], &[0, 1], &[0, 1, 2, 2], &[0, 0, 2]] {
+            assert!(open_with(&key, A, b"thing", &framed(changed)).is_none(), "{changed:?}");
+        }
+        let empty = seal_with(&key, A, b"thing", b"");
+        assert_eq!(open_with(&key, A, b"thing", empty.as_bytes()).as_deref(), Some(&b""[..]));
     }
 }
