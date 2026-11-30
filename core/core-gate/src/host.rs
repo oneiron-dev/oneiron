@@ -4,6 +4,7 @@
 
 use crate::types::{HeldId, Receipt, Times};
 use core_base::register::{Name, Refusal};
+use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
 use std::sync::Arc;
 
 /// What a host gets back from `call`.
@@ -20,6 +21,13 @@ pub enum CallAnswer {
 /// The clock port: read again inside a commit to stamp its rows.
 pub trait Clock {
     fn now(&self) -> Times;
+}
+
+/// The steady clock port: it measures a step (a hook's length) and names no moment. A host fills it with a clock
+/// that never goes back; the two stamps of [`Clock`] are moments, and no length is made from two of them.
+pub trait SteadyClock {
+    /// Microseconds since a point of the host's own choosing; never less than an earlier answer.
+    fn micros(&self) -> u64;
 }
 
 /// The ports the core works without (DESIGN.md 4.3 item 14; step 2, 5.2 R14), each with a
@@ -39,4 +47,91 @@ pub struct Ports {
     /// The path between machines (empty: nothing travels; one driver in memory ships with the
     /// bare host).
     pub path: Option<Box<dyn core_replica::path::Port + Send>>,
+    /// Where a lend's bytes go: the sandbox, or the writer of the file, the lend names (empty: Secret's
+    /// `NoSandbox`, so every lend is refused `secret.no_sandbox`).
+    pub sandbox: Option<Box<dyn Sandbox + Send>>,
+    /// Where a reveal's bytes go: the port of the person or the model the reveal names (empty: Secret's
+    /// `NoRecipient`, so every reveal is refused `secret.no_recipient`).
+    pub reveal_recipient: Option<Box<dyn RevealRecipient + Send>>,
+    /// The clock that measures a step (empty: a length reads "not measured: not supported here").
+    pub steady: Option<Arc<dyn SteadyClock + Send + Sync>>,
+}
+
+impl Ports {
+    /// Hands `f` the sandbox of this machine: the host's, or the empty state that refuses every lend.
+    pub fn with_sandbox<T>(&mut self, f: impl FnOnce(&mut dyn Sandbox) -> T) -> T {
+        match self.sandbox.as_deref_mut() {
+            Some(sandbox) => f(sandbox),
+            None => f(&mut NoSandbox),
+        }
+    }
+
+    /// Hands `f` the recipient of a reveal on this machine: the host's, or the empty state that refuses every reveal.
+    pub fn with_reveal_recipient<T>(&mut self, f: impl FnOnce(&mut dyn RevealRecipient) -> T) -> T {
+        match self.reveal_recipient.as_deref_mut() {
+            Some(recipient) => f(recipient),
+            None => f(&mut NoRecipient),
+        }
+    }
+
+    /// What a step measured from `started` (an earlier answer of [`Ports::steady_micros`]) to now took.
+    pub fn measured_since(&self, started: Option<u64>) -> core_rows::time::Measured {
+        use core_rows::time::{Measured, NotMeasured};
+        match (started, self.steady_micros()) {
+            (Some(started), Some(now)) => Measured::Micros(now.saturating_sub(started)),
+            _ => Measured::NotMeasured(NotMeasured::NotSupportedHere),
+        }
+    }
+
+    /// The steady clock's reading now, when the host filled one.
+    pub fn steady_micros(&self) -> Option<u64> {
+        self.steady.as_ref().map(|clock| clock.micros())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_rows::time::{Measured, NotMeasured};
+    use core_secret::SecretId;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Steps(AtomicU64);
+    impl SteadyClock for Steps {
+        fn micros(&self) -> u64 {
+            self.0.fetch_add(250, Ordering::Relaxed)
+        }
+    }
+
+    struct Kept(Vec<u8>);
+    impl RevealRecipient for Kept {
+        fn take_revealed_bytes(&mut self, _secret: SecretId, _version: u32, bytes: &[u8]) -> Result<(), Refusal> {
+            self.0 = bytes.to_vec();
+            Ok(())
+        }
+    }
+
+    /// A door: a host that fills none of the three ports still opens a working Gate. A reveal is refused with
+    /// Secret's own word, and a step's length reads "not measured", never a made-up number.
+    #[test]
+    fn a_host_that_fills_no_port_gets_secrets_refusal_and_a_length_that_is_not_measured() {
+        let mut ports = Ports::default();
+        let secret = SecretId(Id::of(Purpose::new("test.gate.host"), &[b"a secret"]));
+        let refused = ports.with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes")).expect_err("no recipient, no reveal");
+        assert_eq!(refused.word, core_secret::words::NO_RECIPIENT);
+        assert_eq!(ports.steady_micros(), None);
+        assert_eq!(ports.measured_since(None), Measured::NotMeasured(NotMeasured::NotSupportedHere));
+    }
+
+    /// A door: what the host fills is what the Gate hands on. The recipient the host gave takes the bytes, and a
+    /// step is measured by the host's steady clock.
+    #[test]
+    fn the_ports_a_host_fills_take_the_bytes_and_measure_the_step() {
+        let mut ports = Ports { reveal_recipient: Some(Box::new(Kept(Vec::new()))), steady: Some(Arc::new(Steps(AtomicU64::new(1_000)))), ..Ports::default() };
+        let secret = SecretId(Id::of(Purpose::new("test.gate.host"), &[b"a secret"]));
+        ports.with_reveal_recipient(|r| r.take_revealed_bytes(secret, 1, b"bytes")).expect("the host's recipient takes the bytes");
+        let started = ports.steady_micros();
+        assert_eq!(ports.measured_since(started), Measured::Micros(250));
+    }
 }

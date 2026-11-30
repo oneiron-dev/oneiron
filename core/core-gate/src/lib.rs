@@ -33,7 +33,7 @@ pub use core_gate_read::{fold, folded, judge, view, words};
 /// The types that cross the seams between the Gate's modules (`core_gate_read::types`), and what only a host and the entries
 /// share ([`crate::host`]).
 pub mod types {
-    pub use crate::host::{CallAnswer, Clock, Ports};
+    pub use crate::host::{CallAnswer, Clock, Ports, SteadyClock};
     pub use core_gate_read::types::*;
 }
 
