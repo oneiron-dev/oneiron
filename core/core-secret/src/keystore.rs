@@ -219,15 +219,30 @@ impl Keystore {
         self.save()
     }
 
-    /// Makes a new signing key and keeps it. Gives back its handle.
-    ///
-    /// On a keystore in a folder the key is written at once. TRIAL[secret-3]: the fixed signature cannot report a failed write; it leaves `is_saved()` false and the next `save` writes it.
-    pub fn generate(&mut self) -> KeyHandle {
+    /// A new signing key, kept in memory; the caller saves.
+    fn make_signing_key(&mut self) -> KeyHandle {
         let seed = Secret32::fresh();
         let public = public_of(&seed.0);
         let handle = KeyHandle(public.id());
         self.keys.insert(handle, (seed, public));
-        let _ = self.changed();
+        self.unsaved = true;
+        handle
+    }
+
+    /// Makes a new signing key and keeps it, saved before its handle is given back: a row may name
+    /// it at once (card T27: what adds is saved before the row that names it). A machine's `open`
+    /// makes its two keys with this and [`Keystore::receiving_key`] before the first commit (card T26).
+    pub fn try_generate(&mut self) -> Result<KeyHandle, Refusal> {
+        let handle = self.make_signing_key();
+        self.save()?;
+        Ok(handle)
+    }
+
+    /// Makes a new signing key and keeps it. Gives back its handle.
+    // TRIAL[secret-3]: the fixed signature cannot report a failed write; it leaves `is_saved()` false and the next `save` writes it. `try_generate` reports it; this one goes when its callers have moved.
+    pub fn generate(&mut self) -> KeyHandle {
+        let handle = self.make_signing_key();
+        let _ = self.save();
         handle
     }
 

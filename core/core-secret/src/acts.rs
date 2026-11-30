@@ -28,7 +28,7 @@ pub const CUSTODY_WORK_RESULT: Name = Name::new("secret.custody_work_result");
 pub const ACT_KINDS: &[Name] = &[WORLD_KEY_WRAPS, CUSTODY_WORK_REQUEST, CUSTODY_WORK_RESULT];
 
 /// A world's key sealed to one machine.
-/// TRIAL[secret-10]: sealing to a machine needs a key-agreement key per machine (X25519 or the hybrid wrap), which the manifest lacks; the rule judges wraps but Secret cannot make one.
+/// TRIAL[secret-10]: the rule judges wraps and Secret can now seal for a machine's receiving key (`seal_for_machine`), but no function here makes or opens a world's wrap yet, and `recipient` is the machine's signing key, not its receiving key: the port of the old `world_keys/wrap.rs` is owed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyWrap {
     pub recipient: PublicKey,

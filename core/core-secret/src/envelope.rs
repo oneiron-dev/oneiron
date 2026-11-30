@@ -117,7 +117,8 @@ fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapTyp
         min_epoch: EPOCH,
         argon2_max: leaf_crypto::Argon2Cost::RFC9106_SECOND,
     };
-    let mut plain = Vec::new();
+    // Sized once, so it never grows: a grown buffer leaves an unwiped copy behind.
+    let mut plain = Vec::with_capacity(sealed.len());
     for (i, part) in parts.iter().enumerate() {
         let aad = associated_data(purpose, binding, i, parts.len());
         let opened = leaf_crypto::Envelope::parse(part).and_then(|e| e.open_with_aad(key_of(), &policy, &aad));

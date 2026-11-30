@@ -192,7 +192,7 @@ fn t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore() {
 #[test]
 fn a_public_key_a_signature_and_an_envelope_write_themselves_as_one_binary() {
     let mut ks = Keystore::in_memory();
-    let h = ks.generate();
+    let h = ks.try_generate().unwrap();
     let key = ks.public(&h).unwrap();
     assert_eq!(h, KeyHandle(key.id()), "the one id rule: a key's handle is its public key's id");
 
