@@ -41,6 +41,10 @@ chacha20poly1305 = "0.10"
 tempfile = "3"
 proptest = "1.12"
 proptest-state-machine = "0.9"
+# The three leaves (leaves/): outside crates that two of them share.
+thiserror = "2"
+zeroize = { version = "=1.9.0", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.dev]
 debug = "line-tables-only"

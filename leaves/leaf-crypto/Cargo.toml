@@ -1,0 +1,35 @@
+[package]
+name = "leaf-crypto"
+description = "The sealed envelope (ONEV) and the signature record (ONSG): suite table, strict parser, seal, open, sign, verify. Copied from the old engine's crypto crate without its TOTP, backup and legal-clone adapters. Names no crate of the core."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+# Every primitive is pinned to an exact release, as in the old crate: the known-answer
+# tests in tests/kat.rs check these exact versions.
+[dependencies]
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"] }
+hkdf = "=0.13.0"
+# Direct only to turn on their providers' wiping of internal MAC and hash state.
+hmac = { version = "=0.13.0", features = ["zeroize"] }
+poly1305 = { version = "=0.9.1", features = ["zeroize"] }
+ml-kem = { version = "=0.3.2", features = ["zeroize"] }
+rand_core = "=0.10.1"
+sha2 = { version = "=0.11.0", features = ["zeroize"] }
+sha3 = { version = "=0.11.0", features = ["zeroize"] }
+slh-dsa = { version = "=0.2.0-rc.5", features = ["zeroize"] }
+thiserror = { workspace = true }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+hex = "0.4"
+proptest = { workspace = true }
+serde_json = { workspace = true }
