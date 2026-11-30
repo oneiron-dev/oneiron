@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Core wave, run 3 (a cancel the next home decides, receipts that travel compared, rosters never taken from a row)
 
-check_s: 0.51 | test_s: 4.72 | rust_lines: 10302 (from `tools/crate_seconds.sh core-replica`, run on the build
+check_s: 0.53 | test_s: 2.21 | rust_lines: 10375 (from `tools/crate_seconds.sh core-replica`, run on the build
 machine beside other builds, not on the measuring machine)
 
 What changed, in one place each:
@@ -24,6 +24,9 @@ What changed, in one place each:
 - The compare leaves out no kind by name. `compared` reads the declarations the Gate hands in: a receipt that travels is
   compared, and a receipt of an arrival is left out when its kind is declared to stay on one machine (card T21,
   `gate.receipt_of_arrival`). `LEFT_OUT_OF_THE_COMPARE` and its mark `TRIAL[join-t21-arrival-kind]` are gone.
+- The record of a hand-over travels as a row. In the receive the record that has gone further stands (sealed, then
+  sealed and left, then decided), whatever the two machines' clocks say (`copies::home::handover_that_stands`): a
+  machine that took the cancel never holds the offer as open again because a stale "sealed" row arrived after.
 - A roster (a room's, a private thread's) is never taken from a row that arrives: `receive` refuses a row of either
   table with `replica.local_authority`, neither installing nor merging it. Every machine makes its rosters from counted
   acts by Scope's signed fold. The two union rules of `merge` are gone with their code.
@@ -36,13 +39,14 @@ What changed, in one place each:
 Points, in the fixed form:
 - b16-3-1 | CROSS-NOTION | heavy | until the Gate folds Scope's four act kinds into the roster tables, a roster made on one machine reaches no other: Replica no longer carries it in
 - b16-3-2 | CONTRACT-GAP | heavy | until the Gate writes receipts of arrivals under a kind declared to stay on one machine, a home that took anything in lists them, and no copy compares as full with it
-- b16-3-3 | TYPE-GAP | medium | the record of a hand-over merges by the later stamp like any row written in place; the next home's terminal record should win whatever the clocks say (with a skewed clock no home serves; never two)
+- b16-3-3 | CONTRACT-GAP | medium | a record of a hand-over that arrives as a row is taken by how far it has gone and is not checked against the signatures it carries: `cancel_taken` and `adopt` check them, the receive does not, so a machine in the vault can still send a forged "decided" record (before this run: by a later stamp)
 - b16-3-4 | SILENT | light | the old home keeps no row "cancel asked": the cancel is durable on the next home alone, and the Gate sends it until it holds an answer
 - b16-3-5 | CONTRACT-GAP | light | `behind::units_for_peer` still lists rows of the two roster tables as structure; the receiver refuses them
 
 Old-fix properties touched by this run (the table of run 2 below stands for the rest): RP28 and RP9 are held by
 `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`, `rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption`
-and `in_every_order_of_offer_adopt_cancel_and_their_arrivals_never_two_homes_serve`; RP30 also by
+and `in_every_order_of_offer_adopt_cancel_and_their_arrivals_never_two_homes_serve` and
+`a_decided_hand_over_never_goes_back_to_sealed_on_a_stale_row_whatever_the_clocks_say`; RP30 also by
 `a_copy_that_lacks_a_receipt_that_travels_is_not_full`; RP11 (the set-aside record) also by
 `a_row_set_aside_again_for_another_reason_names_the_new_reason`; RP2 holds for rows and marks, and a roster is no
 longer part of it (`a_roster_row_that_arrives_is_neither_installed_nor_merged`).
