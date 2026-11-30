@@ -167,7 +167,9 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "due", run: due::run_due },
     // 4. Waits that wake: the Gate's feed reader, then Run's `waking`.
     Step { name: "waits", run: waits::wake_waits },
-    // 5. Claims whose lease ran out; tries of a fence that no longer stands.
+    // 5. The open tries whose Grant was taken back, closed as revoked (the ruling "a Grant taken back
+    //    ends a reserved job and a running job"; it stays inside this step); then claims whose lease
+    //    ran out; tries of a fence that no longer stands.
     Step { name: "lapsed", run: waits::lapsed_claims },
     // 6. Line, Grant, Secret: a confirmed effect's hold settled, Grants that ran out, lends past their cutoff.
     Step { name: "settle", run: settle::settle_holds },
@@ -182,6 +184,17 @@ pub(crate) const STEPS: &[Step] = &[
 /// One tick, with the table of the core's jobs that are not verbs handed in.
 pub(crate) fn tick_with(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob]) -> TickReport {
     run_steps(gate, times, budget, core_jobs, None)
+}
+
+/// The recheck of the Grants of this machine's open tries, alone and with no budget: what `open`
+/// runs before Run's recovery of an earlier process's tries (the ruling "a Grant taken back ends a
+/// reserved job and a running job": such a try ends as revoked, not as lapsed or unconfirmed).
+/// Gives what was refused on the way; a refusal does not stop the open.
+pub(crate) fn recheck_grants(gate: &mut Gate, times: Times) -> Vec<Refusal> {
+    let mut report = TickReport::default();
+    let mut pass = Pass { times, budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    waits::recheck_grants(gate, &mut pass);
+    report.refused
 }
 
 /// The tick as a process that dies right after the firing's commit named `step` (`b"claim"`,

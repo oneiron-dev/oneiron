@@ -589,7 +589,7 @@ fn rn_8_a_parked_try_wakes_once_when_its_row_is_in_the_feed() {
     };
     let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
     write(&mut g, batch, 2);
-    let batch = core_run::claim(&g.store.snapshot(), &here, try_id, holder, 1_000_000, None).expect("claimed");
+    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, None).expect("claimed");
     write(&mut g, batch, 2);
     let fence = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").fence();
     let at = TryRef { try_id, fence };
@@ -648,7 +648,7 @@ fn claimed_try(g: &mut Gate, name: &str, lease: u64, started: bool) -> core_run:
     };
     let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, lease).expect("enqueued");
     write(g, batch, 1);
-    let batch = core_run::claim(&g.store.snapshot(), &here, try_id, holder, lease, None).expect("claimed");
+    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, lease, true, None).expect("claimed");
     write(g, batch, 1);
     if started {
         let fence = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").fence();

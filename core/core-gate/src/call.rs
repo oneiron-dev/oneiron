@@ -51,6 +51,7 @@ pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 
 use crate::commit::{self, KeptCall};
+use core_pack_api::AskedToRead;
 use crate::judge::{self, Judged, Money, ProvedActor, Waits};
 use crate::effect::{Carried, CarriedRow, JournalFacts};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -252,13 +253,24 @@ enum Stage {
 /// One act, whoever started it: a host's call, a due job (`Origin::Job`, from `tick`), a call of
 /// one pack's body into another pack's verb (`Origin::Nested`).
 pub(crate) fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
-    if let Origin::HeldResume(held) = origin {
-        return resume_held(gate, held, times);
-    }
-    match admit(gate, req, origin, times) {
-        Ok(flight) => go_on(gate, flight, times),
-        Err(answer) => answer,
-    }
+    run_step(gate, req, origin, times).0
+}
+
+/// [`run`] for an act that is a step of a try (`tick`'s firing of a due job): the answer, and what
+/// the body said its try was asked to read (`core_pack_api::Answer::asked`), which the tick hands
+/// to Run at the try's close (`core_run::close_read`). Nothing unless the act was applied by this
+/// call: a refused or held act, and a repeat of an act that landed before, tell nothing, and a
+/// missing row of read coverage means "not known".
+pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+    let mut asked = Vec::new();
+    let answer = match origin {
+        Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
+        origin => match admit(gate, req, origin, times) {
+            Ok(flight) => go_on(gate, flight, times, &mut asked),
+            Err(answer) => answer,
+        },
+    };
+    (answer, asked)
 }
 
 /// A refusal that writes nothing: no proved actor to name, or nothing changed (GA-3).
@@ -391,7 +403,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 }
 
 /// From the judgement to the end: hooks, the wait, the hold, the body, the write.
-fn go_on(gate: &mut Gate, mut f: Flight, times: Times) -> CallAnswer {
+fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
     let mut judged = match judge_flight(gate, &read, &f, f.resumed.is_none()) {
         Ok(j) => j,
@@ -431,11 +443,16 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times) -> CallAnswer {
     {
         return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
     }
-    let out = match run_body(gate, &f, &judged, times) {
+    let mut out = match run_body(gate, &f, &judged, times) {
         Ok(out) => out,
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
-    write(gate, &f, &judged, out, notes, times)
+    let told = std::mem::take(&mut out.asked);
+    let answer = write(gate, &f, &judged, out, notes, times);
+    if matches!(answer, CallAnswer::Done { .. }) {
+        *asked = told;
+    }
+    answer
 }
 
 /// Where and when a move of Check-in is made.
@@ -492,10 +509,11 @@ pub(crate) struct BodyOut {
     outside: Vec<crate::effect::OutsideRequest>,
     shown: Vec<core_scope::audience::Shown>,
     /// Every row the body's view gave out, with its version and the part served: what Run's record
-    /// of a try keeps (`core_run::record_served`) and its read coverage is summed from.
-    // TRIAL[join-rc-wire]: kept here and not yet handed on. The step of a try lands in `write`, which must hand these to `core_run::record_served` for the try the act runs for; that waits for a value of "asked" from the pack and for the Gate's word on when the rows are dropped (`core_run::drop_served`), or every firing leaves rows nothing reads.
-    #[expect(dead_code, reason = "read where the step of a try lands, once the join above is made")]
+    /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
+    /// summed from.
     served: Vec<crate::types::ServedRow>,
+    /// What a pack's body said its try was asked to read; a core verb says nothing.
+    asked: Vec<AskedToRead>,
     /// What the Gate does once the commit landed (a ticket spent against its proof).
     after: hands::After,
 }
@@ -521,7 +539,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
             let answer = body(&cx, &view, &f.input, &facts)?;
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), after: hands::After::Nothing })
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing })
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -539,7 +557,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Some(held) = answer.waits_on {
                 return Err(Refusal::new(words::NESTED_ACT_HELD, format!("an inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0)));
             }
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), after: hands::After::Nothing })
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing })
         }
     }
 }
@@ -560,6 +578,25 @@ fn pins(read: &ReadState, allowed: &Allowed) -> Batch {
         batch = batch.expect(key, is);
     }
     batch
+}
+
+/// Where a step of a try lands: what the body's view served goes to Run's record of the try
+/// (`core_run::record_served`), in the step's own commit. Only an act that is a due job's firing
+/// (`Origin::Job`) whose work has an open try here is a step of a try; a host's call is a step of
+/// none. The tick drops the rows after the try's close (`tick::due::drop_served_of`).
+// TRIAL[join-rc-fence]: Run refuses the record for a try under a fence that no longer stands (RN-3: such a try may write nothing); built: the act still lands and only the record is left out, because refusing the act here would be a new check no brief names.
+fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Batch {
+    let Origin::Job { work, .. } = &f.origin else { return Batch::new() };
+    if served.is_empty() {
+        return Batch::new();
+    }
+    let view = &read.snapshot;
+    let open = core_run::read_work(view, core_run::WorkId(*work)).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
+    let Some(tr) = open else { return Batch::new() };
+    let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
+    let rows: Vec<core_run::Served> =
+        served.iter().map(|s| core_run::Served { key: s.key.clone(), version: s.version, place: s.place, part: s.part }).collect();
+    core_run::record_served(view, &here, tr.reference(), &rows).unwrap_or_default()
 }
 
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
@@ -594,7 +631,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
-    let mut batch = out.batch.and(pins(&read, &allowed));
+    let mut batch = out.batch.and(pins(&read, &allowed)).and(served_to_the_try(gate, &read, f, &out.served, times));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -775,6 +812,18 @@ pub(crate) fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAn
 /// commit (tick-4). A marker written again meanwhile is no longer the one taken: the Store refuses
 /// that commit whole and the next tick resumes again (ST-3).
 pub(crate) fn resume_held_clearing(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times) -> CallAnswer {
+    resume_held_step(gate, held, clear, times).0
+}
+
+/// [`resume_held_clearing`] for a held act that is a step of a try: the answer, and what the body
+/// said its try was asked to read (as [`run_step`]).
+pub(crate) fn resume_held_step(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+    let mut asked = Vec::new();
+    let answer = resume_held_asked(gate, held, clear, times, &mut asked);
+    (answer, asked)
+}
+
+fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
     let Some((row, version)) = read_held(&read.snapshot, &held) else {
         return unstored(Refusal::new(crate::words::HELD_ACT_GONE, "the held act is not there, or was admitted already"));
@@ -803,7 +852,7 @@ pub(crate) fn resume_held_clearing(gate: &mut Gate, held: HeldId, clear: Vec<Mar
         hold: None,
         clear,
     };
-    go_on(gate, flight, times)
+    go_on(gate, flight, times, asked)
 }
 
 /// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its

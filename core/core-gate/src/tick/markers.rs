@@ -307,12 +307,25 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     });
     // Check-in's `owed_markers` (its second pass, item 2; tick-4): the settled marker taken here and
     // the ask's notice marker, if still owed, leave in the act's own commit, not in commits of their own.
+    // The ruling "a Grant taken back ends a reserved job": the resume checks the try first. A
+    // firing whose try was revoked, or whose armer's Grant was taken back since it parked, does not
+    // go on, whatever the ask's answer says (the resume itself judges the pack, not the armer).
+    // Its held act is dropped; Check-in withdraws the go that was not bound (CK-12) and owes this
+    // marker again, so the next tick finds the act gone and clears the marker alone.
+    if is_go(&ask) && firing.is_some_and(|work| super::waits::firing_revoked(gate, work, pass.now())) {
+        let receipt = crate::call::drop_held_clearing(gate, held, core_run::words::GRANT_GONE, Vec::new(), pass.times)?;
+        pass.receipt(receipt);
+        return Ok(true);
+    }
     let mut clear = vec![marker.clone()];
     for (work, key) in core_checkin::owed_markers(id) {
         clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key && m != marker));
     }
+    let mut asked = Vec::new();
     let (end, how) = if is_go(&ask) {
-        match crate::call::resume_held_clearing(gate, held, clear, pass.times) {
+        let (answer, told) = crate::call::resume_held_step(gate, held, clear, pass.times);
+        asked = super::due::asked_of(told);
+        match answer {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
                 (Ended::InTheActsCommit, Some(core_run::EndHow::Done))
@@ -350,7 +363,7 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         }
     };
     if let (Some(work), Some(how), Ended::InTheActsCommit) = (firing, how, end) {
-        super::due::end_held_firing(gate, pass, work, held, how);
+        super::due::end_held_firing(gate, pass, work, held, how, &asked);
     }
     match end {
         Ended::InTheActsCommit => Ok(true),

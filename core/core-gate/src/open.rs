@@ -485,6 +485,8 @@ impl Gate {
         // of this machine held and did not end is not started again (RN-9).
         if !empty {
             upkeep(&mut gate, times)?;
+            // A Grant taken back ends the open tries under it BEFORE the recovery marks them.
+            let _ = crate::tick::recheck_grants(&mut gate, times);
             after_restart(&mut gate, times)?;
         }
 
