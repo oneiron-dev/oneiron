@@ -302,7 +302,12 @@ pub(crate) mod testing {
         /// A vault with the core's tables and the accepted defaults of its keys (Setting's share of
         /// the first commit), and nobody in it yet.
         pub(crate) fn new() -> Bench {
-            let tables = core_pack::put_together(&core_declaration(), &[]).expect("the core's declaration for the tests puts together");
+            Bench::of(&core_declaration())
+        }
+
+        /// The same vault under a declaration a test extends (a key more).
+        pub(crate) fn of(declaration: &Declaration) -> Bench {
+            let tables = core_pack::put_together(declaration, &[]).expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
             let mut b =
                 Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, scope: None, n: 1 };

@@ -372,6 +372,16 @@ fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     Ok(CoreAnswer { acts, ..answer(&room, batch) })
 }
 
+/// What an add of someone else to a room or a thread reaches beyond its verb's declaration (card T15, Check-in's
+/// `room_add_reaches`): an agent's add that shows the newcomer the earlier history widens a world, so the door holds
+/// it for an ask; an add from now on, and a person's add, reach nothing more. An actor who is no person of the vault
+/// reaches nothing here: the body refuses that add itself.
+pub(crate) fn add_reaches(verb: &Name, cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
+    let history = if *verb == ADD_TO_ROOM { args::<RoomAdd>(&add_to_room_decl(), cx, input)?.history } else { args::<ThreadAdd>(&add_to_thread_decl(), cx, input)?.history };
+    let Ok((adder, adder_kind)) = person_of(cx, facts) else { return Ok(Default::default()) };
+    Ok(core_checkin::room_add_reaches(&core_checkin::RoomAdd { adder, adder_kind, full_history: history == History::Full, closed_room_owners: None }))
+}
+
 fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
@@ -605,5 +615,23 @@ mod tests {
         // A different act makes a different room.
         let other: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
         assert_ne!(room, other);
+    }
+
+    /// The door before a world widens (card T15, Check-in's rule for an add of someone else): an agent's add that
+    /// shows the newcomer the earlier history reaches the widening of a world, in a room and in a thread, so the
+    /// door holds it for an ask; an agent's add from now on and a person's add with the history reach nothing more.
+    #[test]
+    fn an_agents_add_with_the_earlier_history_reaches_the_widening_of_a_world() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let bob = b.person("bob", PersonKind::Human);
+        let to_room = |history| RoomAdd { room: id("a room"), who: bob.id, history, role: None };
+        let to_thread = |history| ThreadAdd { thread: id("a thread"), who: bob.id, history };
+        assert_eq!(b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::Full)), vec![guarded::WORLD_WIDENING]);
+        assert_eq!(b.reaches(&ADD_TO_THREAD, dreamer, room_place(), &to_thread(History::Full)), vec![guarded::WORLD_WIDENING]);
+        assert!(b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::FromNow)).is_empty(), "from now on");
+        assert!(b.reaches(&ADD_TO_ROOM, ana, room_place(), &to_room(History::Full)).is_empty(), "a person's add");
+        assert!(b.reaches(&ADD_TO_THREAD, ana, room_place(), &to_thread(History::Full)).is_empty(), "a person's add");
     }
 }

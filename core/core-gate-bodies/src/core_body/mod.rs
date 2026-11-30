@@ -17,7 +17,8 @@ pub fn all() -> Vec<CoreVerb> {
 /// What THIS call of a core verb reaches beyond the effects its verb declares for every call (card
 /// T15): a guarded effect bound to the change and not to the verb. The Gate's door asks it once per
 /// act, with the view its judgement read, and hands the answer to `core_checkin::undeclared_guarded`
-/// beside the verb's declared effects. A verb with no such effect reaches nothing more.
+/// beside the verb's declared effects. A verb with no such effect reaches nothing more. An export answers the effect
+/// that says it is one (`checkin.effect.export`, card T10: the Owner's own export), which its verb declares too.
 pub fn reaches(
     verb: &core_base::register::Name,
     cx: &core_pack_api::ActContext,
@@ -29,17 +30,20 @@ pub fn reaches(
         part_b::checkin::mode_change_reaches(view, input)
     } else if *verb == part_a::setting::SET || *verb == part_a::setting::CLEAR {
         part_a::setting::change_reaches(verb, cx, view, input, facts)
+    } else if *verb == part_a::scope::ADD_TO_ROOM || *verb == part_a::scope::ADD_TO_THREAD {
+        part_a::scope::add_reaches(verb, cx, input, facts)
     } else if part_a::pack::BRING_INTO_FORCE.contains(verb) {
         part_a::pack::reaches(verb, cx, view, input, facts)
     } else {
-        Ok(Default::default())
+        Ok(part_b::replica::export_reaches(verb).into_iter().collect())
     }
 }
 
 /// The rows a read by id may answer from: those within the caller's reach. A row is within reach when it sits inside
 /// the place the call was judged at (there the Gate proved the caller's power), or when Grant says the caller holds
 /// the verb's power at the row's own place now. A body of the core is handed the whole view, so a read that names a
-/// thing by its id (a line, a project, its seats, its parents) reads through this: a thing beyond the caller's reach
+/// thing by its id or lists things of many places (a line, a project, its seats, its parents, the Grants, the due
+/// jobs, an erase's report, an item's Setting) reads through this: a thing beyond the caller's reach
 /// is, for the notion's reader, not there, and the answer is the same word and the same bytes as for a thing that
 /// does not exist. The reach is judged from the row's own place, the context and the folded Grants, with no second
 /// read that could differ.
@@ -61,12 +65,22 @@ pub(crate) fn within_reach<'a>(
 
 impl WithinReach<'_> {
     fn covers(&self, place: &core_rows::scope::Place) -> bool {
+        place.is_inside(&self.cx.place) || self.holds(&core_grant::Reach::At(*place), place)
+    }
+
+    /// The same judgement for a thing the fold holds and no row carries: a Grant, by the reach it was given at.
+    pub(crate) fn covers_reach(&self, reach: &core_grant::Reach) -> bool {
+        match reach {
+            core_grant::Reach::At(place) => self.covers(place),
+            core_grant::Reach::Vault => self.holds(reach, &self.cx.place),
+        }
+    }
+
+    /// Grant's answer: the caller holds the verb's power at `reach` now.
+    fn holds(&self, reach: &core_grant::Reach, chain_of: &core_rows::scope::Place) -> bool {
         let f = self.facts.folded;
-        let chain = core_scope::ParentChain::alone(*place);
-        place.is_inside(&self.cx.place)
-            || core_grant::judge_with(&self.cx.actor, &self.power, &core_grant::Reach::At(*place), &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority)
-                .into_result()
-                .is_ok()
+        let chain = core_scope::ParentChain::alone(*chain_of);
+        core_grant::judge_with(&self.cx.actor, &self.power, reach, &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority).into_result().is_ok()
     }
 }
 
@@ -84,6 +98,7 @@ impl core_rows::store::View for WithinReach<'_> {
 
 #[cfg(test)]
 mod count {
+    /// Old-fix property GA27(2): thin bodies, one file per notion, stand for the old per-verb bodies, each verb once.
     /// Every verb of the core has one body and one name. The count is printed for the report:
     /// `cargo test -p core-gate --lib core_body::count -- --nocapture`.
     #[test]

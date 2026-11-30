@@ -183,8 +183,11 @@ fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     grant_act(cx, view, facts, act_kinds::TAKE_BACK, core_grant::fold::payload(&t), &reach)
 }
 
-fn show(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let grants = facts.folded.grant.all().map(|(g, s)| (g.clone(), s)).collect();
+/// A Grant given at a place beyond the caller's reach is not shown: the list is the one a vault without it gives
+/// (`WithinReach`, by the reach the Grant was given at).
+fn show(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
+    let grants = facts.folded.grant.all().filter(|(g, _)| reach.covers_reach(&g.reach)).map(|(g, s)| (g.clone(), s)).collect();
     Ok(CoreAnswer { output: output(&Shown { grants }), batch: Batch::new(), acts: Vec::new() })
 }
 
@@ -299,5 +302,31 @@ mod tests {
         let a = bed.run(&verb("grant.show"), person("ann"), "show", &()).unwrap();
         let shown: Shown = postcard::from_bytes(&a.output).unwrap();
         assert!(shown.grants.iter().any(|(g, s)| g.holder == Holder::person(person("ann")) && *s == GrantState::Standing));
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): a Grant given at a place beyond the caller's reach is not
+    /// shown, and the answer is, byte for byte, the one of a vault in which it was never given. Within reach it is
+    /// shown: at its own place, and from anywhere to the Owner, whose Grant reaches the whole vault.
+    #[test]
+    fn a_grant_out_of_reach_is_shown_exactly_as_one_that_is_not_there() {
+        use core_rows::scope::Place;
+        let mut bed = Bed::with_owner("ann");
+        for name in ["bob", "cat"] {
+            bed.folded.people.admit(person(name), core_people::PersonKind::Human);
+        }
+        let (hidden, elsewhere) = (Place::whole_world(id("a hidden world")), Place::whole_world(id("another world")));
+        let show = |bed: &Bed, who: &str, at: Place| {
+            let mut cx = bed.cx(person(who), "show");
+            cx.place = at;
+            (verb("grant.show").run)(&cx, &bed.store.snapshot(), &frame(&()), &bed.facts()).map(|a| a.output)
+        };
+        let (never_given, owner_before) = (show(&bed, "cat", elsewhere), show(&bed, "ann", elsewhere));
+        let give = RoleArgs { holder: Holder::person(person("bob")), role: core_decls::grant::roles::MEMBER, reach: Reach::At(hidden) };
+        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &give).expect("the give");
+        bed.apply(a.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+        assert_eq!(show(&bed, "cat", elsewhere), never_given, "out of reach equals never given");
+        assert_ne!(show(&bed, "cat", hidden), never_given, "at the Grant's own place it is shown");
+        assert_ne!(show(&bed, "ann", elsewhere), owner_before, "the Owner's Grant reaches it from anywhere");
     }
 }

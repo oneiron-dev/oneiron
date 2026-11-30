@@ -39,7 +39,7 @@ use core_secret::custody::{
     RevealAsk, RevealBasis, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
 };
 use core_secret::settings::LeavingGuards;
-use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId, SecretValue};
+use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ pub const ERASE: Name = Name::new("secret.erase");
 // --- Input and output forms -------------------------------------------------------------------
 
 /// `secret.put`, the old args with the bytes.
-// TRIAL[join-b05-1]: these args carry the value, so a put held for an ask would freeze it in the held act's row, outside custody (verbs-b-14). They go with `put_with_keystore`, once the Gate's door deposits the bytes and frames `PutDepositedArgs`.
+// TRIAL[join-b05-1]: these args carry the value, so a put held for an ask would freeze it in the held act's row, outside custody (verbs-b-14). The Gate's door decodes them, deposits the bytes and frames `PutDepositedArgs` for `put_deposited`; no body takes them.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PutArgs {
     pub bindings: Vec<Binding>,
@@ -132,7 +132,7 @@ pub struct RevealArgs<B = Option<RevealBasis>> {
     pub basis: B,
 }
 
-// TRIAL[join-b05-1]: the old args of a rotation, with the bytes; they go with `rotate_with_keystore`.
+// TRIAL[join-b05-1]: the args of a rotation as a caller writes them, with the bytes; the Gate's door decodes them and deposits, as for a put.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RotateArgs {
     pub secret: SecretId,
@@ -296,34 +296,16 @@ pub fn rotate_deposited(keystore: &Keystore, cx: &ActContext, view: &dyn View, i
     Ok(CoreAnswer { output: receipt(&r), batch, acts: Vec::new() })
 }
 
-// TRIAL[join-b05-1]: the old put, which takes the bytes in its args and deposits them itself. It goes once `core-gate/src/call/hands.rs` (`Step::Put`) deposits at the door and calls `put_deposited(&gate.keystore, ..)`.
-pub fn put_with_keystore(keystore: &mut Keystore, cx: &ActContext, _view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: PutArgs = args(&PUT, input)?;
-    let ask = PutAsk { place: cx.place, bindings: a.bindings, placement: a.placement, paid: a.paid, by: PutBy::Owner(cx.actor.id), now: cx.at };
-    Ok(kept_answer(core_secret::custody::put(keystore, SecretValue::new(a.value), ask)?))
-}
-
-// TRIAL[join-b05-1]: the old rotation, as the old put; it owes no retire, so every old key stays (b05-16).
-pub fn rotate_with_keystore(keystore: &mut Keystore, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: RotateArgs = args(&ROTATE, input)?;
-    let (record, version) = read_record(view, a.secret)?;
-    let (next, r) = core_secret::custody::rotate(keystore, &record, SecretValue::new(a.value), cx.actor.id, cx.at)?;
-    let batch = Batch::new().expect(custody_key(next.id), Expected::Version(version)).put(record_draft(&next));
-    Ok(CoreAnswer { output: receipt(&r), batch, acts: Vec::new() })
-}
-
-/// What an erase leaves to do once its commit has landed: Secret's ticket (the keys to retire)
-/// and the record as the commit wrote it (reading erased), for the path with no witness.
+/// What an erase leaves to do once its commit has landed: Secret's ticket (the keys to retire).
 pub struct EraseAfterCommit {
     ticket: core_secret::custody::EraseTicket,
-    erased: CustodyRecord,
 }
 
 /// The erase's rows, with nothing irreversible done (Secret's two-phase erase, first phase):
 /// `prepare_erase` is pure; its record, ended lends and receipt are the batch, with the marker
 /// `secret.retire_keys` owed in the same commit, so a crash between the commit and the retire is
 /// finished at the next `tick` (`tick::owed::keys_to_retire`). The keys are retired only after the
-/// commit, by [`retire_after_commit`]. A refused, stale or held commit drops the ticket.
+/// commit, by [`finish_erase_witnessed`]. A refused, stale or held commit drops the ticket.
 pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAfterCommit), Refusal> {
     let a: SecretArgs = args(&ERASE, input)?;
     let (record, version) = read_record(view, a.secret)?;
@@ -332,21 +314,13 @@ pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAft
     let prepared = core_secret::custody::prepare_erase(&record, &given)?;
     let batch = closed_rows(version, &prepared.closed, &lends).owe(core_secret::custody::WORK_RETIRE_KEYS, record.id.0.to_stored().to_vec());
     let answer = CoreAnswer { output: receipt(&prepared.closed.receipt), batch, acts: Vec::new() };
-    Ok((answer, EraseAfterCommit { ticket: prepared.ticket, erased: prepared.closed.record }))
+    Ok((answer, EraseAfterCommit { ticket: prepared.ticket }))
 }
 
 /// The erase's second phase (card T27): once the commit that says erased landed, every version's
 /// key is retired on `keystore` against the Store's witness of that commit (SE-6). A proof with
 /// no witness retires nothing; after a stop the marker `secret.retire_keys` finishes it at `tick`.
 pub fn finish_erase_witnessed(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
-    core_secret::custody::finish_erase(keystore, pending.ticket, proof).map(|_| ())
-}
-
-// TRIAL[join-b05-2]: the old second phase, which takes a proof with no witness (the trial's gate-a2-4). The Gate's `open` takes no witness key yet (`Keystore::commit_witness_key`, then `WriteHandle::take_witness_key`); once it does, `core-gate/src/call/hands.rs` calls `finish_erase_witnessed` and this function goes, with the field `erased`.
-pub fn retire_after_commit(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
-    if proof.witness().is_none() {
-        return core_secret::custody::resume_erases(keystore, &[pending.erased]).map(|_| ());
-    }
     core_secret::custody::finish_erase(keystore, pending.ticket, proof).map(|_| ())
 }
 
@@ -437,7 +411,7 @@ mod tests {
     use super::super::testing::*;
     use super::*;
     use core_secret::broker::Destination;
-    use core_secret::{LendState, ValueState};
+    use core_secret::{LendState, SecretValue, ValueState};
 
     fn binding() -> Binding {
         Binding { account: id("account"), destination: Destination { host: "api.example.com".into(), subdomains: false }, purpose: Name::new("secret.test_purpose") }
@@ -445,8 +419,9 @@ mod tests {
 
     fn kept(bed: &mut Bed, ks: &mut Keystore, paid: bool) -> SecretId {
         let cx = bed.cx(person("ann"), "put");
-        let a = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid, value: b"fixture-value-0001".to_vec() };
-        let answer = put_with_keystore(ks, &cx, &bed.store.snapshot(), &frame(&a), &bed.facts()).expect("the put");
+        let pending = core_secret::custody::deposit(ks, SecretValue::new(b"fixture-value-0001".to_vec()), None).expect("the deposit");
+        let a = PutDepositedArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid, pending };
+        let answer = put_deposited(ks, &cx, &bed.store.snapshot(), &frame(&a), &bed.facts()).expect("the put");
         let done: PutDone = postcard::from_bytes(&answer.output).unwrap();
         assert!(done.handle.starts_with("[secret:"));
         bed.apply(answer.batch);

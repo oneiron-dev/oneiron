@@ -123,10 +123,14 @@ pub mod effects {
     pub const LINES: Name = Name::new("line.lines");
     pub const ASKS: Name = Name::new("checkin.asks");
     pub const COPIES: Name = Name::new("replica.copies");
+    /// The vault's rows leave as an archive. Both exports name it, so the door knows an export by what it reaches
+    /// and can hand Check-in the Owner's own export (card T10) before a mode row is read. Not guarded.
+    // TRIAL[seam-1]: the name is Check-in's (`checkin.effect.export`, asked of the seam crate as `core_decls::checkin::effects::EXPORT`); declared here until the seam crate holds it.
+    pub const EXPORT: Name = Name::new("checkin.effect.export");
     pub const END: Name = Name::new("vault.end");
     pub const ROOT: Name = Name::new("vault.root");
 
-    pub const ALL: &[Name] = &[ROSTER, KEYS, GRANTS, MACHINES, CUSTODY, OUTSIDE_USE, LINES, ASKS, COPIES, END, ROOT];
+    pub const ALL: &[Name] = &[ROSTER, KEYS, GRANTS, MACHINES, CUSTODY, OUTSIDE_USE, LINES, ASKS, COPIES, EXPORT, END, ROOT];
 }
 
 /// Part B's own effects as declarations (none of them guarded).

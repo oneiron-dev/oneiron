@@ -13,8 +13,8 @@ pub mod core_body;
 // CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.
 pub(crate) use core_gate_read::{judge, types, verbs, words};
 
-// CHOICE[bgc-3]: the steps of the core's verbs that are handed a key (`secret::put_with_keystore`, `rotate_with_keystore`,
-// `retire_after_commit`, `replica::export_outside_body`, `seal_image_outside_body`, `hand_over_outside_body`) stay in this crate
+// CHOICE[bgc-3]: the steps of the core's verbs that are handed a key (`secret::put_deposited`, `rotate_deposited`,
+// `finish_erase_witnessed`, `replica::export_outside_body`, `seal_image_outside_body`, `hand_over_outside_body`) stay in this crate
 // and are `pub`. Astra's step 6 puts them in `core-gate`. Their tests stand on this crate's test bench (`part_b::testing`), which
 // `core-gate` cannot reach without a public fixture. Each is handed its keystore or key by the caller and holds none: only the
 // Gate has one to hand.
