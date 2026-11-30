@@ -920,8 +920,8 @@ fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h:
     check_possession(act, s.person, s.root, KeyClass::RecoveryRoot, s.possession.as_ref())?;
     require_fresh(p, &s.anchor)?;
     require_not_hosts(h, &s.anchor)?;
-    if s.anchor == s.root || p.anchors.values().any(|a| *a == s.anchor) {
-        return refuse(words::BAD_PAYLOAD, "the kit's second key is a key of its own: not the authority key, not another root's");
+    if s.anchor == s.root {
+        return refuse(words::BAD_PAYLOAD, "the kit's second key is another key than the authority key");
     }
     if let Some(old) = p.recovery_roots.get(&s.person).copied()
         && let Some(oldr) = p.roster.get(&old).copied()

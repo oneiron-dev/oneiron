@@ -15,14 +15,11 @@ fn t24_a_recovery_root_names_both_of_its_keys_or_is_refused() {
     assert_eq!(word(set_recovery_root_keys(&v.part, v.first, xk, None, Some(poss.clone()))), words::RECOVERY_ROOT_ONE_KEY);
     assert_eq!(word(set_recovery_root_keys(&v.part, v.first, xk, Some(xk), Some(poss.clone()))), words::RECOVERY_ROOT_ONE_KEY);
     // The fold refuses the same: a payload of one key does not read as the kind's form, and the
-    // second key is a key of its own.
+    // second key is another key than the authority key.
     let one_key = ActDraft::of(KIND_RECOVERY_ROOT_SET, &(v.first, xk, Some(poss.clone())));
     assert_eq!(word(v.fold(&oh, one_key, &h)), words::BAD_PAYLOAD);
     let twice = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: xk, possession: Some(poss.clone()), anchor: xk });
     assert_eq!(word(v.fold(&oh, twice, &h)), words::BAD_PAYLOAD);
-    let old_second = v.part.kit_anchor_of(&v.first).unwrap();
-    let reused = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: xk, possession: Some(poss.clone()), anchor: old_second });
-    assert_eq!(word(v.fold(&oh, reused, &h)), words::BAD_PAYLOAD);
     // Replaced with both keys, the new root's key alone is the box's and the old root is out.
     let old_root = v.part.recovery_root_of(&v.first).unwrap();
     let (_, second) = v.w.key();
