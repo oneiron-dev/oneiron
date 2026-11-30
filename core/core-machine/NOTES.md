@@ -1,7 +1,7 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
-`cargo check -p core-machine` after a warm one-line edit: **0.32 s**. `cargo test -p core-machine`: **0.98 s** (41 tests).
-Lines of Rust: **3,752** (2,348 of code, 1,404 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
+`cargo check -p core-machine` after a warm one-line edit: **0.28 s**. `cargo test -p core-machine`: **1.06 s** (42 tests).
+Lines of Rust: **3,784** (2,348 of code, 1,436 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
 machine that other builders shared, Tue 1 Dec 2026.
 
 ## Core wave, first run (cards T26, T2, T23; the stored form)
@@ -76,6 +76,9 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 - Fell away with the code they guarded: MA4 (no link credential in the core: a key pairs once), MA9, MA11, MA13, MA14, MA15
   (the enrolment's network calls, its display, the link's renewal and a machine's addresses are the host's: nothing below the
   host opens a connection).
+- Card T2's own test ("every arrival order of small logs: an end whose signer was removed at the same moment"):
+  `tests_one_name_and_ends::every_order_of_a_small_log_gives_one_part_once_its_ends_are_held` (24 orders of two ends and two
+  acts of the same moment).
 - MA10: by construction (machine-23): what an answer acknowledges is its ancestors, read from the frame; held by the two MA5 tests.
 - The pairing's own old fix ("a fresh proof over this redemption", so a proof in the log cannot be replayed with another
   link): `tests_one_name_and_ends::a_pairing_proof_holds_for_one_redemption_only`. The old pairing's other fixes are not
@@ -96,7 +99,7 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 
 ### Size of this run
 
-- Before: 3,174 lines (2,079 of code, 1,095 of tests), 31 tests. After: 3,752 (2,348 of code, 1,404 of tests), 41 tests.
+- Before: 3,174 lines (2,079 of code, 1,095 of tests), 31 tests. After: 3,784 (2,348 of code, 1,436 of tests), 42 tests.
 - The 269 added lines of code: `merge.rs` 85 (57 of them moved out of `acts.rs`), `signature.rs` 36, the end of a
   machine's standing about 60, the receiving key about 45, the one name about 25, People's answer about 25, the stored
   form's two readers 14, the rest comments. About 30 of them are the two old signatures kept for the Gate

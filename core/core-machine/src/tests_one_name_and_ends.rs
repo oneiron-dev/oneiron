@@ -239,3 +239,35 @@ fn a_pairing_proof_holds_for_one_redemption_only() {
     assert_eq!(word(w.fold(&act, PLAIN)), words::BAD_POSSESSION);
     assert_eq!(w.part.state(&MachineId::of_key(&reply.key)), MachineState::New);
 }
+
+#[test]
+fn every_order_of_a_small_log_gives_one_part_once_its_ends_are_held() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let seen = w.sign_next(&laptop_key, World::profile(laptop, w.owner, MachineClass::Work, 1));
+    w.fold(&seen, PLAIN).unwrap();
+    let base = w.head.unwrap();
+    // Four acts of the same moment: two ends (the Owner's, and the laptop's own, whose signer the
+    // other end removes), and two acts of the laptop that neither end had seen.
+    let by_owner = w.sign(&w.owner_key.clone(), removal(laptop, RemovalReason::ByOwner), vec![base], 20);
+    let gave_up = w.sign(&laptop_key, removal(laptop, RemovalReason::GaveUp), vec![base], 20);
+    let unseen = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 2), vec![base], 20);
+    let key = w.sign(&laptop_key, receiving_key_draft(laptop, ReceivingKey(vec![1; 8])), vec![base], 20);
+    let acts = [&by_owner, &gave_up, &unseen, &key];
+    let held = [(laptop, &by_owner), (laptop, &gave_up)];
+    let mut parts = Vec::new();
+    for order in 0..256usize {
+        let at = [order & 3, order >> 2 & 3, order >> 4 & 3, order >> 6 & 3];
+        if (0..4).any(|i| !at.contains(&i)) {
+            continue;
+        }
+        let (part, refused) = fold_again(&w, &held, &[acts[at[0]], acts[at[1]], acts[at[2]], acts[at[3]]]);
+        assert_eq!(refused, 2, "the two acts no end had seen count for nothing in the order {at:?}");
+        parts.push(part);
+    }
+    assert_eq!(parts.len(), 24);
+    assert!(parts.windows(2).all(|p| p[0] == p[1]), "one part in every order");
+    let answers: Vec<_> = parts[0].answers(&laptop).iter().map(|a| a.act).collect();
+    assert_eq!(answers, vec![seen.id()]);
+    assert_eq!(parts[0].state(&laptop), MachineState::Removed);
+}
