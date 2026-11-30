@@ -740,8 +740,9 @@ again in this run against the seams, the Gate and the design text, and still gap
 `owned_rows`), run-7 (`JobDecl` has no list of causes), run-8 (`Expected` is absent, present or a whole row's version),
 run-9 (`KindDecl` has no merge rule), run-10 (the design names no boot id), run-16 (the due row keeps `started_at`),
 run-17 (the design gives the lease no key and no default), run-19 (the Gate's mark gate-g7-tick-18 stands), join-run-25
-(the Gate's tick still hands `paid: false`; its mark gate-g7-tick-17 stands). Kept on the earlier runs' reading, not
-checked again: run-1, run-11, run-14, run-15, run-22, run-23.
+(the Gate's tick still hands `paid: false`; its mark gate-g7-tick-17 stands), run-22 (choice C70 says what the record
+holds, not until when). Kept on the earlier runs' reading: run-1, run-11 and run-23 (a search of the design text for
+their subjects found no new sentence; step 3's tables were not read again), run-14 and run-15 (not checked again).
 
 ### The old-fix properties of brief 17, one table
 
