@@ -300,7 +300,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // TRIAL[gate-j2-16]: the first builder made the act from the work and the count of failures, so a next try after a crash was a new act and ran its effect again; built: the occurrence's work alone (a refusal is not kept, so a failed act still runs again).
     let act = Id::of(PURPOSE_TICK, &[b"firing", &work.0.to_stored()]);
     // CHOICE[C12]: every scheduled firing claims a Run; Schedule's start and Run's claim land in one commit.
-    // TRIAL[gate-g7-tick-17]: a job's declaration cannot say that money may leave for it, so no firing is paid and no hold is taken for one.
+    // TRIAL[gate-g7-tick-17]: a job's declaration says that money may leave for it (`JobDecl.paid`, card T17), and the firing's act takes its hold as every paid act does (`call::hold_money`); Run's record of the try still starts with no hold until the tick hands it one in `DueStart`.
     let lease_ms = match super::lease_ms(gate) {
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),

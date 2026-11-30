@@ -72,7 +72,7 @@ fn record_verdict_decl() -> VerbDecl {
 }
 
 /// Giving a pack its Grant widens what it may do: judged like `grant.give`, under its power.
-// TRIAL[gate-ja-6]: the install gives the pack no Grant (`grant_asked` is given by nobody, gate-j2-13) and the contract says "given at install or later" without a move; built: a verb of its own, given after the install by a holder of `grant.give`; the Grant is an ordinary Grant held by the pack (`judge::pack_holder`), so `grant.show` shows it and `grant.take_back` takes it back.
+// TRIAL[gate-ja-6]: the contract says "given at install or later" without a move for "later"; built: the install's own commit gives what the installer holds (`give_at_install`, card T13), and this verb gives later, by a holder of `grant.give`; the Grant is an ordinary Grant held by the pack (`judge::pack_holder`), so `grant.show` shows it and `grant.take_back` takes it back.
 fn give_grant_decl() -> VerbDecl {
     let effects = [crate::core_body::part_b::effects::GRANTS, core_checkin::effects::WORLD_WIDENING];
     VerbDecl {

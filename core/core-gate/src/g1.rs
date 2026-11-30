@@ -347,6 +347,64 @@ fn g1_4_another_payers_line_is_refused_with_the_payer_to_ask_and_nothing_is_held
     assert_eq!((seen.held, seen.spent), (0, 0));
 }
 
+/// G1 case 4, the caller's own maximum: a second person, in by his own device's key, holds a Grant
+/// that carries a maximum of one hold on his own line. Naming the Owner's line gets him the payer to
+/// ask and no hold there; his own maximum has not moved: above it he is refused on his own line, at
+/// it he holds and spends.
+#[test]
+fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
+    use crate::core_body::part_b::checkin::ModeChange;
+    use crate::core_body::part_b::people::{InviteArgs, Invited};
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let vault = crate::open::vault_place();
+    let ann = gate.folded.people.first_person().expect("the first person");
+    // Bob is invited by a link and accepts on his own proof: his device's key, outside the Gate.
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
+    let handed: crate::call::HandedValue = done_as(call(&mut gate, "invite bob", "people.invite", &invite, vault, at(1_200)));
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+    let bob: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = Keystore::in_memory();
+    let key = device.generate();
+    done(crate::call::invitee::accept_on_own_proof(&mut gate, &device, &key, bob.invitation, secret, "bob accepts", vault, at(1_300)).expect("the accept is prepared"));
+    assert!(gate.folded.people.is_in(&bob.person), "bob is in by his own accept");
+
+    let anns = open_line(&mut gate, "ann's line", ann.0, at(1_400));
+    let bobs = open_line(&mut gate, "bob's line", bob.person.0, at(1_410));
+    // The Owner's Grant to Bob: he may buy in the home world, at most 3 in one hold on his own line;
+    // and the Owner's policy row: Bob's reversible work does not ask.
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(bob.person),
+        role: None,
+        powers: [BUY].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: [(bobs.0, 3)].into_iter().collect(),
+        widens: None,
+    };
+    done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    let (about, whom, author) = (Subject::Class(core_checkin::classes::REVERSIBLE_WORK), Whom::Person(bob.person), Author::PolicyHolder(ann));
+    let row = ModeRow { id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::NeverAsk, author };
+    done(call(&mut gate, "bob never asks", "checkin.write_mode_row", &ModeChange::Put(row), vault, at(1_510)));
+
+    let as_bob = |gate: &mut Gate, name: &str, line: LineId, amount: u64, t: Times| -> CallAnswer {
+        let call = CallId::of(&[name.as_bytes()]);
+        let signature = device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("bob's key signs");
+        let presented = core_people::Presented::Key { key: device.public(&key).expect("bob's key"), signature };
+        let args = postcard::to_allocvec(&name.to_string()).expect("a test value encodes");
+        let input = ActInput { payer: Some(line.0), amount: Some(amount), args, ..ActInput::default() }.encode();
+        gate.call(CallReq { call, verb: BUY, input, presented, for_whom: None, place: home() }, t)
+    };
+    let refusal = refused(as_bob(&mut gate, "from ann's line", anns, 2, at(1_600)));
+    assert_eq!(refusal.word, core_line::words::PAYER_MUST_BE_ASKED);
+    assert!(refusal.why.contains(&ann.0.to_string()), "the refusal names the payer to ask: {}", refusal.why);
+    assert_eq!(refused(as_bob(&mut gate, "above his maximum", bobs, 5, at(1_700))).word, core_line::words::OVER_GRANT_MAXIMUM, "his own maximum has not moved");
+    done(as_bob(&mut gate, "at his maximum", bobs, 3, at(1_800)));
+    let (his, hers) = (line_seen(&mut gate, "bob's line after", bobs, at(1_900)), line_seen(&mut gate, "ann's line after", anns, at(1_910)));
+    assert_eq!((his.held, his.spent, hers.held, hers.spent), (0, 3, 0, 0), "spent from his own line only");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Case 3: the outside answer
 // ---------------------------------------------------------------------------------------------

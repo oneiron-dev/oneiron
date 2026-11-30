@@ -413,9 +413,9 @@ fn a_pack_installed_through_pack_install_is_in_the_table_of_verbs_after_the_tick
     assert!(report.drained >= owed);
     assert!(matches!(g.verbs.get(&TRIAL_SWEEP).map(|r| &r.body), Some(VerbBody::Pack(_))), "the pack's verb runs here");
     assert!(g.verbs.runs_here(&TRIAL));
-    // The rebuild's commit armed the pack's job, now in force (Schedule's arm_jobs_in_force), and
-    // the due step fired it in the same tick. The install gave the pack no Grant (its
-    // `grant_asked` is given by nobody): the firing is refused with Grant's word (TRIAL[gate-j2-13]).
+    // The commit that put the pack in force armed its job (card T17), and the due step fired it in
+    // this tick. The trial pack asks for no Grant, so the install gave it none: the firing is
+    // refused with Grant's word.
     let words: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
     assert_eq!(words, [&core_grant::words::MISSING_POWER], "{:?}", report.refused);
     let row = g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("armed in the commit that put the pack in force");
