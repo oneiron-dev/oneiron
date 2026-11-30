@@ -1,6 +1,6 @@
 #!/bin/bash
 # The long runs of the pilot: 2,000 cases on tmpfs, 2,000 on the ext4 disk, 20,000 on tmpfs.
-cd <the trial core> || exit 1
+cd "$(dirname "$0")/../../.." || exit 1
 run() {
   local name=$1 cases=$2 dir=$3
   echo "== $name: $cases cases, stores in ${dir:-/tmp}, started $(date -Is)"
@@ -13,6 +13,6 @@ run() {
 }
 unset STORE_PILOT_TMPDIR
 run tmpfs-2000 2000 ""
-run ext4-2000 2000 <the trial core>/proofs/store-pilot/runs/scratch
+run ext4-2000 2000 "$PWD/proofs/store-pilot/runs/scratch"
 run tmpfs-20000 20000 ""
 echo "== all done $(date -Is)"

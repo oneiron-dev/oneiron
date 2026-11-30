@@ -2,8 +2,8 @@
 # The runs of the third pass against the mended Store (store-20): 2,000 cases on tmpfs, 2,000 on
 # the ext4 disk, 20,000 on tmpfs (the journal engine); then the same calls through the LMDB engine
 # (feature `lmdb`): 200 and 2,000 cases on tmpfs and 200 on ext4. Each case is 1 to 60 calls.
-cd <the trial core> || exit 1
-SCRATCH=<the trial core>/proofs/store-pilot/runs/scratch
+cd "$(dirname "$0")/../../.." || exit 1
+SCRATCH=$PWD/proofs/store-pilot/runs/scratch
 run() {
   local name=$1 cases=$2 dir=$3 engine=$4 features=$5
   echo "== $name: $cases cases, engine $engine, stores in ${dir:-/tmp}, started $(date -Is)"
