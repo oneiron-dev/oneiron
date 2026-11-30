@@ -96,16 +96,6 @@ impl CommitWitness {
     }
 }
 
-/// A witness is its own proof: the store's writer hands it over as it is.
-impl CommitProof for CommitWitness {
-    fn holds_body(&self, digest: &Id) -> bool {
-        CommitWitness::holds_body(self, digest)
-    }
-    fn witness(&self) -> Option<&CommitWitness> {
-        Some(self)
-    }
-}
-
 impl fmt::Debug for CommitWitness {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "CommitWitness(store {}, commit {}, {} bodies)", self.store.short(), self.seq, self.bodies.len())

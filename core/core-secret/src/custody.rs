@@ -251,8 +251,8 @@ impl fmt::Debug for RevealedValue {
 /// trait for its commit answer, only to CARRY the proof: the proof itself is the [`CommitWitness`]
 /// (card T27, SE-9), which only the store's writer that holds this keystore's
 /// [`crate::CommitWitnessKey`] can make and [`Keystore::verify_commit`] checks. What `holds_body`
-/// answers counts for nothing in a move of the two-phase order; a witness is its own proof and can
-/// be handed in as it is.
+/// answers counts for nothing in a move of the two-phase order. Only the Store implements this
+/// trait (the workspace's boundary check holds that).
 pub trait CommitProof {
     fn holds_body(&self, digest: &Id) -> bool;
     /// The witness of this commit by the store's writer. The default: none.
