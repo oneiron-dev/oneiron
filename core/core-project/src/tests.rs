@@ -752,6 +752,26 @@ fn pj4_a_card_that_names_a_person_put_out_cannot_become_a_project() {
     assert!(card(&a.view(), card_id).is_some(), "the card stays as history");
 }
 
+/// Property PJ9 (H8, old fix 11122): parents are settled before their descendants, and a child's
+/// fold reads their settled state in force; it folds no parent again. Who sits on the child's board
+/// through a parent follows the parent's revision in force: its new lead ranks Board on the child,
+/// its old lead no longer does.
+#[test]
+fn pj9_a_childs_fold_reads_its_parents_settled_state_in_force() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], plan("a", &[root], Some("lou"), &["bob"], &[]));
+    let c = start(&v, &mut [&mut m], plan("c", &[a], None, &["cat"], &["mia"]));
+    let new_lead = change(&v, &m, a, "bob", |r| r.seats.lead = Some(person("dan")));
+    m.apply(revise(&m.view(), &new_lead, &v.handed()).expect("a's board names a new lead"));
+    let by_old_lead = change(&v, &m, c, "lou", |r| r.seats.members.push(person("eve")));
+    assert_eq!(revise(&m.view(), &by_old_lead, &v.handed()).unwrap_err().word, words::HOLDS_NO_SEAT);
+    let by_new_lead = change(&v, &m, c, "dan", |r| r.seats.members.push(person("eve")));
+    m.apply(revise(&m.view(), &by_new_lead, &v.handed()).expect("a's lead in force ranks Board on c"));
+    assert!(read_seats(&m.view(), &c).expect("c").members.contains(&person("eve")));
+}
+
 /// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision
 /// whose predecessor is not held is set aside and changes nothing; once the link arrives, both count.
 #[test]
