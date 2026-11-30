@@ -442,14 +442,26 @@ impl Keystore {
     /// bytes; only when pending deposits alone hold them, the least of their ids (a put in flight,
     /// whose row the keystore learns of at the next sweep).
     pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
-        self.fingerprint(value).and_then(|fp| self.masked_as(&fp))
+        self.fingerprint(value).and_then(|fp| self.masked_as(&fp, &self.pending_counts()))
     }
 
-    /// The id that masks the bytes of this entry of the index ([`Keystore::known_secret_of`]).
-    fn masked_as(&self, fp: &Id) -> Option<SecretId> {
+    /// How many pending deposits hold each entry of the index for each kept value: one pass over
+    /// the deposits, made once per call that masks, not once per window.
+    fn pending_counts(&self) -> BTreeMap<(Id, SecretId), usize> {
+        let mut counts = BTreeMap::new();
+        for d in self.deposits.values() {
+            if let Some(fp) = d.known {
+                *counts.entry((fp, d.secret)).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    /// The id that masks the bytes of this entry of the index ([`Keystore::known_secret_of`]),
+    /// with `pending` from [`Keystore::pending_counts`].
+    fn masked_as(&self, fp: &Id, pending: &BTreeMap<(Id, SecretId), usize>) -> Option<SecretId> {
         let entry = self.known.get(fp)?;
-        let pending = |secret: &SecretId| self.deposits.values().filter(|d| d.secret == *secret && d.known.as_ref() == Some(fp)).count();
-        let settled = entry.holders.iter().find(|(secret, refs)| **refs as usize > pending(secret));
+        let settled = entry.holders.iter().find(|(secret, refs)| **refs as usize > pending.get(&(*fp, **secret)).copied().unwrap_or(0));
         settled.or_else(|| entry.holders.iter().next()).map(|(secret, _)| *secret)
     }
 
@@ -463,12 +475,14 @@ impl Keystore {
     /// outside the Store and its backups, so a text restored from an old copy is masked the same.
     ///
     /// Every window of a known length is tried at every character boundary, longest first: the
-    /// cost is (length of text) x (number of distinct known lengths) keyed hashes.
+    /// cost is (length of text) x (number of distinct known lengths) keyed hashes, plus one pass
+    /// over the pending deposits per call.
     pub fn mask_known_values(&self, text: &str) -> String {
         if self.known.is_empty() {
             return text.to_string();
         }
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
+        let pending = self.pending_counts();
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut i = 0;
@@ -476,7 +490,7 @@ impl Keystore {
             for &len in lengths.iter().rev() {
                 let end = i + len;
                 if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
-                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp)) {
+                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp, &pending)) {
                         out.push_str(&crate::Handle(secret).text());
                         i = end;
                         continue 'next;
