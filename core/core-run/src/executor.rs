@@ -263,8 +263,7 @@ fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
 // CHOICE[C50]: on sync the higher fence number wins and a tie goes to the row's own merge; only the loser's open try ends (`stand_down`).
 // TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
 pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refusal> {
-    let unreadable =
-        |e: core_rows::form::FormError| Refusal::new(words::UNREADABLE_ROW, format!("a work row to settle could not be read: {e}"));
+    let unreadable = |e: core_rows::form::FormError| crate::rows::unreadable("work row to settle", &e);
     let a: WorkRow = local.read_in_form().map_err(unreadable)?;
     let b: WorkRow = arriving.read_in_form().map_err(unreadable)?;
     if a.work != b.work {

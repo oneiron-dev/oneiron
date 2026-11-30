@@ -5,16 +5,12 @@ use super::second_run::Counted;
 use super::*;
 
 /// A paid try that runs with its hold, held by a worker of boot 1.
-fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> TryId {
+pub(super) fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> TryId {
     let mut paid = new_work(name, effect());
     paid.paid = true;
-    let t = a.enqueue(paid, 0);
-    let holder = worker(ma(), "boot 1");
-    a.apply(claim(&a.view(), &a.here(0), t, holder, LEASE, Some(held)), 0);
-    match start(&a.view(), &a.here(0), a.tr(t).reference(), &holder, true, Some(held)).expect("the start is allowed") {
-        Started::Running(batch) => a.apply(Ok(batch), 0),
-        Started::Revoked(_) => panic!("the Grant is live in this test"),
-    }
+    let started = enqueue_and_start(&a.view(), &a.here(0), paid, worker(ma(), "boot 1"), LEASE, true, Some(held));
+    let (t, batch) = started.expect("the start is allowed");
+    a.apply(Ok(batch), 0);
     t
 }
 

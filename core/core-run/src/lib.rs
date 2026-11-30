@@ -54,6 +54,7 @@ mod closing;
 mod due;
 mod executor;
 mod occurrence;
+mod owed;
 mod one_commit;
 mod paid;
 mod read_coverage;
@@ -79,6 +80,7 @@ pub use occurrence::{
     StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work, work_of_occurrence,
 };
 pub use one_commit::{claim_and_start, enqueue_and_start};
+pub use owed::{KIND_OUTCOME_OWED_WORK, OwedOutcome, outcome_delivered, outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work};
 pub use paid::{PaidTry, hold_for, may_claim_paid};
 pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
@@ -103,9 +105,9 @@ pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
     Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm, end, enqueue, give_back,
     grant_rechecked, hold_settled, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed,
-    tries_with_a_hold, wake_held_by, write_off,
+    settled_in, tries_with_a_hold, wake_held_by, write_off,
 };
-pub use wait::{WaitFor, WaitRow, read_wait, waking};
+pub use wait::{WaitFor, WaitRow, read_wait, waking, waking_by_commit};
 
 core_base::typed_id!(
     /// The id of a piece of work.
@@ -171,6 +173,9 @@ pub const TABLE_OPEN_TRY: Name = Name::new("run.open_try");
 /// reads those and never every try. An entry is written in the commit of the end and removed when
 /// the hold is settled. Key: try id.
 pub const TABLE_DONE_WITH_A_HOLD: Name = Name::new("run.done_with_a_hold");
+/// The outcomes owed to a pack's entry, by the request's key (card T12). It travels with the work's
+/// row, so that the next executor finds what it owes. Key: the request's key.
+pub const TABLE_OUTCOME_OWED: Name = Name::new("run.outcome_owed");
 /// The index from a root to the work its tries started. It travels with the child's row. Key: the
 /// root's id, then the child's.
 pub const TABLE_CHILD: Name = Name::new("run.child");
@@ -188,6 +193,7 @@ pub const KIND_READ_COVERAGE: Name = Name::new("run.read_coverage");
 pub const KIND_OPEN_TRY: Name = Name::new("run.open_try");
 pub const KIND_DONE_WITH_A_HOLD: Name = Name::new("run.done_with_a_hold");
 pub const KIND_CHILD: Name = Name::new("run.child");
+pub const KIND_OUTCOME_OWED: Name = Name::new("run.outcome_owed");
 
 /// Work owed when a running try must be asked to stop (a cancel, a take-back). The marker's key
 /// is the try's stored id; `tick` sends the stop to the holder.
@@ -345,11 +351,16 @@ pub fn kinds() -> Vec<KindDecl> {
     // Which work a root's tries started is part of who is doing what: it travels with the child's row.
     let mut child = KindDecl::new(KIND_CHILD, TABLE_CHILD, Shape::Table);
     child.over_live = OverLive::Live;
+    // Which outcome is owed to a pack travels with the owed work's row: the machine that takes the
+    // work over reads the request's key here. Removed in the commit that ends the owed work.
+    let mut outcome_owed = KindDecl::new(KIND_OUTCOME_OWED, TABLE_OUTCOME_OWED, Shape::Table);
+    outcome_owed.over_live = OverLive::Live;
     vec![
         work,
         spawn,
         read_coverage,
         child,
+        outcome_owed,
         one(KIND_OPEN_TRY, TABLE_OPEN_TRY, "derived from this machine's tries, in the commit that makes or closes each"),
         one(
             KIND_DONE_WITH_A_HOLD,
