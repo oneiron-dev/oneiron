@@ -2,6 +2,7 @@
 //! state, with the values the Gate hands down: the role table, People's part, the chain of
 //! parents, and the moment. "A missing power is a missing verb" (ARCH-0082 `#powers-title`).
 
+use crate::ends::{ActAt, narrowings_for, stands_for};
 use crate::fold::{GrantPart, saw};
 use crate::role_table::{RoleTable, roles};
 use crate::types::*;
@@ -22,6 +23,23 @@ use std::collections::BTreeMap;
 pub(crate) struct AtParents<'a> {
     pub(crate) parents: &'a [ActId],
     pub(crate) ancestry: &'a Ancestry,
+    /// With the act itself and the proved ends: the judgement of card T2 ([`stands_for`]).
+    pub(crate) act: Option<ActAt<'a>>,
+}
+
+impl<'a> AtParents<'a> {
+    fn of_act(act: &ActAt<'a>) -> AtParents<'a> {
+        AtParents { parents: act.parents, ancestry: act.ancestry, act: Some(*act) }
+    }
+}
+
+/// The Grants of a holder the judgement looks at: the standing ones; for an act judged with the
+/// proved ends (card T2), also an ended one, which still counts for the acts its end had seen.
+fn candidates<'p>(part: &'p GrantPart, holder: &Holder, at: Option<AtParents<'_>>) -> Vec<&'p Grant> {
+    match at.and_then(|a| a.act) {
+        Some(_) => part.all_of(holder),
+        None => part.standing_of(holder),
+    }
 }
 
 /// On what a yes stands.
@@ -69,6 +87,28 @@ pub enum Verdict {
     No(Refusal),
 }
 
+impl Allowed {
+    /// Who GAVE the Grant that sets each line's maximum here (the Line join): the giver of the Grant
+    /// under this yes whose maximum on the line is the strictest. The Gate builds the payer's
+    /// permission (`core_line::PayerPermission`) for the proved caller from it.
+    pub fn line_givers(&self, part: &GrantPart) -> BTreeMap<Id, Giver> {
+        let mut out = BTreeMap::new();
+        for (line, most) in &self.line_maxima {
+            let giver = self
+                .under
+                .iter()
+                .filter_map(|u| u.basis.grant())
+                .filter_map(|id| part.grant(&id).map(|(g, _)| g))
+                .find(|g| g.line_maxima.get(line) == Some(most))
+                .map(|g| g.giver);
+            if let Some(giver) = giver {
+                out.insert(*line, giver);
+            }
+        }
+        out
+    }
+}
+
 impl Verdict {
     pub fn is_yes(&self) -> bool {
         matches!(self, Verdict::Yes(_))
@@ -99,9 +139,15 @@ fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: O
     if !people.is_in(&person) {
         return None;
     }
-    part.standing_of(&Holder::person(person))
+    candidates(part, &Holder::person(person), at)
         .into_iter()
-        .find(|g| is_owner_grant(g) && at.is_none_or(|a| part.stood_at(&g.id, a.parents, a.ancestry)))
+        .find(|g| {
+            is_owner_grant(g)
+                && at.is_none_or(|a| match &a.act {
+                    Some(act) => stands_for(part, &g.id, act),
+                    None => part.stood_at(&g.id, a.parents, a.ancestry),
+                })
+        })
         .map(|g| g.id)
 }
 
@@ -112,6 +158,19 @@ fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: O
 /// ("revocations project onto concurrent history", the same anchor; GR-3).
 fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
     let e = part.grants.get(id)?;
+    if let Some(act) = at.and_then(|a| a.act) {
+        // Card T2: the Grant as it stood for this act, with every narrowing that had not seen it.
+        if !stands_for(part, id, &act) {
+            return None;
+        }
+        let (narrowings, lower) = narrowings_for(part, id, &act)?;
+        let mut known = version_of_widenings(e, act.parents, act.ancestry).into_owned();
+        known.narrowings = narrowings;
+        for (line, most) in lower {
+            known.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+        }
+        return Some(Cow::Owned(known));
+    }
     if e.state != GrantState::Standing {
         return None;
     }
@@ -119,9 +178,15 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
     if !e.stood_at(a.parents, a.ancestry) {
         return None;
     }
+    Some(version_of_widenings(e, a.parents, a.ancestry))
+}
+
+/// The Grant as an act with these parents knew it: a widening it had not seen does not count.
+fn version_of_widenings<'p>(e: &'p crate::fold::Entry, parents: &[ActId], ancestry: &Ancestry) -> Cow<'p, Grant> {
+    let a = AtParents { parents, ancestry, act: None };
     let unknown = e.widenings.iter().rev().take_while(|(act, _)| !saw(a.parents, a.ancestry, act)).count();
     if unknown == 0 {
-        return Some(Cow::Borrowed(&e.grant));
+        return Cow::Borrowed(&e.grant);
     }
     let first = e.widenings.len() - unknown;
     let mut known = e.widenings[first].1.clone();
@@ -131,7 +196,83 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
             known.line_maxima.entry(*line).and_modify(|m| *m = (*m).min(*most)).or_insert(*most);
         }
     }
-    Some(Cow::Owned(known))
+    Cow::Owned(known)
+}
+
+/// The power by which a Grant names one Setting key (card T15): `setting.key.<key>`. A risky key is
+/// changed only by the Owner or under a Grant of the Owner's that names it; a Grant names it by
+/// holding this power. `Allowed` says it as any power: judged for `setting_key_power(key)`, the yes
+/// is under the Grant that names the key. Who gave that Grant is a further question:
+/// [`owner_grants_naming`] answers it.
+pub fn setting_key_power(key: &Name) -> Name {
+    Name::parse(&format!("{SETTING_KEY_PREFIX}.{key}")).expect("a key's name under a fixed prefix is a name")
+}
+
+const SETTING_KEY_PREFIX: &str = "setting.key";
+
+/// The Setting keys a Grant names, in name order.
+pub fn setting_keys_named(grant: &Grant) -> Vec<Name> {
+    let prefix = Name::new(SETTING_KEY_PREFIX);
+    grant
+        .powers
+        .iter()
+        .filter(|p| p.is_under(&prefix) && *p != &prefix)
+        .filter_map(|p| Name::parse(&p.as_str()[SETTING_KEY_PREFIX.len() + 1..]).ok())
+        .collect()
+}
+
+/// Every standing Grant GIVEN BY AN OWNER that `holder` holds at `at` now, with the Setting keys
+/// each names (Setting's `OwnerGrant`). Every candidate is tested, not the first Grant that gives
+/// a power. The giver is an Owner live: the vault's first Owner, or a person who is an Owner now.
+/// A Grant whose naming is narrowed away at `at`, that ran out by `now`, or whose holder is out,
+/// names nothing here.
+pub fn owner_grants_naming_keys(
+    holder: &Holder,
+    at: &Reach,
+    part: &GrantPart,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Vec<(GrantId, Vec<Name>)> {
+    if holder.as_person().is_some_and(|p| !people.is_in(&p)) {
+        return Vec::new();
+    }
+    part.standing_of(holder)
+        .into_iter()
+        .filter(|g| match g.giver {
+            Giver::Root => true,
+            Giver::Person(p) => is_owner(p, part, people),
+            Giver::Build { .. } => false,
+        })
+        .filter(|g| g.kind.ends().is_none_or(|ends| now < ends) && g.reach.reaches(at, chain))
+        .filter_map(|g| {
+            let keys: Vec<Name> = setting_keys_named(g)
+                .into_iter()
+                .filter(|k| {
+                    let power = setting_key_power(k);
+                    !g.narrowings.iter().any(|n| n.removes.contains(&power) && n.at.reaches(at, chain))
+                })
+                .collect();
+            (!keys.is_empty()).then_some((g.id, keys))
+        })
+        .collect()
+}
+
+/// "Which standing Grants given by an Owner name this key for this holder" (card T15), in id order.
+pub fn owner_grants_naming(
+    holder: &Holder,
+    key: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Vec<GrantId> {
+    owner_grants_naming_keys(holder, at, part, people, chain, now)
+        .into_iter()
+        .filter(|(_, keys)| keys.contains(key))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// "Is this an owner's proof" (step 2, choice 17), answered by Grant with People: the person is in
@@ -254,7 +395,7 @@ fn holds_at(
         }
     }
     let mut unreadable = None;
-    for g in part.standing_of(actor) {
+    for g in candidates(part, actor, at_parents) {
         match grant_gives(part, g.id, power, at, table, people, chain, now, passing_on, 0, at_parents) {
             Ok(Some(maxima)) => return Ok((Basis::Grant(g.id), maxima)),
             Ok(None) => {}
@@ -327,8 +468,107 @@ pub fn judge_at(
     parents: &[ActId],
     ancestry: &Ancestry,
 ) -> Verdict {
-    let at_parents = Some(AtParents { parents, ancestry });
+    let at_parents = Some(AtParents { parents, ancestry, act: None });
     match holds_at(actor, power, at, part, table, people, chain, now, false, at_parents) {
+        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// The judgement of deferred work (GR15): `actor` may use `power` at `at` now under EXACTLY the
+/// Grant its work was admitted under, and under no other Grant it holds. The Grant must be the
+/// actor's and stand now (a take-back ends the work's power at once); an Owner's Grant still holds
+/// every power. A child with no Grant of its own runs under its parent's ([`admitted_grant`]).
+// PORTED FROM crates/oneiron/src/task_authority/mod.rs (the exact admitted Grant of deferred work; its facts are the Grant's id, kept by the work).
+#[allow(clippy::too_many_arguments)]
+pub fn judge_under(
+    admitted: GrantId,
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    let refused = || Verdict::No(Refusal::new(words::MISSING_POWER, format!("the Grant this work was admitted under does not give {power} here now")));
+    if actor.as_person().is_some_and(|p| !people.is_in(&p)) {
+        return Verdict::No(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
+    }
+    let Some((g, _)) = part.grant(&admitted) else { return refused() };
+    if g.holder != *actor || !part.standing_of(actor).iter().any(|s| s.id == admitted) {
+        return refused();
+    }
+    if is_owner_grant(g) {
+        return Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Owner(admitted) }], line_maxima: BTreeMap::new() });
+    }
+    match grant_gives(part, admitted, power, at, table, people, chain, now, false, 0, None) {
+        Ok(Some(line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis: Basis::Grant(admitted) }], line_maxima }),
+        Ok(None) => refused(),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// The Grants a piece of deferred work was bound to, oldest first; it runs under the last (GR15,
+/// GR16). Run keeps the value with the work and writes a rebinding in the commit that admits it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkBinding {
+    pub holder: Holder,
+    pub grants: Vec<GrantId>,
+}
+
+impl WorkBinding {
+    /// Work admitted under one Grant of its holder.
+    pub fn new(holder: Holder, admitted: GrantId) -> WorkBinding {
+        WorkBinding { holder, grants: vec![admitted] }
+    }
+    /// The Grant the work runs under now, for [`judge_under`].
+    pub fn current(&self) -> GrantId {
+        *self.grants.last().expect("a binding holds the Grant it was admitted under")
+    }
+    /// GR16: only the work's own holder, waking, rebinds it, and only to a Grant of its own that
+    /// stands now; the earlier bindings are kept. A rebinding to the Grant it runs under writes
+    /// nothing new.
+    pub fn rebind(&self, by: &Holder, successor: GrantId, part: &GrantPart) -> Result<WorkBinding, Refusal> {
+        if *by != self.holder {
+            return Err(Refusal::new(words::NOT_THE_WORKS_HOLDER, "only the holder of deferred work rebinds it"));
+        }
+        if !part.standing_of(by).iter().any(|g| g.id == successor) {
+            return Err(Refusal::new(words::NOT_STANDING, "the work is rebound only to a Grant of its holder that stands now"));
+        }
+        let mut next = self.clone();
+        if self.current() != successor {
+            next.grants.push(successor);
+        }
+        Ok(next)
+    }
+}
+
+/// The Grant a piece of deferred work runs under: its own, else its parent's (GR15).
+pub fn admitted_grant(own: Option<GrantId>, parent: GrantId) -> GrantId {
+    own.unwrap_or(parent)
+}
+
+/// The judgement of one act with every end the Gate's first pass proved (card T2): the Grants as
+/// they stood for this act, read by [`stands_for`]. A Grant counts only when the act that started
+/// it is among the act's ancestors and every proved end of it held here has the act among its own
+/// ancestors; a narrowing reaches the acts it had not seen. It gives the same answer whichever of
+/// the act and an end of its moment the fold met first.
+// PORTED FROM crates/oneiron/src/authority/act_standing.rs (an act judged on the standing it had, at its parents; now with the ends held).
+#[allow(clippy::too_many_arguments)]
+pub fn judge_act(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    act: &ActAt<'_>,
+) -> Verdict {
+    match holds_at(actor, power, at, part, table, people, chain, now, false, Some(AtParents::of_act(act))) {
         Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
         Err(r) => Verdict::No(r),
     }
@@ -341,6 +581,7 @@ pub fn judge_at(
 /// `grant.machine_not_named`: the Gate holds its write as a proposal for a holder to tap. A
 /// refusal for a missing power stays that refusal. An actor that is no agent is judged as by
 /// [`judge_with`] whatever `reach` says.
+// PORTED FROM crates/oneiron/src/authority/agent_grant_bound.rs and crates/oneiron/src/authority/agent_grant_act.rs (an agent's Grant is an ordinary Grant, counted on a machine named for the agent, GR15).
 #[allow(clippy::too_many_arguments)]
 pub fn judge_on_machine(
     actor: &Holder,

@@ -12,7 +12,7 @@ use crate::{PASS_LIFE, rows, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -65,6 +65,7 @@ pub fn pass_of_ask(ask: Id) -> PassId {
 }
 
 /// A one-time pass.
+// PORTED FROM crates/oneiron/src/authority/slip.rs and crates/oneiron/src/authority/slip_state.rs (proof, holder, purpose and one spend; no 30-day renewal, GR13, OP-1 to OP-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass {
     pub id: PassId,
@@ -208,14 +209,14 @@ impl Pass {
 fn read_pass(view: &dyn View, id: PassId) -> Result<(RowKey, core_rows::store::Row, Pass), Refusal> {
     let key = RowKey::by_id(rows::TABLE_PASS, id.0);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::UNKNOWN_PASS, "no such pass"))?;
-    let pass: Pass = row.read().ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "the pass's row cannot be read"))?;
+    let pass: Pass = rows::read_body(&row).ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "the pass's row cannot be read"))?;
     Ok((key, row, pass))
 }
 
 fn rewrite(key: RowKey, old: &core_rows::store::Row, pass: &Pass) -> Batch {
     Batch::new()
         .expect(key.clone(), Expected::Version(old.version()))
-        .put(Draft::of(key, rows::KIND_PASS, old.place, pass))
+        .put(rows::draft(key, rows::KIND_PASS, old.place, pass))
 }
 
 /// Makes a pass as a row. A pass id that already has a row is refused: a pass that was spent,
@@ -229,7 +230,7 @@ pub fn make_pass(view: &dyn View, pass: &Pass, vault_place: &Place) -> Result<Ba
         return Err(Refusal::new(words::PASS_NOT_LIVE, "a pass is made live"));
     }
     let place = rows::place_of(&pass.reach, vault_place);
-    Ok(Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, rows::KIND_PASS, place, pass)))
+    Ok(Batch::new().expect(key.clone(), Expected::Absent).put(rows::draft(key, rows::KIND_PASS, place, pass)))
 }
 
 /// Binds the pass row to one act (OP-4). The Gate joins this batch with the one that journals the

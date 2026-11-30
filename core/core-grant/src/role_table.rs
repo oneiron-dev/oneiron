@@ -114,6 +114,7 @@ impl RoleTable {
 ///   (the Erase and Billing rows: ask, unsure).
 /// The Owner's row shows every power Grant knows ([`powers()`]); no judgement reads it.
 // TRIAL[grant-12]: a power is per verb and the page's cells are per act class; a verb whose rule is "one's own" or "the key's holder" (keys, own data, mode rows, settings, export) cannot be said by a role row, so the row gives the verb and the notion's own rule narrows it, or the verb stays the Owner's.
+// PORTED FROM crates/oneiron/src/check_in/role_preset.rs and crates/oneiron/src/vault_shape/member.rs (the seven presets, now rows of `grant.role_scope`; a person still invited holds nothing, GR2, GR17).
 pub fn default_role_table() -> Value {
     use powers::*;
     // What every person's role holds over itself; the notions' rules say whose.
@@ -142,4 +143,39 @@ pub fn default_role_table() -> Value {
             .map(|(r, ps)| (r.as_str().to_string(), Value::List(ps.into_iter().map(Value::Name).collect())))
             .collect(),
     )
+}
+
+/// A mismatch between the role table and the verb table (card T15), found when the build is put
+/// together.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PowerMismatch {
+    /// A role names a power that no verb needs: a missing power is a missing verb.
+    RolePowerWithoutVerb { role: Name, power: Name },
+    /// A verb needs a power that is declared nowhere.
+    VerbPowerUndeclared { verb: Name, power: Name },
+}
+
+/// The role table checked against the verb table in both directions (card T15): every power a
+/// role names is the power some verb needs, and every power a verb needs is declared. `verbs` is
+/// the verb table as values (a verb, the power it needs); `declared` is every declared power
+/// ([`powers()`] and those of the packs installed). The Owner's row is not checked: it only shows
+/// every power, and the Owner holds every power by structure. Empty when the two agree.
+pub fn check_roles_against_verbs(table: &RoleTable, verbs: &[(Name, Name)], declared: &[Name]) -> Vec<PowerMismatch> {
+    let needed: BTreeSet<&Name> = verbs.iter().map(|(_, p)| p).collect();
+    let mut out: Vec<PowerMismatch> = table
+        .roles
+        .iter()
+        .filter(|(role, _)| **role != roles::OWNER)
+        .flat_map(|(role, ps)| ps.iter().map(move |p| (role, p)))
+        .filter(|(_, p)| !needed.contains(p))
+        .map(|(role, power)| PowerMismatch::RolePowerWithoutVerb { role: role.clone(), power: power.clone() })
+        .collect();
+    out.extend(
+        verbs
+            .iter()
+            .filter(|(_, p)| !declared.contains(p))
+            .map(|(verb, power)| PowerMismatch::VerbPowerUndeclared { verb: verb.clone(), power: power.clone() }),
+    );
+    out.sort();
+    out
 }

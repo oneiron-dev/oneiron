@@ -3,6 +3,7 @@
 //! before, the act, and the values handed down (step 2, 4.1 rule 2). The same rules run on one
 //! machine with no root, where the rows are the state ([`crate::rows::apply_on_one_machine`]).
 
+use crate::ends::{EndCause, Ended, reached_by, reaches_whole};
 use crate::judge::{holds, is_owner_grant, owner_grant_of, owners};
 use crate::pass::{Pass, PassEndReason, PassId, pass_of_ask};
 use crate::role_table::{RoleTable, powers, roles};
@@ -74,6 +75,31 @@ pub struct DefaultLine {
     pub role: Option<Name>,
     pub powers: BTreeSet<Name>,
     pub reach: Reach,
+}
+
+/// The purpose under which the build's table of default Grants is digested.
+pub const PURPOSE_DEFAULT_GRANTS: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("grant.default_grants");
+
+/// The digest of the build's table of default Grants: the id of the table's stored form (DEC-0005:
+/// one entity holds the defaults; GR29: one canonical encoding). A reader proves the defaults of
+/// the first commit by it (GR2, GR-10).
+// PORTED FROM crates/oneiron/src/gate/default_manifest.rs (the defaults as one entity proved by its digest; the old manifest's lines of other notions are theirs).
+pub fn default_grants_digest(lines: &[DefaultLine]) -> [u8; 32] {
+    let stored = core_rows::form::encode(lines).expect("default lines hold holders, names, sets and reaches, which have a stored form");
+    *Id::of(PURPOSE_DEFAULT_GRANTS, &[&stored]).as_bytes()
+}
+
+impl FirstGrants {
+    /// The first Grants of a build: the first person, Owner, and the build's default lines with
+    /// the digest made from those lines, so the two never differ.
+    pub fn of_build(first_person: PersonId, defaults: Vec<DefaultLine>) -> FirstGrants {
+        let build_table = default_grants_digest(&defaults);
+        FirstGrants { first_person, defaults, build_table }
+    }
+    /// True when the digest is the digest of these default lines: the defaults are the build's.
+    pub fn proves_its_defaults(&self) -> bool {
+        self.build_table == default_grants_digest(&self.defaults)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +238,13 @@ pub(crate) struct Entry {
     pub(crate) started_by: Option<ActId>,
     /// The act that ended it: a take-back (also one that voided it, GR-3) or a lapse.
     pub(crate) ended_by: Option<ActId>,
+    /// How it ended (taken back, given up, ran out, reached by another end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<EndCause>,
+    /// The act of each narrowing, in the order of `grant.narrowings` (`None` on one machine): a
+    /// narrowing reaches the acts it had not seen (card T2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) narrowed_by: Vec<Option<ActId>>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
@@ -227,7 +260,7 @@ impl Entry {
     /// Machine's rule (`MachinePart::stood_at`), for a Grant: standing, no end of it held here,
     /// and the act that started it is among the act's ancestors. A Grant with no start act (rows
     /// of one machine) stood.
-    // TRIAL[grant-15]: as Machine's (machine-8, gate-g4-13), only the ends folded before the act are seen; an end concurrent with the act that is folded after it does not stop the act.
+    // TRIAL[join-t2-gate]: this is the one-pass reading (only the ends folded before the act); card T2's judgement is `ends::stands_for` with the proved ends, and the Gate's fold moves to `judge_act` when it makes its two passes.
     pub(crate) fn stood_at(&self, parents: &[ActId], ancestry: &Ancestry) -> bool {
         self.state == GrantState::Standing
             && self.ended_by.is_none()
@@ -256,15 +289,39 @@ impl GrantPart {
         self.grants.get(id).map(|e| (&e.grant, e.state))
     }
     /// The standing Grants of a holder, in id order.
+    ///
+    /// A Delegate's Grant whose parent Grant has ended has no standing: it is met with its parent
+    /// at each use, so the stored state says what the judgement on use says.
     pub fn standing_of(&self, holder: &Holder) -> Vec<&Grant> {
         self.by_holder
             .get(holder)
             .into_iter()
             .flatten()
+            .filter(|id| self.stands_with_parents(id, 0))
             .filter_map(|id| self.grants.get(id))
-            .filter(|e| e.state == GrantState::Standing)
             .map(|e| &e.grant)
             .collect()
+    }
+    /// Every Grant of a holder, standing or ended, in id order.
+    pub(crate) fn all_of(&self, holder: &Holder) -> Vec<&Grant> {
+        self.by_holder.get(holder).into_iter().flatten().filter_map(|id| self.grants.get(id)).map(|e| &e.grant).collect()
+    }
+    /// Standing, and for a Delegate's Grant, its chain of parents standing too.
+    fn stands_with_parents(&self, id: &GrantId, depth: u8) -> bool {
+        let Some(e) = self.grants.get(id) else { return false };
+        if e.state != GrantState::Standing {
+            return false;
+        }
+        match (e.grant.kind, e.grant.parent) {
+            (GrantKind::Delegate { .. }, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
+            (GrantKind::Delegate { .. }, None) => false,
+            _ => true,
+        }
+    }
+    /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
+    pub fn end_of(&self, id: &GrantId) -> Option<Ended> {
+        let e = self.grants.get(id)?;
+        (e.state == GrantState::Ended).then(|| Ended { by: e.ended_by, cause: e.cause.unwrap_or(EndCause::TakenBack) })
     }
     /// Every Grant with its standing, in id order.
     pub fn all(&self) -> impl Iterator<Item = (&Grant, GrantState)> {
@@ -296,7 +353,16 @@ impl GrantPart {
     /// A new Grant: its give is the act that starts it.
     pub(crate) fn insert(&mut self, grant: Grant, state: GrantState, given_by: Option<ActId>) {
         self.by_holder.entry(grant.holder).or_default().insert(grant.id);
-        let entry = Entry { grant, state, given_by, started_by: given_by, ended_by: None, widenings: Vec::new() };
+        let entry = Entry {
+            grant,
+            state,
+            given_by,
+            started_by: given_by,
+            ended_by: None,
+            cause: None,
+            narrowed_by: Vec::new(),
+            widenings: Vec::new(),
+        };
         self.grants.insert(entry.grant.id, entry);
     }
 }
@@ -398,7 +464,7 @@ pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_
 ///   ARCH-0086 1.6). None of Grant's kinds makes a proof (a key an owner key, a machine the
 ///   owner's, a machine named for an agent: ARCH-0095 1.2), so the stand-in covers all of them.
 /// - Any other key speaks for nobody (`grant.signer_unknown`).
-// TRIAL[grant-11]: the frame does not say for whom our host signed (people-11); Grant takes it as the first person, the one who signed up, so a second person's sign-in cannot sign through our host here, though People lets our host vouch for a person who is no Owner.
+// TRIAL[join-people-proof]: the trial's own rule (our host's key is the first person's) stays until People answers "whom does this signer prove, at these parents" (card T23); the Gate then hands that answer to `fold_act_proved` and this function goes.
 pub fn person_signing(part: &GrantPart, people: &PeoplePart, rooting: &Rooting, key: &PublicKey) -> Result<PersonId, Refusal> {
     if let Some(person) = people.person_of_key(key) {
         return Ok(person);
@@ -417,6 +483,37 @@ pub fn person_signing(part: &GrantPart, people: &PeoplePart, rooting: &Rooting, 
         Some(first) if owner_grant_of(first, part, people).is_some() => Ok(first),
         _ => Err(refuse(words::HOST_STANDS_FOR_NOBODY, "our host stands only for the first person, while that person is in and an Owner")),
     }
+}
+
+/// How People proved the actor of a signed act (card T23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProvedBy {
+    /// A key bound to that person.
+    OwnKey,
+    /// The word of a machine that the Owner's Grant lets sign people in, at which the person's
+    /// record binds an account.
+    MachineWord,
+}
+
+/// People's one answer for every notion (card T23): whom this signer proves, at the act's parents.
+// TRIAL[join-people-proof]: People's brief has not started; Grant takes People's answer as this value until People gives its own type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignerProves {
+    /// The signer proves this person, the act's actor.
+    Person { actor: PersonId, by: ProvedBy },
+    /// The signer proves nobody; People's word says why.
+    Nobody(Refusal),
+}
+
+/// [`fold_act_handed`] with People's answer for the act's signer (card T23): the act counts for the
+/// person People says the signer proves, and for nobody when People says nobody. Grant keeps no rule
+/// of its own about keys, our host or sign-in: the actor's own Grants decide what the act may do.
+pub fn fold_act_proved(part: &mut GrantPart, act: &SignedAct, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let signer = match proves {
+        SignerProves::Person { actor, .. } => Ok(*actor),
+        SignerProves::Nobody(why) => Err(why.clone()),
+    };
+    fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history)
 }
 
 fn signer_unknown() -> Refusal {
@@ -461,7 +558,7 @@ pub fn place_of_act(kind: &Name, payload: &[u8]) -> Option<Reach> {
     }
 }
 
-fn decode<T: for<'a> Deserialize<'a>>(payload: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn decode<T: for<'a> Deserialize<'a>>(payload: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(payload).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, "the act's payload is not in its kind's form"))
 }
 
@@ -577,6 +674,7 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
 
 const NINETY_DAYS_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 
+// PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
     if let Some(ends) = kind.ends()
         && ends <= at
@@ -610,12 +708,13 @@ fn lacks(power: &Name) -> impl Fn(Refusal) -> Refusal + '_ {
     move |_| refuse(words::GIVER_LACKS_POWER, format!("the giver does not hold {power} there to pass on"))
 }
 
-fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Name>) -> bool {
+pub(crate) fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Name>) -> bool {
     (grant.role.is_some() && grant.role == *role) || !grant.powers.is_disjoint(powers)
 }
 
 /// "Giving needs someone who holds what is given" (DESIGN.md 3.6), "at a place that holds the
 /// Grant's place", "and whose own Grant lets them pass it on" (step 3, 1.8).
+// PORTED FROM crates/oneiron/src/access_grant/delegation.rs and crates/oneiron/src/authority/past_grant_standing.rs (the delegation ceiling: one who gives holds what is given, on the chain back to an Owner, GR9); the old engine's widen/mod.rs (brief 11, row "propose-only widening") (a proposal confers nothing: only a new give by one who holds the wider power widens, GR3, GR4).
 fn give(
     part: &mut GrantPart,
     p: Give,
@@ -677,12 +776,31 @@ fn give(
             return Err(refuse(words::LINE_MAXIMUM_WIDER, "a Grant carries no more on a line than its giver holds"));
         }
     }
+    // The payer's permission is a value of its own (Line): a giver who is no Owner names only the
+    // lines its own Grants name, so every line on a Grant traces to its payer or one above it.
+    if owner_grant_of(by, part, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
+        return Err(refuse(words::LINE_NOT_THE_GIVERS, "a giver who is no Owner names only a line its own Grant names"));
+    }
 
-    // GR-3: a give made without knowing of a take-back on the same holder does not undo it.
+    // GR-3, card T2: a give made without knowing of a take-back on the same holder does not undo
+    // it; the one rule of `ends::reaches_whole`, met here in the order where the end came first
+    // (so the end had not seen this give).
     if let Some(taken) = part.take_backs.get(&p.holder) {
+        let this = Grant {
+            id: GrantId::of(&[&d.seed.to_stored()]),
+            holder: p.holder,
+            role: p.role.clone(),
+            powers: p.powers.clone(),
+            reach: p.reach,
+            giver: Giver::Person(by),
+            parent,
+            kind: p.kind,
+            line_maxima: BTreeMap::new(),
+            narrowings: Vec::new(),
+        };
         for (act, gid) in taken {
-            let overlapping = part.grants.get(gid).is_some_and(|e| overlaps(&e.grant, &p.role, &p.powers));
-            if overlapping && !d.history.knows(act) {
+            let Some(ended) = part.grants.get(gid) else { continue };
+            if reaches_whole(&ended.grant, &[*gid].into(), &this, false, d.history.knows(act)) {
                 return Err(refuse(words::CONCURRENT_TAKE_BACK, "this give did not know of a take-back of the same powers"));
             }
         }
@@ -715,6 +833,7 @@ fn give(
                 entry.widenings.push((act, entry.grant.clone()));
             }
             entry.grant = fresh(old);
+            entry.narrowed_by.clear();
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
@@ -729,6 +848,7 @@ fn give(
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;
 /// an Owner's Grant is touched only by an Owner or its holder.
+// PORTED FROM the old engine's grantee_revocation.rs (brief 11, row "take-back and revocation") (take-back by the giver, an Owner or a holder of `grant.take_back`; a holder gives up only its own, GR20).
 fn may_restrict(
     grant: &Grant,
     by: PersonId,
@@ -770,16 +890,33 @@ fn narrow(
     may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
     let mut grant = e.grant.clone();
     let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
+    let by_owner = owner_grant_of(by, part, people).is_some();
     for (line, most) in p.lower_maxima {
-        if grant.line_maxima.get(&line).is_some_and(|old| most > *old) {
-            return Err(refuse(words::LINE_MAXIMUM_WIDER, "a narrowing only lowers a maximum"));
+        match grant.line_maxima.get(&line) {
+            Some(old) if most > *old => {
+                return Err(refuse(words::LINE_MAXIMUM_WIDER, "a narrowing only lowers a maximum"));
+            }
+            Some(_) => {}
+            // A new line on a Grant: only an Owner, or the Grant's giver whose own Grants name it.
+            None if by_owner => {}
+            None if grant.giver == Giver::Person(by)
+                && part.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
+            None => {
+                return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
+            }
         }
         grant.line_maxima.insert(line, most);
     }
-    if !p.removes.is_empty() {
+    let removes = !p.removes.is_empty();
+    if removes {
         grant.narrowings.push(Narrowing { at: p.at, removes: p.removes });
     }
     let entry = part.grants.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
+    if removes {
+        // Keep one act per narrowing, aligned with `grant.narrowings`.
+        entry.narrowed_by.resize(entry.grant.narrowings.len(), None);
+        entry.narrowed_by.push(d.act_id);
+    }
     entry.grant = grant;
     entry.state = state;
     Ok(())
@@ -813,32 +950,20 @@ fn take_back(
     may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
     let had_owner = !owners(part, people).is_empty();
     let holder = e.grant.holder;
-    let taken = e.grant.clone();
-    end_grant(part, p.grant, d.act_id)?;
-
-    // GR-3: the take-back projects onto concurrent history. Gives under the taken Grant, and gives
-    // of the same powers to the same holder, made without knowing of this take-back, do not count.
-    if let History::Ancestors(known) = d.history {
-        let mut voided: BTreeSet<GrantId> = [p.grant].into();
-        loop {
-            let more: Vec<GrantId> = part
-                .grants
-                .values()
-                .filter(|e| e.state == GrantState::Standing)
-                .filter(|e| e.given_by.is_some_and(|a| !known.contains(&a)))
-                .filter(|e| {
-                    e.grant.parent.is_some_and(|parent| voided.contains(&parent))
-                        || (e.grant.holder == holder && overlaps(&e.grant, &taken.role, &taken.powers))
-                })
-                .map(|e| e.grant.id)
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            for id in more {
-                end_grant(part, id, d.act_id)?;
-                voided.insert(id);
-            }
+    let cause = if holder == Holder::person(by) { EndCause::GivenUp } else { EndCause::TakenBack };
+    // GR-3, card T2: the take-back projects onto concurrent history. Gives under the taken Grant,
+    // and gives of the same powers to the same holder, made without knowing of this take-back, do
+    // not count: the one rule of `ends::reaches_whole`, met here in the order where the gives came
+    // first (so no give had the end among its ancestors).
+    // PORTED FROM crates/oneiron/src/authority/withdrawn_grant.rs (the durable withdrawal marker is `Entry::ended_by` with its cause).
+    let reached = match d.history {
+        History::Ancestors(known) => reached_by(part, p.grant, |y| known.contains(y), |_| false),
+        History::Linear => [p.grant].into(),
+    };
+    for id in reached {
+        let standing = part.grants.get(&id).is_some_and(|e| e.state == GrantState::Standing);
+        if standing {
+            end_grant(part, id, d.act_id, if id == p.grant { cause } else { EndCause::ReachedByEnd })?;
         }
     }
     if let Some(act) = d.act_id {
@@ -851,10 +976,11 @@ fn take_back(
     Ok(())
 }
 
-fn end_grant(part: &mut GrantPart, id: GrantId, by: Option<ActId>) -> Result<(), Refusal> {
+fn end_grant(part: &mut GrantPart, id: GrantId, by: Option<ActId>, cause: EndCause) -> Result<(), Refusal> {
     let e = part.grants.get_mut(&id).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     e.state = GRANT_LIFE.go(e.state, GrantMove::TakeBack, GrantState::Ended)?;
     e.ended_by = e.ended_by.or(by);
+    e.cause = e.cause.or(Some(cause));
     Ok(())
 }
 
@@ -875,6 +1001,7 @@ fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
     }
     e.state = GRANT_LIFE.go(e.state, GrantMove::RunOut, GrantState::Ended)?;
     e.ended_by = e.ended_by.or(d.act_id);
+    e.cause = e.cause.or(Some(EndCause::RanOut));
     Ok(())
 }
 
@@ -945,6 +1072,7 @@ fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &P
 
 /// A pact widens what another vault may see: an explicit Owner act (ARCH-0043 `#guest-grants`:
 /// "widening is an explicit owner act").
+// PORTED FROM crates/oneiron-authority/src/authority/federation_pact.rs and crates/oneiron-authority/src/federation/pact_scope.rs (guest powers closed to read and propose, inside the pact's namespace, GR10).
 fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
     if owner_grant_of(by, part, people).is_none() {
