@@ -129,9 +129,10 @@ impl FreshSource for SecretFresh {
 pub enum RecoveryRoot {
     /// Made in the keystore handed in, beside the owner's key (TRIAL[gate-g6-10]).
     MadeHere,
-    /// A key the keystore handed in already holds (a printed kit's key put there before the open).
-    /// Its proof of possession names the vault, so it must be signed here, after the first act.
-    Held(KeyHandle),
+    /// The two keys of a printed kit, which the keystore handed in already holds (put there before the open): the
+    /// authority key and the kit's second key (card T24). The proof of possession names the vault, so it must be
+    /// signed here, after the first act.
+    Held { root: KeyHandle, second: KeyHandle },
 }
 
 /// What `open` takes besides [`OpenArgs`] (NOTES-G6-OPEN, "OpenArgs lacks": g6-1, g6-7, g6-9,

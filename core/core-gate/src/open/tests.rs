@@ -566,17 +566,19 @@ fn open_takes_what_open_args_lack_from_beside_it_and_a_struct_literal_still_buil
     assert_eq!(gate.folded.vault.root().map(|r| r.key), Some(host_pub), "start B roots on the host key handed in");
     // A recovery root the keystore already holds (start A).
     let mut ks = Keystore::in_memory();
-    let kit = ks.generate();
-    let kit_pub = ks.public(&kit).expect("the key just made");
+    let (kit, second) = (ks.generate(), ks.generate());
+    let (kit_pub, second_pub) = (ks.public(&kit).expect("the key just made"), ks.public(&second).expect("the key just made"));
     let gate = OpenArgs::new(StoreAt::InMemory, ks, at(1_000))
         .start(Start::OwnersKey)
-        .recovery_root(RecoveryRoot::Held(kit))
+        .recovery_root(RecoveryRoot::Held { root: kit, second })
         .open()
         .unwrap_or_else(|r| panic!("the vault opens: {r}"));
     assert_eq!(gate.folded.people.recovery_root_of(&first_person(&gate)), Some(kit_pub));
+    // Card T24: the recovery root names both of its keys, and the second is a key somebody holds.
+    assert_eq!(gate.folded.people.kit_anchor_of(&first_person(&gate)), Some(second_pub));
     // A key handed in that the keystore does not hold refuses the open.
     let stranger = Keystore::in_memory().generate();
-    let r = refused(OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1_000)).start(Start::OwnersKey).recovery_root(RecoveryRoot::Held(stranger)).open());
+    let r = refused(OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1_000)).start(Start::OwnersKey).recovery_root(RecoveryRoot::Held { root: stranger, second: stranger }).open());
     assert_eq!(r.word, crate::words::NO_KEY_HERE);
     // The struct literal of the other builders still builds and opens.
     let literal = args(StoreAt::InMemory, Keystore::in_memory(), Start::NoRootYet);
