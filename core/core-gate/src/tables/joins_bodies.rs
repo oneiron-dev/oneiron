@@ -397,9 +397,13 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     let seen: ThreadSeen = done_as(b.call(me, "the owner joins the thread", ADD_TO_THREAD, &owner_in, thread_place, 2_440));
     assert!(matches!(seen, ThreadSeen::Roster(roster) if roster.members.len() == 3));
 
-    // A delegate of the Admin is an Admin while the Admin's Grant stands. (With the work power from a Grant of their own
-    // the delegate reaches the body after the parent's end, and is no Admin there: the body's own test.)
+    // A delegate of the Admin is an Admin while the Admin's Grant stands. The delegate also holds the Admin role over
+    // one world by a Grant of their own, which lets their move through the door and makes no Admin of the vault.
     let (helper, helper_key) = b.person("Helper", 2_500);
+    let own = Give { holder: Holder::person(helper), role: Some(roles::ADMIN), powers: Default::default(), reach: Reach::At(home()), kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    done(b.call(me, "the helper's own role over one world", grant_verbs::GIVE, &own, vault(), 2_505));
+    let before = ThreadMember { thread, who: second_guest.0 };
+    assert_eq!(word(b.call(helper_key, "the helper removes with no standing in the vault", REMOVE_FROM_THREAD, &before, thread_place, 2_510)), core_scope::words::NOT_A_MEMBER);
     let delegate = Give {
         holder: Holder::person(helper),
         role: Some(roles::ADMIN),
@@ -418,7 +422,7 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     done(b.call(me, "the owner takes the admin's grant back", grant_verbs::TAKE_BACK, &TakeBack { grant: parent }, vault(), 2_600));
     assert!(b.gate.folded.grant.standing_of(&Holder::person(helper)).iter().any(|g| g.role == Some(roles::ADMIN)), "the delegate's Grant is still stored as standing");
     let removal = ThreadMember { thread, who: third_guest.0 };
-    assert_eq!(word(b.call(helper_key, "the delegate removes after the parent ended", REMOVE_FROM_THREAD, &removal, thread_place, 2_610)), core_grant::words::MISSING_POWER);
+    assert_eq!(word(b.call(helper_key, "the delegate removes after the parent ended", REMOVE_FROM_THREAD, &removal, thread_place, 2_610)), core_scope::words::NOT_A_MEMBER);
     assert_eq!(word(b.call(admin_key, "the former admin removes", REMOVE_FROM_THREAD, &removal, thread_place, 2_620)), core_grant::words::MISSING_POWER);
     assert_eq!(b.stored_thread(thread).state_of(&third_guest.0), core_scope::thread::ThreadState::In, "nothing was removed");
 }
