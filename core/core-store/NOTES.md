@@ -186,7 +186,7 @@ writing overlay entries, which only the Gate's tests can show.
 
 ## Lifted
 
-No code was copied. Rules taken from the engine clone (`/home/lexi/orchestrator-rack/work/engine-limits-audit-neon/repo`):
+No code was copied. Rules taken from the engine clone (the old repository):
 the lock file name, the OS lock as authority with the process number as diagnostics, unlocking before close
 (`crates/oneiron-store/src/writer_lease.rs`); strict equality of the stamp, no stamping of an existing store
 (`crates/oneiron/src/store/open_gates/manifest_storage_gates.rs`, per the lift map); gap on a cursor idle past retention, the kept
@@ -277,10 +277,10 @@ with `store.format_mismatch` (ST-4; nothing outside tests has such a folder).
   after in the measurement below, the freed pages kept for reuse); the journal's folder does (2.57 MB to 2.39 MB). A failed put
   in LMDB leaves nothing to cut; a failed commit (flush) stops the engine like the journal.
 - **Where it may live.** LMDB must not be on a network file system (its own rule); the journal only needs fsync and rename.
-  sel serves NFS to the fleet: a vault folder on NFS works with the journal, not with LMDB.
+  One machine of the fleet serves NFS: a vault folder on NFS works with the journal, not with LMDB.
 - Not noticeable: words, refusals, the feed, markers, overlay, kinds and blobs behave the same; the door is the same code.
 
-## Measured (release build, `/tmp` on tmpfs, sel, `--ignored measure`)
+## Measured (release build, `/tmp` on tmpfs, a build machine, `--ignored measure`)
 
 A store of 10,000 small commits (one row each, a 5-byte body; no reader, so the whole feed is kept), opened three times each:
 

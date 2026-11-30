@@ -1,11 +1,11 @@
 # Step 4's pilot on the Store: call-sequence fuzzing against a reference model
 
-Job core-trial-build, host sel. Built in wave w2 (against the first-wave Store), extended and run again in wave w3 (store-3)
+Job core-trial-build. Built in wave w2 (against the first-wave Store), extended and run again in wave w3 (store-3)
 against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time": the Store, ST-1 to ST-3 and ST-8.
 
-- Where: `proofs/store-pilot/` in `/home/lexi/orchestrator-rack/work/core-trial-build/build/w3/store-3/core`.
+- Where: `proofs/store-pilot/` in the trial core.
 - Tool: `proptest` 1.12.0 and `proptest-state-machine` 0.9.0, from the installed sources in
-  `/home/lexi/tools/verification/proptest`. One model, one system under test, no other tool.
+  the tools' folder for proptest. One model, one system under test, no other tool.
 - Run: `PROPTEST_CASES=2000 nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
   `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. Without
   `PROPTEST_CASES` the main run is 16 cases, so the workspace's tests stay quick. The logs: `runs/`.
@@ -196,7 +196,7 @@ without the disarm of the seam in the 3rd case, shrunk to two calls (an armed ca
 
 ## How long one run takes
 
-On sel (16 threads, the run on one, `nice -n 10`, load 5 to 8 from other builders), debug build: 2,000 cases of up to 60
+On a build machine (16 threads, the run on one, `nice -n 10`, load 5 to 8 from other builders), debug build: 2,000 cases of up to 60
 calls take 43 to 44 s on tmpfs (about 0.7 ms a call, every call followed by the whole comparison) and 339 to 375 s on the ext4
 disk (about 6 ms a call: an fsync on every commit and on every step of a compaction); 20,000 cases take 437 s on tmpfs (the time
 grows with the number of calls). A build of the pilot after a change of the Store takes 1 to 6 s, the first build with its

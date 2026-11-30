@@ -1,7 +1,7 @@
 #!/bin/bash
 # The runs of the fourth pass (the witness of a commit, a blob's use by row, the scrub): the short
 # run (16 cases) and 2,000 cases on tmpfs for the journal engine; the short run through LMDB.
-cd /home/lexi/orchestrator-rack/work/core-trial-build/build/w8/store-4/core || exit 1
+cd <the trial core> || exit 1
 run() {
   local name=$1 cases=$2 engine=$3 features=$4
   echo "== $name: $cases cases, engine $engine, stores in /tmp (tmpfs), started $(date -Is)"
