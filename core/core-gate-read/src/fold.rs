@@ -490,7 +490,7 @@ pub(crate) fn fold_log(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded,
     let acts = log::acts(view);
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
     // The WHOLE log's ancestry: VA-11 and VA-6 count every act this machine holds.
-    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), true)
+    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), true, None)
 }
 
 /// [`fold_log`] by the reference alone, with no shorter way: what every shorter way must equal.
@@ -498,7 +498,7 @@ pub(crate) fn fold_log(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded,
 fn fold_log_by_the_reference(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded, Vec<(ActId, Judged)>), Refusal> {
     let acts = log::acts(view);
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
-    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), false)
+    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), false, None)
 }
 
 /// The two passes over the acts of `acts`: the whole log, or the branch of one end. A proof is made
@@ -509,6 +509,10 @@ fn fold_log_by_the_reference(view: &dyn View, cx: &FoldContext<'_>) -> Result<(F
 /// proof kept and no state copied: for an act of the trunk the state folded so far is the fold of
 /// its own ancestors alone, and no act is of its moment. The two passes run over the acts after
 /// the trunk. A log that is one chain is all trunk. The reference folds no trunk.
+///
+/// `start`: for the branch of an end, the state at the trunk of the fold that asks for it. A branch
+/// holds that whole trunk, first in its order (every later act was written after it), so its fold
+/// goes on from there and folds only the acts after. The words answered are then of those acts only.
 fn fold_acts(
     view: &dyn View,
     cx: &FoldContext<'_>,
@@ -516,13 +520,17 @@ fn fold_acts(
     acts: Ancestry,
     proofs: &mut BTreeMap<ActId, Proof>,
     trunk_first: bool,
+    start: Option<&Folded>,
 ) -> Result<(Folded, Vec<(ActId, Judged)>), Refusal> {
     let order = acts.order(&BTreeSet::new()).acts;
     let act_of = |id: &ActId| by_id.get(id).copied().ok_or_else(|| Refusal::new(crate::words::CANNOT_OPEN, "an act of the order is not in the log"));
     let trunk = if trunk_first { trunk_len(&order, by_id) } else { 0 };
-    let mut at_trunk = Folded::base(view, &cx.tables.keys);
+    let (mut at_trunk, folded_before) = match start.filter(|s| s.values.order.len() <= trunk && order.starts_with(&s.values.order)) {
+        Some(s) => (s.clone(), s.values.order.len()),
+        None => (Folded::base(view, &cx.tables.keys), 0),
+    };
     let mut verdicts = Vec::with_capacity(order.len());
-    for id in &order[..trunk] {
+    for id in &order[folded_before..trunk] {
         let act = act_of(id)?;
         at_trunk.values.ancestry.add(act);
         verdicts.push((*id, judge_at_tip(&mut at_trunk, view, cx, act)));
@@ -535,7 +543,7 @@ fn fold_acts(
         if kind_ends(&act.body.kind).is_none() || proofs.contains_key(id) {
             continue;
         }
-        let (mut at, _) = fold_acts(view, cx, by_id, acts.branch_of(id), proofs, trunk_first)?;
+        let (mut at, _) = fold_acts(view, cx, by_id, acts.branch_of(id), proofs, trunk_first, trunk_first.then_some(&at_trunk))?;
         at.values.ancestry.add(act);
         let mut after = at.clone();
         let took = judge(&mut after, None, view, cx, act).map(|()| took(Some(&at.people), &after, act)).map_err(|r| r.word);
