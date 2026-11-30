@@ -1,8 +1,8 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.30 s | `cargo test -p core-scope`: 1.06 s | lines of Rust: 2,838 (code 1,870, tests 968)
+`cargo check -p core-scope` after a warm one-line edit: 0.41 s | `cargo test -p core-scope`: 0.72 s | lines of Rust: 3,552 (code 2,281, tests 1,271)
 
-(Measured three times within one hour on a shared build machine at 4 jobs: the check 0.21 to 0.52 s, the tests 0.63 to 1.06 s.)
+(`tools/crate_seconds.sh core-scope` at the end of the second run of the core wave, on a shared build machine at 4 jobs; a run ten minutes earlier gave 0.24 s and 1.10 s. The first run measured the check at 0.21 to 0.52 s and the tests at 0.63 to 1.06 s.)
 
 ## Core wave, second run: what was added, and the points found
 
@@ -22,6 +22,9 @@
 - **The vault's Owner is the implicit owner of every room** (`room.rs`, `add_by`, `set_role_by`, `remove_by` with a
   `VaultStanding`): an Owner of the vault holds every power in a room, in it or not. The moves without a standing are the same
   moves for someone with none.
+- **An agent joins a room by itself while a Setting lets it** (`room.rs`, `join_by_itself`, `SETTING_AGENT_JOINS_BY_ITSELF` =
+  `scope.room.agent_joins_by_itself`): design chapter 8, the roster's table. The value of the Setting is handed in; the default
+  refusal (`scope.agent_never_joins_alone`) names the Setting. The agent joins from now, with the role given on add.
 - **The relationship key as a set, and its meet** (`relationship.rs`, a port): every relationship, these and no other, or
   nobody; `includes`, `is_inside`, `meet`, and the join with the axis (`of_axis`, `axis`). Kept beside the axis under
   `TRIAL[seam-relationship-set]`.
@@ -39,12 +42,15 @@ Points, in the fixed form `id | kind | weight | one line`:
 - core-scope-w2-1 | TYPE-GAP | heavy | A set cannot sit on the relationship axis as the seam stands: `Axis` and `Place` are `Copy` and a place is written as a full literal in many crates; and the meanings differ in direction: the design's "relationship key is all or holds the active relationship" reads a row keyed "all" under every relationship, while a row whose axis is `Whole` is not inside a sight on one relationship. Kept beside the axis (`TRIAL[seam-relationship-set]`).
 - core-scope-w2-2 | CROSS-NOTION | heavy | Memory must hand a row of unknown or unreadable sources in as `Sources::Unproved`, never at a band; the band `level::SEALED` is only for the seal the Owner opens.
 - core-scope-w2-3 | CONTRACT-GAP | medium | A room's place and roles, and a thread's room, place and starter, are not lines of the log: `RosterLogs` holds who is in, and the row (or a first act of its own) still has to carry the rest. The Gate's body writes the whole roster as a row today.
+- core-scope-w2-13 | CONTRACT-GAP | heavy | The fold of acts (`RosterLines`) checks a line's id, its mover against the act's signer, and the lines it knew; it does not judge again whether the mover held the power to make the move. That is judged where the line is written, as it was for a merged roster before. To judge it in the fold, the part must hold a room's roles (the head of the roster) and the Gate must hand in the signer's standing in the vault and whether it is a person or an agent.
 - core-scope-w2-4 | CONTRACT-GAP | medium | In the roster fold a remove by someone removed at the same time still counts (as both take-backs count in Grant), and a leave is no take-back. Two members who remove each other at once are both out; the vault's Owner adds from outside. Whether a room keeps someone as a vault keeps the holder of its root is not said.
 - core-scope-w2-5 | CONTRACT-GAP | medium | `placement::restamp` refuses a later write that moves a row or lowers its band with `scope.placement.changed_in_passing`; the act that does move a row or open its band, and the Setting that names it, are the Gate's and are not built.
 - core-scope-w2-6 | TABLE-GAP | medium | SC25 (a named person and their pens) and SC27 (a row addressed to named readers) have no sentence in the design; nothing is built for them.
 - core-scope-w2-7 | ORDER | medium | The read frontier (SC9) is not a value of Scope: no value of the Store's snapshot sits below Scope. A body gets one view per act, and a scope value is made from values of that view; a snapshot named on `ScopeValue` would be a seam.
 - core-scope-w2-8 | CONTRACT-GAP | light | `audience_scope` meets whoever calls with the readers there; it does not ask whether the caller is on the roster (the old room ceiling gave none to a caller off the roster). Whether someone outside may act in a room is the act's judgement.
 - core-scope-w2-9 | SILENT | light | `ChangeLog::fold` now walks every line against the lines of its mover and of the person it names; with the ancestors it is quadratic in the lines of one roster, at every `roster()` and `sights_of`.
+- core-scope-w2-11 | CROSS-NOTION | medium | The Setting `scope.room.agent_joins_by_itself` is named here and declared nowhere yet: Setting's catalogue must hold the key, and the Gate hands its value in force at the room's place to `join_by_itself`.
+- core-scope-w2-12 | CONTRACT-GAP | light | To someone who was never in a room the Gate must answer as for a room that does not exist (design chapter 6, "outsiders get the same 404"); `scope.not_a_member` names the room's id and is for the Gate to map, not to pass on.
 - core-scope-w2-10 | DOCS-DIFFER | light | Kept from the trial, each needing a sentence of the design: `scope-1` (no axis names a room), `scope-2` (the room's table has no way back from "out"), `scope-3` (making a room is no row of the table), `scope-5` (the powers of each room role), `scope-6` (a from-now reader and older rows: the design and the accepted page differ), `scope-7` ("what is public" has no place), `scope-11` (no row for an erased person).
 
 Properties of the brief, and the test of this run that holds each:
@@ -58,6 +64,7 @@ Properties of the brief, and the test of this run that holds each:
 - SP-4 with GR-3's second half: `sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it`, and the changed condition in `sp_4_a_remove_that_meets_an_add_made_without_knowing_of_it_wins_both_ways_round`.
 - SC3, SC7 (the cases of the old room ceiling for a private thread): `an_owner_reading_a_private_thread_from_outside_meets_its_members_and_stands_alone_when_it_is_empty`.
 - The vault's Owner in every room: `the_owner_of_the_vault_holds_every_power_in_a_room_they_are_not_in`.
+- The roster's table, "a Setting lets it join by itself": `an_agent_joins_by_itself_only_while_the_setting_lets_it`.
 - The sealed ruling for a contact: `a_contact_given_every_band_is_still_shown_no_sealed_row`.
 
 Where a stopwatch or a counter of the engine will hang, beside the first run's places: `log::RosterLines::fold_act` (acts

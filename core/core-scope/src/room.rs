@@ -183,7 +183,10 @@ impl RoomRoster {
     /// is its value, handed in). It needs no role to do so, joins from now and gets the role given
     /// on add; the rest of an add holds (an erased person stays out, the table decides the move).
     pub fn join_by_itself(&self, agent: &Actor, setting_is_on: bool, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
-        if agent.kind != ActorKind::Agent || !setting_is_on {
+        if agent.kind != ActorKind::Agent {
+            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {}; a person is in a room when someone there adds them", agent.who, self.room)));
+        }
+        if !setting_is_on {
             return Err(self.joins_only_when_added(&agent.who));
         }
         refuse_erased(&self.log, &agent.who)?;
@@ -390,7 +393,7 @@ mod tests {
         assert_eq!((joined.state_of(&id("helper")), joined.role_of(&id("helper"))), (RoomState::In, Some(MEMBER)));
         assert_eq!(joined.sights_of(&id("helper"))[0].window, Window { from: Some(Moment(3)), until: None }, "from now, never the history");
         // The Setting is about agents: a person is in a room when someone there adds them.
-        assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
+        assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
         // An erased agent stays out, and joining twice is no move of the table.
         assert_eq!(r.erase(id("helper"), id("ann"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
         assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
