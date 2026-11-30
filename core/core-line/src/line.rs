@@ -1,36 +1,38 @@
 // PORTED FROM crates/oneiron/src/gpu_line/fold.rs @ fc850abbb26 (REWRITE: the cap counted against a line; the spend fold, periods and pools stay pack policy).
-//! The cap of a line (a Setting), the maximum a Grant carries on a line (a value handed in), and
+//! The cap of a line (a Setting, one value per line), the maximum a Grant carries on a line (a value handed in), and
 //! the one function that says whether a quoted effect needs a hold at all.
 
 use crate::LineId;
 use crate::rows::{LineRow, UnitClass};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{CompareRule, KeyDecl, Value};
-use core_setting::{KeyTable, ReadAt, SlotStanding, Source, value_in_force};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_setting::{KeyTable, ReadAt, SettingPlace, SlotStanding, Source, value_in_force};
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-/// The Setting that holds the caps someone switched on: a map from a line's id (hex) to its cap
-/// in the line's unit. A line with no entry has no cap.
+/// The Setting that holds the cap somebody switched on: a family key, one value per line (card T28), at the line's
+/// item ([`cap_place`]). The value is an `Int` in the line's unit, and the smaller is stricter. A row at the vault, if
+/// somebody writes one, caps every line: it meets each line's own row, so it only tightens.
 pub const KEY_CAP: Name = Name::new("line.cap");
 
-/// The entry of [`KEY_CAP`] that stands for every line that has no entry of its own. Only the
-/// key's strictest value holds it (`{"*": 0}`), so every read that falls to the strictest (a lost
-/// default, a row that cannot be read, a conflict, a row the rooting signed as the strictest)
-/// caps every line at zero and never reads as "no cap".
-pub const EVERY_LINE: &str = "*";
+/// "No cap": the default of [`KEY_CAP`], the widest `Int`. A line with no row of its own reads it, so in the key's order
+/// no cap is wider than any number: switching a cap on, or lowering it, is a tightening; raising or clearing it loosens.
+pub const NO_CAP: i64 = i64::MAX;
 
-/// Line's one setting key (handle D3). Its default is the empty map: no line has a cap until
-/// somebody switches one on ("you should be able to set up some rationing regime if you wanted to
-/// but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the default refuses no
-/// work. The key is RISKY: it guards money leaving, so only the Owner, or a Grant of the Owner's
-/// that names it, changes it.
-// TRIAL[line-2]: a cap per line needs a key with one value per item (card T28; ARCH-0086 `item`); core-decls has no such form yet, so one Map key with no order is built.
+/// Line's one setting key (handle D3). No line has a cap until somebody switches one on ("you should be able to set up
+/// some rationing regime if you wanted to but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the
+/// default refuses no work. The strictest, what a row that cannot be read or a lost default reads, is zero. The key is
+/// RISKY: it guards money leaving, so only the Owner, or a Grant of the Owner's that names it, changes it.
 pub fn cap_key() -> KeyDecl {
-    let strictest = BTreeMap::from([(EVERY_LINE.to_string(), Value::Int(0))]);
-    KeyDecl::new(KEY_CAP, Value::Map(BTreeMap::new()), Value::Map(strictest), CompareRule::NotComparable).risky()
+    KeyDecl::new(KEY_CAP, Value::Int(NO_CAP), Value::Int(0), CompareRule::SmallerIsStricter)
+        .at(&[PlaceKind::Vault, PlaceKind::Item])
+        .risky()
+}
+
+/// The place of one line's value of [`KEY_CAP`]: the line's item.
+pub fn cap_place(line: &LineId) -> SettingPlace {
+    SettingPlace::Item(line.0)
 }
 
 /// The cap in force on one line, as a value handed to [`crate::hold`].
@@ -42,32 +44,19 @@ pub enum Cap {
     AtMost(u64),
 }
 
-/// The text a line's id has as an entry of [`KEY_CAP`].
-pub fn cap_entry(line: &LineId) -> String {
-    line.0.to_hex()
-}
-
-/// Reads the cap in force on `line` from the Setting, at the vault (Line reads Setting itself:
-/// step 2, 4.3). No entry is no cap, for every unit. An entry that cannot be read is zero: an
-/// entry that is not a whole number, a row of the Setting that cannot be read, a lost default, a
-/// conflict in the vault's slot. A cap somebody switched on is never read as off.
+/// Reads the cap in force on `line` from the Setting, at the line's item (Line reads Setting itself: step 2, 4.3). No
+/// row is no cap. Two caps switched on at once read the stricter (the key's order). What cannot be read is zero: a row
+/// that cannot be read, a lost default, a negative value, a slot Setting reports in conflict. A cap somebody switched on
+/// is never read as off.
 pub fn cap_in_force(view: &dyn View, keys: &KeyTable, line: &LineRow) -> Result<Cap, Refusal> {
-    Ok(match cap_value_in_force(view, keys, &line.line)? {
-        None => Cap::Uncapped,
-        Some(value) => Cap::AtMost(value.as_int().and_then(|n| u64::try_from(n).ok()).unwrap_or(0)),
-    })
-}
-
-/// One line's value of [`KEY_CAP`] in force: `None` when no entry stands for it, zero when the
-/// Setting cannot say.
-// TRIAL[seam-family]: core-decls has no family of keys yet (one value per item, `PlaceKind::Item`, Setting's second run); one line's value is read as its entry of one Map key. With the family this reads the line's item, and the item's slot gives the same three answers.
-fn cap_value_in_force(view: &dyn View, keys: &KeyTable, line: &LineId) -> Result<Option<Value>, Refusal> {
-    let zero = Some(Value::Int(0));
-    let in_force = value_in_force(view, keys, &KEY_CAP, &ReadAt::vault())?;
+    let in_force = value_in_force(view, keys, &KEY_CAP, &ReadAt::item(line.line.0))?;
     let cannot_say = matches!(in_force.source, Source::Unreadable(_) | Source::Conflict | Source::DefaultLost)
         || matches!(in_force.standing, SlotStanding::Conflict | SlotStanding::Unreadable);
-    let Some(map) = in_force.value.as_map().filter(|_| !cannot_say) else { return Ok(zero) };
-    Ok(map.get(&cap_entry(line)).or_else(|| map.get(EVERY_LINE)).cloned())
+    Ok(match in_force.value.as_int() {
+        Some(NO_CAP) if !cannot_say => Cap::Uncapped,
+        Some(n) if !cannot_say => Cap::AtMost(u64::try_from(n).unwrap_or(0)),
+        _ => Cap::AtMost(0),
+    })
 }
 
 /// A maximum the caller's Grant carries on a line: the line's id and a number (step 2, 4.2: "an

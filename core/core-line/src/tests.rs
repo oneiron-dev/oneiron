@@ -7,7 +7,7 @@ use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
 use core_decls::setting::Value;
-use core_setting::{KeyTable, ReadAt, SettingPlace, first_commit, set, value_in_force};
+use core_setting::{KeyTable, ReadAt, clear, first_commit, set, value_in_force};
 use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 
@@ -105,13 +105,17 @@ impl World {
         self.apply(batch, self.a).expect("the line lands");
         line
     }
-    fn set_cap(&mut self, line: &LineId, cap: i64) {
+    /// Switches a cap on at `line`'s item (`Some`), or clears it (`None`), through Setting's own write.
+    fn put_cap(&mut self, line: &LineId, cap: Option<i64>) {
         let view = self.view();
-        let now = value_in_force(&view, &self.keys, &KEY_CAP, &ReadAt::vault()).expect("the cap key is declared");
-        let mut map = now.value.as_map().cloned().unwrap_or_default();
-        map.insert(cap_entry(line), Value::Int(cap));
-        let batch = set(&view, &self.keys, &KEY_CAP, SettingPlace::Vault, Value::Map(map)).expect("the cap is set");
+        let batch = match cap {
+            Some(cap) => set(&view, &self.keys, &KEY_CAP, cap_place(line), Value::Int(cap)).expect("the cap is set"),
+            None => clear(&view, &self.keys, &KEY_CAP, cap_place(line)).expect("the cap is cleared"),
+        };
         self.apply(batch, self.a).expect("the cap lands");
+    }
+    fn set_cap(&mut self, line: &LineId, cap: i64) {
+        self.put_cap(line, Some(cap));
     }
     fn cap(&self, line: &LineId) -> Cap {
         let view = self.view();
@@ -269,7 +273,7 @@ fn ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely() {
     assert_eq!(w.cap(&cash), Cap::Uncapped, "a cap on one line leaves every other line without one");
     let refused = w.hold_act(&other, 501).expect_err("over the cap");
     assert_eq!(refused.word, words::OVER_CAP);
-    assert!(format!("{refused:?}").contains(&cap_entry(&other)), "the refusal names the Setting entry that lets it through (LN21)");
+    assert!(format!("{refused:?}").contains(&other.0.to_hex()), "the refusal names the Setting's item that lets it through (LN21)");
     let paid = w.open(credit(), None);
     assert_eq!(w.cap(&paid), Cap::Uncapped);
     w.hold_act(&paid, 1_000_000_000).expect("credit spends freely");
@@ -338,11 +342,11 @@ fn ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held() {
 
 #[test]
 fn ln_4_an_effect_that_can_make_money_leave_needs_a_hold() {
-    // Changed with the ruling on brakes (30 Nov 2026): this asserts whether a hold is needed; whether
-    // a cap binds is `ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely`'s (a configured credit cap).
+    // Changed with the ruling on brakes (30 Nov 2026): credit is `capped: true` as cash and seconds are (any line may
+    // carry a cap somebody switched on). The exact value stays checked while `capped` is in the Gate's contract.
     let payer = Charged::Payer(id("cloud account"));
     for class in [UnitClass::Cash, UnitClass::ComputeSeconds, UnitClass::Credit] {
-        assert!(matches!(needs_hold(class, payer, true), HoldNeed::Hold { .. }), "{class:?} paid by a payer needs a hold");
+        assert_eq!(needs_hold(class, payer, true), HoldNeed::Hold { capped: true }, "{class:?} paid by a payer needs a hold");
     }
     assert_eq!(
         needs_hold(UnitClass::ComputeSeconds, Charged::OwnersOwnMachine, true),
@@ -756,6 +760,54 @@ proptest! {
         }
         prop_assert_eq!(w.count(&line), LineCount { held, spent: 0 });
     }
+
+    /// The order of a cap (one property over the old cap and the new, `None` for no row): the smaller is stricter and
+    /// no cap is wider than any number. Switching a cap on, or lowering it, tightens and never shows as a relaxed risky
+    /// Setting; raising or clearing one loosens, and only the Owner, or a Grant of the Owner's that names the key, may
+    /// make it. The line reads the new cap.
+    #[test]
+    fn a_cap_switched_on_or_lowered_tightens_and_only_the_owner_raises_or_clears_it(
+        old in proptest::option::of(0i64..1_000),
+        new in proptest::option::of(0i64..1_000),
+    ) {
+        use core_setting::{Actor, Direction, Kin, MayChange, OwnerGrant, classify_change, mark_in_force, may_change, relaxed_risky};
+        let mut w = World::new();
+        let line = w.open(usd(), None);
+        w.put_cap(&line, old);
+        let wider = |a: Option<i64>, b: Option<i64>| match (a, b) {
+            (None, b) => b.is_some(),
+            (Some(_), None) => false,
+            (Some(a), Some(b)) => a > b,
+        };
+        let expected = if old == new {
+            Direction::Same
+        } else if wider(old, new) {
+            Direction::Tightens
+        } else {
+            Direction::Loosens
+        };
+        let view = w.view();
+        let agent = Actor::Person(id("agent"));
+        let class = classify_change(&view, &w.keys, &agent, &Kin::default(), &KEY_CAP, cap_place(&line), new.map(Value::Int).as_ref())
+            .expect("classified");
+        prop_assert_eq!(class.direction, expected);
+        if class.direction.is_loose() {
+            let mark = mark_in_force(&view, &w.keys, &KEY_CAP).expect("the key is declared");
+            let other_key = [OwnerGrant { grant: id("grant for mail"), keys: vec![Name::new("mail.fetch.every_ms")] }];
+            let naming = [OwnerGrant { grant: id("grant for the cap"), keys: vec![KEY_CAP] }];
+            let caller = |is_owner, owner_grants| core_setting::Caller { is_owner, owner_grants };
+            prop_assert!(may_change(&KEY_CAP, mark, &caller(false, &[])).is_err(), "nobody else relaxes a cap");
+            prop_assert!(may_change(&KEY_CAP, mark, &caller(false, &other_key)).is_err(), "a Grant naming another key does not");
+            prop_assert_eq!(may_change(&KEY_CAP, mark, &caller(true, &[])).expect("the Owner"), MayChange::Owner);
+            prop_assert_eq!(
+                may_change(&KEY_CAP, mark, &caller(false, &naming)).expect("his Grant naming it"),
+                MayChange::UnderOwnerGrant(id("grant for the cap"))
+            );
+        }
+        w.put_cap(&line, new);
+        prop_assert_eq!(w.cap(&line), new.map_or(Cap::Uncapped, |c| Cap::AtMost(c as u64)));
+        prop_assert!(relaxed_risky(&w.view(), &w.keys).is_empty(), "no cap, switched on or not, shows as a relaxed risky Setting");
+    }
 }
 
 /// A cap switched on below what is held stops new holds and frees nothing: money already held
@@ -776,13 +828,9 @@ fn a_cap_switched_on_below_what_is_held_keeps_held_money_held() {
     let batch = w.with(a, |view, here| settle(view, here, &second.hold, Some(900))).expect("settles");
     w.apply(batch, a).expect("lands");
     assert_eq!(w.count(&line), LineCount { held: 300, spent: 200 }, "a settle charges at most what was held");
-    let view = w.view();
-    let now = value_in_force(&view, &w.keys, &KEY_CAP, &ReadAt::vault()).unwrap();
-    let mut map = now.value.as_map().cloned().unwrap_or_default();
-    map.insert(cap_entry(&line), Value::Text("lots".into()));
-    let batch = set(&view, &w.keys, &KEY_CAP, SettingPlace::Vault, Value::Map(map)).expect("set");
-    w.apply(batch, a).expect("lands");
-    assert_eq!(w.cap(&line), Cap::AtMost(0), "a cap switched on that cannot be read as a number is zero, never off");
+    let not_a_number = set(&w.view(), &w.keys, &KEY_CAP, cap_place(&line), Value::Text("lots".into()));
+    assert!(not_a_number.is_err(), "a cap that is not a whole number is never written; a row holding one reads zero");
+    assert_eq!(w.cap(&line), Cap::AtMost(100));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -799,15 +847,38 @@ fn a_cap_switched_on_at_zero_refuses_every_hold() {
     assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
 }
 
-/// Folds signed acts on the vault's slot of the cap through Setting's own fold, and lands the rows
-/// its projection writes. Each act is (name, value, the acts it saw).
-fn fold_cap_acts(w: &mut World, acts: &[(&str, Value, &[&str])]) {
+/// The door the vault's place opens: a row of the cap at the vault caps every line, met with each line's own row, so it
+/// only tightens: a line's lower cap stands under a higher vault row, and no value shows as a relaxed risky Setting.
+#[test]
+fn a_cap_at_the_vault_binds_every_line_and_only_tightens() {
+    let mut w = World::new();
+    let (own, none) = (w.open(usd(), None), w.open(credit(), None));
+    w.set_cap(&own, 50);
+    let at_vault = |w: &mut World, cap: i64| {
+        let batch = set(&w.view(), &w.keys, &KEY_CAP, core_setting::SettingPlace::Vault, Value::Int(cap)).expect("set");
+        let a = w.a;
+        w.apply(batch, a).expect("lands");
+    };
+    at_vault(&mut w, 30);
+    assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(30), Cap::AtMost(30)));
+    at_vault(&mut w, 100);
+    assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(50), Cap::AtMost(100)));
+    assert!(core_setting::relaxed_risky(&w.view(), &w.keys).is_empty());
+}
+
+/// Folds signed acts on `line`'s slot of the cap through Setting's own fold, and lands the rows its projection writes.
+/// Each act is (name, the cap it switches on or `None` for a clear, the acts it saw).
+fn fold_cap_acts(w: &mut World, line: &LineId, acts: &[(&str, Option<i64>, &[&str])]) {
     use core_setting::{ACT_SET, ActProofs, Actor, Doubt, Kin, SettingAct, SettingActPayload, SettingPart, SlotWrite, fold_act, projection};
     let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
     let mut part = SettingPart::new();
-    for (name, value, seen) in acts {
+    for (name, cap, seen) in acts {
         let seen = seen.iter().map(|s| id(s)).collect();
-        let payload = SettingActPayload { writes: vec![SlotWrite::set(KEY_CAP, SettingPlace::Vault, value, seen)] }.encode();
+        let write = match cap {
+            Some(cap) => SlotWrite::set(KEY_CAP, cap_place(line), &Value::Int(*cap), seen),
+            None => SlotWrite::clear(KEY_CAP, cap_place(line), seen),
+        };
+        let payload = SettingActPayload { writes: vec![write] }.encode();
         fold_act(&mut part, &SettingAct { id: id(name), kind: &ACT_SET, payload: &payload }, &proofs, &w.keys).expect("folds");
     }
     let batch = projection(&w.view(), &part, &w.keys);
@@ -815,68 +886,67 @@ fn fold_cap_acts(w: &mut World, acts: &[(&str, Value, &[&str])]) {
     w.apply(batch, a).expect("the projection lands");
 }
 
-fn caps(entries: &[(&LineId, i64)]) -> Value {
-    Value::Map(entries.iter().map(|(l, c)| (cap_entry(l), Value::Int(*c))).collect())
-}
-
-/// Two Owners switch on two caps on two machines that did not see each other: the vault's slot is
-/// in conflict, and the last value both saw has no entry for the line. Zero, never "no cap".
+/// Two Owners change one line's cap on two machines that did not see each other. The key's order settles it the same
+/// on every machine (the stricter stands): two caps switched on read the smaller, with or without an earlier value
+/// both saw; a cap switched on beside a clear stands. Never "no cap".
 #[test]
-fn a_conflict_in_the_vaults_slot_reads_zero_never_no_cap() {
-    let mut w = World::new();
-    let line = w.open(usd(), None);
-    fold_cap_acts(&mut w, &[("m0", caps(&[]), &[]), ("m1", caps(&[(&line, 50)]), &["m0"]), ("m2", caps(&[(&line, 20)]), &["m0"])]);
-    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::vault()).expect("reads");
-    assert_eq!(in_force.standing, core_setting::SlotStanding::Conflict, "Setting keeps the conflict's standing");
-    assert_eq!(w.cap(&line), Cap::AtMost(0));
-    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
+fn two_caps_switched_on_at_once_read_the_stricter_never_no_cap() {
+    let cases: [(&str, &[(&str, Option<i64>, &[&str])], u64); 3] = [
+        ("with a common earlier value", &[("m0", Some(80), &[]), ("m1", Some(50), &["m0"]), ("m2", Some(20), &["m0"])], 20),
+        ("with no common earlier value", &[("m1", Some(50), &[]), ("m2", Some(20), &[])], 20),
+        ("a cap beside a clear", &[("m0", Some(80), &[]), ("m1", Some(30), &["m0"]), ("m2", None, &["m0"])], 30),
+    ];
+    for (what, acts, stricter) in cases {
+        let mut w = World::new();
+        let line = w.open(usd(), None);
+        fold_cap_acts(&mut w, &line, acts);
+        assert_eq!(w.cap(&line), Cap::AtMost(stricter), "{what}");
+        assert_eq!(word(w.hold_act(&line, stricter + 1)), words::OVER_CAP, "{what}");
+        w.hold_act(&line, stricter).expect("within the stricter cap");
+    }
 }
 
-/// The same conflict when the two acts share no earlier value: Setting's projection writes no row,
-/// so the read falls to the default and cannot see the conflict.
-#[test]
-#[ignore = "CROSS-NOTION: core-setting's projection drops the vault row of a conflict with no common value (slot.rs `agreed` gives the empty read), so the read falls to the default; it waits for Setting to keep the conflict's standing"]
-fn a_conflict_with_no_common_value_reads_zero_never_no_cap() {
-    let mut w = World::new();
-    let line = w.open(usd(), None);
-    fold_cap_acts(&mut w, &[("m1", caps(&[(&line, 50)]), &[]), ("m2", caps(&[(&line, 20)]), &[])]);
-    assert_eq!(w.cap(&line), Cap::AtMost(0));
-}
-
-/// The accepted default of the cap is lost and no row stands at the vault: every line reads zero.
+/// The accepted default of the cap is lost: every line reads zero.
 #[test]
 fn a_lost_default_reads_zero_never_no_cap() {
     let mut w = World::new();
     let line = w.open(usd(), None);
     let a = w.a;
     w.apply(Batch::new().delete(core_setting::default_row_key(&KEY_CAP)), a).expect("the default row is lost");
-    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::vault()).expect("reads");
+    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::item(line.0)).expect("reads");
     assert_eq!(in_force.source, core_setting::Source::DefaultLost);
     assert_eq!(w.cap(&line), Cap::AtMost(0));
 }
 
-/// The vault's row of the cap cannot be read (it does not decode, or the fold marked it so), or
-/// the rooting signed it as the key's strictest value: every line reads zero.
+/// A line's row of the cap cannot be read (it does not decode, the fold marked it so, or it holds no whole number), or
+/// it holds the key's strictest value, as the rooting signs it for a row that could not be read: the line reads zero.
 #[test]
 fn an_unreadable_row_reads_zero_never_no_cap() {
     use core_setting::{RowValue, SlotStanding, ValueRow};
-    let vault = SettingPlace::Vault;
-    let rows = [
-        ("a row that does not decode", vault_cap_row(&"not a row of Setting")),
-        ("a row the fold marks unreadable", vault_cap_row(&ValueRow { key: KEY_CAP, place: vault, value: RowValue::Unreadable, standing: SlotStanding::Unreadable })),
-        ("the strictest value the rooting signs", vault_cap_row(&ValueRow { key: KEY_CAP, place: vault, value: RowValue::Set(cap_key().strictest), standing: SlotStanding::Settled })),
+    let unreadable = |value: RowValue, standing| move |line: &LineId| ValueRow { key: KEY_CAP, place: cap_place(line), value, standing };
+    let rows: [(&str, Box<dyn Fn(&LineId) -> core_rows::store::Draft>); 3] = [
+        ("a row that does not decode", Box::new(|line| item_cap_row(line, &"not a row of Setting"))),
+        ("a row the fold marks unreadable", Box::new(move |line| item_cap_row(line, &unreadable(RowValue::Unreadable, SlotStanding::Unreadable)(line)))),
+        ("a row that holds no whole number", Box::new(move |line| item_cap_row(line, &unreadable(RowValue::Set(Value::Text("lots".into())), SlotStanding::Settled)(line)))),
     ];
     for (what, row) in rows {
         let mut w = World::new();
         let line = w.open(usd(), None);
         let a = w.a;
-        w.apply(Batch::new().put(row), a).expect("lands");
+        w.apply(Batch::new().put(row(&line)), a).expect("lands");
         assert_eq!(w.cap(&line), Cap::AtMost(0), "{what}");
     }
+    let mut w = World::new();
+    let line = w.open(usd(), None);
+    w.set_cap(&line, cap_key().strictest.as_int().expect("an Int"));
+    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::item(line.0)).expect("reads");
+    assert_eq!(in_force.source, core_setting::Source::Row(cap_place(&line)), "the line's own row gives the value");
+    assert_eq!(w.cap(&line), Cap::AtMost(0), "the strictest value is zero");
 }
 
-/// A row of Setting's table at the vault's slot of the cap, with any body.
-fn vault_cap_row<T: serde::Serialize>(body: &T) -> core_rows::store::Draft {
-    let vault = SettingPlace::Vault;
-    core_rows::store::Draft::of(core_setting::value_row_key(&KEY_CAP, &vault), core_setting::KIND_VALUE, core_setting::store_place(&vault), body)
+/// A row of Setting's table at `line`'s slot of the cap, with any body: only the deliberately malformed rows are made
+/// here; a valid row is written through Setting's `set`.
+fn item_cap_row<T: serde::Serialize>(line: &LineId, body: &T) -> core_rows::store::Draft {
+    let place = cap_place(line);
+    core_rows::store::Draft::of(core_setting::value_row_key(&KEY_CAP, &place), core_setting::KIND_VALUE, core_setting::store_place(&place), body)
 }

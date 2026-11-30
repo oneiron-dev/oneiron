@@ -15,7 +15,8 @@
 //! - the moves, each answering with a `Batch`: [`open_line`], [`hold`], [`settle`],
 //!   [`settle_late`], [`give_back`], [`write_off`], [`record_charge`], [`move_issuer`]; and
 //!   [`on_unknown_outcome`], which writes nothing;
-//! - the cap as a Setting that nobody has switched on by default ([`cap_key`], [`cap_in_force`]),
+//! - the cap as a Setting, one value per line, that nobody has switched on by default ([`cap_key`], [`cap_place`],
+//!   [`cap_in_force`]),
 //!   the Grant's maximum as a value ([`GrantMaximum`]), and [`needs_hold`];
 //! - the caller and the payer judged as values ([`Caller`]: the payers' permission apart from the
 //!   maxima, which only tighten; [`judge_payer`], [`hold_as`], [`PayerRequest`]);
@@ -50,7 +51,7 @@ pub use issuer::{
     issuer_is, issuer_unreachable, move_issuer, open_line,
 };
 pub use line::{
-    Cap, Charged, EVERY_LINE, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_entry, cap_in_force, cap_key, needs_hold,
+    Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NO_CAP, NoHoldBecause, cap_in_force, cap_key, cap_place, needs_hold,
 };
 pub use payer::{Caller, PayerPermission, PayerRequest, PayerVerdict, judge_payer};
 pub use rows::{
