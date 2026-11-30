@@ -997,9 +997,16 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
         Some(at) => (&at.people, &at.values.role_value, at.rooting()),
         None => (&f.people, &f.values.role_value, f.rooting()),
     };
+    // The owner's ruling of 1 Dec 2026 (the holder of the root always stays), in Grant's own rule: the
+    // person whose key roots the vault in this state. Of two Owners who take each other's Owner
+    // Grant back at one moment, the take-back of the root holder's is the one that counts for nothing.
+    let root_holder = {
+        let s: &Folded = proved_at.unwrap_or(f);
+        s.vault.root().and_then(|r| s.people.person_of_key(&r.key))
+    };
     let handed = core_grant::fold::Handed { people, role_table, chain: &chain, history: &history, rooting };
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
-    core_grant::fold_act_proved(&mut f.grant, act, &proves, &handed)
+    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)
 }
 
 fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
