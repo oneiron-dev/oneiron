@@ -126,6 +126,10 @@ impl ActAt<'_> {
     fn seen_by(&self, end: &ActId) -> bool {
         !self.ancestry.reaches(end, &self.act)
     }
+    /// True when the end `end` reaches this act (Vault's `Ancestry::reaches`).
+    pub(crate) fn reaches_by(&self, end: &ActId) -> bool {
+        !self.seen_by(end)
+    }
 }
 
 /// THE ONE RULE for a Grant other than the ended one: an end of `ended` reaches `other` as a whole

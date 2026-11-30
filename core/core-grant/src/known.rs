@@ -15,10 +15,8 @@ use std::collections::BTreeSet;
 impl GrantPart {
     /// The part as an act that knew exactly the acts in `known` saw it: a Grant whose give it had
     /// not seen is absent; a Grant whose end it had not seen stands; a widening or a narrowing it had
-    /// not seen is not applied; a take-back it had not seen is not held.
-    ///
-    /// A maximum lowered by a narrowing is kept lowered (the part keeps no earlier maximum): the act
-    /// is judged on the stricter value, never on a wider one.
+    /// not seen is not applied (a maximum lowered by it included); a take-back it had not seen is
+    /// not held.
     pub(crate) fn as_known(&self, known: &BTreeSet<ActId>) -> GrantPart {
         let unseen = |act: &Option<ActId>| act.is_some_and(|a| !known.contains(&a));
         let mut out = self.clone();
@@ -29,6 +27,11 @@ impl GrantPart {
                 e.given_by = first.checked_sub(1).map(|i| e.widenings[i].0).or(e.started_by);
                 e.widenings.truncate(first);
                 e.narrowed_by.clear();
+                e.lowered_by.clear();
+            }
+            if !e.lowered_by.is_empty() {
+                e.grant.line_maxima = e.maxima_with(|by| !unseen(by));
+                e.lowered_by.retain(|(by, _)| !unseen(by));
             }
             if !e.narrowed_by.is_empty() {
                 let acts = std::mem::take(&mut e.narrowed_by);

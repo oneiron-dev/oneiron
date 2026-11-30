@@ -170,6 +170,10 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
         }
         let (narrowings, lower) = narrowings_for(part, id, &act)?;
         let mut known = version_of_widenings(e, act.parents, act.ancestry).into_owned();
+        if e.widenings.iter().all(|(w, _)| saw(act.parents, act.ancestry, w)) {
+            // A lowering folded already reaches only the acts it had not seen.
+            known.line_maxima = e.maxima_with(|by| by.is_none_or(|b| act.reaches_by(&b)));
+        }
         known.narrowings = narrowings;
         for (line, most) in lower {
             known.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);

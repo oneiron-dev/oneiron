@@ -131,3 +131,29 @@ fn t2_an_end_never_reaches_itself() {
     let at = crate::ends::ActAt { act: after.id(), parents: &after.body.parents, ancestry: &v.ancestry, ends: &ends };
     assert!(!stands_for(&v.part, &grant_of(&give), &at), "and it reaches every act after it");
 }
+
+#[test]
+fn t2_a_lowered_maximum_reaches_only_the_acts_it_had_not_seen_before_and_after_it_is_folded() {
+    // The second reader's case: a use the lowering had seen keeps its cap whether the lowering is
+    // handed in proved or folded already; an act after the lowering gets the lower cap.
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let line = Id::of(P, &[b"a line"]);
+    let g = Give::new(bob, None, set(&[powers::INVITE]), Reach::Vault, GrantKind::Ordinary).with_line_maxima([(line, 100)].into());
+    let give = v.sign("alice", act_kinds::GIVE, payload(&g), vec![v.root]);
+    v.fold(&give).expect("the give folds");
+    let use_ = v.act_of_another_notion("bob", vec![give.id()]);
+    let lower = Narrow { grant: grant_of(&give), at: Reach::Vault, removes: BTreeSet::new(), lower_maxima: [(line, 10)].into() };
+    let narrow = v.sign("alice", act_kinds::NARROW, payload(&lower), vec![use_.id()]);
+    v.ancestry.add(&narrow);
+    let after = v.act_of_another_notion("bob", vec![narrow.id()]);
+    let ends = [ProvedEnd { act: narrow.id(), ends: crate::ends::ends_of(&narrow.body.kind, &narrow.body.payload).expect("an end") }];
+    let cap = |v: &Log, act: &SignedAct| {
+        let t = v.table();
+        let at = crate::ends::ActAt { act: act.id(), parents: &act.body.parents, ancestry: &v.ancestry, ends: &ends };
+        judge_act(&bob, &powers::INVITE, &Reach::Vault, &v.part, t.as_ref(), &v.people, &no_chain(), Moment(50), &at).into_result().expect("a yes").line_maxima[&line]
+    };
+    assert_eq!((cap(&v, &use_), cap(&v, &after)), (100, 10), "handed in proved");
+    v.fold(&narrow).expect("the narrowing folds");
+    assert_eq!((cap(&v, &use_), cap(&v, &after)), (100, 10), "folded: the same caps");
+}

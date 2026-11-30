@@ -262,6 +262,11 @@ pub(crate) struct Entry {
     /// narrowing reaches the acts it had not seen (card T2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) narrowed_by: Vec<Option<ActId>>,
+    /// Each narrowing that lowered or added a maximum on a line: its act (`None` on one machine) and
+    /// what each such line carried before it (`None`: no maximum). A lowering reaches only the acts
+    /// it had not seen, as a narrowing does (card T2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) lowered_by: Vec<(Option<ActId>, BTreeMap<Id, Option<u64>>)>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
@@ -274,6 +279,33 @@ pub(crate) fn saw(parents: &[ActId], ancestry: &Ancestry, x: &ActId) -> bool {
 }
 
 impl Entry {
+    /// The Grant's maxima on lines with only the lowerings for which `applies` says yes (by the
+    /// lowering's act): the maximum a line carried before its first lowering, lowered by each one
+    /// that applies.
+    pub(crate) fn maxima_with(&self, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
+        let mut out = self.grant.line_maxima.clone();
+        let lines: BTreeSet<Id> = self.lowered_by.iter().flat_map(|(_, b)| b.keys().copied()).collect();
+        for line in lines {
+            let touched: Vec<(&Option<ActId>, Option<u64>)> = self.lowered_by.iter().filter_map(|(by, b)| b.get(&line).map(|v| (by, *v))).collect();
+            let mut most = touched[0].1;
+            for (i, (by, _)) in touched.iter().enumerate() {
+                let after = touched.get(i + 1).map_or(self.grant.line_maxima.get(&line).copied(), |next| next.1);
+                if applies(by) {
+                    most = match (most, after) {
+                        (Some(m), Some(a)) => Some(m.min(a)),
+                        (None, a) => a,
+                        (m, None) => m,
+                    };
+                }
+            }
+            match most {
+                Some(m) => out.insert(line, m),
+                None => out.remove(&line),
+            };
+        }
+        out
+    }
+
     /// Machine's rule (`MachinePart::stood_at`), for a Grant: standing, no end of it held here,
     /// and the act that started it is among the act's ancestors. A Grant with no start act (rows
     /// of one machine) stood.
@@ -378,6 +410,7 @@ impl GrantPart {
             ended_by: None,
             cause: None,
             narrowed_by: Vec::new(),
+            lowered_by: Vec::new(),
             widenings: Vec::new(),
         };
         self.grants.insert(entry.grant.id, entry);
@@ -893,6 +926,7 @@ fn give(
             }
             entry.grant = fresh(old);
             entry.narrowed_by.clear();
+            entry.lowered_by.clear();
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
@@ -951,6 +985,7 @@ fn narrow(
     let mut grant = e.grant.clone();
     let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
     let by_owner = owner_grant_of(by, &auth, people).is_some();
+    let mut before = BTreeMap::new();
     for (line, most) in p.lower_maxima {
         match grant.line_maxima.get(&line) {
             Some(old) if most > *old => {
@@ -965,7 +1000,7 @@ fn narrow(
                 return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
             }
         }
-        grant.line_maxima.insert(line, most);
+        before.insert(line, grant.line_maxima.insert(line, most));
     }
     drop(auth);
     let removes = !p.removes.is_empty();
@@ -977,6 +1012,9 @@ fn narrow(
         // Keep one act per narrowing, aligned with `grant.narrowings`.
         entry.narrowed_by.resize(entry.grant.narrowings.len(), None);
         entry.narrowed_by.push(d.act_id);
+    }
+    if !before.is_empty() {
+        entry.lowered_by.push((d.act_id, before));
     }
     entry.grant = grant;
     entry.state = state;
