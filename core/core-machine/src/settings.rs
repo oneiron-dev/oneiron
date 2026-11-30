@@ -156,9 +156,14 @@ pub fn setting_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(KEY_RESIDENCE, ResidenceLevel::DEFAULT.value(), ResidenceLevel::Thin.value(), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine]),
+        // The one of the two that guards a loss that cannot be undone: the home is the machine that
+        // keeps everything, and a pick of a copy that is not full (RP-8 is a default) leaves rows
+        // behind on a machine that may never come back. So it is the risky one; the level is normal:
+        // a lower level drops copies of rows that the home still holds.
         KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine])
-            .sync(Sync::Install),
+            .sync(Sync::Install)
+            .risky(),
     ]
 }
 
@@ -206,6 +211,14 @@ pub fn residence_draft(
 ) -> Result<ActDraft, Refusal> {
     crate::acts::live_machine(part, &machine)?;
     residence_within_grant(level, grants, &machine, now)?;
+    // The picked home keeps everything (RP-8): a lower level there would drop rows no other machine
+    // is known to hold. The Setting that lets it through is the risky `machine.home_pick`.
+    if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == machine) {
+        return Err(Refusal::new(
+            words::HOME_KEEPS_EVERYTHING,
+            "this machine is the picked home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
+        ));
+    }
     let slot = residence_slot(&machine);
     let write = SlotWrite::set(KEY_RESIDENCE, slot.place, &level.value(), setting.heads(&slot));
     Ok(ActDraft { kind: ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() })

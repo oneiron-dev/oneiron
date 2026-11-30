@@ -11,7 +11,8 @@ use crate::{MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
 use core_base::register::Name;
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use core_rows::form::FormError;
+use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 /// The machine rows: "Each computer, phone or cloud node is a MACHINE entity" (CROSS-ARCH-0024
@@ -31,6 +32,14 @@ pub struct MachineRow {
     pub class_in_force: Option<MachineClass>,
     pub owner: Option<PersonId>,
     pub home_pick: bool,
+}
+
+impl MachineRow {
+    /// The one reader of a machine row. Its body is the stored form (`core_rows::form`, fields by
+    /// name); a body that does not read is an error, not an absent row.
+    pub fn from_row(row: &Row) -> Result<MachineRow, FormError> {
+        row.read_in_form()
+    }
 }
 
 pub(crate) fn profile_kind() -> KindDecl {
@@ -69,7 +78,7 @@ pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) ->
     for machine in part_machines(part) {
         let Some(row) = machine_row(part, &machine) else { continue };
         let key = RowKey::by_id(TABLE_MACHINE, machine.0);
-        let draft = Draft::of(key.clone(), KIND_MACHINE, *vault_place, &row);
+        let draft = Draft::in_form(key.clone(), KIND_MACHINE, *vault_place, &row).expect("a machine row is plain data: ids, a key, names and numbers");
         match view.get(&key) {
             None => batch = batch.expect(key, Expected::Absent).put(draft),
             Some(old) if old.kind == draft.kind && old.place == draft.place && old.body == draft.body => {}
@@ -81,7 +90,7 @@ pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) ->
 
 /// Reads a machine row back.
 pub fn read_machine_row(view: &dyn View, machine: &MachineId) -> Option<MachineRow> {
-    view.get(&RowKey::by_id(TABLE_MACHINE, machine.0))?.read()
+    MachineRow::from_row(&view.get(&RowKey::by_id(TABLE_MACHINE, machine.0))?).ok()
 }
 
 fn part_machines(part: &MachinePart) -> Vec<MachineId> {

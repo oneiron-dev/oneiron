@@ -650,11 +650,12 @@ fn a_machine_stands_for_an_act_only_when_its_pairing_is_among_the_acts_ancestors
     let mut w = World::start_a();
     let (laptop, laptop_key, signed) = w.pair(1, Reach::Vault, None, None);
     let paired = signed[0].id();
-    assert!(w.part.stood_at(&laptop, &[w.head.unwrap()], &w.ancestry_with(&signed[0])));
+    let sees = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![w.head.unwrap()], 20);
+    assert!(w.part.stood_at(&laptop, &sees.id(), &sees.body.parents, &w.ancestry_with(&sees)));
     // An act that did not see the pairing: the laptop's key speaks for no machine there.
     let first = w.acts[0].id();
     let blind = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![first], 20);
-    assert!(!w.part.stood_at(&laptop, &[first], &w.ancestry_with(&blind)));
+    assert!(!w.part.stood_at(&laptop, &blind.id(), &[first], &w.ancestry_with(&blind)));
     assert_eq!(word(w.fold(&blind, PLAIN)), words::SIGNER_NOT_ALLOWED);
     assert_eq!(w.part.standing_acts(&laptop), (Some(paired), None));
 }
