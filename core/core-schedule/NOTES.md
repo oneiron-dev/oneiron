@@ -1,7 +1,11 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
-Figures (core wave, `tools/crate_seconds.sh core-schedule`): check after a one-line edit CHECK_S s; tests TEST_S s;
-RUST_LINES lines of Rust (CODE_LINES without the tests).
+Figures (core wave, `tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.28 s; tests 1.26 s;
+2,449 lines of Rust (1,636 without the tests; 1,949 before the core wave). Measured on the builders' host, not the measuring machine.
+
+Where a stopwatch or counter of the engine will hang (built by none here): `due` (index entries read and items given per
+tick); `next_wake` (index entries scanned per idle call); `rebase` (rows and index entries rewritten per restore);
+`first_due_rows` and `arm_jobs_in_force` (rows armed per install and per `open`).
 
 ## Core wave, builder b15-schedule-1 (Tue 1 Dec 2026)
 
