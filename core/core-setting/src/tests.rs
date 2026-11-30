@@ -1074,7 +1074,7 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
     let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
-    assert_eq!(broken, vec![one_source.name, within.name]);
+    assert_eq!(broken, vec![one_source.name.clone(), within.name]);
     assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
     assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
@@ -1098,6 +1098,18 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     let read: Vec<Value> = [&a, &b, &c].iter().map(|k| values[*k].value.clone()).collect();
     assert_eq!(read, vec![Value::Int(5), Value::Int(5), Value::Int(5)], "every rule holds on the values read");
     assert_eq!(broken.len(), 2);
+    // Two sources whose strictest is "on": the repair moves nothing, the rule still breaks, and the read is refused.
+    let mut all = decls();
+    for k in [SOURCE_A, SOURCE_B] {
+        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)));
+    }
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    set_now(&store, &mut w, &keys, &SOURCE_A, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
+    let refused = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &[one_source]).unwrap_err();
+    assert_eq!(refused.word, words::DECLARATION_INVALID);
 }
 
 /// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default

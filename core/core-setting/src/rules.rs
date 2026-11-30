@@ -80,7 +80,7 @@ pub fn values_under_rules(
             }
         }
         if !moved {
-            return Ok((read, broken));
+            return held_after_repair(keys, rules, read, broken);
         }
     }
     for r in rules.iter().filter(|r| broken.contains(&r.name)) {
@@ -90,5 +90,23 @@ pub fn values_under_rules(
             }
         }
     }
-    Ok((read, broken))
+    held_after_repair(keys, rules, read, broken)
+}
+
+/// A repair that moves nothing more is no proof that the rules hold: a rule its keys' strictest values still break
+/// (two sources whose strictest is "on") cannot be repaired, and the read is refused, naming the rule.
+fn held_after_repair(
+    keys: &KeyTable,
+    rules: &[RuleAcrossKeys],
+    read: BTreeMap<Name, InForce>,
+    broken: Vec<Name>,
+) -> Result<(BTreeMap<Name, InForce>, Vec<Name>), Refusal> {
+    let values: BTreeMap<Name, Value> = read.iter().map(|(k, f)| (k.clone(), f.value.clone())).collect();
+    match rules.iter().find(|r| r.rule.repair(keys, &values).is_some()) {
+        Some(r) => Err(Refusal::new(
+            crate::words::DECLARATION_INVALID,
+            format!("the rule across keys {} still breaks at its keys' strictest values", r.name),
+        )),
+        None => Ok((read, broken)),
+    }
 }
