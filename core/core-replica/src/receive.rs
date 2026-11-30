@@ -305,10 +305,8 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             None => set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE),
         };
     }
-    // A roster (a room's, a private thread's) is made on every machine from counted acts, by
-    // Scope's signed fold: a roster row that arrives is neither installed nor merged.
-    if c.key.table == core_scope::TABLE_ROOM || c.key.table == core_scope::TABLE_THREAD {
-        return refuse(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives");
+    if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
+        return refuse(r.word, r.why);
     }
     let kind = h.kinds.get(&c.row.kind);
     if let Some(k) = kind
@@ -348,8 +346,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
             landed = true;
         }
-        // A record of a hand-over never goes back (card T26); any other row by its kind's rule.
-        Some(held) => match crate::copies::handover_that_stands(&c.key, &held, &c.row).map_or_else(|| merge_rows(rule, &c.key, &held, &c.row), Ok) {
+        Some(held) => match merge_arrival(rule, &c.key, &held, &c.row) {
             Ok(Merged::Keep) => {}
             Ok(Merged::Take(row)) => {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
@@ -375,7 +372,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     let mut lineage_changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
-        taken = take_companion(view, taken, k, r)?;
+        taken = take_companion(view, taken, k, r, h)?;
         lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
@@ -401,6 +398,31 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
 }
 
+/// The one door every path that lands an arriving row passes (a row, a row that travels with it, a
+/// catalogue row) and every mark that would remove one (`row` none): a roster (a room's, a private
+/// thread's) is made on every machine from counted acts, by Scope's signed fold, so a roster row
+/// that arrives is neither installed nor merged, and no peer's mark removes one; a record of a
+/// hand-over lands only as a later state of the one held, each step proved by its signed word
+/// ([`crate::copies::arriving_handover_holds`]), and no peer's mark removes one either.
+fn may_land(view: &dyn View, key: &RowKey, row: Option<&Row>, h: &Handed<'_>) -> Result<(), Refusal> {
+    if key.table == core_scope::TABLE_ROOM || key.table == core_scope::TABLE_THREAD {
+        return Err(Refusal::new(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
+    }
+    if key.table == crate::copies::rows::TABLE_HOME_HANDOVER {
+        return match row {
+            Some(r) => crate::copies::arriving_handover_holds(view, key, r, h.machines),
+            None => Err(Refusal::new(words::LOCAL_AUTHORITY, "a record of a hand-over is never removed by a peer's mark")),
+        };
+    }
+    Ok(())
+}
+
+/// How an arriving row meets the row held under its key, on every path: a record of a hand-over
+/// never goes back (card T26), any other row by its kind's rule.
+fn merge_arrival(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> Result<Merged, Refusal> {
+    crate::copies::handover_that_stands(key, held, arriving).map_or_else(|| merge_rows(rule, key, held, arriving), Ok)
+}
+
 /// A delete or an erase mark here keeps the row out, whatever arrives later (RP-3, ME-4).
 fn keeps_out(view: &dyn View, key: &RowKey) -> Result<(), Refusal> {
     kept_out_here(view, key, WayIn::Arrival)
@@ -409,7 +431,10 @@ fn keeps_out(view: &dyn View, key: &RowKey) -> Result<(), Refusal> {
 /// A row that travels with its row: its lineage, sealed here when a source was erased, redacted
 /// or dropped here (ME-7). A sealed lineage is this machine's own: it is written in the batch.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
-fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Result<Taken, Refusal> {
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<Taken, Refusal> {
+    if let Err(r) = may_land(view, key, Some(row), h) {
+        return refuse(r.word, r.why);
+    }
     if key.table == TABLE_LINEAGE
         && let Some(carried) = row.read::<Lineage>()
     {
@@ -425,7 +450,7 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) ->
             taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
         }
         Some(held) => {
-            if let Merged::Take(r) = merge_rows(MergeRule::LaterStamp, key, &held, row)? {
+            if let Merged::Take(r) = merge_arrival(MergeRule::LaterStamp, key, &held, row)? {
                 taken.batch = taken.batch.expect(key.clone(), Expected::Version(held.version()));
                 taken.carried.push(Op::Put { key: key.clone(), row: r });
             }
@@ -527,6 +552,9 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
     if marked.table == core_secret::custody::TABLE_CUSTODY {
         return refuse(words::CUSTODY_NEEDS_ACT, "a secret's custody row is not revoked by a peer's marker alone");
     }
+    if let Err(r) = may_land(view, &marked, None, h) {
+        return refuse(r.word, r.why);
+    }
     if marked.table == TABLE_ACT || h.protected.contains(&marked.table) {
         ARRIVAL_LIFE.go(AS::ProtectedMarkArrives, AM::RefuseMark, AS::Unchanged)?;
         return Ok(Taken {
@@ -623,6 +651,9 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
     if !h.machines.is_in(&h.from) {
         return refuse(words::SENDER_REMOVED, "the sending machine is not in the vault");
     }
+    if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
+        return refuse(r.word, r.why);
+    }
     if let Err(r) = keeps_out(view, &c.key) {
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
@@ -634,7 +665,7 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
         }
         Some(held) => {
-            if let Merged::Take(row) = merge_rows(MergeRule::LaterStamp, &c.key, &held, &c.row)? {
+            if let Merged::Take(row) = merge_arrival(MergeRule::LaterStamp, &c.key, &held, &c.row)? {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                 taken.carried.push(Op::Put { key: c.key.clone(), row });
             }

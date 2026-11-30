@@ -376,8 +376,10 @@ fn open_from(view: &dyn View, me: MachineId) -> bool {
     handovers(view).iter().any(|h| h.state == HomeState::SealedNotYetAdopted && (h.from == me || h.to == me))
 }
 
-fn sealed_statement(id: Id, image: Id) -> Vec<u8> {
-    [id.to_stored(), image.to_stored()].concat()
+/// What the old home signs when it seals an offer: the hand-over (its two machines and moment are
+/// in its id), the compare it was judged on and the image, so no other compare stands under it.
+pub(crate) fn sealed_statement(id: Id, compare: Id, image: Id) -> Vec<u8> {
+    [id.to_stored(), compare.to_stored(), image.to_stored()].concat()
 }
 
 /// What Secret's seal binds the hand-over's image to: this one hand-over.
@@ -440,7 +442,7 @@ fn may_hand_over(view: &dyn View, machines: &MachinePart, me: MachineId) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage, keystore: &Keystore, key: &KeyHandle, now: Moment) -> Result<HandedOver, Refusal> {
     let sealed_by_from = keystore
-        .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, image.content))
+        .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, compare, image.content))
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
     let record = HandOverRecord {
         id,
@@ -566,7 +568,7 @@ pub fn adopt(
     let sealed_ok = match (from_key, &record.sealed_by_from) {
         (Some(k), Some(sig)) => {
             record.image == Some(image.content)
-                && core_secret::verify(&k, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, image.content), sig)
+                && core_secret::verify(&k, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, record.compare, image.content), sig)
         }
         _ => false,
     };
@@ -634,6 +636,91 @@ fn progress(r: &HandOverRecord) -> u8 {
         (HomeState::SealedNotYetAdopted, true) => 1,
         _ => 2,
     }
+}
+
+/// The steps of Replica's life table a record of a hand-over has gone through from "home machine is
+/// A", each with the signed word that proves it, as the record carries them. A record whose words
+/// do not prove every step it claims is refused.
+fn proved_steps(machines: &MachinePart, r: &HandOverRecord) -> Result<Vec<(HomeState, HomeMove, HomeState)>, Refusal> {
+    let unproved = |why: &str| Err(refuse(words::HANDOVER_STATE, format!("a record of a hand-over that arrives: {why}")));
+    if r.id != handover_id(r.from, r.to, r.at) {
+        return unproved("its id is not the one its two machines and its moment give");
+    }
+    // A pick while the old home was away: Machine's signed act of the pick is folded into Machine's
+    // part, which then names the picked machine as the home.
+    if r.state == HomeState::HomeIsBAndAByItsOwnCopy {
+        if machines.home() != Some(r.to) || r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() {
+            return unproved("a pick that Machine's part does not name as the home");
+        }
+        return Ok(vec![(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)]);
+    }
+    let sealed = match (r.image, machines.record(&r.from), &r.sealed_by_from) {
+        (Some(image), Some(m), Some(s)) => core_secret::verify(&m.key, PURPOSE_HANDOVER_SEALED, &sealed_statement(r.id, r.compare, image), s),
+        _ => false,
+    };
+    if !sealed {
+        return unproved("it does not carry the old home's signed word that it sealed the offer");
+    }
+    if r.left_by_from.is_some() && !signed_word(machines, r.from, PURPOSE_OFFER_LEFT, r.id, &r.left_by_from) {
+        return unproved("its word that the offer left is not the old home's");
+    }
+    let mut steps = vec![(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)];
+    match r.state {
+        HomeState::SealedNotYetAdopted if r.adopted_by_to.is_none() && r.cancel_taken_by_to.is_none() => {}
+        HomeState::HomeIsB
+            if r.cancel_taken_by_to.is_none()
+                && r.left_by_from.is_some()
+                && signed_word(machines, r.to, PURPOSE_ADOPTED, r.id, &r.adopted_by_to) =>
+        {
+            steps.push((HomeState::SealedNotYetAdopted, HomeMove::Adopt, HomeState::HomeIsB));
+        }
+        // A cancel travels only as the next home's signed word that it took it; a cancel before the
+        // offer left stays on the old home, the one machine that ever held the offer.
+        HomeState::HomeIsA if r.adopted_by_to.is_none() && signed_word(machines, r.to, PURPOSE_CANCEL_TAKEN, r.id, &r.cancel_taken_by_to) => {
+            steps.push((HomeState::SealedNotYetAdopted, HomeMove::Cancel, HomeState::HomeIsA));
+        }
+        _ => return unproved("its state is not proved by the signed word that state must carry"),
+    }
+    for (from, by, to) in &steps {
+        HOME_LIFE.go(*from, *by, *to)?;
+    }
+    Ok(steps)
+}
+
+/// What the record says of the hand-over itself, which no later step changes.
+fn same_hand_over(a: &HandOverRecord, b: &HandOverRecord) -> bool {
+    (a.id, a.from, a.to, a.compare, a.image, a.at, &a.sealed_by_from) == (b.id, b.from, b.to, b.compare, b.image, b.at, &b.sealed_by_from)
+}
+
+/// The one door for a record of a hand-over that arrives as a row, on every path that lands one
+/// (card T26): it is taken only as a later state of the record this store holds, by Replica's life
+/// table, with the signed word of every step between carried and verified ([`proved_steps`]). A
+/// record that skips a word, names another hand-over under the same key, or differs from the held
+/// one at the same step is refused; a proved one that has gone less far changes nothing.
+/// Several steps at once are taken (a peer sends the row as it stands, not each version it had),
+/// but only when each of them is proved.
+pub(crate) fn arriving_handover_holds(view: &dyn View, key: &RowKey, row: &Row, machines: &MachinePart) -> Result<(), Refusal> {
+    let unread = || refuse(words::HANDOVER_STATE, "a record of a hand-over that arrives does not read");
+    let arriving = row.read_in_form::<HandOverRecord>().map_err(|_| unread())?;
+    if *key != handover_key(arriving.id) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives under the key of another"));
+    }
+    let Some(here) = held(view, arriving.id).transpose()? else {
+        return proved_steps(machines, &arriving).map(|_| ());
+    };
+    if here == arriving {
+        return Ok(());
+    }
+    if !same_hand_over(&here, &arriving) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives that names another offer than the one held"));
+    }
+    // Two records of the same step that differ (a decision turned into the other, a word dropped):
+    // no step of the life table makes one from the other. A record that has gone less far is kept
+    // out by [`handover_that_stands`]; it too must prove its steps.
+    if progress(&arriving) == progress(&here) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives at the step held here but differs from it"));
+    }
+    proved_steps(machines, &arriving).map(|_| ())
 }
 
 /// Which of two rows of one hand-over stands when they meet in the receive: the record that has
