@@ -180,3 +180,22 @@ fn gr27_taking_back_a_standing_grant_leaves_an_approved_one_time_pass_and_passes
     assert_eq!(v.part.pass(&pass_of_ask(ask)).map(|p| p.state), Some(PassState::Spent));
     assert_eq!(word_of(v.judge_now(&carol, &powers::VAULT_DELETE)), words::MISSING_POWER, "no descendant gets the pass's reach");
 }
+
+#[test]
+fn gr16_only_the_waking_holder_rebinds_its_deferred_work_to_a_grant_of_its_own_and_the_old_bindings_stay() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let first = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
+    let to_carol = v.give("alice", carol, None, &[powers::WORK], vec![first.id()]);
+    let work = WorkBinding::new(bob, grant_of(&first));
+    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&first) }), vec![to_carol.id()]);
+    v.fold(&take).unwrap();
+    let next = v.give("alice", bob, None, &[powers::WORK], vec![take.id()]);
+    assert_eq!(work.rebind(&carol, grant_of(&to_carol), &v.part).unwrap_err().word, words::NOT_THE_WORKS_HOLDER);
+    assert_eq!(work.rebind(&bob, grant_of(&to_carol), &v.part).unwrap_err().word, words::NOT_STANDING, "not a Grant of bob's");
+    assert_eq!(work.rebind(&bob, grant_of(&first), &v.part).unwrap_err().word, words::NOT_STANDING, "the Grant taken back");
+    let rebound = work.rebind(&bob, grant_of(&next), &v.part).unwrap();
+    assert_eq!(rebound.grants, vec![grant_of(&first), grant_of(&next)], "the earlier binding is kept");
+    assert_eq!(rebound.current(), grant_of(&next));
+    assert_eq!(rebound.rebind(&bob, grant_of(&next), &v.part).unwrap(), rebound, "the same rebinding twice writes nothing new");
+}

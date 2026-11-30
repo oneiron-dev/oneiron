@@ -510,6 +510,41 @@ pub fn judge_under(
     }
 }
 
+/// The Grants a piece of deferred work was bound to, oldest first; it runs under the last (GR15,
+/// GR16). Run keeps the value with the work and writes a rebinding in the commit that admits it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkBinding {
+    pub holder: Holder,
+    pub grants: Vec<GrantId>,
+}
+
+impl WorkBinding {
+    /// Work admitted under one Grant of its holder.
+    pub fn new(holder: Holder, admitted: GrantId) -> WorkBinding {
+        WorkBinding { holder, grants: vec![admitted] }
+    }
+    /// The Grant the work runs under now, for [`judge_under`].
+    pub fn current(&self) -> GrantId {
+        *self.grants.last().expect("a binding holds the Grant it was admitted under")
+    }
+    /// GR16: only the work's own holder, waking, rebinds it, and only to a Grant of its own that
+    /// stands now; the earlier bindings are kept. A rebinding to the Grant it runs under writes
+    /// nothing new.
+    pub fn rebind(&self, by: &Holder, successor: GrantId, part: &GrantPart) -> Result<WorkBinding, Refusal> {
+        if *by != self.holder {
+            return Err(Refusal::new(words::NOT_THE_WORKS_HOLDER, "only the holder of deferred work rebinds it"));
+        }
+        if !part.standing_of(by).iter().any(|g| g.id == successor) {
+            return Err(Refusal::new(words::NOT_STANDING, "the work is rebound only to a Grant of its holder that stands now"));
+        }
+        let mut next = self.clone();
+        if self.current() != successor {
+            next.grants.push(successor);
+        }
+        Ok(next)
+    }
+}
+
 /// The Grant a piece of deferred work runs under: its own, else its parent's (GR15).
 pub fn admitted_grant(own: Option<GrantId>, parent: GrantId) -> GrantId {
     own.unwrap_or(parent)
