@@ -251,7 +251,6 @@ pub(crate) mod testing {
     use core_store::{Snapshot, Store, WriteHandle};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use std::collections::BTreeMap;
 
     const P: Purpose = Purpose::new("test.verbs_a");
     pub(crate) fn id(s: &str) -> Id {
@@ -371,7 +370,7 @@ pub(crate) mod testing {
                 actor,
                 for_whom: actor,
                 place,
-                settings: BTreeMap::new(),
+                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
                 scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n))),
@@ -379,7 +378,7 @@ pub(crate) mod testing {
             (frame.encode(), cx)
         }
 
-        fn facts(&self) -> CoreFacts<'_> {
+        pub(crate) fn facts(&self) -> CoreFacts<'_> {
             CoreFacts {
                 folded: &self.folded,
                 tables: &self.tables,
@@ -392,8 +391,12 @@ pub(crate) mod testing {
 
         /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
         pub(crate) fn reaches<A: Serialize>(&self, verb: &Name, actor: Holder, place: Place, args: &A) -> Vec<Name> {
+            self.reaches_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
+        }
+
+        pub(crate) fn reaches_raw(&self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Vec<Name> {
             let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
-            let (frame, cx) = self.framed(&v, actor, place, postcard::to_allocvec(args).expect("test arguments encode"));
+            let (frame, cx) = self.framed(&v, actor, place, args);
             crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &self.facts()).expect("the reach is answered").into_iter().collect()
         }
 
