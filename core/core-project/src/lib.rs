@@ -14,7 +14,8 @@
 //!   (step 2, 4.2);
 //! - the revision in force, a pure function of the revisions held and the values handed in
 //!   ([`fold::in_force`]): rank, then a meet for a tie (PJ-4);
-//! - who may revise what ([`fold::counts_after`]) and the moves of step 3's table 1.10 as a
+//! - who may revise what, one declaration ([`WHO_MAY_REVISE`]) read by [`fold::counts_after`], the
+//!   seal and the Gate; and the moves of step 3's table 1.10 as a
 //!   [`life::PROJECT_LIFE`] with moves that answer with a `Batch` ([`moves`]); Grant judges the
 //!   power to start a project ([`powers::START`]);
 //! - the graph of projects ([`graph`]): links as data, the cycle check, the chain of parents as
@@ -43,7 +44,7 @@ pub mod revision;
 #[cfg(test)]
 mod tests;
 
-pub use fold::{Fork, Handed, InForce, Owners, Rank, in_force};
+pub use fold::{Fork, Handed, InForce, MayRevise, Owners, Rank, WHO_MAY_REVISE, Who, in_force};
 pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
 pub use read::{parent_chain, read_in_force, read_seats, roster};
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};

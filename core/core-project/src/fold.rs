@@ -166,19 +166,63 @@ pub fn moves_between(followed: &Revision, next: &Revision) -> Vec<ProjectMove> {
     moves
 }
 
-/// Who may make which moves: the board all of them; the lead only the removal of a member, "as a
-/// narrowing" (ARCH-0067 `#roster-built`; PJ-2).
+/// Who may make a move: a lead or the board (by rank at the revision followed), the board only,
+/// or an Owner only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Lead,
+    Board,
+    Owner,
+}
+
+/// One row of [`WHO_MAY_REVISE`]: a move, who may make it, and the refusal anyone else gets.
+#[derive(Clone, Debug)]
+pub struct MayRevise {
+    pub by: ProjectMove,
+    pub who: Who,
+    pub refused: Name,
+    pub why: &'static str,
+}
+
+/// Who may revise what: the seat rules of a project, ONE declaration that the fold, the moves and
+/// the Gate read. "Only the board adds a member"; the lead may remove one, "as a narrowing";
+/// everything else is the board's; only the board resolves a fork; only an Owner seals (ARCH-0067
+/// `#roster-built`; PJ-2). A move no row names is the board's. The rows are read in this order, so
+/// a lead's revision that adds a member is refused with the first row's word.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/validity.rs, validity/settle.rs and roster.rs: the seat rules (board adds, lead removes, board changes), as data.
+pub const WHO_MAY_REVISE: &[MayRevise] = &[
+    MayRevise { by: ProjectMove::AddMember, who: Who::Board, refused: words::ONLY_BOARD_ADDS, why: "only the board adds a member" },
+    MayRevise { by: ProjectMove::RemoveMember, who: Who::Lead, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::ChangeLead, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::Revise, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::Resolve, who: Who::Board, refused: words::RESOLUTION_BOARD_ONLY, why: "only the board resolves a fork" },
+    MayRevise { by: ProjectMove::Seal, who: Who::Owner, refused: words::SEAL_OWNER_ONLY, why: "only an Owner seals a project's history" },
+];
+
+/// The row of [`WHO_MAY_REVISE`] for `by`; a move no row names is the board's.
+pub fn who_may_revise(by: ProjectMove) -> MayRevise {
+    let board = MayRevise { by, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "every change no row names is the board's" };
+    WHO_MAY_REVISE.iter().find(|r| r.by == by).cloned().unwrap_or(board)
+}
+
+/// Whether someone of `rank` at the revision followed (`None`: no seat), who is or is not an
+/// Owner, may make `by`; refused with the declared word.
+pub fn may(by: ProjectMove, rank: Option<Rank>, owner: bool) -> Result<(), Refusal> {
+    let rule = who_may_revise(by);
+    let admitted = match rule.who {
+        Who::Lead => rank.is_some(),
+        Who::Board => rank == Some(Rank::Board),
+        Who::Owner => owner,
+    };
+    if admitted { Ok(()) } else { Err(Refusal::new(rule.refused, rule.why)) }
+}
+
+/// Whether someone of `rank` may make every one of `moves`, read from [`WHO_MAY_REVISE`] in its
+/// order.
 pub fn may_make(rank: Rank, moves: &[ProjectMove]) -> Result<(), Refusal> {
-    if rank == Rank::Board {
-        return Ok(());
-    }
-    if moves.contains(&ProjectMove::AddMember) {
-        return Err(Refusal::new(words::ONLY_BOARD_ADDS, "only the board adds a member"));
-    }
-    if moves.iter().any(|m| *m != ProjectMove::RemoveMember) {
-        return Err(Refusal::new(words::LEAD_MAY_ONLY_REMOVE, "the lead may remove a member; every other change is the board's"));
-    }
-    Ok(())
+    let declared = WHO_MAY_REVISE.iter().map(|r| r.by).filter(|m| moves.contains(m));
+    let undeclared = moves.iter().copied().filter(|m| WHO_MAY_REVISE.iter().all(|r| r.by != *m));
+    declared.chain(undeclared).try_for_each(|m| may(m, Some(rank), false))
 }
 
 /// Whether `next` counts as a child of `followed`, and at which rank.
@@ -197,8 +241,7 @@ pub fn counts_after(followed: &Revision, next: &SignedRevision, signer: PersonId
         .ok_or_else(|| Refusal::new(words::HOLDS_NO_SEAT, "the signer held no seat at the revision it follows"))?;
     match &b.kind {
         RevisionKind::Change => may_make(rank, &moves_between(followed, b))?,
-        RevisionKind::Resolution { .. } if rank == Rank::Board => {}
-        RevisionKind::Resolution { .. } => return Err(Refusal::new(words::RESOLUTION_BOARD_ONLY, "only the board resolves a fork")),
+        RevisionKind::Resolution { .. } => may(ProjectMove::Resolve, Some(rank), false)?,
         RevisionKind::Birth | RevisionKind::Seal { .. } => {
             return Err(Refusal::new(words::MALFORMED, "a birth and a seal start a fold; they follow no branch"));
         }
@@ -401,10 +444,13 @@ pub fn in_force(project: ProjectId, history: &[SignedRevision], handed: &Handed)
     let mut seals = BTreeSet::new();
     for (id, (sr, signer)) in &nodes {
         if matches!(sr.body.kind, RevisionKind::Seal { .. }) {
-            if handed.owners.contains(signer) {
-                seals.insert(*id);
-            } else {
-                quarantined.insert(*id, words::SEAL_OWNER_ONLY);
+            match may(ProjectMove::Seal, None, handed.owners.contains(signer)) {
+                Ok(()) => {
+                    seals.insert(*id);
+                }
+                Err(r) => {
+                    quarantined.insert(*id, r.word);
+                }
             }
         }
     }
