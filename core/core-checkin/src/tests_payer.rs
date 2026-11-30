@@ -55,6 +55,9 @@ fn the_payers_own_answer_is_a_rung_that_only_the_payer_answers() {
             v.apply(yes.batch).unwrap();
             assert_eq!((v.ask(ask).state, v.ask(ask).rung), (AskState::Open, 1));
             assert_eq!(v.settled_markers(), 0);
+            // The payer's yes landed once: for the act the payer is on no reached rung, whatever it could do itself.
+            assert_eq!(word(answer(&v.view(), &given(ask, "payer", Reply::ApproveOnce), &live(), &here(4))), words::NOT_ON_RUNG);
+            assert!(open_asks(&v.view(), person("payer")).is_empty());
 
             let next = if with_grantor { "grantor" } else { "owner" };
             let done = answer(&v.view(), &given(ask, next, Reply::ApproveOnce), &live(), &here(4)).unwrap();

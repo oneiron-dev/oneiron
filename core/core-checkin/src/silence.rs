@@ -63,7 +63,7 @@ pub enum WhyNoEnd {
     // TRIAL[checkin-23]: an agent's widening of a world asks the people it affects with no wait ruled; nothing ends it on silence.
     AffectedWithoutWait,
     /// "C rows wait as long as it takes" (ARCH-0082 `#human-owner-deputy`): the Owner's own confirm.
-    // TRIAL[checkin-24]: an Owner's erase held for his own confirm never ends on silence; only his confirm, his deny or a withdrawal ends it.
+    // TRIAL[checkin-24]: an Owner's own guarded act held for his confirm never ends on silence; only his confirm, his deny or a withdrawal ends it.
     OwnProofWaits,
     /// "An objection holds it": only the objector, or the live Owners, end an objection.
     // TRIAL[checkin-25]: an objection that is never taken back, by an objector who stays an Owner, holds the act for good.

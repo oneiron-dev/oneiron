@@ -242,11 +242,14 @@ pub struct AskRow {
 
 impl AskRow {
     /// The people on the rungs reached so far: all rungs once the ladder is used up, and all rungs
-    /// of an Owner's own proof (the actor to confirm, the other Owners told at once).
+    /// of an Owner's own proof (the actor to confirm, the other Owners told at once). The payer's own
+    /// rung counts only while the ask stands on it: the payer's yes there was for the line, and for
+    /// the act the payer answers only from another rung it stands on.
     pub fn reached(&self) -> Vec<PersonId> {
         let all = self.state == AskState::Held || matches!(self.to, AskTo::OwnProof(_));
         let upto = if all { self.rungs.len() } else { (self.rung as usize + 1).min(self.rungs.len()) };
-        self.rungs[..upto].iter().flat_map(|r| r.people.iter().copied()).collect()
+        let asked = |(n, r): &(usize, &Rung)| r.kind != RungKind::Payer || *n == self.rung as usize;
+        self.rungs[..upto].iter().enumerate().filter(asked).flat_map(|(_, r)| r.people.iter().copied()).collect()
     }
     fn current(&self) -> Option<&Rung> {
         self.rungs.get(self.rung as usize)

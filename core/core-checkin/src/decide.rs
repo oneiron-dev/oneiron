@@ -230,7 +230,9 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
 
     // "for widening, yeah, it can really fuck up someone so we always ask" (his, 19 Oct 2026):
     // the people it affects, whoever the agent is, under every mode and every row.
-    // TRIAL[checkin-7]: an agent that is itself an Owner asks too; the page says only that no bypass covers it.
+    // CHOICE[T10]: eight switches, not nine. An agent's widening has none: it asks the people it
+    // affects, an agent that is itself an Owner included, and no Owner's switch or Grant speaks for
+    // them. Card T10 counts nine: the ninth is one arm of `GuardedEffect::switch_key`.
     if guarded.contains(&GuardedEffect::WorldWideningByAgent) {
         return Decision::Ask(AskPlan {
             to: AskTo::Affected,

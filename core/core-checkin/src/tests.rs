@@ -137,6 +137,8 @@ mod room_add_cases;
 mod gate_stand_in;
 #[path = "tests_open_asks.rs"]
 mod open_asks_list;
+#[path = "tests_notice.rs"]
+mod notice_to_whom;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
