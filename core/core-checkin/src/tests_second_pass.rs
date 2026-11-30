@@ -539,3 +539,36 @@ fn an_erase_removes_the_persons_id_from_asks_and_keeps_the_decisions_and_times()
     // Nothing else moves, and a second erase writes nothing.
     assert!(erase_person(&v.view(), first).is_empty());
 }
+
+/// CK15: a retried open of the same act opens no second ask, whatever the retry.
+#[test]
+fn a_retried_open_of_the_same_act_opens_no_second_ask() {
+    let mut v = Vault::new();
+    let (plan, a, by) = (ladder_plan(Mode::AlwaysAsk, Silence::Hold), act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), asker("ag"));
+    v.open(&plan, &a, &by, two_rungs(), 0);
+    for now in [0, 1, 50] {
+        assert_eq!(word(open(&v.view(), &plan, &a, &by, two_rungs(), &here(now))), words::ASK_EXISTS);
+    }
+    assert_eq!(v.view().scan(&TABLE_ASK, &[]).len(), 1);
+}
+
+/// CK17: the caller's cutoff is checked at admission: an ask whose cutoff has come is let go at once,
+/// asks nobody and arms nothing.
+#[test]
+fn an_ask_whose_cutoff_has_come_at_admission_is_let_go_and_asks_nobody() {
+    let mut v = Vault::new();
+    let late = Asker { cutoff: Some(Moment(5)), ..asker("ag") };
+    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+    let (row, batch) = open(&v.view(), &ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &late, two_rungs(), &here(10)).unwrap();
+    v.apply(batch).unwrap();
+    assert_eq!((row.state, row.closed), (AskState::LetGo, Some(words::LET_GO)));
+    assert_eq!(v.ask(row.id).state, AskState::LetGo);
+    assert_eq!((v.store.markers(&WORK_NOTICE).len(), v.settled_markers()), (0, 1), "nobody is told; the Gate learns it closed");
+    let copy = ThisCopy { id: id("copy-a"), joined: true };
+    assert!(core_schedule::due(&v.view(), Moment(u64::MAX), &copy).is_empty(), "nothing is armed");
+    // A cutoff still to come opens as before.
+    let soon = Asker { cutoff: Some(Moment(50)), ..asker("ag") };
+    let other = Act { held_act: id("held-2"), ..act(classes::LEGAL_SEND, &[], Undo::OneWayOnceSent) };
+    let (row, _) = open(&v.view(), &ladder_plan(Mode::AlwaysAsk, Silence::Hold), &other, &soon, two_rungs(), &here(10)).unwrap();
+    assert_eq!(row.state, AskState::Open);
+}

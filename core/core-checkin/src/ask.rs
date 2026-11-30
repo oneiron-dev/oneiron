@@ -490,6 +490,15 @@ pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: L
     };
     let mut batch = Batch::new();
 
+    // CK17: the caller's cutoff is checked at admission. An ask whose cutoff has already come is let
+    // go at once: nobody is asked, nothing is armed, and an open ask of the same slot stays as it is.
+    if ask.cutoff.is_some_and(|cutoff| cutoff <= now) {
+        ask.state = ASK_LIFE.go(ask.state, AskMove::LetGo, AskState::LetGo)?;
+        ask.closed = Some(words::LET_GO);
+        ask.rung_ends = None;
+        return Ok((ask.clone(), batch.owe(WORK_SETTLED, marker_key(id)).and(put_ask(&ask, None))));
+    }
+
     if let Some(slot) = asker.slot {
         for (_, stored) in view.scan(&TABLE_ASK, &[]) {
             let Some(mut old) = stored.read::<AskRow>() else { continue };
