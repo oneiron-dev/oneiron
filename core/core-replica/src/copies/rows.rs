@@ -84,12 +84,13 @@ fn copy_state_key() -> RowKey {
 
 pub fn copy_state_row(view: &dyn View) -> Option<(Row, CopyStateRow)> {
     let row = view.get(&copy_state_key())?;
-    let body = row.read_in_form().ok()?;
+    // TRIAL[join-copy-state-form]: positional still: a test of the Gate's tick writes this row by hand with `Draft::of`.
+    let body = row.read()?;
     Some((row, body))
 }
 
 pub(crate) fn copy_state_draft(body: &CopyStateRow) -> Draft {
-    crate::draft_in_form(copy_state_key(), KIND_COPY_STATE, copies_place(), body)
+    Draft::of(copy_state_key(), KIND_COPY_STATE, copies_place(), body)
 }
 
 pub(crate) fn copy_state_expectation(view: &dyn View) -> (RowKey, Expected) {
