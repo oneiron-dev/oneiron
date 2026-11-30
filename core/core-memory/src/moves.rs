@@ -17,7 +17,7 @@ use crate::life::{
 };
 use crate::lineage::{
     DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, derived_from, erase_statement_by, lineage_draft,
-    lineage_for, lineage_key, lineage_of, parts_of,
+    lineage_carried, lineage_for, lineage_key, lineage_of, parts_of,
 };
 use crate::marks::{
     EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, mark_draft, mark_key, mark_of, mark_row, presence,
@@ -297,7 +297,7 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit
     // is one more source of the indexed text (a sealed one admits no one).
     let mut ix = Upkeep::new(view);
-    let own = lineage_of(view, &ekey).unwrap_or_default();
+    let own = lineage_carried(view, &ekey);
     let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
     doc.text = Some(entity_text(view, entity, &body, Some(&edit)));
     doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage: &lineage }));
@@ -458,7 +458,7 @@ fn close_claim(
     body.belief = to;
     body.replaced_by = by;
     body.believed.until = Some(at);
-    let lineage = lineage_of(view, &key).unwrap_or_default();
+    let lineage = lineage_carried(view, &key);
     reindex_in_place(view, ix, &written_doc(&key, row.place, at, body.level, Some(body.value.clone()), &lineage));
     Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, row.kind, row.place, &body))
 }
@@ -527,7 +527,7 @@ pub fn accept_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, subject
             batch = batch.and(close_claim(view, &mut ix, old_key, orow, obody, BeliefState::Replaced, Some(id), cx.at));
         }
     }
-    let lineage = lineage_of(view, &key).unwrap_or_default();
+    let lineage = lineage_carried(view, &key);
     index_into(&mut ix, kind, &written_doc(&key, row.place, cx.at, body.level, Some(body.value.clone()), &lineage));
     Ok(batch.and(ix.finish()))
 }
@@ -599,7 +599,7 @@ pub fn set_edge_weight(view: &dyn View, kind: &KindDecl, cx: &WriteContext, key:
     body.weight = weight;
     let batch = Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key.clone(), row.kind.clone(), row.place, &body));
     let mut ix = Upkeep::new(view);
-    let mut doc = written_doc(key, row.place, cx.at, body.level, None, &lineage_of(view, key).unwrap_or_default());
+    let mut doc = written_doc(key, row.place, cx.at, body.level, None, &lineage_carried(view, key));
     doc.edges = vec![(body.from.0, body.to.0, weight)];
     index_into(&mut ix, kind, &doc);
     Ok(batch.and(ix.finish()))
@@ -705,7 +705,7 @@ pub fn redact(view: &dyn View, kind: &KindDecl, cx: &WriteContext, key: &RowKey,
     }
     let mut ix = Upkeep::new(view);
     if indexed && from == PS::Shown {
-        let lineage = lineage_of(view, key).unwrap_or_default();
+        let lineage = lineage_carried(view, key);
         index_into(&mut ix, kind, &written_doc(key, row.place, cx.at, level, Some(redacted), &lineage));
     }
     batch = batch.and(seal_derived(view, &mut ix, &BTreeSet::from([key.clone()]), SealCause::SourceRedacted)?);

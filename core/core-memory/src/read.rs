@@ -5,7 +5,7 @@
 
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
-use crate::lineage::{admits, lineage_of};
+use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
 use crate::moves::{claim_row, document_edits, splice};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
@@ -17,17 +17,18 @@ use core_rows::store::{KindDecl, Row, RowKey, View};
 
 pub use core_rows::memory::{Filter, Found, Seen};
 
-/// True when `scope` may be shown this row: it is shown (not archived, deleted, erased or
-/// sealed), the row's own place, moment and level are admitted, and so is every source.
+/// True when `scope` may be shown this row: it is shown (not archived, deleted or erased), the
+/// row's own place, moment and level are admitted, and so is every source. A sealed row goes to
+/// the reader rule at the sealed band ([`admits`]): the Owner's scope opens it, no other does.
 fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
-    if presence(view, key) != Some(PresenceState::Shown) {
+    if !matches!(presence(view, key), Some(PresenceState::Shown | PresenceState::Sealed)) {
         return false;
     }
     let Some(level) = level_of(view, key, row) else { return false };
-    admits(scope, row, level, lineage_of(view, key).as_ref())
+    admits(scope, row, level, &lineage_held(view, key))
 }
 
 /// Reads one row by its key, through the reader's scope. `None` when it is not there and when the
@@ -114,7 +115,7 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
     let (_, body) = read_entity_seen(view, scope, entity)?;
     let mut text = String::new();
     for (key, edit_row, edit) in document_edits(view, entity) {
-        if !admits(scope, &edit_row, body.level, lineage_of(view, &key).as_ref()) {
+        if !admits(scope, &edit_row, body.level, &lineage_held(view, &key)) {
             return None;
         }
         text = splice(&text, edit.offset, edit.remove, &edit.insert);

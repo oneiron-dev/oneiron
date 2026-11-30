@@ -87,8 +87,8 @@ pub use life::{
     PresenceMove, PresenceState,
 };
 pub use lineage::{
-    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
-    erase_statement, lineage_for, lineage_key, lineage_of, parts_of, seal_arrival, sources_admit,
+    DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
+    erase_statement, lineage_for, lineage_held, lineage_key, lineage_of, parts_of, seal_arrival, sources_admit,
 };
 pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here};
 pub use moves::{

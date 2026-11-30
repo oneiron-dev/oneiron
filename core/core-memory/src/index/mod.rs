@@ -19,7 +19,7 @@
 //!   keeps it (`NoAnswer`); [`fill_vector`] stays as it was (TRIAL[memory-index-6]).
 //! - [`IndexDoc::sources`]: the marks of a derived row's sources. Every entry carries them in
 //!   [`IndexedRow`], so [`search`] and [`graph_walk`] drop an entry by the same rule as the scoped
-//!   read (`crate::lineage::sources_admit`) before any count, score or cut.
+//!   read (Scope's reader rule, through `crate::lineage`) before any count, score or cut.
 //!
 //! How the entries are laid out (every key starts so that a prefix scan reaches what a step needs):
 //! - [`TABLE_ROW`], keyed by the indexed row's key: the per-row list of what was indexed for it.
@@ -52,10 +52,10 @@ pub use words::{
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
-use core_scope::{ScopeValue, ScopeValueRules};
+use core_scope::ScopeValue;
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
 use core_rows::store::{Batch, Indexed, RowKey, View};
-use crate::lineage::{SourceMark, canonical_marks, sources_admit};
+use crate::lineage::{SourceMark, canonical_marks, proved, reader_admits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,9 +168,9 @@ impl IndexedRow {
         }
     }
     /// True when the reader may see the indexed row: by the row's own place, moment and level, and
-    /// by every source, the same rule as the scoped read (seam 7).
+    /// by every source: the reader rule, asked as the scoped read asks it (seam 7).
     pub fn admitted(&self, scope: &ScopeValue) -> bool {
-        scope.admits(&self.place, self.written, self.level) && sources_admit(scope, &self.sources)
+        reader_admits(scope, self.place, self.written, self.level, proved(&self.sources))
     }
 }
 

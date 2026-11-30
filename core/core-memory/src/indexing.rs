@@ -11,7 +11,7 @@
 
 use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
 use crate::life::{ApprovalState, PresenceState};
-use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_of};
+use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_carried};
 use crate::marks::presence;
 use crate::moves::{document_edits, splice};
 use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, entity_key};
@@ -93,9 +93,7 @@ pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: 
     let mut marks = lineage_marks(own);
     for (key, row, _) in document_edits(view, entity) {
         marks.push(SourceMark::Seen { place: row.place, written: row.stamp.when, level });
-        if let Some(l) = lineage_of(view, &key) {
-            marks.extend(lineage_marks(&l));
-        }
+        marks.extend(lineage_marks(&lineage_carried(view, &key)));
     }
     if let Some(p) = pending {
         marks.push(SourceMark::Seen { place: p.place, written: p.at, level });
@@ -113,7 +111,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     if presence(view, key) != Some(PresenceState::Shown) {
         return None;
     }
-    let lineage = lineage_of(view, key).unwrap_or_default();
+    let lineage = lineage_carried(view, key);
     let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, 0);
     doc.sources = lineage_marks(&lineage);
     let t = &key.table;
