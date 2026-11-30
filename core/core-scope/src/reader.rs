@@ -281,6 +281,30 @@ mod tests {
         }
     }
 
+    /// SC17: a result kept from an earlier read is served again only through the reader rule, under
+    /// what the reader may read now: its own row and every source recorded with it, exactly.
+    #[test]
+    fn sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable() {
+        let whole = Place::whole_world(id("w1"));
+        let room = Place { relationship: crate::Axis::One(id("room")), ..whole };
+        let project = Place { project: crate::Axis::One(id("project")), ..whole };
+        let see = |place| Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED };
+        let at = |name: &'static str, place| Shown { row: id(name), place, written: Moment(5), level: level::PRIVATE };
+        let kept = || vec![
+            Asked { row: at("summary", project), sources: Sources::Proved(vec![at("a line in the room", room)]), body: "summary" },
+            Asked { row: at("note", project), sources: Sources::Proved(vec![]), body: "note" },
+            Asked { row: at("record lost", project), sources: Sources::Unproved, body: "its sources were not recorded" },
+        ];
+        let bodies = |v: &ScopeValue| readable(v, kept()).into_iter().map(Readable::into_body).collect::<Vec<_>>();
+        let then = reader_scope(id("reader"), Moment(9), Proved::Sights(&[see(room), see(project)]));
+        assert_eq!(bodies(&then), ["summary", "note"]);
+        // The reader's sight of the room is gone. The summary sits where they may still read, and
+        // one of its recorded sources does not: it is not served again, and nothing stands in for it.
+        let now = reader_scope(id("reader"), Moment(30), Proved::Sights(&[see(project)]));
+        assert_eq!(bodies(&resumed(&then, &now)), ["note"]);
+        assert_eq!(bodies(&now), ["note"]);
+    }
+
     /// SC26: a row whose sources could not be proved is a case of its own, refused before any band
     /// is compared. It is not the sealed band: the Owner opens a sealed row, and nobody is shown a
     /// row of unproved sources.
