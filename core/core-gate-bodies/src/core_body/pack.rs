@@ -430,7 +430,9 @@ fn switch_on(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let pack: Name = args(&pack_verb(&pv::REMOVE), cx, input)?;
     let (found, row) = core_pack::read_row(view, &pack)?.ok_or_else(|| Refusal::new(core_pack::words::NOT_INSTALLED, format!("{pack} is not installed")))?;
-    let core_pack::Removal { batch, halted } = core_pack::removal(&found, row, cx.place)?;
+    // The kinds the row still holds rows of, read in the act's view: Pack keeps a removed row for them.
+    let live = core_pack::catalogue::live_held(view, &row)?;
+    let core_pack::Removal { batch, halted } = core_pack::removal(&found, row, &live, cx.place)?;
     let mut out = answer(&CatalogueAnswer { halted, ..CatalogueAnswer::of(row_after(&batch, &pack), None) }, batch);
     for grant in facts.folded.grant.standing_of(&crate::judge::pack_holder(&pack)) {
         let end = core_grant::fold::payload(&core_grant::fold::TakeBack { grant: grant.id });
