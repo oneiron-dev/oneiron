@@ -1,21 +1,30 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
-Figures (core wave, second run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.22 s
-(the workspace 2.72 s); tests 0.88 s; 2,586 lines of Rust (1,743 without the tests; 2,449 before this run, 1,949 before
-the core wave). Measured on the builders' host, not the measuring machine.
+Figures (core wave, third run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.27 s
+(the workspace 3.83 s); tests 1.64 s; 2,635 lines of Rust (1,768 without the tests; 2,584 before this run, 1,949 before
+the core wave). Measured on the builders' host while other builds ran, not the measuring machine.
 
 Where a stopwatch or counter of the engine will hang (built by none here): `due` (index entries read and items given per
 tick); `next_wake` (index entries scanned per idle call); `rebase` (rows and index entries rewritten per restore);
 `first_due_rows` and `arm_jobs_in_force` (rows armed per install and per `open`); `DueRow::from_row` (due-row bodies
-decoded per tick).
+decoded per tick); `zone_of` (zone look-ups per move, and refusals for a zone not known).
+
+## Core wave, builder b15-schedule-3 (Tue 1 Dec 2026)
+
+Points, one per line (`id | kind | weight | one line`):
+
+- zone-not-known | CONTRACT-GAP | medium | Resolved. A stored wall time whose zone has no rules here is refused by `finish`, `lapse` and `rebase` with `schedule.zone_not_known`; nothing is written, so the row is never read as the end of its series and never deleted. `rebase` refuses as a whole, so a restore with such a row waits for the zone's rules. Test: `wall_time::a_stored_wall_time_whose_zone_is_not_known_here_is_refused_unchanged_by_finish_lapse_and_rebase`.
+- known-zones | TYPE-GAP | medium | Every move that computes a wall time's occurrence takes one value, `KnownZones` (a zone's name to its `ZoneOffsets`; a zone not in it is not known here): `arm_with_zones`, `arm_jobs_in_force_with_zones`, `first_due_rows_with_zones`, `arm_again_from_changed_key_with_zones` (the key's hook), `finish_with_zones`, `lapse_with_zones`, `rebase_with_zones`, and `after_absence`. One table, not one zone, because `rebase` and the key's hook move rows of many zones in one call. A row keeps its trigger, not its zone's offsets: a change of the zone's rules reaches its next occurrence.
+- join-civil | CROSS-NOTION | medium | Narrowed: the moves under their old names hand in `NO_ZONE` (the table with no zone; `pub static`, the Gate's present argument). When the Gate looks zones up, its callers call the `_with_zones` moves; then the old names go and the new ones may take them.
+- join-T16 | CROSS-NOTION | light | Resolved: every reader outside the crate calls `DueRow::from_row`, so `DueRow` is the one stored struct again (no newtype, no `Deref`, no open-tuple reader). The ids of the row and of its armer are written by `Id` itself (one binary of 33 bytes); the crate's own adapter for them is gone, and the row writes the same bytes as before (pinned in `a_due_row_is_stored_by_name_and_read_by_its_one_reader`).
 
 ## Core wave, builder b15-schedule-2 (Tue 1 Dec 2026)
 
 Points, one per line (`id | kind | weight | one line`):
 
 - seam-civil | TYPE-GAP | medium | Resolved: the seam has `Trigger::Civil { hour, minute, zone, days }` (the last variant) and `Weekday` as data; `TriggerRules` handles it and the `WallTime` stand-in is gone. A wall time's arithmetic takes its zone's rules as a value, `ZoneOffsets` (offsets from UTC, each from its instant on), in place of the old look-up handle `ZoneRules`; `refusal` takes whether the zone is known. A cadence value may be a wall time (`{hour, minute, zone, days}`).
-- join-civil | CROSS-NOTION | medium | No zone's rules reach an arming or a move yet (`NO_ZONE`, one place): `arm` refuses a wall time as a zone not known. The Gate looks a zone up outside the core and hands its `ZoneOffsets` in; then a due row can hold a wall time.
-- join-T16 | CROSS-NOTION | light | The due row is stored by name (`Draft::in_form`; ids as one binary; optional and later fields with `serde(default, skip_serializing_if)`), read by `DueRow::from_row`. `Row::read::<DueRow>()`, still called in core-checkin, core-gate and core-run, reads the same row through an open-tuple reader on `DueRow` until those callers move; then `DueRowFields` is `DueRow` again.
+- join-civil (narrowed by b15-schedule-3) | CROSS-NOTION | medium | No zone's rules reach an arming or a move yet (`NO_ZONE`, one place): `arm` refuses a wall time as a zone not known. The Gate looks a zone up outside the core and hands its `ZoneOffsets` in; then a due row can hold a wall time.
+- join-T16 (resolved by b15-schedule-3) | CROSS-NOTION | light | The due row is stored by name (`Draft::in_form`; ids as one binary; optional and later fields with `serde(default, skip_serializing_if)`), read by `DueRow::from_row`. `Row::read::<DueRow>()`, still called in core-checkin, core-gate and core-run, reads the same row through an open-tuple reader on `DueRow` until those callers move; then `DueRowFields` is `DueRow` again.
 - schedule-11 | CONTRACT-GAP | medium | `JobDeclRules::check` refuses a job the core arms by itself (an interval or a cadence key) declared at its subject: the core arms it about nothing, so no subject and no subject's place exist to fire at. Stands until those callers can hand a real subject and its place.
 - schedule-6, schedule-9 | ORDER | light | Resolved. schedule-6: copying a Setting's lapse window into the row is the one reading in which both ARCH-0086 sentences hold. schedule-9: where a firing is judged is the row's `Location` (card T5); the place the Store keeps the row at is seam-T5.
 - The marks that stay (schedule-1 to -5, -7, -10) keep their lines under "Not built as designed"; each is a place where the design's table or text is silent or contradicts itself, not a stand-in for code that is missing.

@@ -203,7 +203,7 @@ pub struct DueRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) power: Option<Name>,
     /// A copy of the declaration's "paid": a run can make money leave, so the Gate holds the amount first (card T17).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) paid: bool,
 }
 
@@ -212,9 +212,6 @@ fn the_vault() -> Location {
 }
 fn is_the_vault(location: &Location) -> bool {
     *location == Location::Vault
-}
-fn is_false(flag: &bool) -> bool {
-    !*flag
 }
 
 impl DueRow {

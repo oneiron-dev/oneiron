@@ -770,7 +770,7 @@ mod wall_time {
     }
     /// 2026-11-15 00:00:00 UTC, a Sunday: 09:00 in Tokyo.
     const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
-    const DAY: u64 = 86_400_000;
+    use core_decls::schedule::DAY_MS as DAY;
 
     fn at_nine(days: Vec<Weekday>) -> Trigger {
         Trigger::Civil { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
