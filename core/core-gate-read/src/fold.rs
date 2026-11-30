@@ -1010,15 +1010,18 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
 }
 
 fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    let (power, proves) = {
+    let (power, proves, last_copy_allowed) = {
         let s: &Folded = proved_at.unwrap_or(f);
+        // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
+        // TRIAL[join-machine-full-copies]: Replica's proof of the machines that are full at the act's parents (`Handed::full_copies`) and Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) are not handed yet: no machine counts as a surviving full copy, and only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
+        let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
         let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED).then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
         // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
         let proves = match signer_person(s, act) {
             Some(p) => core_machine::SignerProves::Person(p),
             None => core_machine::SignerProves::Nobody,
         };
-        (power, proves)
+        (power, proves, last_copy_allowed)
     };
     // The values of the state folded so far, or of a proved end's own branch; Machine's part is
     // folded in place (Machine's rule leaves it as it was when it refuses).
@@ -1033,6 +1036,7 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     // Replica's: only this machine's own copy is known to have joined (RP-15).
     h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
     h.signer_proves = proves;
+    h.last_copy_allowed = last_copy_allowed;
     core_machine::fold_act(&mut f.machine, act, &h)?;
     // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
     f.machine.follow_setting(&f.setting);
