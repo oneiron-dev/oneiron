@@ -1807,6 +1807,35 @@ mod tests {
         }
     }
 
+    /// Card T2 through Grant's `judge_act`: a take-back reaches an act made under the Grant at the
+    /// same moment. The Owner gives the second person the power to add people; then, at one moment,
+    /// the Owner takes that Grant back and the second person admits a third. In both arrival orders
+    /// (and whichever id sorts first: four rounds with new keys) the take-back is proved and the
+    /// admission counts for nothing; without the take-back it counts.
+    #[test]
+    fn t2_a_take_back_reaches_an_act_made_under_the_grant_at_the_same_moment_in_every_arrival_order() {
+        for round in 0u8..4 {
+            let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+            let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::INVITE));
+            assert_eq!(m.take(&give), FoldOutcome::Counted);
+            let given = GrantId::of(&[&give.id().0.to_stored()]);
+            acts.push(give);
+            let heads = log::heads(&m.view());
+            let p3 = PersonId::of(&[b"third", &[round]]);
+            let admitted = Admitted { person: p3, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+            let admit = a.s.sign(&k2, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted), heads.clone());
+            let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: given }), heads);
+            let mut alone = TestMachine::new(&tables(), false);
+            alone.take_all(&acts);
+            assert_eq!(alone.take(&admit), FoldOutcome::Counted, "under the Grant the admission counts");
+            let m = every_arrival_order(&acts, &[take.clone(), admit.clone()]);
+            assert_eq!(log::verdict(&m.view(), &take.id()), Some(Verdict::Proved));
+            assert!(matches!(log::verdict(&m.view(), &admit.id()), Some(Verdict::CountsForNothing(_))), "round {round}");
+            assert!(!m.folded.people.is_in(&p3), "round {round}");
+            assert!(log::in_log(&m.view(), &admit.id()), "kept in the log as a proposal");
+        }
+    }
+
     /// The owner's ruling of 1 Dec 2026 with card T2: the holder of the root always stays. A member
     /// removes the root holder's key at the same moment at which the Owner puts that member out: in
     /// both arrival orders the Owner's end is proved, the member's counts for nothing, and the vault
