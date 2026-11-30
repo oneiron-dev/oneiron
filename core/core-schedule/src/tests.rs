@@ -607,6 +607,29 @@ fn t5_a_due_row_keeps_its_jobs_location_the_vault_or_its_subject_through_every_m
     assert_eq!(kept(&b, &remind), Some(Location::At(subject_place)));
 }
 
+#[test]
+fn a_due_row_is_stored_by_name_and_its_one_reader_and_the_positional_call_read_the_same_row() {
+    // The body is the stored form (version byte, fields by name), so a field added with a default reads old bytes;
+    // `Row::read::<DueRow>()`, still called outside the crate, reads the same row until those callers move.
+    let mut b = Bench::new();
+    let job = every("core.compact", 100).under_power(Name::new("core.compact.run"));
+    let by_agent = Arming { armed_by: Some(ArmedBy { who: id("agent"), grant: Some(id("grant")) }), ..arming(0) };
+    b.apply(arm(&b.view(), &job, Some(id("subject")), None, &none(), &by_agent));
+    let key = DueKey::new(job.name.clone(), Some(id("subject")));
+    b.apply(start(&b.view(), &key, m(0), &here()));
+    b.apply(stop_at_budget(&b.view(), &key, m(1), b"page 2".to_vec()));
+    let stored = b.view().get(&key.row_key()).expect("armed");
+    assert_eq!(stored.body[0], core_rows::form::FORM_V1);
+    assert!(stored.body.windows(b"next_due".len()).any(|w| w == b"next_due"), "fields by name");
+    assert!(!stored.body.windows(b"paid".len()).any(|w| w == b"paid"), "a field at its default is not written");
+    let read = DueRow::from_row(&stored).expect("the one reader");
+    assert_eq!(stored.read::<DueRow>(), Some(read.clone()));
+    assert_eq!((read.cursor(), read.armed_by(), read.power()), (Some(&b"page 2"[..]), by_agent.armed_by, Some(&Name::new("core.compact.run"))));
+    // A body that is not the stored form of a due row reads as none, by either.
+    let other = core_rows::store::Row { body: vec![core_rows::form::FORM_V1, 0xc0], ..stored };
+    assert_eq!((DueRow::from_row(&other), other.read::<DueRow>()), (None, None));
+}
+
 mod install {
     //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
     use super::*;
