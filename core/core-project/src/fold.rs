@@ -25,7 +25,8 @@ use crate::revision::{GoalRecord, Proof, RevisionId, RevisionKind, Revision, Sig
 use crate::{ProjectId, Seats, words};
 use core_base::fingerprint::Id;
 use core_grant::GrantPart;
-use core_people::{PeoplePart, PersonId};
+use core_people::{PeoplePart, PersonId, Rooting};
+use core_secret::PublicKey;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
 use core_scope::ParentChain;
@@ -38,9 +39,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Handed<'a> {
     /// People's part: which key speaks for whom, and who is in.
     pub people: &'a PeoplePart,
-    /// The Owners, by Grant's answer ([`core_grant::owners`]). "The Owners sit on every board
-    /// through the root" (ARCH-0067 `#agents`): an Owner ranks Board everywhere.
-    pub owners: BTreeSet<PersonId>,
+    /// The Owners, by Grant's answer ([`core_grant::owners`]), and the vault's root key. "The
+    /// Owners sit on every board through the root" (ARCH-0067 `#agents`): an Owner ranks Board
+    /// everywhere.
+    pub owners: Owners,
     /// Whether the vault has an authority root. Without one, an unsigned revision counts.
     pub rooted: bool,
     /// For each parent project: the people seated on a child's board through it (its lead, its
@@ -57,6 +59,38 @@ impl<'a> Handed<'a> {
     pub fn from_grant(people: &'a PeoplePart, grant: &GrantPart, rooted: bool) -> Handed<'a> {
         Handed::new(people, core_grant::owners(grant, people), rooted)
     }
+
+    /// The values with the vault's root key handed in: the one value the Gate hands at the
+    /// rooting and at every fold after it (the same `Rooting` People, Grant and Machine are
+    /// handed). Whether the vault is rooted stays as handed.
+    pub fn rooted_by(mut self, rooting: &Rooting) -> Handed<'a> {
+        self.owners.root_key = rooting.root_key();
+        self
+    }
+}
+
+/// Who speaks as an Owner. Draft ch 1, Vault: the vault "begins with one fixed first act that
+/// needs no Grant: the id, the first Owner, the root project, the first way back in"; its signer,
+/// the vault's root key, speaks for the Owners when it seals. In start B that key is our host's,
+/// which vouches for a first Owner who holds no key yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Owners {
+    /// The Owners, by Grant's answer.
+    pub persons: BTreeSet<PersonId>,
+    /// The key that signed the vault's first act; `None` before the rooting.
+    pub root_key: Option<PublicKey>,
+}
+
+impl Owners {
+    pub fn contains(&self, person: &PersonId) -> bool {
+        self.persons.contains(person)
+    }
+}
+
+impl FromIterator<PersonId> for Owners {
+    fn from_iter<I: IntoIterator<Item = PersonId>>(persons: I) -> Owners {
+        Owners { persons: persons.into_iter().collect(), root_key: None }
+    }
 }
 
 /// A signer's rank at the revision it follows.
@@ -71,7 +105,7 @@ pub enum Rank {
 pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId, Refusal> {
     match &revision.proof {
         Proof::Signed { key, .. } => {
-            if handed.people.person_of_key(key) == Some(revision.signer) {
+            if handed.people.person_of_key(key) == Some(revision.signer) || root_seals_for_owner(revision, key, &handed.owners) {
                 Ok(revision.signer)
             } else {
                 Err(Refusal::new(words::KEY_NOT_SIGNERS, "the key does not speak for the person the revision names"))
@@ -83,6 +117,13 @@ pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId,
         Proof::Unsigned if handed.people.is_in(&revision.signer) => Ok(revision.signer),
         Proof::Unsigned => Err(Refusal::new(words::SIGNER_NOT_IN, "the signer is not in the vault")),
     }
+}
+
+/// Whether a revision signed by `key` is the vault's root sealing for an Owner: a seal, signed by
+/// the key that signed the vault's first act, naming an Owner as its signer. It closes the trial point project-2
+/// in start B, where our host's key speaks for no person and the first Owner holds no key.
+pub fn root_seals_for_owner(revision: &SignedRevision, key: &PublicKey, owners: &Owners) -> bool {
+    matches!(revision.body.kind, RevisionKind::Seal { .. }) && owners.root_key.as_ref() == Some(key) && owners.contains(&revision.signer)
 }
 
 /// The signer's rank at `followed`: Board for its board, the Owners and everyone seated through

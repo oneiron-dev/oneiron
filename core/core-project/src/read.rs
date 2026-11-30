@@ -7,7 +7,7 @@
 //! behind shows an older roster and decides nothing from it", step 3 1.10).
 
 use crate::fold::InForce;
-use crate::graph::{Link, Links, chain_from_links};
+use crate::graph::{Link, Links, chain_from_links, walk_up};
 use crate::revision::{RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
 use core_base::fingerprint::Id;
@@ -99,22 +99,11 @@ pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, 
     chain_from_links(project, &links(view))
 }
 
-/// The ancestors of `project`, nearest first, by id (the project itself not among them).
+/// The ancestors of `project`, nearest first (the project itself not among them).
 fn ancestors(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
-    let links = links(view);
-    let mut seen = BTreeSet::new();
-    let mut walk = links.get(&project).map(|l| l.parents.clone()).unwrap_or_default();
-    let mut out = Vec::new();
-    while let Some(p) = walk.pop() {
-        if p == project || !seen.insert(p) {
-            continue;
-        }
-        out.push(p);
-        if let Some(l) = links.get(&p) {
-            walk.extend(l.parents.iter().copied());
-        }
-    }
-    out
+    let mut up: Vec<(u32, ProjectId)> = walk_up(project, &links(view)).into_iter().filter(|(p, _)| *p != project).map(|(p, d)| (d, p)).collect();
+    up.sort();
+    up.into_iter().map(|(_, p)| p).collect()
 }
 
 /// For each of `parents`: who is seated on a child's board through it: its lead and board, and

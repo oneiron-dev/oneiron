@@ -43,7 +43,7 @@ pub mod revision;
 #[cfg(test)]
 mod tests;
 
-pub use fold::{Fork, Handed, InForce, Rank, in_force};
+pub use fold::{Fork, Handed, InForce, Owners, Rank, in_force};
 pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
 pub use read::{parent_chain, read_in_force, read_seats, roster};
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};

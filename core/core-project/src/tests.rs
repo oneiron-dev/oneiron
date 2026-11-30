@@ -579,3 +579,98 @@ fn the_home_rooms_roster_is_the_projects_seats() {
     let role = |s: &str| r.member(&person(s).0).and_then(|mm| mm.role.clone());
     assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
 }
+
+/// The door of start B's rooting (the trial points project-2 and gate-g6-16): the key that signed the vault's
+/// first act seals the root project for its first Owner, who holds no key yet; the same key does
+/// not seal for someone who is not an Owner, and makes no other revision count.
+#[test]
+fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_key() {
+    let mut v = Vault::new();
+    let ann = person("ann");
+    let ann_key = v.keys.public(&v.handles[&ann]).expect("ann's key");
+    v.people.unbind_key(&ann_key);
+    let host = v.keys.generate();
+    let rooting = core_people::Rooting::Hosted { host: v.keys.public(&host).expect("our host's key") };
+    let mut m = Machine::new("one");
+    let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    m.apply(batch);
+
+    let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
+    let by_root = SignedRevision::sign(body.clone(), ann, &v.keys, &host).expect("our host's key signs");
+    let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the root handed in, the key speaks for nobody");
+    assert_eq!(refused.word, words::KEY_NOT_SIGNERS);
+    let for_bob = SignedRevision::sign(body, person("bob"), &v.keys, &host).expect("signed");
+    let handed = v.handed().rooted_by(&rooting);
+    assert_eq!(seal(&m.view(), &for_bob, &handed).expect_err("bob is no Owner").word, words::KEY_NOT_SIGNERS);
+
+    m.apply(seal(&m.view(), &by_root, &handed).expect("the root seals for the Owner"));
+    let f = read_in_force(&m.view(), root).expect("the root project stands");
+    assert!(f.seats.board.contains(&ann) && f.seats.parents.is_empty());
+    m.apply(refresh(&m.view(), root, &handed).expect("folded again"));
+    assert!(read_in_force(&m.view(), root).is_some(), "a later fold handed the same root keeps it");
+
+    let mut next = draft_change(&m.view(), root, Moment(3)).expect("a change's draft");
+    next.seats.members.push(person("bob"));
+    next.seats = normalized(&next.seats);
+    let change = SignedRevision::sign(next, ann, &v.keys, &host).expect("signed");
+    assert_eq!(crate::fold::signer_of(&change, &handed).expect_err("the root seals, nothing more").word, words::KEY_NOT_SIGNERS);
+}
+
+/// Property PJ4 (H2): a record cannot remain live once the person it depends on is out; it stays
+/// as history. A board member's revision counts while they are in; once they are put out the fold
+/// drops it and what it changed, and its row is still held.
+#[test]
+fn pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history() {
+    let mut v = Vault::new();
+    let mut a = Machine::new("a");
+    let root = rooted(&v, &mut [&mut a]);
+    let x = start(&v, &mut [&mut a], plan("x", &[root], Some("lou"), &["bob", "cat"], &["mia"]));
+    let add_eve = change(&v, &a, x, "bob", |r| r.seats.members.push(person("eve")));
+    a.apply(revise(&a.view(), &add_eve, &v.handed()).expect("the board adds a member"));
+    assert!(read_seats(&a.view(), &x).expect("in force").members.contains(&person("eve")));
+
+    v.people.put_out(&person("bob"));
+    a.apply(refresh(&a.view(), x, &v.handed()).expect("folded again"));
+    let f = read_in_force(&a.view(), x).expect("in force");
+    assert!(!f.seats.members.contains(&person("eve")), "what the put-out signer changed falls with them");
+    assert!(f.quarantined.iter().any(|(id, _)| *id == add_eve.id()), "the revision is listed with its word");
+    assert!(history(&a.view(), x).iter().any(|r| r.id() == add_eve.id()), "the row stays as history");
+}
+
+/// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision
+/// whose predecessor is not held is set aside and changes nothing; once the link arrives, both count.
+#[test]
+fn pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives() {
+    let v = Vault::new();
+    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+    let root = rooted(&v, &mut [&mut a, &mut b]);
+    let x = start(&v, &mut [&mut a, &mut b], plan("x", &[root], None, &["bob"], &["mia"]));
+    let first = change(&v, &a, x, "bob", |r| r.seats.members.push(person("dan")));
+    a.apply(revise(&a.view(), &first, &v.handed()).expect("the board adds dan"));
+    let second = change(&v, &a, x, "bob", |r| r.seats.members.push(person("eve")));
+    a.apply(revise(&a.view(), &second, &v.handed()).expect("the board adds eve"));
+
+    b.apply(receive(&b.view(), &second, &v.handed()).expect("its form holds"));
+    let f = read_in_force(&b.view(), x).expect("in force");
+    assert_eq!(f.held_aside, vec![second.id()], "the missing link is reported");
+    assert_eq!(f.seats.members, people_of(&["mia"]), "the incomplete chain is not accepted");
+    b.apply(receive(&b.view(), &first, &v.handed()).expect("the link arrives"));
+    assert_eq!(read_seats(&b.view(), &x).expect("in force").members, people_of(&["dan", "eve", "mia"]));
+}
+
+/// Property PJ1 (table): the automatic root setup may leave the lead vacant but never replaces a
+/// lead the board chose. A lead named before the rooting is the lead after the rooting's seal.
+#[test]
+fn pj1_the_rootings_seal_keeps_the_lead_the_board_named() {
+    let v = Vault::new();
+    let mut m = Machine::new("one");
+    let ann = person("ann");
+    let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    m.apply(batch);
+    let unrooted = Handed::new(&v.people, [ann], false);
+    let name_lead = change(&v, &m, root, "ann", |r| r.seats.lead = Some(person("lou")));
+    m.apply(revise(&m.view(), &name_lead, &unrooted).expect("the board names a lead before the rooting"));
+    let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
+    m.apply(seal(&m.view(), &v.sign(body, "ann"), &v.handed()).expect("the rooting seals the root"));
+    assert_eq!(read_seats(&m.view(), &root).expect("the root").lead, Some(person("lou")));
+}
