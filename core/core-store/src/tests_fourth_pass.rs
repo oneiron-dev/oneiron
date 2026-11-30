@@ -390,7 +390,8 @@ fn scrub_removes_blob_files_no_use_holds() {
 /// LMDB: the live trees (records and the image) are opened with the file key after the scrub and
 /// hold no erased bytes. The file itself cannot be parsed by the test; it searches it for the
 /// exact sealed values that held the erased bytes before the scrub. Where they remain, they are
-/// in free pages, which the scrub returns as left (`Carrier::FreePages`).
+/// in free pages. Since card T11 (store-23; the name is kept) the scrub copies the file without its free
+/// pages: none of those values is left in the file, and no `Carrier::FreePages` is left.
 #[cfg(feature = "lmdb")]
 #[test]
 fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_and_its_free_pages_are_reported() {
@@ -430,13 +431,228 @@ fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_an
         assert!(carriers.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "{carriers:?}");
         left = w.scrub().unwrap().left;
     }
-    assert!(left.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "the scrub cannot remove free pages: {left:?}");
+    assert!(!left.iter().any(|c| matches!(c, Carrier::FreePages { .. })), "the scrub copied the free pages away: {left:?}");
     assert!(left.contains(&Carrier::FreedFileBlocks));
     let after = sealed_values(dir.path());
     assert!(!plain_of(&fk, &after).iter().any(|p| holds(p, ERASED)), "no live value holds the erased bytes");
     assert!(!any_file_holds(dir.path(), ERASED), "every piece is sealed");
     let file = std::fs::read(dir.path().join(crate::lmdb::LMDB_FOLDER).join("data.mdb")).unwrap();
     let still = holding.iter().filter(|v| holds(&file, v)).count();
-    // What the test shows: either way the scrub said so. It prints the count for the notes.
-    eprintln!("lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb (free pages)", holding.len());
+    assert_eq!(still, 0, "lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb", holding.len());
+}
+
+/// The seam `WholeView::written_at`: a trusted reader reads the commit that last put a row, the same
+/// after a replay and from a compaction's image; a delete takes it away (Run's wait compares a change
+/// with its own commit).
+#[test]
+fn a_whole_view_gives_the_commit_that_last_put_a_row() {
+    use core_rows::store::WholeView;
+    for d in disks() {
+        let fk = Arc::new(FileKey::generate());
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let (store, mut w) = d.open(dir.path(), &fk);
+            let first = commit(&mut w, put("a", "1"));
+            let second = commit(&mut w, put("b", "1"));
+            commit(&mut w, put("a", "2").delete(key("b")));
+            let s = store.snapshot();
+            assert_eq!(s.written_at(&key("a")), Some(second.seq + 1), "{}", d.name);
+            assert_eq!(s.written_at(&key("b")), None, "{}: deleted", d.name);
+            assert!(first.seq < second.seq);
+        }
+        let (store, mut w) = d.open(dir.path(), &fk);
+        let at = store.snapshot().written_at(&key("a"));
+        assert_eq!(at, Some(3), "{}: replayed", d.name);
+        w.compact().unwrap();
+        drop((store, w));
+        let (store, _w) = d.open(dir.path(), &fk);
+        assert_eq!(store.snapshot().written_at(&key("a")), at, "{}: from the image", d.name);
+    }
+}
+
+/// Card T20, the held writer: a take-back that lands between the body's view and the commit is seen by
+/// the judgement at the commit's own moment, which refuses the write; two acts on unlike rows both land.
+#[test]
+fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
+    let (store, mut w) = Store::open_in_memory();
+    let body_view = store.snapshot();
+    // The take-back lands after the body read its view.
+    commit(&mut w, put("taken-back", "yes"));
+    let judge = |now: &Snapshot| {
+        if now.get(&key("taken-back")).is_some() {
+            return Err(core_base::register::Refusal::new(words::STALE, "the power was taken back"));
+        }
+        Ok(Change::from_batch(put("act", "1"), &stamp()))
+    };
+    assert!(body_view.get(&key("taken-back")).is_none(), "the body did not see it");
+    let seq = store.snapshot().seq();
+    assert_eq!(w.apply_judged(judge).unwrap_err().word, words::STALE);
+    assert_eq!(store.snapshot().seq(), seq, "a refused judgement writes nothing");
+    assert!(store.snapshot().get(&key("act")).is_none());
+    // Two acts on unlike rows both land, each judged at the moment the one before it left.
+    let one = w.apply_judged(|_| Ok(Change::from_batch(put("x", "1"), &stamp()))).unwrap();
+    let two = w.apply_judged(|now| {
+        assert!(now.get(&key("x")).is_some(), "the second judgement sees the first act");
+        Ok(Change::from_batch(put("y", "1"), &stamp()))
+    });
+    assert_eq!(two.unwrap().seq, one.seq + 1);
+    // The proved form gives the proof of the judged commit, listing the body it put (card T27's second phase takes it).
+    let proof = w.apply_judged_proved(|_| Ok(Change::from_batch(put("z", "1"), &stamp()))).unwrap();
+    assert_eq!(proof.committed().seq, store.snapshot().seq());
+    assert_eq!(proof.bodies().count(), 1);
+}
+
+/// The files of a store that refuse their n-th write, as a proof hands them in (wave 0's boundary):
+/// a refused append writes half its bytes first (a torn write).
+struct RefusingFiles {
+    inner: FolderFiles,
+    writes: std::sync::atomic::AtomicU64,
+    refuse_at: std::sync::atomic::AtomicU64,
+}
+
+impl RefusingFiles {
+    fn new(folder: &Path) -> RefusingFiles {
+        RefusingFiles { inner: FolderFiles::new(folder), writes: 0.into(), refuse_at: u64::MAX.into() }
+    }
+    /// Refuses the `n`-th write from now.
+    fn refuse_in(&self, n: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.refuse_at.store(self.writes.load(SeqCst) + n, SeqCst);
+    }
+    fn write(&self) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.writes.fetch_add(1, SeqCst) + 1;
+        if n == self.refuse_at.load(SeqCst) { Err(std::io::Error::other("refused by the proof")) } else { Ok(()) }
+    }
+}
+
+impl StoreFiles for RefusingFiles {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+    fn exists(&self, name: &str) -> std::io::Result<bool> {
+        self.inner.exists(name)
+    }
+    fn list(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.inner.list(under)
+    }
+    fn make_folder(&self, under: &str) -> std::io::Result<()> {
+        self.inner.make_folder(under)
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.write_new(name, bytes)
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        if let Err(e) = self.write() {
+            let _ = self.inner.append(name, &bytes[..bytes.len() / 2]);
+            return Err(e);
+        }
+        self.inner.append(name, bytes)
+    }
+    fn flush(&self, name: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.flush(name)
+    }
+    fn cut(&self, name: &str, len: u64) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.cut(name, len)
+    }
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.remove(name)
+    }
+    fn flush_folder(&self, under: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.flush_folder(under)
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
+        self.inner.lock_writer()
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.inner.folder()
+    }
+}
+
+/// ST-2 through the one boundary of the Store's files, with no build flag (wave 0's b24-1): a commit and a
+/// compaction refused at each write of their own stop the store; opened again, the commit is there whole or
+/// not at all, and the compaction leaves the same moment.
+#[test]
+fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all() {
+    let fk = Arc::new(FileKey::generate());
+    for kind in ["commit", "compaction"] {
+        let mut landed = 0;
+        let mut cut = 0;
+        for n in 1.. {
+            let dir = tempfile::tempdir().unwrap();
+            let files = Arc::new(RefusingFiles::new(dir.path()));
+            let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
+            commit(&mut w, put("a", "1"));
+            if kind == "compaction" {
+                w.compact().unwrap();
+                commit(&mut w, put("b", "1"));
+            }
+            let before = store.snapshot().every_row();
+            files.refuse_in(n);
+            let got = if kind == "commit" {
+                w.apply(Change::from_batch(put("b", "2").delete(key("a")), &stamp())).map(|_| ())
+            } else {
+                w.compact().map(|_| ())
+            };
+            let Err(refused) = got else { break };
+            assert_eq!(refused.word, words::IO, "{kind} at write {n}");
+            assert_eq!(w.apply(Change::from_batch(put("c", "1"), &stamp())).unwrap_err().word, words::STOPPED);
+            drop((store, w));
+            let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+            let after = store.snapshot().every_row();
+            if after == before {
+                cut += 1;
+            } else {
+                assert_eq!(kind, "commit", "a compaction never changes the moment (write {n})");
+                assert_eq!((value(&store.snapshot(), "a"), value(&store.snapshot(), "b").as_deref()), (None, Some("2")));
+                landed += 1;
+            }
+        }
+        assert!(cut >= 1, "{kind}: some write cut it");
+        if kind == "commit" {
+            assert!(landed >= 1, "a commit refused after its flush is there after the open");
+        }
+    }
+}
+
+/// Stored forms (the lead's ruling 4): the journal writes a kind's declaration by field name, so a
+/// declaration that gains a defaulted field (Pack's "protected") still reads a record written before it.
+#[test]
+fn a_kind_declaration_in_the_journal_reads_back_after_the_declaration_gains_a_field() {
+    use core_base::register::Name;
+    use core_rows::store::kinds::{FromOwnArchive, Indexed, OverLive, Shape, Travel};
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
+    struct KindDeclLater {
+        name: Name,
+        table: Name,
+        shape: Shape,
+        travel: Travel,
+        over_live: OverLive,
+        from_own_archive: FromOwnArchive,
+        erased_with: Vec<Name>,
+        open_form: Name,
+        indexed: Indexed,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        protected: bool,
+    }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[allow(dead_code)]
+    enum RecordLater {
+        Commit { seq: u64, ops: Vec<Op> },
+        Kinds { seq: u64, table: Vec<KindDeclLater> },
+        Prune { through: u64 },
+    }
+    let written = crate::state::Record::Kinds { seq: 3, table: vec![KindDecl::new(K, T, Shape::Table)] };
+    let stored = core_rows::form::encode(&written).unwrap();
+    let RecordLater::Kinds { seq, table } = core_rows::form::decode::<RecordLater>(&stored).unwrap() else { panic!("a table") };
+    assert_eq!((seq, table.len(), table[0].name.clone(), table[0].protected), (3, 1, K, false));
 }

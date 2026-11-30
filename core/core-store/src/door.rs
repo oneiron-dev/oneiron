@@ -1,6 +1,7 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
 use crate::engine::{CommitStep, Engine, MemoryEngine, Opened, hold};
+use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
@@ -13,7 +14,6 @@ use core_rows::scope::Moment;
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-#[cfg(any(test, feature = "crash-points"))]
 use crate::engine::CompactionStep;
 use std::sync::{Arc, Mutex};
 
@@ -33,14 +33,14 @@ impl Drop for Inner {
     }
 }
 
-/// One call of the write handle that commits or compacts. When it ends, by any path, a crash
-/// point armed for it is dropped: a call that refused or had nothing to write never reached
-/// its step, and the point must not cut the call after it.
+/// One call of the write handle that commits or compacts. When it ends, by any path, the store's
+/// files are told ([`crate::StoreFiles::call_ended`]): a stop armed for a step the call never
+/// reached (it refused, or had nothing to write) must not cut the call after it.
 struct WritingCall(Arc<Inner>);
 
 impl Drop for WritingCall {
     fn drop(&mut self) {
-        self.0.engine.seam().disarm();
+        self.0.engine.seam().call_ended();
     }
 }
 
@@ -82,6 +82,7 @@ pub struct Snapshot {
     mode: SnapshotMode,
     blob_uses: Arc<BTreeMap<BlobHash, u64>>,
     blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
+    commit_of_row: Arc<BTreeMap<RowKey, u64>>,
 }
 
 impl Snapshot {
@@ -94,6 +95,7 @@ impl Snapshot {
             mode,
             blob_uses: state.blob_uses.clone(),
             blob_rows: state.blob_rows.clone(),
+            commit_of_row: state.commit_of_row.clone(),
         }
     }
 
@@ -163,6 +165,11 @@ impl WholeView for Snapshot {
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {
         Snapshot::kind(self, kind)
     }
+    /// Whatever the mode: a raw or a shown snapshot is a trusted reader's (only the Gate's narrowed
+    /// view reaches a body or a reader, and it is a `View`, not a `WholeView`).
+    fn written_at(&self, key: &RowKey) -> Option<u64> {
+        self.commit_of_row.get(key).copied()
+    }
 }
 
 impl View for Snapshot {
@@ -204,7 +211,13 @@ impl Store {
     /// Opens a store that lives only as long as the process. Gives the store and its one write
     /// handle.
     pub fn open_in_memory() -> (Store, WriteHandle) {
-        Store::over(Box::new(MemoryEngine::new()), State::default(), 1)
+        Store::over(Box::new(MemoryEngine::new(None)), State::default(), 1)
+    }
+
+    /// The store in memory, telling `files` of each step of a commit or a compaction (it keeps
+    /// no file there): a proof stops it after any step as it stops a store on disk.
+    pub fn open_in_memory_on(files: Arc<dyn StoreFiles>) -> (Store, WriteHandle) {
+        Store::over(Box::new(MemoryEngine::new(Some(files))), State::default(), 1)
     }
 
     /// Opens the store kept in `folder` on this machine, or makes it in an empty folder. Gives
@@ -217,9 +230,17 @@ impl Store {
     /// does not open the files, and with [`words::DAMAGED`] when a record before the journal's
     /// last cannot be read.
     pub fn open(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
+    }
+
+    /// Opens the store whose files are `files` (the journal engine), as [`Store::open`] does for
+    /// a folder. Every byte the store reads or writes goes through `files`, one call per durable
+    /// step, and an `Err` from a call that writes stops the store until it is opened again: a
+    /// proof stops a commit or a compaction after any call by handing in a value that refuses it.
+    pub fn open_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
         // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = JournalEngine::open(folder, key.into(), format_stamp)?;
+        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp)?;
         Store::from_opened(Box::new(engine), opened)
     }
 
@@ -229,8 +250,15 @@ impl Store {
     /// part of the stamp (ST-4).
     #[cfg(feature = "lmdb")]
     pub fn open_lmdb(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_lmdb_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
+    }
+
+    /// [`Store::open_lmdb`] over `files` (their folder holds LMDB's own file, which LMDB writes;
+    /// the stamp, the lock, the large bytes and the steps go through `files`).
+    #[cfg(feature = "lmdb")]
+    pub fn open_lmdb_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = crate::lmdb::LmdbEngine::open(folder, key.into(), format_stamp)?;
+        let (engine, opened) = crate::lmdb::LmdbEngine::open(files, key.into(), format_stamp)?;
         Store::from_opened(Box::new(engine), opened)
     }
 
@@ -354,7 +382,8 @@ impl Store {
                 out.push(Carrier::Image { generation: facts.image_generation });
             }
         }
-        if let Some(bytes) = facts.free_page_bytes {
+        // LMDB counts its two meta pages beside the free ones: a file with no more than those holds no free page.
+        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 2 * LMDB_META_PAGE_BYTES) {
             out.push(Carrier::FreePages { bytes });
         }
         let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
@@ -368,6 +397,9 @@ impl Store {
     }
 }
 
+/// The size of one of LMDB's two meta pages (its page size on the machines this runs on).
+const LMDB_META_PAGE_BYTES: u64 = 4096;
+
 impl WriteHandle {
     /// Applies a change whole, or not at all (ST-2). Refused with [`words::STALE`] when an
     /// expectation no longer holds, with [`words::MARKER_NOT_YOURS`] when a marker to clear is no
@@ -375,6 +407,35 @@ impl WriteHandle {
     /// [`words::STOPPED`] after a write failed.
     pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
         self.apply_change(change, false).map(|(committed, _)| committed)
+    }
+
+    // CHOICE[T20]: the held writer is this handle under `&mut`: the judgement reads the newest moment and the change
+    // lands before any other write can, because every write of the store goes through the one handle.
+    /// The held writer (card T20: the power is live at the moment of the write). Reads the newest
+    /// moment, hands it to `judge`, and applies the change it answers, with no other write in
+    /// between: the handle is the store's one writer and is held, under `&mut`, from the read to
+    /// the publication. The Gate calls `judge_again` here at the commit's own moment; a refusal of
+    /// the judgement writes nothing. Keep the judgement short: no body, no ask, nothing outside,
+    /// no fold of the log (Secret's two phases run before and after this call, never inside it).
+    ///
+    /// The time the writer is held is from the read of the newest moment here to the publication
+    /// in `commit` (ST29); the meter of the hold hangs on this function.
+    pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
+        let change = self.judge_at_the_newest_moment(judge)?;
+        self.apply(change)
+    }
+
+    /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
+    /// [`WriteHandle::apply_proved`] (cards T20 and T27): a move of custody prepares before this
+    /// call and finishes after it, against the proof, with the writer free.
+    pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
+        let change = self.judge_at_the_newest_moment(judge)?;
+        self.apply_proved(change)
+    }
+
+    fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
+        let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
+        judge(&newest)
     }
 
     /// Applies a change as [`WriteHandle::apply`] does, and gives the proof that it landed: a
@@ -442,8 +503,8 @@ impl WriteHandle {
     /// Writes the whole state as one sealed image and starts a fresh log after it, so that an
     /// open reads the image and replays only what came after. The state readers see does not
     /// change. Interrupted at any step (a crash, a full disk), the store opens to exactly the
-    /// state before it or after it, which are the same moment; after a failed step before the
-    /// switch the store goes on with its old log. When to compact is the caller's choice.
+    /// state before it or after it, which are the same moment; after any failed step the store
+    /// stops until it is opened again. When to compact is the caller's choice.
     pub fn compact(&mut self) -> Result<Compacted, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
@@ -474,9 +535,12 @@ impl WriteHandle {
                 removed.push(hash);
             }
         }
+        // Card T11, store-23: the second engine's file copied without its free pages.
+        let had_free_pages = self.inner.engine.facts().free_page_bytes.is_some_and(|b| b > 0);
+        let free_pages_copied_away = had_free_pages && self.inner.engine.copy_compact()?;
         let store = Store { inner: self.inner.clone() };
         let left = store.old_carriers()?;
-        Ok(Scrubbed { compacted, blob_files_removed: removed, left })
+        Ok(Scrubbed { compacted, blob_files_removed: removed, free_pages_copied_away, left })
     }
 
     /// Compacts only when the log after the last image holds more than `limit` bytes (the
@@ -493,13 +557,10 @@ impl WriteHandle {
     /// untouched and shown to nobody. The table is kept, so a store opened again knows what it
     /// knew.
     ///
-    /// A table that makes any kind known or unknown changes what every reader is shown: it is a
-    /// commit of its own (the answer's `seq` is one more), and after it EVERY reader's place in
-    /// the feed is a gap. Its next [`Store::read_feed`] answers [`words::FEED_GAP`]; it takes a
-    /// fresh state and resyncs ([`crate::Op::Resync`]) with a state taken after this commit, which
-    /// shows by the new table. A table that changes only declarations of kinds already known,
-    /// the same table again, or a table handed in before the first commit (commit 0) moves no
-    /// reader and takes no commit number.
+    /// The table changes which rows a shown view holds. It moves no reader and takes no commit
+    /// number (card T8): the feed tells every change of every key, whatever its kind, so a
+    /// reader that was told of a row is told when it goes, known kind or not. What a newly known
+    /// kind owes (its index) is work owed by a marker, written by whoever installs the pack.
     pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
@@ -508,7 +569,7 @@ impl WriteHandle {
         if current.kinds.as_deref() == Some(&table) {
             return Ok(Committed { seq: current.seq });
         }
-        let next = current.with_kinds(table)?;
+        let next = current.with_kinds(table);
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
         self.inner.engine.seam().reached(CommitStep::Checked)?;
@@ -547,7 +608,7 @@ impl WriteHandle {
 
     /// Makes one record durable, then shows its moment to readers.
     fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
-        let plain = postcard::to_allocvec(record).map_err(|_| Refusal::new(words::IO, "a record could not be encoded"))?;
+        let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
         self.inner.engine.append(self.next_record, &plain)?;
         self.next_record += 1;
         *hold(&self.inner.state) = next;
@@ -630,8 +691,7 @@ impl Store {
     }
 }
 
-/// The crash points of ST-2, for this crate's tests and step 4's pilot.
-#[cfg(any(test, feature = "crash-points"))]
+/// The named steps of ST-2 ([`crate::StoreStep`]): where a proof's files stop a commit or a compaction.
 impl WriteHandle {
     /// The number of steps of one commit.
     pub const COMMIT_STEPS: usize = CommitStep::ALL.len();
@@ -649,36 +709,8 @@ impl WriteHandle {
         CompactionStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
     }
 
-    /// Makes the engine stop after step `n` of the next compaction, as if the process died
-    /// there. False when there is no step `n`. The point holds for the next call that commits
-    /// or compacts only: when that call ends without reaching step `n` (a
-    /// [`WriteHandle::compact_when_larger`] that found the log small, or a commit), it is dropped.
-    pub fn stop_after_compaction_step(&mut self, n: usize) -> bool {
-        match n.checked_sub(1).and_then(|i| CompactionStep::ALL.get(i)) {
-            Some(step) => {
-                self.inner.engine.seam().stop_after(*step);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Makes the engine stop after step `n` of the next commit, as if the process died there:
-    /// that call and every later one are refused with [`words::STOPPED`]. Drop the store and
-    /// open it again to see what is on disk. False when there is no step `n`.
-    ///
-    /// The point holds for the next call that commits or compacts ([`WriteHandle::apply`],
-    /// [`WriteHandle::apply_proved`], [`WriteHandle::set_kinds`], [`WriteHandle::prune_feed`],
-    /// [`WriteHandle::compact`], [`WriteHandle::compact_when_larger`]) and goes with it: when
-    /// that call ends without reaching step `n` (it was refused, it had nothing to write, or it
-    /// has no such step), the point is dropped and cuts no later call.
-    pub fn stop_after_step(&mut self, n: usize) -> bool {
-        match n.checked_sub(1).and_then(|i| CommitStep::ALL.get(i)) {
-            Some(step) => {
-                self.inner.engine.seam().stop_after(*step);
-                true
-            }
-            None => false,
-        }
+    /// The files handed in at open (`None` for a store in memory opened with none).
+    pub fn files(&self) -> Option<&Arc<dyn StoreFiles>> {
+        self.inner.engine.seam().files()
     }
 }

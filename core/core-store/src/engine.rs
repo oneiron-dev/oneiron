@@ -7,12 +7,13 @@
 //! one sealed image of the whole state with the log of records after it, keeps large bytes, and
 //! holds the crash seam of ST-2.
 
+use crate::files::StoreFiles;
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Takes a lock. A poisoned lock still holds a whole value: every value behind one is replaced
 /// in a single assignment, so a panic elsewhere cannot leave half of it written.
@@ -31,6 +32,11 @@ pub(crate) trait Engine: Send + Sync {
     fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal>;
     /// The bytes of the records kept after the last image: what an open replays one by one.
     fn log_bytes(&self) -> u64;
+    /// Rewrites the engine's own file without its free pages, when it keeps such pages (LMDB,
+    /// store-23). True when it did; the journal and the engine in memory keep none.
+    fn copy_compact(&self) -> Result<bool, Refusal> {
+        Ok(false)
+    }
     /// Keeps large bytes under their hash, before the commit that uses them.
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal>;
     fn has_blob(&self, hash: &BlobHash) -> bool;
@@ -109,7 +115,7 @@ impl LogHead {
 /// The steps of one commit, in order. The engine can be made to stop after any of them as if
 /// the process died there (ST-2's crash points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommitStep {
+pub enum CommitStep {
     /// The expectations hold and the next moment is built in memory. Nothing is written.
     Checked,
     /// The record is encoded and sealed. Nothing is written.
@@ -130,7 +136,7 @@ pub(crate) enum CommitStep {
 
 /// The steps of one compaction, in order: each a crash point like a commit's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompactionStep {
+pub enum CompactionStep {
     /// The image is encoded and sealed. Nothing is written.
     ImageSealed,
     /// Part of the image is written (journal: half of a temporary file; LMDB: inside a
@@ -148,9 +154,8 @@ pub(crate) enum CompactionStep {
     OldImageRemoved,
 }
 
-#[cfg(any(test, feature = "crash-points"))]
 impl CommitStep {
-    pub(crate) const ALL: [CommitStep; 7] = [
+    pub const ALL: [CommitStep; 7] = [
         CommitStep::Checked,
         CommitStep::Sealed,
         CommitStep::PartWritten,
@@ -159,7 +164,7 @@ impl CommitStep {
         CommitStep::Published,
         CommitStep::BlobsFreed,
     ];
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             CommitStep::Checked => "checked",
             CommitStep::Sealed => "sealed",
@@ -172,9 +177,8 @@ impl CommitStep {
     }
 }
 
-#[cfg(any(test, feature = "crash-points"))]
 impl CompactionStep {
-    pub(crate) const ALL: [CompactionStep; 7] = [
+    pub const ALL: [CompactionStep; 7] = [
         CompactionStep::ImageSealed,
         CompactionStep::ImagePartWritten,
         CompactionStep::ImageWritten,
@@ -183,7 +187,7 @@ impl CompactionStep {
         CompactionStep::LogInPlace,
         CompactionStep::OldImageRemoved,
     ];
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             CompactionStep::ImageSealed => "image sealed",
             CompactionStep::ImagePartWritten => "image part written",
@@ -196,49 +200,51 @@ impl CompactionStep {
     }
 }
 
-/// A crash point: a step of a commit or of a compaction.
+/// A named step of a commit or of a compaction (ST-2). After each, the engine tells the store's
+/// files ([`StoreFiles::step_done`]); a refusal there stops the store after that step, as if the
+/// process died there. A proof cuts a commit or a compaction this way, with no build flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CrashPoint {
+pub enum StoreStep {
     Commit(CommitStep),
     Compaction(CompactionStep),
 }
 
-impl From<CommitStep> for CrashPoint {
-    fn from(step: CommitStep) -> CrashPoint {
-        CrashPoint::Commit(step)
+impl From<CommitStep> for StoreStep {
+    fn from(step: CommitStep) -> StoreStep {
+        StoreStep::Commit(step)
     }
 }
 
-impl From<CompactionStep> for CrashPoint {
-    fn from(step: CompactionStep) -> CrashPoint {
-        CrashPoint::Compaction(step)
+impl From<CompactionStep> for StoreStep {
+    fn from(step: CompactionStep) -> StoreStep {
+        StoreStep::Compaction(step)
     }
 }
 
-#[cfg(any(test, feature = "crash-points"))]
-impl CrashPoint {
-    fn name(self) -> String {
+impl StoreStep {
+    pub fn name(self) -> String {
         match self {
-            CrashPoint::Commit(s) => format!("the step \"{}\" of a commit", s.name()),
-            CrashPoint::Compaction(s) => format!("the step \"{}\" of a compaction", s.name()),
+            StoreStep::Commit(s) => format!("the step \"{}\" of a commit", s.name()),
+            StoreStep::Compaction(s) => format!("the step \"{}\" of a compaction", s.name()),
         }
     }
 }
 
-/// Whether the engine still takes writes, and (for tests and step 4's pilot) where it is to stop.
+/// Whether the engine still takes writes, and the store's files it tells of each step.
 pub(crate) struct Seam {
     stopped: AtomicBool,
-    #[cfg(any(test, feature = "crash-points"))]
-    stop_after: Mutex<Option<CrashPoint>>,
+    /// The files handed in at open; `None` for the engine in memory opened with none.
+    files: Option<Arc<dyn StoreFiles>>,
 }
 
 impl Seam {
-    pub fn new() -> Seam {
-        Seam {
-            stopped: AtomicBool::new(false),
-            #[cfg(any(test, feature = "crash-points"))]
-            stop_after: Mutex::new(None),
-        }
+    pub fn new(files: Option<Arc<dyn StoreFiles>>) -> Seam {
+        Seam { stopped: AtomicBool::new(false), files }
+    }
+
+    /// The files handed in at open.
+    pub fn files(&self) -> Option<&Arc<dyn StoreFiles>> {
+        self.files.as_ref()
     }
 
     /// Refused once a write has failed: memory and disk may then disagree, so nothing more is
@@ -255,42 +261,23 @@ impl Seam {
         self.stopped.store(true, Ordering::SeqCst);
     }
 
-    /// Called after each step of a commit or a compaction. Stops there when told to.
-    pub fn reached(&self, step: impl Into<CrashPoint>) -> Result<(), Refusal> {
-        let point = step.into();
-        if self.cuts_at(point) {
+    /// Called after each step of a commit or a compaction: tells the files, and stops there when
+    /// they refuse it.
+    pub fn reached(&self, step: impl Into<StoreStep>) -> Result<(), Refusal> {
+        let step = step.into();
+        if let Some(files) = &self.files
+            && files.step_done(step).is_err()
+        {
             self.stop();
-            #[cfg(any(test, feature = "crash-points"))]
-            return Err(Refusal::new(words::STOPPED, format!("stopped after {} (a crash point)", point.name())));
+            return Err(Refusal::new(words::STOPPED, format!("stopped after {} (the store's files refused it)", step.name())));
         }
         self.alive()
     }
 
-    /// True when the engine is to stop after `step`.
-    pub fn cuts_at(&self, step: impl Into<CrashPoint>) -> bool {
-        #[cfg(any(test, feature = "crash-points"))]
-        {
-            *hold(&self.stop_after) == Some(step.into())
-        }
-        #[cfg(not(any(test, feature = "crash-points")))]
-        {
-            let _ = step;
-            false
-        }
-    }
-
-    #[cfg(any(test, feature = "crash-points"))]
-    pub fn stop_after(&self, step: impl Into<CrashPoint>) {
-        *hold(&self.stop_after) = Some(step.into());
-    }
-
-    /// Drops the crash point once the call it was armed for has ended. A call that refused, or
-    /// had nothing to write, never reached the step; left armed, the point would cut the NEXT
-    /// call instead (the trap step 4's pilot found).
-    pub fn disarm(&self) {
-        #[cfg(any(test, feature = "crash-points"))]
-        {
-            *hold(&self.stop_after) = None;
+    /// Tells the files that the call that commits or compacts has ended, by any path.
+    pub fn call_ended(&self) {
+        if let Some(files) = &self.files {
+            files.call_ended();
         }
     }
 }
@@ -305,8 +292,9 @@ pub(crate) struct MemoryEngine {
 }
 
 impl MemoryEngine {
-    pub fn new() -> MemoryEngine {
-        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), log_bytes: AtomicU64::new(0), seam: Seam::new() }
+    /// `files` is told of each step and keeps no file (a proof's value, or none).
+    pub fn new(files: Option<Arc<dyn StoreFiles>>) -> MemoryEngine {
+        MemoryEngine { blobs: Mutex::new(BTreeMap::new()), log_bytes: AtomicU64::new(0), seam: Seam::new(files) }
     }
 }
 

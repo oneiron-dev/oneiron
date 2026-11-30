@@ -31,8 +31,8 @@
 //! - the proof of a commit ([`ProofOfCommit`], from [`WriteHandle::apply_proved`]) that Secret's
 //!   [`core_secret::CommitProof`] asks for (SE-7);
 //! - a bounded range read on every [`View`] ([`View::scan_range`]);
-//! - the writer lock (ST-1), the format stamp (ST-4), crash points under the feature
-//!   `crash-points` (ST-2);
+//! - the writer lock (ST-1), the format stamp (ST-4), and the steps of ST-2 told to the store's
+//!   files ([`StoreFiles::step_done`]), where a proof stops a commit or a compaction;
 //! - the feed with a cursor per reader, moved by [`Op::Acknowledge`] and [`Op::Resync`], pruned by
 //!   [`WriteHandle::prune_feed`], answering [`words::FEED_GAP`] (ST-8);
 //! - the table of kinds ([`WriteHandle::set_kinds`]) and a [`Snapshot`] mode that shows only rows
@@ -70,6 +70,8 @@ mod tests_third_pass;
 mod tests_fourth_pass;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
+pub use engine::{CommitStep, CompactionStep, StoreStep};
+pub use files::{FolderFiles, StoreFiles};
 pub use door::{Compacted, FeedPage, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,

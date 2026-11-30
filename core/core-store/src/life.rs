@@ -116,8 +116,8 @@ pub enum FeedPlace {
     NoCursor,
     /// A place in the feed: the cursor is at or after what the feed still keeps.
     Place,
-    /// The cursor is older than what the feed keeps: pruned past it, or cut at a change of the
-    /// kinds known (store-20). Not stored: it is what a read of such a cursor answers.
+    /// The cursor is older than what the feed keeps (pruned past it). Not stored: it is what a
+    /// read of such a cursor answers.
     // TRIAL[store-8]: "not acknowledged for longer than the feed is kept" is a condition on values, not a state; gap is derived from the cursor and the prune floor.
     Gap,
 }
@@ -127,8 +127,6 @@ pub enum FeedMove {
     Acknowledge,
     Read,
     Resync,
-    /// TRIAL[store-20]: not a move of step 3's table; a table of kinds that makes a kind known or unknown moves every reader.
-    ChangeWhatIsShown,
 }
 
 pub static FEED_PLACE_LIFE: Life<FeedPlace, FeedMove> = Life {
@@ -138,12 +136,9 @@ pub static FEED_PLACE_LIFE: Life<FeedPlace, FeedMove> = Life {
         LifeRow { from: FeedPlace::Place, by: FeedMove::Read, to: FeedPlace::Gap, keeps: &["ST-8"] },
         LifeRow { from: FeedPlace::Gap, by: FeedMove::Resync, to: FeedPlace::Place, keeps: &["ST-8"] },
         // TRIAL[store-7]: the ordinary read, and the first place of a new reader, are not rows of step 3.
-        // ST-7 beside ST-8 since store-20: the read passes over unknown kinds, and a put under another kind is told as a delete first.
+        // ST-7 beside ST-8 (card T8): the read tells every kind, and a put under another kind or place is told as a removal first.
         LifeRow { from: FeedPlace::Place, by: FeedMove::Read, to: FeedPlace::Place, keeps: &["ST-7", "ST-8"] },
         LifeRow { from: FeedPlace::NoCursor, by: FeedMove::Resync, to: FeedPlace::Place, keeps: &["ST-8"] },
-        // TRIAL[store-20]: rule (b) of the mend of PF-1, "a gap, never a skip" carried to a change of what is shown.
-        LifeRow { from: FeedPlace::Place, by: FeedMove::ChangeWhatIsShown, to: FeedPlace::Gap, keeps: &["ST-7", "ST-8"] },
-        LifeRow { from: FeedPlace::Gap, by: FeedMove::ChangeWhatIsShown, to: FeedPlace::Gap, keeps: &["ST-8"] },
     ],
 };
 

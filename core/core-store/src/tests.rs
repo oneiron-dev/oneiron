@@ -27,6 +27,9 @@ pub(crate) fn stamp() -> Stamp {
 pub(crate) fn place() -> Place {
     Place::whole_world(Id::of(P, &[b"world"]))
 }
+pub(crate) fn other_place() -> Place {
+    Place::whole_world(Id::of(P, &[b"another world"]))
+}
 pub(crate) fn key(k: &str) -> RowKey {
     RowKey::new(T, k.as_bytes())
 }
@@ -72,7 +75,101 @@ impl Disk {
 }
 
 fn open_journal(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
-    Store::open(dir, fk, stamp)
+    Store::open_on(Arc::new(StepFiles::new(Some(dir))), fk, stamp)
+}
+
+/// The store's files as this crate's tests hand them in: the folder, and a stop armed after one
+/// named step of the next call that commits or compacts (ST-2's crash points, with no build flag).
+/// Armed after "part written", the write of that step lands half its bytes (a torn write).
+pub(crate) struct StepFiles {
+    folder: Option<FolderFiles>,
+    armed: std::sync::Mutex<Option<StoreStep>>,
+}
+
+impl StepFiles {
+    pub(crate) fn new(dir: Option<&Path>) -> StepFiles {
+        StepFiles { folder: dir.map(FolderFiles::new), armed: std::sync::Mutex::new(None) }
+    }
+    fn armed(&self) -> Option<StoreStep> {
+        *self.armed.lock().unwrap()
+    }
+    fn folder(&self) -> std::io::Result<&FolderFiles> {
+        self.folder.as_ref().ok_or_else(|| std::io::Error::other("a store in memory has no files"))
+    }
+}
+
+impl StoreFiles for StepFiles {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.folder()?.read(name)
+    }
+    fn exists(&self, name: &str) -> std::io::Result<bool> {
+        self.folder()?.exists(name)
+    }
+    fn list(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.folder()?.list(under)
+    }
+    fn make_folder(&self, under: &str) -> std::io::Result<()> {
+        self.folder()?.make_folder(under)
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let torn = self.armed() == Some(StoreStep::Compaction(CompactionStep::ImagePartWritten)) && name.starts_with("oneiron.image.");
+        self.folder()?.write_new(name, if torn { &bytes[..bytes.len() / 2] } else { bytes })
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let torn = self.armed() == Some(StoreStep::Commit(CommitStep::PartWritten));
+        self.folder()?.append(name, if torn { &bytes[..bytes.len() / 2] } else { bytes })
+    }
+    fn flush(&self, name: &str) -> std::io::Result<()> {
+        self.folder()?.flush(name)
+    }
+    fn cut(&self, name: &str, len: u64) -> std::io::Result<()> {
+        self.folder()?.cut(name, len)
+    }
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.folder()?.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.folder()?.remove(name)
+    }
+    fn flush_folder(&self, under: &str) -> std::io::Result<()> {
+        self.folder()?.flush_folder(under)
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        self.folder().map_err(|e| crate::files::io("take the writer lock", e))?.lock_writer()
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.folder.as_ref().and_then(|f| f.folder())
+    }
+    fn step_done(&self, step: StoreStep) -> std::io::Result<()> {
+        if self.armed() == Some(step) { Err(std::io::Error::other("a crash point")) } else { Ok(()) }
+    }
+    fn call_ended(&self) {
+        *self.armed.lock().unwrap() = None;
+    }
+}
+
+/// The crash points of a handle whose store was opened on [`StepFiles`].
+pub(crate) trait StopAfter {
+    /// Stops the store after step `n` of the next commit. False when there is no step `n`.
+    fn stop_after_step(&mut self, n: usize) -> bool;
+    /// Stops the store after step `n` of the next compaction. False when there is no step `n`.
+    fn stop_after_compaction_step(&mut self, n: usize) -> bool;
+}
+
+fn arm(w: &WriteHandle, step: Option<StoreStep>) -> bool {
+    let Some(step) = step else { return false };
+    let files: Arc<dyn std::any::Any + Send + Sync> = w.files().expect("opened on StepFiles").clone();
+    *files.downcast::<StepFiles>().expect("opened on StepFiles").armed.lock().unwrap() = Some(step);
+    true
+}
+
+impl StopAfter for WriteHandle {
+    fn stop_after_step(&mut self, n: usize) -> bool {
+        arm(self, n.checked_sub(1).and_then(|i| CommitStep::ALL.get(i)).map(|s| StoreStep::Commit(*s)))
+    }
+    fn stop_after_compaction_step(&mut self, n: usize) -> bool {
+        arm(self, n.checked_sub(1).and_then(|i| CompactionStep::ALL.get(i)).map(|s| StoreStep::Compaction(*s)))
+    }
 }
 
 pub(crate) const JOURNAL: Disk = Disk {
@@ -84,7 +181,7 @@ pub(crate) const JOURNAL: Disk = Disk {
 
 #[cfg(feature = "lmdb")]
 fn open_lmdb(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
-    Store::open_lmdb(dir, fk, stamp)
+    Store::open_lmdb_on(Arc::new(StepFiles::new(Some(dir))), fk, stamp)
 }
 
 #[cfg(feature = "lmdb")]
@@ -514,9 +611,9 @@ fn st_5_a_snapshot_is_one_moment() {
         assert_eq!(before.scan(&T, b"").len(), 1);
         assert_eq!(before.markers(&WORK).len(), 1);
         assert!(!before.is_known(&K));
-        // Commit 4 is the table of kinds: it made a kind known, so it is a commit of its own.
+        // The table of kinds takes no commit of its own (card T8): the moment after it is commit 3.
         let after = store.snapshot();
-        assert_eq!((after.seq(), after.markers(&WORK).len(), after.is_known(&K)), (4, 0, true));
+        assert_eq!((after.seq(), after.markers(&WORK).len(), after.is_known(&K)), (3, 0, true));
     }
 }
 
@@ -614,26 +711,23 @@ fn st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody() {
             assert_eq!(raw.get(&key("u")).unwrap().body, odd, "Replica and export still carry the bytes");
             assert_eq!(raw.unknown_rows().count(), 1);
             assert_eq!(raw.raw_rows().count(), 2);
+            // The feed tells the row of the unknown kind too (card T8); its kind has no declaration here.
             let page = store.read_feed(b"hook", 10).unwrap();
-            assert_eq!(page.items.iter().map(|i| i.entry.key.clone()).collect::<Vec<_>>(), vec![key("a")]);
+            assert_eq!(page.items.iter().map(|i| i.entry.key.clone()).collect::<Vec<_>>(), vec![key("a"), key("u")]);
+            assert!(store.kind(&page.items[1].entry.kind).is_none());
+            ops(&mut w, vec![Op::Acknowledge { reader: b"hook".to_vec(), through: page.through, at: Moment(1) }]).unwrap();
         }
         // Kept untouched across a restart; the table of kinds is kept too.
         let (store, mut w) = open(dir.path(), &fk);
         assert_eq!(store.snapshot().get(&key("u")).unwrap().body, odd);
         assert!(store.shown().get(&key("u")).is_none());
-        // Its declaration arrives: the row is shown. The reader that passed it is in a gap
-        // (store-20) and finds the row in the fresh state it takes.
+        // Its declaration arrives: the row is shown. The reader was told of it already, so it
+        // stays at its place and nothing is told again (card T8: a pack's install moves no reader).
         let note = KindDecl::new(UNKNOWN, T, Shape::Record).stays_on_one_machine("a test of a kind that stays");
         let before = store.snapshot();
         let c = w.set_kinds(&table_of(vec![KindDecl::new(K, T, Shape::Table), note])).unwrap();
-        assert_eq!(c.seq, before.seq() + 1);
+        assert_eq!(c.seq, before.seq());
         assert_eq!(store.shown().get(&key("u")).unwrap().body, odd);
-        assert_eq!(store.read_feed(b"hook", 10).unwrap_err().word, words::FEED_GAP);
-        let hook = |through| vec![Op::Resync { reader: b"hook".to_vec(), through, at: Moment(2) }];
-        assert_eq!(ops(&mut w, hook(before.seq())).unwrap_err().word, words::FEED_GAP, "a state shown by the old table");
-        let fresh = store.shown();
-        assert_eq!(fresh.get(&key("u")).unwrap().body, odd);
-        ops(&mut w, hook(fresh.seq())).unwrap();
         assert!(store.read_feed(b"hook", 10).unwrap().items.is_empty());
         // The travel class is data the Store keeps for others to read.
         assert!(!store.kind(&UNKNOWN).unwrap().travels());

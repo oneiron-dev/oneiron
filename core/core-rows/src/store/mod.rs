@@ -312,6 +312,14 @@ pub trait WholeView: View {
     fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a>;
     /// The declaration of a kind, as handed to the Store. Its travel class is data the Store only keeps.
     fn kind(&self, kind: &Name) -> Option<&KindDecl>;
+    /// The number of the commit that last put the row at `key`; `None` when no row is there, or when this view
+    /// keeps no commit numbers. For trusted readers only (Run's wait compares a change with the wait's own
+    /// commit): a narrowed [`View`] has no such method, because the Store's own commit numbers tell of commits a
+    /// reader may not see (NI-12).
+    fn written_at(&self, key: &RowKey) -> Option<u64> {
+        let _ = key;
+        None
+    }
     /// Every row of this moment as owned values.
     fn every_row(&self) -> Vec<(RowKey, Row)> {
         self.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()

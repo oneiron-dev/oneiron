@@ -13,7 +13,7 @@ core-base = { workspace = true }
 core-rows = { workspace = true }
 core-scope = { workspace = true }
 core-secret = { workspace = true }
-core-store = { workspace = true, features = ["crash-points"] }
+core-store = { workspace = true }
 tempfile = { workspace = true }
 
 [features]

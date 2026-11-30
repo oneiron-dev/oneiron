@@ -620,14 +620,15 @@ fn st_8_after_a_change_of_the_kinds_known_the_reader_resyncs() {
     let mut g = gate();
     tick(&mut g, 1);
     let cursor = g.store.cursor(super::waits::FEED_READER).expect("a place");
-    // A table of kinds that makes a kind known cuts the feed: every reader is in a gap (store-20).
+    // Card T8 (the condition changed; the name is kept): a table of kinds that makes a kind known
+    // moves no reader. The Gate's reader stays at its place and is told no gap.
     let extra = Name::new("gate.trial_extra");
     let kinds = test_tables_with(&[KindDecl::new(extra.clone(), extra, Shape::Table)]);
     commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
     let report = tick(&mut g, 2);
-    assert!(report.refused.iter().any(|r| r.word == core_rows::store::words::FEED_GAP), "the gap is told: {:?}", report.refused);
+    assert!(!report.refused.iter().any(|r| r.word == core_rows::store::words::FEED_GAP), "no gap: {:?}", report.refused);
     let after = g.store.cursor(super::waits::FEED_READER).expect("still a place");
-    assert!(after.through > cursor.through, "resynced to the newest state");
+    assert!(after.through >= cursor.through, "the reader is where it was, or after");
     let report = tick(&mut g, 3);
     quiet(&report);
 }

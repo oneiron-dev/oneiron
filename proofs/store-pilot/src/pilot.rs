@@ -7,6 +7,7 @@
 
 use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
 use crate::model::{self, Model, Token};
+use crate::step_files::{StepFiles, StopAfter};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
@@ -111,9 +112,9 @@ impl DiskEngine {
 
     fn open(self, folder: &Path, key: Arc<FileKey>, build: &str) -> Result<(Store, WriteHandle), Refusal> {
         match self {
-            DiskEngine::Journal => Store::open(folder, key, build),
+            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(folder)), key, build),
             #[cfg(feature = "lmdb")]
-            DiskEngine::Lmdb => Store::open_lmdb(folder, key, build),
+            DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(folder)), key, build),
             #[cfg(not(feature = "lmdb"))]
             DiskEngine::Lmdb => unreachable!("`chosen` gives LMDB only with the feature `lmdb`"),
         }
@@ -200,8 +201,8 @@ fn count(f: impl FnOnce(&mut Tally)) {
 
 /// What a reader holds when it applies every page it acknowledged on top of the state it
 /// resynced from: per key, the kind, place and written moment it was told (ST-8 end to end).
-/// Since the mend of PF-1 it is held to the shown view on every key: no entry a reader passes
-/// over unseen may leave it holding a row that is gone or hidden.
+/// Since card T8 it is held to every row of the moment on every key, whatever its kind: the feed
+/// passes over nothing, so a reader never holds a row that is gone.
 type CopyRows = BTreeMap<RowKey, (Name, Place, Moment)>;
 
 /// The reader applies what it was told, in order.
@@ -216,13 +217,11 @@ fn take<'a>(copy: &mut CopyRows, told: impl IntoIterator<Item = &'a FeedItem>) {
 }
 
 fn rows_of(view: &Snapshot) -> CopyRows {
-    let mut m = CopyRows::new();
-    for t in [table(0), table(1)] {
-        for (key, row) in view.scan(&t, b"") {
-            m.insert(RowKey::new(t.clone(), key), (row.kind, row.place, row.stamp.when));
-        }
-    }
-    m
+    let tables = [table(0), table(1)];
+    view.raw_rows()
+        .filter(|(k, _)| tables.contains(&k.table))
+        .map(|(k, row)| (k.clone(), (row.kind.clone(), row.place, row.stamp.when)))
+        .collect()
 }
 fn rows_differ(store: &BTreeMap<RowKey, Row>, model: &BTreeMap<RowKey, Row>) -> String {
     let mut out = Vec::new();
@@ -465,7 +464,7 @@ impl Pilot {
                 if c.seq != next.seq {
                     return Err(format!("ST-7/ST-8: the table of kinds gave commit {}, the model {}", c.seq, next.seq));
                 }
-                if next.seq != self.model.seq {
+                if next.kinds != self.model.kinds {
                     count(|t| t.shown_changes += 1);
                 }
                 self.model = next;
@@ -816,9 +815,7 @@ impl Pilot {
             Ok(c) if !nothing_to_write && step == 7 && c.seq == after.seq => {
                 count(|t| {
                     t.armed_not_reached += 1;
-                    if after.seq != before.seq {
-                        t.shown_changes += 1;
-                    }
+                    t.shown_changes += 1;
                 });
                 self.model = after;
                 Ok(())
@@ -827,7 +824,7 @@ impl Pilot {
                 count(|t| t.crashes += 1);
                 self.reopen(false)?;
                 self.settle(before.clone(), after.clone(), step, &BTreeMap::new())?;
-                if after.seq != before.seq && self.model.seq == after.seq {
+                if self.model.kinds == after.kinds {
                     count(|t| t.shown_changes += 1);
                 }
                 Ok(())
@@ -1235,10 +1232,10 @@ impl Pilot {
     }
 
     /// ST-8 end to end: a reader that resynced from a state and applied every page it
-    /// acknowledged, and then reads what is left, holds exactly the rows the shown view holds,
-    /// on every key (the regression of PF-1: no special case for entries it passed unseen).
+    /// acknowledged, and then reads what is left, holds exactly the rows the moment holds, on
+    /// every key and of every kind (the regression of PF-1, held as card T8 decided it).
     fn reader_copies_hold(&self) -> Result<(), String> {
-        let shown = rows_of(&self.store().shown());
+        let shown = rows_of(&self.store().snapshot());
         for (r, copy) in &self.copies {
             if self.model.in_gap(r) {
                 continue;

@@ -2,8 +2,9 @@
 //!
 //! The tool, one model: call-sequence fuzzing against a reference model, with `proptest` and
 //! `proptest-state-machine`. The system under test is the REAL Store on disk in a temporary
-//! folder (`core_store::Store::open`, or `Store::open_lmdb` with the feature `lmdb` and
-//! `STORE_PILOT_ENGINE=lmdb`; feature `crash-points` of the Store). After every call the Store is
+//! folder (`core_store::Store::open_on`, or `Store::open_lmdb_on` with the feature `lmdb` and
+//! `STORE_PILOT_ENGINE=lmdb`), over the pilot's own files value `step_files::StepFiles`, which
+//! stops a commit or a compaction after any named step. After every call the Store is
 //! compared with the model: every row (raw and shown), every marker and its token, the feed kept,
 //! each reader's cursor and what it may read next, what each reader holds when it applies what it
 //! was told (on every key), the table of kinds, the large bytes, and every snapshot still held.
@@ -32,3 +33,5 @@ mod model;
 mod pilot;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod step_files;
