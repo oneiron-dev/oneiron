@@ -12,9 +12,15 @@
 //! - [`Refusal`]: a refusal that ends in a declared word.
 //! - [`Life`]: the form of a table of states and moves (step 3). Every notion that has a life
 //!   writes its table in this form, and every change of state in its code passes [`Life::go`].
+//! - [`Words`]: a closed list of words that is a plain enum (`#[derive(Words)]`): the name table,
+//!   the reverse table and the list of all rows follow from the one declaration.
 //!
 //! The list of what a vault has installed is NOT a Register: it grows while the engine runs and is
 //! the Pack's catalogue (DESIGN.md 3.17, "Where closed is drawn").
+
+mod words;
+
+pub use words::Words;
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -397,6 +403,12 @@ mod tests {
         let text: String = Name::new("store.stale").into();
         assert_eq!(Name::try_from(text).unwrap(), Name::new("store.stale"));
         assert!(Name::try_from("Not A Name".to_string()).is_err());
+        // The same through stored bytes: a name inside a record reads back, a bad one does not.
+        let held = Holder { n: Name::new("store.stale") };
+        let stored = crate::fingerprint::canonical_bytes(&held).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Holder>(&stored).unwrap(), held);
+        let bad = crate::fingerprint::canonical_bytes(&BTreeMap::from([("n", "Not A Name")])).unwrap();
+        assert!(rmp_serde::from_slice::<Holder>(&bad).is_err());
     }
 
     #[test]

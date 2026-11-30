@@ -7,11 +7,15 @@
 //! - A purpose is declared by whoever uses it (a notion or a pack). This crate keeps no list of
 //!   purposes; [`check_purposes_distinct`] is run when a build is put together (the Gate's `open`).
 //! - An id made under an old rule version stays valid: the version is part of the id's bytes.
-//! - A plain hash of a file's bytes ([`file_hash`]) stays a plain BLAKE3 hash that any outside tool
-//!   can repeat.
+//! - A plain hash of bytes ([`file_hash`], [`FileHasher`]) stays plain BLAKE3: any tool can repeat it.
+//! - A record has one canonical byte form ([`canonical_bytes`]); its id is [`Id::of_record`].
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+mod record;
+mod running;
+pub use record::{CanonicalBytesError, canonical_bytes, canonical_value_bytes};
+pub use running::{FileHasher, Fingerprinter};
 
 /// The version of the framing rule below. A new rule is added beside the old one, never in its place.
 pub const RULE_VERSION: u8 = 1;
@@ -50,7 +54,7 @@ impl fmt::Debug for Purpose {
 
 /// An id: the rule version and 32 bytes. The universal id of the core.
 ///
-/// A notion wraps it for its own things with [`typed_id!`]. A value that only *names* a thing of a
+/// A notion wraps it for its own things with [`typed_id!`](crate::typed_id). A value that only *names* a thing of a
 /// notion further down the order holds the plain `Id` ("an id is not a lean", step 2, 4.1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Id {
@@ -104,16 +108,12 @@ impl Id {
 
     /// Hex text of the full id (66 characters).
     pub fn to_hex(&self) -> String {
-        let mut s = String::with_capacity(66);
-        for b in self.to_stored() {
-            s.push_str(&format!("{b:02x}"));
-        }
-        s
+        crate::hex::encode(&self.to_stored())
     }
 
     /// Short text for logs and receipts shown to people (the first 6 bytes of the hash).
     pub fn short(&self) -> String {
-        self.bytes[..6].iter().map(|b| format!("{b:02x}")).collect()
+        crate::hex::encode(&self.bytes[..6])
     }
 }
 
@@ -193,6 +193,21 @@ macro_rules! typed_id {
         }
         impl From<$name> for $crate::Id { fn from(v: $name) -> $crate::Id { v.0 } }
     };
+}
+
+impl Id {
+    /// The id of a typed value: one part, its [`canonical_bytes`]. Equals
+    /// `Id::of(purpose, &[&canonical_bytes(record)?])`.
+    ///
+    /// A value that is stored, signed or sent as encoded bytes is fingerprinted from those bytes
+    /// with [`Id::of`]; it is not encoded a second time. A longer layout (a list, an optional
+    /// field, a record among other parts) is written with a [`Fingerprinter`].
+    ///
+    /// # Errors
+    /// [`CanonicalBytesError`] when the value has no canonical bytes.
+    pub fn of_record<T: Serialize + ?Sized>(purpose: Purpose, record: &T) -> Result<Id, CanonicalBytesError> {
+        Ok(Id::of(purpose, &[&canonical_bytes(record)?]))
+    }
 }
 
 #[cfg(test)]
