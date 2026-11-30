@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: 0.44 | test_s: 1.41 | rust_lines: 5,363 (3,276 without the test files; 5,236 and 3,279 after the core wave's second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.63 s.
+check_s: 0.43 | test_s: 1.16 | rust_lines: 5,468 (3,283 without the test files; 5,363 and 3,276 after the core wave's third run; 5,236 and 3,279 after its second run; 4,575 and 3,007 after its first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, median of 3, not the measuring machine; the workspace's check after a one-line edit here: 1.61 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -42,6 +42,12 @@ check_s: 0.44 | test_s: 1.41 | rust_lines: 5,363 (3,276 without the test files; 
 - one-place | ORDER | light | An ask about a person's own data is built by `always_ask` (one plan builder); the erase's mode-row edits go through `row_write`, the one writer behind `write_row`.
 - fixtures | DOCS-DIFFER | light | Test fixtures name people by role (`holder1`, `owner1`, `lead1`, ...), not by personal names. No test name changed.
 
+## Core wave, fourth run (1 Dec 2026): what changed
+
+- t10-own-export | CONTRACT-GAP | heavy | Card T10 ("Two of the Owner's own acts take no confirm: switching off his own guard and his own export"; step 3, 1.13: his export is held back by no policy row). `decide_with_guards` reads `Act.owner_own` BEFORE the guards and the mode, for the proved Owner alone: his own export goes (`GoBasis::OwnerOwnAct(OwnExport)`, the receipt's basis) when it reaches no guarded effect or only "secrets out in bulk"; his guard off goes as before. The plain export reaches no guarded effect, so the Gate must mark it itself: it sets `owner_own` from a value, not from the guarded effects alone (`tests_owner_export.rs`). A member's export, even marked, goes by the mode; the Owner's export of another person's data is decided as without the mark, by that person's own ask (CK-9), which is stricter than the mode.
+- ck13-gate-half | ORDER | light | The CK13 test now joins a stand-in held-act row to the ask's batch and checks one commit stamp for both. The Gate's half (its real held row joined to this batch) is the Gate's test (`core-gate` `call/tests.rs`, `ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused`: compare the stamps of `gate.held` and `checkin.ask`).
+- one-writer | ORDER | light | The standing row of "approve and stop asking" is written through `write_row`, the one writer of a mode row.
+
 ## Old-fix properties
 
 Brief 18's table ("The properties your tests must hold"), one line per id: the test that holds it, or why it fell away.
@@ -58,12 +64,12 @@ Brief 18's table ("The properties your tests must hold"), one line per id: the t
 - CK10: `ck_11_an_ask_is_decided_on_its_one_machine`; the check of a key's signature over the effect digest is the Gate's (Secret is not a lean of Check-in).
 - CK11: `ck_10_a_second_answer_changes_nothing` (a refusal writes nothing and keeps the verdict).
 - CK12: `an_act_that_asks_lands_in_three_commits_when_its_markers_clear_with_the_act`.
-- CK13: `an_ask_and_its_binding_to_the_held_act_land_in_one_batch`.
+- CK13: `an_ask_and_its_binding_to_the_held_act_land_in_one_batch` (Check-in's half: its batch takes the held act's row and both land in one commit). The Gate's half, that it joins its own held row to this batch, is held by no test of the Gate yet.
 - CK14: `no_answer_from_the_model_is_unsure_which_asks`, `ck_8_a_held_ask_stays_answerable_and_ends_nothing`.
 - CK15: `a_retried_open_of_the_same_act_opens_no_second_ask`, `a_new_ask_for_the_same_slot_replaces_the_old`.
 - CK16: `an_asks_times_stay_as_they_happened_and_its_wait_moves_only_later`.
 - CK17: `an_ask_whose_cutoff_has_come_at_admission_is_let_go_and_asks_nobody`; cutting off non-durable reads at the deadline is the Gate's (harness H8).
-- CK18: `a_decided_verdict_stays_when_its_notice_fails_and_its_waits_run_out`. An answer carries no optional note in this crate's form, so nothing of a note can change a verdict.
+- CK18: `a_decided_verdict_stays_when_its_notice_fails_and_its_waits_run_out`. An answer carries no optional note in this crate's form, so nothing of a note can change a verdict. The optional-note mechanism of the old code is gone; a failed notice is the notifier's `NotSent` and moves no verdict. A failing notifier through the Gate while the ask is open is the Gate's test.
 - CK19: `an_asks_receipt_records_what_was_observed_by_role_and_no_persons_id`.
 - CK20: `ck_4_an_answer_for_another_effect_is_refused`, `ck_5_a_go_is_spent_once_by_the_gate`.
 - CK21: `the_list_of_open_asks_holds_every_waiting_ask_and_no_closed_one`, `the_list_of_open_asks_holds_a_held_ask_beside_an_open_one`.
