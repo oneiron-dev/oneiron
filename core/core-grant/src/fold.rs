@@ -262,11 +262,15 @@ pub(crate) struct Entry {
     /// narrowing reaches the acts it had not seen (card T2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) narrowed_by: Vec<Option<ActId>>,
-    /// Each narrowing that lowered or added a maximum on a line: its act (`None` on one machine) and
-    /// what each such line carried before it (`None`: no maximum). A lowering reaches only the acts
-    /// it had not seen, as a narrowing does (card T2).
+    /// Each accepted narrowing that lowered or added a maximum on a line: its act (`None` on one
+    /// machine) and the maximum it set on each such line, in the order of the acts' ids, so the
+    /// entry is the same in whichever order the fold met them. A lowering reaches only the acts it
+    /// had not seen, as a narrowing does (card T2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) lowered_by: Vec<(Option<ActId>, BTreeMap<Id, Option<u64>>)>,
+    pub(crate) lowered_by: Vec<(Option<ActId>, BTreeMap<Id, u64>)>,
+    /// The maxima the Grant carried before its first lowering; read only while `lowered_by` holds one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) maxima_given: BTreeMap<Id, u64>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
@@ -280,28 +284,15 @@ pub(crate) fn saw(parents: &[ActId], ancestry: &Ancestry, x: &ActId) -> bool {
 
 impl Entry {
     /// The Grant's maxima on lines with only the lowerings for which `applies` says yes (by the
-    /// lowering's act): the maximum a line carried before its first lowering, lowered by each one
-    /// that applies.
+    /// lowering's act): what the Grant was given, and on each line the least that an applying
+    /// lowering set. The minimum does not depend on the order the lowerings were folded in.
     pub(crate) fn maxima_with(&self, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
-        let mut out = self.grant.line_maxima.clone();
-        let lines: BTreeSet<Id> = self.lowered_by.iter().flat_map(|(_, b)| b.keys().copied()).collect();
-        for line in lines {
-            let touched: Vec<(&Option<ActId>, Option<u64>)> = self.lowered_by.iter().filter_map(|(by, b)| b.get(&line).map(|v| (by, *v))).collect();
-            let mut most = touched[0].1;
-            for (i, (by, _)) in touched.iter().enumerate() {
-                let after = touched.get(i + 1).map_or(self.grant.line_maxima.get(&line).copied(), |next| next.1);
-                if applies(by) {
-                    most = match (most, after) {
-                        (Some(m), Some(a)) => Some(m.min(a)),
-                        (None, a) => a,
-                        (m, None) => m,
-                    };
-                }
-            }
-            match most {
-                Some(m) => out.insert(line, m),
-                None => out.remove(&line),
-            };
+        if self.lowered_by.is_empty() {
+            return self.grant.line_maxima.clone();
+        }
+        let mut out = self.maxima_given.clone();
+        for (_, set) in self.lowered_by.iter().filter(|(by, _)| applies(by)) {
+            merge_min(&mut out, set.clone());
         }
         out
     }
@@ -411,6 +402,7 @@ impl GrantPart {
             cause: None,
             narrowed_by: Vec::new(),
             lowered_by: Vec::new(),
+            maxima_given: BTreeMap::new(),
             widenings: Vec::new(),
         };
         self.grants.insert(entry.grant.id, entry);
@@ -927,6 +919,7 @@ fn give(
             entry.grant = fresh(old);
             entry.narrowed_by.clear();
             entry.lowered_by.clear();
+            entry.maxima_given.clear();
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
@@ -976,54 +969,52 @@ fn narrow(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
+    // Card T2: a narrowing is an end proved on its own branch. Its target, the signer's right over
+    // it and every maximum it sets are judged on the Grant as it stood at the narrowing's own
+    // parents, never on the entry as folded so far: two narrowings of one moment each count or not
+    // by what their own signer saw, in whichever order the fold meets them. An end of the Grant
+    // that the narrowing had not seen does not refuse it: it is recorded on the ended Grant.
     let auth = authority(part, d);
-    let e = part.grants.get(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
-    if is_owner_grant(&e.grant) {
+    let known = auth.grants.get(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
+    if is_owner_grant(&known.grant) {
         return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner holds every power by structure; to hold less, take another role"));
     }
-    may_restrict(&e.grant, by, &auth, people, table, chain, d.at)?;
-    let mut grant = e.grant.clone();
-    // Card T2: a narrowing is an end proved on its own branch. An end of the Grant it had not seen
-    // does not refuse it: it is recorded on the ended Grant, as it is when the fold meets it first.
-    let state = if e.state == GrantState::Ended && e.ended_by.is_some_and(|end| !d.history.knows(&end)) {
-        GrantState::Ended
-    } else {
-        GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?
-    };
+    may_restrict(&known.grant, by, &auth, people, table, chain, d.at)?;
+    GRANT_LIFE.go(known.state, GrantMove::Narrow, GrantState::Standing)?;
     let by_owner = owner_grant_of(by, &auth, people).is_some();
-    let mut before = BTreeMap::new();
-    for (line, most) in p.lower_maxima {
-        match grant.line_maxima.get(&line) {
-            Some(old) if most > *old => {
+    for (line, most) in &p.lower_maxima {
+        match known.grant.line_maxima.get(line) {
+            Some(old) if most > old => {
                 return Err(refuse(words::LINE_MAXIMUM_WIDER, "a narrowing only lowers a maximum"));
             }
             Some(_) => {}
             // A new line on a Grant: only an Owner, or the Grant's giver whose own Grants name it.
             None if by_owner => {}
-            None if grant.giver == Giver::Person(by)
-                && auth.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
+            None if known.grant.giver == Giver::Person(by)
+                && auth.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(line)) => {}
             None => {
                 return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
             }
         }
-        before.insert(line, grant.line_maxima.insert(line, most));
     }
     drop(auth);
-    let removes = !p.removes.is_empty();
-    if removes {
-        grant.narrowings.push(Narrowing { at: p.at, removes: p.removes });
-    }
+    // Only now the merged entry moves: the accepted narrowings and lowerings are kept with their
+    // acts, in the order of the acts' ids, and the maxima are the least of the accepted lowerings.
     let entry = part.grants.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
-    if removes {
-        // Keep one act per narrowing, aligned with `grant.narrowings`.
+    if !p.removes.is_empty() {
         entry.narrowed_by.resize(entry.grant.narrowings.len(), None);
-        entry.narrowed_by.push(d.act_id);
+        let at = entry.narrowed_by.partition_point(|have| *have <= d.act_id);
+        entry.narrowed_by.insert(at, d.act_id);
+        entry.grant.narrowings.insert(at, Narrowing { at: p.at, removes: p.removes });
     }
-    if !before.is_empty() {
-        entry.lowered_by.push((d.act_id, before));
+    if !p.lower_maxima.is_empty() {
+        if entry.lowered_by.is_empty() {
+            entry.maxima_given = entry.grant.line_maxima.clone();
+        }
+        let at = entry.lowered_by.partition_point(|(have, _)| *have <= d.act_id);
+        entry.lowered_by.insert(at, (d.act_id, p.lower_maxima));
+        entry.grant.line_maxima = entry.maxima_with(|_| true);
     }
-    entry.grant = grant;
-    entry.state = state;
     Ok(())
 }
 
@@ -1047,14 +1038,19 @@ fn take_back(
         part.own_data.insert(p.grant, (g, state));
         return Ok(());
     }
-    let e = part.grants.get(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
-    if e.state == GrantState::Ended {
+    // Card T2: the target is the Grant as it stood at the take-back's own parents (its holder, its
+    // giver, its reach); a Grant whose give the take-back had not seen is no Grant to it, whether
+    // the give is folded already or not.
+    let auth = authority(part, d);
+    let target = auth.grants.get(&p.grant).map(|e| e.grant.clone()).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
+    if part.grants.get(&p.grant).is_none_or(|e| e.state == GrantState::Ended) {
         return Ok(()); // GR-6: taking back twice is the same as once, and writes nothing.
     }
     let by = signer(d)?;
-    may_restrict(&e.grant, by, &authority(part, d), people, table, chain, d.at)?;
+    may_restrict(&target, by, &auth, people, table, chain, d.at)?;
+    drop(auth);
     let had_owner = !owners(part, people).is_empty();
-    let holder = e.grant.holder;
+    let holder = target.holder;
     let cause = if holder == Holder::person(by) { EndCause::GivenUp } else { EndCause::TakenBack };
     // GR-3, card T2: the take-back projects onto concurrent history. Gives under the taken Grant,
     // and gives of the same powers to the same holder, made without knowing of this take-back, do
