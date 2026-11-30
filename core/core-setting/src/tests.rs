@@ -1020,6 +1020,38 @@ fn a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes() {
     assert!(entries(&store).contains(&ChangeRow { key: GUARD, of: ChangeOf::Mark { from: SetBy::Risky, to: SetBy::Normal }, under: None }));
 }
 
+/// Card T30, a rule across keys: two sources switched on by two valid acts break "at most one on", and the core reads
+/// the broken combination as the strictest (both off), naming the rule; a key wider than its bound reads the meet; a rule
+/// that holds changes nothing.
+#[test]
+fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
+    use PlaceKind::*;
+    const SOURCE_A: Name = Name::new("test.calendar.source_a");
+    const SOURCE_B: Name = Name::new("test.calendar.source_b");
+    const PER_LINE: Name = Name::new("test.line.cap");
+    let mut all = decls();
+    for k in [SOURCE_A, SOURCE_B] {
+        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)));
+    }
+    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let one_source = RuleAcrossKeys { name: Name::new("test.one_calendar_source"), rule: AcrossKeys::AtMostOneOn(vec![SOURCE_A, SOURCE_B]) };
+    let within = RuleAcrossKeys { name: Name::new("test.line_within_vault_cap"), rule: AcrossKeys::NoWiderThan { key: PER_LINE, than: CAP } };
+    let rules = [one_source.clone(), within.clone()];
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
+    assert!(broken.is_empty() && values[&PER_LINE].value == Value::Int(5), "rules that hold change nothing");
+    set_now(&store, &mut w, &keys, &SOURCE_A, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
+    assert_eq!(broken, vec![one_source.name, within.name]);
+    assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
+    assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
+    assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");

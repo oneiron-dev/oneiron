@@ -54,6 +54,8 @@ pub enum Source {
     DefaultLost,
     /// Two rows at the same distance on a key with no order disagree.
     Conflict,
+    /// A rule across keys is broken, and this key reads the rule's repair ([`crate::values_under_rules`]).
+    BrokenRule,
 }
 
 /// The value in force, with what decided it and the standing of the deciding row.

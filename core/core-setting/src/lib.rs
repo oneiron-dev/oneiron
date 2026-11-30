@@ -12,7 +12,8 @@
 //!   ([`KeyTable`]), which refuses a default that refuses work and names no carrier;
 //! - the rows ([`ValueRow`], [`DefaultRow`], [`AcceptedKeys`]) and the moves that write them as a
 //!   `Batch`: [`set`], [`clear`], [`accept_default`], [`first_commit`], [`keys_new_in_build`];
-//! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
+//! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in, and the read of keys
+//!   bound by a rule across keys, a broken combination read as the strictest ([`values_under_rules`]);
 //! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`]; and the entry of the
 //!   vault's list of changes the Gate adds to the change's commit ([`record_change`], [`value_change`]);
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
@@ -38,6 +39,7 @@ mod mark;
 mod pack_default;
 mod read;
 mod row;
+mod rules;
 mod slot;
 
 pub use change::{
@@ -65,6 +67,7 @@ pub use row::{
     accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
     slot_of_row_key, store_place, value_row_key,
 };
+pub use rules::{AcrossKeys, RuleAcrossKeys, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingAct, SettingActPayload,
     SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, fold_act, projection,
