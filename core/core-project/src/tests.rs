@@ -3,7 +3,6 @@
 
 use crate::fold::Handed;
 use crate::graph::{Link, Links, chain_from_links, check_no_cycle};
-use core_scope::ancestry::inside_along;
 use crate::moves::*;
 use crate::read::*;
 use crate::revision::*;
@@ -518,9 +517,11 @@ fn a_sub_project_is_inside_its_parent_only_along_the_chain() {
     let a = place_of(p("a"), world());
     let chain = ParentChain { ancestors: vec![(0, place_of(p("c"), world())), (1, a)] };
     assert!(!in_c.is_inside(&a), "Scope's place alone cannot say it");
-    assert!(inside_along(&in_c, &a, &chain));
-    assert!(!inside_along(&in_c, &place_of(p("other"), world()), &chain));
-    assert!(!inside_along(&in_c, &Place { facet: Axis::One(id("f2")), ..a }, &chain));
+    // Through Project's boundary, `Slice::fits_under`, which asks Scope along the chain.
+    let slice = |places: &[Place]| Slice { places: Some(places.iter().copied().collect()), powers: None };
+    assert!(slice(&[in_c]).fits_under(&slice(&[a]), &chain));
+    assert!(!slice(&[in_c]).fits_under(&slice(&[place_of(p("other"), world())]), &chain));
+    assert!(!slice(&[in_c]).fits_under(&slice(&[Place { facet: Axis::One(id("f2")), ..a }]), &chain));
 }
 
 /// Card T6 at the slice boundary: a chain proves the descent of its own project and of no other. A
@@ -777,6 +778,15 @@ fn pj9_a_childs_fold_reads_its_parents_settled_state_in_force() {
     let by_new_lead = change(&v, &m, c, "dan", |r| r.seats.members.push(person("eve")));
     m.apply(revise(&m.view(), &by_new_lead, &v.handed()).expect("a's lead in force ranks Board on c"));
     assert!(read_seats(&m.view(), &c).expect("c").members.contains(&person("eve")));
+    // The settled row of a, made to differ from a fresh fold of a's history (no revision of a names
+    // eve its lead): the child reads the row, so eve ranks Board on c and dan does not.
+    let mut settled = read_in_force(&m.view(), a).expect("a in force");
+    settled.seats.lead = Some(person("eve"));
+    m.apply(Batch::new().put(Draft::of(crate::read::in_force_key(a), crate::KIND_IN_FORCE, settled.place, &settled)));
+    let by_dan = change(&v, &m, c, "dan", |r| r.seats.members.push(person("lou")));
+    assert_eq!(revise(&m.view(), &by_dan, &v.handed()).unwrap_err().word, words::HOLDS_NO_SEAT);
+    let by_eve = change(&v, &m, c, "eve", |r| r.seats.members.push(person("lou")));
+    m.apply(revise(&m.view(), &by_eve, &v.handed()).expect("the lead in a's settled row ranks Board on c"));
 }
 
 /// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision
