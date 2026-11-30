@@ -13,10 +13,12 @@ proofs-harness = { workspace = true }
 core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+core-line = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
+core-project = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
 pack-notes = { path = "../../packs/pack-notes" }

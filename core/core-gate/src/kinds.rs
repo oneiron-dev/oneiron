@@ -7,6 +7,11 @@ use core_rows::store::{KindDecl, Shape};
 /// Receipts. They travel: proof is the vault's, not one machine's.
 pub const TABLE_RECEIPT: Name = Name::new("gate.receipt");
 pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
+/// The receipt of an arrival (card T21): what a `receive` leaves in its own commit, the same form as a receipt.
+/// It never travels: sent, it would be taken in with a receipt of its own, for ever. Replica's compare of two
+/// copies leaves out this kind alone of the receipts, by this declaration.
+pub const TABLE_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
+pub const KIND_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
 /// Held acts: the frozen input, what it will reach, its preview; keyed by `HeldId`.
 pub const TABLE_HELD: Name = Name::new("gate.held");
 pub const KIND_HELD: Name = Name::new("gate.held");
@@ -40,6 +45,8 @@ pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
+        KindDecl::new(KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT_OF_ARRIVAL, Shape::Table)
+            .stays_on_one_machine("a receive's own record of what it took in: sent on, each machine would receipt the other's for ever (card T21)"),
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)

@@ -44,13 +44,13 @@ const MEMO: Name = Name::new("notes.memo");
 const SHOW_LINK: Name = Name::new("machine.show_link");
 const REDEEM: Name = Name::new("machine.redeem");
 
-fn id(s: &str) -> Id {
+pub(super) fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
 }
-fn world(s: &str) -> Place {
+pub(super) fn world(s: &str) -> Place {
     Place::whole_world(id(s))
 }
-fn t(n: u64) -> Times {
+pub(super) fn t(n: u64) -> Times {
     Times { recording: Moment(n), authority: Moment(n) }
 }
 fn bytes<T: serde::Serialize>(v: &T) -> Vec<u8> {
@@ -75,7 +75,7 @@ fn compiled(with_pack: bool) -> Vec<Declaration> {
 
 /// The vault's first person and the key that speaks for him, kept in A's keystore (start A: the
 /// owner's key roots the vault and is bound to the first person).
-struct Owner {
+pub(super) struct Owner {
     first: PersonId,
     key: KeyHandle,
 }
@@ -112,7 +112,7 @@ fn open_joining(with_pack: bool, at: u64) -> Gate {
         .unwrap_or_else(|r| panic!("a joining machine opens: {r}"))
 }
 
-fn me(g: &Gate) -> MachineId {
+pub(super) fn me(g: &Gate) -> MachineId {
     MachineId(g.machine)
 }
 
@@ -219,15 +219,15 @@ fn pair(a: &mut Gate, o: &Owner, new: &mut Gate, reach: Reach, at: u64) -> Pairi
 }
 
 /// One vault: A made it; B and C were paired on A and have received nothing yet.
-struct Fixture {
-    o: Owner,
-    a: Gate,
-    b: Gate,
+pub(super) struct Fixture {
+    pub(super) o: Owner,
+    pub(super) a: Gate,
+    pub(super) b: Gate,
     c: Gate,
     b_paired: Pairing,
 }
 
-fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
+pub(super) fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
     let (o, mut a) = open_a(true);
     let mut b = open_joining(b_knows_pack, 10);
     let mut c = open_joining(true, 11);
@@ -237,7 +237,7 @@ fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
 }
 
 /// A commit of rows by the Owner on `g` (what `call` would land for a write of the Owner's).
-fn write(g: &mut Gate, o: &Owner, call: &str, batch: Batch, at: u64) -> CommitDone {
+pub(super) fn write(g: &mut Gate, o: &Owner, call: &str, batch: Batch, at: u64) -> CommitDone {
     commit::commit_at(g, plan(o.header(call), ReceiptEnd::Applied, batch, Vec::new(), Vec::new()), t(at))
         .unwrap_or_else(|r| panic!("the write lands: {r}"))
 }
@@ -246,7 +246,7 @@ fn note(key: &str) -> RowKey {
     RowKey::new(NOTE, key.as_bytes().to_vec())
 }
 
-fn put_note(g: &mut Gate, o: &Owner, key: &str, at_world: &str, text: &str, at: u64) -> RowKey {
+pub(super) fn put_note(g: &mut Gate, o: &Owner, key: &str, at_world: &str, text: &str, at: u64) -> RowKey {
     let k = note(key);
     let is = g.store.snapshot().get(&k).map_or(Expected::Absent, |r| Expected::Version(r.version()));
     write(g, o, &format!("note {key} {at}"), Batch::new().expect(k.clone(), is).put(Draft::of(k.clone(), NOTE, world(at_world), &text.to_string())), at);
@@ -269,7 +269,7 @@ fn put_memo(g: &mut Gate, o: &Owner, origin: &str, text: &str, from: Vec<RowKey>
     record_key(rid)
 }
 
-fn raw(g: &Gate, key: &RowKey) -> Option<Row> {
+pub(super) fn raw(g: &Gate, key: &RowKey) -> Option<Row> {
     g.store.snapshot().get(key)
 }
 
@@ -307,7 +307,7 @@ fn fold_views(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
     snapshot.raw_rows().filter(|(k, _)| send::FOLD_VIEW_TABLES.contains(&k.table)).map(|(k, r)| (k.clone(), r.body.clone())).collect()
 }
 
-fn decoded(units: &[Vec<u8>]) -> Vec<Unit> {
+pub(super) fn decoded(units: &[Vec<u8>]) -> Vec<Unit> {
     units.iter().map(|u| core_replica::decode(u).expect("a unit this build sent")).collect()
 }
 

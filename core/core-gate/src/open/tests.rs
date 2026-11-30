@@ -284,9 +284,10 @@ fn start_b_roots_on_our_hosts_key_and_the_first_person_holds_no_key() {
     assert_eq!(gate.folded.vault.root().map(|r| r.key), Some(host));
     assert_eq!(gate.folded.rooting(), core_people::Rooting::Hosted { host });
     assert_eq!(read_local(&view).and_then(|l| l.account), Some(account), "the account is kept in the Gate's local row only");
-    // TRIAL[gate-g6-16]: nobody can seal the root project at a hosted rooting; it serves no authority yet.
+    // The rooting seals the root project with our host's key for the first Owner: Project counts that one seal
+    // by People's first admission, so the root project serves authority from the first commit on.
     let root = core_project::moves::root_id(first_person(&gate));
-    assert!(core_project::read_in_force(&view, root).is_none());
+    assert!(core_project::read_in_force(&view, root).is_some(), "the root project of start B is in force");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -565,17 +566,19 @@ fn open_takes_what_open_args_lack_from_beside_it_and_a_struct_literal_still_buil
     assert_eq!(gate.folded.vault.root().map(|r| r.key), Some(host_pub), "start B roots on the host key handed in");
     // A recovery root the keystore already holds (start A).
     let mut ks = Keystore::in_memory();
-    let kit = ks.generate();
-    let kit_pub = ks.public(&kit).expect("the key just made");
+    let (kit, second) = (ks.generate(), ks.generate());
+    let (kit_pub, second_pub) = (ks.public(&kit).expect("the key just made"), ks.public(&second).expect("the key just made"));
     let gate = OpenArgs::new(StoreAt::InMemory, ks, at(1_000))
         .start(Start::OwnersKey)
-        .recovery_root(RecoveryRoot::Held(kit))
+        .recovery_root(RecoveryRoot::Held { root: kit, second })
         .open()
         .unwrap_or_else(|r| panic!("the vault opens: {r}"));
     assert_eq!(gate.folded.people.recovery_root_of(&first_person(&gate)), Some(kit_pub));
+    // Card T24: the recovery root names both of its keys, and the second is a key somebody holds.
+    assert_eq!(gate.folded.people.kit_anchor_of(&first_person(&gate)), Some(second_pub));
     // A key handed in that the keystore does not hold refuses the open.
     let stranger = Keystore::in_memory().generate();
-    let r = refused(OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1_000)).start(Start::OwnersKey).recovery_root(RecoveryRoot::Held(stranger)).open());
+    let r = refused(OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1_000)).start(Start::OwnersKey).recovery_root(RecoveryRoot::Held { root: stranger, second: stranger }).open());
     assert_eq!(r.word, crate::words::NO_KEY_HERE);
     // The struct literal of the other builders still builds and opens.
     let literal = args(StoreAt::InMemory, Keystore::in_memory(), Start::NoRootYet);
@@ -739,31 +742,30 @@ fn open_cost_by_the_number_of_acts_in_the_log() {
 // Join B: start B's root project, and what `open` costs on 200 and 800 acts
 // ---------------------------------------------------------------------------------------------
 
-/// Can the rooting of start B seal the root project with our host's key, under Project's rule as
-/// built (join B, step 5; walk 1.7)? It cannot: the seal is drafted on the vault as rooted, signed
-/// as the first person with the key the rooting signed every act with (our host's), and Project's
-/// `seal` refuses it `project.key_not_signers`: a seal's key must speak for the person it names
-/// (`core_project::fold::signer_of`: `people.person_of_key(key) == Some(signer)`), and in start B
-/// our host's key speaks for no person. So the root project keeps no state in force
-/// (TRIAL[gate-g6-16], project-2; TRIAL[gate-jb-10]).
+/// The rooting of start B seals the root project with our host's key for the first Owner, so the root project
+/// is in force from the first commit. Our host's key seals for the first Owner only while its word counts for
+/// owning (People's one answer of whom a key proves, card T23): once the Owner has enrolled his first key, a seal
+/// signed with our host's key is refused `project.key_not_signers`.
 #[test]
 fn start_b_cannot_seal_its_root_project_with_our_hosts_key_under_projects_rule() {
-    let gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let read = gate.read_state(at(2_000));
-    let view = &read.snapshot;
-    let root = core_project::read::root_project(view).expect("the root project's row");
-    assert!(core_project::read::read_in_force(view, root).is_none(), "no state in force after the rooting");
-    let handed = core_project::Handed {
-        people: &read.folded.people,
-        owners: read.folded.owners().iter().copied().collect(),
-        rooted: true,
-        through_parent: BTreeMap::new(),
-    };
-    let body = core_project::moves::draft_seal(view, root, Moment(2_000), &handed).expect("the seal is drafted");
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
     let host = gate.signing_key.expect("our host's key, which rooted the vault");
-    assert_eq!(read.folded.vault.rooted_by(), Some(RootedBy::OurHost));
-    let signed = core_project::SignedRevision::sign(body, first_person(&gate), &gate.keystore, &host).expect("our host's key signs");
-    let refusal = core_project::moves::seal(view, &signed, &handed).expect_err("Project refuses the seal");
+    let first = first_person(&gate);
+    let seal_by_our_host = |gate: &Gate| {
+        let read = gate.read_state(at(3_000));
+        let view = &read.snapshot;
+        let root = core_project::read::root_project(view).expect("the root project's row");
+        assert!(core_project::read::read_in_force(view, root).is_some(), "the root project is in force");
+        let handed = core_project::Handed::new(&read.folded.people, read.folded.owners().iter().copied(), true)
+            .with_rooting(read.folded.rooting(), read.folded.people.first_admission());
+        let body = core_project::moves::draft_seal(view, root, Moment(3_000), &handed).expect("a seal is drafted");
+        let signed = core_project::SignedRevision::sign(body, first, &gate.keystore, &host).expect("our host's key signs");
+        core_project::moves::seal(view, &signed, &handed).map(|_| ())
+    };
+    assert_eq!(gate.folded.vault.rooted_by(), Some(RootedBy::OurHost));
+    seal_by_our_host(&gate).expect("while our host's word counts for owning, its key seals for the first Owner");
+    the_owners_first_key(&mut gate);
+    let refusal = seal_by_our_host(&gate).expect_err("after the Owner's first key, Project refuses our host's seal");
     assert_eq!(refusal.word, core_project::words::KEY_NOT_SIGNERS, "{refusal}");
 }
 
@@ -880,14 +882,10 @@ fn start_b_the_signed_in_owner_admits_a_person_and_gives_a_role_by_acts_our_host
     assert_eq!(giver.ok(), Some(first_person(&gate)), "our host's act is the first person's");
 }
 
-/// Start B, sentence 3: the Owner enrols his first key (our host enrols it; the key binds itself
-/// and sets the recovery root, in one commit: People's `first_owner_key_hosted`). After it, our
-/// host's word no longer counts for owning: Grant refuses its give `grant.owner_key_required`,
-/// and the same give signed by the Owner's new key counts.
-#[test]
-fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning() {
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let first = first_person(&gate);
+/// The Owner of a hosted vault enrols his first key, made on a device of his own: our host enrols it, and the
+/// key binds itself and sets the recovery root, in one commit. Gives the device's keystore and the key.
+fn the_owners_first_key(gate: &mut Gate) -> (Keystore, KeyHandle) {
+    let first = first_person(gate);
     let vault = gate.folded.vault.vault();
     let mut device = Keystore::in_memory();
     let (dh, rh) = (device.generate(), device.generate());
@@ -904,7 +902,7 @@ fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning
     )
     .expect("People drafts the first owner key");
     let acts = sign_chain(
-        &gate,
+        gate,
         vec![
             (None, f.enrol.kind, f.enrol.payload),
             (Some((&device, dh)), f.bind.kind, f.bind.payload),
@@ -912,7 +910,18 @@ fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning
         ],
         at(2_000),
     );
-    commit_signed(&mut gate, b"first key", acts, Batch::new(), at(2_000)).expect("the first owner key lands");
+    commit_signed(gate, b"first key", acts, Batch::new(), at(2_000)).expect("the first owner key lands");
+    (device, dh)
+}
+
+/// Start B, sentence 3: the Owner enrols his first key (our host enrols it; the key binds itself
+/// and sets the recovery root, in one commit: People's `first_owner_key_hosted`). After it, our
+/// host's word no longer counts for owning: Grant refuses its give `grant.owner_key_required`,
+/// and the same give signed by the Owner's new key counts.
+#[test]
+fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning() {
+    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
+    let (device, dh) = the_owners_first_key(&mut gate);
     assert!(gate.folded.people.owner_key_required(), "an owner key is bound");
     assert_eq!(gate.folded.vault.state(), core_vault::life::RootState::Rooted, "Vault's part: the account alone no longer vouches");
     // Our host's give for the Owner: refused whole, with Grant's word.

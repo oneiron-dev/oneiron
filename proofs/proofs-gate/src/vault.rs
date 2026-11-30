@@ -3,7 +3,9 @@
 //! folders (the Store's and the keystore's), opened again.
 
 use core_gate::core_body::part_b::checkin as checkin_verbs;
+use core_gate::core_body::part_a::project::{self as project_verbs, CardProposal, StartInput, Started};
 use core_gate::core_body::part_b::grant as grant_verbs;
+use core_gate::core_body::part_b::line as line_verbs;
 use core_gate::core_body::part_b::machine as machine_verbs;
 use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
 use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
@@ -11,6 +13,7 @@ use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, Times};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, HolderPerson, Reach};
+use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
@@ -18,6 +21,8 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::{ActInput, CompiledBody, PlaceFrom, VerbDecl};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind, Presented};
+use core_project::moves::{Card, CardState, NewCard, birth_of, root_id};
+use core_project::{CardId, ProjectId, SignedRevision, Slice};
 use core_secret::{KeyHandle, Keystore};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -182,13 +187,19 @@ impl Vault {
         let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false };
         let invited: Invited = done_as(self.act(devices, Who::Owner, &people_verbs::INVITE, encode(&invite), vault_place()));
         done(self.act(devices, Who::Owner, &people_verbs::ACCEPT, encode(&InvitationArgs { invitation: invited.invitation }), vault_place()));
+        (invited.person, self.enrol_device(devices, invited.person))
+    }
+
+    /// A key on a device of `person`'s own, outside the vault, enrolled by the Owner with the device's proof that
+    /// it holds the key.
+    pub fn enrol_device(&mut self, devices: &mut Keystore, person: PersonId) -> KeyHandle {
         let key = devices.generate();
         let public = devices.public(&key).expect("the device keeps the key it made");
         let vault = self.gate().open_report().expect("the vault reports how it stands").vault;
         let possession = devices
-            .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device))
+            .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, person, public, KeyClass::Device))
             .expect("the device's key signs");
-        let enrol = EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
+        let enrol = EnrolKeyArgs { person, key: public, class: KeyClass::Device, possession: Some(possession) };
         // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm on his own proof.
         let answer = self.act(devices, Who::Owner, &people_verbs::ENROL_KEY, encode(&enrol), vault_place());
         let CallAnswer::Held { .. } = answer else { panic!("an Owner's change of keys is held for his own confirm: {answer:?}") };
@@ -198,7 +209,25 @@ impl Vault {
         done(self.act(devices, Who::Owner, &checkin_verbs::ANSWER, encode(&confirm), vault_place()));
         let resumed = self.tick();
         assert!(resumed.receipts.iter().any(|r| r.verb == people_verbs::ENROL_KEY), "the tick resumed the enrolment: {:?}", resumed.refused);
-        (invited.person, key)
+        key
+    }
+
+    /// A line of credit the Owner opens at `place`, counted by this machine (the home). One act opens one line.
+    pub fn open_line(&mut self, payer: PersonId, place: Place) -> LineId {
+        done_as(self.act(&Keystore::in_memory(), Who::Owner, &line_verbs::OPEN, encode(&line_spec(payer, place)), vault_place()))
+    }
+
+    /// A project the Owner starts in the root project, in `world`: the card, then its birth revision signed with
+    /// `key`, a key of a device of the Owner's own (a rooted vault takes no unsigned birth).
+    pub fn start_project(&mut self, devices: &Keystore, key: &KeyHandle, owner: PersonId, name: &str, world: Id) -> ProjectId {
+        let new = NewCard { name: name.into(), goal: None, lead: None, board: vec![owner], members: Vec::new(), parents: vec![root_id(owner)], world, slice: Slice::default() };
+        let proposal = CardProposal { card: new.clone(), shown_to: owner };
+        let card: CardId = done_as(self.act(devices, Who::Owner, &project_verbs::PROPOSE, encode(&proposal), vault_place()));
+        // The birth is made from the card alone; the card's moment is the moment of the act that proposed it.
+        let card = Card { card, shown_to: owner, proposer: owner, proposed: new, at: Moment(self.now), state: CardState::Open };
+        let signed = SignedRevision::sign(birth_of(&card), owner, devices, key).expect("the Owner's device signs the birth");
+        let started: Started = done_as(self.act(devices, Who::Owner, &project_verbs::START, encode(&StartInput { card: card.card, signed: Some(signed) }), vault_place()));
+        started.project
     }
 
     /// A Grant of the Owner's to one person: these powers, at this reach.
@@ -228,8 +257,7 @@ impl Vault {
     /// Gives the Owner's own id.
     pub fn let_the_packs_job_run(&mut self) -> PersonId {
         let no_device = Keystore::in_memory();
-        // No notion says how a pack's name becomes a holder's id; the Gate's own purpose makes it.
-        let pack = Holder::pack(Id::of(core_gate::judge::PURPOSE_PACK_HOLDER, &[pack_notes::PACK.as_str().as_bytes()]));
+        let pack = core_gate::judge::pack_holder(&pack_notes::PACK);
         let owner = self.give_to(pack, pack_notes::declaration().grant_asked.powers, Reach::Vault).actor.as_person().expect("the Owner is a person");
         self.never_asks(owner, pack.id);
         let seen: Vec<machine_verbs::MachineSeen> = done_as(self.act(&no_device, Who::Owner, &machine_verbs::READ, Vec::new(), vault_place()));
@@ -239,6 +267,11 @@ impl Vault {
     }
 }
 
+/// The form of `line.open` for a line of credit at `place`, with the home machine as its issuer.
+pub fn line_spec(payer: PersonId, place: Place) -> LineSpec {
+    LineSpec { payer: payer.0, unit: Unit::new(UnitClass::Credit, Name::new("proofs.credit")), place, issuer: None }
+}
+
 fn open_in(dir: &Path, t: Times) -> Gate {
     let keystore = Keystore::open(&dir.join("keys")).expect("the machine's keystore");
     let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(pack_notes::body());
@@ -246,7 +279,7 @@ fn open_in(dir: &Path, t: Times) -> Gate {
         .compiled(vec![pack_notes::declaration()])
         .bodies(vec![body])
         .start(Start::OwnersKey)
-        .first_person("Ann")
+        .first_person("fixture-owner")
         .fresh(Arc::new(SameDraws))
         .open()
         .unwrap_or_else(|r| panic!("the vault opens: {r}"))

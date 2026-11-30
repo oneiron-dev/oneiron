@@ -3,13 +3,12 @@
 //! the machine that sends, from the peer's wants.
 
 use super::handed::peer_wants;
-use crate::kinds::TABLE_RECEIPT;
-use crate::types::{Receipt, ReceiptEnd, Times};
+use crate::types::Times;
 use crate::Gate;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
 use core_replica::behind::{StoredBehind, peer_copy};
-use core_replica::{CarriedRow, Unit};
+use core_replica::Unit;
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +31,23 @@ pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u
         _ => core_replica::units_for_peer(&snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
     };
     let rooted = gate.folded.rooted;
-    in_sending_order(units).into_iter().filter(|u| !(rooted && is_view_of_the_fold(u))).map(|u| core_replica::encode(&u)).collect()
+    in_sending_order(units).into_iter().filter(|u| !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)).map(|u| core_replica::encode(&u)).collect()
+}
+
+/// Scope's two roster tables (a room's, a private thread's). A roster is made on every machine from counted acts,
+/// by Scope's signed fold: its rows are not sent, and no row of one is taken from a unit that arrives.
+pub(crate) const ROSTER_TABLES: &[core_base::register::Name] = &[core_scope::TABLE_ROOM, core_scope::TABLE_THREAD];
+
+/// True when a unit carries a row of a roster's table: as the row itself, as a row that lands with it, as a mark
+/// or as a catalogue row. Replica refuses the first; the Gate refuses every one of them before anything is judged.
+pub(crate) fn carries_a_roster_row(unit: &Unit) -> bool {
+    let roster = |table: &core_base::register::Name| ROSTER_TABLES.contains(table);
+    match unit {
+        Unit::Row(c) => roster(&c.key.table) || c.with.iter().any(|(key, _)| roster(&key.table)),
+        Unit::DeleteMark(m) | Unit::EraseMark(m) => roster(&m.key.table),
+        Unit::Catalogue(c) => roster(&c.key.table),
+        Unit::Act(_) => false,
+    }
 }
 
 /// The tables whose rows each machine of a rooted vault writes from its own fold of the log: a
@@ -53,7 +68,8 @@ pub(crate) fn is_view_of_the_fold(unit: &Unit) -> bool {
 
 /// The signed acts first, parents before children (the fold's own order, so a peer that takes
 /// all of them holds none aside), then the catalogue rows, then the rest in key order. A receipt
-/// of an arrival is not sent (see [`is_receipt_of_an_arrival`]).
+/// of an arrival is not among them: its kind, `gate.receipt_of_arrival`, is declared to stay on one
+/// machine (card T21), and Replica sends no row of such a kind.
 pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
     let mut acts: Vec<SignedAct> = Vec::new();
     let mut catalogue = Vec::new();
@@ -62,7 +78,6 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
         match unit {
             Unit::Act(a) => acts.push(a),
             Unit::Catalogue(_) => catalogue.push(unit),
-            Unit::Row(ref c) if is_receipt_of_an_arrival(c) => {}
             _ => rest.push(unit),
         }
     }
@@ -74,12 +89,4 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
     out.extend(catalogue);
     out.extend(rest);
     out
-}
-
-/// A receipt whose end is `Received`: this machine's record that it took something in. It stays
-/// here; sent, it would arrive, be taken in with a receipt of its own, and that receipt would be
-/// sent back: two machines would write receipts for each other's receipts for ever.
-// TRIAL[gate-g7r-13]: receipts travel (`kinds.rs`), and the receipt of a receive is itself a receipt; the loop is cut by not sending receipts of arrivals. A kind of its own that stays on one machine would say it in the declaration.
-pub(super) fn is_receipt_of_an_arrival(c: &CarriedRow) -> bool {
-    c.key.table == TABLE_RECEIPT && c.row.read::<Receipt>().is_some_and(|r| r.end == ReceiptEnd::Received)
 }

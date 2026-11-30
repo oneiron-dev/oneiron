@@ -1,9 +1,13 @@
 //! The one weave the tests of this crate read: a reader, rows the reader may read, and acts the reader may not
 //! read woven into the second vault. Every row is written through a verb.
 
-use crate::{GateTwins, Vault, Who, decode, encode, id, read_verbs};
+use crate::{GateTwins, Vault, Who, decode, encode, id, line_spec, read_verbs, vault_place};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
+use core_gate::core_body::part_b::line as line_verbs;
+use core_line::LineId;
+use core_people::PersonId;
+use core_project::ProjectId;
 use core_grant::Reach;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
@@ -35,6 +39,16 @@ pub struct Scene {
     pub thread: Place,
     /// Another person, who writes in that thread.
     pub other: KeyHandle,
+    /// The Owner, who pays the bench's lines.
+    pub owner: PersonId,
+    /// A line of credit at the garden, opened in every twin.
+    pub line: LineId,
+    /// A line at the cellar, opened in the woven twin only, when the reader's Grant does not reach the cellar.
+    pub hidden_line: Option<LineId>,
+    /// A project of the garden's world in the root project, started in every twin.
+    pub project: ProjectId,
+    /// A project of the cellar's world, started in the woven twin only, when the reader's Grant does not reach the cellar.
+    pub hidden_project: Option<ProjectId>,
     /// The rows the reader may read.
     pub readable: Vec<RowKey>,
     /// The rows the reader may not read, each with what hides it.
@@ -46,6 +60,19 @@ pub struct Scene {
     pub not_woven: Vec<String>,
     /// The write every twin made after the hidden acts: what its caller, the Owner, got back from each.
     pub write_after: crate::Asked,
+}
+
+/// What the base vault gives the weave: the keys of the two people let in, the Owner, the line, the project and the
+/// rows the reader may read.
+pub struct Base {
+    pub reader: KeyHandle,
+    pub other: KeyHandle,
+    pub owner: PersonId,
+    /// A key on a device of the Owner's own, which signs a project's birth.
+    pub owners_device: KeyHandle,
+    pub line: LineId,
+    pub project: ProjectId,
+    pub readable: Vec<RowKey>,
 }
 
 /// A record of Memory's own kind. Its id comes from its kind and its origin.
@@ -77,11 +104,11 @@ fn key_of(answer: CallAnswer) -> Result<RowKey, String> {
 impl Scene {
     /// The vault every twin starts from, made through `call`: two people let in, their Grants, one record and one
     /// note in the garden. Gives the vault, the devices' keys, the reader's key and the other person's.
-    pub fn base(reader_of: ReaderOf, garden: Place, thread: Place) -> (Vault, Keystore, KeyHandle, KeyHandle, Vec<RowKey>) {
+    pub fn base(reader_of: ReaderOf, garden: Place, thread: Place) -> (Vault, Keystore, Base) {
         let mut base = Vault::make();
         let mut devices = Keystore::in_memory();
-        let (reader, reader_key) = base.let_in(&mut devices, "Bo");
-        let (other, other_key) = base.let_in(&mut devices, "Cy");
+        let (reader, reader_key) = base.let_in(&mut devices, "fixture-reader");
+        let (other, other_key) = base.let_in(&mut devices, "fixture-writer");
         let reach = match reader_of {
             ReaderOf::OnePlace => Reach::At(garden),
             ReaderOf::EveryWorld => Reach::Vault,
@@ -95,7 +122,11 @@ impl Scene {
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
         crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
-        (base, devices, reader_key, other_key, vec![first])
+        // A line at the garden and a project of the garden's world: what `line.read` and the project reads answer about.
+        let line = base.open_line(owner, garden);
+        let owners_device = base.enrol_device(&mut devices, owner);
+        let project = base.start_project(&devices, &owners_device, owner, "beds", garden.world);
+        (base, devices, Base { reader: reader_key, other: other_key, owner, owners_device, line, project, readable: vec![first] })
     }
 
     /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
@@ -106,13 +137,15 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, reader, other, mut readable) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, owner, owners_device, line, project, mut readable }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
         let mut hidden = Vec::new();
         let mut hidden_notes = Vec::new();
         let mut not_woven = Vec::new();
+        let mut hidden_line = None;
+        let mut hidden_project = None;
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
             Err(why) => not_woven.push(format!("{what}: {why}")),
@@ -127,6 +160,16 @@ impl Scene {
             woven("a row of another reader's own thread, written by that reader", own);
             if held {
                 woven("a row in another reader's own thread, written by the Owner", put(Who::Owner, "seeds another person saved", "thread, by the Owner", level::PRIVATE, thread));
+            }
+            // A line is no row of Memory: `line.read` is asked about its id.
+            match twins.hidden(Who::Owner, &line_verbs::OPEN, encode(&line_spec(owner, cellar)), vault_place()) {
+                CallAnswer::Done { output, .. } => hidden_line = Some(decode(&output)),
+                other => not_woven.push(format!("a line at a place the reader's Grant does not reach: {:?}", landed(other))),
+            }
+            // A project is no row of Memory either: the project reads are asked about its id.
+            match twins.start_hidden_project(&owners_device, owner, "cellar shelves", cellar.world) {
+                Ok(project) => hidden_project = Some(project),
+                Err(why) => not_woven.push(format!("a project of a world the reader's Grant does not reach: {why}")),
             }
             for (what, text, place) in [
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
@@ -157,7 +200,7 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, readable, hidden, hidden_notes, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, readable, hidden, hidden_notes, not_woven, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

@@ -98,7 +98,7 @@ pub mod keys {
     /// The recovery wait after a way back through sign-in: "an owner Setting key: 0, 1 h, 24 h (the
     /// default) or 72 h" (identity `#way-back-recovery-wait`). The name part B's verb reads
     /// (`core_body/people.rs`, verbs-b-4).
-    pub const RECOVERY_WAIT_MS: Name = Name::new("people.recovery_wait_ms");
+    pub const RECOVERY_WAIT_MS: Name = core_people::acts::RECOVERY_WAIT;
     /// How long an invitation waits for its answer (verbs-b-5: the caller named it).
     pub const INVITATION_LASTS_MS: Name = Name::new("people.invitation_lasts_ms");
 }
@@ -206,7 +206,9 @@ fn try_lease_key() -> KeyDecl {
 /// out by whoever took his sign-in).
 // TRIAL[gate-j3-9]: the recovery wait holds owner-grade changes back, and Setting's `WorkBound` knows a cap, a count and an expiry, not a wait: no `refuses_work` is declared; the carrier is identity `#way-back-recovery-wait` and the loss of the owner locked out.
 fn recovery_wait_key() -> KeyDecl {
-    KeyDecl::new(keys::RECOVERY_WAIT_MS, Value::Int(RECOVERY_WAIT_DEFAULT_MS), Value::Int(RECOVERY_WAIT_LONGEST_MS), CompareRule::LargerIsStricter)
+    // Risky (card T24): the wait stands before the Owner being locked out, so only the Owner, or a Grant of the
+    // Owner's that names the key, changes it.
+    KeyDecl::new(keys::RECOVERY_WAIT_MS, Value::Int(RECOVERY_WAIT_DEFAULT_MS), Value::Int(RECOVERY_WAIT_LONGEST_MS), CompareRule::LargerIsStricter).risky()
 }
 
 /// An invitation's length: the shorter is the stricter. Past it the invitation lets nobody in, so
@@ -248,6 +250,7 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
+    p.part.keys = core_secret::settings::setting_keys();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();
     p.part.words.purposes = purpose_names(&core_secret::purposes());
@@ -257,7 +260,8 @@ fn secret_part() -> NotionPart {
 fn store_part() -> NotionPart {
     let mut p = empty("store");
     p.part.kinds = core_rows::store::kinds();
-    p.part.keys = vec![feed_retention_key(), compaction_threshold_key()];
+    // The Store's own keys (its three constraints, each a risky Setting), then the two of its upkeep that the tick reads.
+    p.part.keys = core_store::setting_keys().into_iter().chain([feed_retention_key(), compaction_threshold_key()]).collect();
     p.part.words.error_words = core_rows::store::words();
     p.part.words.purposes = purpose_names(&store_purposes());
     p
@@ -596,6 +600,24 @@ pub fn core_decl() -> Result<Declaration, Refusal> {
     check_core(&decls)
 }
 
+/// What a removed pack leaves in the tables: its kinds, so that the Store still carries its rows (PK-1), and
+/// nothing else of it: no verb, no job, no key, no body. The kinds are those of every declaration the row still
+/// holds rows of (`core_pack::catalogue::live_held`), then those of the row's pin. A removed row may be a removed
+/// candidate's: its pin was never in force, and the rows it is kept for are read by the older declarations it holds.
+fn kinds_a_removed_pack_leaves(catalogue: &dyn View, row: &core_pack::catalogue::CatalogueRow) -> Result<Option<Declaration>, Refusal> {
+    let pin = &row.choice.pin;
+    let live = core_pack::catalogue::live_held(catalogue, row)?;
+    let mut kept = Declaration::new(pin.name.clone(), pin.version.clone());
+    for hash in live.iter().chain(row.pin_in_force().as_ref().map(|p| &p.hash)) {
+        for kind in row.declaration(hash)?.kinds {
+            if !kept.kinds.iter().any(|k| k.name == kind.name) {
+                kept.kinds.push(kind);
+            }
+        }
+    }
+    Ok((!kept.kinds.is_empty()).then_some(kept))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Purposes and kinds of signed act
 // ---------------------------------------------------------------------------------------------
@@ -624,7 +646,6 @@ fn run_purposes() -> Vec<Purpose> {
 /// `PURPOSE_BOOT`; G3's four; G5's; part A's two; G6-open's). One constant listed by two modules
 /// is one purpose. `gate.fold_overlay` (fold.rs) is private and is not checked (as gate-g2-6).
 fn gate_purposes() -> Vec<Purpose> {
-    use crate::core_body::part_a::scope as scope_verbs;
     let mut all = vec![
         crate::types::CallId::PURPOSE,
         crate::types::HeldId::PURPOSE,
@@ -634,8 +655,6 @@ fn gate_purposes() -> Vec<Purpose> {
         crate::judge::PURPOSE_PACK_HOLDER,
         crate::judge::PURPOSE_EFFECT,
         crate::judge::PURPOSE_DESTINATION,
-        scope_verbs::PURPOSE_ROOM,
-        scope_verbs::PURPOSE_THREAD,
     ];
     all.extend(crate::commit::purposes());
     all.extend(crate::open::purposes());
@@ -782,7 +801,14 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             continue;
         }
         // CHOICE[C61]: a pack switched off or removed keeps its declaration in the tables while its rows may remain.
-        if !matches!(row.state, PackState::Active | PackState::Off | PackState::Removed) {
+        if row.state == PackState::Removed {
+            match kinds_a_removed_pack_leaves(catalogue, &row) {
+                Ok(kept) => pending.extend(kept),
+                Err(refusal) => left_out.push((row.choice.pin.clone(), refusal)),
+            }
+            continue;
+        }
+        if !matches!(row.state, PackState::Active | PackState::Off) {
             continue;
         }
         // CHOICE[C76]: two machines' pins that stand apart with none both saw: nothing of the pack is in force until a pick.
@@ -1381,3 +1407,5 @@ pub(crate) mod tests {
 /// The joins of the bodies and of the read side with Setting and Scope, through the real Gate.
 #[cfg(test)]
 mod joins_bodies;
+#[cfg(test)]
+mod tests_round3;

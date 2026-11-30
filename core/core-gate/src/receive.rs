@@ -43,6 +43,8 @@ mod pending;
 mod send;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_round3;
 
 use crate::fold::{self, FoldOutcome};
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
@@ -99,7 +101,12 @@ impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
         let mut report = ReceiveReport::default();
-        let cx = Receiving { from, call: receive_call(from, self.seq()), times };
+        // VA-4: a vault that is deleted, gone or erased takes nothing in.
+        if let Err(refusal) = self.serves() {
+            report.refused.push(refusal);
+            return report;
+        }
+        let cx = Receiving { from, call: receive_call(from, times), times };
         let home_before = self.folded.machine.home();
         let mut decoded = Vec::with_capacity(units.len());
         for bytes in &units {
@@ -182,10 +189,11 @@ pub(crate) struct Receiving {
     pub(crate) times: Times,
 }
 
-fn receive_call(from: MachineId, seq: u64) -> CallId {
-    // The Gate is the one writer behind `&mut Gate`, so the commit number at the start names this
-    // receive; each receipt's id adds the number of its own commit (gate-g5-3).
-    CallId(Id::of(PURPOSE_RECEIVE, &[&from.0.to_stored(), &seq.to_le_bytes()]))
+/// The call a receive is: the sending machine and the moment handed in. No commit number is in it (card T21): a
+/// receipt's id is made from its call, and a row's stamp carries that id. Two receives from one machine at one
+/// moment are one call, and their receipts are told apart as a call's second receipt is (`commit/receipt.rs`).
+fn receive_call(from: MachineId, times: Times) -> CallId {
+    CallId(Id::of(PURPOSE_RECEIVE, &[&from.0.to_stored(), &times.recording.0.to_le_bytes()]))
 }
 
 /// A signed act sent as a plain row of the log takes the path of a signed act (Replica does the
@@ -377,6 +385,11 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     // A view of the fold in a rooted vault: this machine's own fold writes it (TRIAL[gate-j3-6]).
     if gate.folded.rooted && send::is_view_of_the_fold(unit) {
         report.known += 1;
+        return;
+    }
+    // A roster is made here from counted acts: no row of one is taken, whatever unit carries it.
+    if send::carries_a_roster_row(unit) {
+        report.refused.push(Refusal::new(core_replica::words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
         return;
     }
     // At most twice: a unit that would carry a row onto a key an earlier unit's batch writes

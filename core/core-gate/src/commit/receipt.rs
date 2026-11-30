@@ -1,7 +1,7 @@
 //! The receipt row (DESIGN.md 3.10: "who, when, on what basis, what changed"; GA-1): its id, its
 //! row, and the list of keys it names.
 
-use crate::kinds::{KIND_RECEIPT, TABLE_RECEIPT};
+use crate::kinds::{KIND_RECEIPT, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL};
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
 use core_rows::store::{Op, Row, RowKey, Stamp, View};
 use std::collections::BTreeSet;
@@ -28,25 +28,41 @@ fn end_tag(end: ReceiptEnd) -> u8 {
 pub(super) fn receipt_id(before: &dyn View, machine: &core_base::fingerprint::Id, call: &CallId, end: ReceiptEnd) -> ReceiptId {
     let nth = |n: u32| ReceiptId::of(&[&machine.to_stored(), &call.0.to_stored(), &[end_tag(end)], &n.to_le_bytes()]);
     let mut n = 0;
-    while before.get(&receipt_key(&nth(n))).is_some() {
+    while before.get(&key_for(&nth(n), end)).is_some() {
         n += 1;
     }
     nth(n)
 }
 
+/// The key of a receipt that travels (every end but `Received`).
 pub fn receipt_key(id: &ReceiptId) -> RowKey {
     RowKey::by_id(TABLE_RECEIPT, id.0)
 }
 
-/// A receipt as stored, when the view holds it.
+/// Where a receipt with this end is kept: the receipt of an arrival has a kind and a table of its own, which
+/// stay on this machine (card T21); every other receipt travels.
+fn key_for(id: &ReceiptId, end: ReceiptEnd) -> RowKey {
+    match end {
+        ReceiptEnd::Received => RowKey::by_id(TABLE_RECEIPT_OF_ARRIVAL, id.0),
+        _ => receipt_key(id),
+    }
+}
+
+/// A receipt as stored, when the view holds it: one that travels, or this machine's receipt of an arrival.
 pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
-    view.get(&receipt_key(id))?.read()
+    view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()
+}
+
+/// Every receipt this machine holds: those that travel, then its own receipts of arrivals.
+pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
+    [TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL].iter().flat_map(|table| view.scan(table, b"")).filter_map(|(_, row)| row.read()).collect()
 }
 
 /// The receipt's row, at the act's place, under the act's own stamp.
 pub(super) fn row(receipt: &Receipt, stamp: &Stamp) -> (RowKey, Row) {
     let body = postcard::to_allocvec(receipt).expect("a receipt encodes: every field is plain data");
-    (receipt_key(&receipt.id), Row { kind: KIND_RECEIPT, place: receipt.place, stamp: *stamp, body })
+    let kind = if receipt.end == ReceiptEnd::Received { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
+    (key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body })
 }
 
 /// The keys a change puts or deletes, in key order, once each. A delete of a row that is not there
@@ -119,5 +135,37 @@ mod tests {
         assert_ne!(first, second, "a retried refusal leaves a receipt of its own");
         assert_ne!(first, receipt_id(&Holding(Vec::new(), 3), &other, &call, ReceiptEnd::Refused), "two machines' receipts of one core commit do not meet");
         assert_ne!(first, receipt_id(&Holding(Vec::new(), 3), &machine, &call, ReceiptEnd::Applied));
+    }
+
+    /// Card T21: the receipt of an arrival is a row of the local kind `gate.receipt_of_arrival`, declared to stay
+    /// on one machine; every other receipt is a row of the kind `gate.receipt`, which travels.
+    #[test]
+    fn t21_the_receipt_of_an_arrival_is_a_row_of_a_kind_that_stays_on_one_machine() {
+        let id = Id::of(Purpose::new("test.gate.receipt"), &[b"x"]);
+        let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
+        let holder = core_decls::grant::Holder::person(core_people::PersonId(id));
+        let receipt = |end| Receipt {
+            id: ReceiptId(id),
+            call: CallId::of(&[b"a call"]),
+            verb: Name::new("gate.receive"),
+            actor: holder,
+            for_whom: holder,
+            place: Place::whole_world(id),
+            at: Moment(1),
+            machine: id,
+            under: Vec::new(),
+            end,
+            word: None,
+            changed: Vec::new(),
+            acts: Vec::new(),
+            outer: None,
+        };
+        let travels = |kind: &Name| crate::kinds::kinds().into_iter().find(|k| &k.name == kind).expect("the Gate declares the kind").travels();
+        let (key, arrival) = row(&receipt(ReceiptEnd::Received), &stamp);
+        assert_eq!((key.table.clone(), arrival.kind.clone()), (TABLE_RECEIPT_OF_ARRIVAL, KIND_RECEIPT_OF_ARRIVAL));
+        assert!(!travels(&arrival.kind), "the receipt of an arrival stays on its machine");
+        let (key, applied) = row(&receipt(ReceiptEnd::Applied), &stamp);
+        assert_eq!((key.table.clone(), applied.kind.clone()), (TABLE_RECEIPT, KIND_RECEIPT));
+        assert!(travels(&applied.kind), "a receipt travels");
     }
 }
