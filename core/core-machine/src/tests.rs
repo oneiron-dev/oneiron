@@ -144,6 +144,15 @@ impl World {
         self.seen(act);
         Ok(())
     }
+    /// Folds an end with Replica's proof handed in that `full` keeps a full copy at the act's parents.
+    pub(crate) fn fold_with_full_copy(&mut self, act: &SignedAct, full: MachineId) -> Result<(), Refusal> {
+        let ancestry = self.ancestry_with(act);
+        let copies = ProvedFullCopies { at: act.body.parents.iter().copied().collect(), machines: [full].into() };
+        let h = Handed { full_copies: Some(&copies), ..Handed::new(self.rooting, &self.people, &self.grants, &ancestry) };
+        fold_act(&mut self.part, act, &h)?;
+        self.seen(act);
+        Ok(())
+    }
     pub(crate) fn fold_grant(&mut self, act: &SignedAct) -> Result<(), Refusal> {
         let ancestry = self.ancestry_with(act);
         let history = ancestry.ancestors(&act.id());
@@ -207,6 +216,7 @@ fn machine_life_has_no_faults() {
     assert!(MACHINE_LIFE.is_end(MachineState::Removed), "removed, for good");
 }
 
+/// Old-fix property MA1, MA16 (brief 12): admission leaves a request without proof unknown and checks each proof with the live machine key; a machine's own key admits no machine and mints no binding.
 #[test]
 fn ma_1_a_machine_joins_only_on_the_owners_yes() {
     let mut w = World::start_a();
@@ -274,6 +284,7 @@ fn ma_2_removal_is_final_whichever_branch_wins() {
     assert_eq!(word(w.fold(&paired, PLAIN)), words::REMOVED);
 }
 
+/// Old-fix property MA5 (brief 12): answers that conflict leave no role until a later answer saw both, whatever the revision.
 #[test]
 fn ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both() {
     let mut w = World::start_a();
@@ -319,6 +330,7 @@ fn ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both()
     assert_eq!(word(fold_act(&mut p, &low, &h)), words::REVISION_NOT_HIGHER);
 }
 
+/// Old-fix property MA2 (brief 12): the joiner gains no root and no power from the pin.
 #[test]
 fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
     let mut w = World::start_a();
@@ -392,6 +404,7 @@ fn ma_5_a_pairing_link_works_once_on_the_machine_that_showed_it() {
     assert_eq!(word(w.fold(&b, PLAIN)), words::LINK_USED);
 }
 
+/// Old-fix property MA6 (brief 12): a machine gains no authority from a role until the Owner answers whose machine it is.
 #[test]
 fn a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answer_over_an_owner() {
     let mut w = World::start_a();
@@ -421,6 +434,7 @@ fn a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answ
     assert_eq!(w.part.state(&tablet), MachineState::Paired);
 }
 
+/// Old-fix property MA12 (brief 12): a hosted root starts its own machine and vouches for no Owner's machine.
 #[test]
 fn the_first_machine_is_signed_by_the_root_and_our_hosts_key_answers_only_for_a_hosted_machine() {
     let mut ks = Keystore::in_memory();
@@ -554,6 +568,7 @@ fn the_two_keys_are_settings_at_a_machine() {
     assert_eq!(read(w.home, &KEY_HOME_PICK, &w), Value::Bool(false), "no pick yet");
 }
 
+/// Old-fix property MA8 (brief 12): a removed, held or conflicted machine is not picked.
 #[test]
 fn the_home_pick_needs_a_class_and_the_later_of_two_picks_stands() {
     let mut w = World::start_a();
@@ -579,7 +594,7 @@ fn the_home_pick_needs_a_class_and_the_later_of_two_picks_stands() {
     assert_eq!(w.part.home(), Some(laptop));
     // A removed pick is no home machine.
     let rm = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
-    w.fold(&rm, PLAIN).unwrap();
+    w.fold_with_full_copy(&rm, w.home).unwrap();
     assert_eq!(w.part.home(), None);
     assert!(!home_candidate(&w.part, &w.grants, Moment(1)).unwrap().trusted);
 }
@@ -671,6 +686,7 @@ fn a_machine_stands_for_an_act_only_when_its_pairing_is_among_the_acts_ancestors
     assert_eq!(w.part.standing_acts(&laptop), (Some(paired), None));
 }
 
+/// Old-fix property MA2 (brief 12): the pairing carries the binding and the pin to the joiner.
 #[test]
 fn the_joining_machine_checks_the_pairing_act_against_what_it_answered() {
     let mut w = World::start_a();

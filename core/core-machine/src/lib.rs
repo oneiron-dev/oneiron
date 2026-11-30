@@ -52,6 +52,8 @@ mod tests_one_name_and_ends;
 mod tests_second_pass;
 #[cfg(test)]
 mod tests_second_run;
+#[cfg(test)]
+mod tests_third_run;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
@@ -61,7 +63,7 @@ pub use pairing::{
     ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
     PairingLinkId, Redeemed, TemporaryUse, receiving_key_draft,
 };
-pub use removal::{grants_ended_by_removal, job_end_drafts, removal_leaves_a_full_copy, removal_plan};
+pub use removal::{ProvedFullCopies, grants_ended_by_removal, job_end_drafts, removal_leaves_a_full_copy, removal_plan};
 pub use signature::{check_statement, sign_statement};
 pub use settings::{
     HomeCandidate, KEY_HOME_PICK, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel,
@@ -506,6 +508,14 @@ impl MachinePart {
     /// gives only the pick.
     pub fn first_machine(&self) -> Option<MachineId> {
         self.facts.iter().find(|(_, f)| f.admission == Admission::FirstMachine).map(|(m, _)| *m)
+    }
+
+    /// The ONE effective-home verdict (card T26: "at first the machine that made the vault", until
+    /// the Owner picks another): the pick that is in; with none, the machine that made the vault
+    /// while it is in; with no root, the one machine. [`MachinePart::home`] gives only the pick (its
+    /// readers take "none" as "this machine"); the guards before a loss read this one.
+    pub fn effective_home(&self) -> Option<MachineId> {
+        self.home().or_else(|| self.first_machine().filter(|m| self.is_in(m)))
     }
 
     /// The pick of the home machine, with the act that made it, whether or not that machine is still in.

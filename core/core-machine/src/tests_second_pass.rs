@@ -162,6 +162,7 @@ fn machine_14_a_machines_level_is_the_owners_choice_and_full_copy_reads_as_full_
 
 // --- Item 3 ------------------------------------------------------------------------------------
 
+/// Old-fix property MA6 (brief 12): no role until the Owner answers whose machine it is.
 #[test]
 fn a_machine_paired_with_no_answer_is_answered_later_by_the_owner() {
     let mut w = World::start_a();

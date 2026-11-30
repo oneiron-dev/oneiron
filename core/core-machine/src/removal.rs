@@ -18,8 +18,8 @@ use core_decls::grant::{Holder, HolderKind};
 use core_grant::{GrantId, GrantPart, GrantState};
 use core_people::ActDraft;
 use core_base::register::Refusal;
-use core_rows::scope::Moment;
-use core_setting::SettingPart;
+use core_vault::ActId;
+use std::collections::BTreeSet;
 
 /// The standing Grants whose holder is a machine that was removed: ended by the removal, though
 /// Grant's part still lists them as standing until take-backs count. Every reader of a machine's
@@ -91,27 +91,36 @@ pub fn job_end_drafts(
     Ok(out)
 }
 
-/// True when `machine` keeps everything as far as Machine knows: it is the picked home, or with no
-/// pick that is in the machine that made the vault (card T26: "at first the machine that made the
-/// vault"), or its level in force is the full copy. Whether such a copy is proved full is
-/// Replica's (RP-8).
-fn keeps_everything(part: &MachinePart, grants: &GrantPart, machine: &MachineId, now: Moment) -> bool {
-    let home = part.home_pick().map(|(home, _)| home).filter(|home| part.is_in(home)).or_else(|| part.first_machine());
-    (home == Some(*machine) && part.is_in(machine)) || part.level_in_force(machine, grants, now) == Some(crate::ResidenceLevel::FullCopy)
+/// Replica's proof, handed in (RP-8, card T26): the machines whose copy Replica proved full
+/// (`Fullness::ProvedFull`, or full as of a compare with the home signed by both), judged at the
+/// parents `at`. A residence level is not fullness: Machine reads no level as a copy. The default
+/// hands in nothing, and then no machine counts as a surviving full copy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvedFullCopies {
+    /// The parents the proof was judged at: a removal's parents, or the heads a local removal is signed on.
+    pub at: BTreeSet<ActId>,
+    /// The machines Replica proved full at `at`.
+    pub machines: BTreeSet<MachineId>,
 }
 
-/// The guard before a removal that can end with data that has no other copy: removing a machine
-/// that keeps everything while no other machine that is in does. Refused with
-/// `machine.last_full_copy` unless the risky Setting `machine.remove_last_full_copy` is on
-/// ([`crate::settings::allows_removing_last_full_copy`]). The Gate asks it before it signs the
-/// drafts of [`removal_plan`] or of `pairing::removal_drafts`.
-pub fn removal_leaves_a_full_copy(part: &MachinePart, grants: &GrantPart, setting: &SettingPart, machine: &MachineId, now: Moment) -> Result<(), Refusal> {
-    let another = || part.everyone_in().iter().any(|m| m != machine && keeps_everything(part, grants, m, now));
-    if !keeps_everything(part, grants, machine, now) || another() || crate::settings::allows_removing_last_full_copy(setting) {
+/// The ONE guard before a removal that can end with data that has no other copy, for the local
+/// removal (the Gate asks it with the heads it signs the drafts of [`removal_plan`] or
+/// [`job_end_drafts`] on) and for a signed removal that arrives (the fold asks it with the act's
+/// parents and the values of [`crate::Handed`]): removing the home
+/// ([`MachinePart::effective_home`]) or a machine Replica proved full, while no other machine that
+/// is in is proved full at those parents, is refused with `machine.last_full_copy`, unless the
+/// vault's risky Setting `machine.remove_last_full_copy` is on (`allowed`: Setting's value at those
+/// parents, [`crate::settings::allows_removing_last_full_copy`]). A proof judged at other parents
+/// counts for nothing.
+pub fn removal_leaves_a_full_copy(part: &MachinePart, copies: &ProvedFullCopies, parents: &[ActId], allowed: bool, machine: &MachineId) -> Result<(), Refusal> {
+    let keeps = part.is_in(machine) && (part.effective_home() == Some(*machine) || copies.machines.contains(machine));
+    let judged_here = copies.at == parents.iter().copied().collect::<BTreeSet<_>>();
+    let another = judged_here && copies.machines.iter().any(|m| m != machine && part.is_in(m));
+    if !keeps || another || allowed {
         return Ok(());
     }
     Err(Refusal::new(
         words::LAST_FULL_COPY,
-        "no other machine that is in keeps everything: give another machine the full copy first, or switch on the Setting machine.remove_last_full_copy",
+        "no other machine that is in is proved to keep everything: give another machine the full copy and let Replica prove it, or switch on the Setting machine.remove_last_full_copy",
     ))
 }

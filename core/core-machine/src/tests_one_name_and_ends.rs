@@ -40,6 +40,7 @@ fn fold_again(w: &World, held: &[(MachineId, &SignedAct)], more: &[&SignedAct]) 
     (part, refused)
 }
 
+/// Old-fix property MA7 (brief 12): a machine is this installation's own only by its key.
 #[test]
 fn a_vault_used_before_its_rooting_keeps_one_machine_name() {
     let w = World::start_a();
@@ -188,6 +189,7 @@ fn the_picked_home_keeps_everything_until_the_home_is_moved() {
     assert_eq!(word(residence_draft(&w.part, &setting, &w.grants, laptop, ResidenceLevel::Shallow, Moment(1))), words::HOME_KEEPS_EVERYTHING);
 }
 
+/// Old-fix property MA1, MA17 (brief 12): each proof is checked with the live machine key, and standing is read from the fold afresh at each call.
 #[test]
 fn a_machines_statement_is_signed_and_checked_through_one_key_path() {
     let mut w = World::start_a();
@@ -227,6 +229,7 @@ fn a_machine_states_its_receiving_key_itself_and_it_is_never_replaced() {
     assert_eq!(w.part.receiving_key(&laptop), None);
 }
 
+/// Old-fix property MA4 (brief 12): its half that still holds: a fresh proof over this redemption.
 #[test]
 fn a_pairing_proof_holds_for_one_redemption_only() {
     let mut w = World::start_a();
@@ -286,6 +289,7 @@ fn every_order_of_a_small_log_gives_one_part_once_its_ends_are_held() {
     assert_eq!(parts[0].state(&laptop), MachineState::Removed);
 }
 
+/// Old-fix property MA12 (brief 12): a hosted root cannot demote or remove an Owner's machine.
 #[test]
 fn our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for() {
     let mut ks = core_secret::Keystore::in_memory();

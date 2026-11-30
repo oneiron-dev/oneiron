@@ -13,7 +13,6 @@ use core_decls::setting::{SetBy, Value};
 use core_grant::Reach;
 use core_people::ActDraft;
 use core_rows::act::FoldRule;
-use core_rows::scope::Moment;
 use core_rows::store::{RowKey, View};
 use core_setting::{ActProofs, Actor, Doubt, KeyTable, SettingAct, SettingActPayload, SettingPart, SettingPlace, SlotWrite};
 use core_vault::Ancestry;
@@ -86,34 +85,38 @@ fn the_home_pick_and_the_removal_of_the_last_full_copy_start_risky_and_the_level
     assert_eq!(setting_keys().len(), 3);
 }
 
-/// The guard before a loss that cannot be undone, and the Setting that lets it through: the
-/// machine that keeps everything is not removed while no other machine that is in does, unless
-/// the vault's risky Setting says so.
+/// The guard before a loss that cannot be undone, and the Setting that lets it through: the home
+/// is not removed while no other machine that is in is PROVED full by Replica at the same parents,
+/// unless the vault's risky Setting says so. A residence level is not fullness: a second machine
+/// whose record says full copy, with no proof handed in, does not count.
 #[test]
 fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting_on() {
     let mut w = World::start_a();
     let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
     let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
     w.fold_grant(&signed[1]).unwrap();
-    let mut setting = SettingPart::default();
-    let guard = |w: &World, setting: &SettingPart, m: &MachineId| removal_leaves_a_full_copy(&w.part, &w.grants, setting, m, Moment(1));
-    // With no pick, the machine that made the vault is the one that keeps everything.
-    assert_eq!(w.part.first_machine(), Some(w.home));
-    assert_eq!(word(guard(&w, &setting, &w.home)), words::LAST_FULL_COPY);
-    let pick = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: w.home }));
-    w.fold(&pick, PLAIN).unwrap();
-    // A machine that does not keep everything is removed freely; the picked home is not.
-    guard(&w, &setting, &laptop).unwrap();
-    assert_eq!(word(guard(&w, &setting, &w.home)), words::LAST_FULL_COPY);
+    let heads = vec![w.head.unwrap()];
+    let none = ProvedFullCopies::default();
+    let guard = |w: &World, copies: &ProvedFullCopies, allowed: bool, m: &MachineId| removal_leaves_a_full_copy(&w.part, copies, &heads, allowed, m);
+    // With no pick, the machine that made the vault is the home, and nothing is handed in.
+    assert_eq!(w.part.effective_home(), Some(w.home));
+    assert_eq!(word(guard(&w, &none, false, &w.home)), words::LAST_FULL_COPY);
+    // A machine that is not the home and not proved full is removed freely.
+    guard(&w, &none, false, &laptop).unwrap();
 
-    // The way through that loses nothing: another machine that is in keeps everything.
-    let mut with_second = w.part.clone();
+    // A level is not fullness: the laptop's record says full copy, and nothing is proved.
     let mut record = w.part.record(&laptop).unwrap().clone();
     record.residence = ResidenceLevel::FullCopy.residence();
-    with_second.admit(record);
-    removal_leaves_a_full_copy(&with_second, &w.grants, &setting, &w.home, Moment(1)).unwrap();
+    w.part.admit(record);
+    assert_eq!(word(guard(&w, &none, false, &w.home)), words::LAST_FULL_COPY);
+    // Replica's proof judged at other parents counts for nothing; at these parents it lets the removal through.
+    let elsewhere = ProvedFullCopies { at: [signed[0].id()].into(), machines: [laptop].into() };
+    assert_eq!(word(guard(&w, &elsewhere, false, &w.home)), words::LAST_FULL_COPY);
+    let proved = ProvedFullCopies { at: heads.iter().copied().collect(), machines: [laptop].into() };
+    guard(&w, &proved, false, &w.home).unwrap();
 
     // The way through that may lose: the Owner switches the vault's risky Setting on.
+    let mut setting = SettingPart::default();
     assert!(!allows_removing_last_full_copy(&setting));
     let keys = KeyTable::build(setting_keys().into_iter().map(|k| (core_base::register::Name::new("machine"), k))).unwrap();
     let write = SlotWrite::set(KEY_REMOVE_LAST_FULL_COPY, SettingPlace::Vault, &Value::Bool(true), Vec::new());
@@ -121,7 +124,31 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     let by_owner = ActProofs { decider: Some(Actor::Person(w.owner.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };
     core_setting::fold_act(&mut setting, &SettingAct { id: on.id().0, kind: &on.body.kind, payload: &on.body.payload }, &by_owner, &keys).unwrap();
     assert!(allows_removing_last_full_copy(&setting));
-    guard(&w, &setting, &w.home).unwrap();
+    guard(&w, &none, allows_removing_last_full_copy(&setting), &w.home).unwrap();
+}
+
+/// The same guard holds for a signed removal that arrives: an Owner's removal of the home folds only
+/// with Replica's proof of another full copy at the act's parents, or with the risky Setting on, as
+/// handed in; with nothing handed it is refused and the part is unchanged.
+#[test]
+fn a_signed_removal_of_the_last_full_copy_that_arrives_is_refused_without_replicas_proof() {
+    let mut w = World::start_a();
+    let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
+    let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let end = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_REMOVED, &Removal { machine: w.home, reason: RemovalReason::ByOwner }));
+    let ancestry = w.ancestry_with(&end);
+    let before = w.part.clone();
+    assert_eq!(word(w.fold(&end, PLAIN)), words::LAST_FULL_COPY);
+    assert_eq!(w.part, before);
+    let proved = ProvedFullCopies { at: end.body.parents.iter().copied().collect(), machines: [laptop].into() };
+    let handed = Handed { full_copies: Some(&proved), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    let mut with_proof = w.part.clone();
+    fold_act(&mut with_proof, &end, &handed).unwrap();
+    assert_eq!(with_proof.state(&w.home), MachineState::Removed);
+    let switched_on = Handed { last_copy_allowed: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    fold_act(&mut w.part, &end, &switched_on).unwrap();
+    assert_eq!(w.part.state(&w.home), MachineState::Removed);
 }
 
 /// The rows' readers check the kind they read: a row of another kind is an error, whatever its body.
@@ -152,9 +179,9 @@ fn ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phon
     assert_eq!(w.part.device_class(&w.home), Some(DeviceClass::Computer), "omitted: a computer");
     let link = w.show(1, Reach::Vault, None, None);
     let key = w.ks.generate();
-    let mut reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
-    assert_eq!(reply.device, DeviceClass::Computer);
-    reply.device = DeviceClass::Phone;
+    assert_eq!(answer_pin(&w.ks, &key, &link.offer()).unwrap().device, DeviceClass::Computer);
+    // The host says phone inside its signed answer (the class is in the proof of possession).
+    let reply = answer_pin_as(&w.ks, &key, &link.offer(), DeviceClass::Phone).unwrap();
     let redeemed = redeem(&w.store.snapshot(), w.home, &reply).unwrap();
     let owner_key = w.owner_key.clone();
     let paired = w.sign_next(&owner_key, redeemed.acts[0].clone());
@@ -218,7 +245,7 @@ fn ma8_the_home_is_picked_by_an_owner_among_machines_in_and_answered_and_our_hos
     w.fold(&p, PLAIN).unwrap();
     assert_eq!(w.part.home(), Some(laptop));
     let end = w.sign_next(&owner_key, ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
-    w.fold(&end, PLAIN).unwrap();
+    w.fold_with_full_copy(&end, w.home).unwrap();
     assert_eq!(w.part.home(), None, "a removed machine is no home");
     let p = w.sign_next(&owner_key, pick(laptop));
     assert_eq!(word(w.fold(&p, PLAIN)), words::REMOVED);

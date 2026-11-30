@@ -94,6 +94,7 @@ mod tests {
     /// Every history of four answers: each written after any set of the earlier ones (closed, as
     /// ancestors are), each saying one of two things, with revisions that only obey "higher than
     /// every answer it saw". MA5 of the old engine's fixes, held in full for this size.
+    /// Old-fix property MA5, MA10 (brief 12): no role until a later answer saw both; what an answer acknowledges is every answer among its ancestors.
     #[test]
     fn answers_made_apart_that_say_otherwise_leave_no_role_until_one_saw_both_whatever_their_revisions() {
         let classes = [MachineClass::Work, MachineClass::Yours];

@@ -177,9 +177,11 @@ pub fn pin_print(pin: &PairingPin) -> Id {
     Id::of(PURPOSE_PIN_PRINT, &[&postcard::to_allocvec(pin).expect("a pin encodes")])
 }
 
-/// The statement a joining machine signs.
-pub fn pairing_message(link: &PairingLinkId, challenge: &[u8; 32], pin_print: &Id, key: &PublicKey) -> Vec<u8> {
-    postcard::to_allocvec(&("machine.paired", link, challenge, pin_print, key)).expect("a pairing statement encodes")
+/// The statement a joining machine signs: the link, the challenge, the pin's fingerprint, its key,
+/// and the device class its host declares, so no one between the host and the Owner's signature
+/// changes what the machine said it is.
+pub fn pairing_message(link: &PairingLinkId, challenge: &[u8; 32], pin_print: &Id, key: &PublicKey, device: DeviceClass) -> Vec<u8> {
+    postcard::to_allocvec(&("machine.paired", link, challenge, pin_print, key, device)).expect("a pairing statement encodes")
 }
 
 /// The statement the rooting commit's machine signs: its own identity for this vault.
@@ -224,12 +226,17 @@ pub fn show_link(
     Ok((link, batch))
 }
 
-/// The joining machine's side: it signs the offer with its own key.
+/// The joining machine's side: it signs the offer with its own key, as a computer.
 pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPin) -> Option<PairingAnswer> {
+    answer_pin_as(keystore, key, offer, DeviceClass::Computer)
+}
+
+/// The same answer for a host that declares its device class: the class is inside the signed statement.
+pub fn answer_pin_as(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPin, device: DeviceClass) -> Option<PairingAnswer> {
     let public = keystore.public(key)?;
-    let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public);
+    let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public, device);
     let (_, possession) = crate::signature::sign_statement(keystore, key, PURPOSE_PAIRING_POSSESSION, &message)?;
-    Some(PairingAnswer { link: offer.link, key: public, possession, device: DeviceClass::Computer })
+    Some(PairingAnswer { link: offer.link, key: public, possession, device })
 }
 
 /// On the machine that showed the link: checks the joining machine's answer and gives the batch and
@@ -245,9 +252,9 @@ pub fn redeem(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer) 
         return Err(Refusal::new(words::LINK_NOT_HERE, "a pairing link is admitted only by the machine that showed it"));
     }
     let offer = link.offer();
-    let message = pairing_message(&link.id, &link.challenge, &offer.print(), &answer.key);
+    let message = pairing_message(&link.id, &link.challenge, &offer.print(), &answer.key, answer.device);
     if !core_secret::verify(&answer.key, PURPOSE_PAIRING_POSSESSION, &message, &answer.possession) {
-        return Err(Refusal::new(words::BAD_POSSESSION, "the joining machine did not prove its key over this link's challenge and pin"));
+        return Err(Refusal::new(words::BAD_POSSESSION, "the joining machine did not prove its key over this link's challenge, pin and device class"));
     }
     let machine = MachineId::of_key(&answer.key);
     let batch = Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key);

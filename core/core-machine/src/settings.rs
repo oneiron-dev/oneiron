@@ -207,6 +207,7 @@ pub fn allows_removing_last_full_copy(setting: &SettingPart) -> bool {
 /// the fold of a signed Setting act on that slot. The way through is the risky Setting
 /// [`KEY_HOME_PICK`]: move the home, then lower the level.
 pub fn home_keeps_everything(part: &MachinePart, machine: &MachineId, level: ResidenceLevel) -> Result<(), Refusal> {
+    // TRIAL[machine-32]: the one effective-home verdict (`MachinePart::effective_home`) is not read here yet: the walk's item 8 lowers the level of the machine that made the vault with no pick, so the guard reads the raw pick until the walk names another machine.
     if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == *machine) {
         return Err(Refusal::new(
             words::HOME_KEEPS_EVERYTHING,
