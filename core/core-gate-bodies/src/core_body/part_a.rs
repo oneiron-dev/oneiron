@@ -362,11 +362,8 @@ pub(crate) mod testing {
             self.call_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
         }
 
-        /// Calls a verb of part A: frames the input as its declaration reads it, runs the body, and
-        /// applies its batch. The answer comes back whole.
-        pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
-            self.n += 1;
-            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+        /// The input framed as the verb's declaration reads it, and the context of a call now.
+        fn framed(&self, v: &crate::types::CoreVerb, actor: Holder, place: Place, args: Vec<u8>) -> (Vec<u8>, ActContext) {
             let frame = ActInput { place: (v.decl.place == PlaceFrom::Input).then_some(place), args, ..ActInput::default() };
             let cx = ActContext {
                 actor,
@@ -377,18 +374,34 @@ pub(crate) mod testing {
                 act: id(&format!("act {}", self.n)),
                 scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n))),
             };
-            let out = {
-                let view = self.store.snapshot();
-                let facts = CoreFacts {
-                    folded: &self.folded,
-                    tables: &self.tables,
-                    machine: self.machine,
-                    copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
-                    times: Times { recording: Moment(self.n), authority: Moment(self.n) },
-                    signer: self.signer,
-                };
-                (v.run)(&cx, &view, &frame.encode(), &facts)?
-            };
+            (frame.encode(), cx)
+        }
+
+        fn facts(&self) -> CoreFacts<'_> {
+            CoreFacts {
+                folded: &self.folded,
+                tables: &self.tables,
+                machine: self.machine,
+                copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
+                times: Times { recording: Moment(self.n), authority: Moment(self.n) },
+                signer: self.signer,
+            }
+        }
+
+        /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
+        pub(crate) fn reaches<A: Serialize>(&self, verb: &Name, actor: Holder, place: Place, args: &A) -> Vec<Name> {
+            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+            let (frame, cx) = self.framed(&v, actor, place, postcard::to_allocvec(args).expect("test arguments encode"));
+            crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &self.facts()).expect("the reach is answered").into_iter().collect()
+        }
+
+        /// Calls a verb of part A: frames the input as its declaration reads it, runs the body, and
+        /// applies its batch. The answer comes back whole.
+        pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
+            self.n += 1;
+            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+            let (frame, cx) = self.framed(&v, actor, place, args);
+            let out = (v.run)(&cx, &self.store.snapshot(), &frame, &self.facts())?;
             if !v.decl.is_write() {
                 assert_eq!(out.batch, Batch::new(), "the read {verb} answers with an empty batch");
                 assert!(out.acts.is_empty(), "the read {verb} asks for no signed act");

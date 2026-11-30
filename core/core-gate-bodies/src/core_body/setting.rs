@@ -463,6 +463,23 @@ mod tests {
         assert!(answer.acts.is_empty() && !answer.batch.is_empty());
     }
 
+    /// Card T15: a set or a clear answers what THIS change reaches. Only the loosening of a risky
+    /// key is "a security control switched off"; its tightening, and any change of a normal key, reach nothing.
+    #[test]
+    fn a_change_of_a_setting_reaches_the_guard_only_when_it_loosens_a_risky_key() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let to = |n: i64| SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(n) };
+        assert!(b.reaches(&SET, owner, world(), &to(40)).is_empty(), "a normal key's loosening");
+        b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap();
+        assert_eq!(b.reaches(&SET, owner, world(), &to(40)), vec![core_checkin::effects::SECURITY_CONTROL_OFF], "a risky key's loosening");
+        assert!(b.reaches(&SET, owner, world(), &to(4)).is_empty(), "a risky key's tightening");
+        b.call(&SET, owner, world(), &to(4)).unwrap();
+        let back = Slot { key: KEY_CAP, place: SettingPlace::Vault };
+        assert_eq!(b.reaches(&CLEAR, owner, world(), &back), vec![core_checkin::effects::SECURITY_CONTROL_OFF], "a clear back to the looser default");
+    }
+
     /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that
     /// Grant's row as the judgement saw them, so a mark moved or a Grant taken back before the commit lands refuses it.
     #[test]
