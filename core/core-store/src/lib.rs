@@ -46,11 +46,17 @@
 //!   a blob from a raw snapshot ([`Store::blob_at`]); what may still hold erased bytes on this
 //!   machine ([`Store::old_carriers`]) and what the Store removes of it ([`WriteHandle::scrub`]).
 //!
+//! - core wave: one boundary for the store's files ([`StoreFiles`], [`FolderFiles`]; a files value
+//!   serves one open), with the step adapter a proof hands in ([`StepFiles`], [`StopAfter`]); the
+//!   held writer ([`WriteHandle::apply_judged`]); and the constraints of the store as three risky
+//!   Settings ([`setting_keys`]), relaxed only by the value the Gate hands in ([`Relaxed`]).
+//!
 //! Left out: an entity's text document with stamped edits (DESIGN.md 3.12); see `NOTES.md`.
 
 #![deny(unsafe_code)]
 
 mod carriers;
+mod constraints;
 mod door;
 mod engine;
 mod files;
@@ -60,6 +66,7 @@ mod lmdb;
 mod life;
 mod overlay;
 mod state;
+mod step_files;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -68,8 +75,15 @@ mod tests_second_pass;
 mod tests_third_pass;
 #[cfg(test)]
 mod tests_fourth_pass;
+#[cfg(test)]
+mod tests_files_boundary;
+#[cfg(test)]
+mod tests_fifth_pass;
+#[cfg(test)]
+mod tests_constraints;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
+pub use constraints::{KEY_REFUSE_A_SECOND_WRITER, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
 pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FolderFiles, StoreFiles};
 pub use door::{Compacted, FeedPage, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};
@@ -79,6 +93,7 @@ pub use life::{
 };
 pub use overlay::{Overlay, SavedStretch};
 pub use state::{Cursor, FeedItem};
+pub use step_files::{StepFiles, StopAfter};
 
 // The Store's plain values live in `core-rows` (one definition); named here for the crates that hold the engine.
 pub use core_rows::store::*;

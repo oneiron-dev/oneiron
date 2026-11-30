@@ -7,6 +7,7 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::state::{Cursor, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
+use crate::constraints::Relaxed;
 use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, WholeView, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
@@ -59,6 +60,8 @@ pub struct WriteHandle {
     /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
     /// every proof of a commit then carries a tag only this handle can make.
     witness: Option<CommitWitnessKey>,
+    /// The constraints of the store the Gate found relaxed (none, until it hands some in).
+    relaxed: Relaxed,
 }
 
 /// Which rows a [`Snapshot`] shows (ST-7).
@@ -205,7 +208,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -238,10 +241,25 @@ impl Store {
     /// step, and an `Err` from a call that writes stops the store until it is opened again: a
     /// proof stops a commit or a compaction after any call by handing in a value that refuses it.
     pub fn open_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_on_relaxed(files, key, format_stamp, Relaxed::default())
+    }
+
+    /// [`Store::open_on`] with the Gate's word on the constraints of the store (it reads the three
+    /// risky Settings of [`crate::setting_keys`]; the Store reads none). With
+    /// [`Relaxed::second_writer`] the store opens beside the writer that holds the lock, and holds
+    /// none itself. The handle starts with `relaxed` ([`WriteHandle::relax`] changes it).
+    pub fn open_on_relaxed(
+        files: Arc<dyn StoreFiles>,
+        key: impl Into<Arc<FileKey>>,
+        format_stamp: &str,
+        relaxed: Relaxed,
+    ) -> Result<(Store, WriteHandle), Refusal> {
         // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp)?;
-        Store::from_opened(Box::new(engine), opened)
+        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp, relaxed.second_writer)?;
+        let (store, mut w) = Store::from_opened(Box::new(engine), opened)?;
+        w.relaxed = relaxed;
+        Ok((store, w))
     }
 
     /// Opens the store kept in `folder` with the second engine, LMDB (the feature `lmdb`), with
@@ -382,8 +400,7 @@ impl Store {
                 out.push(Carrier::Image { generation: facts.image_generation });
             }
         }
-        // LMDB counts its two meta pages beside the free ones: a file with no more than those holds no free page.
-        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 2 * LMDB_META_PAGE_BYTES) {
+        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 0) {
             out.push(Carrier::FreePages { bytes });
         }
         let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
@@ -396,9 +413,6 @@ impl Store {
         Ok(out)
     }
 }
-
-/// The size of one of LMDB's two meta pages (its page size on the machines this runs on).
-const LMDB_META_PAGE_BYTES: u64 = 4096;
 
 impl WriteHandle {
     /// Applies a change whole, or not at all (ST-2). Refused with [`words::STALE`] when an
@@ -421,6 +435,7 @@ impl WriteHandle {
     /// The time the writer is held is from the read of the newest moment here to the publication
     /// in `commit` (ST29); the meter of the hold hangs on this function.
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
+        let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
         self.apply(change)
     }
@@ -429,11 +444,15 @@ impl WriteHandle {
     /// [`WriteHandle::apply_proved`] (cards T20 and T27): a move of custody prepares before this
     /// call and finishes after it, against the proof, with the writer free.
     pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
+        let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
         self.apply_proved(change)
     }
 
+    /// The judged door is one call from here: its caller holds the call's guard, so a judgement
+    /// that refuses ends the call for the store's files too, and a stopped store judges nothing.
     fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
+        self.inner.engine.seam().alive()?;
         let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
         judge(&newest)
     }
@@ -463,6 +482,18 @@ impl WriteHandle {
         self.witness = Some(key);
     }
 
+    /// Takes the Gate's word on the constraints of the store, for every change from here on: the
+    /// Gate reads the three risky Settings ([`crate::setting_keys`]) and calls this when one
+    /// changes. A relaxed constraint lets the write through that it would refuse.
+    pub fn relax(&mut self, relaxed: Relaxed) {
+        self.relaxed = relaxed;
+    }
+
+    /// The constraints this handle holds relaxed (for the Gate's taint line: [`Relaxed::keys`]).
+    pub fn relaxed(&self) -> Relaxed {
+        self.relaxed
+    }
+
     /// The store named by the witness key this handle holds, if it holds one.
     pub fn witnessed_store(&self) -> Option<Id> {
         self.witness.as_ref().map(CommitWitnessKey::store)
@@ -474,7 +505,7 @@ impl WriteHandle {
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
         let current = hold(&inner.state).clone();
-        let built = match current.build(&change, &|h| inner.engine.has_blob(h)) {
+        let built = match current.build(&change, &|h| inner.engine.has_blob(h), self.relaxed) {
             Ok(built) => built,
             Err(refusal) => {
                 CHANGE_LIFE.go(ChangeState::Staged, ChangeMove::ApplyAChange, ChangeState::Nothing)?;
@@ -485,7 +516,7 @@ impl WriteHandle {
         inner.engine.seam().reached(CommitStep::Checked)?;
         let seq = built.next.seq;
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
-        self.commit(&Record::Commit { seq, ops: change.ops }, built.next)?;
+        self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
         for hash in &built.freed {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);

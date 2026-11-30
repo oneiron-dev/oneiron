@@ -20,7 +20,7 @@
 //! (LMDB keeps the freed pages for reuse).
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, StoreFiles, check_format_stamp, check_stamp_text, io};
+use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
@@ -55,6 +55,18 @@ fn stopped() -> Refusal {
     Refusal::new(words::STOPPED, "the LMDB file was not opened again after its copy; open the store again")
 }
 
+/// The refusal of a second writer by this engine. It has no open beside another writer (its map
+/// is sound only under its own lock), so its refusal does not name the Setting that lets a second
+/// writer of the journal engine through.
+fn second_writer(refusal: Refusal) -> Refusal {
+    if refusal.word != words::WRITER_LOCKED {
+        return refusal;
+    }
+    let why = "the writer lock of this store is held, by another process or another open store; \
+               the LMDB engine does not open beside another writer";
+    Refusal::new(words::WRITER_LOCKED, why)
+}
+
 fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
@@ -65,11 +77,13 @@ fn damaged(why: impl Into<String>) -> Refusal {
 pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
     let mut options = EnvOpenOptions::new();
     options.map_size(MAP_SIZE).max_dbs(2);
-    // SAFETY: heed's condition is that no one changes the map's file under it. The writer lock
-    // of the folder is held for the whole life of this environment (the engine closes the
-    // environment, `OwnedEnv`, before the lock goes), so no other open store maps it to write;
-    // LMDB's own lock file orders its readers; and heed gives a second open of one path in this
-    // process the same environment.
+    // SAFETY: heed's condition is that no one changes the map's file under it. The engine takes
+    // the OS lock of this very folder itself (`LmdbEngine::map_lock`, a `WriterLock` on
+    // `oneiron.lmdb/`) before this call and holds it for the whole life of the environment (it
+    // closes the environment, `OwnedEnv`, before the lock goes), whatever lock the store's files
+    // handed in; so no other open store maps the file to write or replaces it by a copy. The
+    // folder of a copy (`COPY_FOLDER`) lies inside that folder, under the same lock. LMDB's own
+    // lock file orders its readers.
     unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))
 }
 
@@ -105,9 +119,34 @@ pub(crate) struct LmdbFile {
     meta: Database<Bytes, Bytes>,
 }
 
-/// The copy of the environment's file that a copy with compaction writes before it takes the
-/// file's place; one left by a stop is removed at open.
-const COPY_FILE: &str = "data.mdb.copy";
+/// The folder, inside the LMDB folder and so under the Store's own lock on it, where the copy
+/// without free pages is written before its file takes the place of the old one; one left by a
+/// stop is removed at open.
+const COPY_FOLDER: &str = "copy";
+
+/// Writes every record, the head and the image of `from` into a new environment in the folder
+/// `to`, in one durable transaction: a file written once holds no free page. It runs on the
+/// caller's thread. LMDB's own copy with compaction starts a writer thread of its own, and
+/// nothing below the host starts one (the third rule of the architecture).
+fn copy_without_free_pages(from: &LmdbFile, to: &Path) -> Result<(), Refusal> {
+    fs::create_dir_all(to).map_err(|e| io("make the folder of the LMDB copy", e))?;
+    let env = open_env(to)?;
+    let copied = (|| {
+        let reading = from.env.read_txn().map_err(|e| lmdb("read the LMDB file to copy it", e))?;
+        let mut txn = env.write_txn().map_err(|e| lmdb("begin the LMDB copy", e))?;
+        for (name, tree) in [("records", &from.records), ("meta", &from.meta)] {
+            let new: Database<Bytes, Bytes> =
+                env.create_database(&mut txn, Some(name)).map_err(|e| lmdb("make a tree of the LMDB copy", e))?;
+            for item in tree.iter(&reading).map_err(|e| lmdb("read the LMDB file to copy it", e))? {
+                let (key, value) = item.map_err(|e| lmdb("read the LMDB file to copy it", e))?;
+                new.put(&mut txn, key, value).map_err(|e| lmdb("write the LMDB copy", e))?;
+            }
+        }
+        txn.commit().map_err(|e| lmdb("commit the LMDB copy", e))
+    })();
+    env.prepare_for_closing().wait();
+    copied
+}
 
 /// Opens the environment of `env_path` again with its two trees (after a copy with compaction).
 fn reopen(env_path: &Path) -> Result<LmdbFile, Refusal> {
@@ -130,6 +169,11 @@ pub(crate) struct LmdbEngine {
     log_bytes: AtomicU64,
     blobs: BlobFiles,
     seam: Seam,
+    /// The Store's own OS lock on the LMDB folder: the memory map is sound only under exclusive
+    /// access, so the engine does not take that from the files value (whose lock may exclude
+    /// nobody). Dropped after `file`.
+    _map_lock: WriterLock,
+    /// The lock of the store's files (the stamp and the large bytes go through them).
     _lock: Box<dyn Send + Sync>,
 }
 
@@ -144,12 +188,14 @@ impl LmdbEngine {
             .to_path_buf();
         let folder = folder.as_path();
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
-        let lock = files.lock_writer()?;
+        let lock = files.lock_writer().map_err(second_writer)?;
         let env_path = folder.join(LMDB_FOLDER);
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
-        let _ = fs::remove_file(env_path.join(COPY_FILE));
+        // Before anything maps or replaces the file: the Store's own lock on this folder.
+        let map_lock = WriterLock::take(&env_path).map_err(second_writer)?;
+        let _ = fs::remove_dir_all(env_path.join(COPY_FOLDER));
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
 
@@ -217,6 +263,7 @@ impl LmdbEngine {
             log_bytes: AtomicU64::new(log_bytes),
             blobs,
             seam: Seam::new(Some(files)),
+            _map_lock: map_lock,
             _lock: lock,
         };
         Ok((engine, Opened { image, first_record: head.first_record, records: plain_records }))
@@ -279,33 +326,30 @@ impl Engine for LmdbEngine {
         self.log_bytes.load(Ordering::SeqCst)
     }
 
-    /// Card T11, store-23: the environment copied with compaction (no free page) to a new file,
-    /// flushed, and opened in place of the old one. Until the rename the old file stands and the
-    /// store goes on; from the rename on, a failure stops the store until it is opened again.
+    /// Card T11, store-23: the environment's trees copied to a new file with no free page
+    /// ([`copy_without_free_pages`]), which is opened in place of the old one. Until the rename
+    /// the old file stands and the store goes on; from the rename on, a failure stops the store
+    /// until it is opened again.
     fn copy_compact(&self) -> Result<bool, Refusal> {
         self.seam.alive()?;
         let env_path = self.folder.join(LMDB_FOLDER);
-        let copy = env_path.join(COPY_FILE);
+        let copy = env_path.join(COPY_FOLDER);
         let mut file = hold(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
-        let _ = fs::remove_file(&copy);
-        let written = f
-            .env
-            .copy_to_file(&copy, heed::CompactionOption::Enabled)
-            .map_err(|e| lmdb("copy the LMDB file with compaction", e))
-            .and_then(|w| w.sync_all().map_err(|e| io("flush the copy of the LMDB file", e)));
-        if let Err(refusal) = written {
-            let _ = fs::remove_file(&copy);
+        let _ = fs::remove_dir_all(&copy);
+        if let Err(refusal) = copy_without_free_pages(f, &copy) {
+            let _ = fs::remove_dir_all(&copy);
             return Err(refusal);
         }
         let old = file.take().expect("checked above");
         let closing = old.env.0.clone().prepare_for_closing();
         drop(old);
         closing.wait();
-        let switched = fs::rename(&copy, env_path.join("data.mdb"))
+        let switched = fs::rename(copy.join("data.mdb"), env_path.join("data.mdb"))
             .map_err(|e| io("put the copy of the LMDB file in place", e))
             .and_then(|()| fs::File::open(&env_path).and_then(|d| d.sync_all()).map_err(|e| io("flush the LMDB folder", e)))
             .and_then(|()| reopen(&env_path));
+        let _ = fs::remove_dir_all(&copy);
         match switched {
             Ok(reopened) => {
                 *file = Some(reopened);
@@ -320,7 +364,8 @@ impl Engine for LmdbEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        self.blobs.stage(hash, plain)
+        // As in the journal: a failed write of large bytes stops the store.
+        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {
@@ -348,13 +393,17 @@ impl Engine for LmdbEngine {
     }
 
     fn facts(&self) -> EngineFacts {
-        // The file's length less the pages LMDB's trees use: its free pages (and the two meta
-        // pages), which keep the sealed records and images they held until they are reused.
+        // The file's length less the pages LMDB's trees use and less its two meta pages: its free
+        // pages, which keep the sealed records and images they held until they are reused. Counted
+        // here once, so the list of carriers and the scrub decide on the same number.
         let file = hold(&self.file);
-        let free = match file.as_ref().map(|f| (f.env.real_disk_size(), f.env.non_free_pages_size())) {
-            Some((Ok(file), Ok(used))) => file.saturating_sub(used),
-            _ => 0,
-        };
+        let free = file.as_ref().and_then(|f| {
+            let length = f.env.real_disk_size().ok()?;
+            let used = f.env.non_free_pages_size().ok()?;
+            let page = u64::from(f.records.stat(&f.env.read_txn().ok()?).ok()?.page_size);
+            Some(length.saturating_sub(used).saturating_sub(2 * page))
+        });
+        let free = free.unwrap_or(0);
         EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, free_page_bytes: Some(free) }
     }
 }

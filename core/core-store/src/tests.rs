@@ -4,6 +4,7 @@
 //! the feature `lmdb`. The tests of the second pass are in `tests_second_pass.rs`.
 
 use super::*;
+pub(crate) use crate::step_files::{StepFiles, StopAfter};
 use crate::files::{BLOB_FOLDER, FORMAT_FILE, WRITER_LOCK_FILE};
 use crate::journal::JOURNAL_FILE;
 use core_base::fingerprint::{Id, Purpose};
@@ -76,100 +77,6 @@ impl Disk {
 
 fn open_journal(dir: &Path, fk: Arc<FileKey>, stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
     Store::open_on(Arc::new(StepFiles::new(Some(dir))), fk, stamp)
-}
-
-/// The store's files as this crate's tests hand them in: the folder, and a stop armed after one
-/// named step of the next call that commits or compacts (ST-2's crash points, with no build flag).
-/// Armed after "part written", the write of that step lands half its bytes (a torn write).
-pub(crate) struct StepFiles {
-    folder: Option<FolderFiles>,
-    armed: std::sync::Mutex<Option<StoreStep>>,
-}
-
-impl StepFiles {
-    pub(crate) fn new(dir: Option<&Path>) -> StepFiles {
-        StepFiles { folder: dir.map(FolderFiles::new), armed: std::sync::Mutex::new(None) }
-    }
-    fn armed(&self) -> Option<StoreStep> {
-        *self.armed.lock().unwrap()
-    }
-    fn folder(&self) -> std::io::Result<&FolderFiles> {
-        self.folder.as_ref().ok_or_else(|| std::io::Error::other("a store in memory has no files"))
-    }
-}
-
-impl StoreFiles for StepFiles {
-    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
-        self.folder()?.read(name)
-    }
-    fn exists(&self, name: &str) -> std::io::Result<bool> {
-        self.folder()?.exists(name)
-    }
-    fn list(&self, under: &str) -> std::io::Result<Vec<String>> {
-        self.folder()?.list(under)
-    }
-    fn make_folder(&self, under: &str) -> std::io::Result<()> {
-        self.folder()?.make_folder(under)
-    }
-    fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let torn = self.armed() == Some(StoreStep::Compaction(CompactionStep::ImagePartWritten)) && name.starts_with("oneiron.image.");
-        self.folder()?.write_new(name, if torn { &bytes[..bytes.len() / 2] } else { bytes })
-    }
-    fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let torn = self.armed() == Some(StoreStep::Commit(CommitStep::PartWritten));
-        self.folder()?.append(name, if torn { &bytes[..bytes.len() / 2] } else { bytes })
-    }
-    fn flush(&self, name: &str) -> std::io::Result<()> {
-        self.folder()?.flush(name)
-    }
-    fn cut(&self, name: &str, len: u64) -> std::io::Result<()> {
-        self.folder()?.cut(name, len)
-    }
-    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
-        self.folder()?.rename(from, to)
-    }
-    fn remove(&self, name: &str) -> std::io::Result<()> {
-        self.folder()?.remove(name)
-    }
-    fn flush_folder(&self, under: &str) -> std::io::Result<()> {
-        self.folder()?.flush_folder(under)
-    }
-    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
-        self.folder().map_err(|e| crate::files::io("take the writer lock", e))?.lock_writer()
-    }
-    fn folder(&self) -> Option<&Path> {
-        self.folder.as_ref().and_then(|f| f.folder())
-    }
-    fn step_done(&self, step: StoreStep) -> std::io::Result<()> {
-        if self.armed() == Some(step) { Err(std::io::Error::other("a crash point")) } else { Ok(()) }
-    }
-    fn call_ended(&self) {
-        *self.armed.lock().unwrap() = None;
-    }
-}
-
-/// The crash points of a handle whose store was opened on [`StepFiles`].
-pub(crate) trait StopAfter {
-    /// Stops the store after step `n` of the next commit. False when there is no step `n`.
-    fn stop_after_step(&mut self, n: usize) -> bool;
-    /// Stops the store after step `n` of the next compaction. False when there is no step `n`.
-    fn stop_after_compaction_step(&mut self, n: usize) -> bool;
-}
-
-fn arm(w: &WriteHandle, step: Option<StoreStep>) -> bool {
-    let Some(step) = step else { return false };
-    let files: Arc<dyn std::any::Any + Send + Sync> = w.files().expect("opened on StepFiles").clone();
-    *files.downcast::<StepFiles>().expect("opened on StepFiles").armed.lock().unwrap() = Some(step);
-    true
-}
-
-impl StopAfter for WriteHandle {
-    fn stop_after_step(&mut self, n: usize) -> bool {
-        arm(self, n.checked_sub(1).and_then(|i| CommitStep::ALL.get(i)).map(|s| StoreStep::Commit(*s)))
-    }
-    fn stop_after_compaction_step(&mut self, n: usize) -> bool {
-        arm(self, n.checked_sub(1).and_then(|i| CompactionStep::ALL.get(i)).map(|s| StoreStep::Compaction(*s)))
-    }
 }
 
 pub(crate) const JOURNAL: Disk = Disk {
@@ -622,7 +529,7 @@ fn st_5_a_snapshot_is_one_moment() {
 // ---------------------------------------------------------------------------------------------
 
 fn turn(text: &str) -> Row {
-    Row { kind: K, place: place(), stamp: stamp(), body: postcard::to_allocvec(&text.to_string()).unwrap() }
+    Row::new(K, place(), stamp(), postcard::to_allocvec(&text.to_string()).unwrap())
 }
 
 #[test]
@@ -700,7 +607,7 @@ fn st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody() {
             let (store, mut w) = open(dir.path(), &fk);
             w.set_kinds(&known()).unwrap();
             ops(&mut w, vec![Op::Resync { reader: b"hook".to_vec(), through: 0, at: Moment(1) }]).unwrap();
-            let foreign = Draft { key: key("u"), kind: UNKNOWN, place: place(), body: odd.clone() };
+            let foreign = Draft::new(key("u"), UNKNOWN, place(), odd.clone());
             commit(&mut w, put("a", "known").put(foreign));
             let shown = store.shown();
             assert_eq!(shown.mode(), SnapshotMode::Shown);
@@ -815,7 +722,7 @@ fn st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by() {
     w.set_kinds(&known()).unwrap();
     ops(&mut w, vec![resync(b"r", 0, 0)]).unwrap(); // 1
     let room = Place { project: Axis::One(Id::of(P, &[b"room"])), ..place() };
-    let in_room = Draft { place: room, ..draft("x", "x") };
+    let in_room = Draft::of(key("x"), K, room, &"x".to_string());
     commit(&mut w, put("a", "1").put(draft("b", "2")).put(in_room)); // 2
     commit(&mut w, Batch::new().delete(key("x"))); // 3
     let first = store.read_feed(b"r", 1).unwrap();

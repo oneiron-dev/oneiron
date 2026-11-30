@@ -1,11 +1,11 @@
 # Step 4's pilot on the Store: call-sequence fuzzing against a reference model
 
-Job core-trial-build, host sel. Built in wave w2 (against the first-wave Store), extended and run again in wave w3 (store-3)
+Job core-trial-build. Built in wave w2 (against the first-wave Store), extended and run again in wave w3 (store-3)
 against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time": the Store, ST-1 to ST-3 and ST-8.
 
-- Where: `proofs/store-pilot/` in `/home/lexi/orchestrator-rack/work/core-trial-build/build/w3/store-3/core`.
+- Where: `proofs/store-pilot/` in the trial core.
 - Tool: `proptest` 1.12.0 and `proptest-state-machine` 0.9.0, from the installed sources in
-  `/home/lexi/tools/verification/proptest`. One model, one system under test, no other tool.
+  the tools' folder for proptest. One model, one system under test, no other tool.
 - Run: `PROPTEST_CASES=2000 nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
   `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. Without
   `PROPTEST_CASES` the main run is 16 cases, so the workspace's tests stay quick. The logs: `runs/`.
@@ -196,7 +196,7 @@ without the disarm of the seam in the 3rd case, shrunk to two calls (an armed ca
 
 ## How long one run takes
 
-On sel (16 threads, the run on one, `nice -n 10`, load 5 to 8 from other builders), debug build: 2,000 cases of up to 60
+On a build machine (16 threads, the run on one, `nice -n 10`, load 5 to 8 from other builders), debug build: 2,000 cases of up to 60
 calls take 43 to 44 s on tmpfs (about 0.7 ms a call, every call followed by the whole comparison) and 339 to 375 s on the ext4
 disk (about 6 ms a call: an fsync on every commit and on every step of a compaction); 20,000 cases take 437 s on tmpfs (the time
 grows with the number of calls). A build of the pilot after a change of the Store takes 1 to 6 s, the first build with its
@@ -246,3 +246,26 @@ cuts one at every step on each engine. The witness is checked on every proof, bu
 restart is not among the calls (Secret's notes: none should). Scrub is checked against the model's blob files and the moment;
 whether the erased bytes are gone from the files is the Store's own test (`memory_19_...`), not the pilot's (the model has no
 bytes of files).
+
+# Core wave, second run of brief 06 (Tue 1 Dec 2026): gate G1, both engines
+
+The pilot ran whole on each engine against the Store of the core wave's second run: a files value that serves one open, the
+LMDB engine's own lock on its folder, the fail-stop of every write of the boundary, the copy of LMDB's file on the caller's
+thread, and the three constraints of the store as risky Settings (none relaxed in the pilot). It cuts through the Store's own
+step adapter (`core_store::StepFiles`; the pilot's copy of it is gone). Debug build, stores on tmpfs
+(`STORE_PILOT_TMPDIR`), each run on one thread, two runs per engine (`PROPTEST_CASES=8000` and `28000`), 8 of 8 tests passed
+in each run. The record: `runs/core_wave_run_2.log`.
+
+| Engine | Runs (cases) | Cases | Calls | Commits | Stops inside a commit, cut and opened again | Stops inside a compaction, cut and opened again | Faults |
+|---|---|---:|---:|---:|---:|---:|---|
+| journal | 2 (28,000, 8,000) | 36,000 | 1,099,080 | 244,866 | 61,382 | 38,789 | 0 |
+| LMDB | 2 (28,000, 8,000) | 36,000 | 1,098,978 | 244,469 | 61,401 | 38,495 | 0 |
+
+- **journal**, by step. A commit (landed/all): 1:0/9,535 2:0/9,255 3:0/9,252 4:9,372/9,372 5:9,122/9,122 6:9,345/9,345 7:5,501/5,501. A compaction (new image/all): 1:0/4,746 2:0/4,913 3:0/4,802 4:0/4,824 5:0/4,655 6:4,754/4,754 7:4,711/4,711. Opens again: 144,073; second opens, each refused twice while the store was open: 17,520; scrubs: 17,503; 728 s.
+- **LMDB**, by step. A commit (landed/all): 1:0/9,329 2:0/9,165 3:0/9,258 4:0/9,284 5:9,511/9,511 6:9,347/9,347 7:5,507/5,507. A compaction (new image/all): 1:0/4,769 2:0/4,661 3:0/4,728 4:0/4,775 5:0/4,767 6:4,688/4,688 7:4,675/4,675. Opens again: 143,620; second opens, each refused twice while the store was open: 17,577; scrubs: 17,590; 778 s.
+- **LMDB's two stops inside one write** are reachable as steps only: "part written" (step 3: 9,258 stops) and "written, not committed" (step 4: 9,284 stops). LMDB writes its own file, so the boundary can neither tear nor refuse that write; the step is told to the store's files, the transaction is dropped, and after the open the change is absent (0 and 0 landed). On the journal the same two steps are a torn append and a whole append not flushed: step 3 never lands, step 4 lands (9,372 of 9,372).
+
+- A first pair of runs (10,000 cases per engine) wrote its stores to a real disk, with a flush on every commit, and was cut by
+  its own time limit after 25 minutes before it could print a result: it says nothing either way, and it is not counted.
+- The pilot's test binary was built two small commits of the Store before the run's last one (a refusal's text for LMDB; the
+  folder's files holding their guard through a write); the pilot's eight tests at their default size pass on the last commit.

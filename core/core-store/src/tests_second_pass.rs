@@ -197,7 +197,7 @@ fn a_bounded_scan_reads_from_a_start_key_to_an_end_key_in_key_order_up_to_a_limi
     }
     // A row of another table right after, and a row of an unknown kind inside the range.
     batch = batch.put(Draft::of(RowKey::new(Name::new("test.thinh"), &b"a"[..]), K, place(), &"x".to_string()));
-    batch = batch.put(Draft { key: key("abe"), kind: UNKNOWN, place: place(), body: vec![1, 2] });
+    batch = batch.put(Draft::new(key("abe"), UNKNOWN, place(), vec![1, 2]));
     commit(&mut w, batch);
     let raw = store.snapshot();
     let shown = store.shown();
@@ -212,7 +212,7 @@ fn a_bounded_scan_reads_from_a_start_key_to_an_end_key_in_key_order_up_to_a_limi
 
     // The provided body, the Snapshot's range read and the overlay's give the same answer.
     let mut overlay = Overlay::go_off_the_record(store.shown()).unwrap();
-    overlay.write(key("abz"), Row { kind: K, place: place(), stamp: stamp(), body: vec![] }).unwrap();
+    overlay.write(key("abz"), Row::new(K, place(), stamp(), vec![])).unwrap();
     let plain = PlainView(store.shown());
     let ends: [&[u8]; 9] = [b"", b"a", b"ab", b"abd", b"abz", b"b", b"bz", b"c", b"zz"];
     for from in ends {
@@ -249,7 +249,7 @@ fn fill(w: &mut WriteHandle) -> BlobHash {
     w.apply(first).unwrap();
     commit(w, put("c", "3").owe(WORK, &b"c"[..]));
     commit(w, Batch::new().delete(key("b")));
-    commit(w, Batch::new().put(Draft { key: key("u"), kind: UNKNOWN, place: place(), body: vec![0xfe, 0x01] }));
+    commit(w, Batch::new().put(Draft::new(key("u"), UNKNOWN, place(), vec![0xfe, 0x01])));
     let last = commit(w, put("a", "1 again")).seq;
     ops(w, vec![ack(b"live", last, 1_000)]).unwrap();
     assert_eq!(w.prune_feed(Moment(1_500), 1_000).unwrap(), last);

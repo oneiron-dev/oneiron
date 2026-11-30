@@ -6,6 +6,7 @@
 
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace};
+use crate::constraints::{self, Relaxed};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -71,7 +72,14 @@ pub(crate) struct State {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Record {
     /// A change as applied: its steps, without the expectations that were checked before it.
-    Commit { seq: u64, ops: Vec<Op> },
+    /// `any_token` is written only for a change applied while the constraint of a marker's token
+    /// was relaxed, so that its clears apply again at replay as they did.
+    Commit {
+        seq: u64,
+        ops: Vec<Op>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        any_token: bool,
+    },
     /// The table of kinds handed in, at commit `seq` (the table takes no commit number of its own).
     Kinds { seq: u64, table: Vec<KindDecl> },
     /// The feed no longer keeps the entries of commits up to `through`.
@@ -146,8 +154,12 @@ impl State {
     /// expectation or any step does not hold; this moment is never changed (ST-2).
     ///
     /// `staged` says whether a blob's file is there.
-    pub fn build(&self, change: &Change, staged: &dyn Fn(&BlobHash) -> bool) -> Result<Built, Refusal> {
-        for e in &change.expects {
+    ///
+    /// `relaxed` is the Gate's word on the constraints of the store: a relaxed stale change skips
+    /// the expectations, a relaxed token lets a clear take the marker whatever its token.
+    pub fn build(&self, change: &Change, staged: &dyn Fn(&BlobHash) -> bool, relaxed: Relaxed) -> Result<Built, Refusal> {
+        let expects = if relaxed.stale_change { &[][..] } else { &change.expects[..] };
+        for e in expects {
             let holds = match (&e.is, self.rows.get(&e.key)) {
                 (Expected::Absent, None) => true,
                 (Expected::Present, Some(_)) => true,
@@ -155,16 +167,18 @@ impl State {
                 _ => false,
             };
             if !holds {
-                return Err(Refusal::new(words::STALE, format!("the row {:?} is no longer as expected", e.key.table)));
+                let why = format!("the row {:?} is no longer as expected", e.key.table);
+                return Err(constraints::refused(words::STALE, constraints::KEY_REFUSE_A_STALE_CHANGE, why));
             }
         }
         // The copy shares every map with this moment; a map is copied only when a step changes it.
-        State::steps(self.clone(), change, staged)
+        State::steps(self.clone(), change, staged, relaxed.token_used_twice)
     }
 
     /// Applies the steps of a change, in order, to `next` (which becomes the next moment).
     /// At replay `next` is owned alone, so its maps change in place.
-    fn steps(mut next: State, change: &Change, staged: &dyn Fn(&BlobHash) -> bool) -> Result<Built, Refusal> {
+    /// `any_token` is the relaxed constraint of a marker's token, live and (from the record) at replay.
+    fn steps(mut next: State, change: &Change, staged: &dyn Fn(&BlobHash) -> bool, any_token: bool) -> Result<Built, Refusal> {
         let last = next.seq;
         let seq = last + 1;
         next.seq = seq;
@@ -226,11 +240,10 @@ impl State {
                     let at = (work.clone(), key.clone());
                     match next.markers.get(&at) {
                         Some(m) if &m.token == token => {}
+                        _ if any_token => {}
                         _ => {
-                            return Err(Refusal::new(
-                                words::MARKER_NOT_YOURS,
-                                format!("the marker for {work} is no longer the one that was taken"),
-                            ));
+                            let why = format!("the marker for {work} is no longer the one that was taken");
+                            return Err(constraints::refused(words::MARKER_NOT_YOURS, constraints::KEY_REFUSE_A_TOKEN_USED_TWICE, why));
                         }
                     }
                     CHANGE_LIFE.go(ChangeState::CommittedWorkOwed, ChangeMove::Drain, ChangeState::CommittedClean)?;
@@ -405,12 +418,12 @@ impl State {
         let damaged = |why: String| Refusal::new(words::DAMAGED, format!("record {number} of the journal {why}"));
         let record: Record = core_rows::form::decode(plain).map_err(|_| damaged("cannot be read".into()))?;
         match record {
-            Record::Commit { seq, ops } => {
+            Record::Commit { seq, ops, any_token } => {
                 if seq != self.seq + 1 {
                     return Err(damaged(format!("is commit {seq}, after commit {}", self.seq)));
                 }
                 let change = Change { expects: Vec::new(), ops };
-                State::steps(self, &change, &|_| true)
+                State::steps(self, &change, &|_| true, any_token)
                     .map(|b| b.next)
                     .map_err(|r| damaged(format!("does not apply again ({})", r.word)))
             }

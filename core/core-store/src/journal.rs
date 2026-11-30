@@ -117,10 +117,16 @@ pub(crate) struct JournalEngine {
 impl JournalEngine {
     /// Opens (or makes) the store in `files`. Gives the engine, the image and the plain bytes
     /// of every record after it, in order, for the door to apply again.
-    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(JournalEngine, Opened), Refusal> {
+    /// `beside_a_writer` is the relaxed constraint of the one writer: the lock is then not asked to exclude.
+    pub fn open(
+        files: Arc<dyn StoreFiles>,
+        key: Arc<FileKey>,
+        format_stamp: &str,
+        beside_a_writer: bool,
+    ) -> Result<(JournalEngine, Opened), Refusal> {
         crate::files::check_stamp_text(format_stamp)?;
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
-        let lock = files.lock_writer()?;
+        let lock = if beside_a_writer { files.lock_writer_beside_another()? } else { files.lock_writer()? };
         let has_journal = files.exists(JOURNAL_FILE).map_err(|e| io("look for the journal", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_journal)?;
 
@@ -171,6 +177,13 @@ fn write_first_head(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, u
     let frame = frame_of(&key.seal(0, &LogHead::first().plain()));
     write_whole(files, "", JOURNAL_FILE, &frame)?;
     Ok((LogHead::first(), frame.len(), Vec::new(), frame.len() as u64))
+}
+
+/// The plain records of a closed journal, in order: a test reads a record's stored form from the
+/// bytes the engine wrote.
+#[cfg(test)]
+pub(crate) fn plain_records(files: &dyn StoreFiles, key: &FileKey) -> Result<Vec<Vec<u8>>, Refusal> {
+    read_journal(files, key).map(|(_, _, records, _)| records)
 }
 
 /// Reads the head and every record back; writes the head of a new journal; cuts a torn tail
@@ -293,9 +306,10 @@ impl Engine for JournalEngine {
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         self.seam.reached(CompactionStep::LogInPlace)?;
         if old.generation > 0 {
-            // An image left here is removed by the next open.
-            let _ = self.files.remove(&image_file(old.generation));
-            let _ = self.files.flush_folder("");
+            // A removal that fails stops the store like any failed step (the old image may still
+            // hold a row the moment no longer has); the next open removes an image no head names.
+            self.wrote("remove the old image", self.files.remove(&image_file(old.generation)))?;
+            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         }
         self.seam.reached(CompactionStep::OldImageRemoved)
     }
@@ -306,7 +320,9 @@ impl Engine for JournalEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        self.blobs.stage(hash, plain)
+        // A write of large bytes that failed may be on the disk in part, or there and not durable:
+        // the store stops, and the next open sweeps what no row uses.
+        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {

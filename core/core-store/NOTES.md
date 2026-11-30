@@ -1,6 +1,62 @@
 # core-store: notes of the builder (notion 5, Store)
 
-check_s: 0.54 | test_s: 2.04 | (tools/crate_seconds.sh, RUNS=1, on a shared build host, not the booked machine) | rust_lines: 5,501 (code 3,105, tests 2,396); before this run 5,031 (code 2,941, tests 2,090)
+check_s: 0.26 | test_s: 2.66 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host, not the booked machine) | rust_lines: 6,141 (code 3,483, tests 2,658); before this run 5,501 (code 3,105, tests 2,396)
+
+## Core wave, run 2 (b06-store-2, Tue 1 Dec 2026): what changed, in the fixed form
+
+b06-2-one-open | FAULT | heavy | A files value serves ONE open (the second reader's HIGH on `files.rs`): `FolderFiles` writes only between the take of the writer lock and its drop; the append handles close before the OS lock goes; a value kept after its store closed refuses every write and every second open (`store.writer_locked`). Before, an append through a kept value could land in a journal that a later open had replaced, and report a commit that was lost.
+b06-2-lmdb-lock | FAULT | heavy | The LMDB engine takes and holds its own OS lock on the LMDB folder (`oneiron.lmdb/oneiron.writer.lock`) before it maps or replaces the file, beside the lock of the store's files: a files value whose lock excludes nobody cannot open a second map (the second reader's HIGH on `lmdb.rs`).
+b06-2-fail-stop | FAULT | medium | The fail-stop of the files boundary now holds for every write: a failed removal of the old image or flush after a compaction, and a failed write of large bytes (both engines), stop the store until it is opened again.
+b06-2-judged | FAULT | medium | The judged door (`apply_judged`, `apply_judged_proved`) is one call: liveness is checked before the judgement, and a judgement that refuses ends the call for the store's files, so a step armed for it cuts no later call.
+b06-2-meta-pages | FAULT | medium | LMDB's two meta pages are subtracted once, in the engine's facts, with the engine's own page size; the list of carriers and the scrub decide on the same number, so a file with no free page is not copied again.
+b06-2-copy | ORDER | medium | The copy of LMDB's file without free pages (card T11, store-23) no longer uses LMDB's copy with compaction, which starts a writer thread of its own: the trees are written once into a new environment in `oneiron.lmdb/copy/`, on the caller's thread, and its file takes the place of the old one. Nothing below the host starts a thread.
+b06-2-constraints | CONTRACT-GAP | heavy | The constraints of the store are risky Settings (design, chapter 2, "The constraints of the store"; the owner's ruling of 1 Dec 2026). `setting_keys()` declares three keys with `KeyDecl::risky()`, on by default: `store.refuse_a_second_writer_on_one_data_folder`, `store.refuse_a_change_whose_expectations_no_longer_hold`, `store.refuse_a_marker_cleared_with_a_token_used_before`. Each refusal (`store.writer_locked`, `store.stale`, `store.marker_not_yours`) names its key. The Store reads no Setting: the Gate hands a `Relaxed` in at `Store::open_on_relaxed` and at `WriteHandle::relax`; `Relaxed::keys()` is what its taint line shows. A commit applied with the token constraint relaxed says so in its record (`any_token`, a defaulted field), so it applies again at replay.
+b06-2-constraints-lmdb | TYPE-GAP | medium | A relaxed second writer is built for the journal engine only. The LMDB engine has no relaxed open: its own lock is the condition of the `unsafe` map, and heed gives one environment per path in a process.
+b06-2-constraints-open | ORDER | medium | The Setting of the one writer lives in the vault, and the vault is read only once its store is open: who knows at `open` that this constraint is relaxed (the host's start option, or a first open that reads it) is the Gate's to decide. The Store takes the value.
+b06-2-pass | DOCS-DIFFER | light | "A one-time pass used twice" is read here as the marker's token, the Store's own one-time pass. A Grant's pass spent twice reaches the Store as an expectation that no longer holds, under the key of the stale change.
+b06-2-step-files | ORDER | light | One step adapter for proofs, `StepFiles` with `StopAfter`, in `step_files.rs`: this crate's tests and the pilot (`proofs/store-pilot`) use the same one; the pilot's copy is gone (the second reader's LOW). It is a public item of the Store that only wraps `FolderFiles`.
+b06-2-constructors | TYPE-GAP | medium | Seam, prepared for the sweep: `Row::new`, `Draft::new` and `Draft::stamped` in `core-rows` (no byte moves). This crate and the pilot make every row and draft through them.
+b06-2-meter | ORDER | light | Meter places added this run: `FolderFiles::serve` (the wait for the writer lock at open), `LmdbEngine::copy_compact` (seconds and bytes of the copy without free pages). The others are as in run 1.
+b06-2-pilot | ORDER | medium | Gate G1: the pilot (`proofs/store-pilot`) ran whole on both engines on this run's Store, 36,000 cases per engine, and found no difference from its model; the numbers per engine and per step are in its `PILOT.md`, "Core wave, second run of brief 06".
+b06-2-st16 | CONTRACT-GAP | medium | Old-fix property ST16 is held in part: a use pins a blob's bytes in its commit and the file goes with the last use, but a snapshot still held does not keep the file (`Store::blob_at` answers `None` once the last use is dropped).
+b06-2-budget | CONTRACT-GAP | medium | Old-fix properties ST12 and ST13 (the room's byte budget) are not built: the overlay counts no bytes. ST20's read of a part of a blob is not built either (a blob is read whole).
+
+### The old-fix properties of brief 06, each by the test that holds it
+
+Test names are of `core-store` unless a crate is named; "pilot" is `proofs/store-pilot`, `tests::the_store_holds_what_the_reference_model_says`.
+
+| id | held by (test), or why it fell away |
+|---|---|
+| ST1 | `tests::st_1_one_writer_per_vault_on_one_machine`; `tests_files_boundary::st_1_a_files_value_serves_one_open_and_writes_nothing_after_its_store_closed`; `tests_files_boundary::st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in` |
+| ST2 | `tests::st_2_a_change_lands_whole_or_not_at_all_at_every_crash_point`; `tests_fourth_pass::st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all`; `tests_fourth_pass::st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all`; the pilot |
+| ST3 | Fell away: a change has no optional part. A body answers one batch, applied whole or not at all; an optional step is a commit of its own. |
+| ST4 | `tests::a_marker_is_cleared_only_by_the_one_who_took_it`; `tests::st_3_work_owed_survives_a_restart_and_is_cleared_only_by_its_taker`; `tests_second_pass::st_3_a_marker_keeps_its_token_across_a_compaction_and_a_reopen` |
+| ST5 | `tests_fourth_pass::blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction` (the counts of uses); the pilot compares every count with its model after every call. The Store keeps no index of rows: an index is work owed by a marker. |
+| ST6 | `tests::st_4_a_build_opens_only_a_store_with_exactly_its_own_stamp`; `tests_second_pass::st_4_the_engine_is_part_of_the_stamp_so_a_store_opens_only_with_its_own_engine` |
+| ST7 | `tests::st_5_a_snapshot_is_one_moment`; `tests::a_reader_keeps_one_moment`; `tests_fourth_pass::the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing`. The half on a caller's own transaction fell away: a body never writes, so no read sees staged writes. |
+| ST8 | `tests::a_reader_keeps_one_moment`; `tests::st_1_one_writer_per_vault_on_one_machine` (a read under way keeps its moment while the writer lock is free again) |
+| ST9 | `tests::st_6_off_record_entries_reach_no_journal_no_feed_and_no_marker` (a read through the overlay sees its rows before the base; a snapshot sees none). Which room may read through an overlay is the Gate's. |
+| ST10 | `tests::st_6_off_record_entries_reach_no_journal_no_feed_and_no_marker` |
+| ST11 | `tests::st_6_a_saved_stretch_leaves_the_overlay_only_after_its_commit`; `tests::the_four_lives_have_no_faults_and_name_every_invariant` (the overlay's close) |
+| ST12 | Not built: the overlay counts no bytes (note b06-2-budget). |
+| ST13 | Not built: the overlay reserves and charges no memory (note b06-2-budget). |
+| ST14 | `tests_second_pass::st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_it`; `tests_fourth_pass::st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all`; `tests_fifth_pass::st_2_a_write_of_large_bytes_that_fails_stops_the_store` |
+| ST15 | `tests_fifth_pass::a_blob_changed_on_the_disk_reads_as_damaged_and_gives_no_bytes`. One pass over the whole file: a blob is not streamed. |
+| ST16 | In part: `tests::large_bytes_stay_while_a_row_uses_them_and_go_with_the_last`; `tests_fourth_pass::a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use`. A held snapshot does not keep the file (note b06-2-st16). |
+| ST17 | `tests::large_bytes_stay_while_a_row_uses_them_and_go_with_the_last` (bytes staged for a commit that never landed are gone at the next open); `tests_fourth_pass::scrub_removes_blob_files_no_use_holds` |
+| ST18 | `tests_fourth_pass::blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction`. One sealed file per hash of the plain bytes; the half on inline and file placement fell away: a blob is never inline, a row's body always is. |
+| ST19 | Fell away: a row's body is in the row on every engine, so no reader can be handed a descriptor or a resident copy. `tests::st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody` holds the bytes exact. |
+| ST20 | In part: `tests_fourth_pass::a_blob_s_bytes_are_read_from_a_raw_snapshot_only` (a row carries the hash; the bytes are read only when asked). A read of a part of a blob is not built. |
+| ST21 | `tests_second_pass::a_bounded_scan_reads_from_a_start_key_to_an_end_key_in_key_order_up_to_a_limit`; `tests::st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by`; the pilot's bounded scans |
+| ST22 | `core-rows`, the tests of `form` (the stored form); here `tests_fourth_pass::a_kind_declaration_in_the_journal_reads_back_after_the_declaration_gains_a_field`. The half on a streamed encoding fell away: nothing is encoded in a stream. |
+| ST23 | `tests::the_feed_is_in_commit_order`; `tests_second_pass::st_8_a_cursor_never_moves_back_and_the_feed_keeps_its_order_and_its_gaps_across_a_compaction_and_a_reopen` (LMDB's record keys are big-endian numbers, and an open refuses a record out of place) |
+| ST24 | `tests_third_pass::a_table_that_changes_no_kind_known_takes_no_commit_and_moves_no_reader`; `tests_second_pass::a_compacted_journal_follows_the_image_it_names_and_no_other`; the pilot (commit numbers only go up, across a table of kinds that goes and comes back) |
+| ST25 | `tests_third_pass::st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that_the_row_left`; `tests_third_pass::st_8_pf_1_form_2_a_change_of_the_kinds_known_puts_every_reader_in_a_gap`; `tests::st_8_a_reader_past_the_kept_feed_is_told_of_the_gap_and_resyncs_without_a_hole`; the pilot's reader copies |
+| ST26 | Fell away: there is no queue of writes. The one handle is held under `&mut`; grouping the commits of waiting acts (card T20) is not built. |
+| ST27 | `tests::st_2_a_damaged_record_before_the_last_refuses_the_open`; `tests::st_2_a_record_moved_to_another_place_does_not_open` (`store.damaged` names the record's number, never its bytes); a missing row is `None` from `View::get` |
+| ST28 | Fell away from the Store: it has no clock. A stamp's time and a cursor's time are handed in by the Gate. |
+| ST29 | No test: no meter is built in this wave. The place is named: `WriteHandle::apply_judged`, from the read of the newest moment to the publication. |
+| ST30 | By type: `Op::UseBlob` and `Op::UseBlobFor` carry a hash, never bytes; `tests_fourth_pass::a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use` |
 
 ## Core wave, run 1 (b06-store-1, Tue 1 Dec 2026): what changed, in the fixed form
 
@@ -15,7 +71,7 @@ b06-files | CONTRACT-GAP | heavy | `StoreFiles` (wave 0's b24-1): one boundary f
 b06-files-lmdb | TYPE-GAP | medium | LMDB's data file is written by LMDB, not through `StoreFiles`: its bytes cannot be refused or torn by the boundary. Its named steps are told to the boundary like the journal's (`step_done`), so a stop after "part written" (the put inside an open transaction) and after "written, not committed" is reachable as a step, not as a refused write; gate G1 records those two as covered by step only. Its lock, stamp and large bytes go through the files value.
 b06-crash-points | FAULT | heavy | The feature `crash-points` is gone. Every engine tells the files handed in at open after each named step of a commit or a compaction (`StoreFiles::step_done`) and when a writing call ends (`call_ended`); a refusal stops the store after that step. The crate's tests (`tests::StepFiles`) and the pilot (`proofs/store-pilot/src/step_files.rs`) arm one step and tear the write of "part written". New doors: `Store::open_in_memory_on`, `Store::open_lmdb_on`, `WriteHandle::files`; `CommitStep`, `CompactionStep`, `StoreStep` are public.
 b06-form | TYPE-GAP | medium | Journal records and the compaction image are written in the stored form (`core_rows::form`, version 1), so `KindDecl` and `Row` can gain a defaulted field; store-14 is resolved. The engine lines of the stamp are now `core-store journal 5` and `core-store lmdb 4`. The log head (`LogHead`) and the feed's own values stay postcard.
-b06-ruling | SILENT | medium | The owner's ruling (a constraint of the store is a risky Setting; a refusal names the Setting that lets it through) is not built: the brief names no Setting for a stale batch or a pass used twice, and never two writers on one folder. One line for the lead.
+b06-ruling | SILENT | medium | The owner's ruling (a constraint of the store is a risky Setting; a refusal names the Setting that lets it through) is not built: the brief names no Setting for a stale batch or a pass used twice, and never two writers on one folder. One line for the lead. (Built in run 2: b06-2-constraints.)
 b06-meter | ORDER | light | The meter places of this crate: `WriteHandle::apply_judged` (the time the writer is held, from the read of the newest moment to the publication, ST29), `WriteHandle::apply_proved` and `apply` (seconds and bytes per commit), `WriteHandle::compact` and `scrub` (seconds, bytes before and after, the copy of LMDB's file), `Store::open_on` (seconds by log length), `FolderFiles::flush` (the fsync).
 
 ## Built
@@ -131,7 +187,7 @@ writing overlay entries, which only the Gate's tests can show.
 
 ## Lifted
 
-No code was copied. Rules taken from the engine clone (`/home/lexi/orchestrator-rack/work/engine-limits-audit-neon/repo`):
+No code was copied. Rules taken from the engine clone (the old repository):
 the lock file name, the OS lock as authority with the process number as diagnostics, unlocking before close
 (`crates/oneiron-store/src/writer_lease.rs`); strict equality of the stamp, no stamping of an existing store
 (`crates/oneiron/src/store/open_gates/manifest_storage_gates.rs`, per the lift map); gap on a cursor idle past retention, the kept
@@ -222,10 +278,10 @@ with `store.format_mismatch` (ST-4; nothing outside tests has such a folder).
   after in the measurement below, the freed pages kept for reuse); the journal's folder does (2.57 MB to 2.39 MB). A failed put
   in LMDB leaves nothing to cut; a failed commit (flush) stops the engine like the journal.
 - **Where it may live.** LMDB must not be on a network file system (its own rule); the journal only needs fsync and rename.
-  sel serves NFS to the fleet: a vault folder on NFS works with the journal, not with LMDB.
+  One machine of the fleet serves NFS: a vault folder on NFS works with the journal, not with LMDB.
 - Not noticeable: words, refusals, the feed, markers, overlay, kinds and blobs behave the same; the door is the same code.
 
-## Measured (release build, `/tmp` on tmpfs, sel, `--ignored measure`)
+## Measured (release build, `/tmp` on tmpfs, a build machine, `--ignored measure`)
 
 A store of 10,000 small commits (one row each, a 5-byte body; no reader, so the whole feed is kept), opened three times each:
 

@@ -128,6 +128,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// A row from its parts. Every place that makes a row calls this (or [`Draft::stamped`]), not a
+    /// literal, so that a part a row gains later (its read class) is added here once.
+    pub fn new(kind: Name, place: Place, stamp: Stamp, body: Vec<u8>) -> Row {
+        Row { kind, place, stamp, body }
+    }
     /// The version of this row: an id of all its bytes. Used in an [`Expectation`].
     // TRIAL[seam-T16]: an id of positional bytes made for the purpose; brief 06 keeps a row as `to_stored` and its version is then `version_of_stored`.
     pub fn version(&self) -> Id {
@@ -171,14 +176,24 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// A draft from its parts, the body already encoded. Every place that makes a draft calls this,
+    /// [`Draft::of`] or [`Draft::in_form`], not a literal, so that a change of a draft's parts (a
+    /// location for its place) is made here once.
+    pub fn new(key: RowKey, kind: Name, place: Place, body: Vec<u8>) -> Draft {
+        Draft { key, kind, place, body }
+    }
+    /// The key and the row this draft becomes under `stamp`: the one place a draft turns into a row.
+    pub fn stamped(self, stamp: &Stamp) -> (RowKey, Row) {
+        (self.key, Row::new(self.kind, self.place, *stamp, self.body))
+    }
     /// A draft whose body is the encoding of `value`.
     // TRIAL[seam-T16]: a positional body, which a new field of the body's type breaks; each notion's brief moves its rows to `in_form`.
     pub fn of<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
-        Draft { key, kind, place, body: postcard::to_allocvec(value).expect("a row body encodes") }
+        Draft::new(key, kind, place, postcard::to_allocvec(value).expect("a row body encodes"))
     }
     /// A draft whose body is the stored form, version 1, of `value` ([`crate::form`]): read with [`Row::read_in_form`].
     pub fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, crate::form::FormError> {
-        Ok(Draft { key, kind, place, body: crate::form::encode(value)? })
+        Ok(Draft::new(key, kind, place, crate::form::encode(value)?))
     }
 }
 
@@ -400,10 +415,10 @@ impl Change {
     /// the rows, so that a row the batch puts stands when its use is written.
     pub fn from_batch(batch: Batch, stamp: &Stamp) -> Change {
         let rows = batch.wants.into_iter().map(|w| match w {
-            Want::Put(d) => Op::Put {
-                key: d.key,
-                row: Row { kind: d.kind, place: d.place, stamp: *stamp, body: d.body },
-            },
+            Want::Put(d) => {
+                let (key, row) = d.stamped(stamp);
+                Op::Put { key, row }
+            }
             Want::Delete(key) => Op::Delete { key },
             Want::Owe { work, key } => Op::Owe { work, key },
         });
@@ -463,6 +478,9 @@ pub fn storage_id_draft(storage_id: Id, place: Place) -> Draft {
 pub fn read_storage_id(view: &dyn View) -> Option<Id> {
     view.get(&RowKey::new(TABLE_COPY, STORAGE_ID_KEY))?.read()
 }
+
+#[cfg(test)]
+mod tests_constructors;
 
 #[cfg(test)]
 mod tests {

@@ -18,7 +18,7 @@ fn ack(reader: &[u8], through: u64, at: u64) -> Op {
     Op::Acknowledge { reader: reader.to_vec(), through, at: Moment(at) }
 }
 fn foreign(k: &str) -> Draft {
-    Draft { key: key(k), kind: UNKNOWN, place: place(), body: vec![0xfe, 0x01] }
+    Draft::new(key(k), UNKNOWN, place(), vec![0xfe, 0x01])
 }
 
 /// What a reader (an index, a hook) holds: the rows of the fresh state it resynced from, with
@@ -104,7 +104,7 @@ fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that
 
             // A put that moves the row to another place, kind unchanged, is a removal under the old
             // place and a put under the new (card T8).
-            let elsewhere = Draft { key: key("b"), kind: K, place: other_place(), body: vec![3] };
+            let elsewhere = Draft::new(key("b"), K, other_place(), vec![3]);
             let c = commit(&mut w, Batch::new().put(elsewhere)); // 11
             let moved = &store.read_feed(b"index", 100).unwrap().items;
             assert_eq!(entries(&store.feed_since(c.seq - 1)), [("b".into(), K, true), ("b".into(), K, false)]);
@@ -170,10 +170,14 @@ fn st_8_pf_1_form_2_a_change_of_the_kinds_known_puts_every_reader_in_a_gap() {
         assert_eq!(store.feed_since(0), feed, "{}", d.name);
         let idle = store.read_feed(b"idle", 100).unwrap();
         assert_eq!(idle.items.len(), 3, "{}: put a, delete a, put b", d.name);
+        let idle_at = store.cursor(b"idle").expect("the idle reader has its place");
         w.compact().unwrap();
         drop((store, w));
         let (store, _w) = d.open(dir.path(), &fk);
         assert_eq!(store.feed_since(0), feed, "{}: from the image", d.name);
+        // The idle reader's place and the page it reads from there are in the image too.
+        assert_eq!(store.cursor(b"idle"), Some(idle_at), "{}: the idle cursor, from the image", d.name);
+        assert_eq!(store.read_feed(b"idle", 100).unwrap(), idle, "{}: the idle reader's page, from the image", d.name);
     }
     // The table's rows: a reader at a place stays at its place when it reads; one with no place does not read.
     assert!(FEED_PLACE_LIFE.go(FeedPlace::Place, FeedMove::Read, FeedPlace::Place).is_ok());
