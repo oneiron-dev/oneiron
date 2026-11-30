@@ -1,6 +1,6 @@
 # core-store: notes of the builder (notion 5, Store)
 
-check_s: 0.26 | test_s: 2.61 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host, not the booked machine) | rust_lines: 6,117 (code 3,462, tests 2,655); before this run 5,501 (code 3,105, tests 2,396)
+check_s: 0.26 | test_s: 2.66 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host, not the booked machine) | rust_lines: 6,141 (code 3,483, tests 2,658); before this run 5,501 (code 3,105, tests 2,396)
 
 ## Core wave, run 2 (b06-store-2, Tue 1 Dec 2026): what changed, in the fixed form
 
@@ -17,6 +17,7 @@ b06-2-pass | DOCS-DIFFER | light | "A one-time pass used twice" is read here as 
 b06-2-step-files | ORDER | light | One step adapter for proofs, `StepFiles` with `StopAfter`, in `step_files.rs`: this crate's tests and the pilot (`proofs/store-pilot`) use the same one; the pilot's copy is gone (the second reader's LOW). It is a public item of the Store that only wraps `FolderFiles`.
 b06-2-constructors | TYPE-GAP | medium | Seam, prepared for the sweep: `Row::new`, `Draft::new` and `Draft::stamped` in `core-rows` (no byte moves). This crate and the pilot make every row and draft through them.
 b06-2-meter | ORDER | light | Meter places added this run: `FolderFiles::serve` (the wait for the writer lock at open), `LmdbEngine::copy_compact` (seconds and bytes of the copy without free pages). The others are as in run 1.
+b06-2-pilot | ORDER | medium | Gate G1: the pilot (`proofs/store-pilot`) ran whole on both engines on this run's Store, 36,000 cases per engine, and found no difference from its model; the numbers per engine and per step are in its `PILOT.md`, "Core wave, second run of brief 06".
 b06-2-st16 | CONTRACT-GAP | medium | Old-fix property ST16 is held in part: a use pins a blob's bytes in its commit and the file goes with the last use, but a snapshot still held does not keep the file (`Store::blob_at` answers `None` once the last use is dropped).
 b06-2-budget | CONTRACT-GAP | medium | Old-fix properties ST12 and ST13 (the room's byte budget) are not built: the overlay counts no bytes. ST20's read of a part of a blob is not built either (a blob is read whole).
 

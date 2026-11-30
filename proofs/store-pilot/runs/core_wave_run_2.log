@@ -1,0 +1,87 @@
+== journal, 28000 cases ==
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... ok
+by hand (Journal): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+by hand: 25 crash points armed: 16 cut a commit (landed/all by step 1:0/2 2:0/3 3:0/2 4:2/2 5:3/3 6:2/2 7:2/2; 0 alike), 7 cut a compaction (new image/all by step 1:0/1 2:0/1 3:0/1 4:0/1 5:0/1 6:1/1 7:1/1; 0 alike), 2 went with a call that did not reach them
+by hand: 25 opens again, 1 second opens, 2 gaps told, 4 resyncs, 1 proofs checked, 7 cut changes gave no proof, 2 compactions, 1 not needed, 2 bounded scans, 2 puts that changed a kind, 4 tables that changed what is shown
+by hand: fourth pass: 1 witnessed proofs checked, 1 foreign proofs refused, 0 commits with a use by row, 0 scrubs, 0 blob files they removed
+by hand: refusals by word: {"register.no_such_move": 1, "store.cursor_ahead": 1, "store.cursor_back": 1, "store.feed_gap": 1, "store.marker_not_yours": 1}
+test tests::every_call_by_hand_and_a_crash_after_each_step ... ok
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... ok
+test tests::the_store_holds_what_the_reference_model_says has been running for over 60 seconds
+store pilot (Journal): 28000 cases, 854014 calls, 190461 commits, 229569 refusals, 563.4 s
+store pilot: 131530 crash points armed: 47593 cut a commit (landed/all by step 1:0/7389 2:0/7234 3:0/7149 4:7253/7253 5:7038/7038 6:7238/7238 7:4292/4292; 0 alike), 30222 cut a compaction (new image/all by step 1:0/3682 2:0/3824 3:0/3730 4:0/3775 5:0/3613 6:3714/3714 7:3678/3678; 4206 alike), 53715 went with a call that did not reach them
+store pilot: 111894 opens again, 13578 second opens, 10903 gaps told, 43866 resyncs, 17625 proofs checked, 9001 cut changes gave no proof, 24759 compactions, 13479 not needed, 33952 bounded scans, 61422 puts that changed a kind, 58535 tables that changed what is shown
+store pilot: fourth pass: 17625 witnessed proofs checked, 13521 foreign proofs refused, 889 commits with a use by row, 13661 scrubs, 1564 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 14750, "store.blob_missing": 25864, "store.blob_not_in_use": 29191, "store.blob_row_missing": 15676, "store.cursor_ahead": 6098, "store.cursor_back": 4021, "store.feed_gap": 14495, "store.marker_not_yours": 48502, "store.no_cursor": 25391, "store.stale": 45581}
+test tests::the_store_holds_what_the_reference_model_says ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 563.55s
+
+== journal, 8000 cases ==
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... ok
+by hand (Journal): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+by hand: 25 crash points armed: 16 cut a commit (landed/all by step 1:0/2 2:0/3 3:0/2 4:2/2 5:3/3 6:2/2 7:2/2; 0 alike), 7 cut a compaction (new image/all by step 1:0/1 2:0/1 3:0/1 4:0/1 5:0/1 6:1/1 7:1/1; 0 alike), 2 went with a call that did not reach them
+by hand: 25 opens again, 1 second opens, 2 gaps told, 4 resyncs, 1 proofs checked, 7 cut changes gave no proof, 2 compactions, 1 not needed, 2 bounded scans, 2 puts that changed a kind, 4 tables that changed what is shown
+by hand: fourth pass: 1 witnessed proofs checked, 1 foreign proofs refused, 0 commits with a use by row, 0 scrubs, 0 blob files they removed
+by hand: refusals by word: {"register.no_such_move": 1, "store.cursor_ahead": 1, "store.cursor_back": 1, "store.feed_gap": 1, "store.marker_not_yours": 1}
+test tests::every_call_by_hand_and_a_crash_after_each_step ... ok
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... ok
+test tests::the_store_holds_what_the_reference_model_says has been running for over 60 seconds
+store pilot (Journal): 8000 cases, 245066 calls, 54405 commits, 66010 refusals, 164.4 s
+store pilot: 38002 crash points armed: 13789 cut a commit (landed/all by step 1:0/2146 2:0/2021 3:0/2103 4:2119/2119 5:2084/2084 6:2107/2107 7:1209/1209; 0 alike), 8567 cut a compaction (new image/all by step 1:0/1064 2:0/1089 3:0/1072 4:0/1049 5:0/1042 6:1040/1040 7:1033/1033; 1178 alike), 15646 went with a call that did not reach them
+store pilot: 32179 opens again, 3942 second opens, 3105 gaps told, 12600 resyncs, 5089 proofs checked, 2600 cut changes gave no proof, 7106 compactions, 3909 not needed, 9784 bounded scans, 17134 puts that changed a kind, 16804 tables that changed what is shown
+store pilot: fourth pass: 5089 witnessed proofs checked, 3890 foreign proofs refused, 242 commits with a use by row, 3842 scrubs, 407 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 4218, "store.blob_missing": 7426, "store.blob_not_in_use": 8314, "store.blob_row_missing": 4448, "store.cursor_ahead": 1699, "store.cursor_back": 1122, "store.feed_gap": 4148, "store.marker_not_yours": 14025, "store.no_cursor": 7393, "store.stale": 13217}
+test tests::the_store_holds_what_the_reference_model_says ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 164.43s
+
+== LMDB, 28000 cases ==
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+by hand (Lmdb): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+by hand: 25 crash points armed: 16 cut a commit (landed/all by step 1:0/2 2:0/3 3:0/2 4:0/2 5:3/3 6:2/2 7:2/2; 0 alike), 7 cut a compaction (new image/all by step 1:0/1 2:0/1 3:0/1 4:0/1 5:0/1 6:1/1 7:1/1; 0 alike), 2 went with a call that did not reach them
+by hand: 25 opens again, 1 second opens, 2 gaps told, 4 resyncs, 1 proofs checked, 7 cut changes gave no proof, 2 compactions, 1 not needed, 2 bounded scans, 2 puts that changed a kind, 4 tables that changed what is shown
+by hand: fourth pass: 1 witnessed proofs checked, 1 foreign proofs refused, 0 commits with a use by row, 0 scrubs, 0 blob files they removed
+by hand: refusals by word: {"register.no_such_move": 1, "store.cursor_ahead": 1, "store.cursor_back": 1, "store.feed_gap": 1, "store.marker_not_yours": 1}
+test tests::every_call_by_hand_and_a_crash_after_each_step ... ok
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... ok
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... ok
+test tests::the_store_holds_what_the_reference_model_says has been running for over 60 seconds
+store pilot (Lmdb): 28000 cases, 853216 calls, 189840 commits, 231058 refusals, 602.8 s
+store pilot: 130864 crash points armed: 47785 cut a commit (landed/all by step 1:0/7277 2:0/7139 3:0/7157 4:0/7247 5:7436/7436 6:7253/7253 7:4276/4276; 0 alike), 29805 cut a compaction (new image/all by step 1:0/3704 2:0/3569 3:0/3662 4:0/3687 5:0/3682 6:3610/3610 7:3643/3643; 4248 alike), 53274 went with a call that did not reach them
+store pilot: 111555 opens again, 13656 second opens, 10748 gaps told, 43841 resyncs, 17792 proofs checked, 8864 cut changes gave no proof, 24438 compactions, 13966 not needed, 33962 bounded scans, 57822 puts that changed a kind, 56937 tables that changed what is shown
+store pilot: fourth pass: 17792 witnessed proofs checked, 13551 foreign proofs refused, 906 commits with a use by row, 13624 scrubs, 1609 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 14898, "store.blob_missing": 26099, "store.blob_not_in_use": 29402, "store.blob_row_missing": 16042, "store.cursor_ahead": 6101, "store.cursor_back": 4046, "store.feed_gap": 14259, "store.marker_not_yours": 49011, "store.no_cursor": 25539, "store.stale": 45661}
+test tests::the_store_holds_what_the_reference_model_says ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 602.95s
+
+== LMDB, 8000 cases ==
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... ok
+by hand (Lmdb): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+by hand: 25 crash points armed: 16 cut a commit (landed/all by step 1:0/2 2:0/3 3:0/2 4:0/2 5:3/3 6:2/2 7:2/2; 0 alike), 7 cut a compaction (new image/all by step 1:0/1 2:0/1 3:0/1 4:0/1 5:0/1 6:1/1 7:1/1; 0 alike), 2 went with a call that did not reach them
+by hand: 25 opens again, 1 second opens, 2 gaps told, 4 resyncs, 1 proofs checked, 7 cut changes gave no proof, 2 compactions, 1 not needed, 2 bounded scans, 2 puts that changed a kind, 4 tables that changed what is shown
+by hand: fourth pass: 1 witnessed proofs checked, 1 foreign proofs refused, 0 commits with a use by row, 0 scrubs, 0 blob files they removed
+by hand: refusals by word: {"register.no_such_move": 1, "store.cursor_ahead": 1, "store.cursor_back": 1, "store.feed_gap": 1, "store.marker_not_yours": 1}
+test tests::every_call_by_hand_and_a_crash_after_each_step ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... ok
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... ok
+test tests::the_store_holds_what_the_reference_model_says has been running for over 60 seconds
+store pilot (Lmdb): 8000 cases, 245762 calls, 54629 commits, 66387 refusals, 175.4 s
+store pilot: 37765 crash points armed: 13616 cut a commit (landed/all by step 1:0/2052 2:0/2026 3:0/2101 4:0/2037 5:2075/2075 6:2094/2094 7:1231/1231; 0 alike), 8690 cut a compaction (new image/all by step 1:0/1065 2:0/1092 3:0/1066 4:0/1088 5:0/1085 6:1078/1078 7:1032/1032; 1184 alike), 15459 went with a call that did not reach them
+store pilot: 32065 opens again, 3921 second opens, 3092 gaps told, 12587 resyncs, 5156 proofs checked, 2573 cut changes gave no proof, 7085 compactions, 4089 not needed, 9718 bounded scans, 16664 puts that changed a kind, 16101 tables that changed what is shown
+store pilot: fourth pass: 5156 witnessed proofs checked, 3934 foreign proofs refused, 247 commits with a use by row, 3966 scrubs, 459 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 4413, "store.blob_missing": 7435, "store.blob_not_in_use": 8347, "store.blob_row_missing": 4425, "store.cursor_ahead": 1808, "store.cursor_back": 1116, "store.feed_gap": 4115, "store.marker_not_yours": 14260, "store.no_cursor": 7248, "store.stale": 13220}
+test tests::the_store_holds_what_the_reference_model_says ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 175.70s
