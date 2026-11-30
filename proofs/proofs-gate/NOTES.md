@@ -1,4 +1,16 @@
-# proofs-gate: notes of the build (builder b24-twins-1, core wave, Tue 1 Dec 2026)
+# proofs-gate: notes of the build
+
+Three numbers now (third round of the Gate, `JOBS=4 tools/crate_seconds.sh proofs-gate`, other builders on the machine): `cargo check -p proofs-gate` after a warm one-line edit **0.23 s** | `cargo test -p proofs-gate` **22.95 s** after an edit (build and run; the runs alone take about 28 s of test time side by side) | **1,245** lines of Rust (761 without the tests).
+
+The table on 1 Dec 2026, third round: **covered 25, differs 1, not driven 0, of 26**. A receipt's id and a stamp's basis no longer count the Store's commits (card T21), so the two faults g-1 and g-2 below are mended and their tests run. The bench now opens a line of credit and starts a project signed on a device of the Owner's, so `line.read`, `project.draft_revision` and `project.read_parent_chain` are answered. The one difference left is new and real: g-12.
+
+What changed in the tests: `tests/every_read_verb.rs` excuses no difference but the lines of `KNOWN_FAULTS`, each of which names one verb, one question and how each vault answers it; it fails when a verb gets no answer, when the plain vault and its control answer apart, and when a hidden act of the bench did not land. `tests/commit_number.rs` holds NI-12 whole (`ni12_no_answer_counts_the_hidden_commits`, both readers, whole bytes). `tests/receipt.rs`: the id's test runs. `tests/removal.rs`: the removed row reads as absent.
+
+g-12 | FAULT | heavy | NI-1: `line.read` answers a holder of the billing power at one place about a line at a place the Grant does not reach (the plain vault refuses `gate.row_missing`, the woven one answers with the hidden line's row). A body of the core is handed the whole view (`core-gate-read`, `view.rs`, `gives`), and the body of `line.read` (`core-gate-bodies`, `core_body/line.rs`) reads the line by its id without asking whether the caller's reach covers the line's place. It is the one line of `KNOWN_FAULTS`.
+g-13 | TABLE-GAP | medium | No hidden project is woven in yet (a second signed start in the woven vault only), so the bench does not ask whether a reader gets a project its Grant does not reach; the three project reads read a project by its id from the whole view, as `line.read` does.
+g-14 | TABLE-GAP | medium | The bench has one machine. A receive's receipt and the rows its commit stamps are not compared between twins; a peer in the bench would hold card T21 for arrivals.
+
+The notes of the first build follow; g-1, g-2, g-10 and g-11 are mended (the first two by the commit door, the last two here).
 
 Three numbers: `cargo check -p proofs-gate` after a warm one-line edit **0.31 s** | `cargo test -p proofs-gate` **15.47 s** after an edit (build and run; the runs alone take about 13 s) | **1,206** lines of Rust (691 without the tests).
 Measured with `JOBS=4 tools/crate_seconds.sh proofs-gate` on a shared build machine; `cargo check --workspace` after the same edit: 0.27 s (no member names this crate).
