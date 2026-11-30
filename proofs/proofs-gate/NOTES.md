@@ -10,7 +10,7 @@ g-12 | FAULT | heavy | NI-1: `line.read` answers a holder of the billing power a
 g-13 | TABLE-GAP | medium | No hidden project is woven in yet (a second signed start in the woven vault only), so the bench does not ask whether a reader gets a project its Grant does not reach; the three project reads read a project by its id from the whole view, as `line.read` does.
 g-14 | TABLE-GAP | medium | The bench has one machine. A receive's receipt and the rows its commit stamps are not compared between twins; a peer in the bench would hold card T21 for arrivals.
 
-The notes of the first build follow; g-1, g-2, g-10 and g-11 are mended (the first two by the commit door, the last two here).
+The notes of the first build follow; g-1, g-2 and g-10 are mended (the first two by the commit door, the third here). g-11 stands: a line of `KNOWN_FAULTS` that is no longer met is printed with the words "no longer met: take its line out" and does not fail the test.
 
 Three numbers: `cargo check -p proofs-gate` after a warm one-line edit **0.31 s** | `cargo test -p proofs-gate` **15.47 s** after an edit (build and run; the runs alone take about 13 s) | **1,206** lines of Rust (691 without the tests).
 Measured with `JOBS=4 tools/crate_seconds.sh proofs-gate` on a shared build machine; `cargo check --workspace` after the same edit: 0.27 s (no member names this crate).
