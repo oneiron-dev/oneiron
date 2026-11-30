@@ -1,8 +1,8 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.21 s | `cargo test -p core-scope`: 0.63 s | lines of Rust: 2,821 (code 1,857, tests 964)
+`cargo check -p core-scope` after a warm one-line edit: 0.30 s | `cargo test -p core-scope`: 1.06 s | lines of Rust: 2,838 (code 1,870, tests 968)
 
-(Measured on a shared build machine at 4 jobs; an earlier measurement of the same hour gave 0.52 s and 0.89 s.)
+(Measured three times within one hour on a shared build machine at 4 jobs: the check 0.21 to 0.52 s, the tests 0.63 to 1.06 s.)
 
 ## Core wave, first run: what was added, and the points found
 
@@ -13,6 +13,8 @@ kind in `log.rs`.
   with `Proved::Owner { worlds: &[Id] }` or `Proved::Sights(&[Sight])`. For everyone but an Owner no sight reaches above band 3;
   the value is the same whatever order the facts were proved in. `met_into_one(caller, others)` is design chapter 6's "the
   caller, the machine the answer goes to, and the audience, met into one": it admits a row exactly when every one of them does.
+- **A resumed read** (`reader.rs`, `resumed(saved, now)`): what the reader may read now, met with what the saved lane held; a
+  lane saved by another reader resumes as nothing.
 - **The reader rule NI-1** (`reader.rs`): `readable(reader, asked) -> Vec<Readable<T>>`. A row is given when the reader's scope
   admits it and every source of its words; else it is absent, with no reason and no count. `Readable` is made only there.
 - **The sealed band** (`reader.rs`, `SEALED = 255`): above every band a Grant, a seat, a room or a given scope can clear; only
@@ -53,7 +55,7 @@ Points, in the fixed form `id | kind | weight | one line`:
 Properties of the brief, and the test that holds each (others are not held yet, see the hand-in):
 
 - NI-1, SC10, SC12, SC13, SC14 (order kept): `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets`.
-- SC6, SC7, SC4 (windows meet): `sc_7_the_met_scope_admits_exactly_what_every_reader_admits`.
+- SC6, SC7, SC8, SC4 (windows meet): `sc_7_the_met_scope_admits_exactly_what_every_reader_admits`.
 - SP-1, SC1, SC6: `sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown`.
 - SC16: `sc_16_someone_more_present_narrows_what_a_turn_may_draw_on_and_never_widens_it`.
 - SC20 and the sealed ruling: `a_sealed_row_is_sealed_from_everyone_else_and_the_owner_opens_it`.
@@ -241,4 +243,4 @@ shipped room policy (`crates/oneiron/src/gate/room_policy.rs:221-245`), the memb
 ## Size
 
 The trial: code 1,606 lines, tests 638 lines. After wave 0's cut: 2,090 lines (code 1,452, tests 638). After the first run of the
-core wave: 2,821 lines (code 1,857, tests 964); the figures of the check and the tests are at the top.
+core wave: 2,838 lines (code 1,870, tests 968); the figures of the check and the tests are at the top.

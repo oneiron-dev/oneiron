@@ -3,7 +3,8 @@
 //! "The reader: the caller, the machine the answer goes to, and the audience, met into one. The
 //! Gate alone makes this value, once per read." Three functions hold that sentence, from values only:
 //! - [`reader_scope`] turns what the Gate proved of ONE reader into that reader's scope value;
-//! - [`met_into_one`] meets the values of everyone an answer reaches (SC6, SC7: a reader more only narrows);
+//! - [`met_into_one`] meets the values of everyone an answer reaches (SC6, SC7: a reader more only
+//!   narrows), and [`resumed`] is the same meet for a read that goes on later (SC8);
 //! - [`readable`] is the one filter of a read. What the reader may not read is absent from its
 //!   result, with no reason and no count, so it cannot change what the reader gets (SC10, SC12, SC13).
 //!
@@ -58,6 +59,16 @@ pub fn met_into_one(caller: &ScopeValue, others: &[ScopeValue]) -> ScopeValue {
     ScopeValue { reader: caller.reader, at: caller.at, sights: canonical(sights) }
 }
 
+/// The scope a read is resumed under (a next page, a held read served later): what the reader may
+/// read now, met with what the saved lane held. A lane saved by another reader resumes as nothing:
+/// no second credential and no later Grant widens a saved lane (SC8).
+pub fn resumed(saved: &ScopeValue, now: &ScopeValue) -> ScopeValue {
+    match saved.reader == now.reader {
+        true => met_into_one(now, std::slice::from_ref(saved)),
+        false => ScopeValue::nothing(now.reader, now.at),
+    }
+}
+
 // PORTED FROM crates/oneiron/src/claim/scoped_read/receipt.rs @ fc850abbb26
 /// The receipt of a read: what the caller asked under, whose scope bounded it, and what it was
 /// read under. It names readers and places, never a row, and it carries no count of what was
@@ -89,7 +100,9 @@ fn canonical(mut sights: Vec<Sight>) -> Vec<Sight> {
 }
 
 /// One row a read would give: the row, every source its words came from (Memory hands them in
-/// flat, nested ones included; a link to a location is no source), and what would be given.
+/// flat, nested ones included; a link to a location is no source), and what would be given. A row
+/// whose sources cannot all be proved is handed in at the band [`SEALED`]: no proof is no
+/// authority to show it (SC26). `body` may be a key: then a body is loaded only for a [`Readable`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked<T> {
     pub row: Shown,
@@ -171,6 +184,10 @@ mod tests {
             prop_assert_eq!(met.reader, caller.reader);
             let raw = ScopeValue { reader: caller.reader, at: caller.at, sights: a.clone() };
             prop_assert_eq!(admits(&caller), row.level != SEALED && admits(&raw), "the value admits what the proved sights admit, below the sealed band");
+            // SC8: a resumed read stays inside the saved lane and inside what the reader may read now.
+            let later = value("caller", &c);
+            prop_assert_eq!(admits(&resumed(&caller, &later)), admits(&caller) && admits(&later));
+            prop_assert!(!admits(&resumed(&machine, &later)), "a lane saved by another reader was resumed");
             let receipt = read_receipt(&caller, &[audience.clone(), machine.clone()]);
             prop_assert_eq!((&receipt.requested, &receipt.read_under), (&caller, &met), "the receipt says what was asked and what was read under");
             prop_assert_eq!(receipt.ceilings.len(), 2);
