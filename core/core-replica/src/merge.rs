@@ -198,23 +198,57 @@ fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusa
 /// Memory's own move, which writes Memory's mark. The mark sits at the whole of the row's world.
 // TRIAL[replica-5]: a body's `Want::Delete` writes no mark, so a delete of a row that travels would not travel and a late copy would bring it back; the Gate must use this move (or join its mark) for every such delete.
 pub fn mark_delete(view: &dyn core_rows::store::View, key: &RowKey, at: core_rows::scope::Moment) -> Result<core_rows::store::Batch, Refusal> {
-    use crate::unit::mark_key_in;
-    use core_rows::store::{Batch, Expected};
+    use core_rows::store::Batch;
     if is_memory_table(&key.table) {
         return Err(Refusal::new(words::NOT_A_MARK, "a row of Memory's tables is deleted by Memory's own move"));
     }
-    let mark_key = mark_key_in(TABLE_DELETE_MARK, key);
     let Some(row) = view.get(key) else {
         return Ok(Batch::new());
     };
-    let mut batch = Batch::new();
-    if view.get(&mark_key).is_none() {
-        let place = core_rows::scope::Place::whole_world(row.place.world);
-        batch = batch.expect(mark_key.clone(), Expected::Absent).put(crate::draft_in_form(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }));
-    }
+    let batch = delete_mark_beside(view, key, &row, at, Batch::new());
     let mut removal = crate::reach::Removal::new(view);
     removal.remove(key);
     Ok(batch.and(removal.finish()))
+}
+
+/// `batch` with Replica's delete mark of `key` (held as `row`) put in, unless this store or the
+/// batch already holds one. The mark sits at the whole of the row's world.
+fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row, at: core_rows::scope::Moment, batch: core_rows::store::Batch) -> core_rows::store::Batch {
+    use core_rows::store::{Expected, Want};
+    let mark_key = crate::unit::mark_key_in(TABLE_DELETE_MARK, key);
+    let in_batch = batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == mark_key));
+    if in_batch || view.get(&mark_key).is_some() {
+        return batch;
+    }
+    let place = core_rows::scope::Place::whole_world(row.place.world);
+    batch.expect(mark_key.clone(), Expected::Absent).put(crate::draft_in_form(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }))
+}
+
+/// A body's batch with Replica's delete mark joined for every plain delete in it of a row this store
+/// holds whose kind travels, outside Memory's tables (Memory writes its own mark): the Gate's commit
+/// door calls it on a body's batch, so the delete travels and a late copy does not bring the row back
+/// (RP-3). The delete itself and its expectation stay as the body wrote them. A row of a kind that
+/// stays on one machine gets no mark; an unknown kind travels.
+pub fn with_delete_marks(
+    view: &dyn core_rows::store::View,
+    kinds: &core_base::register::Register<core_rows::store::KindDecl>,
+    batch: core_rows::store::Batch,
+    at: core_rows::scope::Moment,
+) -> core_rows::store::Batch {
+    use core_rows::store::Want;
+    let deleted: Vec<RowKey> = batch.wants.iter().filter_map(|w| if let Want::Delete(k) = w { Some(k.clone()) } else { None }).collect();
+    let mut batch = batch;
+    for key in deleted {
+        if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) {
+            continue;
+        }
+        let Some(row) = view.get(&key) else { continue };
+        if kinds.get(&row.kind).is_some_and(|d| !d.travels()) {
+            continue;
+        }
+        batch = delete_mark_beside(view, &key, &row, at, batch);
+    }
+    batch
 }
 
 /// Memory's tables, whose rows are deleted and erased by Memory's own moves.

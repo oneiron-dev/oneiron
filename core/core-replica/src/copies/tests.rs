@@ -749,7 +749,7 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     assert!(home_work_allowed(&u.a.snapshot(), &u.machines, u.ma), "a serves again");
     assert!(!home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is shut out");
 
-    let picked = pick_another(&u.b.snapshot(), &HandOverOnCompare { kinds: &kinds, local: &[], machines: &u.machines, me: u.mb, to: u.mb, compare: &record }, u.ma, Moment(20))
+    let picked = pick_another(&u.b.snapshot(), &HandOverOnCompare { kinds: &kinds, local: &[], machines: &u.machines, me: u.mb, to: u.mb, compare: &record }, u.ma, Moment(20), &u.ks, &u.kb)
         .expect("the owner picks b while a is away");
     apply(&mut u.bwh, picked.1);
     assert!(home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is home");
@@ -870,7 +870,7 @@ fn a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet()
     put(&mut t.awh, row(NOTE, "written by a while away", &"later".to_string()));
     let kept = last_compare(&t.b.snapshot(), t.mb, t.ma).expect("b keeps its proof");
     let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.mb, to: t.mb, compare: &kept };
-    let (picked, batch) = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20)).expect("the owner picks b while a is away");
+    let (picked, batch) = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20), &t.ks, &t.kb).expect("the owner picks b while a is away");
     assert_eq!(picked.compare, record.id(), "full as of that compare");
     apply(&mut t.bwh, batch);
     let later = RowKey::new(NOTE, b"written by a while away".to_vec());
@@ -881,6 +881,43 @@ fn a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet()
     assert!(t.b.snapshot().get(&later).is_some(), "a's later row joins b when they meet");
     assert!(home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b is home");
     assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a, having met b, acts as home no more");
+}
+
+/// Card T26, a pick that arrives at another copy: taken only with the picked machine's signed word
+/// on its two machines, its moment and its compare, so a peer cannot move a pick's moment (which
+/// decides which hand-over is the latest for `home_work_allowed`) or the compare it stands on.
+#[test]
+fn a_pick_that_arrives_is_taken_only_with_the_picked_machines_word_on_its_moment_and_compare() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    apply(&mut t.bwh, keep_compare(&record));
+    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.mb, to: t.mb, compare: &record };
+    let not_bs_key = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20), &t.ks, &t.ka).unwrap_err();
+    assert_eq!(not_bs_key.word, words::SIGNER_KEY_NOT_HERE, "only the picked machine signs its pick");
+    let (picked, batch) = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20), &t.ks, &t.kb).expect("the owner picks b while a is away");
+    apply(&mut t.bwh, batch);
+    let key = rows::handover_key(picked.id);
+    let row = t.b.snapshot().get(&key).expect("b holds its pick");
+    let mut after = t.machines.clone();
+    after.set_home(t.mb);
+    let judge = |r: &rows::HandOverRecord| {
+        let arriving = core_rows::store::Row { body: rows::handover_draft(r).body, ..row.clone() };
+        arriving_handover_holds(&rows::handover_key(r.id), &arriving, None, &after)
+    };
+    judge(&picked).expect("a signed pick that Machine's part names is taken");
+    let a_word = t.ks.sign(&t.ka, super::home::PURPOSE_PICKED, &[picked.id.to_stored(), picked.compare.to_stored()].concat());
+    let other_compare = Id::of(Purpose::new("test.replica_other_compare"), &[b"x"]);
+    let at_later = Moment(9_000);
+    let forged = [
+        rows::HandOverRecord { picked_by_to: None, ..picked.clone() },
+        rows::HandOverRecord { picked_by_to: a_word, ..picked.clone() },
+        rows::HandOverRecord { compare: other_compare, ..picked.clone() },
+        rows::HandOverRecord { id: Id::of(super::home::PURPOSE_HANDOVER, &[&t.ma.0.to_stored(), &t.mb.0.to_stored(), &at_later.0.to_le_bytes()]), at: at_later, ..picked.clone() },
+    ];
+    for f in &forged {
+        assert_eq!(judge(f).unwrap_err().word, words::HANDOVER_STATE, "a pick whose word does not bind it: {f:?}");
+    }
 }
 
 #[test]

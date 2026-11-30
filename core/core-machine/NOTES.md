@@ -5,6 +5,34 @@ Lines of Rust: **4,562** (2,772 in the crate's files of code, 1,790 in its test 
 core-machine`, 4 jobs, on a build machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the
 same edit: 3.31 s).
 
+## Core wave, fourth run (the ends of one moment and the last full copy; the home of card T13)
+
+Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, fourth run. Before this run: 4,562 lines (2,772 in files of code,
+1,790 in test files), 57 tests. Where this section and the sections below differ, this one holds.
+
+- **The ends of one moment are judged together before the last full copy** (the second reader's HIGH on the third run;
+  the lead's rule, the same as Grant's for two Owners). Each end that removes a machine that is in is kept in the part
+  (`EndTaken`: the machine, Replica's proof judged at the end's parents, Setting's switch there). When an end arrives,
+  the ends taken in that it did not see are of its moment. Its own guard is judged with them undone; then
+  `removal::ends_that_count_for_nothing` walks the moment in Vault's order (`TRIAL[machine-33]`: the acts' ids, as
+  Grant's `grant-20`). An end of a machine that keeps everything counts for nothing with `machine.last_full_copy` when
+  the moment's proofs name another machine that is in and every one of them is removed by an earlier end of the moment;
+  its risky switch lets it through. Held or not: a held end that counts for nothing is let go
+  (`MachinePart::release_end`), and an end taken in before that now counts for nothing is undone
+  (`MachinePart::undo_end`: its machine is in again). So two removals that each prove the OTHER full copy leave the one
+  first in Vault's order, in both orders; over three machines the last of three counts for nothing in all six orders.
+  Two ends of ONE machine keep the record of the least id (`take_least_end`), so they too give one part in both orders.
+- **A proof judged at other parents counts for nothing either way**: it no longer makes the removed machine a full copy
+  whose removal is refused (the second reader's MED on `removal.rs`).
+- **The home (card T13).** `MachinePart::effective_home` is Machine's one answer: the pick that is in, else the machine
+  that made the vault while it is in, else the one machine of a vault with no root. A machine that is put out stops
+  being the home in the same fold (test `the_machine_that_made_the_vault_is_the_home_until_the_home_moves_...`). The
+  tick asks it. `MachinePart::home()` is still the Owner's pick that is in (or the one machine): it is for the value of
+  the Setting `machine.home_pick` and for readers of the pick itself; it is not the answer to "is this machine the
+  home". Other crates still ask `home()` for that answer: lines for the lead in the hand-in of this run.
+- **Where a stopwatch or a counter will hang:** `removal::ends_that_count_for_nothing` (the ends of a moment walked, one
+  clone of the part per end that removes a machine that is in).
+
 ## Core wave, third run (the second reader's findings on the second run; the old fixes named in the tests)
 
 Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, third run. Before this run: 4,360 lines (2,712 in files of code,

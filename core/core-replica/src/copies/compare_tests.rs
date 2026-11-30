@@ -148,6 +148,27 @@ fn the_compare_leaves_out_exactly_the_local_kinds_handed_in() {
     assert_eq!(compare(&a, &local).unwrap_err().word, words::NOT_A_FULL_COPY, "only the kinds handed in are left out");
 }
 
+/// A roster is made on each machine from Scope's counted acts and the receive never takes one as a
+/// row, so the point, the compare and the hand-over leave rosters out with no list handed in,
+/// though Scope declares their kinds to travel: a copy is full without the home's roster rows.
+#[test]
+fn the_compare_leaves_out_the_rosters_each_machine_makes_from_counted_acts() {
+    let mut ks = Keystore::in_memory();
+    let (mut a, b, _) = two_in_step(&mut ks);
+    let mut k = kinds();
+    let rosters: Vec<_> = core_scope::kinds().into_iter().filter(|d| d.table == core_scope::TABLE_ROOM || d.table == core_scope::TABLE_THREAD).collect();
+    assert_eq!(rosters.len(), 2);
+    for (when, d) in rosters.into_iter().enumerate() {
+        assert!(d.stays_on_one_machine.is_none(), "Scope declares its roster kinds to travel");
+        k.push(KindDecl::new(d.kind.clone(), d.table.clone(), Shape::Table));
+        let roster = Draft::of(RowKey::new(d.table, b"roster".to_vec()), d.kind, place(), &1u8);
+        land(&mut a.wh, Batch::new().put(roster), &stamp_of("a", 4 + when as u64));
+    }
+    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
+    assert!(point.rows.keys().all(|key| !crate::receive::roster_made_here(&key.table)), "no roster row is in the home's point");
+    compare_with_home(&b.store.snapshot(), &k, &point, b.machine, &ks, &b.key).expect("a copy is full without the home's rosters");
+}
+
 /// Two machines in step, both in the vault, `a` the home.
 fn two_in_step(ks: &mut Keystore) -> (Copy, Copy, MachinePart) {
     let act = signed_act(ks);
@@ -183,7 +204,7 @@ fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare(
     }
     let pick = |r: &CompareRecord| {
         let facts = HandOverOnCompare { kinds: &k, local: &[], machines: &machines, me: b.machine, to: b.machine, compare: r };
-        pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30)).map(|(record, _)| record)
+        pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30), &ks, &b.key).map(|(record, _)| record)
     };
     assert_eq!(pick(&older).unwrap_err().word, words::COMPARE_NOT_SIGNED, "an older record, though both signed it");
     assert_eq!(pick(&last).expect("the last compare").compare, last.id());

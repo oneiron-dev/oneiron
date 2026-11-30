@@ -238,6 +238,11 @@ pub struct HandOverRecord {
     /// B's signature that it took the cancel before it adopted: A serves again on this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_taken_by_to: Option<Signature>,
+    /// The picked machine's signature over the pick's id (its two machines and its moment) and the
+    /// compare it stands on, made when the owner picked it while the old home was away: an
+    /// arriving pick is taken only with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_by_to: Option<Signature>,
 }
 
 pub(crate) fn handover_key(id: Id) -> RowKey {
