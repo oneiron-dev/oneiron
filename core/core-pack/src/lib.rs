@@ -29,6 +29,7 @@
 
 pub mod build;
 pub mod catalogue;
+pub mod changes;
 pub mod files;
 pub mod organ;
 pub mod outside;
@@ -56,6 +57,7 @@ pub use declaration::{
     PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
+pub use changes::{ChangeLine, Comparison, compare, pack_list};
 pub use files::{PackFile, file_in_force, serve};
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
 pub use outside::IntentOutcome;

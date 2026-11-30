@@ -955,3 +955,20 @@ fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_
     apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
     refused_with(file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
 }
+
+#[test]
+fn pk13_the_packs_own_list_and_the_vaults_are_compared_and_a_line_only_the_vault_holds_is_shown() {
+    // Draft chapter 2, "The pack's own list, and the vault's": two writers, so that an agent can compare them.
+    let mut d = notes();
+    d.values = vec![KeyValue { key: n("setting.test_cadence"), value: Value::Int(120_000) }];
+    d.risky_asked = vec![RiskyAsked { key: n("setting.allow_unsigned_bodies"), why: "a test".into() }];
+    let pack = pack_list(&d);
+    assert_eq!(pack.len(), 2);
+    let landed = |key: &'static str, v: i64| ChangeLine { key: n(key), value: Some(Value::Int(v)) };
+    let relaxed = ChangeLine { key: n("setting.allow_unsigned_bodies"), value: Some(Value::Bool(true)) };
+    assert!(compare(&pack, &[landed("setting.test_cadence", 120_000), relaxed.clone()]).agrees(), "the Owner's relaxing matches the ask");
+    let differs = compare(&pack, &[landed("setting.test_cadence", 120_000), relaxed, landed("setting.other", 1)]);
+    assert_eq!(differs.only_in_vault, vec![landed("setting.other", 1)], "a change the pack did not list is shown");
+    let missing = compare(&pack, &[]);
+    assert_eq!(missing.only_in_pack.len(), 2);
+}
