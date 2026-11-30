@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// This engine's line of the format stamp (ST-4): a journal store is refused by it, and the other
-/// way round. Version 2: the records of version 1 replay to another feed (store-20).
-pub(crate) const ENGINE_FORMAT: &str = "core-store lmdb 3";
+/// way round. Version 4: records and the image in the stored form, and the feed of card T8.
+pub(crate) const ENGINE_FORMAT: &str = "core-store lmdb 4";
 pub(crate) const LMDB_FOLDER: &str = "oneiron.lmdb";
 /// The size of the map: the most the environment can hold (1 GiB; the file grows only as pages
 /// are used).

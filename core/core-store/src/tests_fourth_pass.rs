@@ -619,3 +619,36 @@ fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whol
         }
     }
 }
+
+/// Stored forms (the lead's ruling 4): the journal writes a kind's declaration by field name, so a
+/// declaration that gains a defaulted field (Pack's "protected") still reads a record written before it.
+#[test]
+fn a_kind_declaration_in_the_journal_reads_back_after_the_declaration_gains_a_field() {
+    use core_base::register::Name;
+    use core_rows::store::kinds::{FromOwnArchive, Indexed, OverLive, Shape, Travel};
+    #[derive(serde::Serialize, serde::Deserialize, Debug)]
+    struct KindDeclLater {
+        name: Name,
+        table: Name,
+        shape: Shape,
+        travel: Travel,
+        over_live: OverLive,
+        from_own_archive: FromOwnArchive,
+        erased_with: Vec<Name>,
+        open_form: Name,
+        indexed: Indexed,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        protected: bool,
+    }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[allow(dead_code)]
+    enum RecordLater {
+        Commit { seq: u64, ops: Vec<Op> },
+        Kinds { seq: u64, table: Vec<KindDeclLater> },
+        Prune { through: u64 },
+    }
+    let written = crate::state::Record::Kinds { seq: 3, table: vec![KindDecl::new(K, T, Shape::Table)] };
+    let stored = core_rows::form::encode(&written).unwrap();
+    let RecordLater::Kinds { seq, table } = core_rows::form::decode::<RecordLater>(&stored).unwrap() else { panic!("a table") };
+    assert_eq!((seq, table.len(), table[0].name.clone(), table[0].protected), (3, 1, K, false));
+}

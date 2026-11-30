@@ -67,7 +67,7 @@ pub(crate) struct State {
 
 /// One record of the journal: what the engine on disk keeps, one per commit. Its body is read
 /// at replay without knowing any kind: a row's body is bytes the Store does not read.
-// TRIAL[store-14]: postcard is not self-describing, so a field added to Op, Row, Place, Stamp or KindDecl changes the journal's format and must change ENGINE_FORMAT.
+// CHOICE[T16]: a record and the image are in the stored form (`core_rows::form`, fields by name): a field added to Op, Row, Place, Stamp or KindDecl with `#[serde(default, skip_serializing_if = ...)]` still reads the records written before it.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Record {
     /// A change as applied: its steps, without the expectations that were checked before it.
@@ -96,7 +96,7 @@ struct ImageOut<'a> {
 }
 
 /// The same layout, read back.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ImageIn {
     seq: u64,
     rows: BTreeMap<RowKey, Row>,
@@ -403,7 +403,7 @@ impl State {
     /// counts as there (a file swept since is a blob no row used).
     pub fn replay(self, plain: &[u8], number: u64) -> Result<State, Refusal> {
         let damaged = |why: String| Refusal::new(words::DAMAGED, format!("record {number} of the journal {why}"));
-        let record: Record = postcard::from_bytes(plain).map_err(|_| damaged("cannot be read".into()))?;
+        let record: Record = core_rows::form::decode(plain).map_err(|_| damaged("cannot be read".into()))?;
         match record {
             Record::Commit { seq, ops } => {
                 if seq != self.seq + 1 {
@@ -445,14 +445,14 @@ impl State {
             blob_rows: &self.blob_rows,
             commit_of_row: &self.commit_of_row,
         };
-        postcard::to_allocvec(&out).expect("a moment of the store encodes")
+        core_rows::form::encode(&out).expect("a moment of the store encodes")
     }
 
     /// The moment an image holds. Refused with [`words::DAMAGED`] when the bytes are not an
     /// image, or when its feed, prune floor and commit number do not fit together.
     pub fn from_image(plain: &[u8]) -> Result<State, Refusal> {
         let damaged = |why: &str| Refusal::new(words::DAMAGED, format!("the image of the store {why}"));
-        let image: ImageIn = postcard::from_bytes(plain).map_err(|_| damaged("cannot be read"))?;
+        let image: ImageIn = core_rows::form::decode(plain).map_err(|_| damaged("cannot be read"))?;
         let feed_fits = image.feed.windows(2).all(|w| w[0].entry.seq <= w[1].entry.seq)
             && image.feed.iter().all(|i| i.entry.seq > image.pruned_through && i.entry.seq <= image.seq);
         if image.pruned_through > image.seq || !feed_fits {

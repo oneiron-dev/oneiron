@@ -578,7 +578,7 @@ impl WriteHandle {
 
     /// Makes one record durable, then shows its moment to readers.
     fn commit(&mut self, record: &Record, next: State) -> Result<(), Refusal> {
-        let plain = postcard::to_allocvec(record).map_err(|_| Refusal::new(words::IO, "a record could not be encoded"))?;
+        let plain = core_rows::form::encode(record).map_err(|e| Refusal::new(words::IO, format!("a record could not be encoded: {e}")))?;
         self.inner.engine.append(self.next_record, &plain)?;
         self.next_record += 1;
         *hold(&self.inner.state) = next;

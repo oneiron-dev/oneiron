@@ -33,11 +33,10 @@ const JOURNAL_TMP: &str = "oneiron.journal.tmp";
 const IMAGE_PREFIX: &str = "oneiron.image.";
 
 /// The format of this engine's files. It is part of the stamp: a store written by another
-/// engine format is refused like one of another build (ST-4). Version 2 added the image and the
-/// head that names it. Version 3 (store-20): the same records replay to another feed (a put
-/// under another kind is told as a delete first; a change of the kinds known is a commit that
-/// puts every reader in a gap), so a folder of version 2 is refused, never read anew.
-pub(crate) const ENGINE_FORMAT: &str = "core-store journal 4";
+/// engine format is refused like one of another build (ST-4). Version 5: records and the image are
+/// in the stored form (`core_rows::form`, version 1), and the feed of card T8 (a table of kinds
+/// takes no commit number), so a folder of version 4 is refused, never read anew.
+pub(crate) const ENGINE_FORMAT: &str = "core-store journal 5";
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
 /// a frame cut short (which would drop every record after it).
