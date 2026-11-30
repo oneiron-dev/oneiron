@@ -5,11 +5,13 @@
 use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Reach, Version, loss_rank};
 use crate::validate::{is_reserved, validate};
 use crate::words;
+use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
+use core_decls::grant::Holder;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
-use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -134,6 +136,15 @@ pub struct UpgradeCandidate {
     pub widening: Widening,
 }
 
+/// The give an install act carries for one content hash (card T13, "The Grant and the jobs"): who installed that hash
+/// (the act's proved actor) and the powers its declaration asks for the pack itself. It gives nothing by standing in
+/// the row: the commit that makes the hash active gives what the installer may give then, and asks for the rest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedGive {
+    pub installer: Holder,
+    pub powers: BTreeSet<Name>,
+}
+
 /// One row of the catalogue.
 // CHOICE[C64]: names and purposes are declared by packs and checked when a build is put together; the live list of installed packs is Pack's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +159,15 @@ pub struct CatalogueRow {
     pub state: PackState,
     pub verdict: Option<Verdict>,
     pub upgrade: Option<UpgradeCandidate>,
+    /// The give each install act carried, by the hash it installed ([`carry_give`]): of the pin chosen and of the
+    /// upgrade beside it, no other. The last field, and written always, as [`Widening::reach`] is: the row is read by
+    /// position, also inside a verb's answer, where a skipped field cannot be. Bytes of before it read: [`read_body`].
+    #[serde(default)]
+    pub gives: BTreeMap<ContentHash, CarriedGive>,
+    /// The Grants that came with an install, each with the hash it came with ([`grant_came_with`]). Kept for as long
+    /// as the row is, also after that hash left it, so such a Grant never counts for another hash ([`grant_counts`]).
+    #[serde(default)]
+    pub came_with: BTreeMap<Id, ContentHash>,
 }
 
 impl CatalogueRow {
@@ -414,12 +434,20 @@ pub fn row_key(pack: &Name) -> RowKey {
     RowKey::new(TABLE_CATALOGUE, pack.as_str().as_bytes())
 }
 
+/// A catalogue row from its stored body. The body is still positional (`Row::read`), and a row written before the
+/// carried gives ends two fields early: two zero bytes after the bytes are the two empty maps (`gives`, `came_with`)
+/// for such a row, and are past the end of a row that wrote them.
+// TRIAL[seam-T16]: these zero bytes go, and the two maps are skipped when empty, when the catalogue row is written in the named form (`Draft::in_form`), where a defaulted field needs no help.
+pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
+    postcard::from_bytes(&[body, &[0, 0]].concat()).ok()
+}
+
 /// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent.
 pub fn read_row(view: &dyn View, pack: &Name) -> Result<Option<(Row, CatalogueRow)>, Refusal> {
     match view.get(&row_key(pack)) {
         None => Ok(None),
         Some(row) => {
-            let body: CatalogueRow = row.read().ok_or_else(|| {
+            let body = read_body(&row.body).ok_or_else(|| {
                 Refusal::new(words::ROW_UNREADABLE, format!("the catalogue row of {pack} cannot be read"))
             })?;
             Ok(Some((row, body)))
@@ -432,7 +460,7 @@ pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
     let mut rows = Vec::new();
     let mut unreadable = Vec::new();
     for (key, row) in view.scan(&TABLE_CATALOGUE, b"") {
-        match row.read::<CatalogueRow>() {
+        match read_body(&row.body) {
             Some(r) => rows.push(r),
             None => unreadable.push(RowKey::new(TABLE_CATALOGUE, key)),
         }
@@ -463,7 +491,49 @@ fn owing_test_run(batch: Batch, decl: &Declaration) -> Batch {
 
 fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
     held.insert(choice.pin.hash, decl.encode());
-    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None }
+    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new() }
+}
+
+/// `batch`, with the catalogue row it writes for `pack` changed by `change`. A batch that writes no such row is as it was.
+fn with_row_written(mut batch: Batch, pack: &Name, change: impl Fn(&mut CatalogueRow)) -> Batch {
+    let key = row_key(pack);
+    for want in batch.wants.iter_mut() {
+        let Want::Put(draft) = want else { continue };
+        let Some(mut row) = Some(&*draft).filter(|d| d.key == key).and_then(|d| read_body(&d.body)) else { continue };
+        change(&mut row);
+        *draft = Draft::of(key.clone(), KIND_CATALOGUE, draft.place.clone(), &row);
+    }
+    batch
+}
+
+/// Card T13: the batch of an install, a replace or an upgrade, with the give its act carries written on the catalogue
+/// row for the hash of `decl`: `installer`, the act's proved actor, and the powers the declaration asks. A batch that
+/// writes no row (a replay) and a declaration that asks nothing carry none. A new row starts with no give, so the
+/// give of a replaced hash is gone, and no hash uses another's.
+pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder) -> Batch {
+    if decl.grant_asked.powers.is_empty() {
+        return batch;
+    }
+    let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone() };
+    with_row_written(batch, &decl.name, |row| {
+        row.gives.insert(decl.content_hash(), give.clone());
+    })
+}
+
+/// The batch of an install, with the Grant that came with it recorded on the catalogue row beside the hash it came
+/// with: the Grant its installer signed for the pack in the install's own commit, while the hash is still a candidate.
+pub fn grant_came_with(batch: Batch, pack: &Name, hash: ContentHash, grant: Id) -> Batch {
+    with_row_written(batch, pack, |row| {
+        row.came_with.insert(grant, hash);
+    })
+}
+
+/// The ONE question of the judgement of a pack's own power: whether `grant`, held by the pack of `row`, counts now.
+/// A Grant the row does not record (a holder gave it later) counts. One that came with an install counts only while
+/// the hash it came with is the hash in force: a candidate's Grant is inert, a refused or dropped candidate's never
+/// counts, and another hash installed later under the same name does not inherit it (card T13).
+pub fn grant_counts(row: &CatalogueRow, grant: Id) -> bool {
+    row.came_with.get(&grant).is_none_or(|hash| row.state == S::Active && row.pin_in_force().is_some_and(|pin| &pin.hash == hash))
 }
 
 /// The catalogue row of the core's own declaration, in the vault's first commit (step 2, 4.5),
@@ -501,7 +571,7 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
             let passed = old.verdict.filter(|v| v.passed && v.hash == decl.content_hash());
             let to = PACK_LIFE.go(S::Removed, M::Install, if passed.is_some() { S::Active } else { to })?;
             let mut row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
-            row.verdict = passed;
+            (row.verdict, row.came_with) = (passed, old.came_with.clone());
             let written = write(Some(&found), &row, place, true);
             let batch = if passed.is_some() { written } else { owing_test_run(written, decl) };
             Ok((row, batch))
@@ -534,6 +604,10 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
             let (by, to) = if verdict.passed { (M::TestPasses, S::Active) } else { (M::TestFails, S::RefusedCandidate) };
             row.state = PACK_LIFE.go(state, by, to)?;
             row.verdict = Some(verdict);
+            if !verdict.passed {
+                // A refused candidate keeps nothing: the give its install carried goes with the refusal.
+                row.gives.clear();
+            }
             Ok(write(Some(&found), &row, place, verdict.passed))
         }
     }
@@ -561,7 +635,8 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
     if !live.contains(&old.choice.pin.hash) {
         held.remove(&old.choice.pin.hash);
     }
-    let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
+    let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
+    row.came_with = old.came_with.clone();
     let batch = owing_test_run(write(Some(&found), &row, place, false), decl);
     Ok((row, batch))
 }
@@ -603,6 +678,10 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
     if carries_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
     }
+    row.gives.remove(&row.choice.pin.hash);
+    // PK-6: an accepted upgrade keeps the pack's Grant: what came with the old pin counts under the new one.
+    let old = row.choice.pin.hash;
+    row.came_with.values_mut().filter(|h| **h == old).for_each(|h| *h = up.pin.hash);
     row.choice = row.choice.then(up.pin.clone());
     row.verdict = up.verdict;
     row.upgrade = None;
@@ -662,8 +741,10 @@ pub fn live_held(view: &dyn View, row: &CatalogueRow) -> Result<BTreeSet<Content
 }
 
 /// An upgrade that goes (dropped, superseded, or the pack removed) takes its bytes with it, unless a pin this row
-/// chose had the same hash: rows were written under that pin and are read by those bytes (PK-1).
+/// chose had the same hash: rows were written under that pin and are read by those bytes (PK-1). The give its
+/// install carried goes with it always.
 pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate) {
+    row.gives.remove(&up.pin.hash);
     let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
     if !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
         row.held.remove(&up.pin.hash);

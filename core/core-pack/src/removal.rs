@@ -45,6 +45,7 @@ pub fn removal(found: &Row, mut row: CatalogueRow, live: &BTreeSet<ContentHash>,
         }
         state => {
             row.state = PACK_LIFE.go(state, PackMove::Remove, PackState::Removed)?;
+            row.gives.clear();
             if let Some(up) = row.upgrade.take() {
                 release_upgrade_bytes(&mut row, &up);
             }

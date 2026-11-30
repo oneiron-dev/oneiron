@@ -25,7 +25,7 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_decls::grant::powers;
 use core_pack::verbs as pv;
 use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
-use core_pack::{BodyHere, CatalogueRow, Here, PackState, Verdict, Widening};
+use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening};
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,7 @@ fn record_verdict_decl() -> VerbDecl {
 }
 
 /// Giving a pack its Grant widens what it may do: judged like `grant.give`, under its power.
-// TRIAL[gate-ja-6]: the contract says "given at install or later" without a move for "later"; built: the commit that brings the pack into force gives what the one who made the move may give (`give_in_force`, card T13), and this verb gives later, by a holder of `grant.give`; the Grant is an ordinary Grant held by the pack (`judge::pack_holder`), so `grant.show` shows it and `grant.take_back` takes it back.
+// TRIAL[gate-ja-6]: the contract says "given at install or later" without a move for "later"; built: the commit that brings the pack into force gives what its installer may give then (`give_in_force`, card T13), and this verb gives later, by a holder of `grant.give`; the Grant is an ordinary Grant held by the pack (`judge::pack_holder`), so `grant.show` shows it and `grant.take_back` takes it back.
 fn give_grant_decl() -> VerbDecl {
     let effects = [crate::core_body::part_b::effects::GRANTS, core_checkin::effects::WORLD_WIDENING];
     VerbDecl {
@@ -160,8 +160,8 @@ pub struct Nothing;
 pub struct CatalogueAnswer {
     pub row: Option<CatalogueRow>,
     pub widening: Option<Widening>,
-    /// The powers the pack asks for itself that the commit bringing it into force did not give (the
-    /// one who made the move may not give them): the Gate opens ONE ask for them, never a silent give.
+    /// The powers the pack asks for itself that the commit bringing it into force did not give (its
+    /// installer may not give them, or no longer): the Gate opens ONE ask for them, never a silent give.
     pub give_asked: Vec<Name>,
     /// The ports a removal halts (PK7): the Gate closes their routes in the removal's commit.
     pub halted: Vec<Name>,
@@ -251,7 +251,7 @@ pub(crate) fn listing(view: &dyn View, bodies: Option<&[BodyHere]>) -> Catalogue
 fn row_after(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
     let key = core_pack::row_key(pack);
     batch.wants.iter().find_map(|w| match w {
-        Want::Put(d) if d.key == key => postcard::from_bytes(&d.body).ok(),
+        Want::Put(d) if d.key == key => core_pack::read_body(&d.body),
         _ => None,
     })
 }
@@ -261,17 +261,17 @@ fn declaration(name: &Name, cx: &ActContext, input: &[u8]) -> Result<Declaration
     Declaration::decode(&frame_args(&pack_verb(name), cx, input)?)
 }
 
-/// The declaration `batch` brings into force for `pack`, and whether the pack was in force before
-/// under another pin (an accepted upgrade). None for a candidate, a pack switched off or on again
-/// (it keeps its pin), a removal, and a move that changes nothing.
-fn comes_into_force(view: &dyn View, pack: &Name, batch: &Batch) -> Result<Option<(Declaration, bool)>, Refusal> {
+/// The declaration `batch` brings into force for `pack`, whether the pack was in force before
+/// under another pin (an accepted upgrade), and the give the row carries for that hash. None for a
+/// candidate, a pack switched off or on again (it keeps its pin), a removal, and a move that changes nothing.
+fn comes_into_force(view: &dyn View, pack: &Name, batch: &Batch) -> Result<Option<(Declaration, bool, Option<CarriedGive>)>, Refusal> {
     let Some(after) = row_after(batch, pack) else { return Ok(None) };
     let before = core_pack::read_catalogue(view).0.into_iter().find(|r| r.name() == pack).filter(|r| matches!(r.state, PackState::Active | PackState::Off));
     let Some(pin) = after.pin_in_force().filter(|_| after.state == PackState::Active) else { return Ok(None) };
     if before.as_ref().and_then(|r| r.pin_in_force()).is_some_and(|was| was == pin) {
         return Ok(None);
     }
-    Ok(Some((after.declaration(&pin.hash)?, before.is_some())))
+    Ok(Some((after.declaration(&pin.hash)?, before.is_some(), after.gives.get(&pin.hash).cloned())))
 }
 
 /// Card T17: the first due rows of the jobs a declaration coming into force declares (Schedule's
@@ -296,25 +296,37 @@ fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) ->
     core_schedule::first_due_rows(&jobs, &in_force, &arming, home)
 }
 
-/// Card T13: the commit that brings a pack into force for the first time gives it the part of the
-/// Grant it asks for itself that the one who makes the move may give by `grant.give` at that moment
-/// (DESIGN.md 4.3 item 13: "given at install or later"): they hold the power to give at the vault
-/// and each power given. The rest is answered as `beyond`, for ONE ask; a power the pack holds
-/// already is neither. A candidate is given nothing, so one that is refused or dropped keeps nothing.
-// TRIAL[join-T13-give]: Grant's fold also asks that the giver may pass each power on and that no line maximum is wider; a body is handed no judgement of that, so such a give is still refused by the fold with its commit. The give is not bound to the content hash: a Grant names its holder, not a pin.
-fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
+/// Card T13, "The Grant and the jobs": a verdict is not a give. The commit that brings a pack into
+/// force for the first time gives it the part of the Grant it asks for itself that the INSTALLER of
+/// that hash may give by `grant.give` at that moment (the give the install act carried, `carried`):
+/// they hold the power to give at the vault and each power given, now. The rest, and all of it when
+/// the installer lost the power to give since the install, is answered as `beyond`, for ONE ask; a
+/// power the pack holds already is neither. The one who makes the move (the core recording its test
+/// run's verdict, a holder lifting the hold) never widens the give. A row that carries nobody gives
+/// by the mover. A candidate is given nothing, so one that is refused or dropped keeps nothing.
+// TRIAL[join-T13-give]: in a rooted vault a give is a signed act, and the installer signs one commit, the install's. Built: there the install's own commit signs the give ([`signed_at_install`]), so a candidate holds a standing Grant from its install (nothing of a candidate runs), a refused one keeps it until it is removed or replaced, and the installer's power is judged when the install is folded, not again at the commit that makes the hash active; a commit the installer does not make signs nothing and answers what the pack lacks as asked. Card T13 wants Grant's fold to count the give from the signed install act (`pack.install`), in force from the commit that makes its hash active. Grant's fold also asks that the giver may pass each power on and that no line maximum is wider; a body is handed no judgement of that, so such a give is still refused by the fold with its commit.
+fn give_in_force(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration, carried: Option<&CarriedGive>) -> Result<(CoreAnswer, Vec<Name>), Refusal> {
     let reach = core_grant::Reach::Vault;
     let (grant, people, table, chain) = (&facts.folded.grant, &facts.folded.people, crate::core_body::part_b::grant::role_table(cx), crate::core_body::part_b::chain_of(&reach));
     let holds = |holder: &core_decls::grant::Holder, power: &Name| core_grant::judge(holder, power, &reach, grant, &table, people, &chain, facts.times.authority).is_yes();
     let pack = crate::judge::pack_holder(&decl.name);
-    let may_give = holds(&cx.actor, &powers::GIVE);
+    let (giver, asked) = carried.map_or((cx.actor, &decl.grant_asked.powers), |c| (c.installer, &c.powers));
+    let may_give = holds(&giver, &powers::GIVE) && (giver == cx.actor || !facts.folded.rooted);
     let (given, beyond): (std::collections::BTreeSet<Name>, std::collections::BTreeSet<Name>) =
-        decl.grant_asked.powers.iter().filter(|p| !holds(&pack, p)).cloned().partition(|p| may_give && holds(&cx.actor, p));
+        asked.iter().filter(|p| !holds(&pack, p)).cloned().partition(|p| may_give && holds(&giver, p));
     let gives = match core_grant::fold::pack_give(pack.id, &given, reach.clone()) {
-        Some(give) => crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give), &reach)?,
+        Some(give) => crate::core_body::part_b::grant::grant_act(&ActContext { actor: giver, ..cx.clone() }, view, facts, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give), &reach)?,
         None => CoreAnswer::default(),
     };
     Ok((gives, beyond.into_iter().collect()))
+}
+
+/// In a rooted vault, the candidate an install lands, with the give its row carries: its installer
+/// signs the give in the install's own commit, the one commit they sign (see the mark on
+/// [`give_in_force`]). With no root a candidate is given nothing.
+fn signed_at_install(verb: &Name, facts: &CoreFacts<'_>, m: &Moved) -> Result<Option<(Declaration, Option<CarriedGive>)>, Refusal> {
+    let landed = row_after(&m.batch, &m.pack).filter(|r| facts.folded.rooted && *verb == pv::INSTALL && r.state == PackState::Candidate);
+    landed.map(|r| Ok((r.declaration(&r.choice.pin.hash)?, r.gives.get(&r.choice.pin.hash).cloned()))).transpose()
 }
 
 /// What a move of the catalogue comes to once the declaration it brings into force is joined.
@@ -330,18 +342,19 @@ struct Moved {
 }
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
-/// same commit: the first due rows of its jobs, and at the first time the give of its own Grant.
+/// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
+/// install and an upgrade carry the give of their hash on the row, by the act's proved actor.
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
         core_pack::check_install(facts.tables, &decl)?;
         let (row, batch) = core_pack::install(view, &decl, cx.place)?;
-        (decl.name, Some(row), None, batch)
+        (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
         core_pack::check_install(facts.tables, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
-        (decl.name, None, Some(widening), batch)
+        (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == RECORD_VERDICT {
         let a: VerdictArgs = args(&record_verdict_decl(), cx, input)?;
         let batch = core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?;
@@ -352,12 +365,18 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         let batch = step(view, &pack, cx.place)?;
         (pack, None, None, batch)
     };
-    let row = row.or_else(|| row_after(&batch, &pack));
+    let row = row_after(&batch, &pack).or(row);
     let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false };
-    let Some((decl, upgrade)) = comes_into_force(view, &out.pack, &out.batch)? else { return Ok(out) };
-    out.batch = out.batch.and(first_due_rows(view, facts, &decl)?);
-    if !upgrade {
-        let (given, beyond) = give_in_force(cx, view, facts, &decl)?;
+    let in_force = comes_into_force(view, &out.pack, &out.batch)?;
+    if let Some((decl, ..)) = &in_force {
+        out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
+    }
+    let given_now = match in_force {
+        Some((decl, upgrade, carried)) => Some((decl, carried)).filter(|_| !upgrade),
+        None => signed_at_install(verb, facts, &out)?,
+    };
+    if let Some((decl, carried)) = given_now {
+        let (given, beyond) = give_in_force(cx, view, facts, &decl, carried.as_ref())?;
         out.gives = !(given.batch.is_empty() && given.acts.is_empty());
         out.batch = out.batch.and(given.batch);
         out.acts = given.acts;
@@ -374,7 +393,7 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask_settled: bool, place: core_rows::scope::Place) -> Result<Batch, Refusal> {
     let batch = core_pack::accept_upgrade(view, pack, ask_settled, place)?;
     match comes_into_force(view, pack, &batch)? {
-        Some((decl, _)) => Ok(batch.and(first_due_rows(view, facts, &decl)?)),
+        Some((decl, ..)) => Ok(batch.and(first_due_rows(view, facts, &decl)?)),
         None => Ok(batch),
     }
 }
@@ -407,7 +426,10 @@ fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let decl = declaration(&pv::REPLACE, cx, input)?;
     core_pack::check_install(facts.tables, &decl)?;
     let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
-    Ok(answer(&CatalogueAnswer::of(Some(row), None), batch))
+    let batch = core_pack::carry_give(batch, &decl, cx.actor);
+    let out = answer(&CatalogueAnswer::of(row_after(&batch, &decl.name).or(Some(row)), None), batch);
+    // Another hash does not use the give of the hash it replaces: a Grant the candidate holds ends here.
+    if out.batch.is_empty() { Ok(out) } else { grants_ended(cx, view, facts, &decl.name, out) }
 }
 
 fn upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -433,8 +455,13 @@ fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     // The kinds the row still holds rows of, read in the act's view: Pack keeps a removed row for them.
     let live = core_pack::catalogue::live_held(view, &row)?;
     let core_pack::Removal { batch, halted } = core_pack::removal(&found, row, &live, cx.place)?;
-    let mut out = answer(&CatalogueAnswer { halted, ..CatalogueAnswer::of(row_after(&batch, &pack), None) }, batch);
-    for grant in facts.folded.grant.standing_of(&crate::judge::pack_holder(&pack)) {
+    let out = answer(&CatalogueAnswer { halted, ..CatalogueAnswer::of(row_after(&batch, &pack), None) }, batch);
+    grants_ended(cx, view, facts, &pack, out)
+}
+
+/// `out`, with the end of every Grant `pack` holds in the same commit, by the one who makes the move.
+fn grants_ended(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, mut out: CoreAnswer) -> Result<CoreAnswer, Refusal> {
+    for grant in facts.folded.grant.standing_of(&crate::judge::pack_holder(pack)) {
         let end = core_grant::fold::payload(&core_grant::fold::TakeBack { grant: grant.id });
         let ended = crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::TAKE_BACK, end, &grant.reach)?;
         out.batch = out.batch.and(ended.batch);
@@ -516,6 +543,15 @@ mod tests {
         d
     }
 
+    /// A pack that asks for the power to read, with one kind of its own.
+    fn asking(name: &'static str, kind: &'static str, body: BodyForm) -> Declaration {
+        let mut d = notes(Version::new(1, 0, 0));
+        (d.name, d.body) = (Name::new(name), body);
+        d.kinds = vec![KindDecl::new(Name::new(kind), Name::new(kind), Shape::Table)];
+        d.grant_asked.powers.insert(Name::new("memory.read"));
+        d
+    }
+
     fn state_of(b: &mut Bench, who: core_decls::grant::Holder, pack: &str) -> Option<PackState> {
         let listing: CatalogueListing = output(&b.call(&LIST_CATALOGUE, who, world(), &Nothing).unwrap());
         listing.packs.into_iter().find(|p| p.name.as_str() == pack).map(|p| p.state)
@@ -551,13 +587,6 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
         b.owner(owner);
-        let asking = |name: &'static str, kind: &'static str, body: BodyForm| {
-            let mut d = notes(Version::new(1, 0, 0));
-            (d.name, d.body) = (Name::new(name), body);
-            d.kinds = vec![KindDecl::new(Name::new(kind), Name::new(kind), Shape::Table)];
-            d.grant_asked.powers.insert(Name::new("memory.read"));
-            d
-        };
         let give: Vec<Name> = give_grant_decl().effects;
         // Someone who may not give: the pack is in force, nothing is given, the asked power is answered.
         let first = asking("notes", "notes.note", BodyForm::None);
@@ -580,6 +609,71 @@ mod tests {
         let passed = b.call(&RECORD_VERDICT, owner, world(), &verdict).unwrap();
         assert_eq!(passed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_grant::act_kinds::GIVE]);
         assert!(output::<CatalogueAnswer>(&passed).give_asked.is_empty());
+    }
+
+    /// Card T13, "The Grant and the jobs": a verdict is not a give. The install carries the give for
+    /// its hash; the commit that makes the hash active gives what the INSTALLER may give then, whoever
+    /// makes the move, and asks for the rest.
+    #[test]
+    fn the_give_is_the_installers_whoever_brings_the_pack_into_force() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let core = core_decls::grant::Holder::machine(b.machine);
+        let read = vec![Name::new("memory.read")];
+        let verdict = |d: &Declaration, passed| VerdictArgs { pack: d.name.clone(), hash: d.content_hash(), passed };
+        let row_of = |b: &Bench, d: &Declaration| core_pack::read_row(&b.view(), &d.name).unwrap().expect("its row").1;
+        // The core records its own test run's verdict: the pack is given what its installer, the Owner, may give.
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
+        assert_eq!(row_of(&b, &tasks).gives[&tasks.content_hash()].installer, owner);
+        assert!(!b.reaches(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).is_empty(), "the core's record gives by the installer");
+        let recorded = b.call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).unwrap();
+        assert!(recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))), "Grant's rows are in the verdict's commit");
+        assert!(output::<CatalogueAnswer>(&recorded).give_asked.is_empty(), "the Owner may give all of it");
+        // A refused candidate keeps nothing: no give, and the give its install carried is gone.
+        let mail = asking("mail", "mail.message", BodyForm::Compiled);
+        b.call_raw(&pv::INSTALL, owner, world(), mail.encode()).unwrap();
+        assert!(b.reaches(&RECORD_VERDICT, core, world(), &verdict(&mail, false)).is_empty());
+        b.call(&RECORD_VERDICT, core, world(), &verdict(&mail, false)).unwrap();
+        assert_eq!((row_of(&b, &mail).state, row_of(&b, &mail).gives.len()), (PackState::RefusedCandidate, 0));
+        // Another hash does not use the first hash's give, and the one who makes the move does not widen it:
+        // a member who may not give replaces the Owner's candidate, and the Owner's own verdict gives nothing.
+        let lists = asking("lists", "lists.list", BodyForm::Compiled);
+        b.call_raw(&pv::INSTALL, owner, world(), lists.encode()).unwrap();
+        let mut other = lists.clone();
+        other.version = Version::new(1, 0, 1);
+        b.call_raw(&pv::REPLACE, member, world(), other.encode()).unwrap();
+        assert_eq!(row_of(&b, &other).gives.iter().map(|(h, g)| (*h, g.installer)).collect::<Vec<_>>(), vec![(other.content_hash(), member)]);
+        assert!(b.reaches(&RECORD_VERDICT, owner, world(), &verdict(&other, true)).is_empty());
+        let by_owner: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, owner, world(), &verdict(&other, true)).unwrap());
+        assert_eq!(by_owner.give_asked, read, "what the installer may not give is one ask");
+        // An installer who lost the power to give between the install and the verdict gives nothing.
+        let feeds = asking("feeds", "feeds.feed", BodyForm::Compiled);
+        b.call_raw(&pv::INSTALL, owner, world(), feeds.encode()).unwrap();
+        b.owner(member);
+        assert!(b.reaches(&RECORD_VERDICT, core, world(), &verdict(&feeds, true)).is_empty());
+        let after: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &verdict(&feeds, true)).unwrap());
+        assert_eq!((after.row.map(|r| r.state), after.give_asked), (Some(PackState::Active), read), "in force, and all of it asked");
+    }
+
+    /// A rooted vault: a give is a signed act, and the installer signs the install's commit alone. The
+    /// give is signed there; a commit the installer does not make signs nothing for them.
+    #[test]
+    fn in_a_rooted_vault_the_installer_signs_the_give_in_the_installs_own_commit() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        b.folded.rooted = true;
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let installed = b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
+        assert_eq!(installed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_grant::act_kinds::GIVE]);
+        // The bench folds no signed act, so the pack still lacks the power: the core's commit asks, and signs nothing.
+        let core = core_decls::grant::Holder::machine(b.machine);
+        let passed = b.call(&RECORD_VERDICT, core, world(), &VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: true }).unwrap();
+        assert!(passed.acts.is_empty(), "the core signs nothing for the installer");
+        assert_eq!(output::<CatalogueAnswer>(&passed).give_asked, vec![Name::new("memory.read")]);
     }
 
     /// PK7: a removal goes through Pack's one `removal`: the answer names the ports it halts, and
