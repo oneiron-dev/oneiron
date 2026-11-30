@@ -657,3 +657,20 @@ fn pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives() {
     b.apply(receive(&b.view(), &first, &v.handed()).expect("the link arrives"));
     assert_eq!(read_seats(&b.view(), &x).expect("in force").members, people_of(&["dan", "eve", "mia"]));
 }
+
+/// Property PJ1 (table): the automatic root setup may leave the lead vacant but never replaces a
+/// lead the board chose. A lead named before the rooting is the lead after the rooting's seal.
+#[test]
+fn pj1_the_rootings_seal_keeps_the_lead_the_board_named() {
+    let v = Vault::new();
+    let mut m = Machine::new("one");
+    let ann = person("ann");
+    let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    m.apply(batch);
+    let unrooted = Handed::new(&v.people, [ann], false);
+    let name_lead = change(&v, &m, root, "ann", |r| r.seats.lead = Some(person("lou")));
+    m.apply(revise(&m.view(), &name_lead, &unrooted).expect("the board names a lead before the rooting"));
+    let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
+    m.apply(seal(&m.view(), &v.sign(body, "ann"), &v.handed()).expect("the rooting seals the root"));
+    assert_eq!(read_seats(&m.view(), &root).expect("the root").lead, Some(person("lou")));
+}
