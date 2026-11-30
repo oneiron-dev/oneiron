@@ -607,6 +607,15 @@ fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
     }
 }
 
+/// PE-13: a key our host holds is nobody's. Our host's own key is never enrolled for a person,
+/// so it can neither bind itself nor become a recovery root (card T23; VA-7).
+fn require_not_hosts(h: &Handed, key: &PublicKey) -> Result<(), Refusal> {
+    if h.rooting.is_host(key) {
+        return refuse(words::HOST_ALONE, "our host's own key is never a person's key");
+    }
+    Ok(())
+}
+
 fn require_fresh(p: &PeoplePart, key: &PublicKey) -> Result<(), Refusal> {
     if p.roster.contains_key(key) || p.keys.contains_key(key) {
         return refuse(words::KEY_NOT_FRESH, "this key was enrolled before; a key is never enrolled twice");
@@ -741,6 +750,7 @@ fn voucher_of(p: &PeoplePart, act: &SignedAct, person: &PersonId, key: &PublicKe
 fn key_enrolled(p: &mut PeoplePart, act: &SignedAct, e: KeyEnrolment, h: &Handed) -> Result<(), Refusal> {
     require_in(p, &e.person)?;
     require_fresh(p, &e.key)?;
+    require_not_hosts(h, &e.key)?;
     if e.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "a recovery root is set by its own kind of act");
     }
@@ -845,6 +855,7 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
 fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h: &Handed) -> Result<(), Refusal> {
     require_in(p, &s.person)?;
     require_fresh(p, &s.root)?;
+    require_not_hosts(h, &s.root)?;
     let signer = act.body.signer;
     let Some(sr) = p.roster.get(&signer).copied().filter(|x| x.live() && x.person == s.person) else {
         // VA-7: the root is the person's own; our host never sets it.
@@ -856,6 +867,7 @@ fn recovery_root_set(p: &mut PeoplePart, act: &SignedAct, s: RecoveryRootSet, h:
     check_possession(act, s.person, s.root, KeyClass::RecoveryRoot, s.possession.as_ref())?;
     if let Some(anchor) = s.anchor {
         require_fresh(p, &anchor)?;
+        require_not_hosts(h, &anchor)?;
         if anchor == s.root {
             return refuse(words::BAD_PAYLOAD, "the kit's second key is another key than the authority key");
         }
@@ -897,6 +909,7 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed
         return refuse(words::NO_RECOVERY_ROOT, "only the person's live recovery root starts the way back in");
     }
     require_fresh(p, &w.new_key)?;
+    require_not_hosts(h, &w.new_key)?;
     if w.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "the way back in enrols a device key or a passkey");
     }
@@ -1056,6 +1069,7 @@ fn invitee_accepted(p: &mut PeoplePart, act: &SignedAct, a: InviteeAccepted, h: 
         return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
     }
     require_fresh(p, &a.key)?;
+    require_not_hosts(h, &a.key)?;
     if a.class == KeyClass::RecoveryRoot {
         return refuse(words::BAD_PAYLOAD, "the invitee's first key is a device key or a passkey");
     }

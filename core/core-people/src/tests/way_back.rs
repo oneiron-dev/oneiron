@@ -180,7 +180,7 @@ fn proves(v: &Vault, key: PublicKey) -> Option<(PersonId, ProvedBy)> {
 }
 
 #[test]
-fn t23_a_second_member_with_a_key_acts_as_herself_on_our_host() {
+fn pe_12_a_second_member_with_a_key_acts_as_herself_on_our_host() {
     let (mut v, hh) = start_b();
     let host = v.w.ks.public(&hh).unwrap();
     let member = v.invite_and_accept(&hh, v.first, PersonKind::Human);
@@ -210,7 +210,7 @@ fn t23_a_second_member_with_a_key_acts_as_herself_on_our_host() {
 }
 
 #[test]
-fn t23_a_rented_nodes_sign_in_proves_nobody() {
+fn pe_12_a_rented_nodes_sign_in_proves_nobody() {
     // A vault rooted by the owner's own key, run on a rented node: the node's key is no host of ours.
     let (mut v, _, _) = start_a();
     let (node, node_key) = v.w.key();
@@ -341,8 +341,10 @@ fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_remove
     assert_eq!(reset.len(), 2, "one removal for each passkey, and for no other key");
     // A passkey cannot carry the reset: it removes no key but itself (PE-10).
     let mut by_passkey = v.part.clone();
-    let words: Vec<_> = reset.iter().map(|d| fold_act(&mut by_passkey, &v.w.sign(&p1h, d.clone(), 0), &h).err().map(|r| r.word)).collect();
-    assert_eq!(words.iter().filter(|w| **w == Some(words::LIMITED_KEY)).count(), 1);
+    for d in &reset {
+        let _ = fold_act(&mut by_passkey, &v.w.sign(&p1h, d.clone(), 0), &h);
+    }
+    assert_eq!(by_passkey.person_of_key(&p2), Some(v.first), "in either order of the two removals the other passkey stays");
     // A device key that was removed meanwhile carries nothing: the proof is judged at the reset.
     let mut after_removal = v.part.clone();
     let device = v.w.ks.public(&oh).unwrap();
@@ -357,4 +359,27 @@ fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_remove
     }
     assert_eq!((v.part.person_of_key(&p1), v.part.person_of_key(&p2)), (None, None));
     assert!(reset_passkeys(&v.part, v.first).unwrap().is_empty());
+}
+
+#[test]
+fn pe_13_a_key_our_host_holds_is_nobodys() {
+    let (mut v, hh) = start_b();
+    let host = v.w.ks.public(&hh).unwrap();
+    let h = v.as_owner();
+    // While the account still vouches, our host could enrol a key and the key binds itself. Its
+    // OWN key is refused at the enrolment, so it never binds itself as the first Owner's key.
+    let enrol_itself = ActDraft::of(KIND_KEY_ENROLLED, &KeyEnrolment { person: v.first, key: host, class: KeyClass::Device, possession: None });
+    assert_eq!(word(v.fold(&hh, enrol_itself, &h)), words::HOST_ALONE);
+    let bind_itself = ActDraft::of(KIND_HUMAN_BINDING, &HumanBinding { person: v.first, key: host });
+    assert_eq!(word(v.fold(&hh, bind_itself, &h)), words::KEY_NOT_LIVE);
+    // Nor is it the owner's recovery root, or the kit's second key.
+    let (dh, _) = first_owner_key_on_host(&mut v, &hh);
+    let poss = v.w.possession(&hh, v.first, KeyClass::RecoveryRoot);
+    let as_root = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: host, possession: Some(poss), anchor: None });
+    assert_eq!(word(v.fold(&dh, as_root, &h)), words::HOST_ALONE);
+    let (xh, xk) = v.w.key();
+    let xposs = v.w.possession(&xh, v.first, KeyClass::RecoveryRoot);
+    let as_anchor = ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person: v.first, root: xk, possession: Some(xposs), anchor: Some(host) });
+    assert_eq!(word(v.fold(&dh, as_anchor, &h)), words::HOST_ALONE);
+    assert_eq!(v.part.person_of_key(&host), None);
 }

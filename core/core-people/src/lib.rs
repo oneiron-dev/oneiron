@@ -433,7 +433,8 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
 }
 
 /// Every invariant of People. PE-1 to PE-5 are step 3's (1.6). PE-6 to PE-11 are rules of the
-/// accepted pages that step 3 names in prose but gives no id; each says its carrier. VA-4, VA-5
+/// accepted pages that step 3 names in prose but gives no id; each says its carrier. PE-12 and
+/// PE-13 are card T23's, PE-12 in the reading built here (over keys). VA-4, VA-5
 /// and VA-7 are step 3's ids of the way back in, whose table step 3 writes under Vault (1.4) and
 /// which this crate builds (TRIAL[people-1]).
 pub const INVARIANTS: &[Invariant] = &[
@@ -463,6 +464,11 @@ pub const INVARIANTS: &[Invariant] = &[
         id: "PE-11",
         says: "Only an owner key removes an owner key; the host never does once the key was held (ARCH-0096 1.2; ARCH-0043 #owner-key-move).",
     },
+    Invariant {
+        id: "PE-12",
+        says: "The signer of an act proves a person when it is a key bound to that person, or their kit, or, on our host while the vault holds no owner key, our host's key for the first Owner's own sign-in. Any other signer proves nobody (card T23; the sign-in of a later member waits for the owner).",
+    },
+    Invariant { id: "PE-13", says: "A machine's word binds no key and is never possession: a key our host holds is nobody's (card T23)." },
     Invariant { id: "VA-4", says: "The way back in never falls silently to a weaker proof." },
     Invariant {
         id: "VA-5",
