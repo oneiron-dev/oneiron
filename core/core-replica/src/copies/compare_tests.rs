@@ -1,0 +1,104 @@
+//! The record of the compare (card T26, RP-11) against what each machine gives a row when it lands
+//! it: two copies that hold the same travelling rows compare alike whatever their stamps are.
+
+use super::*;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
+use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Change, Draft, KindDecl, RowKey, Stamp, View};
+use core_secret::{KeyHandle, Keystore};
+use core_store::{Store, WriteHandle};
+use core_vault::{ActBody, SignedAct, VaultId};
+
+const P: Purpose = Purpose::new("test.replica_compare");
+const NOTE: Name = Name::new("test.note");
+
+fn id(s: &str) -> Id {
+    Id::of(P, &[s.as_bytes()])
+}
+fn place() -> Place {
+    Place::whole_world(id("world"))
+}
+/// The stamp a machine gives what it lands: its own commit, its own clock.
+fn stamp_of(machine: &str, when: u64) -> Stamp {
+    Stamp { who: id("owner"), when: Moment(when), basis: id(&format!("commit {when} on {machine}")), machine: id(machine) }
+}
+fn land(wh: &mut WriteHandle, b: Batch, stamp: &Stamp) {
+    wh.apply(Change::from_batch(b, stamp)).expect("the batch lands");
+}
+fn kinds() -> Vec<KindDecl> {
+    let mut k = core_rows::store::kinds();
+    k.extend(core_vault::kinds());
+    k
+}
+
+struct Copy {
+    store: Store,
+    wh: WriteHandle,
+    machine: MachineId,
+    key: KeyHandle,
+}
+
+/// One signed act, one note, and (on `with_receipt`) a receipt of an arrival, each landed under a
+/// stamp of this machine's own.
+fn copy(name: &str, ks: &mut Keystore, act: &SignedAct, with_receipt: bool) -> Copy {
+    let (store, mut wh) = Store::open_in_memory();
+    let first = Batch::new().put(core_rows::store::storage_id_draft(id(name), place()));
+    land(&mut wh, first, &stamp_of(name, 1));
+    let act_row = Draft {
+        key: RowKey::by_id(core_vault::log::TABLE_ACT, act.id().0),
+        kind: core_vault::log::KIND_SIGNED_ACT,
+        place: place(),
+        body: core_vault::log::act_row_body(act),
+    };
+    land(&mut wh, Batch::new().put(act_row), &stamp_of(name, 2));
+    let note = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"the same words".to_string());
+    land(&mut wh, Batch::new().put(note), &stamp_of(name, 3));
+    if with_receipt {
+        let receipt = Draft::of(RowKey::new(LEFT_OUT_OF_THE_COMPARE[0].clone(), b"arrival".to_vec()), LEFT_OUT_OF_THE_COMPARE[0].clone(), place(), &1u8);
+        land(&mut wh, Batch::new().put(receipt), &stamp_of(name, 4));
+    }
+    let key = ks.generate();
+    Copy { store, wh, machine: MachineId::of(&[name.as_bytes()]), key }
+}
+
+fn signed_act(ks: &mut Keystore) -> SignedAct {
+    let key = ks.generate();
+    let body = ActBody { vault: Some(VaultId(id("vault"))), kind: Name::new("test.act"), payload: vec![1], signer: ks.public(&key).expect("held"), seq: 1, parents: vec![], at: Moment(5) };
+    SignedAct::sign(body, ks, &key).expect("signed")
+}
+
+/// Card T26 under the second reader's finding on the compare: a signed act is compared by its own
+/// id and any other row by what travels of it, never by the stamp a machine gave it; a receipt of an
+/// arrival (card T21), which never travels, is no part of it. So two copies in step compare alike
+/// both ways, though every row of theirs carries another machine's stamp, and one copy alone holds a
+/// receipt of an arrival.
+#[test]
+fn two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps() {
+    let mut ks = Keystore::in_memory();
+    let act = signed_act(&mut ks);
+    let mut a = copy("a", &mut ks, &act, true);
+    let b = copy("b", &mut ks, &act, false);
+    let act_key = RowKey::by_id(core_vault::log::TABLE_ACT, act.id().0);
+    let (on_a, on_b) = (a.store.snapshot().get(&act_key).expect("a holds the act"), b.store.snapshot().get(&act_key).expect("b holds the act"));
+    assert_ne!(on_a.version(), on_b.version(), "each machine stamped the act with its own commit");
+    assert_eq!(travelling_version(&on_a), act.id().0, "a signed act is compared by its own id");
+    let mut machines = MachinePart::default();
+    for c in [&a, &b] {
+        let record = MachineRecord { id: c.machine, key: ks.public(&c.key).expect("held"), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In };
+        machines.admit(record);
+    }
+    let k = kinds();
+    for (home, other) in [(&a, &b), (&b, &a)] {
+        let point = point_at_home(&home.store.snapshot(), &k, home.machine, Moment(9));
+        let signed = compare_with_home(&other.store.snapshot(), &k, &point, other.machine, &ks, &other.key).expect("the copy holds what the home held");
+        let both = countersign_compare(&point, &signed, &machines, &ks, &home.key).expect("the home signs too");
+        judge_compare(&home.store.snapshot(), &machines, &both).expect("a full copy");
+    }
+    let listing = |c: &Copy| point_at_home(&c.store.snapshot(), &k, c.machine, Moment(9)).listing();
+    assert_eq!(listing(&a), listing(&b), "the same travelling rows give the same listing");
+    let changed = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"other words".to_string());
+    land(&mut a.wh, Batch::new().put(changed), &stamp_of("a", 5));
+    assert_ne!(listing(&a), listing(&b), "a changed body is a difference; a stamp is not");
+}

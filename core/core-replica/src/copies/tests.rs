@@ -806,13 +806,15 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let cancel = cancel_handover(&t.a.snapshot(), &handed.record).expect("cancel");
     apply(&mut t.awh, cancel.clone());
     apply(&mut t.bwh, cancel);
-    let cancelled = rows::handovers(&t.b.snapshot()).pop().expect("b holds the cancelled record");
     let custody = KeyCustody::default();
     let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
+    assert_eq!(handed.record.state, HomeState::SealedNotYetAdopted, "the first offer still says it waits");
     assert_eq!(
-        adopt(&t.b.snapshot(), &cancelled, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
-        words::HANDOVER_STATE
+        adopt(&t.b.snapshot(), &handed.record, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
+        words::HANDOVER_STATE,
+        "b refuses the original sealed offer once it holds the cancel"
     );
+    assert_eq!(cancel_handover(&t.a.snapshot(), &handed.record).unwrap_err().word, words::HANDOVER_STATE, "a cancelled offer is not cancelled twice");
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a serves again");
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
     assert_eq!(t.a.markers(&queued).len(), 1, "the work queued before the freeze is still owed");
