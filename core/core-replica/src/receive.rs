@@ -421,16 +421,23 @@ fn with_vector_node(mut taken: Taken, key: &RowKey, held: Option<&Row>, landed: 
 /// hand-over lands only as a later state of the one held, each step proved by its signed word
 /// ([`crate::copies::arriving_handover_holds`]), and no peer's mark removes one either.
 fn may_land(view: &dyn View, key: &RowKey, row: Option<&Row>, h: &Handed<'_>) -> Result<(), Refusal> {
-    if key.table == core_scope::TABLE_ROOM || key.table == core_scope::TABLE_THREAD {
+    if roster_made_here(&key.table) {
         return Err(Refusal::new(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
     }
     if key.table == crate::copies::rows::TABLE_HOME_HANDOVER {
         return match row {
-            Some(r) => crate::copies::arriving_handover_holds(view, key, r, h.machines),
+            Some(r) => crate::copies::arriving_handover_holds(key, r, view.get(key).as_ref(), h.machines),
             None => Err(Refusal::new(words::LOCAL_AUTHORITY, "a record of a hand-over is never removed by a peer's mark")),
         };
     }
     Ok(())
+}
+
+/// A table of rosters (a room's, a private thread's): each machine makes its rows from counted acts,
+/// by Scope's signed fold, so no row of it is taken from a peer, and the compare of two copies
+/// leaves it out (the one list both read).
+pub(crate) fn roster_made_here(table: &Name) -> bool {
+    *table == core_scope::TABLE_ROOM || *table == core_scope::TABLE_THREAD
 }
 
 /// How an arriving row meets the row held under its key, on every path: a record of a hand-over

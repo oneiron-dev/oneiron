@@ -67,11 +67,15 @@ pub trait OpenSealedHere {
 
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
 /// not know), not one of the kinds the Gate hands in as written here for this machine alone
-/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), and not a record
-/// of a hand-over, which each side writes at its own moment. No kind is left out by name here: a
-/// receipt of an act travels and is compared.
+/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), not a record
+/// of a hand-over, which each side writes at its own moment, and not a roster, which each machine
+/// makes from counted acts and the receive never takes as a row (`receive::roster_made_here`). No
+/// other kind is left out by name here: a receipt of an act travels and is compared.
 fn compared(kinds: &[KindDecl], local: &[Name], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && !local.contains(kind) && key.table != TABLE_HOME_HANDOVER
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels())
+        && !local.contains(kind)
+        && key.table != TABLE_HOME_HANDOVER
+        && !crate::receive::roster_made_here(&key.table)
 }
 
 /// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
@@ -723,13 +727,17 @@ fn same_hand_over(a: &HandOverRecord, b: &HandOverRecord) -> bool {
 /// one at the same step is refused; a proved one that has gone less far changes nothing.
 /// Several steps at once are taken (a peer sends the row as it stands, not each version it had),
 /// but only when each of them is proved.
-pub(crate) fn arriving_handover_holds(view: &dyn View, key: &RowKey, row: &Row, machines: &MachinePart) -> Result<(), Refusal> {
+/// `held` is the row this store holds under `key`, read by the receive: the judgement takes values.
+pub(crate) fn arriving_handover_holds(key: &RowKey, row: &Row, held: Option<&Row>, machines: &MachinePart) -> Result<(), Refusal> {
     let unread = || refuse(words::HANDOVER_STATE, "a record of a hand-over that arrives does not read");
     let arriving = row.read_in_form::<HandOverRecord>().map_err(|_| unread())?;
     if *key != handover_key(arriving.id) {
         return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives under the key of another"));
     }
-    let Some(here) = held(view, arriving.id).transpose()? else {
+    let here = held
+        .map(|r| r.read_in_form::<HandOverRecord>().map_err(|_| refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read")))
+        .transpose()?;
+    let Some(here) = here else {
         return proved_steps(machines, &arriving).map(|_| ());
     };
     if here == arriving {
