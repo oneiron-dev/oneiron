@@ -13,6 +13,9 @@ pub const KIND_HELD: Name = Name::new("gate.held");
 /// Outer acts whose body waits on a held inner act; keyed by the inner act's `HeldId`.
 pub const TABLE_WAITING: Name = Name::new("gate.waiting");
 pub const KIND_WAITING: Name = Name::new("gate.waiting");
+/// What was observed of an act and is no part of what replays (card T13): its hooks' notes; keyed by the call.
+pub const TABLE_MEASUREMENT: Name = Name::new("gate.measurement");
+pub const KIND_MEASUREMENT: Name = Name::new("gate.measurement");
 /// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
 pub const TABLE_CALL: Name = Name::new("gate.call");
 pub const KIND_CALL: Name = Name::new("gate.call");
@@ -41,6 +44,8 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)
             .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
+        KindDecl::new(KIND_MEASUREMENT, TABLE_MEASUREMENT, Shape::Table)
+            .stays_on_one_machine("a measurement stays on the machine that measured"),
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
         KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),

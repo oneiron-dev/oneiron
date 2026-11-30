@@ -47,6 +47,7 @@ const OUTCOME: Name = Name::new("gatecase.outcome");
 const WIRE: Name = Name::new("gatecase.wire");
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
+const NOTED: Name = Name::new("gatecase.noted");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -87,6 +88,14 @@ fn declaration() -> Declaration {
     d.grant_asked.powers.insert(OUTCOME);
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(WRITE);
+    // A hook after the plain write, which adds a note to the act.
+    d.hooks = vec![core_pack_api::HookDecl {
+        name: NOTED,
+        at: core_pack_api::HookAt::After(core_pack_api::VerbSelector { verbs: vec![core_pack_api::VerbPattern::Exact(WRITE)], keys: Vec::new() }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![core_pack_api::OutcomeKind::AddNote],
+    }];
     d
 }
 
@@ -156,7 +165,10 @@ impl CompiledBody for Body {
             _ => Err(Refusal::new(Name::new("gatecase.no_such_verb"), "not a verb of gatecase")),
         }
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook == &NOTED {
+            return Ok(vec![HookOutcome::AddNote(format!("an input of {} bytes", point.args.len()))]);
+        }
         Ok(Vec::new())
     }
 }
@@ -299,6 +311,25 @@ fn g1_1_a_pack_whose_grant_was_taken_back_does_not_run_its_job() {
     assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the pack is in force and its job is armed");
     assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "the firing reached Grant and was refused: {:?}", report.refused);
     assert!(gate.store.snapshot().get(&mark_key("swept")).is_none(), "no power, no run");
+}
+
+/// Card T13, the hook's note: what a hook adds to an act is kept on the act's measurement row, written
+/// in the act's own commit beside its receipt, with the hook's name; the receipt holds no note. No
+/// steady clock is handed in, so the hook's length reads "not measured", never zero.
+#[test]
+fn t13_a_hooks_note_is_kept_on_the_acts_measurement_row_and_not_on_its_receipt() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (_, receipt) = done(call(&mut gate, "noted", WRITE.as_str(), &"north harbor".to_string(), home(), at(2_000)));
+    let row = crate::call::read_measurement(&gate.store.snapshot(), &receipt.call).expect("the act has a measurement row");
+    assert_eq!(row.hooks.len(), 1, "{row:?}");
+    assert_eq!(row.hooks[0].hook, NOTED);
+    assert!(row.hooks[0].note.starts_with("an input of "), "{:?}", row.hooks[0].note);
+    assert_eq!(row.hooks[0].took.micros(), None, "not measured");
+    assert!(receipt.changed.contains(&crate::call::measurement_key(&receipt.call)), "the row landed in the act's own commit");
+    assert!(!format!("{receipt:?}").contains("an input of "), "the receipt holds no note");
+    let (_, plain) = done(call(&mut gate, "counted", COUNT.as_str(), &"harbor".to_string(), home(), at(2_100)));
+    assert!(crate::call::read_measurement(&gate.store.snapshot(), &plain.call).is_none(), "an act no hook noted writes no row");
 }
 
 // ---------------------------------------------------------------------------------------------
