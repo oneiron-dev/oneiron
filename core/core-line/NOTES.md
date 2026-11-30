@@ -2,6 +2,28 @@
 
 check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,235 (code 1,283, tests 952)
 
+## The core wave, run b14-line-4 (1 Dec 2026)
+
+- **No cap is Setting's absent value** (card T30): `cap_key()` is `KeyDecl::new(line.cap, Value::Absent, Int(0),
+  SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int)`. Setting reads, meets and classifies the absent value at
+  the loosest end, so switching a cap on or lowering it still tightens and raising or clearing it loosens. Every number,
+  `i64::MAX` too, is a finite cap (`the_largest_number_is_a_finite_cap_and_no_cap_is_the_absent_value`). `NO_CAP` is no
+  longer read or written by Line; it stays, hidden, as `TRIAL[join-no-cap]` because a test of the Gate still names it.
+- **A row Setting cannot vouch for reads zero, at any place of the chain**: Setting's read gives the worst standing of
+  the rows that took part, so a row in conflict or unreadable at the item or at the vault makes the line read zero even
+  when a lower healthy cap at the other place decides the meet. One test per case, in `src/tests/cap_standing.rs`:
+  `a_cap_row_in_conflict_at_any_place_of_the_chain_reads_zero`, `a_cap_row_that_cannot_be_read_at_any_place_of_the_chain_reads_zero`.
+- **The order property is named for what it proves**, the rule `may_change`:
+  `the_rule_may_change_lets_only_the_owner_or_his_naming_grant_raise_or_clear_a_cap` (was
+  `a_cap_switched_on_or_lowered_tightens_and_only_the_owner_raises_or_clears_it`, not a baseline). Its values now include
+  `i64::MAX`. The door that applies the rule to a write is the Gate's `setting.set` and `setting.clear`; its test is the
+  Gate's. The taint assertion left the property: `relaxed_risky` reads at the vault and cannot see an item's value; the
+  vault test keeps it.
+- **The over-cap refusal** names the stricter of the item's and the vault's rows, not the item alone.
+- **LN22 (an erased payer) is a question, not code.** The design says a Line removes an erased party's references in the
+  erase transaction without changing the spend of others, and names nothing a line does once its payer is gone: refuse
+  every new hold, close, or pass to another payer. Until it does, the line row keeps a required payer and nothing is built.
+
 ## The core wave, run b14-line-3 (1 Dec 2026)
 
 - **One value per line** (card T28): `line.cap` is a family key: one `Int` per line at the line's item
@@ -68,13 +90,13 @@ check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,235 
 | B14-2 | CROSS-NOTION | heavy | The payers' permission is the Gate's to prove: the lines whose payer (or one above it) gave the proved caller a Grant that stands now. Grant's `Allowed` does not say who gave a Grant; until it does, the Gate cannot build `PayerPermission`. Line no longer reads a maximum as the payer's word. |
 | B14-3 | TYPE-GAP | medium | RESOLVED in run b14-line-3: the cap is a family key, one ordered `Int` per line at its item. |
 | B14-7 | CROSS-NOTION | medium | CLOSED for Line in run b14-line-3: an ordered key has no conflict; Setting's fold meets two heads, with or without a common earlier value, so the stricter cap stands. |
-| B14-8 | CROSS-NOTION | medium | RESOLVED in run b14-line-3: with one `Int` per line, `SmallerIsStricter` and the default `NO_CAP`, a cap switched on tightens and never shows on the taint line. |
+| B14-8 | CROSS-NOTION | medium | RESOLVED in run b14-line-3: with one `Int` per line, `SmallerIsStricter` and the default `NO_CAP` (the absent value since run b14-line-4), a cap switched on tightens and never shows on the taint line. |
 | B14-9 | SILENT | light | RESOLVED in run b14-line-3: the entry `*` is gone with the map. A row of `line.cap` at the vault (declared, written by nobody by default) caps every line, met with each line's own row: it only tightens. |
 | B14-10 | CROSS-NOTION | medium | `line.cap` is risky, but the Gate's change paths (core-gate-bodies `core_body/setting.rs`, the signed fold in core-gate-read `fold.rs`) do not yet call `may_change` with the mark in force; until they do, the mark is declared and not enforced at the Gate. |
-| B14-11 | SILENT | light | A row written at `NO_CAP` (`i64::MAX`) reads as no cap: it is the top of the order, the value no row stands for. |
+| B14-11 | SILENT | light | RESOLVED in run b14-line-4: no cap is the absent value; a row at `i64::MAX` is a finite cap. |
 | B14-4 | TYPE-GAP | medium | Card T28, the unit's two parts: `UnitClass` still mixes what is counted (money, seconds) with how it is paid (cash, credit). The stored form needs a new version: `counts` and `pays`. Not built. |
 | B14-5 | SILENT | light | `HoldNeed::Hold { capped }` is true for every unit and says nothing (`TRIAL[join-capped]`). |
-| B14-6 | CONTRACT-GAP | light | LN22 (erase removes party references without changing the spend of others) has no code in Line: `LineRow.payer` is a required `Id`, so an erased payer needs a new version of the line row (payer optional) and the erase transaction's seam (who calls Line, with what). |
+| B14-6 | CONTRACT-GAP | light | LN22 (erase removes party references without changing the spend of others) has no code in Line: the design names nothing a line without a payer does, so `LineRow.payer` stays a required `Id` (run b14-line-4, the question above). Once it does: a new optional field (`serde(default, skip_serializing_if)`) and the erase transaction's seam (who calls Line, with what). |
 
 ## Built
 
@@ -90,10 +112,11 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   generation, and the list of its holds that are held (`out`). `read_count`; `read_line_count` sums every generation, and
   refuses if a count row cannot be read.
 - **The cap** is the Setting `line.cap` (`cap_key()`, a `core_setting::KeyDecl`, RISKY): a family key, one `Int` per line
-  at the line's item (`cap_place`), `SmallerIsStricter`. The default is `NO_CAP` (`i64::MAX`): no line has a cap. The
-  strictest is zero. `cap_in_force(view, keys, line)` reads it through `value_in_force` at `ReadAt::item` (Line reads
-  Setting itself, step 2 4.3) and gives `Cap::AtMost(n)` for a row, `Cap::Uncapped` for none. A negative value, an
-  unreadable row, a lost default and a slot in conflict read zero; two caps switched on at once read the smaller.
+  at the line's item (`cap_place`), `SmallerIsStricter`. The default is the key's absent value, at the loosest end: no line has a
+  cap. The strictest is zero. `cap_in_force(view, keys, line)` reads it through `value_in_force` at `ReadAt::item` (Line
+  reads Setting itself, step 2 4.3) and gives `Cap::AtMost(n)` for a number, `Cap::Uncapped` for the absent value. A
+  negative value, an unreadable row, a lost default and a row in conflict or unreadable anywhere on the chain read zero;
+  two caps switched on at once read the smaller.
 - **The hold** (`HoldRow`, table `line.hold`, keyed by `HoldId` = the id of the act or the try it is for) and the work's
   one held hold (`WorkRow`, table `line.work`). Table 1.11 as `HOLD_LIFE` (seven rows) and `ISSUER_LIFE` (two rows), with
   `HoldStage` and `HoldMove`, `IssuerStage` and `IssuerMove`; every move calls `go` before it builds its batch.
@@ -132,7 +155,7 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
 |---|---|---|
 | LN13 payer only from verified funding | `ln13_no_content_of_the_maxima_makes_another_payers_line_spendable`, `the_payer_is_judged_from_the_caller_and_the_line_as_values` (the Gate's half: B14-1, B14-2) | wallet.rs FIX 7766 |
 | LN14 one bound line, no switch of payer | `ln13_naming_another_payers_line_neither_spends_from_it_nor_slips_the_callers_maximum` (a hold is on the line named; a refusal holds nothing elsewhere) | spend_record.rs FIX 7766, host.rs FIX 7766 |
-| LN2 fits every current cap | `ln_2_a_hold_is_admitted_only_within_the_cap_and_held_is_neither_spent_nor_free`, `a_cap_switched_on_at_zero_refuses_every_hold`, `a_lost_default_reads_zero_never_no_cap`, `an_unreadable_row_reads_zero_never_no_cap`, `two_caps_switched_on_at_once_read_the_stricter_never_no_cap`, `a_cap_switched_on_or_lowered_tightens_and_only_the_owner_raises_or_clears_it`; "caps shared with sibling calls" fell away with the tree of lines (pools: DROP) | none |
+| LN2 fits every current cap | `ln_2_a_hold_is_admitted_only_within_the_cap_and_held_is_neither_spent_nor_free`, `a_cap_switched_on_at_zero_refuses_every_hold`, `a_lost_default_reads_zero_never_no_cap`, `an_unreadable_row_reads_zero_never_no_cap`, `two_caps_switched_on_at_once_read_the_stricter_never_no_cap`, `the_rule_may_change_lets_only_the_owner_or_his_naming_grant_raise_or_clear_a_cap`, `a_cap_row_in_conflict_at_any_place_of_the_chain_reads_zero`, `a_cap_row_that_cannot_be_read_at_any_place_of_the_chain_reads_zero`, `the_largest_number_is_a_finite_cap_and_no_cap_is_the_absent_value`; "caps shared with sibling calls" fell away with the tree of lines (pools: DROP) | none |
 | LN7, LN11 settle a held hold, at most what was held, usage kept | `ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held`, `a_cap_switched_on_below_what_is_held_keeps_held_money_held` | none |
 | LN8, LN9 unknown stays held; pending keeps its hold | `ln_5_unknown_is_never_zero_and_never_given_back`, `ln_5_a_late_receipt_charges_a_hold_whose_outcome_was_unknown` | none |
 | LN10 counted once | `ln_2_a_charge_recorded_by_hand_may_pass_the_cap_and_then_nothing_new_is_held`, `ln_3_...` (replays write nothing) | none |
@@ -142,7 +165,7 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
 | LN21 the refusal names the cap | `ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely` | none |
 | LN5, LN12 the effect after a committed hold; settle with the outcome | the Gate's: walk `ga_7_money_held_before_an_effect_is_settled_once_after_it` | none |
 | LN15 usage in the line's own partition | rows carry the line's place; no test (one partition in this bench) | none |
-| LN22 erase removes party references | not built: no erase seam yet, and the line row's payer is required (B14-6) | spend_record.rs FIX 11777 |
+| LN22 erase removes party references | not built: the design names nothing a line without a payer does, and no erase seam calls Line (B14-6) | spend_record.rs FIX 11777 |
 | LN3, LN4 child holds, nearest open ancestor | fall away: the core keeps no tree of lines | none |
 | LN17 to LN20 quotes, prices, usage-only work, totals | DROP, pack policy; LN20's "unreadable is never guessed" is `read_line_count` refusing | host.rs FIX 7767 (walletless allocations, resident shares), FIX 11768 (route ids: Model's) |
 
