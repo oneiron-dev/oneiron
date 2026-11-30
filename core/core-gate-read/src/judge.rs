@@ -409,8 +409,63 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
         read.times.authority,
     )
     .into_result()?;
+    let allowed = packs_grants_count(read, actor, &holders, power, &reach, &role_table, &chain, allowed)?;
     let agent = agent_reach_of(read, &holders);
     Ok(Power { power: power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent })
+}
+
+/// The pack a holder on the way is: the acting pack by its name, another by the packs whose verbs are in force.
+fn pack_named(read: &ReadState, actor: &ProvedActor, holder: &Holder) -> Option<Name> {
+    if let ProvedActor::Pack(name) = actor
+        && pack_holder(name) == *holder
+    {
+        return Some(name.clone());
+    }
+    read.tables.verbs.iter().map(|d| &d.owner).find(|owner| pack_holder(owner) == *holder).cloned()
+}
+
+/// Card T13: a pack's own Grant is bound to the content hash it came with. For each pack among the holders an act
+/// runs under, the Grant its yes stands on must count for the pack's catalogue row as the call's own view holds it
+/// (Pack's `grant_counts`: a Grant that came with an install counts only while that hash is in force; one a holder
+/// gave later counts). Where it does not, another standing Grant of the pack that counts and gives the power by
+/// Grant's judgement of exactly that Grant (`judge_under`) takes its place. No row, or no such Grant: a missing
+/// power. So a candidate's Grant is inert, and another hash installed later under the same name inherits nothing.
+// TRIAL[join-pack-grant-maxima]: Grant's `judge_all` takes no word on which Grants count, so where another Grant takes the place of one that does not count, the line maxima of the one that does not count stay merged in; they only tighten.
+#[allow(clippy::too_many_arguments)]
+fn packs_grants_count(
+    read: &ReadState,
+    actor: &ProvedActor,
+    holders: &[Holder],
+    power: &Name,
+    reach: &Reach,
+    role_table: &Value,
+    chain: &ParentChain,
+    mut allowed: Allowed,
+) -> Result<Allowed, Refusal> {
+    let (grants, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
+    for holder in holders.iter().filter(|h| h.kind == HolderKind::Pack) {
+        let missing = || Refusal::new(core_grant::words::MISSING_POWER, format!("no Grant of the pack that counts for its content hash in force gives {power} here: a missing power is a missing verb"));
+        let Some(at) = allowed.under.iter().position(|u| u.holder == *holder) else { continue };
+        let name = pack_named(read, actor, holder).ok_or_else(missing)?;
+        let (_, row) = core_pack::read_row(&read.snapshot, &name)?.ok_or_else(missing)?;
+        if allowed.under[at].basis.grant().is_none_or(|g| core_pack::grant_counts(&row, g.0)) {
+            continue;
+        }
+        let table = core_grant::RoleTable::read(role_table);
+        let other = grants
+            .standing_of(holder)
+            .into_iter()
+            .filter(|g| core_pack::grant_counts(&row, g.id.0))
+            .find_map(|g| core_grant::judge::judge_under(g.id, holder, power, reach, grants, table.as_ref(), people, chain, now).into_result().ok())
+            .ok_or_else(missing)?;
+        for (line, most) in other.line_maxima {
+            allowed.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+        }
+        if let Some(under) = other.under.into_iter().next() {
+            allowed.under[at] = under;
+        }
+    }
+    Ok(allowed)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1376,6 +1431,12 @@ mod tests {
 
     /// The test vault with these Settings set, each at its place.
     fn vault_placed(settings: &[(Name, core_setting::SettingPlace, Value)], source_not_held: bool) -> Vault {
+        vault_built(settings, source_not_held, None)
+    }
+
+    /// [`vault_placed`]; `came_with`: a Grant that came with the install of `notes`, and whether that content hash
+    /// was then brought into force. The catalogue rows of the two packs are as their installs leave them.
+    fn vault_built(settings: &[(Name, core_setting::SettingPlace, Value)], source_not_held: bool, came_with: Option<(GrantId, bool)>) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
@@ -1386,6 +1447,16 @@ mod tests {
         apply(core_setting::first_commit(&tables.keys));
         for (key, place, value) in settings {
             apply(core_setting::set(&store.snapshot(), &tables.keys, key, place.clone(), value.clone()).expect("the Setting is set"));
+        }
+        for decl in [notes(), mail()] {
+            let (_, batch) = core_pack::install(&store.snapshot(), &decl, world("a")).expect("the pack is installed");
+            apply(match came_with {
+                Some((grant, _)) if decl.name == n("notes") => core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), grant.0),
+                _ => batch,
+            });
+        }
+        if let Some((_, true)) = came_with {
+            apply(core_pack::lift_hold(&store.snapshot(), &n("notes"), world("a")).expect("the hold is lifted"));
         }
         let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
         let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
@@ -1561,6 +1632,24 @@ mod tests {
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+    }
+
+    /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a
+    /// candidate the Grant is inert and the pack's job is refused Grant's word; once the hash is in force the Grant
+    /// counts; a Grant the catalogue row does not record, given later by a holder, counts as before.
+    #[test]
+    fn t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force() {
+        let mut p = People::new(&["ann"], &[]);
+        let grant = p.give(pack_holder(&n("notes")), &[n("notes.write")], Reach::At(world("a")));
+        let job = Origin::Job { pack: n("notes"), job: n("notes.sweep"), work: id("work") };
+        let req = request(&p, "ann", "notes.write", ActInput::default());
+        let judged_in = |v: &Vault| judge_call(&read_state(v, &p, MachinePart::default(), true), &req, &job, &challenge(), None, None, &[]);
+        let candidate = vault_built(&[], false, Some((grant, false)));
+        assert_eq!(word_of(judged_in(&candidate)), core_grant::words::MISSING_POWER, "a candidate's Grant is inert");
+        let in_force = vault_built(&[], false, Some((grant, true)));
+        let j = judged_in(&in_force).expect("the Grant counts while the hash it came with is in force");
+        assert_eq!(j.under(), vec![grant.0]);
+        judged_in(&vault()).expect("a Grant the row does not record counts");
     }
 
     /// A promise (card T10): each guard is a risky Setting. On, which is the default, the Owner's own guarded act is
