@@ -250,6 +250,7 @@ pub enum Audience {
     /// A person of the vault, by id.
     Person(Id),
     /// A contact, a party outside the vault, by its entity's id.
+    // TRIAL[seam-recipients]: an id the pack looked up itself; for a send, brief 20 resolves `ActInput::recipients` by address and this form goes.
     Contact(Id),
 }
 

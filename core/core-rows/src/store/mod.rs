@@ -3,7 +3,7 @@
 //! Owner: Store (`core-store`). Here are the values a notion, the Gate and a pack's body are built against: the key
 //! of a row, its stamp, a draft, what a body wants and expects ([`Batch`]), one moment of the vault for reading
 //! ([`View`]), a marker of work owed, the steps of a judged change ([`Op`], [`Change`]), a feed entry, the words a
-//! refusal of the Store ends in, and the declaration of a kind of row ([`kinds`]). The engines, the one write handle,
+//! refusal of the Store ends in, and the declaration of a kind of row ([`mod@kinds`]). The engines, the one write handle,
 //! snapshots, the feed's state and the life tables stay in `core-store`. A value here is not proof of standing and
 //! not a way to commit.
 
@@ -55,7 +55,7 @@ pub mod words {
     pub const RAW_VIEW_ONLY: Name = Name::new("store.raw_view_only");
 }
 
-/// Every word of [`words`], for the build's check that no word is declared twice.
+/// Every word of [`mod@words`], for the build's check that no word is declared twice.
 pub fn words() -> Vec<Name> {
     use words::*;
     vec![
@@ -291,7 +291,7 @@ pub trait View {
     ///
     /// The body given here reads [`View::scan`] over the longest prefix the two ends share and
     /// cuts in memory, so every view has it; a view over a real range read replaces it
-    /// ([`Snapshot`] does).
+    /// (`core_store::Snapshot` does).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
         // Every key k with from <= k < to begins with the prefix that `from` and `to` share.
         let shared = match to {
@@ -367,7 +367,7 @@ pub enum Op {
     /// snapshot's [`View::seq`]): for a reader told [`words::FEED_GAP`], or a new reader (ST-8).
     Resync { reader: Vec<u8>, through: u64, at: Moment },
     /// One more row uses the blob with this hash; it must have been staged
-    /// ([`WriteHandle::stage_blob`]).
+    /// (`core_store::WriteHandle::stage_blob`).
     // TRIAL[store-10]: a use that names no row; a body's batch now names the row (`Batch::uses`, CHOICE[large-bytes]) and brief 22 retires this step for a pack's bytes.
     UseBlob { hash: BlobHash },
     /// One row fewer uses it. When no row uses it, its file goes after the commit. It takes
@@ -436,7 +436,7 @@ pub const TABLE_COPY: Name = Name::new("store.copy");
 /// The storage id of this copy, written in the first commit (step 2, 4.5). It is not the vault's id.
 pub const KIND_STORAGE_ID: Name = Name::new("store.storage_id");
 /// The table of the readers' cursors (ST-8). Its rows stay on this machine and are kept beside
-/// the vault's rows, never in a [`View`] (see [`Cursor`]).
+/// the vault's rows, never in a [`View`] (see `core_store::Cursor`).
 pub const TABLE_FEED_CURSOR: Name = Name::new("store.feed_cursor");
 
 const STORAGE_ID_KEY: &[u8] = b"storage_id";

@@ -46,4 +46,6 @@ pub mod words {
     pub const INPUT_FRAME: Name = Name::new("pack.input_frame");
     /// A body was handed an answer from outside at an entry where it settles nothing.
     pub const NO_SETTLE_ENTRY: Name = Name::new("pack.no_settle_entry");
+    /// Every word above, for the build's check that no word is declared twice.
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY];
 }

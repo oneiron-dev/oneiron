@@ -157,7 +157,7 @@ pub struct NewRecord {
     pub level: u8,
     /// The rows its words came from; empty for ground truth.
     pub written_from: Vec<RowKey>,
-    /// What makes this record one of its own (see [`record_id`]).
+    /// What makes this record one of its own (see `core_memory::record_id`).
     pub origin: Vec<u8>,
 }
 
