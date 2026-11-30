@@ -150,10 +150,13 @@ fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) ->
     (by_effect || by_class) && input.live_owners >= 2 && !skipped
 }
 
-/// [`decide_with_guards`] with every guard on and none granted.
-// TRIAL[join-checkin-guards]: the Gate (`core-gate-read` `does_it_wait`) calls this until it reads the guard switches and the Owner's Grants that name a guard and calls `decide_with_guards`.
+/// The Gate's call until it joins card T10: [`decide_with_guards`] with every guard but erase read
+/// as switched off for the Owner, which is the trial's reading (his erase held for his confirm, his
+/// other guarded acts on his own proof at the call).
+// TRIAL[join-checkin-guards]: the Gate (`core-gate-read` `does_it_wait`) calls this until it reads the guard switches (`guards_off`) and the Owner's Grants that name a guard, binds each act's effects to what the call does (`row_change_reaches`, `setting_change_reaches`), confirms an Owner's own act on his proof, and calls `decide_with_guards`; the walk's Owner acts on guarded effects (`people.enrol_key`, `checkin.write_mode_row`) would be held for that confirm today.
 pub fn decide(input: &DecideIn<'_>) -> Decision {
-    decide_with_guards(input, &Guards::default())
+    let off = GuardedEffect::ALL.into_iter().filter(|g| *g != GuardedEffect::Erase).collect();
+    decide_with_guards(input, &Guards { off, granted: BTreeSet::new() })
 }
 
 fn window_only(ms: u64, mode: Mode, bypassed_by: Vec<ModeRowId>) -> Decision {

@@ -108,7 +108,8 @@ fn mode_in(mode: Mode) -> ModeInForce {
 fn decide_for(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, model: Option<port::Sureness>, owners: usize) -> Decision {
     let classes = act_classes();
     let class = classes.iter().find(|c| c.class == act.class);
-    decide(&DecideIn { act, actor, power, mode, class, standing: None, model, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 })
+    // The design's rule (card T10): every guard on, none granted.
+    decide_with_guards(&DecideIn { act, actor, power, mode, class, standing: None, model, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 }, &Guards::default())
 }
 fn word(r: Result<impl std::fmt::Debug, Refusal>) -> Name {
     r.expect_err("a refusal was expected").word
