@@ -572,3 +572,32 @@ fn an_ask_whose_cutoff_has_come_at_admission_is_let_go_and_asks_nobody() {
     let (row, _) = open(&v.view(), &ladder_plan(Mode::AlwaysAsk, Silence::Hold), &other, &soon, two_rungs(), &here(10)).unwrap();
     assert_eq!(row.state, AskState::Open);
 }
+
+/// CK21: the list of open asks holds every waiting ask the person was reached on, from one view, and
+/// no closed one.
+#[test]
+fn the_list_of_open_asks_holds_every_waiting_ask_and_no_closed_one() {
+    let mut v = Vault::new();
+    let plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+    let held = |n: &str| Act { held_act: id(n), ..act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent) };
+    let asks: Vec<AskId> = ["h1", "h2", "h3"].iter().map(|n| v.open(&plan, &held(n), &asker("ag"), two_rungs(), 0)).collect();
+    v.apply(answer(&v.view(), &given(asks[1], "bob", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(withdraw(&v.view(), asks[2], WithdrawReason::RunCancelled, &here(2)).unwrap()).unwrap();
+    let listed: Vec<AskId> = open_asks(&v.view(), person("bob")).into_iter().map(|a| a.id).collect();
+    assert_eq!(listed, vec![asks[0]], "the settled and the withdrawn asks are not listed");
+    assert!(open_asks(&v.view(), person("olga")).is_empty(), "a rung not reached lists nothing");
+}
+
+/// CK26: the model's question keeps every named input of the act (its class, the actor's role, each
+/// effect it reaches) and the full set of labels it may answer with.
+#[test]
+fn the_models_question_keeps_every_named_input() {
+    let a = act(classes::OUTBOUND_SEND, &[effects::SECRETS_OUT_IN_BULK, Name::new("mail.sent")], Undo::OneWayOnceSent);
+    let dep = actor("dep", PersonKind::Agent, roles::DEPUTY);
+    let q = port::sureness_question(&a, &dep);
+    assert_eq!(q.about, a.effect);
+    for name in [classes::OUTBOUND_SEND, roles::DEPUTY, effects::SECRETS_OUT_IN_BULK, Name::new("mail.sent")] {
+        assert!(q.context.contains(&name), "{name} is in the question");
+    }
+    assert_eq!(q.labels, vec![port::labels::GO, port::labels::ASK]);
+}
