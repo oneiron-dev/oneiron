@@ -5,11 +5,11 @@
 //! field carries `#[serde(default, skip_serializing_if = ...)]`. A pin is the id of the stored bytes
 //! ([`pin_of_stored`]), never of a value read back and written again.
 //!
-//! The adapters ([`id33`], [`bytes32`], [`bytes`]) write an id, a hash and a run of bytes as one binary each; a
-//! derive alone writes them as a list of numbers.
+//! An id writes itself as one binary of 33 bytes (`core-base`). The adapters ([`bytes32`], [`bytes`]) write a hash
+//! and a run of bytes as one binary each; a derive alone writes them as a list of numbers.
 
-use core_base::fingerprint::{Id, Purpose, canonical_bytes};
-use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
+use core_base::fingerprint::{CanonicalReadError, Id, Purpose, canonical_bytes, read_canonical};
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize, Serializer};
 use std::fmt;
 
@@ -55,19 +55,17 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, FormError> {
     Ok(stored)
 }
 
-/// Reads stored bytes back. Only bytes that are exactly what [`encode`] writes for the value they hold are taken:
-/// one value, one run of bytes, one pin.
-// TRIAL[seam-T16-reader]: strict by writing again and comparing; a strict reader of the canonical bytes belongs in core-base beside `canonical_bytes` (its note B01-6), and this function then calls it.
+/// Reads stored bytes back, through the strict reader of `core-base`. Only bytes that are exactly what [`encode`]
+/// writes for the value they hold are taken: one value, one run of bytes, one pin.
 pub fn decode<T: Serialize + DeserializeOwned>(stored: &[u8]) -> Result<T, FormError> {
     let (version, record) = stored.split_first().ok_or(FormError::Empty)?;
     if *version != FORM_V1 {
         return Err(FormError::OtherVersion(*version));
     }
-    let value: T = rmp_serde::from_slice(record).map_err(|e| FormError::Unreadable(e.to_string()))?;
-    if encode(&value)? != stored {
-        return Err(FormError::NotCanonical);
-    }
-    Ok(value)
+    read_canonical(record).map_err(|refused| match refused {
+        CanonicalReadError::Unreadable(why) => FormError::Unreadable(why),
+        CanonicalReadError::NotCanonical => FormError::NotCanonical,
+    })
 }
 
 /// The pin of stored bytes: their id under the purpose of what they are. Made from the bytes as stored.
@@ -100,19 +98,7 @@ fn bytes_of_list<'de, A: SeqAccess<'de>>(mut list: A) -> Result<Vec<u8>, A::Erro
     Ok(bytes)
 }
 
-// CHOICE[T16-id]: in a stored form an id is one binary of 33 bytes (the rule byte, then the hash), not the derive's map of 34 numbers; a hash is one binary of 32.
-/// An [`Id`] as one binary of 33 bytes, its `to_stored` form. Use as `#[serde(with = "core_rows::form::id33")]`.
-pub mod id33 {
-    use super::*;
-    pub fn serialize<S: Serializer>(id: &Id, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_bytes(&id.to_stored())
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Id, D::Error> {
-        let stored = from.deserialize_bytes(FixedBytes::<33>)?;
-        Id::from_stored(&stored).ok_or_else(|| D::Error::custom("33 bytes that are no id of a known rule"))
-    }
-}
-
+// CHOICE[T16-id]: in a stored form an id is one binary of 33 bytes (the rule byte, then the hash), written by `Id` itself in `core-base`; a hash is one binary of 32.
 /// A plain hash as one binary of 32 bytes. Use as `#[serde(with = "core_rows::form::bytes32")]`.
 pub mod bytes32 {
     use super::*;
@@ -202,7 +188,6 @@ mod tests {
 
     #[derive(Serialize, Deserialize, Debug, PartialEq)]
     struct Held {
-        #[serde(with = "id33")]
         id: Id,
         #[serde(with = "bytes32")]
         hash: [u8; 32],

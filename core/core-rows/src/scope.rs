@@ -19,7 +19,7 @@ pub enum Axis {
     /// Not narrowed on this axis. Written out, never left away: a write that omits an axis is
     /// refused (ARCH-0003 `#claim-type`), so there is no default here.
     Whole,
-    One(#[serde(with = "crate::form::id33")] Id),
+    One(Id),
 }
 
 impl Axis {
@@ -44,7 +44,6 @@ impl Axis {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 // TRIAL[seam-T5]: a row of the whole vault still names a world here; briefs 06 and 22 carry `Location` where a thing may sit at the vault's level.
 pub struct Place {
-    #[serde(with = "crate::form::id33")]
     pub world: Id,
     pub facet: Axis,
     pub relationship: Axis,
@@ -198,7 +197,6 @@ pub struct Sight {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeValue {
     /// The person, machine, pack or contact that reads.
-    #[serde(with = "crate::form::id33")]
     pub reader: Id,
     /// The moment the value was made.
     pub at: Moment,

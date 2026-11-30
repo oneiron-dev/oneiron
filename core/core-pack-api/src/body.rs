@@ -87,7 +87,7 @@ pub enum InnerCall {
 
 /// The id of an act that waits. Opaque: it names the waiting act and says nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct HeldAct(#[serde(with = "core_rows::form::id33")] pub Id);
+pub struct HeldAct(pub Id);
 
 // CHOICE[C63]: a body reads through a narrowed view and reaches others only by a declared verb or a port; every caller's limits travel.
 /// What a body may ask of the core while it runs (DESIGN.md 4.3 item 11): a declared verb of
@@ -307,12 +307,10 @@ pub struct BoundEnvelope {
     /// The outgoing row.
     pub row: RowKey,
     /// The version of that row that was admitted (`Row::version`).
-    #[serde(with = "core_rows::form::id33")]
     pub revision: Id,
     /// Every address the request reaches, Bcc included.
     pub recipients: Vec<Recipient>,
     /// The account it leaves from: the id of the kept login. No key is named.
-    #[serde(with = "core_rows::form::id33")]
     pub account: Id,
     pub attachments: Vec<AttachmentEvidence>,
 }
