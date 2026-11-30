@@ -331,7 +331,8 @@ pub fn ask_of_due(view: &dyn View, key: &DueKey) -> Option<AskId> {
 }
 
 fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) -> Result<Batch, Refusal> {
-    let job = job_decl(key.job.clone());
+    // Card T5: an ask's wait is about the ask, so its firing is judged at the ask's place.
+    let job = job_decl(key.job.clone()).at_its_subject();
     let arming = Arming { now: here.now, place, this_copy: here.copy, armed_by: None };
     core_schedule::arm(view, &job, key.subject, Some(Trigger::At(at)), &core_schedule::InForce::new(), &arming)
 }
@@ -340,7 +341,7 @@ fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) 
 /// `tick`, which finds the ask settled and finishes the row.
 fn disarm_waiting(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
     let Some(stored) = view.get(&key.row_key()) else { return Ok(Batch::new()) };
-    let Some(due) = stored.read::<DueRow>() else { return Ok(Batch::new()) };
+    let Some(due) = DueRow::from_row(&stored) else { return Ok(Batch::new()) };
     if state_of(Some(&due), now) == core_schedule::State::Started {
         return Ok(Batch::new());
     }
