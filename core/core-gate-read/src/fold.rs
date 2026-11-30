@@ -1348,7 +1348,7 @@ mod tests {
             .ks
             .sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot))
             .expect("the root proves it holds its key");
-        let root = core_people::keys::set_recovery_root(&rows, first, recovery_pub, Some(possession)).expect("recovery root");
+        let root = core_people::keys::set_recovery_root_unheld_anchor_for_tests(&rows, first, recovery_pub, Some(possession)).expect("recovery root");
         let profile = core_machine::pairing::first_machine_draft(&s.ks, &machine_key, vault, first, MachineClass::Yours)
             .expect("the machine signs its identity");
         let grants = grant_payload(&FirstGrants { first_person: first, defaults: vec![], build_table: [9; 32] });

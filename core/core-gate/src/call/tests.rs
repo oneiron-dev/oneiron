@@ -690,7 +690,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     let possession = ks
         .sign(&recovery, PURPOSE_KEY_POSSESSION, &possession_message(Some(vault), ann(), recovery_pub, KeyClass::RecoveryRoot))
         .expect("the root signs its possession");
-    let root = core_people::keys::set_recovery_root(&rows, ann(), recovery_pub, Some(possession)).expect("recovery root");
+    let root = core_people::keys::set_recovery_root_unheld_anchor_for_tests(&rows, ann(), recovery_pub, Some(possession)).expect("recovery root");
     let profile = core_machine::pairing::first_machine_draft(&ks, &machine_key, vault, ann(), core_machine::MachineClass::Yours)
         .expect("the machine's profile");
     let grants = core_grant::fold::payload(&core_grant::fold::FirstGrants { first_person: ann(), defaults: Vec::new(), build_table: [9; 32] });
