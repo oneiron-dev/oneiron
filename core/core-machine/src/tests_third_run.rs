@@ -12,6 +12,7 @@ use core_rows::act::FoldRule;
 /// The door of the pairing proof: the device class the joining host declares is signed with its
 /// key over the link, so neither the redeem nor the fold of the Owner's `machine.paired` accepts a
 /// class changed after the joining machine signed.
+/// Old-fix property MA3 (brief 12): the device class the host declares is what the profile records.
 #[test]
 fn the_device_class_a_joining_host_declares_is_inside_its_proof_of_possession() {
     let mut w = World::start_a();
