@@ -596,3 +596,7 @@ mod tests_work;
 #[cfg(test)]
 #[path = "tests_replay.rs"]
 mod tests_replay;
+
+#[cfg(test)]
+#[path = "tests_share.rs"]
+mod tests_share;

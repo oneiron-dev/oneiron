@@ -33,6 +33,7 @@ pub mod judge;
 mod known;
 pub mod replay;
 pub mod rule;
+pub mod share;
 pub mod pass;
 pub mod role_table;
 pub mod rows;
