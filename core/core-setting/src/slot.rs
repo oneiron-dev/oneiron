@@ -396,7 +396,7 @@ impl<'a> Reading<'a> {
             }
         }
         let strictest = &self.decl.strictest;
-        SlotRead::Value(meet_many(self.decl.rule, values, strictest).unwrap_or_else(|| strictest.clone()))
+        SlotRead::Value(meet_many(self.decl, values, strictest).unwrap_or_else(|| strictest.clone()))
     }
 
     /// Step 2 of the read: the contributions combined.

@@ -1259,6 +1259,27 @@ fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
     assert_eq!((cap.value, cap.standing), (Value::Int(0), SlotStanding::Unreadable), "the strictest is in force");
 }
 
+/// Card T30: a key whose absent value ("no cap") is the loosest end of its order. "No cap" is in force only where no
+/// place sets a cap; any cap is stricter than it, a change to it is a loosening, and the absent value at the strictest
+/// end is stricter than every value.
+#[test]
+fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
+    let no_cap = KeyDecl::new(CAP, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
+        .at(&[PlaceKind::Vault, PlaceKind::Person])
+        .absent(AbsentEnd::Loosest, ValueType::Int);
+    let keys = KeyTable::build(vec![(CORE, no_cap.clone())]).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
+    assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");
+    assert_eq!(direction_of(&no_cap, &Value::Int(5), &Value::Absent), Direction::Loosens);
+    let nothing = KeyDecl { absent: Some(AbsentEnd::Strictest), ..no_cap.clone() };
+    assert_eq!(meet_of(&nothing, &Value::Int(5), &Value::Absent), Some(Value::Absent));
+    assert!(!value_fits(&KeyDecl { absent: None, ..no_cap }, &Value::Absent), "a key that declares no absent value refuses it");
+}
+
 /// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
 /// stands relaxed only when the Owner moves its mark to normal.
 #[test]

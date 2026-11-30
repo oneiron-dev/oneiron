@@ -5,7 +5,7 @@
 //! what the key's rows allow: on a key with an order the value used is the stricter of the fit and the value in force;
 //! on a key with no order the fit stands in for the value in force at its own slot.
 
-use crate::compare::meet;
+use crate::compare::meet_of;
 use crate::key::KeyTable;
 use crate::read::{InForce, ReadAt, value_in_force};
 use crate::row::{SettingPlace, SlotId, expect_as_seen, fits, store_place, value_row_key};
@@ -49,7 +49,7 @@ pub fn fitted_value(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
         .filter(|f| f.slot == slot && f.runs > 0 && fits(decl, &f.value).is_ok());
     let Some(fit) = fit else { return Ok(in_force) };
     let value = if decl.rule.has_meet() {
-        meet(decl.rule, &fit.value, &in_force.value).unwrap_or_else(|| decl.strictest.clone())
+        meet_of(decl, &fit.value, &in_force.value).unwrap_or_else(|| decl.strictest.clone())
     } else {
         fit.value
     };

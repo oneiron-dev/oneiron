@@ -11,7 +11,7 @@
 //! the row is a view of the fold, written by [`crate::projection`].
 
 use crate::change::{ChangeOf, record_change};
-use crate::compare::direction;
+use crate::compare::direction_of;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
@@ -303,7 +303,7 @@ pub fn relaxation(decl: &KeyDecl, mark: SetBy, in_force: &Value) -> Option<Relax
         return None;
     }
     let mark_now_normal = mark == SetBy::Normal;
-    let value_looser = decl.rule.has_meet() && direction(decl.rule, &decl.default, in_force).is_loose();
+    let value_looser = decl.rule.has_meet() && direction_of(decl, &decl.default, in_force).is_loose();
     (mark_now_normal || value_looser).then(|| RelaxedRisky {
         key: decl.name.clone(),
         mark_now_normal,

@@ -4,7 +4,7 @@
 //! The Gate builds the table of keys from the build's declarations when the vault opens and hands it down
 //! ([`KeyTable`]).
 
-use crate::compare::{no_wider, value_fits};
+use crate::compare::{no_wider_of, value_fits};
 use crate::words;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::setting::{Carrier, KeyDecl};
@@ -33,7 +33,7 @@ impl KeyDeclRules for KeyDecl {
         if !value_fits(self, &self.strictest) {
             return invalid("its strictest value is not of its type");
         }
-        if self.rule.has_meet() && !no_wider(self.rule, &self.strictest, &self.default) {
+        if self.rule.has_meet() && !no_wider_of(self, &self.strictest, &self.default) {
             return invalid("its strictest value is wider than its default");
         }
         // DESIGN.md 3.8 and part 5: "a default that refuses work names its carrier, or it does not refuse".

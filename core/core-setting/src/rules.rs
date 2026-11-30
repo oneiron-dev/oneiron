@@ -3,7 +3,7 @@
 //! machines that did not see each other. The core cannot hold the pair back; it reads a broken combination as the
 //! strictest instead, the way an unreadable row reads (SG-2), and names the rule broken.
 
-use crate::compare::{Direction, direction, meet};
+use crate::compare::{Direction, direction_of, meet_of};
 use crate::key::KeyTable;
 use crate::read::{InForce, ReadAt, Source, value_in_force};
 use crate::slot::SlotStanding;
@@ -31,9 +31,9 @@ impl AcrossKeysRules for AcrossKeys {
             AcrossKeys::NoWiderThan { key, than } => {
                 let decl = keys.get(key)?;
                 let (v, bound) = (values.get(key)?, values.get(than)?);
-                let wider = matches!(direction(decl.rule, bound, v), Direction::Loosens | Direction::CannotCompare);
+                let wider = matches!(direction_of(decl, bound, v), Direction::Loosens | Direction::CannotCompare);
                 wider.then(|| {
-                    let met = meet(decl.rule, v, bound).unwrap_or_else(|| decl.strictest.clone());
+                    let met = meet_of(decl, v, bound).unwrap_or_else(|| decl.strictest.clone());
                     BTreeMap::from([(key.clone(), met)])
                 })
             }
@@ -72,7 +72,7 @@ pub fn values_under_rules(
                 let (Some(f), Some(decl)) = (read.get_mut(&k), keys.get(&k)) else { continue };
                 // Two broken rules on one key: the stricter of their repairs.
                 let value = match f.source {
-                    Source::BrokenRule => meet(decl.rule, &f.value, &v).unwrap_or_else(|| decl.strictest.clone()),
+                    Source::BrokenRule => meet_of(decl, &f.value, &v).unwrap_or_else(|| decl.strictest.clone()),
                     _ => v,
                 };
                 moved |= value != f.value || f.source != Source::BrokenRule;
