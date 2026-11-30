@@ -97,7 +97,10 @@ pub struct RemoveKeyArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryRootArgs {
     pub person: PersonId,
+    /// The root's authority key, which the recovery box also holds: it can only open a hold.
     pub root: PublicKey,
+    /// The root's second key, made from the kit's seed alone (card T24): the kit acts at once.
+    pub anchor: PublicKey,
     pub possession: Option<Signature>,
 }
 
@@ -343,7 +346,7 @@ fn remove_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFact
 fn set_recovery_root(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&SET_RECOVERY_ROOT, facts)?;
     let a: RecoveryRootArgs = args(&SET_RECOVERY_ROOT, input)?;
-    let d = core_people::keys::set_recovery_root(&facts.folded.people, a.person, a.root, a.possession)?;
+    let d = core_people::keys::set_recovery_root_keys(&facts.folded.people, a.person, a.root, Some(a.anchor), a.possession)?;
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
@@ -358,7 +361,9 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
         Some(core_decls::setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
         _ => RECOVERY_WAIT_DEFAULT_MS,
     };
-    let start = core_people::keys::start_way_back_by_sign_in(&facts.folded.people, a.person, a.new_key, a.class, a.possession, a.remove, cx.at, wait)?;
+    // Card T24: the hold names its settler, the machine whose Gate makes it; only that machine's landing counts.
+    let ask = core_people::keys::WayBackAsk { person: a.person, new_key: a.new_key, class: a.class, possession: a.possession, remove: a.remove };
+    let start = core_people::keys::open_hold(&facts.folded.people, ask, cx.at, wait, facts.machine)?;
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
     Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
 }
@@ -483,6 +488,29 @@ mod tests {
         assert_eq!(a.acts.len(), 1);
         assert_eq!(a.acts[0].kind, core_people::acts::KIND_KEY_ENROLLED);
         assert!(a.batch.is_empty());
+    }
+
+    /// Card T24: the recovery root is set with BOTH of its public keys (the authority key, which the
+    /// box also holds, and the kit's second key), and the way back in goes through People's
+    /// `open_hold`, which exists only for a person with a recovery root.
+    #[test]
+    fn the_recovery_root_is_set_with_both_keys_and_no_way_back_opens_without_one() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let mut ks = core_secret::Keystore::in_memory();
+        let mut public = || {
+            let h = ks.generate();
+            ks.public(&h).unwrap()
+        };
+        let (root, anchor, new_key) = (public(), public(), public());
+        let args = RecoveryRootArgs { person: person("ann"), root, anchor, possession: None };
+        let set = bed.run(&verb("people.set_recovery_root"), person("ann"), "root", &args).expect("the draft");
+        let named: core_people::acts::RecoveryRootSet = postcard::from_bytes(&set.acts[0].payload).expect("the payload reads");
+        assert_eq!((named.root, named.anchor), (root, Some(anchor)), "the act names the box's key and the kit's");
+        let signer = ks.generate();
+        let possession = ks.sign(&signer, core_people::acts::PURPOSE_KEY_POSSESSION, b"a possession").unwrap();
+        let way = WayBackArgs { person: person("ann"), new_key, class: KeyClass::Device, possession, remove: Vec::new() };
+        assert_eq!(word(bed.run(&verb("people.start_way_back"), person("ann"), "way", &way)), core_people::words::NO_RECOVERY_ROOT);
     }
 
     #[test]

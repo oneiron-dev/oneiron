@@ -291,6 +291,12 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     let keys = &facts.tables.keys;
     // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
     let class = core_setting::classify_change(view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    // A machine's level has Machine's guard on every path (RP-8): the picked home keeps everything, so a generic set
+    // or clear of the level at its slot is judged as the verb `machine.set_residence` is. A clear returns to the default.
+    if let (true, SettingPlace::Machine(machine)) = (key == core_machine::KEY_RESIDENCE, place) {
+        let level = core_machine::ResidenceLevel::of_value(value.as_ref().unwrap_or(&keys.require(&key)?.default))?;
+        core_machine::home_keeps_everything(&facts.folded.machine, &core_machine::MachineId(machine), level)?;
+    }
     // Setting's own checks of the key, the place and the value's type are its row moves'; their batch
     // is the row write, kept only when the change is a row.
     let row_write = match &value {
@@ -328,6 +334,19 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     };
     let payload = SettingActPayload { writes: vec![write] };
     Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
+}
+
+/// What THIS set or clear reaches (card T15): Check-in's rule over the key's mark in force and the
+/// direction of the change. A loosening of a risky key, or a change of one that cannot be compared,
+/// is "a security control switched off"; a tightening and a normal key's change reach nothing. The
+/// Gate asks it through [`crate::core_body::reaches`].
+pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
+    let (key, place, value) = match *verb == SET {
+        true => args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?,
+        false => args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?,
+    };
+    let class = core_setting::classify_change(view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
 }
 
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -448,6 +467,44 @@ mod tests {
         let answer = b.call(&SET, ana, world(), &local).unwrap();
         assert!(!output::<Change>(&answer).signed);
         assert!(answer.acts.is_empty() && !answer.batch.is_empty());
+    }
+
+    /// Card T15: a set or a clear answers what THIS change reaches. Only the loosening of a risky
+    /// key is "a security control switched off"; its tightening, and any change of a normal key, reach nothing.
+    #[test]
+    fn a_change_of_a_setting_reaches_the_guard_only_when_it_loosens_a_risky_key() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let to = |n: i64| SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(n) };
+        assert!(b.reaches(&SET, owner, world(), &to(40)).is_empty(), "a normal key's loosening");
+        b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap();
+        assert_eq!(b.reaches(&SET, owner, world(), &to(40)), vec![core_checkin::effects::SECURITY_CONTROL_OFF], "a risky key's loosening");
+        assert!(b.reaches(&SET, owner, world(), &to(4)).is_empty(), "a risky key's tightening");
+        b.call(&SET, owner, world(), &to(4)).unwrap();
+        let back = Slot { key: KEY_CAP, place: SettingPlace::Vault };
+        assert_eq!(b.reaches(&CLEAR, owner, world(), &back), vec![core_checkin::effects::SECURITY_CONTROL_OFF], "a clear back to the looser default");
+    }
+
+    /// RP-8: a generic set or clear of a machine's level goes through Machine's guard, as the verb
+    /// `machine.set_residence` does: the picked home keeps everything.
+    #[test]
+    fn a_generic_set_of_the_level_of_the_picked_home_is_refused() {
+        use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let mut ks = core_secret::Keystore::in_memory();
+        let h = ks.generate();
+        let this = MachineId(b.machine);
+        b.folded.machine.admit(MachineRecord { id: this, key: ks.public(&h).unwrap(), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
+        let slot = SettingPlace::Machine(b.machine);
+        let thin = SlotValue { key: core_machine::KEY_RESIDENCE, place: slot, value: Value::Int(1) };
+        b.call(&SET, owner, world(), &thin).expect("a machine that is not the home takes a lower level");
+        b.folded.machine.set_home(this);
+        assert_eq!(b.call(&SET, owner, world(), &thin).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING);
+        let back = Slot { key: core_machine::KEY_RESIDENCE, place: slot };
+        assert_eq!(b.call(&CLEAR, owner, world(), &back).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING, "a clear returns to the default, which is not everything");
     }
 
     /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that

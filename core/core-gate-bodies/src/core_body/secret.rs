@@ -5,10 +5,12 @@
 //! Secret sits below the Store, so its custody rows (`secret.custody`, `secret.lend`, keyed by the
 //! value's and the lend's id) are written HERE from the records Secret's moves give.
 //!
-//! Three moves are not pure: `put`, `rotate` and `erase` save or retire keys in the keystore
-//! before a row names them (TRIAL[secret-4]). They are built as `*_with_keystore` functions of
-//! the same form plus `&mut Keystore`; the declared verbs' `CoreVerbFn` refuses with
-//! `gate.body_needs_handle`. Three moves give a ticket that is not `Clone` and not serde
+//! Card T27, the order of every move of custody. What adds a key is saved first, as a pending
+//! deposit, and the act names it: [`put_deposited`] and [`rotate_deposited`] take the deposit's
+//! handle in their args (never the bytes) and only READ the keystore. What destroys a key runs
+//! after the commit that owes it: an erase is [`erase_rows`] (pure), the commit, then
+//! [`finish_erase_witnessed`] against the Store's witness. The declared verbs' `CoreVerbFn` of
+//! put, rotate and erase refuses with `gate.body_needs_handle`. Three moves give a ticket that is not `Clone` and not serde
 //! (`AdmittedUse`, `PendingLend`, `PendingReveal`), consumed after the commit: they are built as
 //! `*_outside_body` functions that give the answer AND the ticket; their `CoreVerbFn` gives the
 //! same rows and drops the ticket, so a Gate that ran only the body could never hand bytes out.
@@ -33,12 +35,12 @@ use core_rows::scope::{Moment, Place};
 use core_decls::secret::RequestTable;
 use core_secret::broker::{AdmittedUse, Binding, OutsideRequest, Placement, UseAsk, admit_use};
 use core_secret::custody::{
-    CustodyReceipt, KIND_CUSTODY_RECORD, KIND_LEND, LendAsk, LendBasis, LendTarget, PendingLend, PendingReveal, PutAsk, PutBy,
+    CustodyReceipt, KIND_CUSTODY_RECORD, KIND_LEND, LendAsk, LendBasis, LendTarget, PendingHandle, PendingLend, PendingReveal, PutAsk, PutBy,
     RevealAsk, RevealBasis, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
 };
 use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId, SecretValue};
 use core_decls::setting::Loss;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 pub const PUT: Name = Name::new("secret.put");
@@ -52,14 +54,25 @@ pub const ERASE: Name = Name::new("secret.erase");
 
 // --- Input and output forms -------------------------------------------------------------------
 
-/// `secret.put`.
-// TRIAL[verbs-b-14]: the value travels inside the input bytes; a put that is held for an ask would freeze it in the held act's row (the Gate's `gate.held`), outside custody. A put must never be held, or its input must be lifted into custody before anything keeps it.
+/// `secret.put`, the old args with the bytes.
+// TRIAL[join-b05-1]: these args carry the value, so a put held for an ask would freeze it in the held act's row, outside custody (verbs-b-14). They go with `put_with_keystore`, once the Gate's door deposits the bytes and frames `PutDepositedArgs`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PutArgs {
     pub bindings: Vec<Binding>,
     pub placement: Placement,
     pub paid: bool,
     pub value: Vec<u8>,
+}
+
+/// `secret.put`, as card T27 has it: the bytes were deposited before the call
+/// (`core_secret::custody::deposit`), and the args carry the deposit's handle, which shows nothing.
+/// An act held for days, tried again or replayed names the same deposit and so the same row.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PutDepositedArgs {
+    pub bindings: Vec<Binding>,
+    pub placement: Placement,
+    pub paid: bool,
+    pub pending: PendingHandle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,10 +119,18 @@ pub struct RevealArgs {
     pub basis: RevealBasis,
 }
 
+// TRIAL[join-b05-1]: the old args of a rotation, with the bytes; they go with `rotate_with_keystore`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RotateArgs {
     pub secret: SecretId,
     pub value: Vec<u8>,
+}
+
+/// `secret.rotate`, as card T27 has it: the next value's deposit by its handle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateDepositedArgs {
+    pub secret: SecretId,
+    pub pending: PendingHandle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,18 +174,39 @@ fn lend_key(id: LendId) -> RowKey {
     RowKey::by_id(TABLE_LEND, id.0)
 }
 
+/// The ONE place that says which bytes a row of Secret's holds.
+// TRIAL[join-b05-3]: Secret's stored form is `core_secret::custody::row_body`; the entries of the Gate still read these two kinds with `Row::read` (the positional form) in nine places, so this writer keeps the positional form until they read through `custody_record_of` and `lend_record_of` below. Then `STORED_FORM` turns to true and the positional arm of the two readers goes.
+const STORED_FORM: bool = false;
+
+fn secret_row<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    match STORED_FORM {
+        true => Draft { key, kind, place, body: core_secret::custody::row_body(value) },
+        false => Draft::of(key, kind, place, value),
+    }
+}
+
 fn record_draft(record: &CustodyRecord) -> Draft {
-    Draft::of(custody_key(record.id), KIND_CUSTODY_RECORD, record.place, record)
+    secret_row(custody_key(record.id), KIND_CUSTODY_RECORD, record.place, record)
 }
 
 fn lend_draft(lend: &LendRecord, place: Place) -> Draft {
-    Draft::of(lend_key(lend.id), KIND_LEND, place, lend)
+    secret_row(lend_key(lend.id), KIND_LEND, place, lend)
+}
+
+/// A custody row's record: Secret's one reader of its stored form, else the positional form.
+pub fn custody_record_of(row: &Row) -> Option<CustodyRecord> {
+    core_secret::custody::read_custody_record(&row.body).ok().or_else(|| row.read())
+}
+
+/// A lend row's record, read as [`custody_record_of`] reads.
+pub fn lend_record_of(row: &Row) -> Option<LendRecord> {
+    core_secret::custody::read_lend_record(&row.body).ok().or_else(|| row.read())
 }
 
 /// A custody record and its row's version, for the expectation of the move.
 fn read_record(view: &dyn View, secret: SecretId) -> Result<(CustodyRecord, Id), Refusal> {
     let row = view.get(&custody_key(secret)).ok_or_else(|| Refusal::new(words::ROW_MISSING, "no custody record of this value here"))?;
-    let record = row.read::<CustodyRecord>().ok_or_else(|| Refusal::new(words::ROW_MISSING, "the custody record does not read"))?;
+    let record = custody_record_of(&row).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the custody record does not read"))?;
     Ok((record, row.version()))
 }
 
@@ -175,7 +217,7 @@ fn open_lends(view: &dyn View, record: &CustodyRecord) -> Result<Vec<(LendRecord
         .iter()
         .map(|id| {
             let row = view.get(&lend_key(*id)).ok_or_else(|| Refusal::new(words::ROW_MISSING, format!("the open lend {id:?} is not on this machine")))?;
-            let lend = row.read::<LendRecord>().ok_or_else(|| Refusal::new(words::ROW_MISSING, "a lend's row does not read"))?;
+            let lend = lend_record_of(&row).ok_or_else(|| Refusal::new(words::ROW_MISSING, "a lend's row does not read"))?;
             Ok((lend, row.version()))
         })
         .collect()
@@ -200,42 +242,61 @@ fn receipt(r: &CustodyReceipt) -> Vec<u8> {
 // --- Bodies that need the keystore --------------------------------------------------------------
 
 fn put(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    Err(needs_handle(&PUT, "the keystore (a new wrapping key is saved before a row names it)", "core_body::part_b::secret::put_with_keystore"))
+    Err(needs_handle(&PUT, "the keystore (the pending deposit is read there)", "core_body::part_b::secret::put_deposited"))
 }
 
 fn rotate(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    Err(needs_handle(&ROTATE, "the keystore (the next version's wrapping key)", "core_body::part_b::secret::rotate_with_keystore"))
+    Err(needs_handle(&ROTATE, "the keystore (the pending deposit is read there)", "core_body::part_b::secret::rotate_deposited"))
 }
 
 fn erase(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    Err(needs_handle(&ERASE, "the keystore (every version's key is retired before the row says erased)", "core_body::part_b::secret::erase_with_keystore"))
+    Err(needs_handle(&ERASE, "the keystore (every version's key is retired after the commit that says erased)", "core_body::part_b::secret::erase_rows"))
 }
 
-/// Put (step 3, 1.2, row 1), with the keystore: the value sealed in custody, the handle back.
-// TRIAL[verbs-b-18]: put, rotate and erase change the keystore (TRIAL[secret-4]); a `CoreVerbFn` is handed no keystore. Built with `&mut Keystore` beside the fixed form; the Gate must run them outside the body form, check `Keystore::is_saved()` and then commit.
+/// Put (step 3, 1.2, row 1; card T27): the pending deposit becomes the kept value's first
+/// version. The keystore is read, never written; the row's id is the deposit's, so a second run of
+/// the same act expects the same absent row.
+pub fn put_deposited(keystore: &Keystore, cx: &ActContext, _view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: PutDepositedArgs = args(&PUT, input)?;
+    let ask = PutAsk { place: cx.place, bindings: a.bindings, placement: a.placement, paid: a.paid, by: PutBy::Owner(cx.actor.id), now: cx.at };
+    let kept = core_secret::custody::put_deposited(keystore, a.pending, ask)?;
+    Ok(kept_answer(kept))
+}
+
+fn kept_answer(kept: core_secret::custody::Kept) -> CoreAnswer {
+    let batch = Batch::new().expect(custody_key(kept.record.id), Expected::Absent).put(record_draft(&kept.record));
+    CoreAnswer { output: output(&PutDone { secret: kept.record.id, handle: kept.handle.text() }), batch, acts: Vec::new() }
+}
+
+/// Rotate (row "rotate"; card T27): the pending deposit becomes the next version, and the commit
+/// owes the retire of the keys the value no longer needs (`secret.retire_keys`): after the
+/// witnessed commit the Gate calls `core_secret::custody::retire_after`, after a stop
+/// `resume_retires` at `tick`.
+pub fn rotate_deposited(keystore: &Keystore, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RotateDepositedArgs = args(&ROTATE, input)?;
+    let (record, version) = read_record(view, a.secret)?;
+    let (next, r) = core_secret::custody::rotate_deposited(keystore, &record, a.pending, cx.actor.id, cx.at)?;
+    let batch = Batch::new()
+        .expect(custody_key(next.id), Expected::Version(version))
+        .put(record_draft(&next))
+        .owe(core_secret::custody::WORK_RETIRE_KEYS, next.id.0.to_stored().to_vec());
+    Ok(CoreAnswer { output: receipt(&r), batch, acts: Vec::new() })
+}
+
+// TRIAL[join-b05-1]: the old put, which takes the bytes in its args and deposits them itself. It goes once `core-gate/src/call/hands.rs` (`Step::Put`) deposits at the door and calls `put_deposited(&gate.keystore, ..)`.
 pub fn put_with_keystore(keystore: &mut Keystore, cx: &ActContext, _view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutArgs = args(&PUT, input)?;
     let ask = PutAsk { place: cx.place, bindings: a.bindings, placement: a.placement, paid: a.paid, by: PutBy::Owner(cx.actor.id), now: cx.at };
-    let kept = core_secret::custody::put(keystore, SecretValue::new(a.value), ask)?;
-    let batch = Batch::new().expect(custody_key(kept.record.id), Expected::Absent).put(record_draft(&kept.record));
-    Ok(CoreAnswer { output: output(&PutDone { secret: kept.record.id, handle: kept.handle.text() }), batch, acts: Vec::new() })
+    Ok(kept_answer(core_secret::custody::put(keystore, SecretValue::new(a.value), ask)?))
 }
 
+// TRIAL[join-b05-1]: the old rotation, as the old put; it owes no retire, so every old key stays (b05-16).
 pub fn rotate_with_keystore(keystore: &mut Keystore, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RotateArgs = args(&ROTATE, input)?;
     let (record, version) = read_record(view, a.secret)?;
     let (next, r) = core_secret::custody::rotate(keystore, &record, SecretValue::new(a.value), cx.actor.id, cx.at)?;
     let batch = Batch::new().expect(custody_key(next.id), Expected::Version(version)).put(record_draft(&next));
     Ok(CoreAnswer { output: receipt(&r), batch, acts: Vec::new() })
-}
-
-pub(crate) fn erase_with_keystore(keystore: &mut Keystore, _cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: SecretArgs = args(&ERASE, input)?;
-    let (record, version) = read_record(view, a.secret)?;
-    let lends = open_lends(view, &record)?;
-    let given: Vec<LendRecord> = lends.iter().map(|(l, _)| l.clone()).collect();
-    let closed = core_secret::custody::erase(keystore, &record, &given)?;
-    Ok(CoreAnswer { output: receipt(&closed.receipt), batch: closed_rows(version, &closed, &lends), acts: Vec::new() })
 }
 
 /// What an erase leaves to do once its commit has landed: Secret's ticket (the keys to retire)
@@ -261,9 +322,14 @@ pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAft
     Ok((answer, EraseAfterCommit { ticket: prepared.ticket, erased: prepared.closed.record }))
 }
 
-/// Once the erase's commit landed: every version's key retired on `keystore`, the keystore saved
-/// (SE-6). The marker `secret.retire_keys` is cleared by the next `tick`.
-// TRIAL[gate-a2-4]: Secret's `finish_erase` demands the Store's witness of the commit (store-15) and the Store in this copy gives none (its three lines are another builder's); built: the witnessed finish when the proof carries a witness, else Secret's `resume_erases` on the record as committed. The one line that switches: delete the `if proof.witness().is_none()` branch below once `open` calls `WriteHandle::take_witness_key`.
+/// The erase's second phase (card T27): once the commit that says erased landed, every version's
+/// key is retired on `keystore` against the Store's witness of that commit (SE-6). A proof with
+/// no witness retires nothing; after a stop the marker `secret.retire_keys` finishes it at `tick`.
+pub fn finish_erase_witnessed(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
+    core_secret::custody::finish_erase(keystore, pending.ticket, proof).map(|_| ())
+}
+
+// TRIAL[join-b05-2]: the old second phase, which takes a proof with no witness (the trial's gate-a2-4). The Gate's `open` takes no witness key yet (`Keystore::commit_witness_key`, then `WriteHandle::take_witness_key`); once it does, `core-gate/src/call/hands.rs` calls `finish_erase_witnessed` and this function goes, with the field `erased`.
 pub fn retire_after_commit(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
     if proof.witness().is_none() {
         return core_secret::custody::resume_erases(keystore, &[pending.erased]).map(|_| ());
@@ -306,13 +372,13 @@ pub fn lend_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts:
     // hold exists for it. A paid lend needs a verb that declares money leaving, as `secret.use_paid`.
     let ask = LendAsk { holder: a.holder, target: a.target, until: a.until, now: cx.at, basis: Some(a.basis), hold: None };
     let opened = core_secret::custody::lend(&record, ask)?;
-    let body = postcard::to_allocvec(&opened.lend).expect("a lend record encodes");
-    let made = LendMade { lend: opened.lend.id, secret: record.id, version: opened.lend.version, body_digest: core_secret::committed_body_digest(&body) };
+    let lend_row = lend_draft(&opened.lend, opened.record.place);
+    let made = LendMade { lend: opened.lend.id, secret: record.id, version: opened.lend.version, body_digest: core_secret::committed_body_digest(&lend_row.body) };
     let batch = Batch::new()
         .expect(custody_key(record.id), Expected::Version(version))
         .put(record_draft(&opened.record))
         .expect(lend_key(opened.lend.id), Expected::Absent)
-        .put(lend_draft(&opened.lend, opened.record.place));
+        .put(lend_row);
     Ok((CoreAnswer { output: output(&made), batch, acts: Vec::new() }, opened.pending))
 }
 
@@ -436,16 +502,76 @@ mod tests {
         assert_eq!(lend.state, LendState::Ended);
     }
 
+    /// Card T27: an erase is two phases. The rows say erased and no key is gone; the keys go only
+    /// against the Store's witness of that commit. (The baseline test of the one-call erase, which
+    /// retired the keys BEFORE the row said erased, keeps its name with the new condition.)
     #[test]
     fn an_erase_with_the_keystore_retires_the_keys_before_the_row_says_erased() {
         let mut bed = Bed::with_owner("ann");
         let mut ks = Keystore::in_memory();
+        bed.handle.take_witness_key(ks.commit_witness_key(id("store")).expect("the witness key"));
         let s = kept(&mut bed, &mut ks, false);
-        let cx = bed.cx(person("ann"), "erase");
-        let a = erase_with_keystore(&mut ks, &cx, &bed.store.snapshot(), &frame(&SecretArgs { secret: s }), &bed.facts()).expect("the erase");
-        bed.apply(a.batch);
+        let (answer, pending) = erase_rows(&bed.store.snapshot(), &frame(&SecretArgs { secret: s })).expect("the erase's rows");
+        let (before, _) = read_record(&bed.store.snapshot(), s).unwrap();
+        assert!(before.versions.iter().all(|v| ks.holds_wrapping_key(&v.wrap)), "phase one retires nothing");
+        // A proof with no witness finishes nothing: the value's keys stay.
+        struct NoWitness;
+        impl core_secret::CommitProof for NoWitness {
+            fn holds_body(&self, _: &Id) -> bool {
+                true
+            }
+        }
+        let (_, refused) = erase_rows(&bed.store.snapshot(), &frame(&SecretArgs { secret: s })).unwrap();
+        assert!(finish_erase_witnessed(&mut ks, refused, &NoWitness).is_err());
+        assert!(before.versions.iter().all(|v| ks.holds_wrapping_key(&v.wrap)));
+        let stamp = core_rows::store::Stamp { who: id("ann"), when: core_rows::scope::Moment(300), basis: id("erase"), machine: bed.machine };
+        let proof = bed.handle.apply_proved(core_rows::store::Change::from_batch(answer.batch, &stamp)).expect("the commit");
+        finish_erase_witnessed(&mut ks, pending, &proof).expect("the witnessed second phase");
         let (record, _) = read_record(&bed.store.snapshot(), s).unwrap();
         assert_eq!(record.state, ValueState::Erased);
         assert!(record.versions.iter().all(|v| v.sealed.is_none() && !ks.holds_wrapping_key(&v.wrap)));
+    }
+
+    /// Card T27: a put and a rotation name a deposit by its handle; the body reads the keystore and
+    /// the rotation's commit owes the retire of the old key.
+    #[test]
+    fn a_put_and_a_rotation_take_the_handle_of_a_deposit_and_never_the_bytes() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = Keystore::in_memory();
+        let pending = core_secret::custody::deposit(&mut ks, SecretValue::new(b"sk-test-value-0001".to_vec()), None).expect("the deposit");
+        let a = PutDepositedArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, pending };
+        let input = frame(&a);
+        assert!(!input.windows(18).any(|w| w == b"sk-test-value-0001"), "the act's input holds no byte of the value");
+        let cx = bed.cx(person("ann"), "put");
+        let answer = put_deposited(&ks, &cx, &bed.store.snapshot(), &input, &bed.facts()).expect("the put");
+        let again = put_deposited(&ks, &cx, &bed.store.snapshot(), &input, &bed.facts()).expect("the same act run again");
+        assert_eq!(answer.batch, again.batch, "one deposit, one row");
+        let done: PutDone = postcard::from_bytes(&answer.output).unwrap();
+        assert_eq!(done.secret, pending.secret_of_put());
+        bed.apply(answer.batch);
+        // A handle no deposit stands behind is refused by Secret.
+        let unknown = PutDepositedArgs { pending: PendingHandle(core_secret::WrapKeyHandle(id("no deposit"))), ..a };
+        assert_eq!(word(put_deposited(&ks, &cx, &bed.store.snapshot(), &frame(&unknown), &bed.facts())), core_secret::words::NO_DEPOSIT);
+
+        let next = core_secret::custody::deposit(&mut ks, SecretValue::new(b"sk-test-value-0002".to_vec()), Some(done.secret)).expect("the next deposit");
+        let cx = bed.cx(person("ann"), "rotate");
+        let r = rotate_deposited(&ks, &cx, &bed.store.snapshot(), &frame(&RotateDepositedArgs { secret: done.secret, pending: next }), &bed.facts()).expect("the rotation");
+        assert!(r.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == core_secret::custody::WORK_RETIRE_KEYS)));
+        bed.apply(r.batch);
+        let (record, _) = read_record(&bed.store.snapshot(), done.secret).unwrap();
+        assert_eq!(record.version(), 2);
+    }
+
+    /// TRIAL[join-b05-3]: the two readers take a row in Secret's stored form and in the positional form.
+    #[test]
+    fn a_custody_row_reads_in_secrets_stored_form_and_in_the_positional_form() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = Keystore::in_memory();
+        let s = kept(&mut bed, &mut ks, false);
+        let snapshot = bed.store.snapshot();
+        let mut row = snapshot.get(&custody_key(s)).unwrap();
+        let record = custody_record_of(&row).expect("as written today");
+        row.body = core_secret::custody::row_body(&record);
+        assert_eq!(custody_record_of(&row).map(|r| r.id), Some(s));
     }
 }

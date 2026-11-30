@@ -201,9 +201,14 @@ pub(crate) fn inside_act_place(cx: &ActContext, row_place: &Place) -> Result<(),
     }
 }
 
-/// What the reader may see, for Memory's scoped reads.
-// TRIAL[verbs-a-1]: `CoreFacts` carries no reader's scope value (step 2, 4.1 rule 2); the stand-in admits the act's place, every moment, every band, and leaves the rest to the narrowed view.
+/// What the reader may see, for Memory's scoped reads: the scope the act's context carries, which
+/// the Gate fills from proved facts (card T13). So a proved Owner opens a sealed row through
+/// `memory.search`, and a reader whose sight ends below a row's level does not.
+// TRIAL[join-T13]: the Gate's `Judged::context` still hands a scope with no sight (its TRIAL[seam-T13]); for such a context the trial's stand-in stays (the act's place, every moment, up to the restricted level, the rest left to the narrowed view). Once the context carries the caller's scope, this function is `cx.scope.clone()` and the stand-in arm goes.
 pub(crate) fn reader_scope(cx: &ActContext) -> ScopeValue {
+    if !cx.scope.sights.is_empty() {
+        return cx.scope.clone();
+    }
     ScopeValue {
         reader: cx.actor.id,
         at: cx.at,
@@ -246,7 +251,6 @@ pub(crate) mod testing {
     use core_store::{Snapshot, Store, WriteHandle};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use std::collections::BTreeMap;
 
     const P: Purpose = Purpose::new("test.verbs_a");
     pub(crate) fn id(s: &str) -> Id {
@@ -286,6 +290,8 @@ pub(crate) mod testing {
             PlaceKind::Project,
             PlaceKind::Person,
         ]));
+        // Machine's keys: a machine's level is set through `setting.set` too.
+        d.keys.extend(core_machine::settings::setting_keys());
         d.keys.push(
             KeyDecl::new(KEY_LOCAL, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter)
                 .at(&[PlaceKind::Machine])
@@ -302,6 +308,8 @@ pub(crate) mod testing {
         pub(crate) machine: Id,
         pub(crate) copy: Id,
         pub(crate) signer: Option<core_secret::PublicKey>,
+        /// The reader's scope the next contexts carry; none: a scope with no sight, as the Gate hands today.
+        pub(crate) scope: Option<core_rows::scope::ScopeValue>,
         n: u64,
     }
 
@@ -312,7 +320,7 @@ pub(crate) mod testing {
             let tables = core_pack::put_together(&core_declaration(), &[]).expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
             let mut b =
-                Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, n: 1 };
+                Bench { store, handle, folded: Folded::empty(), tables, machine: id("machine"), copy: id("copy"), signer: None, scope: None, n: 1 };
             let defaults = core_setting::first_commit(&b.tables.keys);
             b.apply(id("core"), defaults).expect("the defaults land on an empty store");
             b
@@ -355,34 +363,50 @@ pub(crate) mod testing {
             self.call_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
         }
 
-        /// Calls a verb of part A: frames the input as its declaration reads it, runs the body, and
-        /// applies its batch. The answer comes back whole.
-        pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
-            self.n += 1;
-            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+        /// The input framed as the verb's declaration reads it, and the context of a call now.
+        fn framed(&self, v: &crate::types::CoreVerb, actor: Holder, place: Place, args: Vec<u8>) -> (Vec<u8>, ActContext) {
             let frame = ActInput { place: (v.decl.place == PlaceFrom::Input).then_some(place), args, ..ActInput::default() };
             let cx = ActContext {
                 actor,
                 for_whom: actor,
                 place,
-                settings: BTreeMap::new(),
+                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
-                // TRIAL[seam-T13]: this bench hands a body no scope, as the trial did; brief 21.
-                scope: core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n)),
+                scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n))),
             };
-            let out = {
-                let view = self.store.snapshot();
-                let facts = CoreFacts {
-                    folded: &self.folded,
-                    tables: &self.tables,
-                    machine: self.machine,
-                    copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
-                    times: Times { recording: Moment(self.n), authority: Moment(self.n) },
-                    signer: self.signer,
-                };
-                (v.run)(&cx, &view, &frame.encode(), &facts)?
-            };
+            (frame.encode(), cx)
+        }
+
+        pub(crate) fn facts(&self) -> CoreFacts<'_> {
+            CoreFacts {
+                folded: &self.folded,
+                tables: &self.tables,
+                machine: self.machine,
+                copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
+                times: Times { recording: Moment(self.n), authority: Moment(self.n) },
+                signer: self.signer,
+            }
+        }
+
+        /// What a call of a verb of part A would reach beyond its declared effects, asked as the Gate's door asks.
+        pub(crate) fn reaches<A: Serialize>(&self, verb: &Name, actor: Holder, place: Place, args: &A) -> Vec<Name> {
+            self.reaches_raw(verb, actor, place, postcard::to_allocvec(args).expect("test arguments encode"))
+        }
+
+        pub(crate) fn reaches_raw(&self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Vec<Name> {
+            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+            let (frame, cx) = self.framed(&v, actor, place, args);
+            crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &self.facts()).expect("the reach is answered").into_iter().collect()
+        }
+
+        /// Calls a verb of part A: frames the input as its declaration reads it, runs the body, and
+        /// applies its batch. The answer comes back whole.
+        pub(crate) fn call_raw(&mut self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Result<CoreAnswer, Refusal> {
+            self.n += 1;
+            let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
+            let (frame, cx) = self.framed(&v, actor, place, args);
+            let out = (v.run)(&cx, &self.store.snapshot(), &frame, &self.facts())?;
             if !v.decl.is_write() {
                 assert_eq!(out.batch, Batch::new(), "the read {verb} answers with an empty batch");
                 assert!(out.acts.is_empty(), "the read {verb} asks for no signed act");

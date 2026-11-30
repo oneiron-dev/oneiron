@@ -10,7 +10,7 @@
 // OPEN[S1-Q1]: under A how talk behaves is the talk pack's and it calls these verbs; under B they stay as they are.
 
 use super::{answer, args, inside_act_place, person_of, words};
-use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::powers;
@@ -20,7 +20,7 @@ use core_grant::HolderPerson;
 use core_scope::contact::{ContactScope, Giver};
 use core_scope::log::History;
 use core_scope::roles::RoomRoles;
-use core_scope::room::{RoomRoster, RoomState};
+use core_scope::room::{Changed, RoomRoster, RoomState};
 use core_scope::thread::{PrivateThread, ThreadState};
 use core_scope::{Actor, ActorKind, ParentChain, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
 use core_rows::scope::Moment;
@@ -34,6 +34,7 @@ pub const EFFECT_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 
 /// The purposes of the ids of a room and a thread: made from the act that makes them, so a repeat
 /// of the same act makes the same room.
+// TRIAL[join-b04-ids]: no body makes an id under these two purposes any more (a room's and a thread's id is the fingerprint of its making, Scope's `id_of`); they stay declared while `core-gate/src/tables.rs` lists them, and go with that line.
 pub const PURPOSE_ROOM: Purpose = Purpose::new("gate.room_id");
 pub const PURPOSE_THREAD: Purpose = Purpose::new("gate.thread_id");
 
@@ -247,24 +248,64 @@ fn read_thread(view: &dyn View, cx: &ActContext, thread: Id) -> Result<(Row, Pri
     Ok((row, roster))
 }
 
-fn write_room(found: Option<&Row>, roster: &RoomRoster) -> CoreAnswer {
-    let batch = put_row(found, room_key(roster.room()), &TABLE_ROOM, *roster.place(), roster.to_bytes());
-    answer(&roster.roster(), batch)
+/// How a roster's change leaves the body. In a rooted vault it is Scope's signed act (the Gate's
+/// commit signs the draft, and the fold of that act writes the roster's row); with no root nothing
+/// is signed and the row is written here.
+fn change_of(facts: &CoreFacts<'_>, (kind, payload): (Name, Vec<u8>), row: Batch) -> (Batch, Vec<ActDraft>) {
+    match facts.folded.rooted {
+        true => (Batch::new(), vec![ActDraft { kind, payload }]),
+        false => (row, Vec::new()),
+    }
 }
 
-fn thread_batch(found: Option<&Row>, roster: &PrivateThread) -> Batch {
+fn room_row(found: Option<&Row>, roster: &RoomRoster) -> Batch {
+    put_row(found, room_key(roster.room()), &TABLE_ROOM, *roster.place(), roster.to_bytes())
+}
+
+fn write_room(facts: &CoreFacts<'_>, found: Option<&Row>, changed: &Changed<RoomRoster>) -> CoreAnswer {
+    let (batch, acts) = change_of(facts, changed.as_act(), room_row(found, &changed.roster));
+    CoreAnswer { acts, ..answer(&changed.roster.roster(), batch) }
+}
+
+fn thread_row(found: Option<&Row>, roster: &PrivateThread) -> Batch {
     put_row(found, thread_key(roster.thread()), &TABLE_THREAD, *roster.place(), roster.to_bytes())
 }
 
 /// The answer of a move of a thread's people, by what the mover may see of the thread after it.
-fn write_thread(found: &Row, changed: &PrivateThread, mover: &Actor, standing: VaultStanding) -> Result<CoreAnswer, Refusal> {
-    let seen = if changed.state_of(&mover.who) == ThreadState::In {
-        ThreadSeen::Roster(changed.roster())
+fn write_thread(facts: &CoreFacts<'_>, found: &Row, changed: &Changed<PrivateThread>, mover: &Actor, standing: VaultStanding) -> Result<CoreAnswer, Refusal> {
+    let after = &changed.roster;
+    let seen = if after.state_of(&mover.who) == ThreadState::In {
+        ThreadSeen::Roster(after.roster())
     } else {
-        let f = changed.facts(standing).ok_or_else(|| Refusal::new(core_scope::words::NOT_A_MEMBER, "the mover is not in the thread and is no Owner or Admin of the vault"))?;
+        let f = after.facts(standing).ok_or_else(|| Refusal::new(core_scope::words::NOT_A_MEMBER, "the mover is not in the thread and is no Owner or Admin of the vault"))?;
         ThreadSeen::FromOutside { thread: f.thread, starter: f.starter, started: f.started, changed: f.changed, members: f.members as u64 }
     };
-    Ok(answer(&seen, thread_batch(Some(found), changed)))
+    let (batch, acts) = change_of(facts, changed.as_act(), thread_row(Some(found), after));
+    Ok(CoreAnswer { acts, ..answer(&seen, batch) })
+}
+
+/// Scope's part of an erase of a person (SC5), for the erase's own commit: in every room and every
+/// private thread that names `who`, the line that they were erased from the vault, written by the
+/// one who erased. People judges the erasure; no later add brings them back.
+pub(crate) fn roster_erasures(view: &dyn View, facts: &CoreFacts<'_>, who: Id, by: Id, at: Moment) -> (Batch, Vec<ActDraft>) {
+    let (mut rows, mut acts) = (Batch::new(), Vec::new());
+    let mut join = |(batch, drafts): (Batch, Vec<ActDraft>)| {
+        rows = std::mem::take(&mut rows).and(batch);
+        acts.extend(drafts);
+    };
+    for (_, row) in view.scan(&TABLE_ROOM, b"") {
+        if let Some(roster) = RoomRoster::from_bytes(&row.body).ok().filter(|r| r.state_of(&who) != RoomState::NotIn) {
+            let changed = roster.erase(who, by, at);
+            join(change_of(facts, changed.as_act(), room_row(Some(&row), &changed.roster)));
+        }
+    }
+    for (_, row) in view.scan(&TABLE_THREAD, b"") {
+        if let Some(roster) = PrivateThread::from_bytes(&row.body).ok().filter(|r| r.state_of(&who) != ThreadState::NotIn) {
+            let changed = roster.erase(who, by, at);
+            join(change_of(facts, changed.as_act(), thread_row(Some(&row), &changed.roster)));
+        }
+    }
+    (rows, acts)
 }
 
 /// The proved person as Scope's `Actor`: who, and whether a human or an agent (People's answer).
@@ -316,65 +357,63 @@ fn thread_standing(cx: &ActContext, facts: &CoreFacts<'_>, roster: &PrivateThrea
 // The bodies
 // ---------------------------------------------------------------------------------------------
 
-/// A room at the act's place, with the shipped room roles; its maker is its first member.
+/// A room at the act's place, with the shipped room roles; its maker is its first member. The
+/// room's id is the fingerprint of its making (`RoomRoster::make_at`), which the fold of
+/// `scope.room.made` judges it by; the same act run again makes the same room.
 // TRIAL[scope-1]: the room's place is the act's, handed in when it is made; no axis of a place names a room.
 fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&make_room_decl(), cx, input)?;
-    let room = Id::of(PURPOSE_ROOM, &[&cx.act.to_stored()]);
-    let found = view.get(&room_key(room));
-    if found.is_some() {
-        // The same act again: the room it made is there.
+    let made = RoomRoster::make_at(cx.place, RoomRoles::shipped(), &actor(cx, facts)?, cx.at)?;
+    let room = made.roster.room();
+    if view.get(&room_key(room)).is_some() {
         return Ok(answer(&room, Batch::new()));
     }
-    let made = RoomRoster::make(room, cx.place, RoomRoles::shipped(), &actor(cx, facts)?, cx.at)?;
-    let batch = put_row(None, room_key(room), &TABLE_ROOM, cx.place, made.roster.to_bytes());
-    Ok(answer(&room, batch))
+    let (batch, acts) = change_of(facts, made.as_act(), room_row(None, &made.roster));
+    Ok(CoreAnswer { acts, ..answer(&room, batch) })
 }
 
 fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let changed = roster.add_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?;
-    Ok(write_room(Some(&row), &changed.roster))
+    Ok(write_room(facts, Some(&row), &changed))
 }
 
 fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let changed = roster.set_role_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.role, cx.at)?;
-    Ok(write_room(Some(&row), &changed.roster))
+    Ok(write_room(facts, Some(&row), &changed))
 }
 
 fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let changed = roster.remove_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, cx.at)?;
-    Ok(write_room(Some(&row), &changed.roster))
+    Ok(write_room(facts, Some(&row), &changed))
 }
 
 fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&leave_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, room)?;
     let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
-    Ok(write_room(Some(&row), &changed.roster))
+    Ok(write_room(facts, Some(&row), &changed))
 }
 
-/// A private thread in a room, at the act's place (apart from the room's). Its starter is in it.
-// TRIAL[verbs-a-13]: Scope's start does not check that the starter is in the room the thread hangs in; the body does, from the room's roster.
+/// A private thread in a room, at the act's place, which shares no row with the room's. Scope's
+/// checked start (`PrivateThread::start_in`) judges it: the room is known, the starter is in it or
+/// is the vault's Owner, and the thread's id is the fingerprint of its start.
 fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&start_thread_decl(), cx, input)?;
     let starter = actor(cx, facts)?;
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
-    if RoomRoster::from_bytes(&row.body)?.state_of(&starter.who) != RoomState::In {
-        return Err(Refusal::new(core_scope::words::NOT_A_MEMBER, "a private thread is started by someone in its room"));
-    }
-    let thread = Id::of(PURPOSE_THREAD, &[&cx.act.to_stored()]);
+    let started = PrivateThread::start_in(&RoomRoster::from_bytes(&row.body)?, cx.place, &starter, owner_standing(cx, facts), cx.at)?;
+    let thread = started.roster.thread();
     if view.get(&thread_key(thread)).is_some() {
         return Ok(answer(&thread, Batch::new()));
     }
-    let started = PrivateThread::start(thread, room, cx.place, &starter, cx.at)?;
-    let batch = put_row(None, thread_key(thread), &TABLE_THREAD, cx.place, started.roster.to_bytes());
-    Ok(answer(&thread, batch))
+    let (batch, acts) = change_of(facts, started.as_act(), thread_row(None, &started.roster));
+    Ok(CoreAnswer { acts, ..answer(&thread, batch) })
 }
 
 fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -383,7 +422,7 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let mover = actor(cx, facts)?;
     let standing = thread_standing(cx, facts, &roster, &mover);
     let changed = roster.add_by(&mover, standing, a.who, a.history, cx.at)?;
-    write_thread(&row, &changed.roster, &mover, standing)
+    write_thread(facts, &row, &changed, &mover, standing)
 }
 
 fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -392,14 +431,15 @@ fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let mover = actor(cx, facts)?;
     let standing = thread_standing(cx, facts, &roster, &mover);
     let changed = roster.remove_by(&mover, standing, a.who, cx.at)?;
-    write_thread(&row, &changed.roster, &mover, standing)
+    write_thread(facts, &row, &changed, &mover, standing)
 }
 
 fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let thread: Id = args(&leave_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, thread)?;
     let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
-    Ok(answer(&changed.roster.roster(), thread_batch(Some(&row), &changed.roster)))
+    let (batch, acts) = change_of(facts, changed.as_act(), thread_row(Some(&row), &changed.roster));
+    Ok(CoreAnswer { acts, ..answer(&changed.roster.roster(), batch) })
 }
 
 /// The owner gives a contact its scope; whether the giver is an Owner is Grant's answer.
@@ -444,6 +484,7 @@ mod tests {
         let dreamer = b.person("dreamer", PersonKind::Agent);
         let bob = b.person("bob", PersonKind::Human);
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        assert_eq!(room, RoomRoster::id_of(&room_place(), &RoomRoles::shipped(), &ana.id, b.now()), "the room's id is the fingerprint of its making");
         assert_eq!(stored_room(&b, room).roster().members.len(), 1, "the maker is its first member");
         assert_eq!(b.view().get(&room_key(room)).unwrap().place, room_place());
 
@@ -492,9 +533,13 @@ mod tests {
         let bob = b.person("bob", PersonKind::Human);
         let cat = b.person("cat", PersonKind::Human);
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place() };
+        // A place inside the room's would show the thread to the room: Scope's checked start refuses it.
+        let inside_the_room = Place { facet: Axis::One(id("a private word")), ..room_place() };
+        assert_eq!(b.call(&START_THREAD, ana, inside_the_room, &room).unwrap_err().word, core_scope::words::THREAD_PLACE_IN_ROOM);
+        let thread_place = Place { relationship: Axis::One(id("a private word")), ..world() };
         assert_eq!(b.call(&START_THREAD, bob, thread_place, &room).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
         let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
+        assert_eq!(thread, PrivateThread::id_of(&room, &thread_place, &ana.id, b.now()), "the thread's id is the fingerprint of its start");
         let roster = roster_of(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
         assert!(roster.member(&bob.id).is_some());
         // Anyone in the thread adds people, the starter or not; someone outside it with no standing in the vault does not.
@@ -512,6 +557,27 @@ mod tests {
         let stored = PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
         assert_eq!(stored.roster(), roster);
         assert_eq!(stored.room(), room);
+    }
+
+    /// In a rooted vault a roster's change leaves the body as Scope's signed act, which the Gate's
+    /// commit signs and the fold writes out; the body writes no row beside it.
+    #[test]
+    fn in_a_rooted_vault_a_rosters_change_is_one_draft_of_scopes_kind_and_no_row() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        b.folded.rooted = true;
+        let kinds = |a: &CoreAnswer| a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>();
+        let made = b.call(&MAKE_ROOM, ana, Place { relationship: Axis::One(id("another room")), ..world() }, &Nothing).unwrap();
+        assert!(made.batch.is_empty());
+        assert_eq!(kinds(&made), vec![core_scope::acts::ACT_ROOM_MADE]);
+        let added = b.call(&ADD_TO_ROOM, ana, room_place(), &RoomAdd { room, who: bob.id, history: History::Full, role: None }).unwrap();
+        assert!(added.batch.is_empty());
+        assert_eq!(kinds(&added), vec![core_scope::acts::ACT_ROOM_LINE]);
+        let started = b.call(&START_THREAD, ana, Place { relationship: Axis::One(id("a private word")), ..world() }, &room).unwrap();
+        assert!(started.batch.is_empty());
+        assert_eq!(kinds(&started), vec![core_scope::acts::ACT_THREAD_STARTED]);
     }
 
     #[test]
