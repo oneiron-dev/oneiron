@@ -206,6 +206,26 @@ impl GateTwins {
         self.woven.vault.borrow_mut().act_of_its_own(&self.woven.devices, who, verb, args, place)
     }
 
+    /// A project the Owner starts in the woven twin only, in `world`, in the root project: the card, then its birth
+    /// signed with `key`, a key of a device of the Owner's own. The card's moment is read from the receipt of the
+    /// act that proposed it.
+    pub fn start_hidden_project(&self, key: &KeyHandle, owner: core_people::PersonId, name: &str, world: core_pack_api::base::fingerprint::Id) -> Result<core_project::ProjectId, String> {
+        use core_gate::core_body::part_a::project::{self as project_verbs, CardProposal, StartInput, Started};
+        use core_project::moves::{Card, CardState, NewCard, birth_of, root_id};
+        let new = NewCard { name: name.into(), goal: None, lead: None, board: vec![owner], members: Vec::new(), parents: vec![root_id(owner)], world, slice: core_project::Slice::default() };
+        let proposal = CardProposal { card: new.clone(), shown_to: owner };
+        let (card, at) = match self.hidden(Who::Owner, &project_verbs::PROPOSE, encode(&proposal), vault_place()) {
+            CallAnswer::Done { output, receipt } => (decode(&output), receipt.at),
+            other => return Err(format!("the card was not proposed: {}", String::from_utf8_lossy(&Told::of(&other).answer))),
+        };
+        let card = Card { card, shown_to: owner, proposer: owner, proposed: new, at, state: CardState::Open };
+        let signed = core_project::SignedRevision::sign(birth_of(&card), owner, &self.woven.devices, key).ok_or("the Owner's device does not sign the birth")?;
+        match self.hidden(Who::Owner, &project_verbs::START, encode(&StartInput { card: card.card, signed: Some(signed) }), vault_place()) {
+            CallAnswer::Done { output, .. } => Ok(decode::<Started>(&output).project),
+            other => Err(format!("the project was not started: {}", String::from_utf8_lossy(&Told::of(&other).answer))),
+        }
+    }
+
     /// An act that the plain twin and its control get and the woven twin does not, at the moment a hidden act
     /// made next would take: for two ways to the same end (card T8: a delete here, a move out of sight there).
     pub fn in_the_plain_twins_only(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {

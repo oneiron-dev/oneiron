@@ -47,6 +47,8 @@ pub struct Scene {
     pub hidden_line: Option<LineId>,
     /// A project of the garden's world in the root project, started in every twin.
     pub project: ProjectId,
+    /// A project of the cellar's world, started in the woven twin only, when the reader's Grant does not reach the cellar.
+    pub hidden_project: Option<ProjectId>,
     /// The rows the reader may read.
     pub readable: Vec<RowKey>,
     /// The rows the reader may not read, each with what hides it.
@@ -66,6 +68,8 @@ pub struct Base {
     pub reader: KeyHandle,
     pub other: KeyHandle,
     pub owner: PersonId,
+    /// A key on a device of the Owner's own, which signs a project's birth.
+    pub owners_device: KeyHandle,
     pub line: LineId,
     pub project: ProjectId,
     pub readable: Vec<RowKey>,
@@ -122,7 +126,7 @@ impl Scene {
         let line = base.open_line(owner, garden);
         let owners_device = base.enrol_device(&mut devices, owner);
         let project = base.start_project(&devices, &owners_device, owner, "beds", garden.world);
-        (base, devices, Base { reader: reader_key, other: other_key, owner, line, project, readable: vec![first] })
+        (base, devices, Base { reader: reader_key, other: other_key, owner, owners_device, line, project, readable: vec![first] })
     }
 
     /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
@@ -133,7 +137,7 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, owner, line, project, mut readable }) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, owner, owners_device, line, project, mut readable }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
@@ -141,6 +145,7 @@ impl Scene {
         let mut hidden_notes = Vec::new();
         let mut not_woven = Vec::new();
         let mut hidden_line = None;
+        let mut hidden_project = None;
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
             Err(why) => not_woven.push(format!("{what}: {why}")),
@@ -160,6 +165,11 @@ impl Scene {
             match twins.hidden(Who::Owner, &line_verbs::OPEN, encode(&line_spec(owner, cellar)), vault_place()) {
                 CallAnswer::Done { output, .. } => hidden_line = Some(decode(&output)),
                 other => not_woven.push(format!("a line at a place the reader's Grant does not reach: {:?}", landed(other))),
+            }
+            // A project is no row of Memory either: the project reads are asked about its id.
+            match twins.start_hidden_project(&owners_device, owner, "cellar shelves", cellar.world) {
+                Ok(project) => hidden_project = Some(project),
+                Err(why) => not_woven.push(format!("a project of a world the reader's Grant does not reach: {why}")),
             }
             for (what, text, place) in [
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
@@ -190,7 +200,7 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, readable, hidden, hidden_notes, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, readable, hidden, hidden_notes, not_woven, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

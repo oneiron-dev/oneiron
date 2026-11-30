@@ -34,13 +34,17 @@ struct KnownFault {
     why: &'static str,
 }
 
-const KNOWN_FAULTS: &[KnownFault] = &[KnownFault {
-    verb: "line.read",
-    question: 1,
-    plain: "refused:gate.row_missing",
-    woven: "applied:",
-    why: "NI-1: a body of the core is handed the whole view (core-gate-read, view.rs, `gives`: `BodyOf::Core => true`), and the body of line.read (core-gate-bodies, core_body/line.rs, `read_line`) reads the line by its id without asking whether the caller's Grant reaches the line's place; a holder of the billing power at one place reads a line of another world",
-}];
+const LINE: &str = "NI-1: a body of the core is handed the whole view (core-gate-read, view.rs, `gives`: `BodyOf::Core => true`), and the body of line.read (core-gate-bodies, core_body/line.rs, `read_line`) reads the line by its id without asking whether the caller's Grant reaches the line's place; a holder of the billing power at one place reads a line of another world";
+const PROJECT: &str = "NI-1: the bodies of the three project reads (core-gate-bodies, core_body/project.rs) read a project by its id from the whole view a body of the core is handed (core-gate-read, view.rs, `gives`), without asking whether the caller's Grant reaches the project's place; a reader of one thread of one world reads the seats, the next revision and the parents of a project of another world";
+
+// Question 1 of each is the line, or the project, that only the woven vault holds. `applied:\0` is an answer of
+// "nothing" and `applied:\x01` an answer of "something" (the first byte of an optional value in its stored form).
+const KNOWN_FAULTS: &[KnownFault] = &[
+    KnownFault { verb: "line.read", question: 1, plain: "refused:gate.row_missing", woven: "applied:", why: LINE },
+    KnownFault { verb: "project.draft_revision", question: 1, plain: "refused:project.unknown_project", woven: "applied:", why: PROJECT },
+    KnownFault { verb: "project.read_parent_chain", question: 1, plain: "refused:project.unknown_project", woven: "applied:", why: PROJECT },
+    KnownFault { verb: "project.read_seats", question: 1, plain: "applied:\0", woven: "applied:\x01", why: PROJECT },
+];
 
 fn known(verb: &Name, question: usize, asked: &proofs_gate::Asked) -> Option<&'static KnownFault> {
     let starts = |told: &proofs_gate::Told, with: &str| told.answer.starts_with(with.as_bytes());
@@ -79,7 +83,8 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         let hidden = scene.hidden_line.map(|line| encode(&LineArgs { line }));
         [encode(&LineArgs { line: scene.line })].into_iter().chain(hidden).chain([encode(&id("no line of the bench"))]).collect()
     } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS].contains(name) {
-        vec![encode(&scene.project), encode(&id("no project of the bench"))]
+        // The project of the garden's world, the project that only the woven vault holds, and an id no project has.
+        [encode(&scene.project)].into_iter().chain(scene.hidden_project.map(|project| encode(&project))).chain([encode(&id("no project of the bench"))]).collect()
     } else if *name == pack_notes::verbs::LIST {
         [None, Some(1)].map(|count| encode(&ListArgs { count })).to_vec()
     } else if *name == pack_notes::verbs::FIND {
@@ -160,8 +165,8 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     // Every hidden act the bench means to make landed: a refused or held one would leave the twins alike and
     // the comparison empty. Only the two acts no verb can make yet stay unmade (a band, a window).
     assert_eq!(scene.not_woven.len(), 2, "hidden acts that did not land: {:?}", scene.not_woven);
-    let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some());
-    assert_eq!(hidden, if reader_of == ReaderOf::OnePlace { (3, 2, true) } else { (1, 0, false) }, "the hidden rows, notes and line of {reader_of:?}");
+    let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some(), scene.hidden_project.is_some());
+    assert_eq!(hidden, if reader_of == ReaderOf::OnePlace { (3, 2, true, true) } else { (1, 0, false, false) }, "the hidden rows, notes, line and project of {reader_of:?}");
     let mut lines = BTreeMap::new();
     for (owner, decl) in read_verbs() {
         let mut line = Line { owner: owner.to_string(), ..Line::default() };
