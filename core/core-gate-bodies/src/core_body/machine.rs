@@ -174,7 +174,7 @@ fn answer(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_
 /// counts as keeping everything only with Replica's proof that it has the rows: a compare with that home which Replica
 /// kept and judges full. The level in force says what a machine is to hold, not what it holds.
 // TRIAL[join-machine-home-now]: "the home, at first the machine that made the vault" is read here as Machine's guard reads it (`home`, else `first_machine`); Machine gives no one function for it, and its guard takes no proof of the rows.
-fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn remove(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&REMOVE, facts)?;
     let a: MachineArgs = args(&REMOVE, input)?;
     let f = facts.folded;

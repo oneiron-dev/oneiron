@@ -516,10 +516,12 @@ fn redact(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     Ok(answer(&a.key, batch))
 }
 
-fn read_erase(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// The report of an erase whose mark sits beyond the caller's reach is the answer for a row never erased (`WithinReach`).
+fn read_erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     use core_memory::PresenceState as S;
     let key: RowKey = args(&read_erase_decl(), cx, input)?;
-    let report = core_memory::erase_case(view, &key).map(|(stage, case)| EraseReport {
+    let reach = crate::core_body::within_reach(cx, view, facts, powers::ERASE);
+    let report = core_memory::erase_case(&reach, &key).map(|(stage, case)| EraseReport {
         stage,
         complete_in_vault: matches!(stage, S::ErasedCompleteInVault | S::ErasedClosedWithRemovedMachine),
         case,
@@ -779,5 +781,27 @@ mod tests {
         assert_eq!(found(Some(level::SENSITIVE)), vec![sensitive.clone()]);
         assert!(found(Some(level::PRIVATE)).is_empty(), "a sight that ends below the row's level shows nothing");
         assert!(found(None).is_empty(), "a scope with no sight reads nothing: the body widens no scope");
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): the report of an erase whose mark sits beyond the caller's
+    /// reach is, byte for byte, the answer for a row that was never erased. Within reach the case is reported: at the
+    /// row's place, and from anywhere to the Owner.
+    #[test]
+    fn an_erase_out_of_reach_is_reported_exactly_as_one_never_asked() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let reader = b.person("reader", PersonKind::Human);
+        let erased: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("secret", Source::Observed)).unwrap());
+        let kept: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("kept", Source::Observed)).unwrap());
+        b.call(&ERASE, ana, world(), &erased).unwrap();
+        let elsewhere = Place::whole_world(id("another world"));
+        let mut report = |who, place, key: &RowKey| b.call(&READ_ERASE, who, place, key).map(|a| a.output);
+        let out_of_reach = report(reader, elsewhere, &erased);
+        assert_eq!(out_of_reach, report(reader, elsewhere, &kept), "out of reach equals never erased");
+        let within = report(ana, world(), &erased);
+        assert!(within.is_ok() && within != out_of_reach, "within reach the case is reported");
+        assert_eq!(report(owner, elsewhere, &erased), within, "the Owner's Grant reaches it from anywhere");
     }
 }

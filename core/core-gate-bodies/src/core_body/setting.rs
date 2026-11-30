@@ -191,7 +191,16 @@ fn read(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 
 fn read_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ItemKey = args(&read_item_decl(), cx, input)?;
-    read_one(view, facts, a.key, &ReadAt { item: Some(a.item), ..read_at(view, cx, facts)? })
+    let item = item_within_reach(cx, view, facts, &a.key, a.item);
+    read_one(view, facts, a.key, &ReadAt { item, ..read_at(view, cx, facts)? })
+}
+
+/// The item a read at an item names, for one key. An item's row beyond the caller's reach is, for Setting's reader,
+/// not there (`WithinReach`): the read answers as for an item that has no row, the same value and the same source.
+/// An item's row sits at the level of the whole vault, so the reach is Grant's answer there and never the place of the call.
+fn item_within_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name, item: core_base::fingerprint::Id) -> Option<core_base::fingerprint::Id> {
+    let row = core_setting::value_row_key(key, &SettingPlace::Item(item));
+    (view.get(&row).is_none() || crate::core_body::within_reach(cx, view, facts, powers::READ).get(&row).is_some()).then_some(item)
 }
 
 fn read_one(view: &dyn View, facts: &CoreFacts<'_>, key: Name, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
@@ -206,14 +215,19 @@ fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 
 fn list_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let item: core_base::fingerprint::Id = args(&list_item_decl(), cx, input)?;
-    list_all(view, facts, &ReadAt { item: Some(item), ..read_at(view, cx, facts)? })
+    let at = read_at(view, cx, facts)?;
+    list_each(facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, &ReadAt { item: item_within_reach(cx, view, facts, key, item), ..at.clone() }))
 }
 
 fn list_all(view: &dyn View, facts: &CoreFacts<'_>, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
+    list_each(facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, at))
+}
+
+fn list_each(facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Result<core_setting::InForce, Refusal>) -> Result<CoreAnswer, Refusal> {
     let keys = &facts.tables.keys;
     let mut out = Vec::with_capacity(keys.len());
     for decl in keys.iter() {
-        out.push(in_force(decl.name.clone(), core_setting::value_in_force(view, keys, &decl.name, at)?));
+        out.push(in_force(decl.name.clone(), read(&decl.name)?));
     }
     Ok(read_answer(&out))
 }
@@ -572,5 +586,34 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let wrong = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Bool(true) };
         assert!(b.call(&SET, ana, world(), &wrong).is_err());
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): a value set at an item whose row sits beyond the caller's
+    /// reach is read and listed, byte for byte, as for an item that has no row. An item's row sits at the level of the
+    /// whole vault, so it is within the reach of a caller whose Grant holds the read there: the Owner, from anywhere.
+    #[test]
+    fn an_items_setting_out_of_reach_is_read_exactly_as_an_item_with_no_row() {
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
+        const KEY_ITEM: Name = Name::new("setting.trial_item_cap");
+        let mut declaration = super::super::testing::core_declaration();
+        declaration.keys.push(KeyDecl::new(KEY_ITEM, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Item]));
+        let mut b = Bench::of(&declaration);
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let reader = b.person("reader", PersonKind::Human);
+        let (item, no_such) = (id("an item"), id("no such item"));
+        b.call(&SET, owner, world(), &SlotValue { key: KEY_ITEM, place: SettingPlace::Item(item), value: Value::Int(4) }).unwrap();
+        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
+        for verb in [READ_ITEM, LIST_ITEM] {
+            let mut read = |who, place, item: core_base::fingerprint::Id| {
+                let answer = if verb == READ_ITEM { b.call(&verb, who, place, &ItemKey { key: KEY_ITEM, item }) } else { b.call(&verb, who, place, &item) };
+                answer.map(|a| a.output)
+            };
+            let out_of_reach = read(reader, elsewhere, item);
+            assert_eq!(out_of_reach, read(reader, elsewhere, no_such), "{verb}: out of reach equals no row");
+            let within = read(owner, world(), item);
+            assert!(within.is_ok() && within != out_of_reach, "{verb} answers within reach");
+            assert_eq!(read(owner, elsewhere, item), within, "{verb}: the Owner's Grant reaches the item's row from anywhere");
+        }
     }
 }

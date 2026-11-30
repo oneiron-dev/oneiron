@@ -74,7 +74,9 @@ fn this_copy(facts: &CoreFacts<'_>) -> ThisCopy {
 
 fn read_due(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&read_due_decl(), cx, input)?;
-    let due: Vec<DueShown> = core_schedule::due(view, facts.times.recording, &this_copy(facts))
+    // A due job at a place beyond the caller's reach is not listed (`WithinReach`): the list is the one a vault without it gives.
+    let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
+    let due: Vec<DueShown> = core_schedule::due(&reach, facts.times.recording, &this_copy(facts))
         .into_iter()
         .map(|d| DueShown {
             job: d.key.job,
@@ -150,5 +152,24 @@ mod tests {
         let elsewhere = Place::whole_world(id("another world"));
         let report = JobRef { job: later.name, subject: None };
         assert_eq!(b.call(&RUN_NOW, ana, elsewhere, &report).unwrap_err().word, super::super::words::OUTSIDE_THE_PLACE);
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): a due job at a place beyond the caller's reach is not
+    /// listed, and the answer is, byte for byte, the one of a vault in which nothing was armed. Within reach it is
+    /// listed: at its own place, and from anywhere for the Owner.
+    #[test]
+    fn a_due_job_out_of_reach_is_listed_exactly_as_one_that_is_not_there() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let reader = b.person("reader", PersonKind::Human);
+        let elsewhere = Place::whole_world(id("another world"));
+        let nothing_armed = b.call(&READ_DUE, reader, elsewhere, &Nothing).map(|a| a.output);
+        arm(&mut b, &JobDecl::new(Name::new("schedule.trial_tidy"), When::Every { period_ms: 1 }), None);
+        assert_eq!(b.call(&READ_DUE, reader, elsewhere, &Nothing).map(|a| a.output), nothing_armed, "out of reach equals not armed");
+        for (who, place) in [(reader, world()), (owner, elsewhere)] {
+            let due: Vec<DueShown> = output(&b.call(&READ_DUE, who, place, &Nothing).unwrap());
+            assert_eq!(due.len(), 1, "within reach the job is listed");
+        }
     }
 }
