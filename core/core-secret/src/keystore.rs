@@ -20,11 +20,10 @@ pub mod file_keys;
 pub mod witness;
 
 use crate::codec::{Reader, Writer};
-use crate::envelope::{Envelope, Secret32, fill_random, fresh_bytes32, open_with, seal_with, wipe, wipe_vec};
-use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, signature_of, signed_bytes, words};
+use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, fresh_bytes32, open_for_machine, open_with, seal_with, wipe, wipe_vec};
+use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
-use ed25519_dalek::Signer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -41,7 +40,9 @@ pub const PURPOSE_KEYSTORE_FILE: Purpose = Purpose::new("secret.keystore_file");
 /// The version of the sealed format of the Store's files: the one envelope format.
 pub const FILE_SEAL_FORMAT: u8 = crate::envelope::ENVELOPE_FORMAT;
 
-const CONTENTS_VERSION: u8 = 1;
+const CONTENTS_VERSION: u8 = 2;
+/// The label under which the receiving key is made from its kept seed.
+const RECEIVING_KEY_LABEL: &[u8] = b"core-secret.receiving_key";
 const MACHINE_KEY_FILE: &str = "machine.key";
 const SEALED_FILE: &str = "keystore.sealed";
 const SEALED_NEXT_FILE: &str = "keystore.sealed.next";
@@ -65,7 +66,10 @@ struct Disk {
 /// The machine's keystore: private keys, outside the Store (step 2, 4.3). Private key bytes never
 /// leave this type.
 pub struct Keystore {
-    keys: BTreeMap<KeyHandle, ed25519_dalek::SigningKey>,
+    /// Each signing key as its seed, with its public key.
+    keys: BTreeMap<KeyHandle, (Secret32, PublicKey)>,
+    /// The seed of this machine's one key to receive what is sealed for it (card T26).
+    receiving: Option<Secret32>,
     file_keys: BTreeMap<Id, Secret32>,
     wrapping: BTreeMap<WrapKeyHandle, Secret32>,
     index_key: Option<Secret32>,
@@ -97,6 +101,7 @@ impl Keystore {
     pub fn in_memory() -> Keystore {
         Keystore {
             keys: BTreeMap::new(),
+            receiving: None,
             file_keys: BTreeMap::new(),
             wrapping: BTreeMap::new(),
             index_key: None,
@@ -207,24 +212,50 @@ impl Keystore {
     ///
     /// On a keystore in a folder the key is written at once. TRIAL[secret-3]: the fixed signature cannot report a failed write; it leaves `is_saved()` false and the next `save` writes it.
     pub fn generate(&mut self) -> KeyHandle {
-        let mut seed = fresh_bytes32();
-        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-        wipe(&mut seed);
-        let handle = KeyHandle(public_of(&key).id());
-        self.keys.insert(handle, key);
+        let seed = Secret32::fresh();
+        let public = public_of(&seed.0);
+        let handle = KeyHandle(public.id());
+        self.keys.insert(handle, (seed, public));
         let _ = self.changed();
         handle
     }
 
     /// The public key of a kept key.
     pub fn public(&self, handle: &KeyHandle) -> Option<PublicKey> {
-        self.keys.get(handle).map(public_of)
+        self.keys.get(handle).map(|(_, public)| *public)
     }
 
     /// Signs `message` for `purpose` with a kept key. `None` when the key is not kept here.
     pub fn sign(&self, handle: &KeyHandle, purpose: Purpose, message: &[u8]) -> Option<Signature> {
-        let key = self.keys.get(handle)?;
-        Some(signature_of(key.sign(&signed_bytes(purpose, message))))
+        let (seed, public) = self.keys.get(handle)?;
+        Some(sign_with(&seed.0, public, purpose, message))
+    }
+
+    /// This machine's key to receive what is sealed for it (card T26, MA-6: a machine has two keys
+    /// from its first commit, one to sign and one to receive). Made and saved on the first ask,
+    /// before any row names it; the same key on every later ask. The public half goes into the
+    /// machine's signed profile; the private half never leaves this keystore.
+    pub fn receiving_key(&mut self) -> Result<ReceivingKey, Refusal> {
+        if self.receiving.is_none() {
+            self.receiving = Some(Secret32::fresh());
+            self.changed()?;
+        }
+        Ok(ReceivingKey::of(&self.receiving_secret().expect("the seed was made just above")))
+    }
+
+    fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
+        let seed = self.receiving.as_ref()?;
+        leaf_crypto::HybridSecretKey::from_seed(&seed.0, RECEIVING_KEY_LABEL).ok()
+    }
+
+    /// Opens what [`crate::seal_for_machine`] sealed for this machine's receiving key, for the same
+    /// `purpose` and `binding` (card T26: "adopt opens with this machine's keystore"). Refused with
+    /// `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the
+    /// envelope was sealed for another machine, purpose or thing, or was changed.
+    pub fn open_sealed_for_this_machine(&self, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+        self.receiving_secret()
+            .and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes()))
+            .ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing"))
     }
 
     pub fn holds(&self, handle: &KeyHandle) -> bool {
@@ -358,15 +389,14 @@ impl Keystore {
             + 4 + self.file_keys.len() * (33 + 32)
             + 4 + self.wrapping.len() * (33 + 32)
             + 1 + 32
-            + 4 + self.known.len() * (33 + 33 + 4 + 4);
+            + 4 + self.known.len() * (33 + 33 + 4 + 4)
+            + 1 + 32;
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
         w.count(self.keys.len());
-        for (h, k) in &self.keys {
+        for (h, (seed, _)) in &self.keys {
             w.id(&h.0);
-            let mut seed = k.to_bytes();
-            w.bytes32(&seed);
-            wipe(&mut seed);
+            w.bytes32(&seed.0);
         }
         w.count(self.file_keys.len());
         for (store, k) in &self.file_keys {
@@ -392,6 +422,13 @@ impl Keystore {
             w.u32(k.version);
             w.u32(k.len);
         }
+        match &self.receiving {
+            Some(k) => {
+                w.u8(1);
+                w.bytes32(&k.0);
+            }
+            None => w.u8(0),
+        }
         w
     }
 
@@ -402,10 +439,9 @@ impl Keystore {
         }
         for _ in 0..r.u32()? {
             let h = KeyHandle(r.id()?);
-            let mut seed = r.bytes32()?;
-            let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-            wipe(&mut seed);
-            self.keys.insert(h, key);
+            let seed = Secret32(r.bytes32()?);
+            let public = public_of(&seed.0);
+            self.keys.insert(h, (seed, public));
         }
         for _ in 0..r.u32()? {
             let store = r.id()?;
@@ -427,6 +463,11 @@ impl Keystore {
             let len = r.u32()?;
             self.known.insert(fp, KnownValue { secret, version, len });
         }
+        self.receiving = match r.u8()? {
+            0 => None,
+            1 => Some(Secret32(r.bytes32()?)),
+            _ => return None,
+        };
         r.is_done().then_some(())
     }
 }
