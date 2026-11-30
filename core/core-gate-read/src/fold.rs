@@ -2284,6 +2284,41 @@ mod tests {
         assert!(!m.folded.people.is_in(&p2));
         assert_eq!(m.folded.people.person_of_key(&a.owner_pub), Some(first));
         assert_eq!(m.folded.owners(), &[first]);
+        // The same against a signer who MAY remove an owner key: a second Owner, with a key bound as an
+        // Owner's. Only the ruling stands between that signer and the root's holder, and its word is Vault's.
+        let Second { mut m, mut a, mut acts, .. } = second();
+        let p3 = PersonId::of(&[b"a second owner"]);
+        let admitted = Admitted { person: p3, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+        let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
+        assert_eq!(m.take(&admit), FoldOutcome::Counted);
+        let make_owner = Give {
+            holder: Holder::person(p3),
+            role: Some(core_grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
+        assert_eq!(m.take(&give), FoldOutcome::Counted);
+        let (k3, k3_pub, enrol) = enrolment(&mut a, p3);
+        let enrol = a.s.next(&m, &a.owner, a.vault, KIND_KEY_ENROLLED, enrol);
+        assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+        assert!(m.folded.people.key_record(&k3_pub).is_some_and(|r| r.owner_grade), "a key bound as an Owner's");
+        acts.extend([admit, give, enrol]);
+        let heads = log::heads(&m.view());
+        let against_root = a.s.sign(&k3, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: first, key: a.owner_pub }), heads.clone());
+        let put_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p3, how: PutOutHow::Remove }), heads);
+        let mut alone = TestMachine::new(&tables(), false);
+        alone.take_all(&acts);
+        assert_eq!(alone.take(&against_root), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&alone.view(), &against_root.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
+        let m = every_arrival_order(&acts, &[against_root.clone(), put_out.clone()]);
+        assert_eq!(log::verdict(&m.view(), &put_out.id()), Some(Verdict::Proved));
+        assert_eq!(log::verdict(&m.view(), &against_root.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
+        assert_eq!(m.folded.people.person_of_key(&a.owner_pub), Some(first));
+        assert_eq!(m.folded.owners(), &[first]);
     }
 
     // -----------------------------------------------------------------------------------------
