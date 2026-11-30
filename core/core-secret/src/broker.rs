@@ -359,6 +359,16 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
         forms.push(base64(value, alphabet, pad));
     }
+    // PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 6103, the offset cores): inside a longer base64 stream the value
+    // starts at any byte offset; the characters that encode only its bytes are the same whatever stands around it.
+    for alphabet in [B64_STANDARD, B64_URL] {
+        for skip in 0..3 {
+            let whole = (value.len().saturating_sub(skip) / 3) * 3;
+            if whole >= 6 {
+                forms.push(base64(&value[skip..skip + whole], alphabet, false));
+            }
+        }
+    }
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
     forms.push(percent_encoded(value, b"0123456789abcdef"));
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
@@ -457,6 +467,21 @@ mod tests {
         assert!(!exact.admits("eu.api.openai.com"));
         assert!(wide.admits("gmail.googleapis.com"));
         assert!(!wide.admits("evilgoogleapis.com"));
+    }
+
+    #[test]
+    fn the_base64_of_the_value_at_any_offset_of_a_longer_stream_is_stripped() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01";
+        for (before, after) in [(&b""[..], &b"!"[..]), (b"x", b""), (b"xy", b"tail"), (b"xyz", b"q")] {
+            let stream = [before, &value[..], after].concat();
+            for alphabet in [B64_STANDARD, B64_URL] {
+                let encoded = base64(&stream, alphabet, true);
+                let stripped = strip_value(&encoded, value);
+                assert!(stripped.windows(STRIPPED.len()).any(|w| w == STRIPPED), "offset {}", before.len());
+                // At most the two edge characters on each side of the value's bytes remain of them.
+                assert!(stripped.len() <= encoded.len() - (value.len() * 4 / 3) + STRIPPED.len() + 8, "offset {}", before.len());
+            }
+        }
     }
 
     #[test]

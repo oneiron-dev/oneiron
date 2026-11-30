@@ -549,7 +549,7 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 Brought: the send is the host's port (`broker::OutsideSend`, with the old `send.rs` contract in its comment: verified TLS,
 no redirect, no retry, no proxy, no decoding); a refusal carries no value (`error.rs`, held by `use_through` stripping the
 port's refusal); the buffered strip of the raw value, `Bearer`, JSON escapes, percent forms and both base64 alphabets
-(`strip.rs`, FIX 6103: `strip_value`, already the trial's); the watchable rule (`strip.rs`: a value under 8 bytes, with `%`,
+(`strip.rs`, FIX 6103: `strip_value`, the trial's, now with the old offset cores: the value's base64 at any byte offset of a longer stream); the watchable rule (`strip.rs`: a value under 8 bytes, with `%`,
 the redaction mark or bytes outside visible ASCII is never placed: `secret.value_not_watchable`); the plain path
 (`call.rs`, `check_path`: no escape, no dot or empty segment, no fragment, checked before any key is read: `secret.path_not_plain`); the credential headers the
 broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each a later piece: the nested decodings to depth
