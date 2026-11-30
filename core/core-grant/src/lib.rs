@@ -41,16 +41,17 @@ mod tests;
 mod tests_second;
 
 pub use fold::{
-    ACT_KINDS, GrantPart, Handed, act_kinds, chain_to_owner, fold_act, fold_act_handed, grants_of_holder, lapse_due, pack_give,
+    ACT_KINDS, GrantPart, Handed, ProvedBy, SignerProves, act_kinds, chain_to_owner, fold_act, fold_act_handed, fold_act_proved, grants_of_holder, lapse_due, pack_give,
     pack_give_draft, person_signing, place_of_act, take_back_drafts, would_leave_no_owner,
 };
 pub use ends::{ActAt, EndCause, Ended, Ends, ProvedEnd, ends_of, stands_for};
 pub use judge::{
-    Allowed, Basis, Under, Verdict, is_owner, judge, judge_act, judge_all, judge_at, judge_guest, judge_on_machine, judge_own_data, judge_with,
+    Allowed, Basis, Under, Verdict, is_owner, judge, judge_act, judge_all, judge_at, owner_grants_naming, owner_grants_naming_keys,
+    setting_key_power, setting_keys_named, judge_guest, judge_on_machine, judge_own_data, judge_with,
     owners,
 };
 pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
-pub use role_table::{KEY_ROLE_TABLE, RoleTable, default_role_table, powers, roles};
+pub use role_table::{KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table, powers, roles};
 pub use types::*;
 
 use core_base::register::{Invariant, Life, Name, Row};
@@ -116,6 +117,8 @@ pub mod words {
     pub const MACHINE_NOT_NAMED: Name = Name::new("grant.machine_not_named");
     /// A pass ended for an ask whose go it does not carry.
     pub const PASS_OF_ANOTHER_ASK: Name = Name::new("grant.pass_of_another_ask");
+    /// A line named by a giver whose own Grants do not name it: its payer did not permit it.
+    pub const LINE_NOT_THE_GIVERS: Name = Name::new("grant.line_not_the_givers");
 
     pub const ALL: &[Name] = &[
         MISSING_POWER, NOT_STANDING, ROLE_TABLE_MISSING, ROLE_TABLE_UNREADABLE, UNKNOWN_ROLE, GIVER_LACKS_POWER,
@@ -124,7 +127,7 @@ pub mod words {
         PAYLOAD_UNREADABLE, NOT_A_KIND_OF_GRANT, SIGNER_UNKNOWN, FIRST_GRANTS_TWICE, OWN_DATA_NOT_THEIRS,
         NO_CHAIN_TO_OWNER, UNKNOWN_PASS, PASS_EXISTS, PASS_NOT_LIVE, PASS_BOUND, PASS_BOUND_ELSEWHERE,
         PASS_WRONG_MACHINE, PASS_MOVES_BY_ROWS, UNKNOWN_PACT, PACT_NOT_STANDING, GUEST_NEVER_WIDENS, ROW_UNREADABLE,
-        OWNER_KEY_REQUIRED, HOST_STANDS_FOR_NOBODY, MACHINE_NOT_NAMED, PASS_OF_ANOTHER_ASK,
+        OWNER_KEY_REQUIRED, HOST_STANDS_FOR_NOBODY, MACHINE_NOT_NAMED, PASS_OF_ANOTHER_ASK, LINE_NOT_THE_GIVERS,
     ];
 }
 

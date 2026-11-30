@@ -87,6 +87,28 @@ pub enum Verdict {
     No(Refusal),
 }
 
+impl Allowed {
+    /// Who GAVE the Grant that sets each line's maximum here (the Line join): the giver of the Grant
+    /// under this yes whose maximum on the line is the strictest. The Gate builds the payer's
+    /// permission (`core_line::PayerPermission`) for the proved caller from it.
+    pub fn line_givers(&self, part: &GrantPart) -> BTreeMap<Id, Giver> {
+        let mut out = BTreeMap::new();
+        for (line, most) in &self.line_maxima {
+            let giver = self
+                .under
+                .iter()
+                .filter_map(|u| u.basis.grant())
+                .filter_map(|id| part.grant(&id).map(|(g, _)| g))
+                .find(|g| g.line_maxima.get(line) == Some(most))
+                .map(|g| g.giver);
+            if let Some(giver) = giver {
+                out.insert(*line, giver);
+            }
+        }
+        out
+    }
+}
+
 impl Verdict {
     pub fn is_yes(&self) -> bool {
         matches!(self, Verdict::Yes(_))
@@ -175,6 +197,82 @@ fn version_of_widenings<'p>(e: &'p crate::fold::Entry, parents: &[ActId], ancest
         }
     }
     Cow::Owned(known)
+}
+
+/// The power by which a Grant names one Setting key (card T15): `setting.key.<key>`. A risky key is
+/// changed only by the Owner or under a Grant of the Owner's that names it; a Grant names it by
+/// holding this power. `Allowed` says it as any power: judged for `setting_key_power(key)`, the yes
+/// is under the Grant that names the key. Who gave that Grant is a further question:
+/// [`owner_grants_naming`] answers it.
+pub fn setting_key_power(key: &Name) -> Name {
+    Name::parse(&format!("{SETTING_KEY_PREFIX}.{key}")).expect("a key's name under a fixed prefix is a name")
+}
+
+const SETTING_KEY_PREFIX: &str = "setting.key";
+
+/// The Setting keys a Grant names, in name order.
+pub fn setting_keys_named(grant: &Grant) -> Vec<Name> {
+    let prefix = Name::new(SETTING_KEY_PREFIX);
+    grant
+        .powers
+        .iter()
+        .filter(|p| p.is_under(&prefix) && *p != &prefix)
+        .filter_map(|p| Name::parse(&p.as_str()[SETTING_KEY_PREFIX.len() + 1..]).ok())
+        .collect()
+}
+
+/// Every standing Grant GIVEN BY AN OWNER that `holder` holds at `at` now, with the Setting keys
+/// each names (Setting's `OwnerGrant`). Every candidate is tested, not the first Grant that gives
+/// a power. The giver is an Owner live: the vault's first Owner, or a person who is an Owner now.
+/// A Grant whose naming is narrowed away at `at`, that ran out by `now`, or whose holder is out,
+/// names nothing here.
+pub fn owner_grants_naming_keys(
+    holder: &Holder,
+    at: &Reach,
+    part: &GrantPart,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Vec<(GrantId, Vec<Name>)> {
+    if holder.as_person().is_some_and(|p| !people.is_in(&p)) {
+        return Vec::new();
+    }
+    part.standing_of(holder)
+        .into_iter()
+        .filter(|g| match g.giver {
+            Giver::Root => true,
+            Giver::Person(p) => is_owner(p, part, people),
+            Giver::Build { .. } => false,
+        })
+        .filter(|g| g.kind.ends().is_none_or(|ends| now < ends) && g.reach.reaches(at, chain))
+        .filter_map(|g| {
+            let keys: Vec<Name> = setting_keys_named(g)
+                .into_iter()
+                .filter(|k| {
+                    let power = setting_key_power(k);
+                    !g.narrowings.iter().any(|n| n.removes.contains(&power) && n.at.reaches(at, chain))
+                })
+                .collect();
+            (!keys.is_empty()).then_some((g.id, keys))
+        })
+        .collect()
+}
+
+/// "Which standing Grants given by an Owner name this key for this holder" (card T15), in id order.
+pub fn owner_grants_naming(
+    holder: &Holder,
+    key: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Vec<GrantId> {
+    owner_grants_naming_keys(holder, at, part, people, chain, now)
+        .into_iter()
+        .filter(|(_, keys)| keys.contains(key))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// "Is this an owner's proof" (step 2, choice 17), answered by Grant with People: the person is in

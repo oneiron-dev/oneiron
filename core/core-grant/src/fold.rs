@@ -439,7 +439,7 @@ pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_
 ///   ARCH-0086 1.6). None of Grant's kinds makes a proof (a key an owner key, a machine the
 ///   owner's, a machine named for an agent: ARCH-0095 1.2), so the stand-in covers all of them.
 /// - Any other key speaks for nobody (`grant.signer_unknown`).
-// TRIAL[grant-11]: the frame does not say for whom our host signed (people-11); Grant takes it as the first person, the one who signed up, so a second person's sign-in cannot sign through our host here, though People lets our host vouch for a person who is no Owner.
+// TRIAL[join-people-proof]: the trial's own rule (our host's key is the first person's) stays until People answers "whom does this signer prove, at these parents" (card T23); the Gate then hands that answer to `fold_act_proved` and this function goes.
 pub fn person_signing(part: &GrantPart, people: &PeoplePart, rooting: &Rooting, key: &PublicKey) -> Result<PersonId, Refusal> {
     if let Some(person) = people.person_of_key(key) {
         return Ok(person);
@@ -458,6 +458,37 @@ pub fn person_signing(part: &GrantPart, people: &PeoplePart, rooting: &Rooting, 
         Some(first) if owner_grant_of(first, part, people).is_some() => Ok(first),
         _ => Err(refuse(words::HOST_STANDS_FOR_NOBODY, "our host stands only for the first person, while that person is in and an Owner")),
     }
+}
+
+/// How People proved the actor of a signed act (card T23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProvedBy {
+    /// A key bound to that person.
+    OwnKey,
+    /// The word of a machine that the Owner's Grant lets sign people in, at which the person's
+    /// record binds an account.
+    MachineWord,
+}
+
+/// People's one answer for every notion (card T23): whom this signer proves, at the act's parents.
+// TRIAL[join-people-proof]: People's brief has not started; Grant takes People's answer as this value until People gives its own type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignerProves {
+    /// The signer proves this person, the act's actor.
+    Person { actor: PersonId, by: ProvedBy },
+    /// The signer proves nobody; People's word says why.
+    Nobody(Refusal),
+}
+
+/// [`fold_act_handed`] with People's answer for the act's signer (card T23): the act counts for the
+/// person People says the signer proves, and for nobody when People says nobody. Grant keeps no rule
+/// of its own about keys, our host or sign-in: the actor's own Grants decide what the act may do.
+pub fn fold_act_proved(part: &mut GrantPart, act: &SignedAct, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let signer = match proves {
+        SignerProves::Person { actor, .. } => Ok(*actor),
+        SignerProves::Nobody(why) => Err(why.clone()),
+    };
+    fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history)
 }
 
 fn signer_unknown() -> Refusal {
@@ -718,6 +749,11 @@ fn give(
             return Err(refuse(words::LINE_MAXIMUM_WIDER, "a Grant carries no more on a line than its giver holds"));
         }
     }
+    // The payer's permission is a value of its own (Line): a giver who is no Owner names only the
+    // lines its own Grants name, so every line on a Grant traces to its payer or one above it.
+    if owner_grant_of(by, part, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
+        return Err(refuse(words::LINE_NOT_THE_GIVERS, "a giver who is no Owner names only a line its own Grant names"));
+    }
 
     // GR-3, card T2: a give made without knowing of a take-back on the same holder does not undo
     // it; the one rule of `ends::reaches_whole`, met here in the order where the end came first
@@ -826,9 +862,20 @@ fn narrow(
     may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
     let mut grant = e.grant.clone();
     let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
+    let by_owner = owner_grant_of(by, part, people).is_some();
     for (line, most) in p.lower_maxima {
-        if grant.line_maxima.get(&line).is_some_and(|old| most > *old) {
-            return Err(refuse(words::LINE_MAXIMUM_WIDER, "a narrowing only lowers a maximum"));
+        match grant.line_maxima.get(&line) {
+            Some(old) if most > *old => {
+                return Err(refuse(words::LINE_MAXIMUM_WIDER, "a narrowing only lowers a maximum"));
+            }
+            Some(_) => {}
+            // A new line on a Grant: only an Owner, or the Grant's giver whose own Grants name it.
+            None if by_owner => {}
+            None if grant.giver == Giver::Person(by)
+                && part.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
+            None => {
+                return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
+            }
         }
         grant.line_maxima.insert(line, most);
     }

@@ -143,3 +143,38 @@ pub fn default_role_table() -> Value {
             .collect(),
     )
 }
+
+/// A mismatch between the role table and the verb table (card T15), found when the build is put
+/// together.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PowerMismatch {
+    /// A role names a power that no verb needs: a missing power is a missing verb.
+    RolePowerWithoutVerb { role: Name, power: Name },
+    /// A verb needs a power that is declared nowhere.
+    VerbPowerUndeclared { verb: Name, power: Name },
+}
+
+/// The role table checked against the verb table in both directions (card T15): every power a
+/// role names is the power some verb needs, and every power a verb needs is declared. `verbs` is
+/// the verb table as values (a verb, the power it needs); `declared` is every declared power
+/// ([`powers()`] and those of the packs installed). The Owner's row is not checked: it only shows
+/// every power, and the Owner holds every power by structure. Empty when the two agree.
+pub fn check_roles_against_verbs(table: &RoleTable, verbs: &[(Name, Name)], declared: &[Name]) -> Vec<PowerMismatch> {
+    let needed: BTreeSet<&Name> = verbs.iter().map(|(_, p)| p).collect();
+    let mut out: Vec<PowerMismatch> = table
+        .roles
+        .iter()
+        .filter(|(role, _)| **role != roles::OWNER)
+        .flat_map(|(role, ps)| ps.iter().map(move |p| (role, p)))
+        .filter(|(_, p)| !needed.contains(p))
+        .map(|(role, power)| PowerMismatch::RolePowerWithoutVerb { role: role.clone(), power: power.clone() })
+        .collect();
+    out.extend(
+        verbs
+            .iter()
+            .filter(|(_, p)| !declared.contains(p))
+            .map(|(verb, power)| PowerMismatch::VerbPowerUndeclared { verb: verb.clone(), power: power.clone() }),
+    );
+    out.sort();
+    out
+}

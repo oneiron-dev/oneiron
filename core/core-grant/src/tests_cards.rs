@@ -1,0 +1,100 @@
+//! Cards T15 and T23, and the join with Line. Each test proves the promise or the door it is named for.
+
+use super::*;
+use crate::role_table::{PowerMismatch, check_roles_against_verbs, powers};
+
+fn line(s: &str) -> Id {
+    id(s)
+}
+
+impl Log {
+    fn give_with(&mut self, by: &str, to: Holder, powers: &[Name], lines: &[(Id, u64)], parents: Vec<ActId>) -> Result<SignedAct, Refusal> {
+        let g = Give { holder: to, role: None, powers: set(powers), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: lines.iter().copied().collect(), widens: None };
+        let act = self.sign(by, act_kinds::GIVE, payload(&g), parents);
+        self.fold(&act).map(|()| act)
+    }
+    fn fold_proved(&mut self, act: &SignedAct, proves: &SignerProves) -> Result<(), Refusal> {
+        self.ancestry.add(act);
+        let history = self.ancestry.ancestors(&act.id());
+        let chain = no_chain();
+        let handed = Handed { people: &self.people, role_table: &self.table, chain: &chain, history: &history, rooting: Rooting::None };
+        fold_act_proved(&mut self.part, act, proves, &handed)
+    }
+}
+
+#[test]
+fn t23_an_act_counts_for_the_person_people_says_the_signer_proves_and_for_nobody_else() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    v.give("alice", bob, Some(roles::ADMIN), &[], vec![v.root]);
+    // Signed by a key that is not bob's (a machine that signs people in); People says it proves bob.
+    let g = Give { holder: carol, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    let act = v.sign("carol", act_kinds::GIVE, payload(&g), vec![v.root]);
+    let bob_person = v.person("bob");
+    let before = v.part.clone();
+    let nobody = SignerProves::Nobody(Refusal::new(words::SIGNER_UNKNOWN, "a rented node's sign-in proves nobody"));
+    assert_eq!(v.fold_proved(&act, &nobody).unwrap_err().word, words::SIGNER_UNKNOWN);
+    assert_eq!(v.part, before, "an act that proves nobody changes nothing");
+    v.fold_proved(&act, &SignerProves::Person { actor: bob_person, by: ProvedBy::MachineWord }).unwrap();
+    let given = v.part.grant(&grant_of(&act)).map(|(g, _)| g.giver);
+    assert_eq!(given, Some(Giver::Person(bob_person)), "a second member acts under her own Grant");
+    assert!(v.judge_now(&carol, &powers::INVITE).is_yes());
+}
+
+#[test]
+fn t15_the_role_table_and_the_verb_table_are_checked_in_both_directions() {
+    let table = RoleTable::read(&default_role_table()).unwrap();
+    let declared = crate::powers();
+    let verbs: Vec<(Name, Name)> = declared.iter().map(|p| (p.clone(), p.clone())).collect();
+    assert!(check_roles_against_verbs(&table, &verbs, &declared).is_empty(), "each power has its verb");
+    let mut short: Vec<(Name, Name)> = verbs.iter().filter(|(_, p)| *p != powers::DERIVE).cloned().collect();
+    short.push((Name::new("memory.nonesuch"), Name::new("memory.nonesuch")));
+    assert_eq!(
+        check_roles_against_verbs(&table, &short, &declared),
+        vec![
+            PowerMismatch::RolePowerWithoutVerb { role: roles::STEWARD, power: powers::DERIVE },
+            PowerMismatch::VerbPowerUndeclared { verb: Name::new("memory.nonesuch"), power: Name::new("memory.nonesuch") },
+        ]
+    );
+}
+
+#[test]
+fn t15_the_grants_given_by_an_owner_that_name_a_key_are_found_among_every_candidate() {
+    let mut v = Log::new(&["alice", "bob", "dave"]);
+    let (bob, dave) = (v.holder("bob"), v.holder("dave"));
+    let key = Name::new("line.cap");
+    let names_key = setting_key_power(&key);
+    // dave holds the naming from the Owner and passes it on: bob's Grant from dave is no Owner's.
+    let to_dave = v.give_with("alice", dave, &[powers::GIVE, names_key.clone()], &[], vec![v.root]).unwrap();
+    let from_dave = v.give_with("dave", bob, &[names_key.clone()], &[], vec![to_dave.id()]).unwrap();
+    let from_alice = v.give_with("alice", bob, &[names_key.clone()], &[], vec![from_dave.id()]).unwrap();
+    assert_eq!(setting_keys_named(v.part.grant(&grant_of(&from_dave)).unwrap().0), vec![key.clone()]);
+    let found = |v: &Log| owner_grants_naming(&bob, &key, &Reach::Vault, &v.part, &v.people, &no_chain(), Moment(50));
+    assert_eq!(found(&v), vec![grant_of(&from_alice)], "only the Owner's Grant names it; dave's is a candidate too");
+    assert_eq!(found(&v).len(), 1);
+    assert!(owner_grants_naming(&bob, &Name::new("line.other"), &Reach::Vault, &v.part, &v.people, &no_chain(), Moment(50)).is_empty());
+    let n = Narrow { grant: grant_of(&from_alice), at: Reach::Vault, removes: set(&[names_key]), lower_maxima: BTreeMap::new() };
+    let narrow = v.sign("alice", act_kinds::NARROW, payload(&n), vec![from_alice.id()]);
+    v.fold(&narrow).unwrap();
+    assert!(found(&v).is_empty(), "a naming narrowed away names nothing");
+}
+
+#[test]
+fn a_line_on_a_grant_traces_to_its_payer_and_the_yes_says_who_gave_it() {
+    let mut v = Log::new(&["alice", "bob", "dave"]);
+    let (bob, dave) = (v.holder("bob"), v.holder("dave"));
+    let (l1, l2, l3) = (line("line one"), line("line two"), line("line three"));
+    let to_dave = v.give_with("alice", dave, &[powers::GIVE, powers::WORK], &[(l1, 100)], vec![v.root]).unwrap();
+    let refused = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50), (l2, 5)], vec![to_dave.id()]).unwrap_err();
+    assert_eq!(refused.word, words::LINE_NOT_THE_GIVERS, "dave's own Grant does not name line two");
+    let to_bob = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50)], vec![to_dave.id()]).unwrap();
+    let Verdict::Yes(allowed) = v.judge_now(&bob, &powers::WORK) else { panic!("bob works") };
+    assert_eq!(allowed.line_maxima, BTreeMap::from([(l1, 50)]));
+    assert_eq!(allowed.line_givers(&v.part), BTreeMap::from([(l1, Giver::Person(v.person("dave")))]));
+    // A holder does not add a line by narrowing; an Owner may.
+    let add = |grant| Narrow { grant, at: Reach::Vault, removes: BTreeSet::new(), lower_maxima: BTreeMap::from([(l3, 1)]) };
+    let by_bob = v.sign("bob", act_kinds::NARROW, payload(&add(grant_of(&to_bob))), vec![to_bob.id()]);
+    assert_eq!(v.fold(&by_bob).unwrap_err().word, words::LINE_NOT_THE_GIVERS);
+    let by_alice = v.sign("alice", act_kinds::NARROW, payload(&add(grant_of(&to_bob))), vec![to_bob.id()]);
+    v.fold(&by_alice).unwrap();
+}
