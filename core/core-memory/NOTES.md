@@ -1,6 +1,6 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.52 s | `cargo test -p core-memory`: 3.84 s | 7,855 lines of Rust (4,700 of code, 3,155 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.32 s | `cargo test -p core-memory`: 4.26 s | 7,910 lines of Rust (4,752 of code, 3,158 of tests)
 
 ## Core wave, first run: the join with Scope's reader rule, the sealed reader scope, the erase taken in one commit
 
@@ -15,7 +15,7 @@ One line per point: `id | kind | weight | one line`. Cards are named by their id
 - cw-7 | TYPE-GAP | medium | `KindDecl` has no "can be erased" yet (TRIAL[seam-2], was memory-15): the check on ids made from content still runs for every kind of the three shapes.
 - cw-8 | CROSS-NOTION | light | The vector scan calls `leaf_analyzer::distance::cosine_similarity` (one cosine in the workspace; `f32`) in place of Memory's own `f64` loop. Memory is the first core crate that names a leaf. The old graph kernel (`crates/oneiron/src/hnsw/`) is not ported: the scan stays exact (TRIAL[memory-index-3]).
 - cw-9 | DOCS-DIFFER | light | Card T11, "a read's answer is not kept": Memory keeps none. No table of Memory holds the answer of a read; the index rows are made from stored rows and go in the erase's first commit.
-- cw-10 | ORDER | heavy | Row bodies are still positional (`Draft::of` and `Row::read`, 69 places; `postcard` named directly in 4). The move to the stored form is not started: every kind of Memory is also decoded by hand outside this crate (the Gate's view and commit check, Replica, People, the notes pack), so the order is: Memory offers one reader per kind, the callers move to it, then the encoding changes in one place. `index::entry_of` is public for the first such join.
+- cw-10 | ORDER | heavy | Row bodies are still positional, and the place that decides it is one file now: `stored.rs` (`draft`, `bytes`, `Body::body`); every body of Memory is written and read through it. The move to the stored form is two lines there. It waits for the decoders outside this crate (the Gate's view and commit check, Replica, People, the notes pack, and the seam's `entity_draft` and `read_entity`), which read Memory's bodies by hand: they call `Body::body` first, then the encoding changes. Tried: every body type round-trips through `core_rows::form`; a record's body is 98 bytes there against 40, a lineage 240 against 91. `index::entry_of` is public for the first such join. Key material (`shapes::key_bytes`, the partition key and the sources' id in `index/words.rs`) still names `postcard` directly: 4 places.
 - cw-11 | FAULT | light | Found while testing: a mark's row holds the table name `memory.record`, so a test that looks for erased words in what an erase leaves must not look for a word inside a table's name.
 
 ### Where a stopwatch or a counter of the engine will hang (none is built)
