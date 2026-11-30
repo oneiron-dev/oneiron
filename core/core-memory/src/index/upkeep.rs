@@ -63,7 +63,7 @@ impl<'v> Upkeep<'v> {
     }
 
     /// Reads an index row through the view, and expects it unchanged at the apply.
-    fn read<T: DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
+    fn read<T: Serialize + DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
         let row = self.view.get(key);
         if self.expected.insert(key.clone()) {
             let is = match &row {
