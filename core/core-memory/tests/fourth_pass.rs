@@ -448,3 +448,113 @@ fn memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows() {
     println!("memory-25: counts_in over 10,000 word documents: {:?} (debug build)", started.elapsed());
     assert_eq!((counts.len(), counts[0].documents), (1, 10_000));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The core wave: the sealed reader scope (card T13), the sealed band and unproved sources (the
+// ruling "a sealed row is sealed from everyone else, and the Owner opens it"), gate G1's property
+// ---------------------------------------------------------------------------------------------
+
+fn in_project(from: Option<u64>, floor: u8) -> ScopeValue {
+    ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: project("p"), window: Window { from: from.map(Moment), until: None }, floor }] }
+}
+/// What one body gets of Memory with the sealed scope it was handed: the hits of a search with
+/// their scores, and a count. The body is the same code for every reader.
+fn one_body(view: &dyn View, reader: &ReaderScope) -> (Vec<(RowKey, u32)>, usize) {
+    let hits = narrowed::scoped::plain_search(view, reader, &words_query("river"));
+    (hits.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect(), narrowed::scoped::count_rows(view, reader, &TABLE_RECORD, &Filter::default()))
+}
+
+/// Card T13's test on Memory's side: the promise that a body's search finds and counts only what
+/// its reader may see, by the scope the Gate sealed.
+#[test]
+fn t13_two_readers_at_one_place_with_different_sight_get_different_hits_and_counts_from_the_same_body() {
+    let (mut v, mut twin) = (Vault::new(), Vault::new());
+    record(&mut v, &human(10), project("p"), "an old letter about the river", vec![], "act-10/1");
+    for vault in [&mut v, &mut twin] {
+        record(vault, &human(60), project("p"), "a later letter about the river and the mill", vec![], "act-60/1");
+    }
+    let view = v.view();
+    let whole_history = ReaderScope::sealed(in_project(None, 9));
+    let since_joining = ReaderScope::sealed(in_project(Some(50), 9));
+    let (early, late) = (one_body(&view, &whole_history), one_body(&view, &since_joining));
+    assert_eq!((early.0.len(), early.1), (2, 2), "the reader of the whole history finds and counts both");
+    assert_eq!((late.0.len(), late.1), (1, 1), "the reader who joined later finds and counts one");
+    assert_eq!(late, one_body(&twin.view(), &since_joining), "narrow before any count: as in a vault that never held the old letter");
+    assert_ne!(early.0.iter().find(|h| h.0 == late.0[0].0).map(|h| h.1), Some(late.0[0].1), "and the row both find is scored over two corpora");
+    // A body can ask for less of its scope; asking for more changes nothing.
+    assert_eq!(one_body(&view, &whole_history.less(project("p"), Some(Moment(50)))), late);
+    assert_eq!(one_body(&view, &since_joining.less(whole(), None)), late);
+    assert_eq!(one_body(&view, &whole_history.less(project("another"), None)), (vec![], 0));
+}
+
+/// The Owner's ruling and SC26, at Memory's read and in its index: a sealed row goes to the reader
+/// rule at the sealed band, which only the Owner's scope reaches; a row whose lineage cannot be
+/// read is unproved, and nobody is shown it, the Owner included.
+#[test]
+fn a_sealed_row_is_opened_by_the_owner_alone_and_a_lineage_that_cannot_be_read_admits_no_one() {
+    let mut v = Vault::new();
+    let source = record(&mut v, &human(10), project("p"), "the memo about the river", vec![], "act-10/1");
+    let sealed = record(&mut v, &agent(11), project("p"), "a summary of the memo", vec![source.clone()], "act-11/1");
+    let unproved = record(&mut v, &agent(12), project("p"), "another summary of the memo", vec![source.clone()], "act-12/1");
+    let b = redact(&v.view(), &kind(KIND_RECORD), &human(20), &source, "the memo, redacted".into()).expect("the source is redacted");
+    v.apply(20, b);
+    // The second summary's lineage row is damaged in the store: it is there and does not read.
+    let damaged = Row { body: vec![0xff, 0xff, 0xff], ..v.view().get(&lineage_key(&unproved)).expect("a lineage row") };
+    v.land(21, Batch::new(), vec![(lineage_key(&unproved), damaged)]);
+    let view = v.view();
+    assert_eq!(presence(&view, &sealed), Some(PresenceState::Sealed));
+    assert_eq!(lineage_held(&view, &unproved), Held::Unreadable);
+    assert_eq!(lineage_held(&view, &source), Held::Ground);
+    let owner = core_scope::reader::reader_scope(id("owner"), Moment(1000), core_scope::reader::Proved::Owner { worlds: &[id("world")] });
+    let admin = in_project(None, core_rows::scope::level::RESTRICTED);
+    assert!(read_row(&view, &owner, &sealed).is_some(), "the Owner opens the sealed row");
+    assert!(read_row(&view, &admin, &sealed).is_none(), "nobody else does");
+    assert_eq!(count_rows(&view, &admin, &TABLE_RECORD, &Filter::default()), 1, "and it adds to no count of theirs");
+    for reader in [&owner, &admin] {
+        assert!(read_row(&view, reader, &source).is_some());
+        assert!(read_row(&view, reader, &unproved).is_none(), "unproved sources are refused before any band");
+    }
+    assert_eq!(count_rows(&view, &owner, &TABLE_RECORD, &Filter::default()), 2);
+    // An index entry made for a row whose lineage cannot be read carries an unknown source.
+    let mut again = Vault::new();
+    again.land(1, Batch::new(), every_row(&view).into_iter().filter(|(k, _)| !k.table.is_under(&index::INDEX_PREFIX)).collect());
+    let mut register = core_base::register::RegisterBuilder::new("kind");
+    for k in kinds() {
+        register.declare(&Name::new("memory"), k.name.clone(), k).expect("a kind of Memory is declared once");
+    }
+    let owed = index_arrived(&again.view(), &unproved, &register.close());
+    again.apply(2, owed);
+    assert!(again.view().get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(&unproved))).is_some(), "the row has its index entries");
+    assert!(index::search(&again.view(), &owner, &words_query("another summary")).is_empty(), "the index does not give it to the Owner either, before any read back");
+}
+
+/// Gate G1's property, on Memory's side first: two records in one batch, and two writes one after
+/// the other at one place and level, are all found and all counted, with the scores of a vault
+/// where each was written alone.
+#[test]
+fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_are_found_and_counted() {
+    let texts = [("the river rose", "act-100/1"), ("the river fell", "act-100/2"), ("the river froze", "act-101/1"), ("the river thawed again", "act-102/1")];
+    let (ana, _) = writer("ana", 0);
+    let mut v = Vault::new();
+    let snap = v.view();
+    v.apply(100, put_for(&snap, &ana, texts[0].0, texts[0].1).and(put_for(&snap, &ana, texts[1].0, texts[1].1)));
+    let mut one_by_one = Vault::new();
+    for (text, origin) in &texts[..2] {
+        let b = put_for(&one_by_one.view(), &ana, text, origin);
+        one_by_one.apply(100, b);
+    }
+    for vault in [&mut v, &mut one_by_one] {
+        for (text, origin) in &texts[2..] {
+            let b = put_for(&vault.view(), &ana, text, origin);
+            vault.apply(100, b);
+        }
+    }
+    let view = v.view();
+    let found = plain_search(&view, &sees_all(), &words_query("river"));
+    assert_eq!(found.len(), 4, "every record is found");
+    assert_eq!(count_rows(&view, &sees_all(), &TABLE_RECORD, &Filter::default()), 4, "and counted");
+    assert_eq!(index::counts_in(&view, &BTreeSet::from([TABLE_RECORD])).iter().map(|c| c.documents).sum::<u64>(), 4, "in the index too");
+    let scores = |f: Vec<Found>| f.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect::<Vec<_>>();
+    assert_eq!(scores(found), scores(plain_search(&one_by_one.view(), &sees_all(), &words_query("river"))));
+    assert_eq!(every_row_unstamped(&view), every_row_unstamped(&one_by_one.view()), "one batch or two commits: the same rows");
+}
