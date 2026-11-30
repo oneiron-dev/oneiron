@@ -13,7 +13,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
 use core_decls::setting::Value;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +33,20 @@ pub enum GrantRow {
     OwnData { grant: OwnDataGrant, state: GrantState },
 }
 
+/// The one writer of Grant's row bodies: every row of [`TABLE_GRANT`], [`TABLE_PASS`] and
+/// [`TABLE_GUEST`] is drafted here.
+// TRIAL[join-rows-in-form]: positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then this one line becomes `Draft::in_form`.
+pub(crate) fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    Draft::of(key, kind, place, value)
+}
+
+/// The one reader of Grant's row bodies, per kind: the stored form ([`Draft::in_form`], fields by
+/// name, read strictly), else the trial's positional body. A body that reads as neither is
+/// unreadable and gives nothing (GR30).
+pub fn read_body<T: Serialize + serde::de::DeserializeOwned>(row: &Row) -> Option<T> {
+    row.read_in_form::<T>().ok().or_else(|| row.read::<T>())
+}
+
 /// The place a row of this reach sits at. A row of the whole vault sits at the place the Gate
 /// names for the vault's own rows (see `NOTES.md`, grant-2).
 pub fn place_of(reach: &Reach, vault_place: &Place) -> Place {
@@ -50,17 +64,17 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
     for e in part.grants.values() {
         let key = RowKey::by_id(TABLE_GRANT, e.grant.id.0);
         let body = GrantRow::Vault { grant: e.grant.clone(), state: e.state };
-        add(Draft::of(key, KIND_GRANT, place_of(&e.grant.reach, vault_place), &body));
+        add(draft(key, KIND_GRANT, place_of(&e.grant.reach, vault_place), &body));
     }
     for (g, state) in part.own_data.values() {
         let key = RowKey::by_id(TABLE_GRANT, g.id.0);
-        add(Draft::of(key, KIND_GRANT, place_of(&g.reach, vault_place), &GrantRow::OwnData { grant: g.clone(), state: *state }));
+        add(draft(key, KIND_GRANT, place_of(&g.reach, vault_place), &GrantRow::OwnData { grant: g.clone(), state: *state }));
     }
     for pass in part.passes.values() {
-        add(Draft::of(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
+        add(draft(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
     }
     for pact in part.pacts.values() {
-        add(Draft::of(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
+        add(draft(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
     }
     out
 }
@@ -86,7 +100,7 @@ pub fn rewrite_rows(view: &dyn View, part: &GrantPart, vault_place: &Place) -> B
             Some(row) if row.kind == draft.kind && row.place == draft.place && row.body == draft.body => {}
             Some(row) => {
                 if key.table == TABLE_PASS
-                    && let (Some(old), Ok(new)) = (row.read::<Pass>(), postcard::from_bytes::<Pass>(&draft.body))
+                    && let (Some(old), Ok(new)) = (read_body::<Pass>(&row), read_body::<Pass>(&Row { body: draft.body.clone(), ..row.clone() }).ok_or(()))
                     && pass_rank(old.state) >= pass_rank(new.state)
                 {
                     continue;
@@ -122,7 +136,7 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
     let mut part = GrantPart::default();
     let mut unreadable = Vec::new();
     for (key, row) in view.scan(&TABLE_GRANT, b"") {
-        match row.read::<GrantRow>() {
+        match read_body::<GrantRow>(&row) {
             Some(GrantRow::Vault { grant, state }) => part.insert(grant, state, None),
             Some(GrantRow::OwnData { grant, state }) => {
                 part.own_data.insert(grant.id, (grant, state));
@@ -131,7 +145,7 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
         }
     }
     for (key, row) in view.scan(&TABLE_PASS, b"") {
-        match row.read::<Pass>() {
+        match read_body::<Pass>(&row) {
             Some(pass) => {
                 part.passes.insert(pass.id, pass);
             }
@@ -139,7 +153,7 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
         }
     }
     for (key, row) in view.scan(&TABLE_GUEST, b"") {
-        match row.read::<Pact>() {
+        match read_body::<Pact>(&row) {
             Some(pact) => {
                 part.pacts.insert(pact.id, pact);
             }

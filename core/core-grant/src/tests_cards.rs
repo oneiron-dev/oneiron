@@ -98,3 +98,30 @@ fn a_line_on_a_grant_traces_to_its_payer_and_the_yes_says_who_gave_it() {
     let by_alice = v.sign("alice", act_kinds::NARROW, payload(&add(grant_of(&to_bob))), vec![to_bob.id()]);
     v.fold(&by_alice).unwrap();
 }
+
+#[test]
+fn gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader() {
+    use crate::rows::{GrantRow, read_body};
+    use core_rows::store::{Draft, Row, RowKey};
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let to_bob = v.give_with("alice", bob, &[powers::WORK], &[(line("line one"), 9)], vec![v.root]).unwrap();
+    let n = Narrow { grant: grant_of(&to_bob), at: Reach::At(vault_place()), removes: set(&[powers::WORK]), lower_maxima: BTreeMap::new() };
+    let narrow = v.sign("alice", act_kinds::NARROW, payload(&n), vec![to_bob.id()]);
+    v.fold(&narrow).unwrap();
+    let in_form = |body: &GrantRow| {
+        let d = Draft::in_form(RowKey::new(rows::TABLE_GRANT, b"k".to_vec()), rows::KIND_GRANT, vault_place(), body).expect("a Grant row has a stored form");
+        Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body }
+    };
+    let mut seen = 0;
+    for (grant, state) in v.part.all() {
+        let body = GrantRow::Vault { grant: grant.clone(), state };
+        assert_eq!(read_body::<GrantRow>(&in_form(&body)), Some(body.clone()), "the stored form reads back whole");
+        let positional = Row { body: postcard::to_allocvec(&body).unwrap(), ..in_form(&body) };
+        assert_eq!(read_body::<GrantRow>(&positional), Some(body), "the trial's positional body still reads");
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "the Owner's Grant and bob's");
+    let broken = Row { body: vec![1, 0xff, 0xff], ..in_form(&GrantRow::Vault { grant: v.part.all().next().unwrap().0.clone(), state: GrantState::Standing }) };
+    assert_eq!(read_body::<GrantRow>(&broken), None, "a body that reads as neither form gives nothing");
+}
