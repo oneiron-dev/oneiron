@@ -18,8 +18,8 @@ use crate::reader::met_into_one;
 /// The tier of a row for disclosure before others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
-    /// Withheld before anyone who may not read it, the Owner present or not: rows about other
-    /// people's consent and standing, rows marked by the Owner, rows of an unreadable band.
+    /// Withheld before anyone who may not read it, the Owner present or not: rows about what other
+    /// people agreed to and their standing, rows marked by the Owner, rows of an unreadable band.
     A,
     /// Every other row.
     B,
