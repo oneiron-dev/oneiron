@@ -302,6 +302,43 @@ fn g1_2_two_records_in_one_batch_and_two_writes_at_one_place_are_found_and_count
 }
 
 // ---------------------------------------------------------------------------------------------
+// A second person, on a device of his own
+// ---------------------------------------------------------------------------------------------
+
+/// Bob is invited by a link and accepts on his own proof: his device's keystore and key, outside the Gate.
+fn second_person(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
+    use crate::core_body::part_b::people::{InviteArgs, Invited};
+    let vault = crate::open::vault_place();
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
+    let handed: crate::call::HandedValue = done_as(call(gate, "invite bob", "people.invite", &invite, vault, at(1_200)));
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+    let bob: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = Keystore::in_memory();
+    let key = device.generate();
+    done(crate::call::invitee::accept_on_own_proof(gate, &device, &key, bob.invitation, secret, "bob accepts", vault, at(1_300)).expect("the accept is prepared"));
+    assert!(gate.folded.people.is_in(&bob.person), "bob is in by his own accept");
+    (bob.person, device, key)
+}
+
+/// One call in the home world whose proof the device's own key signs.
+fn call_signed(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, name: &str, verb: &Name, frame: ActInput, t: Times) -> CallAnswer {
+    let call = CallId::of(&[name.as_bytes()]);
+    let signature = device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs");
+    let presented = core_people::Presented::Key { key: device.public(key).expect("the device's key"), signature };
+    gate.call(CallReq { call, verb: verb.clone(), input: frame.encode(), presented, for_whom: None, place: home() }, t)
+}
+
+/// The Owner's policy row at the vault: this person's acts of the class do not ask.
+fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+    let ann = gate.folded.people.first_person().expect("the first person");
+    let (about, whom, author) = (Subject::Class(class.clone()), Whom::Person(person), Author::PolicyHolder(ann));
+    let row = ModeRow { id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::NeverAsk, author };
+    let change = crate::core_body::part_b::checkin::ModeChange::Put(row);
+    done(call(gate, &format!("{class} of the second person never asks"), "checkin.write_mode_row", &change, crate::open::vault_place(), t));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Case 4: the payer
 // ---------------------------------------------------------------------------------------------
 
@@ -353,29 +390,18 @@ fn g1_4_another_payers_line_is_refused_with_the_payer_to_ask_and_nothing_is_held
 /// it he holds and spends.
 #[test]
 fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
-    use crate::core_body::part_b::checkin::ModeChange;
-    use crate::core_body::part_b::people::{InviteArgs, Invited};
-    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir);
     let vault = crate::open::vault_place();
     let ann = gate.folded.people.first_person().expect("the first person");
-    // Bob is invited by a link and accepts on his own proof: his device's key, outside the Gate.
-    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "bob".into(), lasts: 86_400_000, by_link: true };
-    let handed: crate::call::HandedValue = done_as(call(&mut gate, "invite bob", "people.invite", &invite, vault, at(1_200)));
-    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
-    let bob: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
-    let mut device = Keystore::in_memory();
-    let key = device.generate();
-    done(crate::call::invitee::accept_on_own_proof(&mut gate, &device, &key, bob.invitation, secret, "bob accepts", vault, at(1_300)).expect("the accept is prepared"));
-    assert!(gate.folded.people.is_in(&bob.person), "bob is in by his own accept");
+    let (bob, device, key) = second_person(&mut gate);
 
     let anns = open_line(&mut gate, "ann's line", ann.0, at(1_400));
-    let bobs = open_line(&mut gate, "bob's line", bob.person.0, at(1_410));
+    let bobs = open_line(&mut gate, "bob's line", bob.0, at(1_410));
     // The Owner's Grant to Bob: he may buy in the home world, at most 3 in one hold on his own line;
     // and the Owner's policy row: Bob's reversible work does not ask.
     let give = core_grant::fold::Give {
-        holder: core_decls::grant::Holder::person(bob.person),
+        holder: core_decls::grant::Holder::person(bob),
         role: None,
         powers: [BUY].into_iter().collect(),
         reach: core_grant::Reach::At(home()),
@@ -384,17 +410,11 @@ fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
         widens: None,
     };
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
-    let (about, whom, author) = (Subject::Class(core_checkin::classes::REVERSIBLE_WORK), Whom::Person(bob.person), Author::PolicyHolder(ann));
-    let row = ModeRow { id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author), about, at: core_grant::Reach::Vault, whom, mode: Mode::NeverAsk, author };
-    done(call(&mut gate, "bob never asks", "checkin.write_mode_row", &ModeChange::Put(row), vault, at(1_510)));
+    never_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_510));
 
     let as_bob = |gate: &mut Gate, name: &str, line: LineId, amount: u64, t: Times| -> CallAnswer {
-        let call = CallId::of(&[name.as_bytes()]);
-        let signature = device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("bob's key signs");
-        let presented = core_people::Presented::Key { key: device.public(&key).expect("bob's key"), signature };
         let args = postcard::to_allocvec(&name.to_string()).expect("a test value encodes");
-        let input = ActInput { payer: Some(line.0), amount: Some(amount), args, ..ActInput::default() }.encode();
-        gate.call(CallReq { call, verb: BUY, input, presented, for_whom: None, place: home() }, t)
+        call_signed(gate, &device, &key, name, &BUY, ActInput { payer: Some(line.0), amount: Some(amount), args, ..ActInput::default() }, t)
     };
     let refusal = refused(as_bob(&mut gate, "from ann's line", anns, 2, at(1_600)));
     assert_eq!(refusal.word, core_line::words::PAYER_MUST_BE_ASKED);
@@ -482,58 +502,78 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     assert_eq!(refused(call(&mut gate, "claim sent", OUTCOME.as_str(), &claim, home(), at(3_600))).word, crate::words::NO_SUCH_VERB, "no caller can claim an outcome");
 }
 
-/// A vault where the Owner's reversible work in the home world asks, and the outer act called once:
-/// its body's inner call is held. The inner act's call id and the outer act's answer.
-fn outer_called_with_its_inner_act_held(dir: &tempfile::TempDir) -> (Gate, CallId, CallAnswer) {
-    use crate::core_body::part_b::checkin::ModeChange;
-    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+/// The vault of the held call: a second person, Bob, calls the outer act; its inner act is held for
+/// an ask (he holds no role, and no row covers his reversible work; his outer act, of a send's class,
+/// does not ask); the Owner gives the go and one tick resumes the inner act. The inner act's call id,
+/// with what Bob's device needs to call again.
+fn inner_act_held_then_resumed(dir: &tempfile::TempDir) -> (Gate, Keystore, core_secret::KeyHandle, CallId) {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    use crate::types::ReceiptEnd;
     let mut gate = installed(dir);
-    // The Owner's own policy row. The inner verb is reversible work in the home world; the outer verb
-    // is of another class.
-    let ann = gate.folded.people.first_person().expect("the first person");
-    let (about, whom, author, reach) = (Subject::Class(core_checkin::classes::REVERSIBLE_WORK), Whom::Person(ann), Author::PolicyHolder(ann), core_grant::Reach::At(home()));
-    let row = ModeRow { id: core_checkin::mode_row_id(&about, &reach, &whom, &author), about, at: reach, whom, mode: Mode::AlwaysAsk, author };
-    done(call(&mut gate, "always ask", "checkin.write_mode_row", &ModeChange::Put(row), crate::open::vault_place(), at(2_000)));
-    let first = call(&mut gate, "outer", OUTER.as_str(), &"inner harbor".to_string(), home(), at(2_100));
-    let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == crate::types::ReceiptEnd::Held).collect();
-    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {first:?}");
-    (gate, held[0].call, first)
-}
+    let vault = crate::open::vault_place();
+    let (bob, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(bob),
+        role: None,
+        powers: [OUTER, WRITE].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    never_asks(&mut gate, bob, core_checkin::classes::OUTBOUND_SEND, at(1_510));
 
-/// G1 case 3, the held call, its first half: an inner act that is held keeps its identity. The body
-/// is told the held act's id (`InnerCall::Held`), the outer act names it, and nothing of the outer
-/// act is applied.
-#[test]
-fn g1_3_a_held_inner_call_tells_the_outer_act_which_act_it_waits_on() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let (mut gate, inner, first) = outer_called_with_its_inner_act_held(&dir);
-    let waiting = refused(first);
+    let waiting = refused(outer_as(&mut gate, &device, &key, at(2_100)));
+    let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).collect();
+    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {waiting:?}");
+    let inner = held[0].call;
     assert!(waiting.why.contains(&judge::held_of(inner).0.to_string()), "the outer act names the held inner act: {}", waiting.why);
-    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_some(), "the inner act waits as a row");
-    assert_eq!(found_and_counted(&mut gate, "count", at(2_200)), (0, 0), "nothing is written while it waits");
+    assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing is written while it waits");
+
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
+    let go = AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault, at(2_300)));
+    let report = gate.tick(at(2_400), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    (gate, device, key, inner)
 }
 
-/// G1 case 3, the held call, its second half: after the go the tick resumes the inner act, and the
-/// outer act, run again, is given the SAME inner act, done: one inner act was started and one applied.
-/// The go must come from another person than the opener (Check-in: nobody settles their own ask); the
-/// vault of this module has one person, so the next run adds the second (or a job of the pack as the
-/// first caller) with the join.
+/// The outer act, called by the second person's device: the same call each time.
+fn outer_as(gate: &mut Gate, device: &Keystore, key: &core_secret::KeyHandle, t: Times) -> CallAnswer {
+    let args = postcard::to_allocvec(&"inner harbor".to_string()).expect("a test value encodes");
+    call_signed(gate, device, key, "outer", &OUTER, ActInput { args, ..ActInput::default() }, t)
+}
+
+/// One inner act was started, and it was applied once: one record.
+fn one_inner_act_applied_once(gate: &Gate, inner: CallId) {
+    let inner_acts: Vec<Receipt> = receipts(gate).into_iter().filter(|r| r.verb == WRITE).collect();
+    assert!(inner_acts.iter().all(|r| r.call == inner), "every receipt of the inner verb is the same act: {inner_acts:?}");
+    assert_eq!(inner_acts.iter().filter(|r| r.end == crate::types::ReceiptEnd::Applied).count(), 1, "applied once");
+    let notes = gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().filter(|(_, row)| row.kind == NOTE).count();
+    assert_eq!(notes, 1, "one record, written once");
+}
+
+/// G1 case 3, the held call: an inner act that is held keeps its identity across the answer. The
+/// outer act is told which act it waits on; after the go and the tick, the outer act, run again by
+/// its caller, is given the SAME inner act, done.
+#[test]
+fn g1_3_a_held_inner_call_is_the_same_act_when_its_caller_runs_again_after_the_answer() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, device, key, inner) = inner_act_held_then_resumed(&dir);
+    let (output, _) = done(outer_as(&mut gate, &device, &key, at(2_500)));
+    assert_eq!(output, b"the inner act is done".to_vec(), "the caller, run again, is given its inner act done");
+    one_inner_act_applied_once(&gate, inner);
+}
+
+/// G1 case 3, the held call, the Gate's own half: the outer act is kept waiting on its inner act, and
+/// the tick that resumes the inner act runs the outer act's body again, with no second call of the host.
 #[test]
 #[ignore = "core-gate/src/call.rs:584 (TRIAL[seam-inner-call]): a body that answers waits_on ends refused gate.nested_act_held; the Gate must keep the outer act waiting on the held inner act and run its body again when that act is decided"]
 fn g1_3_a_held_inner_call_resumes_as_the_same_act() {
-    use crate::core_body::part_b::checkin::AnswerArgs;
-    use crate::types::ReceiptEnd;
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let (mut gate, inner, _) = outer_called_with_its_inner_act_held(&dir);
-    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
-    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
-    done(call(&mut gate, "go", "checkin.answer", &go, crate::open::vault_place(), at(2_300)));
-    let report = gate.tick(at(2_400), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    let outer: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == OUTER && r.end == ReceiptEnd::Applied).collect();
-    assert_eq!(outer.len(), 1, "the tick ran the outer act's body again and it is done, with no second call of the host");
-    let inner_acts: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE).collect();
-    assert!(inner_acts.iter().all(|r| r.call == inner), "every receipt of the inner verb is the same act: {inner_acts:?}");
-    assert_eq!(inner_acts.iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "applied once");
-    assert_eq!(found_and_counted(&mut gate, "count", at(2_600)), (1, 1), "one record, written once");
+    let (gate, _, _, inner) = inner_act_held_then_resumed(&dir);
+    let outer = receipts(&gate).into_iter().filter(|r| r.verb == OUTER && r.end == crate::types::ReceiptEnd::Applied).count();
+    assert_eq!(outer, 1, "the tick ran the outer act's body again and it is done");
+    one_inner_act_applied_once(&gate, inner);
 }
