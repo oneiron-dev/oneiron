@@ -20,6 +20,7 @@
 //! port ([`CustodySection`]); with the box unticked [`write_custody_handles`] writes the handles
 //! alone. [`import_kept_value`] puts one entry back. The sealed bundle stays as an option.
 
+use crate::settings::{KEY_ARCHIVE_CARRIES_VALUES, LeavingGuards, refused_by_setting};
 use super::{BodyDigest, CommitProof, CustodyReceipt, CustodyRecord, Handle, KEPT_VALUE_LIFE, Kept, PutAsk, PutBy, RevealBasis, SecretValue, ValueMove, ValueState, body_digest, must_be_kept, open_version, put_as};
 use crate::broker::{Binding, Placement};
 use crate::codec::{Reader, Writer};
@@ -166,6 +167,23 @@ pub trait CustodySection {
 /// with its handle, bindings and placement, written to the port only against the WITNESSED proof
 /// of the commit that holds every counted record. Gives the number of values written.
 pub fn write_custody_section(section: &mut dyn CustodySection, keystore: &Keystore, records: &[CustodyRecord], pending: PendingExport, proof: &dyn CommitProof) -> Result<u32, Refusal> {
+    write_custody_section_under(section, keystore, records, pending, proof, &LeavingGuards::DEFAULTS)
+}
+
+/// [`write_custody_section`] under the values in force of Secret's Settings, which the Gate reads:
+/// with `archive_carries_values` off no value is written and the refusal names that Setting (the
+/// Gate writes [`write_custody_handles`] instead).
+pub fn write_custody_section_under(
+    section: &mut dyn CustodySection,
+    keystore: &Keystore,
+    records: &[CustodyRecord],
+    pending: PendingExport,
+    proof: &dyn CommitProof,
+    guards: &LeavingGuards,
+) -> Result<u32, Refusal> {
+    if !guards.archive_carries_values {
+        return Err(refused_by_setting(words::ARCHIVE_VALUES_OFF, KEY_ARCHIVE_CARRIES_VALUES, "the archive carries handles only"));
+    }
     let carried = carried_records(keystore, records, &pending, proof)?;
     for (record, version) in &carried {
         let mut value = open_version(keystore, record, *version)?;

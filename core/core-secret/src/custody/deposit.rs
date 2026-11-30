@@ -16,6 +16,14 @@
 //! goes), an open act still names it (it waits), or neither (its key, its sealed value and its
 //! entry of the known-value index are dropped).
 
+// PORTED FROM crates/oneiron/src/secret_custody/storage_seal.rs (651 lines), the value at rest, FIX by FIX:
+// - KS-6 / FIX-LIST 5687: each generation sealed under its own erasable key -> `deposit_for` makes one wrapping key per version.
+// - the associated data binds the credential, its generation and its role -> `seal_binding` binds the value's id and the version's own key.
+// - every write seals before the row is put, in the writer that minted the key -> the deposit is saved before any row names it (SC22).
+// - an empty (revoked) value is stored empty, under no key -> `prepare_erase` drops every sealed version.
+// - a read that needs no value never opens one -> a record's fields are plain; only a lend, a reveal, a use or the archive opens.
+// - FIX-LIST 10671, a restore checks that a row opens before landing it -> fell away: nothing lands by itself; a row whose key is retired opens nothing and stays masked.
+// - the stored and the plain DTO forms of one record -> one stored form (`row_body`), the value only ever as an `Envelope`.
 use super::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, Kept, KeptVersion, PURPOSE_KEPT_VALUE_SEAL, PutAsk, SecretValue, ValueMove, ValueState, must_be_kept, seal_binding};
 use crate::envelope::{Envelope, ReceivingKey, seal_for_machine};
 use crate::{Handle, Keystore, SecretId, WrapKeyHandle, words};
@@ -85,7 +93,7 @@ pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: 
     let handle = PendingHandle(wrap);
     let secret = secret.unwrap_or_else(|| handle.secret_of_put());
     let sealed = keystore
-        .seal_under(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&wrap), value.bytes())
+        .seal_under(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&secret, &wrap), value.bytes())
         .expect("the wrapping key was made just above");
     let known = keystore.remember_value(secret, value.bytes());
     keystore.add_deposit(wrap, secret, sealed.into_bytes(), known);
@@ -95,28 +103,48 @@ pub(super) fn deposit_for(keystore: &mut Keystore, value: &SecretValue, secret: 
     Ok(handle)
 }
 
-/// The version a pending deposit becomes: its wrapping key's handle and its sealed bytes.
-fn deposited_version(keystore: &Keystore, pending: &PendingHandle, secret: SecretId, number: u32, now: Moment) -> Result<KeptVersion, Refusal> {
-    let (of, sealed) = keystore
+/// A pending deposit read out of the keystore before the verb's body runs: the value it is for,
+/// its wrapping key's handle and its sealed bytes. It holds only ciphertext; the body takes it as
+/// an immutable value and never the keystore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDeposit {
+    pub handle: PendingHandle,
+    pub secret: SecretId,
+    pub sealed: Envelope,
+}
+
+/// Reads a pending deposit by its handle (the host does this before `call`, beside the deposit).
+/// Refused with `secret.no_deposit` when this keystore holds no pending deposit of the handle.
+pub fn resolve_deposit(keystore: &Keystore, pending: PendingHandle) -> Result<ResolvedDeposit, Refusal> {
+    let (secret, sealed) = keystore
         .deposit_of(&pending.0)
         .ok_or_else(|| Refusal::new(words::NO_DEPOSIT, "no pending deposit of this handle is kept on this machine"))?;
-    if of != secret {
+    let sealed = Envelope::from_bytes(sealed.to_vec()).ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the deposit's sealed bytes do not read"))?;
+    Ok(ResolvedDeposit { handle: pending, secret, sealed })
+}
+
+/// The version a resolved deposit becomes: its wrapping key's handle and its sealed bytes.
+fn deposited_version(deposit: &ResolvedDeposit, secret: SecretId, number: u32, now: Moment) -> Result<KeptVersion, Refusal> {
+    if deposit.secret != secret {
         return Err(Refusal::new(words::WRONG_SECRET, "the deposit was made for another kept value"));
     }
-    let sealed = Envelope::from_bytes(sealed.to_vec()).ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the deposit's sealed bytes do not read"))?;
-    Ok(KeptVersion { number, made: now, wrap: pending.0, sealed: Some(sealed) })
+    Ok(KeptVersion { number, made: now, wrap: deposit.handle.0, sealed: Some(deposit.sealed.clone()) })
 }
 
 /// Put (step 3, 1.2, row 1), the second phase: absent to kept, version 1, from a pending deposit.
 /// "Never a claim": only the handle goes on. PURE: the keystore is read, not written.
 pub fn put_deposited(keystore: &Keystore, pending: PendingHandle, ask: PutAsk) -> Result<Kept, Refusal> {
-    let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
-    let id = pending.secret_of_put();
-    kept_from(keystore, pending, id, state, ask)
+    put_resolved(&resolve_deposit(keystore, pending)?, ask)
 }
 
-pub(super) fn kept_from(keystore: &Keystore, pending: PendingHandle, id: SecretId, state: ValueState, ask: PutAsk) -> Result<Kept, Refusal> {
-    let version = deposited_version(keystore, &pending, id, 1, ask.now)?;
+/// [`put_deposited`] on a deposit the host resolved before the body: the body takes no keystore.
+pub fn put_resolved(deposit: &ResolvedDeposit, ask: PutAsk) -> Result<Kept, Refusal> {
+    let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
+    kept_from(deposit, deposit.handle.secret_of_put(), state, ask)
+}
+
+pub(super) fn kept_from(deposit: &ResolvedDeposit, id: SecretId, state: ValueState, ask: PutAsk) -> Result<Kept, Refusal> {
+    let version = deposited_version(deposit, id, 1, ask.now)?;
     let record = CustodyRecord {
         id,
         state,
@@ -137,13 +165,19 @@ pub(super) fn kept_from(keystore: &Keystore, pending: PendingHandle, id: SecretI
 /// masked (SE-4). An open lend keeps the old value until it is renewed (SE-5). PURE.
 pub fn rotate_deposited(keystore: &Keystore, record: &CustodyRecord, pending: PendingHandle, by: Id, now: Moment) -> Result<(CustodyRecord, CustodyReceipt), Refusal> {
     must_be_kept(record)?;
+    rotate_resolved(record, &resolve_deposit(keystore, pending)?, by, now)
+}
+
+/// [`rotate_deposited`] on a deposit the host resolved before the body: the body takes no keystore.
+pub fn rotate_resolved(record: &CustodyRecord, deposit: &ResolvedDeposit, by: Id, now: Moment) -> Result<(CustodyRecord, CustodyReceipt), Refusal> {
+    must_be_kept(record)?;
     let state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Rotate, ValueState::Kept)?;
-    if record.versions.iter().any(|v| v.wrap == pending.0) {
+    if record.versions.iter().any(|v| v.wrap == deposit.handle.0) {
         return Err(Refusal::new(words::DEPOSIT_ALREADY_NAMED, "this deposit is already a version of the value"));
     }
     let from = record.version();
     let to = from + 1;
-    let version = deposited_version(keystore, &pending, record.id, to, now)?;
+    let version = deposited_version(deposit, record.id, to, now)?;
     let mut next = record.clone();
     next.state = state;
     next.versions.push(version);

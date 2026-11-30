@@ -1,0 +1,171 @@
+//! A secret assigned to a credential's name in a write: dotenv, shell, JSON, YAML.
+// PORTED FROM crates/oneiron/src/batch/secret_scan/shapes.rs (`sensitive_assignment`, `assignment_spans`,
+// `sensitive_key`, `secret_candidate`, `write_placeholder` and their helpers; FIX 7200, FIX 5392 rule 5) and
+// shapes/assignment_syntax.rs (the literals, copied as they are). The write door's reading only: the release
+// door's is the broker's strip. A handle this scan left reads as NEW's handle text (`[secret:...]`).
+
+const SEGMENT_BREAKS: [char; 6] = ['\n', '\r', ',', ';', '{', '}'];
+const ASSIGNMENT_SEPARATORS: [char; 2] = ['=', ':'];
+const EXPORT_PREFIX: &str = "export ";
+const ASSIGNMENT_QUOTES: [char; 2] = ['"', '\''];
+const HANDLE_QUOTES: [char; 3] = ['"', '\'', '`'];
+const CREDENTIAL_NAMES: [&str; 14] = [
+    "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "private_key", "client_secret", "access_token", "refresh_token",
+    "authorization", "mnemonic", "seed_phrase",
+];
+const CREDENTIAL_NAME_ENDINGS: [&str; 7] = ["_password", "_passwd", "_secret", "_token", "_api_key", "_private_key", "_access_key"];
+const RELEASE_PLACEHOLDERS: [&str; 5] = ["", "[redacted]", "[secret redacted]", "<redacted>", "null"];
+const PLACEHOLDER_WORDS: [&str; 22] = [
+    "password", "passwd", "secret", "token", "changeme", "example", "dummy", "test", "testing", "sample", "placeholder", "string", "str",
+    "none", "nil", "undefined", "todo", "tbd", "foo", "bar", "baz", "redacted",
+];
+const PLACEHOLDER_MARKS: [&str; 8] = ["example", "changeme", "placeholder", "dummy", "redacted", "your", "change", "replace"];
+const PLACEHOLDER_FILLER: [&str; 10] = ["my", "the", "a", "me", "api", "key", "access", "private", "client", "here"];
+/// The shortest value the write door counts as secret material.
+const MIN_SECRET_LEN: usize = 8;
+/// HTTP authorization schemes that precede the credential itself.
+const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "token", "digest"];
+
+/// A key byte as a key reading compares it: ASCII lower case, `-` and `.` read as `_`.
+fn normalized_key_byte(byte: u8) -> u8 {
+    match byte.to_ascii_lowercase() {
+        b'-' | b'.' => b'_',
+        lower => lower,
+    }
+}
+
+fn sensitive_key(key: &str) -> bool {
+    let normalized: Vec<u8> = key.bytes().map(normalized_key_byte).collect();
+    CREDENTIAL_NAMES.iter().any(|name| name.as_bytes() == normalized.as_slice()) || CREDENTIAL_NAME_ENDINGS.iter().any(|ending| normalized.ends_with(ending.as_bytes()))
+}
+
+fn trim_value(value: &str) -> &str {
+    value.trim().trim_matches(HANDLE_QUOTES).trim_end_matches([',', ';'])
+}
+
+/// Values always read as no secret, and the handle a lift leaves.
+fn placeholder(value: &str) -> bool {
+    let value = trim_value(value);
+    RELEASE_PLACEHOLDERS.contains(&value.to_ascii_lowercase().as_str()) || (value.starts_with("[secret:") && value.ends_with(']'))
+}
+
+/// One character repeated as a mask: `xxxxxxxx`, `********`, `00000000`.
+fn masked(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next().is_some_and(|first| matches!(first, 'x' | 'X' | '*' | '.' | '#' | '0' | '-' | '_') && chars.all(|ch| ch == first))
+}
+
+/// A whole-value template, variable or elision: `<your-key>`, `{{token}}`, `${TOKEN}`, `$TOKEN`,
+/// `%TOKEN%`, or an elided value that shows at most a four-character tail.
+fn template(value: &str) -> bool {
+    let name = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    (value.starts_with('<') && value.ends_with('>'))
+        || (value.starts_with("{{") && value.ends_with("}}"))
+        || (value.starts_with("${") && value.ends_with('}'))
+        || value.strip_prefix('$').is_some_and(name)
+        || (value.len() > 2 && value.starts_with('%') && value.ends_with('%'))
+        || ["...", "\u{2026}"].iter().any(|elision| value.strip_prefix(elision).is_some_and(|tail| tail.chars().count() <= 4))
+}
+
+/// Every word a stand-in, a filler word or a number, and at least one word a mark.
+fn placeholder_words(lower: &str) -> bool {
+    let words: Vec<&str> = lower.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    words.len() > 1
+        && words.iter().any(|word| PLACEHOLDER_MARKS.contains(word))
+        && words.iter().all(|word| {
+            PLACEHOLDER_WORDS.contains(word) || PLACEHOLDER_MARKS.contains(word) || PLACEHOLDER_FILLER.contains(word) || masked(word) || word.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn write_placeholder(value: &str) -> bool {
+    let value = trim_value(value);
+    let lower = value.to_ascii_lowercase();
+    placeholder(value) || PLACEHOLDER_WORDS.contains(&lower.as_str()) || masked(value) || template(value) || placeholder_words(&lower)
+}
+
+/// `this.apiKey`, `process.env.API_KEY`: names joined by dots. A JWT's parts are long and carry digits.
+fn dotted_name(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            part.as_bytes().first().is_some_and(|first| first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+                && (part.len() <= 3 || !part.bytes().any(|byte| byte.is_ascii_digit()))
+        })
+}
+
+/// The value's first word (after an HTTP auth scheme), when it reads as a real secret: letters and
+/// digits, at least eight characters, and not a call, an index, a template, a variable, a path or
+/// a dotted name.
+fn secret_candidate(value: &str) -> Option<&str> {
+    let mut words = value.split_whitespace().map(trim_value);
+    let mut candidate = words.next()?;
+    if AUTH_SCHEMES.contains(&candidate.to_ascii_lowercase().as_str()) {
+        candidate = words.next()?;
+    }
+    if candidate.len() < MIN_SECRET_LEN
+        || write_placeholder(candidate)
+        || candidate.contains(['(', ')', '[', ']', '{', '}', '<', '>'])
+        || candidate.starts_with(['$', '%', '@', '&', '*', '#', '/', '~'])
+        || candidate.starts_with("./")
+        || candidate.starts_with("../")
+        || dotted_name(candidate)
+    {
+        return None;
+    }
+    (candidate.bytes().any(|byte| byte.is_ascii_alphabetic()) && candidate.bytes().any(|byte| byte.is_ascii_digit())).then_some(candidate)
+}
+
+fn assigned_key(key: &str) -> &str {
+    key.trim().trim_start_matches(EXPORT_PREFIX).trim().trim_matches(ASSIGNMENT_QUOTES)
+}
+
+fn assigned_value(value: &str) -> &str {
+    value.trim().trim_matches(ASSIGNMENT_QUOTES)
+}
+
+/// Every span of `text` where a value is assigned to a credential's name, by byte offsets.
+pub(super) fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
+    text.split(SEGMENT_BREAKS)
+        .filter_map(|line| {
+            let (key, value) = line.split_once(ASSIGNMENT_SEPARATORS)?;
+            if !sensitive_key(assigned_key(key)) {
+                return None;
+            }
+            let candidate = secret_candidate(assigned_value(value))?;
+            let start = candidate.as_ptr() as usize - text.as_ptr() as usize;
+            Some((start, start + candidate.len()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(text: &str) -> Vec<&str> {
+        assignment_spans(text).into_iter().map(|(s, e)| &text[s..e]).collect()
+    }
+
+    /// SC1, SC3: a value assigned to a credential's name is found in dotenv, shell, JSON and YAML;
+    /// a stand-in, a variable, a template, a dotted name or prose is not.
+    #[test]
+    fn a_value_assigned_to_a_credentials_name_is_found_and_a_stand_in_is_not() {
+        assert_eq!(found("DB_PASSWORD=Zq81kd0vLm\n"), ["Zq81kd0vLm"]);
+        assert_eq!(found("export GITHUB_TOKEN='abc123def456'"), ["abc123def456"]);
+        assert_eq!(found(r#"{"client_secret": "s3cr3tValue99"}"#), ["s3cr3tValue99"]);
+        assert_eq!(found("authorization: Bearer abcd1234efgh"), ["abcd1234efgh"]);
+        for stand_in in [
+            "password=example-key-0123456789",
+            "API_KEY=$API_KEY",
+            "token: <your-token>",
+            "secret=xxxxxxxx",
+            "api_key: your_api_key_here",
+            "token = this.config.token",
+            "password: [secret:ab12cd34]",
+            "the token is fine",
+            "name=abc123def456",
+        ] {
+            assert!(found(stand_in).is_empty(), "{stand_in}");
+        }
+    }
+}

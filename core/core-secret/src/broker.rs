@@ -121,6 +121,18 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
     got.len() == pat.len()
 }
 
+/// True when the path before its query is plain: it starts with `/`, and holds no escape (`%`), no
+/// backslash, no `.` or `..` segment, no empty segment, no fragment and no byte outside visible
+/// ASCII. What the service resolves is then what the pack's table sorted.
+// PORTED FROM crates/oneiron-broker/src/call.rs (`check_path`: the path in plain form, no escapes and no dot segments, checked before any key is read).
+pub fn plain_path(path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or("");
+    let Some(rest) = route.strip_prefix('/') else { return false };
+    !path.contains('#')
+        && route.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'%' && b != b'\\')
+        && (rest.is_empty() || rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
+}
+
 /// Sorts a request by the pack's table: the first row whose host, method and path match.
 // CHOICE[C73]: D10 is pack data; placing the value and stripping the answer stay the broker's; an unlisted shape passes as the page says.
 pub fn classify(table: &RequestTable, request: &OutsideRequest) -> Classified {
@@ -200,6 +212,9 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
     if !binding.destination.admits(&ask.request.host) {
         return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", ask.request.host)));
     }
+    if !plain_path(&ask.request.path) {
+        return Err(Refusal::new(words::PATH_NOT_PLAIN, "the request's path is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it"));
+    }
     let class = classify(table, &ask.request);
     // TRIAL[secret-6]: a use is paid when the owner marked the value paid, or when the pack's table sorts the request as "pay".
     let paid = record.paid || class == Classified::Listed(RequestClass::Pay);
@@ -265,7 +280,11 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
     }
     must_be_kept(record)?;
-    let value = open_version(keystore, record, admitted.version)?;
+    let mut value = open_version(keystore, record, admitted.version)?;
+    if !watchable(&value) {
+        wipe_vec(&mut value);
+        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the value is too short, holds `%` or the redaction mark, or is not visible ASCII: its stripping from an answer could not be sure, so it is not placed"));
+    }
     let (header_name, header_value) = match &record.placement {
         Placement::BearerHeader => {
             // Sized once: a buffer that grows leaves an unwiped copy behind.
@@ -280,29 +299,109 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
     Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value })
 }
 
+/// The host's door to the outside world: it sends one placed request and gives back the answer's
+/// bytes. The core holds no network (the move's rule: no network below the host); the host fills
+/// this port, and only [`use_through`] hands it a placed request.
+///
+/// The port's contract, from the old broker (`send.rs`): verified TLS to the request's host only,
+/// no redirect, no retry, no proxy, no decoding of the answer (an answer under a content coding is
+/// refused, not stripped), so the answer stripped here is the answer the caller reads.
+pub trait OutsideSend {
+    fn send(&mut self, request: &PlacedRequest) -> Result<Vec<u8>, Refusal>;
+}
+
+/// One use, from the admission to the answer the caller may see: the value is placed, the host's
+/// port sends the request, and every form of the placed value is stripped from the answer AND
+/// from a refusal of the port, then every value this keystore knows (each version of each kept
+/// value, so also one rotated away) is masked by its handle (SC12). Nothing of the value goes back.
+// PORTED FROM crates/oneiron-broker/src/ (the rule: the broker places the key on the request,
+// sends it itself and gives back a stripped answer; the outside request is a port the host fills).
+pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, port: &mut dyn OutsideSend) -> Result<Vec<u8>, Refusal> {
+    let placed = place(keystore, record, admitted)?;
+    let released = |bytes: &[u8]| {
+        let stripped = placed.strip_answer(bytes);
+        match String::from_utf8(stripped) {
+            Ok(text) => keystore.mask_known_values(&text).into_bytes(),
+            Err(not_text) => not_text.into_bytes(),
+        }
+    };
+    match port.send(&placed) {
+        Ok(mut answer) => {
+            let out = released(&answer);
+            wipe_vec(&mut answer);
+            Ok(out)
+        }
+        Err(refused) => Err(Refusal::new(refused.word, String::from_utf8_lossy(&released(refused.why.as_bytes())).into_owned())),
+    }
+}
+
 /// The replacement for a stripped value.
 pub const STRIPPED: &[u8] = b"[redacted]";
 
+/// The fewest bytes a value the broker places may have: a shorter one is found by chance in answers.
+pub const MIN_PLACED_LEN: usize = 8;
+
+/// True when every form of `value` can be found again in an answer, so a placed value can be stripped.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (the watchable rule): a key outside the URL-byte alphabet, holding `%`, shorter than 8 or holding the redaction mark is refused, never injected.
+fn watchable(value: &[u8]) -> bool {
+    value.len() >= MIN_PLACED_LEN && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%') && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
+}
+
 /// Removes every form of `value` from `answer`: the raw bytes (so also `Bearer <value>`), its JSON
-/// escapes, its base64 (standard and URL-safe, with and without padding) and its percent-encoded
-/// forms (ARCH-0069 `#model-adapter-strip-forms`). Each becomes [`STRIPPED`]. Decodings nested
-/// inside one another are not followed in the trial.
+/// escapes, its base64 (standard and URL-safe, with and without padding, at any byte offset of a
+/// longer stream, wrapped over lines) and its percent-encoded forms (ARCH-0069
+/// `#model-adapter-strip-forms`), also under nested escapes ([`NESTED_DEPTH`]). Each becomes [`STRIPPED`].
 pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     if value.is_empty() {
         return answer.to_vec();
     }
-    let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
-    for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
-        forms.push(base64(value, alphabet, pad));
+    let (mut b64, mut forms) = forms_of(value);
+    let unwrapped = strip_wrapped(answer, &b64);
+    let answer = unwrapped.as_deref().unwrap_or(answer);
+    let undecoded = strip_nested(answer, value);
+    let answer = undecoded.as_deref().unwrap_or(answer);
+    let (out, _) = strip_forms_before(answer, &forms, answer.len());
+    for f in forms.iter_mut().chain(b64.iter_mut()) {
+        wipe_vec(f);
     }
+    out
+}
+
+/// The forms of `value` one match finds: its base64 forms apart (the wrapped pass reads them), and
+/// every form, longest first.
+fn forms_of(value: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut b64 = Vec::new();
+    for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
+        b64.push(base64(value, alphabet, pad));
+    }
+    // PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 6103, the offset cores): inside a longer base64 stream the value
+    // starts at any byte offset; the characters that encode only its bytes are the same whatever stands around it.
+    for alphabet in [B64_STANDARD, B64_URL] {
+        for skip in 0..3 {
+            let whole = (value.len().saturating_sub(skip) / 3) * 3;
+            if whole >= 6 {
+                b64.push(base64(&value[skip..skip + whole], alphabet, false));
+            }
+        }
+    }
+    b64.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    b64.dedup();
+    let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
+    forms.extend(b64.iter().cloned());
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
     forms.push(percent_encoded(value, b"0123456789abcdef"));
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
+    (b64, forms)
+}
+
+/// Replaces each form that STARTS before `limit`, longest first; gives the bytes out and where it
+/// stopped (at `limit` or past it, at the end of a form that started before it).
+fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(answer.len());
     let mut i = 0;
-    'next: while i < answer.len() {
-        for f in &forms {
+    'next: while i < limit {
+        for f in forms {
             if answer[i..].starts_with(f) {
                 out.extend_from_slice(STRIPPED);
                 i += f.len();
@@ -312,8 +411,217 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
         out.push(answer[i]);
         i += 1;
     }
-    for f in &mut forms {
+    (out, i)
+}
+
+/// A reply that arrives in parts (a stream, a media body), stripped as its parts pass: every form
+/// of the placed value is replaced, also one that an edge between two parts cuts, since fewer bytes
+/// than the longest form are held back. The plain forms and the offset cores are read; a stream is
+/// never cut for holding the value (SC5).
+// PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
+pub struct StreamStrip {
+    forms: Vec<Vec<u8>>,
+    held: Vec<u8>,
+    keep: usize,
+}
+
+impl fmt::Debug for StreamStrip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StreamStrip({} bytes held)", self.held.len())
+    }
+}
+
+impl StreamStrip {
+    /// A strip for the answer of one placed request.
+    pub fn of(placed: &PlacedRequest) -> StreamStrip {
+        let (mut b64, forms) = forms_of(&placed.value);
+        for f in &mut b64 {
+            wipe_vec(f);
+        }
+        let keep = forms.iter().map(Vec::len).max().unwrap_or(1) - 1;
+        StreamStrip { forms, held: Vec::new(), keep }
+    }
+    /// Takes the next part; gives back the bytes that may be released now.
+    pub fn feed(&mut self, part: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(part);
+        if self.held.len() <= self.keep {
+            return Vec::new();
+        }
+        let (out, stopped) = strip_forms_before(&self.held, &self.forms, self.held.len() - self.keep);
+        let mut rest = self.held.split_off(stopped);
+        std::mem::swap(&mut self.held, &mut rest);
+        wipe_vec(&mut rest);
+        out
+    }
+    /// The end of the stream: the bytes held back, stripped.
+    pub fn finish(mut self) -> Vec<u8> {
+        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len());
+        wipe_vec(&mut self.held);
+        out
+    }
+}
+
+impl Drop for StreamStrip {
+    fn drop(&mut self) {
+        wipe_vec(&mut self.held);
+        for f in &mut self.forms {
+            wipe_vec(f);
+        }
+    }
+}
+
+/// Strips each base64 form of the value that whitespace cuts (a wrapped line of MIME or PEM), from
+/// the first of its characters through the last. `None` when there is none.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 8560, 11564: base64 matched wrapped across whitespace).
+fn strip_wrapped(answer: &[u8], b64: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let blank = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    if !answer.iter().any(|&b| blank(b)) {
+        return None;
+    }
+    let (mut compact, mut at) = (Vec::with_capacity(answer.len()), Vec::with_capacity(answer.len()));
+    for (i, &b) in answer.iter().enumerate().filter(|(_, b)| !blank(**b)) {
+        compact.push(b);
+        at.push(i);
+    }
+    let mut spans = Vec::new();
+    let mut i = 0;
+    'next: while i < compact.len() {
+        for f in b64 {
+            if compact[i..].starts_with(f) {
+                let (start, end) = (at[i], at[i + f.len() - 1] + 1);
+                if answer[start..end].iter().any(|&b| blank(b)) {
+                    spans.push((start, end));
+                }
+                i += f.len();
+                continue 'next;
+            }
+        }
+        i += 1;
+    }
+    wipe_vec(&mut compact);
+    if spans.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(answer.len());
+    let mut last = 0;
+    for (start, end) in spans {
+        out.extend_from_slice(&answer[last..start]);
+        out.extend_from_slice(STRIPPED);
+        last = end;
+    }
+    out.extend_from_slice(&answer[last..]);
+    Some(out)
+}
+
+/// How many layers of percent and JSON escapes are decoded to find the value; a run still escaped
+/// past them is stripped whole (over-strip, never pass).
+pub const NESTED_DEPTH: usize = 3;
+
+/// Strips each run (a stretch between blanks, quotes and angle brackets) that holds the value under
+/// one or more layers of percent and JSON escapes, or is still escaped after [`NESTED_DEPTH`] layers.
+/// `None` when there is none.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 8560, 11564: runs decoded through JSON and percent up to depth 3 in any order; deeper runs redacted whole).
+fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+    let edge = |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>');
+    // One layer in the usual spelling is the plain forms' work: the run around it stays.
+    let mut plain = [percent_encoded(value, b"0123456789ABCDEF"), percent_encoded(value, b"0123456789abcdef"), json_escaped(value, true), json_escaped(value, false)];
+    let holds = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    let mut out: Option<Vec<u8>> = None;
+    let mut last = 0;
+    let mut i = 0;
+    while i < answer.len() {
+        if edge(answer[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < answer.len() && !edge(answer[i]) {
+            i += 1;
+        }
+        let run = &answer[start..i];
+        if !run.iter().any(|b| matches!(b, b'%' | b'\\')) {
+            continue;
+        }
+        let mut layer = run.to_vec();
+        let mut hit = false;
+        for depth in 0..=NESTED_DEPTH {
+            let next = percent_decoded(&json_unescaped(&layer));
+            let unchanged = next == layer;
+            wipe_vec(&mut layer);
+            layer = next;
+            if unchanged {
+                break;
+            }
+            let found = holds(&layer, value) && (depth > 0 || !plain.iter().any(|f| holds(run, f)));
+            if found || depth == NESTED_DEPTH {
+                hit = true;
+                break;
+            }
+        }
+        wipe_vec(&mut layer);
+        if hit {
+            let o = out.get_or_insert_with(|| Vec::with_capacity(answer.len()));
+            o.extend_from_slice(&answer[last..start]);
+            o.extend_from_slice(STRIPPED);
+            last = i;
+        }
+    }
+    for f in &mut plain {
         wipe_vec(f);
+    }
+    let mut o = out?;
+    o.extend_from_slice(&answer[last..]);
+    Some(o)
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).and_then(|d| u8::try_from(d).ok())
+}
+
+/// One layer of percent decoding; an escape that does not read stays as it is.
+fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// One layer of JSON string unescaping (`\"`, `\\`, `\/`, `\uXXXX` of one byte); an escape that does not
+/// read stays as it is.
+fn json_unescaped(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'"' | b'\\' | b'/' => {
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                b'u' if i + 6 <= bytes.len() => {
+                    let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| hex_digit(b).map(|d| n << 4 | u32::from(d)));
+                    if let Some(byte) = code.and_then(|c| u8::try_from(c).ok()) {
+                        out.push(byte);
+                        i += 6;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
     out
 }
@@ -393,6 +701,76 @@ mod tests {
         assert!(!exact.admits("eu.api.openai.com"));
         assert!(wide.admits("gmail.googleapis.com"));
         assert!(!wide.admits("evilgoogleapis.com"));
+    }
+
+    #[test]
+    fn the_value_under_nested_percent_and_json_escapes_is_stripped_and_a_deeper_run_goes_whole() {
+        let value = b"tok/en+value-1";
+        let once = percent_encoded(value, b"0123456789ABCDEF");
+        let twice = percent_encoded(&once, b"0123456789abcdef");
+        let json_in_percent = percent_encoded(&json_escaped(value, true), b"0123456789ABCDEF");
+        assert_eq!(strip_value(&[&b"next="[..], &once, b" done"].concat(), value), [&b"next="[..], STRIPPED, b" done"].concat(), "one layer: the plain form");
+        let every_byte: Vec<u8> = value.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
+        for hidden in [&twice, &json_in_percent, &every_byte] {
+            let answer = [&b"next="[..], hidden, b" done"].concat();
+            assert_eq!(strip_value(&answer, value), [STRIPPED, b" done"].concat(), "{}", String::from_utf8_lossy(hidden));
+        }
+        // Four layers: the run goes whole, whatever it holds.
+        let mut deep = b"x".to_vec();
+        for _ in 0..5 {
+            deep = percent_encoded(&[&b"%"[..], &deep].concat(), b"0123456789ABCDEF");
+        }
+        assert_eq!(strip_value(&[&deep[..], b" kept"].concat(), value), [STRIPPED, b" kept"].concat());
+        // Prose with an escape that does not hide the value is left alone.
+        assert_eq!(strip_value(b"50% off a%20b", value), b"50% off a%20b");
+    }
+
+    #[test]
+    fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
+        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len());
+        for size in [1, 3, 7, 40, 1000] {
+            let mut strip = StreamStrip::of(&placed);
+            let mut out = Vec::new();
+            for part in answer.chunks(size) {
+                out.extend(strip.feed(part));
+            }
+            out.extend(strip.finish());
+            assert_eq!(out, whole, "parts of {size}");
+        }
+        assert!(!whole.windows(value.len()).any(|w| w == value.as_slice()));
+    }
+
+    #[test]
+    fn the_base64_of_the_value_wrapped_over_lines_is_stripped() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01";
+        let encoded = base64(&[&b"head "[..], value, b" tail"].concat(), B64_STANDARD, true);
+        for width in [4, 16, 76] {
+            let wrapped: Vec<u8> = encoded.chunks(width).collect::<Vec<_>>().join(&b"\r\n"[..]);
+            let stripped = strip_value(&wrapped, value);
+            assert!(stripped.windows(STRIPPED.len()).any(|w| w == STRIPPED), "width {width}");
+            let rest: Vec<u8> = stripped.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+            let core = base64(&value[1..40], B64_STANDARD, false);
+            assert!(!rest.windows(core.len()).any(|w| w == core.as_slice()), "width {width}");
+        }
+        assert_eq!(strip_value(b"no value here\n", value), b"no value here\n");
+    }
+
+    #[test]
+    fn the_base64_of_the_value_at_any_offset_of_a_longer_stream_is_stripped() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01";
+        for (before, after) in [(&b""[..], &b"!"[..]), (b"x", b""), (b"xy", b"tail"), (b"xyz", b"q")] {
+            let stream = [before, &value[..], after].concat();
+            for alphabet in [B64_STANDARD, B64_URL] {
+                let encoded = base64(&stream, alphabet, true);
+                let stripped = strip_value(&encoded, value);
+                assert!(stripped.windows(STRIPPED.len()).any(|w| w == STRIPPED), "offset {}", before.len());
+                // At most the two edge characters on each side of the value's bytes remain of them.
+                assert!(stripped.len() <= encoded.len() - (value.len() * 4 / 3) + STRIPPED.len() + 8, "offset {}", before.len());
+            }
+        }
     }
 
     #[test]

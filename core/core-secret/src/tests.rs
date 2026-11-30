@@ -68,6 +68,14 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 mod second_pass;
 /// Card T27: the two phases of every move, called apart.
 mod two_phases;
+/// What the keystore's own file holds after an erase and after a dropped deposit.
+mod keystore_file;
+/// The second reader's lines on custody that need a test of their own.
+mod second_reading;
+/// The guards before a secret leaves, Secret's Settings.
+mod leaving_guards;
+/// The broker's outside request, a port the host fills.
+mod broker_port;
 
 // ---- the fixed surface --------------------------------------------------------------------
 
