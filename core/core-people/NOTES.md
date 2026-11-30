@@ -1,15 +1,91 @@
 # core-people: notes of the builder
 
-check 0.27 s | tests 1.16 s | 4,984 lines of Rust (3,180 of code, 1,804 of tests)
+check 0.30 s | tests 1.48 s | 5,506 lines of Rust (3,340 of code, 2,166 of tests)
 
 (`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## Core wave, run 3 (Tue 1 Dec 2026): the final card T24, and the second reader's findings
+
+Where this section and the one of run 2 below differ on the way back in, this one holds.
+
+**The way back in, as the final card T24 has it** (`acts.rs`, `keys.rs`, `signer.rs`):
+- The kinds "cancelled" and "landed" are gone. `people.way_back_cancel_requested` is a REQUEST, signed by any key of the person
+  or by their kit: it is kept on the hold (a set) and changes no standing, whenever it arrives. `people.way_back_ended` is the
+  ONE end of a hold, `cancelled` (naming a request that counted and that the end had seen) or `landed` (its stamp at or past the
+  end the hold names). Only the machine the hold names signs it (`Handed::signer_machine`), and only once; no key of a person
+  signs it. `ends(kind)` says neither kind is an end of standing.
+- A landing changes no key by itself. The settling machine writes the enrolment (`people.key_enrolled`, with the possession the
+  hold kept) and one `people.key_removed` for each key the hold names, as acts of their own; the fold counts them from that
+  machine for exactly what a landed hold names, and each removal is an end as card T2 has it. `keys::settle_hold` gives every
+  act of the end, for one commit.
+- No reader's clock: the end is judged by its own stamp against the end the hold names, and that end must be the hold's stamp
+  plus the wait handed in (`Handed::recovery_wait`, any length). With no wait handed in, no hold counts (run 2 took the
+  opener's end then).
+- A recovery root names both of its public keys or its act does not read; the move refuses a missing or repeated second key
+  (`people.recovery_root_one_key`). The box's key signs nothing but the opening of a hold, also as the inner signer of an
+  invitation's terms, and as a caller it is for use only; the kit as a caller presents both signatures (`Presented::Kit`).
+- A request and the end fold to the SAME part in every order (the request is always kept; "too late" is a value,
+  `HoldRecord::too_late`, and the word `people.cancel_too_late` at the move).
+
+**The second reader's findings on run 2 that name a file of this crate** (taken unless said):
+- TAKEN: a recovery root with its second key missing (`keys.rs`); the inviter's inner signature by the box's key (`invitee.rs`,
+  `co_signer`); a hosted key proves its person from the act that BOUND it, not from its enrolment (`whom.rs`,
+  `PeoplePart::spoke_at`); `standing_taken` names enrolled keys that are not bound (`standing_keys_of`); a hold with no wait
+  handed in; a hold with no settling machine; a landing judged against cancels by fold order (a landing no longer reads them);
+  the holder's accept of an invitation that asks for its invitee's proof (`invitation::accept` refuses it); the kit as a caller
+  (`proof.rs`); the baseline test of the landing now holds the signed bytes fixed and varies the reader's clock; the test of the
+  two arrival orders compares the whole part and the verdicts; the passkey reset is tested as one commit; one place for "had
+  this act seen that one" in this crate (`had_seen`).
+- NOT TAKEN, bytes written before a change of form (two findings: the payloads of a root and of a hold, the invitation's
+  row): no vault holds a row of the new form yet.
+- NOT TAKEN, needs another crate: the fold as a `FoldRule` over `ActParts` (the verified kit and machine facts must come
+  down as values); the admitting machine of an invitee's accept, proved in the log (`TRIAL[people-18]`); our host's identity
+  apart from the custody key, with a signed actor (`TRIAL[people-11]`); the predicate "had seen" once on Vault's `Ancestry`
+  for three notions; the name and default of the recovery wait kept once (a lower crate cannot read the Gate's tables: the
+  Gate should read `acts::RECOVERY_WAIT` and `RECOVERY_WAIT_DEFAULT_MS`).
+- NOT TAKEN, time: `person::erasure_reach` still scans a view (split the read from the pure calculation); the test of the first
+  person's row compares two batches, not stored bytes of two stores; the test named "lands in its own commit" proves the equal
+  stamps a commit needs, the one commit is the Gate's to prove.
+
+**The old-fix properties of brief 09** (PE1 to PE15 are the old engine's fixes; PE-1 to PE-13 with a hyphen are this crate's
+invariants):
+
+| old fix | held by | or why it fell away |
+|---|---|---|
+| PE1 | `pe_1_one_roster_for_humans_and_agents_one_record_per_person` | |
+| PE2 | `an_invitees_accept_is_refused_with_its_word`, `the_fold_judges_an_invitees_accept_from_the_log_alone`, `t23_an_accept_replayed_on_another_machine_admits_nobody`, `t23_a_holder_does_not_accept_an_invitation_that_asks_for_its_invitees_proof`, `t24_the_boxs_key_gives_no_inviters_yes_as_an_inner_signer` | |
+| PE3 | `the_list_of_invitations_shows_exactly_those_that_wait_and_have_not_run_out` | "at the offered roles" is Grant's rows |
+| PE4 | `pe_3_a_new_key_is_an_owners_only_when_something_already_theirs_vouches` | |
+| PE5 | `start_a_binds_the_first_person_to_the_owner_key_with_a_recovery_root`, `pe_13_a_key_our_host_holds_is_nobodys` | |
+| PE6 | `pe_12_a_second_member_with_a_key_acts_as_herself_on_our_host` (People's share: whom the signer proves) | the actor class before hooks is the Gate's |
+| PE7 | `pe_12_a_rented_nodes_sign_in_proves_nobody`, `pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches` | |
+| PE8 | `every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_key_elsewhere` (live standing and signer per kind) | the machine profile and the Grant are Machine's and Grant's |
+| PE9 | | fell away: the roster holds no peer identity and no lineage; a key is bound only by a signed act the vault folds (PE-3, PE-6) |
+| PE10 | | fell away: no generated actor has generations; one record per person (PE-1) |
+| PE11 | `va_4_the_way_back_in_never_falls_silently_to_a_weaker_proof` | a weaker proof is refused with its own word, not as a bad payload |
+| PE12 | | NOT held as a type: `Proved` has public fields and the Gate builds one by hand (people-40) |
+| PE13 | `the_first_persons_row_is_the_same_bytes_on_every_machine` | |
+| PE14 | | fell away: no verification is kept and used again; every proof is over a challenge the Gate spends once |
+| PE15 | `a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_removes_them` | |
+
+**Points of run 3** (`id | kind | weight | one line`):
+- people-41 | CONTRACT-GAP | heavy | The Gate's rooting hands ONE key of the recovery root. The one-key moves it calls (`keys::set_recovery_root`, `start::root_self_hosted`, `start::first_owner_key_hosted`) name a second key nobody holds, so such a root has NO kit and its one key only opens a hold (`TRIAL[join-T24-anchor]`); a vault rooted that way has no way back with no wait until its root is set again with both keys.
+- people-42 | CONTRACT-GAP | heavy | The Gate's `people.start_way_back` names no settling machine: `keys::start_way_back_by_sign_in` opens nothing (`people.hold_names_no_settler`), and `keys::land_way_back` gives the end alone (`TRIAL[join-T24-settles]`). Until the Gate calls `open_hold` and `settle_hold`, no way back by sign-in works through the Gate.
+- people-43 | ORDER | medium | The end "landed" counts whatever requests are among its ancestors: whether a request reached the settling machine before the end is that machine's word, as the card says of its stamps. `settle_hold` gives "cancelled" whenever a request is held, so an honest machine never lands over one it has.
+- people-44 | CROSS-NOTION | medium | A request signed by a key that the landing removes is judged, like every act, against the part as folded; that it gets the same verdict in both orders against that removal is the Gate's second pass of card T2 (`stood_for`), not this rule.
+- people-45 | TYPE-GAP | medium | The kit as an inner signer of an invitation's terms is refused with the box (one signature cannot show the kit); the kit invites with a key it enrols.
+- people-46 | TABLE-GAP | light | `WAY_BACK_LIFE` lost run 2's row from cancelled to landed: a hold has one end. A new recovery root in an old one's place still ends the old root's key and is no kind of `ends` (people-39 stays for that half; a landing's removals are ends now).
+- people-47 | SILENT | light | `Handed::signer_is_machine` and `Handed::now` are read by no rule of this crate; they stay while the Gate fills them.
+
+**Meter places** (named, not built): `acts::fold_act_at` (seconds per folded act, refusals by word); `keys::settle_hold` (holds ended, by cancelled and landed; seconds between a hold's end and its settling); `proof::prove` and `invitee::prove_invitee` (proofs made and refused, by kind); `whom::whom_signer_proves` (calls, answers "nobody"); `person::part_from_rows` (rows read at a start with no root); `invitation::waiting` (rows scanned).
 
 ## Core wave, run 2 (Tue 1 Dec 2026): cards T24, T23 and T2
 
 The design mend of 1 Dec 2026 decided the three heavy cards of this crate. What this run built, by card:
 
-- **T24, the vault keeps the recovery wait** (`acts.rs`, `keys.rs`, `signer.rs`). A recovery root names two public keys
+- **T24, the vault keeps the recovery wait** (`acts.rs`, `keys.rs`, `signer.rs`; run 3 replaced the cancel and the landing
+  described here, see above). A recovery root names two public keys
   (`RecoveryRootSet::anchor`): the authority key, which the recovery box also holds, and a second key made from the kit's seed
   alone. An act of the authority key with the second key's signature after its payload is the KIT's (`kit_message`,
   `kit_add_second`, `kit_second_verifies`): it signs as an owner key and lands at once. The authority key ALONE is the BOX's

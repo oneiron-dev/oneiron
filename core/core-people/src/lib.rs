@@ -27,6 +27,11 @@
 //! an invitee and the accept in one act ([`invitee`]); who must sign each kind, as data
 //! ([`signer`]); each key's start and end of standing ([`PeoplePart::key_standing_acts`],
 //! [`PeoplePart::stood_at`]).
+//!
+//! Added in the core wave: whom a signer proves, the one answer every notion reads ([`whom`]);
+//! the way back in as card T24 has it: the recovery box's key opens a hold, the machine at the
+//! vault's root settles it once ([`keys::open_hold`], [`keys::settle_hold`]); which standing each
+//! kind ends ([`acts::ends`]) and from which act a key spoke ([`PeoplePart::spoke_at`]).
 
 pub mod acts;
 pub mod invitation;
