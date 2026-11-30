@@ -291,6 +291,8 @@ pub(crate) mod testing {
             PlaceKind::Project,
             PlaceKind::Person,
         ]));
+        // Machine's keys: a machine's level is set through `setting.set` too.
+        d.keys.extend(core_machine::settings::setting_keys());
         d.keys.push(
             KeyDecl::new(KEY_LOCAL, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter)
                 .at(&[PlaceKind::Machine])

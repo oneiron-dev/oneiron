@@ -9,7 +9,7 @@
 //! part 5): `redeem` gives `machine.hold` and nothing else (MA-4, Machine's `PAIRING_GIVES`).
 
 use super::{act, args, draft, effects, needs_root, output, read, this_machine, write, words};
-use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
+use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
 use core_decls::grant::powers as grant_powers;
 use core_grant::Reach;
@@ -20,7 +20,7 @@ use core_pack_api::{ActContext, Undo};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Loss;
-use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
+use core_setting::SettingPlace;
 use core_rows::store::{Batch, View};
 use core_vault::checkpoint::{PairingPin, QuorumPolicy};
 use serde::{Deserialize, Serialize};
@@ -195,20 +195,18 @@ fn pick_home(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
 /// and the level is Setting's row.
 fn set_residence(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ResidenceArgs = args(&SET_RESIDENCE, input)?;
-    core_machine::residence_within_grant(a.level, &facts.folded.grant, &a.machine, cx.at)?;
-    let place = SettingPlace::Machine(a.machine.0);
-    if !facts.folded.rooted {
-        let batch = core_setting::set(view, &facts.tables.keys, &core_machine::KEY_RESIDENCE, place, a.level.value())?;
+    let f = facts.folded;
+    if !f.rooted {
+        core_machine::residence_within_grant(a.level, &f.grant, &a.machine, cx.at)?;
+        core_machine::home_keeps_everything(&f.machine, &a.machine, a.level)?;
+        let batch = core_setting::set(view, &facts.tables.keys, &core_machine::KEY_RESIDENCE, SettingPlace::Machine(a.machine.0), a.level.value())?;
         return Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() });
     }
-    if !facts.folded.machine.is_in(&a.machine) {
-        return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
-    }
+    // Machine's one draft of a level: the machine is in, the level is within its Grant, and the picked home keeps
+    // everything (RP-8). It is Setting's act on the machine's slot, seeing the slot's heads.
     // TRIAL[gate-jb-1]: the Owner sets ANOTHER machine's slot here; part A's `setting.set` refuses that (`core_body/setting.rs` `slot_fits`: `SettingPlace::Machine(id) => *id == facts.machine`), Setting's fold (`core_setting::slot::fold_act`) has no rule on whose slot, so Machine's verb is the one door to a machine's level.
-    let seen = facts.folded.setting.heads(&SlotId { key: core_machine::KEY_RESIDENCE, place });
-    let write = SlotWrite::set(core_machine::KEY_RESIDENCE, place, &a.level.value(), seen);
-    let act = ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() };
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act] })
+    let d = core_machine::residence_draft(&f.machine, &f.setting, &f.grant, a.machine, a.level, cx.at)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
 fn name_agent(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -256,23 +254,16 @@ mod tests {
         m
     }
 
-    #[test]
-    fn removing_a_machine_drafts_its_removal_and_the_take_backs_of_its_grants() {
-        let mut bed = Bed::with_owner("ann");
-        bed.folded.rooted = true;
-        let mut ks = core_secret::Keystore::in_memory();
-        let m = machine_in(&mut bed, &mut ks);
-        // The machine holds one Grant: given by hand to the part, as the fold would have.
-        let give = core_machine::pairing::pairing_give(m, Reach::Vault, None);
-        let payload = core_grant::fold::payload(&give);
-        let mut part = bed.folded.grant.clone();
+    /// The machine's pairing Grant on the whole vault: given by hand to the part, as the fold would have.
+    fn pairing_grant(bed: &mut Bed, m: MachineId, act: &str) {
+        let payload = core_grant::fold::payload(&core_machine::pairing::pairing_give(m, Reach::Vault, None));
         let (next, _) = core_grant::rows::apply_on_one_machine(
             &bed.store.snapshot(),
-            &part,
+            &bed.folded.grant,
             Some(person("ann")),
             &core_grant::act_kinds::GIVE,
             &payload,
-            id("give"),
+            id(act),
             core_rows::scope::Moment(5),
             &bed.folded.people,
             &core_grant::default_role_table(),
@@ -280,8 +271,16 @@ mod tests {
             &super::super::vault_place(),
         )
         .expect("the pairing Grant");
-        part = next;
-        bed.folded.grant = part;
+        bed.folded.grant = next;
+    }
+
+    #[test]
+    fn removing_a_machine_drafts_its_removal_and_the_take_backs_of_its_grants() {
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        pairing_grant(&mut bed, m, "give");
         assert_eq!(bed.folded.grant.standing_of(&Holder::machine(m.0)).len(), 1);
 
         let a = bed.run(&verb("machine.remove"), person("ann"), "rm", &MachineArgs { machine: m }).expect("the removal");
@@ -312,6 +311,25 @@ mod tests {
         let m = machine_in(&mut bed, &mut ks);
         let r = bed.run(&verb("machine.set_residence"), person("ann"), "res", &ResidenceArgs { machine: m, level: ResidenceLevel::FullCopy });
         assert!(r.is_err(), "a machine with no Grant holds nothing");
+    }
+
+    /// RP-8 (the second reader's finding on this verb): the picked home keeps everything. The verb
+    /// goes through Machine's guard with a root (Machine's own draft) and without one.
+    #[test]
+    fn the_level_of_the_picked_home_is_not_lowered_by_the_verb() {
+        let mut bed = Bed::with_owner("ann");
+        let mut ks = core_secret::Keystore::in_memory();
+        let m = machine_in(&mut bed, &mut ks);
+        pairing_grant(&mut bed, m, "give");
+        bed.folded.machine.set_home(m);
+        let lower = ResidenceArgs { machine: m, level: ResidenceLevel::Thin };
+        assert_eq!(word(bed.run(&verb("machine.set_residence"), person("ann"), "lower", &lower)), core_machine::words::HOME_KEEPS_EVERYTHING);
+        bed.folded.rooted = true;
+        assert_eq!(word(bed.run(&verb("machine.set_residence"), person("ann"), "lower", &lower)), core_machine::words::HOME_KEEPS_EVERYTHING);
+        let other = machine_in(&mut bed, &mut ks);
+        pairing_grant(&mut bed, other, "give other");
+        let a = bed.run(&verb("machine.set_residence"), person("ann"), "other", &ResidenceArgs { machine: other, level: ResidenceLevel::Thin }).expect("another machine's level moves");
+        assert_eq!(a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_setting::ACT_SET]);
     }
 
     #[test]
