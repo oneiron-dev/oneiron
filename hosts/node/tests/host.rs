@@ -178,6 +178,30 @@ fn a_call_is_carried_in_and_the_gates_refusal_is_carried_out() {
     assert_eq!(host.gate().seq(), seq, "a refusal before anyone is proved writes nothing");
 }
 
+/// The door of `call` with no key: in a vault started with no root, on its one machine, the host presents its one
+/// owner itself, the call is carried in and the answer is carried out.
+#[test]
+fn the_one_owner_of_a_vault_with_no_root_is_answered_without_a_key() {
+    let m = Machine::new();
+    let mut host = Host::open(Opening { start: Start::NoRootYet, ..m.opening() }).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"));
+    assert!(!host.gate().open_report().expect("the report of the open").rooted);
+    let call = CallReq {
+        call: CallId::of(&[b"the one owner's call"]),
+        verb: Name::new("people.read"),
+        input: frame(Vec::new()),
+        presented: Presented::OneMachine,
+        for_whom: None,
+        place: core_vault::log::log_place(),
+    };
+    match host.call(call) {
+        CallAnswer::Done { output, .. } => {
+            let people: Vec<(PersonId, PersonKind)> = postcard::from_bytes(&output).expect("who is in the vault");
+            assert_eq!(people.len(), 1, "the first person");
+        }
+        other => panic!("the one owner reads who is in the vault: {other:?}"),
+    }
+}
+
 /// The door of `receive`: what the path holds for this machine is handed to the Gate once, with its sender, and the
 /// Gate's own judgement comes back (bytes that are no unit are refused with Replica's word and write nothing).
 #[test]

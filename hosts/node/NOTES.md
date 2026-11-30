@@ -1,7 +1,7 @@
 # host-node: notes of the first run of the base host (builder b26-host-1, core wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p host-node` after a warm one-line edit **0.17 s** | `cargo test -p host-node` **1.74 s** | **570** lines of Rust (314 without tests).
-Measured with `tools/crate_seconds.sh host-node` (JOBS=4, on the shared build machine, other builders building beside it); the same edit costs `cargo check --workspace` 0.26 s.
+Three numbers: `cargo check -p host-node` after a warm one-line edit **0.20 s** | `cargo test -p host-node` **2.07 s** | **594** lines of Rust (314 without tests).
+Measured with `tools/crate_seconds.sh host-node` (JOBS=4, on the shared build machine, other builders building beside it); the same edit costs `cargo check --workspace` 0.32 s.
 
 What this crate is: the one program that carries calls to the Gate (the design, chapter 2, "Ports the core declares and works
 without", and chapter 16). A library and one small program. `Host::open` opens a vault in a folder on disk through the Gate's
@@ -27,12 +27,14 @@ open beside the ports, and the host owns the stopwatch because nothing below it 
 - `SharedPath::send` and `SharedPath::take`: units and bytes sent and taken per peer, sends refused;
 - `OsRandom::draw` and `SystemClock::now`: draws and readings (counts only).
 
-Tests (seven, `tests/host.rs`, all through the real Gate on a vault in a temporary folder):
+Tests (eight, `tests/host.rs`, all through the real Gate on a vault in a temporary folder):
 - `a_vault_is_made_closed_opened_again_and_answers_the_same`: the promise that a vault outlives its host's close;
 - `a_tick_with_nothing_due_changes_nothing`: the promise that a quiet tick writes nothing;
 - `a_second_process_cannot_open_the_same_folder_as_a_writer`: never two writers on one data folder, with the host's own
   program as the second process and three keystores (one of its own, the same one, a copy of the same one's files);
 - `a_call_is_carried_in_and_the_gates_refusal_is_carried_out`: the door of `call` for a caller that signs the host's challenge;
+- `the_one_owner_of_a_vault_with_no_root_is_answered_without_a_key`: the door of `call` with no key, in a vault started
+  with no root;
 - `what_arrives_from_another_machine_is_handed_to_receive`: the door of `receive`, with bytes the Gate refuses;
 - `a_machine_that_joins_takes_the_vault_in_through_the_path_and_receive`: the same door with a second host: paired through
   `call` and `answer_pairing`, then `send_to` and `receive` both ways over the driver in memory until a round takes nothing in;
