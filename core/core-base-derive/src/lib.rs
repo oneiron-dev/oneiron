@@ -13,6 +13,8 @@ mod words;
 /// inherent `const fn as_str(self)` at the enum's visibility. The enum states the Register's name
 /// in `#[register("lower.dotted")]`; each row's name is the one serde writes. The examples, and
 /// the six cases it refuses at compile time, are on `core_base::register::Words`.
+// CHOICE[derive-examples-on-the-trait]: the old derive crate ran its examples against the trait's
+// crate through a dev-dependency. Here they are on the trait, so this crate names nothing above it.
 #[proc_macro_derive(Words, attributes(register))]
 pub fn derive_words(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

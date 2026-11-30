@@ -114,6 +114,8 @@
 ///     Second,
 /// }
 /// ```
+// CHOICE[words-name]: the old trait was named `Register`. The trial's `Register<T>` (a seam) keeps
+// that name, so the trait and its derive take ARCH-0094's word for this kind of Register: words.
 pub trait Words: Copy + Eq + 'static {
     /// The Register's own name: lower case, dotted (`gate.outcome`). No two Registers share one.
     const NAME: &'static str;
