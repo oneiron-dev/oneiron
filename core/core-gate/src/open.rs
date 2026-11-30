@@ -531,6 +531,12 @@ impl Gate {
     /// the log in only after it) and the Gate's local row with this machine's id and the pin itself.
     /// The answer goes back to the machine that showed the link, which redeems it.
     pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin, times: Times) -> Result<PairingAnswer, Refusal> {
+        self.answer_pairing_as(offer, core_machine::DeviceClass::Computer, times)
+    }
+
+    /// [`Gate::answer_pairing`] for a host that says what device it runs on (a phone is no full copy's home): the
+    /// class is inside the statement this machine signs, so the machine that redeems the answer reads it proved.
+    pub fn answer_pairing_as(&mut self, offer: &ChallengeBoundPin, device: core_machine::DeviceClass, times: Times) -> Result<PairingAnswer, Refusal> {
         let view = self.store.snapshot();
         let local = read_local(&view);
         let joining = local.as_ref().is_none_or(|l| l.made_with == MadeWith::Joining);
@@ -545,7 +551,7 @@ impl Gate {
             self.keystore.save()?;
         }
         let public = self.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept"))?;
-        let answer = core_machine::pairing::answer_pin(&self.keystore, &key, offer)
+        let answer = core_machine::pairing::answer_pin_as(&self.keystore, &key, offer, device)
             .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the pairing's answer"))?;
         let machine = MachineId::of_key(&public);
         let storage = self.copy.storage;

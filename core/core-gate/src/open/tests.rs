@@ -627,6 +627,10 @@ fn a_joining_copy_answers_a_pairing_with_its_own_key_and_a_vault_of_its_own_answ
     // Answered again (the first answer lost on its way): the same key, the same machine.
     let again = b.answer_pairing(&offer, at(1_003)).expect("answered again");
     assert_eq!(again.key, answer.key);
+    // A host that runs on a phone says so, and the class is in the answer this machine signs, under the same key.
+    let phone = b.answer_pairing_as(&offer, core_machine::DeviceClass::Phone, at(1_003)).expect("answered as a phone");
+    assert_eq!((answer.device, phone.device, phone.key), (core_machine::DeviceClass::Computer, core_machine::DeviceClass::Phone, answer.key));
+    assert_ne!(phone.possession, answer.possession, "the class is inside the signed statement");
     // A vault of its own answers no pairing.
     assert_eq!(refused(a.answer_pairing(&offer, at(1_004))).word, words::NOT_A_JOINING_COPY);
     assert_eq!(refused(open(Start::NoRootYet).answer_pairing(&offer, at(1_004))).word, words::NOT_A_JOINING_COPY);
