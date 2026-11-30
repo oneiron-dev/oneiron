@@ -18,19 +18,29 @@
 //! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
 //! - the stricter of two, once, for Setting and Grant ([`stricter`]);
+//! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
+//!   rule NI-1 ([`reader`]);
+//! - the one comparison of places along a project's ancestry, card T6 ([`ancestry`]);
+//! - what a turn may draw on by who is present, the Owner or not ([`disclosure`]);
 //! - the sensitivity bands a [`Sight::floor`] is compared with ([`level`]).
 //!
 //! Scope reads no clock and starts nothing; moments are handed in.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
+pub mod ancestry;
 pub mod audience;
 pub mod contact;
+pub mod disclosure;
 pub mod log;
+pub mod reader;
 pub mod roles;
 pub mod room;
 pub mod route;
 pub mod stricter;
 pub mod thread;
+
+#[cfg(test)]
+mod test_values;
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -93,11 +103,13 @@ impl ParentChain {
     pub fn alone(place: Place) -> ParentChain {
         ParentChain { ancestors: vec![(0, place)] }
     }
-    /// The places from the nearest to the farthest (stable for equal distance).
+    /// The places from the nearest to the farthest, each once at its shortest distance; equal
+    /// distances are ordered by place, so every machine gives the same order.
     pub fn nearest_first(&self) -> Vec<Place> {
         let mut v = self.ancestors.clone();
-        v.sort_by_key(|(d, _)| *d);
-        v.into_iter().map(|(_, p)| p).collect()
+        v.sort();
+        let mut seen = std::collections::BTreeSet::new();
+        v.into_iter().filter(|(_, p)| seen.insert(*p)).map(|(_, p)| p).collect()
     }
 }
 
@@ -118,6 +130,15 @@ pub enum ActorKind {
 pub struct Actor {
     pub who: Id,
     pub kind: ActorKind,
+}
+
+/// A mover's standing in the vault, as the Gate proved it (Grant and People sit above Scope, so
+/// their answer is handed in as a value).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultStanding {
+    Owner,
+    Admin,
+    Other,
 }
 
 /// Step 3's invariants of Scope (part 1.1).
@@ -160,6 +181,10 @@ pub mod words {
     pub const ROUTE_LEVEL: Name = Name::new("scope.route.level");
     pub const NOT_THE_OWNER: Name = Name::new("scope.not_the_owner");
     pub const NOT_NARROWER: Name = Name::new("scope.not_narrower");
+    /// Someone who is not in a private thread and is no Owner gives "from now" only.
+    pub const FULL_HISTORY_FROM_OUTSIDE: Name = Name::new("scope.full_history_from_outside");
+    /// The person named was erased from the vault and is added to no roster again.
+    pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
 }
 
 /// Every word of [`words`].
@@ -185,6 +210,8 @@ pub fn words() -> Vec<Name> {
         ROUTE_LEVEL,
         NOT_THE_OWNER,
         NOT_NARROWER,
+        FULL_HISTORY_FROM_OUTSIDE,
+        PERSON_ERASED,
     ]
 }
 
@@ -378,6 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round() {
+        let base = a_room();
+        // Machine X: bob is erased from the vault. Machine Y, not knowing of it: bob leaves and ann adds him again.
+        let x = base.erase(id("bob"), id("ann"), Moment(10)).roster;
+        let y = base.leave(&human("bob"), Moment(9)).unwrap().roster;
+        let y = y.add(&human("ann"), id("bob"), History::FromNow, None, Moment(11)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the merge is the same both ways round");
+        assert_eq!(xy.state_of(&id("bob")), RoomState::NotIn);
+        assert!(xy.sights_of(&id("bob")).is_empty() && xy.roster().member(&id("bob")).is_none(), "no membership and no window of the past");
+        assert_eq!(xy.add(&human("ann"), id("bob"), History::Full, None, Moment(20)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(xy.state_of(&id("ann")), RoomState::In, "nobody else is touched");
+        assert_eq!(RoomRoster::from_bytes(&xy.to_bytes()).unwrap(), xy, "the line is kept in the room's own row");
+        // The same in a private thread.
+        let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
+        let late = t.add(&human("ann"), id("bob"), History::Full, Moment(2)).unwrap().roster;
+        let t = t.erase(id("bob"), id("ann"), Moment(3)).roster.merge(&late).unwrap();
+        assert!(t.sights_of(&id("bob")).is_empty());
+        assert_eq!(t.add(&human("ann"), id("bob"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
+    }
+
+    #[test]
     fn a_sub_project_is_not_inside_its_parent_by_place() {
         // The project axis is one id or the whole: a place cannot say that one project sits under
         // another, so narrowing along parents needs the ParentChain, never `is_inside`.
@@ -387,7 +437,7 @@ mod tests {
         assert_eq!(sub.relation(&parent), Relation::Apart);
         let reader = ScopeValue { reader: id("r"), at: Moment(1), sights: vec![Sight { place: parent, window: Window::ALWAYS, floor: 3 }] };
         assert!(!reader.admits(&sub, Moment(0), 0), "a sight at the parent shows nothing of the sub-project");
-        // TRIAL[scope-10]: ParentChain fits a graph as a set of ancestors, but says no distance for one reached by two paths and orders equal distances by insertion.
+        // Along the chain of the sub-project the comparison is `ancestry::relation_along` (card T6).
         let chain = ParentChain { ancestors: vec![(0, sub), (1, parent)] };
         assert_eq!(chain.nearest_first(), vec![sub, parent]);
     }

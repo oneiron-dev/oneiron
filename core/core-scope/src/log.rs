@@ -41,6 +41,9 @@ pub enum ChangeWhat {
     SetRole { who: Id, role: Name },
     Leave { who: Id },
     Remove { who: Id },
+    /// The person was erased from the vault (SC5). It wins over every add of that person, known to
+    /// it or not, before it or after: the fold then says nothing of them, on every machine.
+    Erase { who: Id },
 }
 
 impl ChangeWhat {
@@ -49,7 +52,8 @@ impl ChangeWhat {
             ChangeWhat::Add { who, .. }
             | ChangeWhat::SetRole { who, .. }
             | ChangeWhat::Leave { who }
-            | ChangeWhat::Remove { who } => *who,
+            | ChangeWhat::Remove { who }
+            | ChangeWhat::Erase { who } => *who,
         }
     }
     fn is_end(&self) -> bool {
@@ -215,7 +219,12 @@ impl ChangeLog {
         done
     }
 
-    /// The fold of the log: every person it names. `stricter_role` decides between two roles set
+    /// True when a line says `who` was erased from the vault.
+    pub fn is_erased(&self, who: &Id) -> bool {
+        self.lines.values().any(|c| matches!(&c.what, ChangeWhat::Erase { who: erased } if erased == who))
+    }
+
+    /// The fold of the log: every person it names and no line erased. `stricter_role` decides between two roles set
     /// at once on two machines (a room passes its roles' order; a thread has no roles).
     pub fn fold(&self, stricter_role: &dyn Fn(&Name, &Name) -> Name) -> BTreeMap<Id, MemberFold> {
         let anc = self.ancestors();
@@ -226,6 +235,9 @@ impl ChangeLog {
         }
         let mut out = BTreeMap::new();
         for (who, lines) in by_person {
+            if lines.iter().any(|c| matches!(c.what, ChangeWhat::Erase { .. })) {
+                continue;
+            }
             let ends: Vec<&Change> = lines.iter().copied().filter(|c| c.what.is_end()).collect();
             let mut counted: Vec<(&Change, Window)> = Vec::new();
             for a in lines.iter().copied() {

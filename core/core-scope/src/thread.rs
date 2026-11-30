@@ -7,7 +7,7 @@
 
 use crate::log::{ChangeLog, ChangeWhat, History, MemberFold};
 use crate::room::Changed;
-use crate::{Actor, Member, Moment, Place, Roster, Sight, decode, encode, level, words};
+use crate::{Actor, Member, Moment, Place, Roster, Sight, VaultStanding, decode, encode, level, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,17 @@ pub static THREAD_LIFE: Life<ThreadState, ThreadMove> = Life {
         Row { from: ThreadState::In, by: ThreadMove::Leave, to: ThreadState::Out, keeps: &["SP-3", "SP-4"] },
     ],
 };
+
+/// The five facts of a private thread that the vault's Owner and Admins see from outside it: its
+/// id, who started it, when, when its audience last changed, and how many are in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadFacts {
+    pub thread: Id,
+    pub starter: Id,
+    pub started: Moment,
+    pub changed: Moment,
+    pub members: usize,
+}
 
 /// The stored audience of one private thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +107,7 @@ impl PrivateThread {
         }
     }
 
-    // TRIAL[scope-4]: step 3 lets only the thread's starter add and remove; the accepted page says "Anyone in the thread, and the vault's owner or admin" may. Built as step 3.
+    // TRIAL[join-scope-4]: the starter-only rule of step 3, kept under the old signatures of `add` and `remove` until the Gate's body hands in the mover's standing; the design's rule is `add_by` and `remove_by`.
     fn require_starter(&self, actor: &Actor) -> Result<(), Refusal> {
         if actor.who != self.starter {
             return Err(Refusal::new(words::NOT_THE_STARTER, format!("only the starter of the thread {} adds and removes", self.thread)));
@@ -104,24 +115,82 @@ impl PrivateThread {
         Ok(())
     }
 
-    /// Adds `who`, by the thread's starter, at any time, with the history the starter picks.
-    pub fn add(&self, actor: &Actor, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        self.require_starter(actor)?;
-        THREAD_LIFE.go(self.state_of(&who), ThreadMove::Add, ThreadState::In)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: None }))
+    /// Who may add and remove (design, "Private threads and who sees them"): anyone in the thread,
+    /// and the vault's Owner or an Admin. Gives whether the mover is in the thread.
+    fn require_may_change(&self, actor: &Actor, standing: VaultStanding) -> Result<bool, Refusal> {
+        let is_in = self.state_of(&actor.who) == ThreadState::In;
+        if !is_in && standing == VaultStanding::Other {
+            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the thread {} and is no Owner or Admin of the vault", actor.who, self.thread)));
+        }
+        Ok(is_in)
     }
 
-    /// Removes `who`, by the starter: access ends from that moment (SP-3).
+    /// Adds `who`, at any time, with the history the adder picks. An Admin who is not in the thread
+    /// gives "from now" only: what they may not read themselves they cannot hand on, to anyone or
+    /// to themselves. The Owner gives either.
+    pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        let is_in = self.require_may_change(actor, standing)?;
+        if !is_in && standing != VaultStanding::Owner && history == History::Full {
+            return Err(Refusal::new(words::FULL_HISTORY_FROM_OUTSIDE, format!("{} is not in the thread {} and gives no history of it", actor.who, self.thread)));
+        }
+        self.added(actor.who, who, history, at)
+    }
+
+    /// Removes `who`: access ends from that moment (SP-3).
+    pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        self.require_may_change(actor, standing)?;
+        self.removed(actor.who, who, at)
+    }
+
+    /// Adds `who`, by the thread's starter (the old signature; see [`Self::add_by`]).
+    pub fn add(&self, actor: &Actor, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        self.require_starter(actor)?;
+        self.added(actor.who, who, history, at)
+    }
+
+    /// Removes `who`, by the starter (the old signature; see [`Self::remove_by`]).
     pub fn remove(&self, actor: &Actor, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         self.require_starter(actor)?;
+        self.removed(actor.who, who, at)
+    }
+
+    fn added(&self, by: Id, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        crate::room::refuse_erased(&self.log, &who)?;
+        THREAD_LIFE.go(self.state_of(&who), ThreadMove::Add, ThreadState::In)?;
+        Ok(self.with(at, by, ChangeWhat::Add { who, history, role: None }))
+    }
+
+    fn removed(&self, by: Id, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(self.state_of(&who), ThreadMove::Remove, ThreadState::Out)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Remove { who }))
+        Ok(self.with(at, by, ChangeWhat::Remove { who }))
+    }
+
+    /// What the vault's Owner and Admins see of a private thread: that it exists, and five facts
+    /// about it, never its talk (design chapter 6, "The releases: a closed list"). `None` for
+    /// anyone else: a member reads the roster, and to everyone else the thread is absent.
+    pub fn facts(&self, standing: VaultStanding) -> Option<ThreadFacts> {
+        if standing == VaultStanding::Other {
+            return None;
+        }
+        let moments = || self.log.lines().map(|line| line.at());
+        Some(ThreadFacts {
+            thread: self.thread,
+            starter: self.starter,
+            started: moments().min()?,
+            changed: moments().max()?,
+            members: self.roster().members.len(),
+        })
     }
 
     /// The member leaves.
     pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(self.state_of(&actor.who), ThreadMove::Leave, ThreadState::Out)?;
         Ok(self.with(at, actor.who, ChangeWhat::Leave { who: actor.who }))
+    }
+
+    /// Writes that `who` was erased from the vault (SC5), as [`crate::room::RoomRoster::erase`] does.
+    pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<PrivateThread> {
+        self.with(at, by, ChangeWhat::Erase { who })
     }
 
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<PrivateThread> {
@@ -188,6 +257,32 @@ mod tests {
     #[test]
     fn the_thread_table_has_no_fault() {
         assert!(THREAD_LIFE.faults(crate::INVARIANTS).is_empty());
+    }
+
+    /// Design, "Private threads and who sees them": anyone in the thread or the Owner or an Admin
+    /// adds and removes at any time; the Owner and Admins see five facts of it and not its talk.
+    #[test]
+    fn anyone_in_the_thread_the_owner_or_an_admin_adds_and_removes_and_from_outside_five_facts_show() {
+        use VaultStanding::{Admin, Other, Owner};
+        let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
+        let t = t.add_by(&human("ann"), Other, id("bob"), History::Full, Moment(2)).unwrap().roster;
+        // Bob is in the thread and did not start it.
+        let t = t.add_by(&human("bob"), Other, id("cat"), History::Full, Moment(3)).unwrap().roster;
+        // Someone outside with no standing in the vault changes nothing and is told nothing of it.
+        assert_eq!(t.add_by(&human("dan"), Other, id("dan"), History::FromNow, Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.remove_by(&human("dan"), Other, id("bob"), Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.facts(Other), None);
+        // An Admin from outside walks in from now, and hands on no history; the Owner may.
+        assert_eq!(t.add_by(&human("eve"), Admin, id("eve"), History::Full, Moment(5)).unwrap_err().word, words::FULL_HISTORY_FROM_OUTSIDE);
+        let t = t.add_by(&human("eve"), Admin, id("eve"), History::FromNow, Moment(5)).unwrap().roster;
+        assert_eq!(t.sights_of(&id("eve"))[0].window, Window { from: Some(Moment(5)), until: None });
+        let t = t.add_by(&human("owner"), Owner, id("fay"), History::Full, Moment(6)).unwrap().roster;
+        assert_eq!(t.sights_of(&id("fay"))[0].window, Window::ALWAYS);
+        let t = t.remove_by(&human("owner"), Owner, id("bob"), Moment(7)).unwrap().roster;
+        assert_eq!(t.state_of(&id("bob")), ThreadState::Out);
+        let facts = ThreadFacts { thread: id("thread"), starter: id("ann"), started: Moment(1), changed: Moment(7), members: 4 };
+        assert_eq!((t.facts(Admin), t.facts(Owner)), (Some(facts), Some(facts)));
     }
 
     #[test]

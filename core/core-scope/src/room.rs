@@ -48,6 +48,14 @@ pub static ROOM_LIFE: Life<RoomState, RoomMove> = Life {
     ],
 };
 
+/// An erased person is added to no roster again.
+pub(crate) fn refuse_erased(log: &ChangeLog, who: &Id) -> Result<(), Refusal> {
+    match log.is_erased(who) {
+        true => Err(Refusal::new(words::PERSON_ERASED, format!("{who} was erased from the vault and is added to no roster"))),
+        false => Ok(()),
+    }
+}
+
 /// A roster after a move, and the one line the move added to its log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changed<T> {
@@ -137,6 +145,7 @@ impl RoomRoster {
         }
         let fold = self.fold();
         self.require_power(&fold, actor, Power::Add)?;
+        refuse_erased(&self.log, &who)?;
         let role = role.unwrap_or_else(|| self.roles.on_add().clone());
         if self.roles.get(&role).is_none() {
             return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
@@ -172,6 +181,14 @@ impl RoomRoster {
         self.require_power(&fold, actor, Power::Remove)?;
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)?;
         Ok(self.with(at, actor.who, ChangeWhat::Remove { who }))
+    }
+
+    /// Writes that `who` was erased from the vault: out of the room on every machine, with every
+    /// window of theirs, and no add brings them back, however late it arrives (SC5). People judges
+    /// the erasure; the Gate writes this line in the same commit, by the one who erased.
+    // TRIAL[scope-11]: step 3's table 1.1 has no row for a person erased from the vault; written as a line of the log that passes no row of the table and that no later move undoes.
+    pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<RoomRoster> {
+        self.with(at, by, ChangeWhat::Erase { who })
     }
 
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<RoomRoster> {
