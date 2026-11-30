@@ -1,6 +1,17 @@
 # core-store: notes of the builder (notion 5, Store)
 
-check_s: 0.26 | test_s: 2.66 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host, not the booked machine) | rust_lines: 6,141 (code 3,483, tests 2,658); before this run 5,501 (code 3,105, tests 2,396)
+check_s: 0.79 | test_s: 1.40 | (tools/crate_seconds.sh, RUNS=1, JOBS=4, on a shared build host while the pilot ran, not the booked machine) | rust_lines: 6,444 (code 3,566, tests 2,878); before this run 6,141 (code 3,483, tests 2,658)
+
+## Core wave, run 3 (b06-store-3, Tue 1 Dec 2026): what changed, in the fixed form
+
+b06-3-reader | FAULT | heavy | A second WRITER on one data folder is refused whatever a Setting says (the second reader's HIGH on `files.rs`: two writers loaded from one journal number their next record alike, both report a commit, and replay then refuses the store). The Setting relaxes only what the code can keep: with `store.refuse_a_second_open_while_a_writer_holds_the_folder` false, the journal engine opens the second store as a READER of the moment on disk: its files refuse every write, it removes no leftover and sweeps no blob, and its handle refuses every write with `store.writer_locked` before a file is touched. The key, its constant (`KEY_REFUSE_A_SECOND_OPEN`) and the field (`Relaxed::second_reader`) are renamed to say so; nothing outside this crate named them.
+b06-3-relax | FAULT | medium | `WriteHandle::relax` keeps the policy of the open: the second open is decided at open, and `relaxed()` reports what the store was really opened under. The LMDB engine has no relaxed open (its map is sound only under its own lock), and its refusal names no Setting.
+b06-3-one-guard | FAULT | medium | One guard per public call: `apply`, `apply_proved`, `apply_judged` and `apply_judged_proved` each hold one, and the shared path under them holds none, so the store's files hear of a call's end once (before, a judged call ended twice).
+b06-3-blob-retry | FAULT | medium | `stage_blob` checks that the store still serves before it answers "kept" for bytes whose file is there: after a failed flush of the folder of large bytes, a retry of the same bytes is refused with `store.stopped`.
+b06-3-folder | FAULT | medium | `FolderFiles::make_folder` makes the store's own folder before the lock and a folder inside it only while its store holds the lock; a value kept after its store closed makes none.
+b06-3-copy-folder | FAULT | medium | LMDB's folder of a copy is cleared with only "not there" ignored, at open and before each copy: a copy is never written into a folder that still holds an old copy's keys.
+b06-3-old-fix | DOCS-DIFFER | light | Each test that holds an old-fix property of brief 06 names its id in its doc comment (22 ids over 36 tests, and ST15's new test); the table below adds this run's tests.
+b06-3-pilot | ORDER | medium | Gate G1: the pilot ran again on both engines on this run's Store; the counts are in `proofs/store-pilot/PILOT.md`, "Core wave, third run of brief 06". The run scripts under `proofs/store-pilot/runs/` take the workspace from their own place and parse again.
 
 ## Core wave, run 2 (b06-store-2, Tue 1 Dec 2026): what changed, in the fixed form
 
@@ -27,7 +38,7 @@ Test names are of `core-store` unless a crate is named; "pilot" is `proofs/store
 
 | id | held by (test), or why it fell away |
 |---|---|
-| ST1 | `tests::st_1_one_writer_per_vault_on_one_machine`; `tests_files_boundary::st_1_a_files_value_serves_one_open_and_writes_nothing_after_its_store_closed`; `tests_files_boundary::st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in` |
+| ST1 | `tests_constraints::a_second_open_beside_the_writer_reads_and_every_write_through_it_is_refused`; `tests_sixth_pass::a_files_value_makes_a_folder_inside_the_store_only_while_its_store_is_open`; `tests::st_1_one_writer_per_vault_on_one_machine`; `tests_files_boundary::st_1_a_files_value_serves_one_open_and_writes_nothing_after_its_store_closed`; `tests_files_boundary::st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in` |
 | ST2 | `tests::st_2_a_change_lands_whole_or_not_at_all_at_every_crash_point`; `tests_fourth_pass::st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all`; `tests_fourth_pass::st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all`; the pilot |
 | ST3 | Fell away: a change has no optional part. A body answers one batch, applied whole or not at all; an optional step is a commit of its own. |
 | ST4 | `tests::a_marker_is_cleared_only_by_the_one_who_took_it`; `tests::st_3_work_owed_survives_a_restart_and_is_cleared_only_by_its_taker`; `tests_second_pass::st_3_a_marker_keeps_its_token_across_a_compaction_and_a_reopen` |
@@ -40,10 +51,10 @@ Test names are of `core-store` unless a crate is named; "pilot" is `proofs/store
 | ST11 | `tests::st_6_a_saved_stretch_leaves_the_overlay_only_after_its_commit`; `tests::the_four_lives_have_no_faults_and_name_every_invariant` (the overlay's close) |
 | ST12 | Not built: the overlay counts no bytes (note b06-2-budget). |
 | ST13 | Not built: the overlay reserves and charges no memory (note b06-2-budget). |
-| ST14 | `tests_second_pass::st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_it`; `tests_fourth_pass::st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all`; `tests_fifth_pass::st_2_a_write_of_large_bytes_that_fails_stops_the_store` |
-| ST15 | `tests_fifth_pass::a_blob_changed_on_the_disk_reads_as_damaged_and_gives_no_bytes`. One pass over the whole file: a blob is not streamed. |
+| ST14 | `tests_sixth_pass::a_retry_of_the_same_large_bytes_after_a_failed_flush_of_their_folder_is_refused`; `tests_second_pass::st_2_a_compaction_cut_at_any_step_opens_to_exactly_the_state_before_or_after_it`; `tests_fourth_pass::st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all`; `tests_fifth_pass::st_2_a_write_of_large_bytes_that_fails_stops_the_store` |
+| ST15 | `tests_sixth_pass::st15_bytes_sealed_under_a_blob_s_own_number_that_are_not_its_bytes_read_as_damaged`; `tests_fifth_pass::a_blob_changed_on_the_disk_reads_as_damaged_and_gives_no_bytes`. One pass over the whole file: a blob is not streamed. |
 | ST16 | In part: `tests::large_bytes_stay_while_a_row_uses_them_and_go_with_the_last`; `tests_fourth_pass::a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use`. A held snapshot does not keep the file (note b06-2-st16). |
-| ST17 | `tests::large_bytes_stay_while_a_row_uses_them_and_go_with_the_last` (bytes staged for a commit that never landed are gone at the next open); `tests_fourth_pass::scrub_removes_blob_files_no_use_holds` |
+| ST17 | `tests_sixth_pass::a_temporary_file_of_large_bytes_left_by_a_refused_rename_is_gone_after_the_next_open`; `tests::large_bytes_stay_while_a_row_uses_them_and_go_with_the_last` (bytes staged for a commit that never landed are gone at the next open); `tests_fourth_pass::scrub_removes_blob_files_no_use_holds` |
 | ST18 | `tests_fourth_pass::blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction`. One sealed file per hash of the plain bytes; the half on inline and file placement fell away: a blob is never inline, a row's body always is. |
 | ST19 | Fell away: a row's body is in the row on every engine, so no reader can be handed a descriptor or a resident copy. `tests::st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody` holds the bytes exact. |
 | ST20 | In part: `tests_fourth_pass::a_blob_s_bytes_are_read_from_a_raw_snapshot_only` (a row carries the hash; the bytes are read only when asked). A read of a part of a blob is not built. |

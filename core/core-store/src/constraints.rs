@@ -10,8 +10,12 @@ use core_base::register::{Name, Refusal};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
 use serde::{Deserialize, Serialize};
 
-/// True (the default): a second writer on one data folder of one machine is refused (ST-1).
-pub const KEY_REFUSE_A_SECOND_WRITER: Name = Name::new("store.refuse_a_second_writer_on_one_data_folder");
+/// True (the default): a second open of one data folder of one machine, while a store holds its
+/// writer lock, is refused (ST-1). False: the journal engine opens the second store as a READER of
+/// the moment on disk, which writes nothing. A second WRITER is refused whatever this says (two
+/// writers would number their records alike), and the LMDB engine refuses the second open too:
+/// its map is sound only under its own lock, so its refusal names no Setting.
+pub const KEY_REFUSE_A_SECOND_OPEN: Name = Name::new("store.refuse_a_second_open_while_a_writer_holds_the_folder");
 /// True (the default): a change made from a view that is no longer the newest, whose expectations
 /// no longer hold, is refused (a stale batch; a lost update when let through).
 pub const KEY_REFUSE_A_STALE_CHANGE: Name = Name::new("store.refuse_a_change_whose_expectations_no_longer_hold");
@@ -22,7 +26,7 @@ pub const KEY_REFUSE_A_TOKEN_USED_TWICE: Name = Name::new("store.refuse_a_marker
 /// The Store's own part of the declaration: its three constraints, each a risky Setting that is
 /// on by default and whose unreadable value reads as on.
 pub fn setting_keys() -> Vec<KeyDecl> {
-    [KEY_REFUSE_A_SECOND_WRITER, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE]
+    [KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE]
         .into_iter()
         .map(|key| KeyDecl::new(key, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky())
         .collect()
@@ -33,8 +37,10 @@ pub fn setting_keys() -> Vec<KeyDecl> {
 /// (`WriteHandle::relax`). The default relaxes none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relaxed {
-    /// [`KEY_REFUSE_A_SECOND_WRITER`] is false: the store opens beside the writer that holds the lock.
-    pub second_writer: bool,
+    /// [`KEY_REFUSE_A_SECOND_OPEN`] is false: the store opens as a reader beside the writer that
+    /// holds the lock (the journal engine only). A policy of the open: [`crate::WriteHandle::relax`]
+    /// does not change it.
+    pub second_reader: bool,
     /// [`KEY_REFUSE_A_STALE_CHANGE`] is false: a change's expectations are not checked.
     pub stale_change: bool,
     /// [`KEY_REFUSE_A_TOKEN_USED_TWICE`] is false: a clear takes the marker whatever its token.
@@ -49,7 +55,7 @@ impl Relaxed {
     /// The keys of the constraints relaxed, for the taint line.
     pub fn keys(&self) -> Vec<Name> {
         [
-            (self.second_writer, KEY_REFUSE_A_SECOND_WRITER),
+            (self.second_reader, KEY_REFUSE_A_SECOND_OPEN),
             (self.stale_change, KEY_REFUSE_A_STALE_CHANGE),
             (self.token_used_twice, KEY_REFUSE_A_TOKEN_USED_TWICE),
         ]

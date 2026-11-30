@@ -50,6 +50,7 @@ fn entries(feed: &[FeedEntry]) -> Vec<(String, Name, bool)> {
     feed.iter().map(|e| (String::from_utf8(e.key.key.clone()).unwrap(), e.kind.clone(), e.deleted)).collect()
 }
 
+/// Old-fix property ST25 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that_the_row_left() {
     let fk = Arc::new(FileKey::generate());
@@ -125,6 +126,7 @@ fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that
 
 // The condition changed with card T8 (the test keeps its name, rule 5 of the wave): a change of the
 // kinds known moves no reader and takes no commit; a row deleted while its kind is unknown is told.
+/// Old-fix property ST25 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_8_pf_1_form_2_a_change_of_the_kinds_known_puts_every_reader_in_a_gap() {
     let fk = Arc::new(FileKey::generate());
@@ -184,6 +186,7 @@ fn st_8_pf_1_form_2_a_change_of_the_kinds_known_puts_every_reader_in_a_gap() {
     assert!(!FEED_PLACE_LIFE.allows(FeedPlace::NoCursor, FeedMove::Read));
 }
 
+/// Old-fix property ST24 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_table_that_changes_no_kind_known_takes_no_commit_and_moves_no_reader() {
     let (store, mut w) = Store::open_in_memory();

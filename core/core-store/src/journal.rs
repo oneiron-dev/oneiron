@@ -117,7 +117,9 @@ pub(crate) struct JournalEngine {
 impl JournalEngine {
     /// Opens (or makes) the store in `files`. Gives the engine, the image and the plain bytes
     /// of every record after it, in order, for the door to apply again.
-    /// `beside_a_writer` is the relaxed constraint of the one writer: the lock is then not asked to exclude.
+    /// `beside_a_writer` is the relaxed constraint of the second open: when another store holds
+    /// the lock, this one opens as a READER of the moment on disk and writes nothing (no removal
+    /// of leftovers, no sweep; a journal that needs a repair refuses the reader).
     pub fn open(
         files: Arc<dyn StoreFiles>,
         key: Arc<FileKey>,
@@ -135,7 +137,10 @@ impl JournalEngine {
             None => None,
             Some(hash) => Some(read_image(files.as_ref(), &key, head.generation, &hash)?),
         };
-        remove_leftovers(files.as_ref(), head.generation)?;
+        let reads_only = !files.holds_the_writer_lock();
+        if !reads_only {
+            remove_leftovers(files.as_ref(), head.generation)?;
+        }
         let blobs = BlobFiles::open(files.clone(), key.clone())?;
         let files_for_steps = files.clone();
         let engine = JournalEngine {
@@ -148,6 +153,9 @@ impl JournalEngine {
             seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
         };
+        if reads_only {
+            engine.seam.read_only();
+        }
         Ok((engine, Opened { image, first_record: head.first_record, records }))
     }
 

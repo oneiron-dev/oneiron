@@ -157,6 +157,7 @@ fn a_change_lands_whole_or_not_at_all() {
     assert_eq!(v.get(&RowKey::new(T, &b"a"[..])).unwrap().read::<String>().unwrap(), "1");
 }
 
+/// Old-fix properties ST7, ST8 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_reader_keeps_one_moment() {
     let (store, mut w) = Store::open_in_memory();
@@ -167,6 +168,7 @@ fn a_reader_keeps_one_moment() {
     assert_eq!(store.snapshot().scan(&T, b"").len(), 1);
 }
 
+/// Old-fix property ST4 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_marker_is_cleared_only_by_the_one_who_took_it() {
     let (store, mut w) = Store::open_in_memory();
@@ -182,6 +184,7 @@ fn a_marker_is_cleared_only_by_the_one_who_took_it() {
     assert!(store.markers(&WORK).is_empty());
 }
 
+/// Old-fix property ST23 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn the_feed_is_in_commit_order() {
     let (store, mut w) = Store::open_in_memory();
@@ -196,6 +199,7 @@ fn the_feed_is_in_commit_order() {
 // The tables of step 3 and the words
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST11 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn the_four_lives_have_no_faults_and_name_every_invariant() {
     let mut faults = Vec::new();
@@ -245,6 +249,7 @@ fn the_store_keeps_the_storage_id_of_this_copy_on_this_machine() {
 // ST-1
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix properties ST1, ST8 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_1_one_writer_per_vault_on_one_machine() {
     for d in disks() {
@@ -269,6 +274,7 @@ fn st_1_one_writer_per_vault_on_one_machine() {
 // ST-2
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST2 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_change_lands_whole_or_not_at_all_at_every_crash_point() {
     let fk = Arc::new(FileKey::generate());
@@ -367,6 +373,7 @@ fn st_2_a_torn_or_damaged_last_record_is_dropped_and_nothing_before_it_is_lost()
     }
 }
 
+/// Old-fix property ST27 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_damaged_record_before_the_last_refuses_the_open() {
     let fk = Arc::new(FileKey::generate());
@@ -397,6 +404,7 @@ fn st_2_a_damaged_record_before_the_last_refuses_the_open() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
+/// Old-fix property ST27 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_2_a_record_moved_to_another_place_does_not_open() {
     let fk = Arc::new(FileKey::generate());
@@ -421,6 +429,7 @@ fn st_2_a_record_moved_to_another_place_does_not_open() {
 // ST-3
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST4 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_3_work_owed_survives_a_restart_and_is_cleared_only_by_its_taker() {
     for d in disks() {
@@ -452,6 +461,7 @@ fn st_3_work_owed_survives_a_restart_and_is_cleared_only_by_its_taker() {
 // ST-4
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST6 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_4_a_build_opens_only_a_store_with_exactly_its_own_stamp() {
     for d in disks() {
@@ -499,6 +509,7 @@ fn a_store_opens_only_with_its_own_file_key_and_keeps_its_rows_sealed() {
 // ST-5
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property ST7 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_5_a_snapshot_is_one_moment() {
     for d in disks() {
@@ -532,6 +543,7 @@ fn turn(text: &str) -> Row {
     Row::new(K, place(), stamp(), postcard::to_allocvec(&text.to_string()).unwrap())
 }
 
+/// Old-fix properties ST9, ST10 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_6_off_record_entries_reach_no_journal_no_feed_and_no_marker() {
     for d in disks() {
@@ -563,6 +575,7 @@ fn st_6_off_record_entries_reach_no_journal_no_feed_and_no_marker() {
     }
 }
 
+/// Old-fix property ST11 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_6_a_saved_stretch_leaves_the_overlay_only_after_its_commit() {
     let (store, mut w) = Store::open_in_memory();
@@ -672,6 +685,7 @@ fn st_8_a_cursor_never_moves_back() {
     assert_eq!(ops(&mut w, vec![resync(b"r", 5, 8)]).unwrap_err().word, WORD_NO_SUCH_MOVE);
 }
 
+/// Old-fix property ST25 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_8_a_reader_past_the_kept_feed_is_told_of_the_gap_and_resyncs_without_a_hole() {
     for d in disks() {
@@ -716,6 +730,7 @@ fn st_8_a_reader_past_the_kept_feed_is_told_of_the_gap_and_resyncs_without_a_hol
     }
 }
 
+/// Old-fix property ST21 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by() {
     let (store, mut w) = Store::open_in_memory();
@@ -740,6 +755,7 @@ fn st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by() {
 // Large bytes beside the rows
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix properties ST16, ST17 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn large_bytes_stay_while_a_row_uses_them_and_go_with_the_last() {
     for d in disks() {

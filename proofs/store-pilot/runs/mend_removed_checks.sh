@@ -4,8 +4,8 @@
 #   rule-a-off:  a put under another kind writes no delete first (PF-1, form 1)
 #   rule-b-off:  a change of the kinds known moves no reader (PF-1, form 2)
 #   disarm-off:  a crash point stays armed after a call that did not reach it (the seam's trap)
-CORE=<the trial core>
-SRC=$CORE/crates/store/src
+CORE=$(cd "$(dirname "$0")/../../.." && pwd)
+SRC=$CORE/core/core-store/src
 KEEP=$CORE/proofs/store-pilot/runs/kept-sources
 cd "$CORE" || exit 1
 mkdir -p "$KEEP"

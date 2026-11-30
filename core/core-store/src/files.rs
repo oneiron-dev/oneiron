@@ -61,12 +61,19 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// value was handed to a store before. The lock's life bounds every handle of the value: what
     /// it keeps open is closed when the lock is dropped, and it refuses every write after that.
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
-    /// [`StoreFiles::lock_writer`] for a store the Gate opens with the constraint of the one writer
-    /// relaxed ([`crate::KEY_REFUSE_A_SECOND_WRITER`]): when another open store holds the lock,
-    /// the value given holds none and the store opens beside it. Files that do not know how
+    /// [`StoreFiles::lock_writer`] for a store the Gate opens with the constraint of the second
+    /// open relaxed ([`crate::KEY_REFUSE_A_SECOND_OPEN`]): when another open store holds the
+    /// lock, the value given holds none and these files turn READER: they read and refuse every
+    /// write, so the store opens beside the writer and writes nothing. Files that do not know how
     /// refuse as [`StoreFiles::lock_writer`] does.
     fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         self.lock_writer()
+    }
+    /// True when these files took the writer lock and write; false for a reader opened beside
+    /// the writer ([`StoreFiles::lock_writer_beside_another`]). Files that never open as a reader
+    /// keep the default.
+    fn holds_the_writer_lock(&self) -> bool {
+        true
     }
     /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
     fn folder(&self) -> Option<&Path>;
@@ -87,6 +94,8 @@ enum Served {
     NotYet,
     /// Its store is open and holds the writer lock: it writes.
     Open,
+    /// Its store opened beside the writer that holds the lock: it reads and refuses every write.
+    Reading,
     /// Its store is closed and the lock is gone: every write through it is refused.
     Closed,
 }
@@ -143,6 +152,7 @@ impl FolderFiles {
         match held.served {
             Served::Open => Ok(held),
             Served::NotYet => Err(io::Error::other("these files write only once their store holds the writer lock")),
+            Served::Reading => Err(io::Error::other("these files were opened as a reader beside the store's writer; they write nothing")),
             Served::Closed => Err(io::Error::other("the store of these files is closed; a files value serves one open")),
         }
     }
@@ -157,12 +167,13 @@ impl FolderFiles {
                 "these files were handed to a store already; a files value serves one open, so each open takes a new one",
             ));
         }
-        let lock = match WriterLock::take(&self.folder) {
-            Ok(lock) => Some(lock),
-            Err(refusal) if beside_another && refusal.word == words::WRITER_LOCKED => None,
+        let (lock, served) = match WriterLock::take(&self.folder) {
+            Ok(lock) => (Some(lock), Served::Open),
+            // A second writer is never served: two writers would number their records alike.
+            Err(refusal) if beside_another && refusal.word == words::WRITER_LOCKED => (None, Served::Reading),
             Err(refusal) => return Err(refusal),
         };
-        held.served = Served::Open;
+        held.served = served;
         Ok(Box::new(OpenFolder { held: self.held.clone(), _lock: lock }))
     }
 
@@ -201,7 +212,17 @@ impl StoreFiles for FolderFiles {
         Ok(out)
     }
     fn make_folder(&self, under: &str) -> io::Result<()> {
-        fs::create_dir_all(self.path(under))
+        // The store's own folder is made before the lock (the lock file lies in it); any folder
+        // inside it only under the lock, so a value kept after its store closed makes none.
+        let held = crate::engine::hold(&self.held);
+        if fs::metadata(self.path(under)).is_ok_and(|m| m.is_dir()) {
+            return Ok(());
+        }
+        match held.served {
+            Served::NotYet if under.is_empty() => fs::create_dir_all(self.path(under)),
+            Served::Open => fs::create_dir_all(self.path(under)),
+            _ => Err(io::Error::other("these files make a folder inside the store's only while their store holds the writer lock")),
+        }
     }
     fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         // The guard is held to the end of each call that writes: the store cannot close under it.
@@ -251,6 +272,9 @@ impl StoreFiles for FolderFiles {
     fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         self.serve(true)
     }
+    fn holds_the_writer_lock(&self) -> bool {
+        crate::engine::hold(&self.held).served == Served::Open
+    }
     fn folder(&self) -> Option<&Path> {
         Some(&self.folder)
     }
@@ -288,7 +312,7 @@ impl WriterLock {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 let why = "the writer lock of this store is held, by another process or another open store";
-                return Err(crate::constraints::refused(words::WRITER_LOCKED, crate::constraints::KEY_REFUSE_A_SECOND_WRITER, why));
+                return Err(crate::constraints::refused(words::WRITER_LOCKED, crate::constraints::KEY_REFUSE_A_SECOND_OPEN, why));
             }
             Err(TryLockError::Error(e)) => return Err(io("take the writer lock", e)),
         }

@@ -81,9 +81,11 @@ mod tests_files_boundary;
 mod tests_fifth_pass;
 #[cfg(test)]
 mod tests_constraints;
+#[cfg(test)]
+mod tests_sixth_pass;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
-pub use constraints::{KEY_REFUSE_A_SECOND_WRITER, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
+pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
 pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FolderFiles, StoreFiles};
 pub use door::{Compacted, FeedPage, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};

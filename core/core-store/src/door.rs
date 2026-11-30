@@ -246,8 +246,11 @@ impl Store {
 
     /// [`Store::open_on`] with the Gate's word on the constraints of the store (it reads the three
     /// risky Settings of [`crate::setting_keys`]; the Store reads none). With
-    /// [`Relaxed::second_writer`] the store opens beside the writer that holds the lock, and holds
-    /// none itself. The handle starts with `relaxed` ([`WriteHandle::relax`] changes it).
+    /// [`Relaxed::second_reader`], when another store holds the writer lock, this one opens as a
+    /// READER beside it: it reads the moment on disk at its open and refuses every write with
+    /// [`words::WRITER_LOCKED`]. A second WRITER is refused whatever the Setting says: two writers
+    /// would number their records alike. The handle starts with `relaxed`, and
+    /// [`WriteHandle::relax`] never changes the policy of the open.
     pub fn open_on_relaxed(
         files: Arc<dyn StoreFiles>,
         key: impl Into<Arc<FileKey>>,
@@ -256,7 +259,7 @@ impl Store {
     ) -> Result<(Store, WriteHandle), Refusal> {
         // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp, relaxed.second_writer)?;
+        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp, relaxed.second_reader)?;
         let (store, mut w) = Store::from_opened(Box::new(engine), opened)?;
         w.relaxed = relaxed;
         Ok((store, w))
@@ -290,7 +293,10 @@ impl Store {
         for (i, plain) in opened.records.iter().enumerate() {
             state = state.replay(plain, opened.first_record + i as u64)?;
         }
-        engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
+        // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
+        if !engine.seam().reads_only() {
+            engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
+        }
         let next_record = opened.first_record + opened.records.len() as u64;
         Ok(Store::over(engine, state, next_record))
     }
@@ -420,6 +426,7 @@ impl WriteHandle {
     /// longer the one that was taken; the words of the feed and of blobs for those steps; and
     /// [`words::STOPPED`] after a write failed.
     pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
+        let _call = WritingCall(self.inner.clone());
         self.apply_change(change, false).map(|(committed, _)| committed)
     }
 
@@ -437,7 +444,7 @@ impl WriteHandle {
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.apply(change)
+        self.apply_change(change, false).map(|(committed, _)| committed)
     }
 
     /// The held writer of [`WriteHandle::apply_judged`], answering with the [`ProofOfCommit`] of
@@ -446,7 +453,7 @@ impl WriteHandle {
     pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.apply_proved(change)
+        self.prove_change(change)
     }
 
     /// The judged door is one call from here: its caller holds the call's guard, so a judgement
@@ -467,6 +474,12 @@ impl WriteHandle {
     /// the proof also carries the witness of the commit: a tag over the store's name, the
     /// commit's number and the digests of the bodies, which Secret's `verify_commit` checks.
     pub fn apply_proved(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
+        let _call = WritingCall(self.inner.clone());
+        self.prove_change(change)
+    }
+
+    /// [`WriteHandle::apply_proved`] under its caller's guard of the call.
+    fn prove_change(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
         let (committed, bodies) = self.apply_change(change, true)?;
         let witness = self.witness.as_ref().map(|k| k.witness(committed.seq, &bodies));
         Ok(ProofOfCommit { committed, bodies, witness })
@@ -484,9 +497,10 @@ impl WriteHandle {
 
     /// Takes the Gate's word on the constraints of the store, for every change from here on: the
     /// Gate reads the three risky Settings ([`crate::setting_keys`]) and calls this when one
-    /// changes. A relaxed constraint lets the write through that it would refuse.
+    /// changes. A relaxed constraint lets the write through that it would refuse. The second open
+    /// is a policy of the open alone: it stays as the store was opened, whatever `relaxed` says.
     pub fn relax(&mut self, relaxed: Relaxed) {
-        self.relaxed = relaxed;
+        self.relaxed = Relaxed { second_reader: self.relaxed.second_reader, ..relaxed };
     }
 
     /// The constraints this handle holds relaxed (for the Gate's taint line: [`Relaxed::keys`]).
@@ -499,9 +513,10 @@ impl WriteHandle {
         self.witness.as_ref().map(CommitWitnessKey::store)
     }
 
+    /// One change, under the guard of the public call that holds it (one guard per call: the
+    /// store's files hear of its end once).
     fn apply_change(&mut self, change: Change, prove: bool) -> Result<(Committed, BTreeSet<Id>), Refusal> {
         let inner = self.inner.clone();
-        let _call = WritingCall(inner.clone());
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
         let current = hold(&inner.state).clone();
@@ -631,6 +646,8 @@ impl WriteHandle {
     /// a commit that never lands are removed at the next open.
     pub fn stage_blob(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         let hash = BlobHash::of(bytes);
+        // A stopped store answers no retry as kept: its last write of these bytes may not be durable.
+        self.inner.engine.seam().alive()?;
         if !self.inner.engine.has_blob(&hash) {
             self.inner.engine.stage_blob(&hash, bytes)?;
         }
