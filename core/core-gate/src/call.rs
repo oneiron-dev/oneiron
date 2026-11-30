@@ -296,8 +296,9 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
     }
     // Card T12: an entry that hears the outcome of an effect outside is called by the core alone; to
     // every caller it is no verb, whatever power the caller holds.
-    // TRIAL[join-T12-delivery]: the core's own delivery of an outcome is not built, so today no origin reaches such an entry.
-    if matches!(row.entry.decl.callers, core_pack_api::Callers::CoreOnly) {
+    // The core's own delivery (`tick`, the mark `gate.outcome_owed`) is the one origin that reaches it.
+    let told = matches!(&origin, Origin::Outcome { pack } if *pack == row.owner);
+    if matches!(row.entry.decl.callers, core_pack_api::Callers::CoreOnly) != told {
         return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("{} is an entry only the core calls", req.verb))));
     }
     let challenge = gate.challenge_for(req.call, times);
@@ -386,10 +387,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         Waits::Go(GoBasis::Read)
     } else if decide_wait {
         let facts = judge::wait_facts(read, f.call, &verb, &f.input, &f.actor, &power);
-        if firing.is_some_and(|fp| fp.of_the_job) && facts.act.guarded(facts.actor.kind).is_empty() {
+        let own_grant = firing.is_some_and(|fp| fp.of_the_job) || matches!(f.origin, Origin::Outcome { .. });
+        if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
             // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
-            // power the job declares, from the Grant its pack was given at the install, asks nobody; an act
-            // that reaches a guarded effect still goes to Check-in.
+            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
+            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
             // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
             Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
         } else {

@@ -61,6 +61,9 @@ pub enum Origin {
     Job { pack: Name, job: Name, work: Id },
     /// A body calling another pack's verb from inside `call`; the outer act is named.
     Nested { outer: CallId, chain: Vec<Holder> },
+    /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
+    /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
+    Outcome { pack: Name },
     FirstCommit,
     Rooting,
 }

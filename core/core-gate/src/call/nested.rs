@@ -93,9 +93,12 @@ impl CoreCalls for GateCalls<'_> {
         }
     }
 
-    // TRIAL[seam-T12]: brief 22 journals the request with the act, numbers it, compares the envelope before it leaves and hands the answer to the body's settle entry; until then an effect leaves through `call_port`, as in the trial.
-    fn send_outside(&self, port: &Name, _request: &[u8], _bound: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
-        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no request leaves through {port} by a numbered send on this build")))
+    /// Card T12: the request is journalled with the act (its intent, in the act's own commit) and sent
+    /// after it; the number answered is the request's own within this act, the number of its intent.
+    // TRIAL[seam-T12]: the envelope a send to people was admitted with is not compared again before the request leaves, and the verb's declared port operations (`VerbDecl.ports`) are not checked here.
+    fn send_outside(&self, port: &Name, request: &[u8], _bound: Option<&BoundEnvelope>) -> Result<u32, Refusal> {
+        self.call_port(port, request)?;
+        Ok(self.outside.borrow().len() as u32 - 1)
     }
 
     // TRIAL[seam-large-bytes]: briefs 06 and 22 stage the bytes with the act and read a range through the narrowed view of the row that uses them; the trial had neither.

@@ -203,7 +203,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
         // holder, and their key signed the challenge with the invitation (People's own message).
         Origin::Host if INVITEE_VERBS.contains(&req.verb) && speaks_for_nobody(read, &req.presented) => prove_invitee(read, req, challenge),
         Origin::Host => prove_presented(read, &req.presented, challenge),
-        Origin::Job { pack, .. } => {
+        Origin::Job { pack, .. } | Origin::Outcome { pack } => {
             if !read.tables.pins.iter().any(|p| &p.name == pack) {
                 return refuse(words::PACK_NOT_INSTALLED, format!("no pack {pack} is installed here"));
             }

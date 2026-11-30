@@ -41,6 +41,9 @@ const COUNT: Name = Name::new("gatecase.count");
 const SWEEP: Name = Name::new("gatecase.sweep");
 const BUY: Name = Name::new("gatecase.buy");
 const UNIT: Name = Name::new("gatecase.credit");
+const ASK_OUT: Name = Name::new("gatecase.ask_out");
+const OUTCOME: Name = Name::new("gatecase.outcome");
+const WIRE: Name = Name::new("gatecase.wire");
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
 
@@ -56,7 +59,15 @@ fn declaration() -> Declaration {
     let mut buy = write(BUY, Undo::OneWay);
     buy.losses = vec![core_decls::setting::Loss::MoneyLeaving];
     buy.money = Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: UNIT }, payer: core_pack_api::PayerLine::Input });
+    // An effect outside: the request leaves through the pack's port, and the pack hears its outcome at
+    // an entry only the core calls, under the entry's own power, which the pack asks for itself.
+    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, FORM, FORM)];
+    let mut ask_out = write(ASK_OUT, Undo::OneWay);
+    ask_out.on_outcome = Some(OUTCOME);
+    let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
     d.verbs = vec![
+        ask_out,
+        outcome,
         write(PAIR, Undo::ByVerb { verb: PAIR }),
         write(WRITE, Undo::ByVerb { verb: WRITE }),
         VerbDecl::read(COUNT, FORM, FORM),
@@ -68,6 +79,7 @@ fn declaration() -> Declaration {
     sweep.power = Some(powers::WORK);
     d.jobs = vec![sweep];
     d.grant_asked.powers.insert(powers::WORK);
+    d.grant_asked.powers.insert(OUTCOME);
     d
 }
 
@@ -113,6 +125,14 @@ impl CompiledBody for Body {
                 let all = Filter { kinds: vec![NOTE], inside: Some(cx.place), written: Window { from: None, until: None } };
                 let counted = core.memory().read_rows(view, &TABLE_RECORD, &all, 0).len();
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
+            }
+            "gatecase.ask_out" => {
+                let number = core.send_outside(&WIRE, read::<String>(input)?.as_bytes(), None)?;
+                Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
+            }
+            "gatecase.outcome" => {
+                let (_act, number, _port, answer): (Id, u32, Name, Vec<u8>) = read(input)?;
+                wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(number, answer))))
             }
             "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
             "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
@@ -189,7 +209,11 @@ fn refused(answer: CallAnswer) -> Refusal {
 
 /// The pack installed by the Owner and its candidate's hold lifted: two calls, nothing else.
 fn installed(dir: &tempfile::TempDir) -> Gate {
-    let mut gate = open(dir, at(1_000), Ports::default());
+    installed_with(dir, Ports::default())
+}
+
+fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
+    let mut gate = open(dir, at(1_000), ports);
     let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
     done(call_framed(&mut gate, "install", &Name::new("pack.install"), frame, crate::open::vault_place(), at(1_100)));
     done(call(&mut gate, "lift", "pack.lift_hold", &PACK, crate::open::vault_place(), at(1_110)));
@@ -309,4 +333,81 @@ fn g1_4_another_payers_line_is_refused_with_the_payer_to_ask_and_nothing_is_held
     assert_eq!((seen.held, seen.spent), (0, 5), "the caller's own line holds and spends as before");
     let seen = line_seen(&mut gate, "their line at the end", theirs, at(1_420));
     assert_eq!((seen.held, seen.spent), (0, 0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Case 3: the outside answer
+// ---------------------------------------------------------------------------------------------
+
+/// The far side of the pack's port, as a host fills it at `open`: it keeps every request it was
+/// handed and answers each with the same bytes.
+#[derive(Default)]
+struct Wire {
+    sends: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+impl Wire {
+    fn sends(&self) -> usize {
+        self.sends.lock().map(|s| s.len()).unwrap_or(0)
+    }
+}
+
+impl crate::effect::OutsidePort for Wire {
+    fn send(&self, _act: Id, request: &[u8]) -> crate::effect::SendOutcome {
+        if let Ok(mut sends) = self.sends.lock() {
+            sends.push(request.to_vec());
+        }
+        crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
+    }
+    fn look_up(&self, _act: Id) -> crate::effect::LookUp {
+        crate::effect::LookUp::CannotTell
+    }
+}
+
+fn ports_with(wire: &Arc<Wire>) -> Ports {
+    let mut ports = Ports::default();
+    ports.outside.insert(WIRE, wire.clone());
+    ports
+}
+
+/// G1 case 3, the outside answer: the request is journalled with the act before anything is sent;
+/// the tick sends it once through the port the host handed in at `open`; the observed outcome and
+/// the mark that owes its delivery are there together; the vault is closed and opened again; the
+/// next tick tells the pack once, at the entry its verb declared; a repeat of the act sends nothing;
+/// and no caller reaches the entry.
+#[test]
+fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let (_, receipt) = done(call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(2_000)));
+    assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the bound request is journalled with the act");
+    assert_eq!(wire.sends(), 0, "nothing leaves inside the call");
+    let report = gate.tick(at(2_100), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(wire.sends(), 1, "sent once, after the act's commit");
+    assert_eq!(receipts(&gate).iter().filter(|r| r.end == ReceiptEnd::OutcomeRecorded).count(), 1, "the outcome is recorded");
+    assert_eq!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).len(), 1, "and its delivery is owed by the same commit");
+    assert!(gate.store.snapshot().get(&mark_key("outcome")).is_none(), "the pack has not heard it yet");
+    drop(gate);
+
+    let after = Arc::new(Wire::default());
+    let mut gate = open(&dir, at(3_000), ports_with(&after));
+    for t in [3_100, 3_200, 3_300] {
+        let report = gate.tick(at(t), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+    let heard: (u32, Vec<u8>) = gate.store.snapshot().get(&mark_key("outcome")).and_then(|r| r.read()).expect("the pack heard the outcome");
+    assert_eq!(heard, (0, b"taken".to_vec()), "the request's number within its act, and the far side's answer");
+    let told: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == OUTCOME).collect();
+    assert_eq!(told.len(), 1, "told once, across the reopen: {told:?}");
+    assert_eq!((told[0].end, told[0].actor), (ReceiptEnd::Applied, judge::pack_holder(&PACK)), "an act of the pack's own");
+    assert!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the mark is cleared");
+
+    let _ = call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(3_400));
+    let _ = gate.tick(at(3_500), TickBudget::default());
+    assert_eq!(wire.sends() + after.sends(), 1, "a repeat of the act sends nothing");
+    let claim = (Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), 0u32, WIRE, b"sent".to_vec());
+    assert_eq!(refused(call(&mut gate, "claim sent", OUTCOME.as_str(), &claim, home(), at(3_600))).word, crate::words::NO_SUCH_VERB, "no caller can claim an outcome");
 }
