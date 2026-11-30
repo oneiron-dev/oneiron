@@ -64,7 +64,7 @@ fn golden_declaration() -> Declaration {
     d.grant_asked.powers = BTreeSet::from([n("mail.fetch.run")]);
     d.files = vec![FileDecl::of("skills/triage/SKILL.md", b"how to sort the morning's mail")];
     d.requests.shapes = vec![RequestShape { host: "gmail.googleapis.com".into(), method: "POST".into(), path: "/gmail/v1/users/*/messages/send".into(), class: RequestClass::Send }];
-    d.switches_asked = vec![SwitchAsked { switch: n("gate.allow_send_without_undo_window"), why: "a calendar reply must leave at once".into() }];
+    d.risky_asked = vec![RiskyAsked { key: n("gate.allow_send_without_undo_window"), why: "a calendar reply must leave at once".into() }];
     d
 }
 
@@ -344,7 +344,7 @@ impl NameTables for CoreTables {
         match table {
             NameTable::CheckinClass => name == &n("checkin.outbound_send"),
             NameTable::Power => core_decls::grant::powers::CORE.contains(name) || name == &n("mail.fetch.run"),
-            NameTable::Switch => name == &n("gate.allow_send_without_undo_window"),
+            NameTable::SettingKey => name == &n("gate.allow_send_without_undo_window"),
             NameTable::Effect | NameTable::Port => false,
         }
     }
@@ -360,7 +360,7 @@ fn t15_every_class_effect_power_port_and_switch_resolves_against_the_table_that_
         (NameTable::Power, SEND, SEND),
         (NameTable::Port, WIRE, SEND),
         (NameTable::Power, n("mail.fetch.run"), n("mail.fetch")),
-        (NameTable::Switch, n("gate.allow_send_without_undo_window"), n("mail")),
+        (NameTable::SettingKey, n("gate.allow_send_without_undo_window"), n("mail")),
     ] {
         assert!(used.contains(&NameUsed { table, name: name.clone(), by }), "{name} of {table:?} is listed");
     }
@@ -429,10 +429,10 @@ fn large_bytes_are_staged_bound_to_a_row_and_read_only_through_that_row() {
 #[test]
 fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
     let mut decl = golden_declaration();
-    decl.switches_asked.push(SwitchAsked { switch: n("gate.allow_code_outside_the_sandbox"), why: "the provider's library is native code".into() });
+    decl.risky_asked.push(RiskyAsked { key: n("gate.allow_code_outside_the_sandbox"), why: "the provider's library is native code".into() });
     let read = Declaration::decode(&decl.encode()).unwrap();
-    assert_eq!(read.switches_asked.iter().map(|s| s.switch.as_str()).collect::<Vec<_>>(), vec!["gate.allow_code_outside_the_sandbox", "gate.allow_send_without_undo_window"], "one order, by the switch's name");
-    assert!(read.switches_asked.iter().all(|s| !s.why.is_empty()), "each with its reason");
+    assert_eq!(read.risky_asked.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), vec!["gate.allow_code_outside_the_sandbox", "gate.allow_send_without_undo_window"], "one order, by the switch's name");
+    assert!(read.risky_asked.iter().all(|s| !s.why.is_empty()), "each with its reason");
     assert_ne!(decl.content_hash(), golden_declaration().content_hash(), "asking for one more switch is another declaration: the owner is asked again");
-    assert!(decl.names_used().contains(&NameUsed { table: NameTable::Switch, name: n("gate.allow_code_outside_the_sandbox"), by: n("mail") }));
+    assert!(decl.names_used().contains(&NameUsed { table: NameTable::SettingKey, name: n("gate.allow_code_outside_the_sandbox"), by: n("mail") }));
 }
