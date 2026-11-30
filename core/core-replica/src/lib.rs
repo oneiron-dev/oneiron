@@ -66,6 +66,8 @@ mod tests;
 mod tests_second_pass;
 #[cfg(test)]
 mod tests_third_pass;
+#[cfg(test)]
+mod receive_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
