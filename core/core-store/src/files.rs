@@ -28,6 +28,10 @@ const BLOB_PIECE_BIT: u64 = 1 << 63;
 /// A name is a file of the store's folder, or `blobs/<name>` for a file of large bytes. The
 /// production value is [`FolderFiles`]; a proof wraps it to stop a commit or a compaction after
 /// any call, or to cut a write short (a torn write), with no build flag of this crate.
+///
+/// A value serves ONE open: the store takes the writer lock through it once
+/// ([`StoreFiles::lock_writer`]), every call that writes comes between that and the drop of the
+/// lock, and a value kept by the caller after its store closed writes nothing more.
 pub trait StoreFiles: std::any::Any + Send + Sync {
     /// The whole file `name`, or `None` when it is not there.
     fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
@@ -53,7 +57,9 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// Makes the list of names of the store's folder (`under` empty) or of its folder `under` durable.
     fn flush_folder(&self, under: &str) -> io::Result<()>;
     /// Takes the one writer's lock of the store (ST-1): held as long as the value given lives.
-    /// Refused with [`words::WRITER_LOCKED`] while another open store holds it.
+    /// Refused with [`words::WRITER_LOCKED`] while another open store holds it, and when this
+    /// value was handed to a store before. The lock's life bounds every handle of the value: what
+    /// it keeps open is closed when the lock is dropped, and it refuses every write after that.
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
     /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
     fn folder(&self) -> Option<&Path>;
@@ -67,34 +73,79 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     fn call_ended(&self) {}
 }
 
-/// The Store's files in one folder of this machine.
+/// Where a files value stands in its one open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Served {
+    /// No store has taken the writer lock through it yet: it reads, and makes folders.
+    NotYet,
+    /// Its store is open and holds the writer lock: it writes.
+    Open,
+    /// Its store is closed and the lock is gone: every write through it is refused.
+    Closed,
+}
+
+/// What a [`FolderFiles`] holds for its one open, shared with the lock it gave.
+struct Held {
+    served: Served,
+    /// The files open for appending, by name. A rename moves the handle with the file, so an
+    /// append after a switch of journals lands in the file that now has the name. They are opened
+    /// only under the writer lock and closed before it goes.
+    appending: BTreeMap<String, File>,
+}
+
+/// The Store's files in one folder of this machine. One value serves ONE open of the store: it
+/// writes only while the store it was handed to holds the writer lock, and a value kept after
+/// that store closed refuses every write, so nothing lands in a journal that a later open has
+/// replaced. Each open takes a new value.
 pub struct FolderFiles {
     folder: PathBuf,
-    /// The files open for appending, by name. A rename moves the handle with the file, so an
-    /// append after a switch of journals lands in the file that now has the name.
-    appending: Mutex<BTreeMap<String, File>>,
+    held: Arc<Mutex<Held>>,
+}
+
+/// The writer lock a [`FolderFiles`] gave to its store. Dropped with the store: the append
+/// handles close and the value turns [`Served::Closed`] first, then the OS lock goes, so the
+/// lock's life bounds every handle.
+struct OpenFolder {
+    held: Arc<Mutex<Held>>,
+    _lock: WriterLock,
+}
+
+impl Drop for OpenFolder {
+    fn drop(&mut self) {
+        let mut held = crate::engine::hold(&self.held);
+        held.appending.clear();
+        held.served = Served::Closed;
+    }
 }
 
 impl FolderFiles {
     pub fn new(folder: &Path) -> FolderFiles {
-        FolderFiles { folder: folder.to_path_buf(), appending: Mutex::new(BTreeMap::new()) }
+        let held = Held { served: Served::NotYet, appending: BTreeMap::new() };
+        FolderFiles { folder: folder.to_path_buf(), held: Arc::new(Mutex::new(held)) }
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.folder.join(name)
     }
 
-    fn appending(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, File>> {
-        crate::engine::hold(&self.appending)
+    /// The handles of the open store, for one call that writes. Refused before the store took the
+    /// writer lock and after it closed.
+    fn writing(&self) -> io::Result<std::sync::MutexGuard<'_, Held>> {
+        let held = crate::engine::hold(&self.held);
+        match held.served {
+            Served::Open => Ok(held),
+            Served::NotYet => Err(io::Error::other("these files write only once their store holds the writer lock")),
+            Served::Closed => Err(io::Error::other("the store of these files is closed; a files value serves one open")),
+        }
     }
 
     fn with_appending<T>(&self, name: &str, f: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
-        let mut open = self.appending();
-        if !open.contains_key(name) {
+        let mut held = self.writing()?;
+        if !held.appending.contains_key(name) {
             let file = OpenOptions::new().append(true).open(self.path(name))?;
-            open.insert(name.to_string(), file);
+            held.appending.insert(name.to_string(), file);
         }
-        f(open.get_mut(name).expect("opened above"))
+        f(held.appending.get_mut(name).expect("opened above"))
     }
 }
 
@@ -126,7 +177,7 @@ impl StoreFiles for FolderFiles {
         fs::create_dir_all(self.path(under))
     }
     fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        self.appending().remove(name);
+        self.writing()?.appending.remove(name);
         let mut f = File::create(self.path(name))?;
         f.write_all(bytes)?;
         f.sync_all()
@@ -138,32 +189,42 @@ impl StoreFiles for FolderFiles {
         self.with_appending(name, |f| f.sync_data())
     }
     fn cut(&self, name: &str, len: u64) -> io::Result<()> {
-        self.appending().remove(name);
+        self.writing()?.appending.remove(name);
         let f = OpenOptions::new().write(true).open(self.path(name))?;
         f.set_len(len)?;
         f.sync_all()
     }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let mut held = self.writing()?;
         fs::rename(self.path(from), self.path(to))?;
-        let mut open = self.appending();
-        open.remove(to);
-        if let Some(file) = open.remove(from) {
-            open.insert(to.to_string(), file);
+        held.appending.remove(to);
+        if let Some(file) = held.appending.remove(from) {
+            held.appending.insert(to.to_string(), file);
         }
         Ok(())
     }
     fn remove(&self, name: &str) -> io::Result<()> {
-        self.appending().remove(name);
+        self.writing()?.appending.remove(name);
         match fs::remove_file(self.path(name)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             other => other,
         }
     }
     fn flush_folder(&self, under: &str) -> io::Result<()> {
+        let _held = self.writing()?;
         File::open(self.path(under))?.sync_all()
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
-        Ok(Box::new(WriterLock::take(&self.folder)?))
+        let mut held = crate::engine::hold(&self.held);
+        if held.served != Served::NotYet {
+            return Err(Refusal::new(
+                words::WRITER_LOCKED,
+                "these files were handed to a store already; a files value serves one open, so each open takes a new one",
+            ));
+        }
+        let lock = WriterLock::take(&self.folder)?;
+        held.served = Served::Open;
+        Ok(Box::new(OpenFolder { held: self.held.clone(), _lock: lock }))
     }
     fn folder(&self) -> Option<&Path> {
         Some(&self.folder)

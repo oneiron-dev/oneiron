@@ -20,7 +20,7 @@
 //! (LMDB keeps the freed pages for reuse).
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, StoreFiles, check_format_stamp, check_stamp_text, io};
+use crate::files::{BlobFiles, StoreFiles, WriterLock, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
@@ -65,11 +65,12 @@ fn damaged(why: impl Into<String>) -> Refusal {
 pub(crate) fn open_env(path: &Path) -> Result<Env, Refusal> {
     let mut options = EnvOpenOptions::new();
     options.map_size(MAP_SIZE).max_dbs(2);
-    // SAFETY: heed's condition is that no one changes the map's file under it. The writer lock
-    // of the folder is held for the whole life of this environment (the engine closes the
-    // environment, `OwnedEnv`, before the lock goes), so no other open store maps it to write;
-    // LMDB's own lock file orders its readers; and heed gives a second open of one path in this
-    // process the same environment.
+    // SAFETY: heed's condition is that no one changes the map's file under it. The engine takes
+    // the OS lock of this very folder itself (`LmdbEngine::map_lock`, a `WriterLock` on
+    // `oneiron.lmdb/`) before this call and holds it for the whole life of the environment (it
+    // closes the environment, `OwnedEnv`, before the lock goes), whatever lock the store's files
+    // handed in; so no other open store maps the file to write or replaces it by a copy. LMDB's
+    // own lock file orders its readers.
     unsafe { options.open(path) }.map_err(|e| lmdb("open the LMDB environment", e))
 }
 
@@ -130,6 +131,11 @@ pub(crate) struct LmdbEngine {
     log_bytes: AtomicU64,
     blobs: BlobFiles,
     seam: Seam,
+    /// The Store's own OS lock on the LMDB folder: the memory map is sound only under exclusive
+    /// access, so the engine does not take that from the files value (whose lock may exclude
+    /// nobody). Dropped after `file`.
+    _map_lock: WriterLock,
+    /// The lock of the store's files (the stamp and the large bytes go through them).
     _lock: Box<dyn Send + Sync>,
 }
 
@@ -149,6 +155,8 @@ impl LmdbEngine {
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
+        // Before anything maps or replaces the file: the Store's own lock on this folder.
+        let map_lock = WriterLock::take(&env_path)?;
         let _ = fs::remove_file(env_path.join(COPY_FILE));
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
@@ -217,6 +225,7 @@ impl LmdbEngine {
             log_bytes: AtomicU64::new(log_bytes),
             blobs,
             seam: Seam::new(Some(files)),
+            _map_lock: map_lock,
             _lock: lock,
         };
         Ok((engine, Opened { image, first_record: head.first_record, records: plain_records }))

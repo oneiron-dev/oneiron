@@ -68,6 +68,8 @@ mod tests_second_pass;
 mod tests_third_pass;
 #[cfg(test)]
 mod tests_fourth_pass;
+#[cfg(test)]
+mod tests_files_boundary;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use engine::{CommitStep, CompactionStep, StoreStep};
