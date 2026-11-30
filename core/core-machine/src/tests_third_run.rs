@@ -3,11 +3,16 @@
 
 use crate::acts::*;
 use crate::pairing::*;
+use crate::settings::{allows_removing_last_full_copy, setting_keys};
 use crate::tests::{PLAIN, World, word};
 use crate::*;
 use core_grant::Reach;
 use core_people::{ActDraft, PersonKind};
 use core_rows::act::FoldRule;
+use core_setting::{ActProofs, Actor, Doubt, KeyTable, SettingActPayload, SettingFold, SettingHanded, SettingPart, SettingPlace, SlotId, SlotWrite};
+use core_decls::setting::Value;
+use core_vault::SignedAct;
+use std::collections::BTreeSet;
 
 /// The door of the pairing proof: the device class the joining host declares is signed with its
 /// key over the link, so neither the redeem nor the fold of the Owner's `machine.paired` accepts a
@@ -58,4 +63,32 @@ fn the_home_pick_is_an_owners_or_a_persons_whom_the_risky_setting_lets_change_it
     let allowed = Handed { home_pick_allowed: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
     fold_act(&mut w.part, &pick, &allowed).unwrap();
     assert_eq!(w.part.home(), Some(laptop));
+}
+
+/// The door of the switch for the last full copy through Setting's one fold rule, which reads the
+/// risky mark: a member who holds the power to set does not turn `machine.remove_last_full_copy`
+/// on (a risky key's act by anyone else is a proposal); the Owner does.
+#[test]
+fn an_ordinary_setter_does_not_turn_on_the_switch_for_the_last_full_copy_and_the_owner_does() {
+    let mut w = World::start_a();
+    let (member, member_key) = w.member(b"member", PersonKind::Human);
+    let keys = KeyTable::build(setting_keys().into_iter().map(|k| (core_base::register::Name::new("machine"), k))).unwrap();
+    let slot = SlotId { key: KEY_REMOVE_LAST_FULL_COPY, place: SettingPlace::Vault };
+    let draft = |setting: &SettingPart| {
+        let write = SlotWrite::set(KEY_REMOVE_LAST_FULL_COPY, SettingPlace::Vault, &Value::Bool(true), setting.heads(&slot));
+        ActDraft { kind: core_setting::ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() }
+    };
+    let ancestors = BTreeSet::new();
+    let fold = |setting: &mut SettingPart, act: &SignedAct, person: PersonId, owner: bool| {
+        let proofs = ActProofs { decider: Some(Actor::Person(person.0)), power_live: true, doubt: Doubt::None, kin: Default::default() };
+        let h = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: owner, owner_grants: &[], ancestors: &ancestors };
+        SettingFold.fold_act(setting, &act.parts().unwrap(), &h)
+    };
+    let mut setting = SettingPart::default();
+    let by_member = w.sign_next(&member_key, draft(&setting));
+    let _ = fold(&mut setting, &by_member, member, false);
+    assert!(!allows_removing_last_full_copy(&setting), "a member's set of a risky key does not count in full");
+    let by_owner = w.sign_next(&w.owner_key.clone(), draft(&setting));
+    fold(&mut setting, &by_owner, w.owner, true).unwrap();
+    assert!(allows_removing_last_full_copy(&setting));
 }
