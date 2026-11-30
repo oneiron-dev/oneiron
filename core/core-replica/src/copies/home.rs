@@ -627,6 +627,31 @@ pub fn cancel_taken(view: &dyn View, taken: &HandOverRecord, machines: &MachineP
     Ok(put_record(view, taken.clone()).1)
 }
 
+/// How far a record of a hand-over has gone: sealed, sealed and left, decided.
+fn progress(r: &HandOverRecord) -> u8 {
+    match (r.state, r.left_by_from.is_some()) {
+        (HomeState::SealedNotYetAdopted, false) => 0,
+        (HomeState::SealedNotYetAdopted, true) => 1,
+        _ => 2,
+    }
+}
+
+/// Which of two rows of one hand-over stands when they meet in the receive: the record that has
+/// gone further, whatever the two machines' clocks say, so a decided hand-over never goes back to
+/// "sealed" on a stale row (and the offer is never open again on the machine that took its
+/// cancel). None for another table, or when neither has gone further: the kind's own rule decides.
+pub(crate) fn handover_that_stands(key: &RowKey, held: &Row, arriving: &Row) -> Option<crate::Merged> {
+    if key.table != TABLE_HOME_HANDOVER {
+        return None;
+    }
+    let (h, a) = (held.read_in_form::<HandOverRecord>().ok()?, arriving.read_in_form::<HandOverRecord>().ok()?);
+    match progress(&h).cmp(&progress(&a)) {
+        std::cmp::Ordering::Less => Some(crate::Merged::Take(arriving.clone())),
+        std::cmp::Ordering::Greater => Some(crate::Merged::Keep),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
 /// The home machine cannot be reached and the owner picks another (card T26, "Who is the home"):
 /// the pick is full as of its last compare with that home, the record both signed, which the
 /// picked copy keeps: an older record, though signed, is refused. What the old home wrote after that stays on it and joins when the two meet

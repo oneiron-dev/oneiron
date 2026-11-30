@@ -348,7 +348,8 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
             landed = true;
         }
-        Some(held) => match merge_rows(rule, &c.key, &held, &c.row) {
+        // A record of a hand-over never goes back (card T26); any other row by its kind's rule.
+        Some(held) => match crate::copies::handover_that_stands(&c.key, &held, &c.row).map_or_else(|| merge_rows(rule, &c.key, &held, &c.row), Ok) {
             Ok(Merged::Keep) => {}
             Ok(Merged::Take(row)) => {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
