@@ -11,13 +11,14 @@ use crate::executor::fence_stands;
 use crate::record::{end_owned, journal_says_started, spawn_key};
 use crate::rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, TryRef, TryRow, WorkOutcome, WorkRow,
-    governing, in_form, journal_key, load_root, load_try, load_work, open_draft, open_key, read_row, read_try, read_work,
+    done_with_a_hold_draft, done_with_a_hold_key, governing, in_form, journal_key, load_root, load_try, load_work, open_draft,
+    open_key, read_row, read_try, read_work,
     ready_draft, ready_key, state_of, try_draft, try_id_of, try_key, work_draft, work_key,
 };
 use crate::wait::{WaitFor, drop_wait, load_wait, put_wait, use_wait};
 use crate::{
-    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, KIND_SPAWN, TABLE_OPEN_TRY, TABLE_READY, TRY_LIFE, TryId,
-    TryMove, TryState, WORK_ASK_STOP, WorkId, words,
+    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, KIND_SPAWN, TABLE_DONE_WITH_A_HOLD, TABLE_OPEN_TRY,
+    TABLE_READY, TRY_LIFE, TryId, TryMove, TryState, WORK_ASK_STOP, WorkId, words,
 };
 use core_base::fingerprint::Id;
 use crate::paid::may_claim_paid;
@@ -75,12 +76,12 @@ pub(crate) fn new_try(work: &mut WorkRow, executor: Executor, here: &Here, goes_
 
 /// The batch steps of a new ready try: the try, which must not exist, its ready entry, and its
 /// entry in the index of open tries.
-pub(crate) fn put_new_try(batch: Batch, place: Place, tr: &TryRow) -> Batch {
-    batch
+pub(crate) fn put_new_try(batch: Batch, place: Place, tr: &TryRow) -> Result<Batch, Refusal> {
+    Ok(batch
         .expect(try_key(tr.id), Expected::Absent)
-        .put(try_draft(place, tr))
-        .put(ready_draft(place, tr.id))
-        .put(open_draft(place, tr.id))
+        .put(try_draft(place, tr)?)
+        .put(ready_draft(place, tr.id)?)
+        .put(open_draft(place, tr.id)?))
 }
 
 /// Closes a try in memory, and gives the batch steps that end with it in the same commit: its
@@ -180,16 +181,37 @@ pub fn open_tries(view: &dyn View) -> Vec<TryRow> {
         .collect()
 }
 
-/// Every try in this machine's Store that carries a hold, the closed ones too, in key order: what the
-/// late settlement of a hold reads (a hold still held whose try ended done). One scan of `run.try`.
-// TRIAL[join-settle-scan]: this scan grows with the vault's age (old-fix property RN12); it wants an
-// index of the tries that closed done with their hold still held, written at the close.
+/// The tries in this machine's Store that ended done and carry a hold whose settlement Run was
+/// not told of, in key order: what the late settlement of a hold reads (a hold still held whose
+/// try ended done). One scan of the index `run.done_with_a_hold`, then each of them by its key: a
+/// try that is open, that ended another way or that carries no hold is not read, however many the
+/// vault holds. Whether the hold is still held is Line's row, which the caller reads.
 pub fn tries_with_a_hold(view: &dyn View) -> Vec<TryRow> {
-    view.scan(&crate::TABLE_TRY, &[])
+    view.scan(&TABLE_DONE_WITH_A_HOLD, &[])
         .into_iter()
-        .filter_map(|(_, row)| read_row::<TryRow>(&row))
-        .filter(|tr| tr.record().hold.is_some())
+        .filter_map(|(_, row)| read_row::<TryId>(&row))
+        .filter_map(|try_id| read_try(view, try_id))
         .collect()
+}
+
+/// The hold of a try that ended done was settled (by Line, in the Gate's commit): the try leaves
+/// the index that [`tries_with_a_hold`] reads. The batch is joined to the commit that settles the
+/// hold. A try that is not in the index gives an empty batch, so the move may be made twice.
+pub fn hold_settled(view: &dyn View, try_id: TryId) -> Batch {
+    let key = done_with_a_hold_key(try_id);
+    match view.get(&key) {
+        Some(row) => Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key),
+        None => Batch::new(),
+    }
+}
+
+/// The step that ends with a try that ended done and carries a hold: its entry in the index of
+/// such tries, in the commit of that end.
+fn done_with_a_hold(steps: Batch, place: Place, tr: &TryRow, how: &EndHow) -> Result<Batch, Refusal> {
+    if *how == EndHow::Done && tr.record.hold.is_some() {
+        return Ok(steps.put(done_with_a_hold_draft(place, tr.id)?));
+    }
+    Ok(steps)
 }
 
 /// The work's row and its first try, in memory, with the expectations and the spawn row. A root's
@@ -216,7 +238,7 @@ pub(crate) fn first_try(view: &dyn View, here: &Here, new: NewWork, lease_ms: u6
                 return Err(Refusal::new(words::NOT_THE_EXECUTOR, "a child is made on its root's executor"));
             }
             lease_live(executor, here)?;
-            batch = stored.expect_unchanged(batch).put(crate::tree::child_draft(new.place, root, new.work));
+            batch = stored.expect_unchanged(batch).put(crate::tree::child_draft(new.place, root, new.work)?);
             (None, executor)
         }
     };
@@ -239,7 +261,7 @@ pub(crate) fn first_try(view: &dyn View, here: &Here, new: NewWork, lease_ms: u6
     };
     let tr = new_try(&mut work, governs, here, None);
     if let Some(parent) = new.parent {
-        batch = batch.put(in_form(spawn_key(parent.agent), KIND_SPAWN, new.place, &parent));
+        batch = batch.put(in_form(spawn_key(parent.agent), KIND_SPAWN, new.place, &parent)?);
     }
     Ok((work, tr, batch))
 }
@@ -256,7 +278,7 @@ pub fn enqueue(view: &dyn View, here: &Here, new: NewWork, lease_ms: u64) -> Res
     }
     let place = new.place;
     let (work, tr, batch) = first_try(view, here, new, lease_ms)?;
-    Ok((tr.id, put_new_try(batch, place, &tr).put(work_draft(place, &work))))
+    Ok((tr.id, put_new_try(batch, place, &tr)?.put(work_draft(place, &work)?)))
 }
 
 /// The claim, judged in memory: on the executor's machine, under the fence that stands, not for
@@ -322,13 +344,13 @@ pub fn claim_under_grant(
     Ok(loaded
         .expect_unchanged(Batch::new())
         .expect(ready_key(try_id), Expected::Present)
-        .put(try_draft(loaded.tr.place(), &tr))
+        .put(try_draft(loaded.tr.place(), &tr)?)
         .delete(ready_key(try_id))
-        .put(work_draft(loaded.work.place(), &work)))
+        .put(work_draft(loaded.work.place(), &work)?))
 }
 
-/// The claim with no value for the Grant: it stands.
-// TRIAL[join-run-26]: the signature the Gate's five calls use today, which judge the Grant before they call. They become `claim_under_grant` with the Gate's look-up; then this one goes.
+/// The tests' shim of the claim: it hands no value for the Grant and says "it stands". A path
+/// that runs work hands the Gate's look-up to [`claim_under_grant`].
 pub fn claim(
     view: &dyn View,
     here: &Here,
@@ -371,7 +393,7 @@ pub fn start(
         let batch = close_try(view, &mut tr, ClosedAs::Revoked, batch)?;
         after_close(&mut work, &tr);
         return Ok(Started::Revoked(
-            batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work)),
+            batch.put(try_draft(loaded.tr.place(), &tr)?).put(work_draft(loaded.work.place(), &work)?),
         ));
     }
     let entry = start_in_memory(&mut work, &mut tr, executor, here, holder, hold)?;
@@ -379,9 +401,9 @@ pub fn start(
     Ok(Started::Running(
         batch
             .expect(key.clone(), Expected::Absent)
-            .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &entry))
-            .put(try_draft(loaded.tr.place(), &tr))
-            .put(work_draft(loaded.work.place(), &work)),
+            .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &entry)?)
+            .put(try_draft(loaded.tr.place(), &tr)?)
+            .put(work_draft(loaded.work.place(), &work)?),
     ))
 }
 
@@ -443,9 +465,9 @@ pub fn renew(view: &dyn View, here: &Here, at: TryRef, holder: &Holder, lease_ms
     Ok(loaded
         .expect_unchanged(Batch::new())
         .expect(key.clone(), Expected::Absent)
-        .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &JournalEntry::Renewed { at: here.now, lease_end }))
-        .put(try_draft(loaded.tr.place(), &tr))
-        .put(work_draft(loaded.work.place(), &work)))
+        .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &JournalEntry::Renewed { at: here.now, lease_end })?)
+        .put(try_draft(loaded.tr.place(), &tr)?)
+        .put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// Park: the try waits for one signal. Made by the holder, by a person with the power over the
@@ -466,19 +488,14 @@ pub fn park(view: &dyn View, here: &Here, at: TryRef, waits_for: WaitFor) -> Res
         Some(old) => old.expect_unchanged(batch),
         None => batch.expect(crate::wait::wait_key(tr.id), Expected::Absent),
     };
-    Ok(put_wait(batch, loaded.tr.place(), tr.id, &waits_for, view.seq())
-        .put(try_draft(loaded.tr.place(), &tr))
-        .put(work_draft(loaded.work.place(), &work)))
+    Ok(put_wait(batch, loaded.tr.place(), tr.id, &waits_for, view.seq())?
+        .put(try_draft(loaded.tr.place(), &tr)?)
+        .put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// Wake: `signal` is the one thing the try waits for (from [`waking`](crate::waking), or the
 /// person who paused it). The wait is marked used in the same batch, so it wakes once (RN-8).
-// TRIAL[join-run-24]: the signature the Gate's tick calls today. A try woken through it keeps the worker that parked it, which after a reopen is a worker of an earlier boot: the next `after_restart` of the process that woke it takes it for a try it found. The Gate's two calls become `wake_held_by`, then this one goes.
-pub fn wake(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease_ms: u64) -> Result<Batch, Refusal> {
-    woken(view, here, try_id, signal, lease_ms, None)
-}
-
-/// Wake, by the worker of this process that goes on with the try. The woken try is that worker's
+/// Made by the worker of this process that goes on with the try. The woken try is that worker's
 /// from here on, so the recovery of an earlier boot's tries ([`after_restart`]) leaves a try that
 /// this process woke after a reopen. The try, its number, its record (the act and the Grant) and
 /// its journal stay as they were: it resumes as the same act and is not started again (RN-1). A
@@ -494,10 +511,6 @@ pub fn wake_held_by(
     if worker.machine != here.machine || worker.person {
         return Err(Refusal::new(words::NOT_THE_EXECUTOR, "a woken try goes on with a worker of its executor's machine"));
     }
-    woken(view, here, try_id, signal, lease_ms, Some(worker))
-}
-
-fn woken(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease_ms: u64, worker: Option<Holder>) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     let executor = fence_only(&loaded, loaded.tr.value.reference(), here)?;
     lease_live(executor, here)?;
@@ -510,14 +523,14 @@ fn woken(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease_ms
     let mut tr = loaded.tr.value.clone();
     TRY_LIFE.go(tr.state, TryMove::Wake, TryState::Running)?;
     tr.state = TryState::Running;
-    if tr.holder.is_some_and(|h| !h.person) && worker.is_some() {
-        tr.holder = worker;
+    if tr.holder.is_some_and(|h| !h.person) {
+        tr.holder = Some(worker);
     }
     tr.lease_end = tr.holder.filter(|h| !h.person).map(|_| later(here.now, lease_ms));
     status(&mut work, &tr);
-    Ok(use_wait(loaded.expect_unchanged(Batch::new()), &wait)
-        .put(try_draft(loaded.tr.place(), &tr))
-        .put(work_draft(loaded.work.place(), &work)))
+    Ok(use_wait(loaded.expect_unchanged(Batch::new()), &wait)?
+        .put(try_draft(loaded.tr.place(), &tr)?)
+        .put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// Give back: the holder; this try is closed as given back and the next try is ready on this
@@ -530,22 +543,22 @@ pub fn give_back(view: &dyn View, here: &Here, at: TryRef, holder: &Holder) -> R
     TRY_LIFE.go(tr.state, TryMove::GiveBack, TryState::Closed)?;
     let batch = close_try(view, &mut tr, ClosedAs::GivenBack, loaded.expect_unchanged(Batch::new()))?;
     after_close(&mut work, &tr);
-    let mut batch = batch.put(try_draft(loaded.tr.place(), &tr));
+    let mut batch = batch.put(try_draft(loaded.tr.place(), &tr)?);
     let mut next = None;
     if work.outcome.is_none() {
         TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
         let made = new_try(&mut work, executor, here, Some(tr.id));
-        batch = put_new_try(batch, loaded.tr.place(), &made);
+        batch = put_new_try(batch, loaded.tr.place(), &made)?;
         next = Some(made.id);
     }
-    Ok((next, batch.put(work_draft(loaded.work.place(), &work))))
+    Ok((next, batch.put(work_draft(loaded.work.place(), &work)?)))
 }
 
 /// End: the holder's machine, and only the machine that ran the work (RN-6). The receipt that
 /// says how it ended is the Gate's, signed by this machine. A failure whose cause the kind
 /// declared as tried again leaves the work without an outcome, so the core may make the next try.
 pub fn end(view: &dyn View, here: &Here, at: TryRef, holder: &Holder, how: EndHow) -> Result<Batch, Refusal> {
-    ended(view, here, at, holder, how).map(Closing::batch)
+    ended(view, here, at, holder, how).and_then(Closing::batch)
 }
 
 /// A try's rows as a closing move leaves them, before they are put: the batch holds its
@@ -559,8 +572,8 @@ pub(crate) struct Closing {
 }
 
 impl Closing {
-    pub fn batch(self) -> Batch {
-        self.steps.put(try_draft(self.try_place, &self.tr)).put(work_draft(self.work_place, &self.work))
+    pub fn batch(self) -> Result<Batch, Refusal> {
+        Ok(self.steps.put(try_draft(self.try_place, &self.tr)?).put(work_draft(self.work_place, &self.work)?))
     }
 }
 
@@ -575,6 +588,7 @@ pub(crate) fn ended(view: &dyn View, here: &Here, at: TryRef, holder: &Holder, h
     let mut tr = loaded.tr.value.clone();
     TRY_LIFE.go(tr.state, TryMove::End, TryState::Closed)?;
     let steps = close_try(view, &mut tr, ClosedAs::Ended(how.clone()), loaded.expect_unchanged(Batch::new()))?;
+    let steps = done_with_a_hold(steps, loaded.tr.place(), &tr, &how)?;
     after_close(&mut work, &tr);
     work.outcome = work.outcome_after(&how);
     Ok(Closing { steps, work, tr, work_place: loaded.work.place(), try_place: loaded.tr.place() })
@@ -639,7 +653,7 @@ pub fn next_try(view: &dyn View, here: &Here, work: WorkId, asker: Asker) -> Res
         Some(root) => root.expect_unchanged(stored.expect_unchanged(Batch::new())),
         None => stored.expect_unchanged(Batch::new()),
     };
-    Ok((tr.id, put_new_try(batch, stored.place(), &tr).put(work_draft(stored.place(), &row))))
+    Ok((tr.id, put_new_try(batch, stored.place(), &tr)?.put(work_draft(stored.place(), &row)?)))
 }
 
 /// The claim's lease is over (`tick`, by this machine's clock). A stopping try is closed as
@@ -682,7 +696,7 @@ pub(crate) fn lapse(view: &dyn View, loaded: &Loaded, here: &Here) -> Result<(Op
             if work.kind.may_be_taken_again && work.outcome.is_none() && !work.kind.by_the_schedule() {
                 TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
                 let made = new_try(&mut work, executor, here, Some(tr.id));
-                batch = put_new_try(batch, loaded.tr.place(), &made);
+                batch = put_new_try(batch, loaded.tr.place(), &made)?;
                 next = Some(made.id);
             }
             batch
@@ -695,7 +709,7 @@ pub(crate) fn lapse(view: &dyn View, loaded: &Loaded, here: &Here) -> Result<(Op
             batch
         }
     };
-    Ok((next, batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work))))
+    Ok((next, batch.put(try_draft(loaded.tr.place(), &tr)?).put(work_draft(loaded.work.place(), &work)?)))
 }
 
 /// After a restart (`open`, with this boot's id): every try of this machine that a worker of an
@@ -722,7 +736,7 @@ pub(crate) fn of_an_earlier_boot(view: &dyn View, here: &Here, boot: Id) -> impl
 /// A late receipt, or a check of the far side (GA-5), says how an unconfirmed try ended: it is
 /// closed, and the work goes on as after an end.
 pub fn confirm(view: &dyn View, here: &Here, try_id: TryId, how: EndHow) -> Result<Batch, Refusal> {
-    confirmed(view, here, try_id, how).map(Closing::batch)
+    confirmed(view, here, try_id, how).and_then(Closing::batch)
 }
 
 /// The late receipt or the check, in memory (`confirm`, `confirm_signed`).
@@ -735,6 +749,7 @@ pub(crate) fn confirmed(view: &dyn View, here: &Here, try_id: TryId, how: EndHow
     let mut tr = loaded.tr.value.clone();
     TRY_LIFE.go(tr.state, TryMove::LateReceipt, TryState::Closed)?;
     let steps = close_try(view, &mut tr, ClosedAs::Ended(how.clone()), loaded.expect_unchanged(Batch::new()))?;
+    let steps = done_with_a_hold(steps, loaded.tr.place(), &tr, &how)?;
     after_close(&mut work, &tr);
     work.outcome = work.outcome_after(&how);
     Ok(Closing { steps, work, tr, work_place: loaded.work.place(), try_place: loaded.tr.place() })
@@ -755,7 +770,7 @@ pub fn write_off(view: &dyn View, here: &Here, try_id: TryId, owner: Id) -> Resu
     tr.written_off_by = Some(owner);
     after_close(&mut work, &tr);
     work.outcome = work.outcome.clone().max(Some(WorkOutcome::WrittenOff));
-    Ok(batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work)))
+    Ok(batch.put(try_draft(loaded.tr.place(), &tr)?).put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// Cancel: the starter, the project's lead or an Owner, as the Gate judged, on any machine. The
@@ -804,14 +819,14 @@ pub fn cancel(view: &dyn View, here: &Here, work: WorkId) -> Result<Batch, Refus
             _ => None,
         };
         if let Some(tr_batch) = tr_batch {
-            batch = batch.and(tr_batch).put(try_draft(found.place(), &tr));
+            batch = batch.and(tr_batch).put(try_draft(found.place(), &tr)?);
             changed = true;
         }
     }
     if !changed {
         return Ok(Batch::new());
     }
-    Ok(batch.put(work_draft(stored.place(), &row)))
+    Ok(batch.put(work_draft(stored.place(), &row)?))
 }
 
 /// The stop asked for by a cancel is confirmed by the holder: closed as cancelled; no next try.
@@ -823,7 +838,7 @@ pub fn stop_confirmed(view: &dyn View, here: &Here, at: TryRef, holder: &Holder)
     TRY_LIFE.go(tr.state, TryMove::StopConfirmed, TryState::Closed)?;
     let batch = close_try(view, &mut tr, ClosedAs::Cancelled, loaded.expect_unchanged(Batch::new()))?;
     after_close(&mut work, &tr);
-    Ok(batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work)))
+    Ok(batch.put(try_draft(loaded.tr.place(), &tr)?).put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// The recheck of the Grant a try runs under, as a judgement on values: the Gate looks the Grant
@@ -848,7 +863,7 @@ pub fn revoke(view: &dyn View, here: &Here, try_id: TryId) -> Result<Batch, Refu
     TRY_LIFE.go(tr.state, TryMove::Stop, TryState::Closed)?;
     let batch = close_try(view, &mut tr, ClosedAs::Revoked, loaded.expect_unchanged(Batch::new()))?;
     after_close(&mut work, &tr);
-    let batch = batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work));
+    let batch = batch.put(try_draft(loaded.tr.place(), &tr)?).put(work_draft(loaded.work.place(), &work)?);
     Ok(if was_running { batch.owe(WORK_ASK_STOP, try_id.0.to_stored().to_vec()) } else { batch })
 }
 

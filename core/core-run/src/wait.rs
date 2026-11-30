@@ -79,8 +79,8 @@ pub struct WaitRow {
     pub waits_for: WaitFor,
     /// Marked when it woke its try: a wait wakes once (RN-8).
     pub used: bool,
-    /// The number of the last commit the park was judged on (its view's). A change at or before
-    /// it is not this wait's release: the try parked knowing it.
+    /// The number of the last commit the park was judged on (its view's). The wait's own commit
+    /// is the first write of this row after it: [`waking`] finds it by that.
     pub parked_after: u64,
 }
 
@@ -101,20 +101,21 @@ pub(crate) fn load_wait(view: &dyn View, try_id: TryId) -> Result<Option<Stored<
 
 /// The wait row and its index entry, put in one batch. `parked_after`: the number of the last
 /// commit of the view the park is judged on.
-pub(crate) fn put_wait(batch: Batch, place: Place, try_id: TryId, waits_for: &WaitFor, parked_after: u64) -> Batch {
+pub(crate) fn put_wait(batch: Batch, place: Place, try_id: TryId, waits_for: &WaitFor, parked_after: u64) -> Result<Batch, Refusal> {
     let row = WaitRow { try_id, waits_for: waits_for.clone(), used: false, parked_after };
-    batch
-        .put(in_form(wait_key(try_id), KIND_WAIT, place, &row))
-        .put(in_form(waits_for.index_key(try_id), KIND_WAIT_INDEX, place, &try_id))
+    Ok(batch
+        .put(in_form(wait_key(try_id), KIND_WAIT, place, &row)?)
+        .put(in_form(waits_for.index_key(try_id), KIND_WAIT_INDEX, place, &try_id)?))
 }
 
 /// The wait marked used and its index entry removed, in one batch.
-pub(crate) fn use_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
+pub(crate) fn use_wait(batch: Batch, wait: &Stored<WaitRow>) -> Result<Batch, Refusal> {
     let mut used = wait.value.clone();
     used.used = true;
-    wait.expect_unchanged(batch)
-        .put(in_form(wait.key.clone(), KIND_WAIT, wait.place(), &used))
-        .delete(wait.value.waits_for.index_key(wait.value.try_id))
+    Ok(wait
+        .expect_unchanged(batch)
+        .put(in_form(wait.key.clone(), KIND_WAIT, wait.place(), &used)?)
+        .delete(wait.value.waits_for.index_key(wait.value.try_id)))
 }
 
 /// A wait dropped with its try (a parked try closed): its row and its index entry go.
@@ -127,22 +128,34 @@ pub(crate) fn drop_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
 /// the signal that wakes it (to hand to [`wake_held_by`](crate::wake_held_by)). A wait for a
 /// person is never in the answer (RN-8: "A restart alone wakes nothing that waits for a person").
 ///
-/// A change wakes a wait only when it landed after the park: after the commit the park was judged
-/// on, which the wait row keeps (so the rule also holds for a park that these entries do not
-/// reach: the Gate pairs a page of the feed with a later view), and after the commit that wrote
-/// the wait where these entries hold it. A row written before the try parked on it is not its
-/// release.
+/// A change wakes a wait only when it landed after the wait's own commit, the one that parked the
+/// try, wherever the page of the feed ends. `entries` are whole commits in order (the Gate pairs
+/// a page of the feed with a later view), so one of three holds for a wait that stands unused:
+/// the page holds the commit that wrote it, and the changes after that one wake it; or the page
+/// does not hold it and the park was judged on a view at least two commits before the page, so
+/// its commit landed before the page and every change of the page wakes it; or the page does not
+/// hold it and the park was judged on the commit before the page or a later one, so its commit
+/// lies beyond the page and no change of this page wakes it: the page that holds its commit
+/// decides. A row written before the try parked on it is not its release.
+// TRIAL[run-44]: a row does not say the number of the commit that wrote it, so the second case is read from the park's view; a park judged on a view older than a whole capped page and landed beyond that page is taken for one before it. Exact once the stamp or the view gives a row's commit number.
 pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
-    let written_at = |try_id: TryId| {
-        let wait = wait_key(try_id);
-        entries.iter().filter(|e| e.key == wait).map(|e| e.seq).max()
+    let page_from = entries.iter().map(|e| e.seq).min();
+    // The wait's own commit, where the page holds it: the park expects the wait row as its view
+    // read it, so the first write of that row after the park's view is the park.
+    let woken_by = |wait: &WaitRow, seq: u64| {
+        let key = wait_key(wait.try_id);
+        match entries.iter().find(|e| e.key == key && e.seq > wait.parked_after) {
+            Some(own) => seq > own.seq,
+            // Before the page: at least one commit, the park's own, lies between its view and the page.
+            None => page_from.is_some_and(|first| wait.parked_after + 1 < first),
+        }
     };
     let unused = |row: &core_rows::store::Row| read_row::<TryId>(row).and_then(|t| read_wait(view, t)).filter(|w| !w.used);
     let mut found: BTreeMap<TryId, WaitFor> = BTreeMap::new();
     let mut look = |signal: WaitFor, seq: u64| {
         for (_, row) in view.scan(&TABLE_WAIT_INDEX, &signal.signal()) {
             let Some(wait) = unused(&row) else { continue };
-            if seq > wait.parked_after && written_at(wait.try_id).is_none_or(|parked| seq > parked) {
+            if woken_by(&wait, seq) {
                 found.entry(wait.try_id).or_insert_with(|| signal.clone());
             }
         }

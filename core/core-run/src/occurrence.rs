@@ -103,7 +103,7 @@ pub fn close_and_answer(
     let schedule = schedule_answer_batch(view, key, here.now, answer)?;
     let batch = match signed {
         Some((verdict, machines)) => signed_here(closing, here, verdict, machines)?,
-        None => closing.batch(),
+        None => closing.batch()?,
     };
     Ok((answer, match schedule {
         Some(schedule) => batch.and(schedule),

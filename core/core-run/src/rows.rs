@@ -12,6 +12,7 @@ use crate::signed::SignedEnd;
 use crate::unknown::AfterUnknown;
 use crate::wait::WaitFor;
 use crate::{
+    KIND_DONE_WITH_A_HOLD, TABLE_DONE_WITH_A_HOLD,
     ExecutorState, KIND_OPEN_TRY, KIND_READY, KIND_TRY, KIND_WORK, SpawnParent, TABLE_JOURNAL, TABLE_OPEN_TRY, TABLE_READY,
     TABLE_TRY, TABLE_WORK, TryId, TryState, WorkId, words,
 };
@@ -433,6 +434,9 @@ pub(crate) fn ready_key(try_id: TryId) -> RowKey {
 pub(crate) fn open_key(try_id: TryId) -> RowKey {
     RowKey::by_id(TABLE_OPEN_TRY, try_id.0)
 }
+pub(crate) fn done_with_a_hold_key(try_id: TryId) -> RowKey {
+    RowKey::by_id(TABLE_DONE_WITH_A_HOLD, try_id.0)
+}
 pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
     let mut key = try_id.0.to_stored().to_vec();
     key.extend_from_slice(&entry.to_be_bytes());
@@ -444,10 +448,12 @@ pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
 // ---------------------------------------------------------------------------------------------
 
 /// A row of the Run as a draft in the stored form. Run's rows are ids, numbers, names and lists of
-/// them, with no map, so each has canonical bytes.
+/// them, with no map, so each has canonical bytes; a value that has none is refused
+/// (`run.no_stored_form`) and its move writes nothing.
 // CHOICE[T16]: every row of the Run is one version byte and the fields by name; no row of the Run is positional.
-pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
-    Draft::in_form(key, kind, place, value).expect("a row of the Run has canonical bytes")
+pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind.clone(), place, value)
+        .map_err(|e| Refusal::new(words::NO_STORED_FORM, format!("a row of the kind {kind} has no stored form: {e}")))
 }
 
 /// The stored bytes of a work's row, for the Gate's `receive`: it writes the row that
@@ -505,19 +511,24 @@ pub(crate) fn load_try(view: &dyn View, try_id: TryId) -> Result<Stored<TryRow>,
     Ok(Stored { key, row, value })
 }
 
-pub(crate) fn work_draft(place: Place, row: &WorkRow) -> Draft {
+pub(crate) fn work_draft(place: Place, row: &WorkRow) -> Result<Draft, Refusal> {
     in_form(work_key(row.work), KIND_WORK, place, row)
 }
-pub(crate) fn try_draft(place: Place, row: &TryRow) -> Draft {
+pub(crate) fn try_draft(place: Place, row: &TryRow) -> Result<Draft, Refusal> {
     in_form(try_key(row.id), KIND_TRY, place, row)
 }
-pub(crate) fn ready_draft(place: Place, try_id: TryId) -> Draft {
+pub(crate) fn ready_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
     in_form(ready_key(try_id), KIND_READY, place, &try_id)
 }
 /// The entry of a try in the index of the tries that are not closed: written with the try, removed
 /// in the commit that closes it.
-pub(crate) fn open_draft(place: Place, try_id: TryId) -> Draft {
+pub(crate) fn open_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
     in_form(open_key(try_id), KIND_OPEN_TRY, place, &try_id)
+}
+/// The entry of a try in the index of the tries that ended done and carry a hold: written in the
+/// commit of that end, removed by [`hold_settled`](crate::hold_settled).
+pub(crate) fn done_with_a_hold_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
+    in_form(done_with_a_hold_key(try_id), KIND_DONE_WITH_A_HOLD, place, &try_id)
 }
 
 /// A try, its work, and the root whose executor it runs under when it is a child: everything a

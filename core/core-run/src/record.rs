@@ -77,9 +77,9 @@ pub fn record_served(view: &dyn View, here: &crate::Here, at: TryRef, rows: &[Se
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let place = loaded.tr.place();
-    Ok(rows.iter().fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
-        batch.put(in_form(served_key(at.try_id, served), KIND_SERVED, place, served))
-    }))
+    rows.iter().try_fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
+        Ok(batch.put(in_form(served_key(at.try_id, served), KIND_SERVED, place, served)?))
+    })
 }
 
 /// What the view served the try, in key order.
@@ -132,7 +132,7 @@ pub fn own_row(view: &dyn View, here: &crate::Here, at: TryRef, row: RowKey) -> 
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let key = listed_key(TABLE_OWNED, at.try_id, &row);
-    Ok(loaded.expect_unchanged(Batch::new()).put(in_form(key, KIND_OWNED, loaded.tr.place(), &row)))
+    Ok(loaded.expect_unchanged(Batch::new()).put(in_form(key, KIND_OWNED, loaded.tr.place(), &row)?))
 }
 
 /// The rows that end with the try, in key order.

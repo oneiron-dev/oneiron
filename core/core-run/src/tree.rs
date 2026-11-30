@@ -14,6 +14,7 @@
 
 use crate::rows::{WorkRow, in_form, read_row, read_work};
 use crate::{KIND_CHILD, TABLE_CHILD, WorkId};
+use core_base::register::Refusal;
 use core_rows::scope::Place;
 use core_rows::store::{Draft, RowKey, View};
 
@@ -24,7 +25,7 @@ fn child_key(root: WorkId, child: WorkId) -> RowKey {
 }
 
 /// The index entry of a child under its root, put in the commit that makes the child's row.
-pub(crate) fn child_draft(place: Place, root: WorkId, child: WorkId) -> Draft {
+pub(crate) fn child_draft(place: Place, root: WorkId, child: WorkId) -> Result<Draft, Refusal> {
     in_form(child_key(root, child), KIND_CHILD, place, &child)
 }
 

@@ -110,7 +110,7 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
 pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batch) -> Result<Batch, Refusal> {
     let (_, _, place) = closed_by(&closing, try_id)?;
     let served = served(view, try_id);
-    Ok(asked.iter().fold(closing, |batch, asked| {
+    asked.iter().try_fold(closing, |batch, asked| {
         let row = ReadCoverage {
             source: asked.source.clone(),
             version: asked.version,
@@ -119,6 +119,6 @@ pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batc
             read: read_of(&served, &asked.source, asked.version),
         };
         let key = read_coverage_key(&asked.source, asked.version, try_id);
-        batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_READ_COVERAGE, place, &row))
-    }))
+        Ok(batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_READ_COVERAGE, place, &row)?))
+    })
 }

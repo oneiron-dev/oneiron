@@ -58,9 +58,9 @@ pub fn claim_and_start(
         .expect(ready_key(try_id), Expected::Present)
         .expect(journal.clone(), Expected::Absent)
         .delete(ready_key(try_id))
-        .put(in_form(journal, KIND_JOURNAL, loaded.tr.place(), &entry))
-        .put(try_draft(loaded.tr.place(), &tr))
-        .put(work_draft(loaded.work.place(), &work)))
+        .put(in_form(journal, KIND_JOURNAL, loaded.tr.place(), &entry)?)
+        .put(try_draft(loaded.tr.place(), &tr)?)
+        .put(work_draft(loaded.work.place(), &work)?))
 }
 
 /// Enqueue, claim and start a NEW piece of work in ONE batch: the work's row (it travels) with its
@@ -89,9 +89,9 @@ pub fn enqueue_and_start(
     let batch = batch
         .expect(try_key(tr.id), Expected::Absent)
         .expect(journal.clone(), Expected::Absent)
-        .put(in_form(journal, KIND_JOURNAL, place, &entry))
-        .put(open_draft(place, tr.id))
-        .put(try_draft(place, &tr))
-        .put(work_draft(place, &work));
+        .put(in_form(journal, KIND_JOURNAL, place, &entry)?)
+        .put(open_draft(place, tr.id)?)
+        .put(try_draft(place, &tr)?)
+        .put(work_draft(place, &work)?);
     Ok((tr.id, batch))
 }

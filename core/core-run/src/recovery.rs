@@ -50,15 +50,15 @@ pub fn reclaim_unstarted(view: &dyn View, here: &Here, try_id: TryId, boot: Id) 
     TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;
     let mut batch = close_try(view, &mut tr, ClosedAs::Lapsed, loaded.expect_unchanged(Batch::new()))?;
     after_close(&mut work, &tr);
-    batch = batch.put(try_draft(loaded.tr.place(), &tr));
+    batch = batch.put(try_draft(loaded.tr.place(), &tr)?);
     let mut next = None;
     if work.outcome.is_none() && !work.kind.by_the_schedule() {
         TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
         let made = new_try(&mut work, executor, here, Some(tr.id));
-        batch = put_new_try(batch, loaded.tr.place(), &made);
+        batch = put_new_try(batch, loaded.tr.place(), &made)?;
         next = Some(made.id);
     }
-    Ok((next, batch.put(work_draft(loaded.work.place(), &work))))
+    Ok((next, batch.put(work_draft(loaded.work.place(), &work)?)))
 }
 
 /// An unconfirmed try of this machine whose kind, as declared now (`kind`, the declaration in
@@ -96,17 +96,17 @@ pub fn take_again_unconfirmed(
     work.kind = kind.clone();
     let mut batch = close_try(view, &mut tr, ClosedAs::Lapsed, loaded.expect_unchanged(Batch::new()))?;
     after_close(&mut work, &tr);
-    batch = batch.put(try_draft(loaded.tr.place(), &tr));
+    batch = batch.put(try_draft(loaded.tr.place(), &tr)?);
     let mut next = None;
     if work.outcome.is_none() && !work.kind.by_the_schedule() {
         let root = loaded.root.as_ref().map(|r| &r.value);
         let executor = executor_for_next(&mut work, root, here, lease_ms)?;
         TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
         let made = new_try(&mut work, executor, here, Some(tr.id));
-        batch = put_new_try(batch, loaded.tr.place(), &made);
+        batch = put_new_try(batch, loaded.tr.place(), &made)?;
         next = Some(made.id);
     }
-    Ok((next, batch.put(work_draft(loaded.work.place(), &work))))
+    Ok((next, batch.put(work_draft(loaded.work.place(), &work)?)))
 }
 
 /// After a restart, by the table: as [`after_restart`](crate::after_restart) (every try of this

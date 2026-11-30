@@ -138,7 +138,7 @@ pub fn claim_due(
 ) -> Result<DueClaim, Refusal> {
     // The Gate judged the armer's Grant when it admitted the firing, and `call` looks it up again at the start (SC-7).
     let rows = claimed_due(view, here, item, job, machines, &start, true)?;
-    let batch = rows.steps.put(try_draft(rows.place, &rows.tr)).put(work_draft(rows.place, &rows.row));
+    let batch = rows.steps.put(try_draft(rows.place, &rows.tr)?).put(work_draft(rows.place, &rows.row)?);
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
 }
 
@@ -166,9 +166,9 @@ pub fn claim_due_and_start(
     let batch = rows
         .steps
         .expect(journal.clone(), Expected::Absent)
-        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry))
-        .put(try_draft(rows.place, &rows.tr))
-        .put(work_draft(rows.place, &rows.row));
+        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry)?)
+        .put(try_draft(rows.place, &rows.tr)?)
+        .put(work_draft(rows.place, &rows.row)?);
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
 }
 
@@ -218,7 +218,7 @@ fn claimed_due(
             let (mut row, mut tr, batch) = first_try(view, here, new, start.lease_ms)?;
             let executor =
                 claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
-            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)));
+            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?));
             Ok(ClaimedDue { work, row, tr, executor, place, steps })
         }
         Some(_) => {
@@ -277,7 +277,7 @@ fn fired_again(
     let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
     let place = stored.place();
     let steps =
-        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id));
+        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?);
     Ok(ClaimedDue { work, row, tr, executor, place, steps })
 }
 
