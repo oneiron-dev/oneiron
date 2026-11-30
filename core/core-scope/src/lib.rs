@@ -18,6 +18,7 @@
 //! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
 //!   spelling of the address a contact is found by ([`address`]);
 //! - the relationship key of a row as a set, and its meet ([`relationship`]);
+//! - where a new row is born and what a later write may not do to its stamp ([`placement`]);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
 //! - the stricter of two, once, for Setting and Grant ([`stricter`]);
 //! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
@@ -35,6 +36,7 @@ pub mod audience;
 pub mod contact;
 pub mod disclosure;
 pub mod log;
+pub mod placement;
 pub mod reader;
 pub mod relationship;
 pub mod roles;
@@ -193,6 +195,10 @@ pub mod words {
     pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
     /// A text handed in as a mail address is none.
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
+    /// Neither the producing act nor the kind's declaration says where a new row sits.
+    pub const PLACEMENT_UNPROVED: Name = Name::new("scope.placement.unproved");
+    /// A later write of a row would move it or lower its band without the act that does so.
+    pub const PLACEMENT_CHANGED_IN_PASSING: Name = Name::new("scope.placement.changed_in_passing");
 }
 
 /// Every word of [`words`].
@@ -222,6 +228,8 @@ pub fn words() -> Vec<Name> {
         PERSON_ERASED,
         LINE_BY_ANOTHER,
         ADDRESS_NOT_MAIL,
+        PLACEMENT_UNPROVED,
+        PLACEMENT_CHANGED_IN_PASSING,
     ]
 }
 
