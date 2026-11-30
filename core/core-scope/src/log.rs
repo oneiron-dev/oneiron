@@ -13,9 +13,11 @@
 //!   history"), until the earliest end that knew of it (SP-3);
 //! - the person is in when some counted add has no end;
 //! - a use made without knowing of a take-back does not count once the two meet (GR-3's second
-//!   half, carried for a roster): an add or a role set by a mover whose own removal or erasure
-//!   neither knew of the line nor was known to it counts for nothing, and neither does a move by
-//!   someone whose every add known to that move counts for nothing.
+//!   half, carried for a roster): an add or a role set that stood on the mover's place in the
+//!   roster ([`Basis::Roster`]) counts for nothing when the mover's own removal or erasure neither
+//!   knew of the line nor was known to it, or when, over the lines before it that count, the mover
+//!   is not in or holds no role that may write it (so what hangs on a fallen add or a fallen
+//!   promotion falls with it). A line that stood on a standing outside the roster is not touched.
 
 use crate::{Moment, Window, words};
 use core_base::fingerprint::Id;
@@ -65,6 +67,36 @@ impl ChangeWhat {
     }
 }
 
+/// What a line's mover stood on when the line was written. The fold takes a use back only from a
+/// mover whose footing in this roster fell: a standing proved outside it does not fall with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Basis {
+    /// The mover's own membership of this roster, and the role they hold in it.
+    Roster,
+    /// A standing proved outside this roster: the making of it, the vault's Owner or an Admin, the
+    /// Setting that lets an agent join by itself, People's erasure.
+    Outside,
+}
+
+/// What a kind of roster says of its roles (a room passes its roles; a thread has none).
+pub trait RoleRules {
+    /// Between two roles set at once on two machines, the one that stands.
+    fn stricter_of(&self, a: &Name, b: &Name) -> Name;
+    /// True when a member who holds `role` may write a line that says `what`.
+    fn may_write(&self, role: Option<&Name>, what: &ChangeWhat) -> bool;
+}
+
+/// A roster without roles: whoever is in may write every line.
+pub struct NoRoles;
+impl RoleRules for NoRoles {
+    fn stricter_of(&self, a: &Name, _: &Name) -> Name {
+        a.clone()
+    }
+    fn may_write(&self, _: Option<&Name>, _: &ChangeWhat) -> bool {
+        true
+    }
+}
+
 /// One line of a change log. Fields are read through methods; a line is made only by
 /// [`ChangeLog::write`], and a line read from bytes is checked by [`ChangeLog::check`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +108,8 @@ pub struct Change {
     at: Moment,
     /// Who made the move.
     by: Id,
+    /// What the mover stood on.
+    on: Basis,
     what: ChangeWhat,
 }
 
@@ -92,15 +126,19 @@ impl Change {
     pub fn by(&self) -> Id {
         self.by
     }
+    pub fn on(&self) -> Basis {
+        self.on
+    }
     pub fn what(&self) -> &ChangeWhat {
         &self.what
     }
 }
 
-fn line_id(of: &Id, knew: &[ChangeId], at: Moment, by: &Id, what: &ChangeWhat) -> ChangeId {
+fn line_id(of: &Id, c: &Change) -> ChangeId {
+    let Change { knew, at, by, on, what, id: _ } = c;
     let knew_bytes = postcard::to_allocvec(knew).expect("a list of ids always encodes");
     let what_bytes = postcard::to_allocvec(what).expect("a line's content holds only ids and names, which always encode");
-    ChangeId::of(&[&of.to_stored(), &knew_bytes, &at.0.to_le_bytes(), &by.to_stored(), &what_bytes])
+    ChangeId::of(&[&of.to_stored(), &knew_bytes, &at.0.to_le_bytes(), &by.to_stored(), &[*on as u8], &what_bytes])
 }
 
 /// What the fold says of one person.
@@ -152,28 +190,33 @@ impl ChangeLog {
     }
 
     /// The log with one more line, written after everything this log holds. Gives the line too.
-    pub(crate) fn write(&self, at: Moment, by: Id, what: ChangeWhat) -> (ChangeLog, Change) {
-        let knew = self.heads();
-        let id = line_id(&self.of, &knew, at, &by, &what);
-        let line = Change { id, knew, at, by, what };
+    pub(crate) fn write(&self, at: Moment, by: Id, on: Basis, what: ChangeWhat) -> (ChangeLog, Change) {
+        let mut line = Change { id: ChangeId::of(&[]), knew: self.heads(), at, by, on, what };
+        line.id = line_id(&self.of, &line);
         let mut next = self.clone();
-        next.lines.insert(id, line.clone());
+        next.lines.insert(line.id, line.clone());
         (next, line)
+    }
+
+    /// One line is what its id says (so it is a line of this roster), and every line it knew is here.
+    fn check_line(&self, c: &Change) -> Result<(), Refusal> {
+        if line_id(&self.of, c) != c.id {
+            return Err(Refusal::new(words::LOG_LINE_ALTERED, format!("a line of the log of {} is not what its id says", self.of)));
+        }
+        match c.knew.iter().find(|k| !self.lines.contains_key(k)) {
+            Some(missing) => Err(Refusal::new(words::LOG_INCOMPLETE, format!("a line of the log of {} knew the line {missing}, which the log lacks", self.of))),
+            None => Ok(()),
+        }
     }
 
     /// Checks a log read from bytes or from another machine: every line's id is its own hash, it
     /// is filed under that id, and every line it knew is in the log.
     pub fn check(&self) -> Result<(), Refusal> {
         for (key, c) in &self.lines {
-            if *key != c.id || line_id(&self.of, &c.knew, c.at, &c.by, &c.what) != c.id {
-                return Err(Refusal::new(words::LOG_LINE_ALTERED, format!("a line of the log of {} is not what its id says", self.of)));
+            if *key != c.id {
+                return Err(Refusal::new(words::LOG_LINE_ALTERED, format!("a line of the log of {} is filed under another id", self.of)));
             }
-            if let Some(missing) = c.knew.iter().find(|k| !self.lines.contains_key(k)) {
-                return Err(Refusal::new(
-                    words::LOG_INCOMPLETE,
-                    format!("a line of the log of {} knew the line {missing}, which the log lacks", self.of),
-                ));
-            }
+            self.check_line(c)?;
         }
         Ok(())
     }
@@ -197,14 +240,25 @@ impl ChangeLog {
     /// Takes one line that another machine wrote: the line is what its id says (so it is a line of
     /// this roster) and every line it knew is here. A line the log already holds changes nothing.
     pub fn take(&mut self, line: Change) -> Result<(), Refusal> {
-        if line_id(&self.of, &line.knew, line.at, &line.by, &line.what) != line.id {
-            return Err(Refusal::new(words::LOG_LINE_ALTERED, format!("a line for the log of {} is not what its id says", self.of)));
-        }
-        if let Some(missing) = line.knew.iter().find(|k| !self.lines.contains_key(k)) {
-            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a line for the log of {} knew the line {missing}, which the log lacks", self.of)));
-        }
+        self.check_line(&line)?;
         self.lines.entry(line.id).or_insert(line);
         Ok(())
+    }
+
+    /// The log as the act that carried `line` was proved to know it: the lines `after` names (the
+    /// lines of this roster carried by the acts that act was written after) and every line before
+    /// them. A line's own word of what it knew is not taken for it: it must name exactly the heads
+    /// of that log. So a line that leaves out a removal its writer had seen, or names a line its
+    /// act was not written after, is refused; and so is a line whose act knew nothing of the roster.
+    pub fn as_proved_for(&self, line: &Change, after: &[ChangeId]) -> Result<ChangeLog, Refusal> {
+        let known = self.as_known_by(after);
+        if known.is_empty() {
+            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a line came for the log of {} in an act written after no act of that roster", self.of)));
+        }
+        if known.heads() != line.knew {
+            return Err(Refusal::new(words::LINE_KNEW_OTHERWISE, format!("a line of the log of {} does not name as known what the act that carries it was written after", self.of)));
+        }
+        Ok(known)
     }
 
     /// The log as the machine that wrote a line knew it: the lines `knew` names and every line before them.
@@ -249,9 +303,8 @@ impl ChangeLog {
         self.lines.values().any(|c| matches!(&c.what, ChangeWhat::Erase { who: erased } if erased == who))
     }
 
-    /// The fold of the log: every person it names and no line erased. `stricter_role` decides between two roles set
-    /// at once on two machines (a room passes its roles' order; a thread has no roles).
-    pub fn fold(&self, stricter_role: &dyn Fn(&Name, &Name) -> Name) -> BTreeMap<Id, MemberFold> {
+    /// The fold of the log: every person it names and no line erased.
+    pub fn fold(&self, roles: &dyn RoleRules) -> BTreeMap<Id, MemberFold> {
         let anc = self.ancestors();
         let before = |a: &ChangeId, b: &ChangeId| anc.get(b).is_some_and(|s| s.contains(a));
         let apart = |a: &ChangeId, b: &ChangeId| a != b && !before(a, b) && !before(b, a);
@@ -259,37 +312,19 @@ impl ChangeLog {
         for c in self.lines.values() {
             by_person.entry(c.what.who()).or_default().push(c);
         }
-        // Which adds count and which movers' lines count, worked out from the earliest line on (a
-        // line has more lines before it than any line it knew). A mover with no add before the
-        // line moved on a standing the Gate proved outside this roster (its maker, the vault's Owner).
-        let mut in_order: Vec<&Change> = self.lines.values().collect();
-        in_order.sort_by_key(|c| (anc.get(&c.id).map_or(0, BTreeSet::len), c.id));
-        let (mut add_counts, mut mover_counts): (BTreeMap<ChangeId, bool>, BTreeMap<ChangeId, bool>) = Default::default();
-        for line in in_order {
-            let of = |who: &Id| by_person.get(who).map(Vec::as_slice).unwrap_or_default();
-            let taken_back = of(&line.by).iter().any(|e| matches!(e.what, ChangeWhat::Remove { .. } | ChangeWhat::Erase { .. }) && apart(&e.id, &line.id));
-            let mut own_adds = of(&line.by).iter().filter(|a| matches!(a.what, ChangeWhat::Add { .. }) && before(&a.id, &line.id)).peekable();
-            let stands = own_adds.peek().is_none() || own_adds.any(|a| add_counts.get(&a.id).copied().unwrap_or(false));
-            mover_counts.insert(line.id, !taken_back && stands);
-            if matches!(line.what, ChangeWhat::Add { .. }) {
-                // SP-4: an end made without knowing of this add, and not known to it, wins.
-                let met_an_end = of(&line.what.who()).iter().any(|e| e.what.is_end() && apart(&e.id, &line.id));
-                add_counts.insert(line.id, !taken_back && stands && !met_an_end);
-            }
-        }
-        let counts = |of: &BTreeMap<ChangeId, bool>, line: &Change| of.get(&line.id).copied().unwrap_or(false);
-        let mut out = BTreeMap::new();
-        for (who, lines) in by_person {
+        let of = |who: &Id| by_person.get(who).map(Vec::as_slice).unwrap_or_default();
+        // What the lines about one person amount to, over the lines before `upto` (all of them for
+        // `None`), given which adds and role sets count. `None` for a person a line erased.
+        let member = |who: &Id, upto: Option<&ChangeId>, counts: &BTreeMap<ChangeId, bool>| -> Option<MemberFold> {
+            let lines: Vec<&Change> = of(who).iter().copied().filter(|c| upto.is_none_or(|l| before(&c.id, l))).collect();
             if lines.iter().any(|c| matches!(c.what, ChangeWhat::Erase { .. })) {
-                continue;
+                return None;
             }
+            let counted_line = |c: &Change| counts.get(&c.id).copied().unwrap_or(false);
             let ends: Vec<&Change> = lines.iter().copied().filter(|c| c.what.is_end()).collect();
             let mut counted: Vec<(&Change, Window)> = Vec::new();
-            for a in lines.iter().copied() {
+            for a in lines.iter().copied().filter(|a| counted_line(a)) {
                 let ChangeWhat::Add { history, .. } = &a.what else { continue };
-                if !counts(&add_counts, a) {
-                    continue;
-                }
                 // SP-3: the window ends at the earliest end that knew of the add.
                 let until = ends.iter().filter(|e| before(&a.id, &e.id)).map(|e| e.at).min();
                 let from = match history {
@@ -301,48 +336,59 @@ impl ChangeLog {
             counted.sort_by_key(|(a, w)| (w.from, a.at, a.id));
             let live: Vec<&(&Change, Window)> = counted.iter().filter(|(_, w)| w.until.is_none()).collect();
             // Open windows meet in the latest start (`None`, the full history, is the earliest).
-            let current = (!live.is_empty())
-                .then(|| Window { from: live.iter().map(|(_, w)| w.from).max().flatten(), until: None });
-            let role = if live.is_empty() {
-                None
-            } else {
-                // The roles set after a live add, not overtaken by a later one; else the adds' own.
-                let sets: Vec<&Change> = lines
-                    .iter()
-                    .copied()
-                    .filter(|c| matches!(c.what, ChangeWhat::SetRole { .. }) && counts(&mover_counts, c))
-                    .filter(|c| live.iter().any(|(a, _)| before(&a.id, &c.id)))
-                    .collect();
-                let newest: Vec<Name> = sets
-                    .iter()
-                    .filter(|s| !sets.iter().any(|t| before(&s.id, &t.id)))
-                    .filter_map(|s| match &s.what {
-                        ChangeWhat::SetRole { role, .. } => Some(role.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                let from_adds: Vec<Name> = live
+            let current = (!live.is_empty()).then(|| Window { from: live.iter().map(|(_, w)| w.from).max().flatten(), until: None });
+            // The roles set after a live add, not overtaken by a later one; else the adds' own.
+            let sets: Vec<&Change> = lines
+                .iter()
+                .copied()
+                .filter(|c| matches!(c.what, ChangeWhat::SetRole { .. }) && counted_line(c))
+                .filter(|c| live.iter().any(|(a, _)| before(&a.id, &c.id)))
+                .collect();
+            let mut pick: Vec<Name> = sets
+                .iter()
+                .filter(|s| !sets.iter().any(|t| before(&s.id, &t.id)))
+                .filter_map(|s| match &s.what {
+                    ChangeWhat::SetRole { role, .. } => Some(role.clone()),
+                    _ => None,
+                })
+                .collect();
+            if pick.is_empty() {
+                pick = live
                     .iter()
                     .filter_map(|(a, _)| match &a.what {
                         ChangeWhat::Add { role, .. } => role.clone(),
                         _ => None,
                     })
                     .collect();
-                let pick = if newest.is_empty() { from_adds } else { newest };
-                pick.into_iter().reduce(|x, y| stricter_role(&x, &y))
+            }
+            Some(MemberFold {
+                who: *who,
+                is_in: !live.is_empty(),
+                windows: counted.iter().map(|(_, w)| *w).collect(),
+                current,
+                role: pick.into_iter().reduce(|x, y| roles.stricter_of(&x, &y)),
+            })
+        };
+        // Which adds and role sets count, worked out from the earliest line on (a line has more
+        // lines before it than any line it knew). A use that stood on the roster counts only while
+        // its footing survives: the mover was not removed or erased without the line knowing of it,
+        // and over the lines before it THAT COUNT the mover is in, with a role that may write it.
+        // So an add that needed a promotion falls with the promotion. A leave and a remove always
+        // count (a take-back wins), and so does a line that stood on a standing outside the roster.
+        let mut in_order: Vec<&Change> = self.lines.values().collect();
+        in_order.sort_by_key(|c| (anc.get(&c.id).map_or(0, BTreeSet::len), c.id));
+        let mut counts: BTreeMap<ChangeId, bool> = BTreeMap::new();
+        for line in in_order {
+            let is_add = matches!(line.what, ChangeWhat::Add { .. });
+            let footing_fell = (is_add || matches!(line.what, ChangeWhat::SetRole { .. })) && line.on == Basis::Roster && {
+                let taken_back = of(&line.by).iter().any(|e| matches!(e.what, ChangeWhat::Remove { .. } | ChangeWhat::Erase { .. }) && apart(&e.id, &line.id));
+                taken_back || !member(&line.by, Some(&line.id), &counts).is_some_and(|m| m.is_in && roles.may_write(m.role.as_ref(), &line.what))
             };
-            out.insert(
-                who,
-                MemberFold {
-                    who,
-                    is_in: !live.is_empty(),
-                    windows: counted.iter().map(|(_, w)| *w).collect(),
-                    current,
-                    role,
-                },
-            );
+            // SP-4: an end made without knowing of this add, and not known to it, wins.
+            let met_an_end = is_add && of(&line.what.who()).iter().any(|e| e.what.is_end() && apart(&e.id, &line.id));
+            counts.insert(line.id, !footing_fell && !met_an_end);
         }
-        out
+        by_person.keys().filter_map(|who| member(who, None, &counts).map(|m| (*who, m))).collect()
     }
 }
 
@@ -356,9 +402,6 @@ mod tests {
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
     }
-    fn no_roles(a: &Name, _: &Name) -> Name {
-        a.clone()
-    }
     fn add(who: Id, history: History) -> ChangeWhat {
         ChangeWhat::Add { who, history, role: None }
     }
@@ -367,8 +410,8 @@ mod tests {
     fn a_log_checks_its_lines_and_a_replay_changes_nothing() {
         let (ann, bob) = (id("ann"), id("bob"));
         let log = ChangeLog::new(id("room"));
-        let (log, line) = log.write(Moment(1), ann, add(ann, History::Full));
-        let (log2, _) = log.write(Moment(2), ann, add(bob, History::FromNow));
+        let (log, line) = log.write(Moment(1), ann, Basis::Outside, add(ann, History::Full));
+        let (log2, _) = log.write(Moment(2), ann, Basis::Roster, add(bob, History::FromNow));
         assert!(log2.check().is_ok());
         assert_eq!(log2.heads().len(), 1);
         assert_eq!(log2.merge(&log2).unwrap(), log2, "a replay of the same lines changes nothing");
@@ -389,11 +432,11 @@ mod tests {
     fn the_fold_gives_windows_and_the_current_membership() {
         let (ann, bob) = (id("ann"), id("bob"));
         let log = ChangeLog::new(id("room"));
-        let (log, _) = log.write(Moment(1), ann, add(ann, History::Full));
-        let (log, _) = log.write(Moment(10), ann, add(bob, History::FromNow));
-        let (log, _) = log.write(Moment(20), ann, ChangeWhat::Remove { who: bob });
-        let (log, _) = log.write(Moment(30), ann, add(bob, History::FromNow));
-        let f = log.fold(&no_roles);
+        let (log, _) = log.write(Moment(1), ann, Basis::Outside, add(ann, History::Full));
+        let (log, _) = log.write(Moment(10), ann, Basis::Roster, add(bob, History::FromNow));
+        let (log, _) = log.write(Moment(20), ann, Basis::Roster, ChangeWhat::Remove { who: bob });
+        let (log, _) = log.write(Moment(30), ann, Basis::Roster, add(bob, History::FromNow));
+        let f = log.fold(&NoRoles);
         assert!(f[&ann].is_in);
         assert_eq!(f[&ann].current, Some(Window::ALWAYS));
         let b = &f[&bob];

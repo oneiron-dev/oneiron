@@ -8,7 +8,7 @@
 // OPEN[S1-Q1]: under B (all of talk in the core) this roster stays as it is; under A how talk behaves (mentions, hosts, claims) is the talk pack's, which asks for these moves.
 // CHOICE[C10]: Scope keeps room and private thread rosters; the four ways of recording who is in a place stay.
 
-use crate::log::{Change, ChangeLog, ChangeWhat, History, MemberFold};
+use crate::log::{Basis, Change, ChangeId, ChangeLog, ChangeWhat, History, MemberFold, RoleRules};
 use crate::roles::{Power, RoomRoles};
 use crate::{Actor, ActorKind, Member, Place, Roster, Sight, VaultStanding, level, words};
 use crate::{Moment, decode, encode};
@@ -89,7 +89,7 @@ impl RoomRoster {
         let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room) };
         ROOM_LIFE.go(RoomState::NotIn, RoomMove::Add, RoomState::In)?;
         let role = empty.roles.first().cloned();
-        let (log, line) = empty.log.write(at, maker.who, ChangeWhat::Add { who: maker.who, history: History::Full, role });
+        let (log, line) = empty.log.write(at, maker.who, Basis::Outside, ChangeWhat::Add { who: maker.who, history: History::Full, role });
         Ok(Changed { roster: RoomRoster { log, ..empty }, line })
     }
 
@@ -107,7 +107,7 @@ impl RoomRoster {
     }
 
     fn fold(&self) -> BTreeMap<Id, MemberFold> {
-        self.log.fold(&|a, b| self.roles.stricter_role(a, b))
+        self.log.fold(&self.roles)
     }
 
     fn state_in(fold: &BTreeMap<Id, MemberFold>, who: &Id) -> RoomState {
@@ -129,10 +129,11 @@ impl RoomRoster {
     }
 
     /// The vault's Owner is the implicit owner of every room: in it or not, an Owner of the vault
-    /// holds every power there. Anyone else moves by the role they hold in the room.
-    fn require_power(&self, fold: &BTreeMap<Id, MemberFold>, actor: &Actor, standing: VaultStanding, power: Power) -> Result<(), Refusal> {
+    /// holds every power there. Anyone else moves by the role they hold in the room. Gives what
+    /// the mover stands on: the Owner on their standing in the vault, in the room or not.
+    fn require_power(&self, fold: &BTreeMap<Id, MemberFold>, actor: &Actor, standing: VaultStanding, power: Power) -> Result<Basis, Refusal> {
         if standing == VaultStanding::Owner {
-            return Ok(());
+            return Ok(Basis::Outside);
         }
         let Some(f) = fold.get(&actor.who).filter(|f| f.is_in) else {
             return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {}", actor.who, self.room)));
@@ -143,7 +144,7 @@ impl RoomRoster {
                 format!("the role of {} in the room {} does not allow {power:?}", actor.who, self.room),
             ));
         }
-        Ok(())
+        Ok(Basis::Roster)
     }
 
     /// Adds `who`, by a member whose role allows it. An agent is added by a mention or by a task
@@ -159,7 +160,7 @@ impl RoomRoster {
             return Err(self.joins_only_when_added(&who));
         }
         let fold = self.fold();
-        self.require_power(&fold, actor, standing, Power::Add)?;
+        let on = self.require_power(&fold, actor, standing, Power::Add)?;
         refuse_erased(&self.log, &who)?;
         let role = role.unwrap_or_else(|| self.roles.on_add().clone());
         if self.roles.get(&role).is_none() {
@@ -169,7 +170,7 @@ impl RoomRoster {
             self.require_power(&fold, actor, standing, Power::SetRole)?;
         }
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: Some(role) }))
+        Ok(self.with(at, actor.who, on, ChangeWhat::Add { who, history, role: Some(role) }))
     }
 
     fn joins_only_when_added(&self, agent: &Id) -> Refusal {
@@ -191,7 +192,7 @@ impl RoomRoster {
         }
         refuse_erased(&self.log, &agent.who)?;
         ROOM_LIFE.go(self.state_of(&agent.who), RoomMove::Add, RoomState::In)?;
-        Ok(self.with(at, agent.who, ChangeWhat::Add { who: agent.who, history: History::FromNow, role: Some(self.roles.on_add().clone()) }))
+        Ok(self.with(at, agent.who, Basis::Outside, ChangeWhat::Add { who: agent.who, history: History::FromNow, role: Some(self.roles.on_add().clone()) }))
     }
 
     /// Sets the role of a member, by a member whose role allows it.
@@ -202,18 +203,18 @@ impl RoomRoster {
     /// [`Self::set_role`] by a mover whose standing in the vault the Gate proved.
     pub fn set_role_by(&self, actor: &Actor, standing: VaultStanding, who: Id, role: Name, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         let fold = self.fold();
-        self.require_power(&fold, actor, standing, Power::SetRole)?;
+        let on = self.require_power(&fold, actor, standing, Power::SetRole)?;
         if self.roles.get(&role).is_none() {
             return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
         }
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::SetRole, RoomState::In)?;
-        Ok(self.with(at, actor.who, ChangeWhat::SetRole { who, role }))
+        Ok(self.with(at, actor.who, on, ChangeWhat::SetRole { who, role }))
     }
 
     /// The member leaves. What they wrote stays.
     pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         ROOM_LIFE.go(self.state_of(&actor.who), RoomMove::Leave, RoomState::Out)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Leave { who: actor.who }))
+        Ok(self.with(at, actor.who, Basis::Roster, ChangeWhat::Leave { who: actor.who }))
     }
 
     /// Removes a member, by a member whose role allows it. From `at` on the removed member is
@@ -225,9 +226,9 @@ impl RoomRoster {
     /// [`Self::remove`] by a mover whose standing in the vault the Gate proved.
     pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         let fold = self.fold();
-        self.require_power(&fold, actor, standing, Power::Remove)?;
+        let on = self.require_power(&fold, actor, standing, Power::Remove)?;
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Remove { who }))
+        Ok(self.with(at, actor.who, on, ChangeWhat::Remove { who }))
     }
 
     /// Writes that `who` was erased from the vault: out of the room on every machine, with every
@@ -235,17 +236,23 @@ impl RoomRoster {
     /// the erasure; the Gate writes this line in the same commit, by the one who erased.
     // TRIAL[scope-11]: step 3's table 1.1 has no row for a person erased from the vault; written as a line of the log that passes no row of the table and that no later move undoes.
     pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<RoomRoster> {
-        self.with(at, by, ChangeWhat::Erase { who })
+        self.with(at, by, Basis::Outside, ChangeWhat::Erase { who })
+    }
+
+    /// The room as an act knew it: the lines `after` names and every line before them.
+    pub fn as_known_by(&self, after: &[ChangeId]) -> RoomRoster {
+        RoomRoster { log: self.log.as_known_by(after), ..self.clone() }
     }
 
     /// Takes a line another machine wrote, judged again as that machine judged it: the move is
-    /// made anew on the roster as the line knew it, by the mover as the Gate proved them, and must
-    /// give the very line that came. An erasure is People's judgement: it is taken for the person
-    /// the Gate hands in as erased, and for nobody else.
-    pub fn take_line(&self, line: &Change, mover: &crate::acts::Mover) -> Result<RoomRoster, Refusal> {
+    /// made anew on the roster as the line's act was proved to know it (`after`: the lines carried
+    /// by the acts it was written after; the line's own word of what it knew must agree), by the
+    /// mover as the Gate proved them, and must give the very line that came. An erasure is People's
+    /// judgement: it is taken for the person the Gate hands in as erased, and for nobody else.
+    pub fn take_line(&self, line: &Change, after: &[ChangeId], mover: &crate::acts::Mover<'_>) -> Result<RoomRoster, Refusal> {
         let mut log = self.log.clone();
         log.take(line.clone())?;
-        let known = RoomRoster { log: self.log.as_known_by(line.knew()), ..self.clone() };
+        let known = RoomRoster { log: self.log.as_proved_for(line, after)?, ..self.clone() };
         let actor = Actor { who: mover.who, kind: mover.kind };
         let again = match line.what() {
             ChangeWhat::Add { who, .. } if *who == mover.who && mover.kind == ActorKind::Agent => known.join_by_itself(&actor, mover.agent_joins_by_itself, line.at())?,
@@ -262,8 +269,8 @@ impl RoomRoster {
         Ok(RoomRoster { log, ..self.clone() })
     }
 
-    fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<RoomRoster> {
-        let (log, line) = self.log.write(at, by, what);
+    fn with(&self, at: Moment, by: Id, on: Basis, what: ChangeWhat) -> Changed<RoomRoster> {
+        let (log, line) = self.log.write(at, by, on, what);
         Changed { roster: RoomRoster { log, ..self.clone() }, line }
     }
 
@@ -310,6 +317,22 @@ impl RoomRoster {
             return Err(Refusal::new(words::OTHER_ROSTER, "a room's roster holds the log of another roster"));
         }
         Ok(r)
+    }
+}
+
+/// A room's roles, as the fold of its log reads them: the powers a line needs are the powers its
+/// move asked for when it was written.
+impl RoleRules for RoomRoles {
+    fn stricter_of(&self, a: &Name, b: &Name) -> Name {
+        self.stricter_role(a, b)
+    }
+    fn may_write(&self, role: Option<&Name>, what: &ChangeWhat) -> bool {
+        match what {
+            ChangeWhat::Add { role: given, .. } => self.allows(role, Power::Add) && (given.as_ref() == Some(self.on_add()) || self.allows(role, Power::SetRole)),
+            ChangeWhat::SetRole { .. } => self.allows(role, Power::SetRole),
+            ChangeWhat::Remove { .. } => self.allows(role, Power::Remove),
+            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } => true,
+        }
     }
 }
 

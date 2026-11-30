@@ -198,6 +198,10 @@ pub mod words {
     pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
     /// A line says a person was erased from the vault, and no erasure of them came with the act.
     pub const ERASURE_UNPROVED: Name = Name::new("scope.erasure_unproved");
+    /// A line does not name as known what the signed act that carries it was written after.
+    pub const LINE_KNEW_OTHERWISE: Name = Name::new("scope.line_knew_otherwise");
+    /// A private thread's place is inside its room's, so being in the room would show the thread.
+    pub const THREAD_PLACE_IN_ROOM: Name = Name::new("scope.thread_place_in_room");
     /// A text handed in as a mail address is none.
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
@@ -233,6 +237,8 @@ pub fn words() -> Vec<Name> {
         PERSON_ERASED,
         LINE_BY_ANOTHER,
         ERASURE_UNPROVED,
+        LINE_KNEW_OTHERWISE,
+        THREAD_PLACE_IN_ROOM,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
         PLACEMENT_CHANGED_IN_PASSING,
@@ -452,6 +458,41 @@ mod tests {
         // Someone the vault's Owner adds from outside the room has no add of their own to lean on, and stands.
         let z = xy.add_by(&human("the owner of the vault"), VaultStanding::Owner, id("friend"), History::FromNow, None, Moment(20)).unwrap().roster;
         assert_eq!(z.state_of(&id("friend")), RoomState::In);
+    }
+
+    /// GR-3's second half follows what a move depended on through role changes too: an add that
+    /// needed a promotion falls with the promotion, and an add the mover's own role allowed stands.
+    /// A line that stood on a standing outside the room (the vault's Owner, the Setting that lets
+    /// an agent join by itself) does not fall with the mover's place in the room.
+    #[test]
+    fn sp_4_an_add_that_needed_a_promotion_falls_with_it_and_a_standing_outside_the_room_does_not() {
+        let (maker, second, member, vault_owner) = (human("maker"), human("second owner"), human("member"), human("owner of the vault"));
+        let helper = Actor { who: id("helper"), kind: ActorKind::Agent };
+        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
+        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
+        let base = base.add(&maker, vault_owner.who, History::Full, None, Moment(4)).unwrap().roster;
+        // Machine X: the maker removes the second owner and the vault's Owner from the room.
+        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
+        let x = x.remove(&maker, vault_owner.who, Moment(11)).unwrap().roster;
+        // Machine Y, not knowing of it: the second owner promotes the member, who then gives a
+        // role on add (which only the promotion allows) and adds someone plainly (which a member may).
+        let y = base.set_role(&second, member.who, roles::OWNER, Moment(12)).unwrap().roster;
+        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(13)).unwrap().roster;
+        let y = y.add(&member, id("by the member"), History::Full, None, Moment(14)).unwrap().roster;
+        // The second owner adds an agent, which leaves and joins again by itself under the Setting.
+        let y = y.add(&second, helper.who, History::FromNow, None, Moment(15)).unwrap().roster;
+        let y = y.leave(&helper, Moment(16)).unwrap().roster;
+        let y = y.join_by_itself(&helper, true, Moment(17)).unwrap().roster;
+        // The vault's Owner, a plain member of the room, adds someone on their standing in the vault.
+        let y = y.add_by(&vault_owner, VaultStanding::Owner, id("by the vault's owner"), History::Full, None, Moment(18)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
+        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion by someone removed at the same time counts for nothing");
+        for (who, state) in [("by the promotion", RoomState::NotIn), ("by the member", RoomState::In), ("helper", RoomState::In), ("owner of the vault", RoomState::Out), ("by the vault's owner", RoomState::In)] {
+            assert_eq!(xy.state_of(&id(who)), state, "{who}");
+        }
+        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "on machine Y alone, before the two meet, it counted");
     }
 
     #[test]

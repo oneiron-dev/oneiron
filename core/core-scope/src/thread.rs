@@ -5,11 +5,11 @@
 //! room", ARCH-0006a `#private-thread-audience`), so its rows sit at a place of their own, apart
 //! from the room's: a member of the room who is not in the thread holds no sight of it.
 
-use crate::log::{ChangeLog, ChangeWhat, History, MemberFold};
-use crate::room::Changed;
+use crate::log::{Basis, ChangeId, ChangeLog, ChangeWhat, History, MemberFold, NoRoles};
+use crate::room::{Changed, RoomRoster, RoomState};
 use crate::{Actor, Member, Moment, Place, Roster, Sight, VaultStanding, decode, encode, level, words};
 use core_base::fingerprint::Id;
-use core_base::register::{Life, Name, Refusal, Row};
+use core_base::register::{Life, Refusal, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -65,17 +65,26 @@ pub struct PrivateThread {
     log: ChangeLog,
 }
 
-fn no_roles(a: &Name, _: &Name) -> Name {
-    a.clone()
-}
-
 impl PrivateThread {
     /// A new private thread; its starter is in it and sees its whole history.
     pub fn start(thread: Id, room: Id, place: Place, starter: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(ThreadState::NotIn, ThreadMove::Add, ThreadState::In)?;
         let empty = PrivateThread { thread, room, place, starter: starter.who, log: ChangeLog::new(thread) };
-        let (log, line) = empty.log.write(at, starter.who, ChangeWhat::Add { who: starter.who, history: History::Full, role: None });
+        let (log, line) = empty.log.write(at, starter.who, Basis::Outside, ChangeWhat::Add { who: starter.who, history: History::Full, role: None });
         Ok(Changed { roster: PrivateThread { log, ..empty }, line })
+    }
+
+    /// [`Self::start`] in a room handed in as the starter knows it: the starter is in that room, or
+    /// is the vault's Owner; and the thread's place is not inside the room's, or being in the room
+    /// would show the thread to someone who is not in it.
+    pub fn start_in(room: &RoomRoster, thread: Id, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        if standing != VaultStanding::Owner && room.state_of(&starter.who) != RoomState::In {
+            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {} and starts no thread there", starter.who, room.room())));
+        }
+        if place.is_inside(room.place()) {
+            return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of the thread {thread} is inside the place of its room {}", room.room())));
+        }
+        Self::start(thread, room.room(), place, starter, at)
     }
 
     pub fn thread(&self) -> Id {
@@ -95,7 +104,7 @@ impl PrivateThread {
     }
 
     fn fold(&self) -> BTreeMap<Id, MemberFold> {
-        self.log.fold(&no_roles)
+        self.log.fold(&NoRoles)
     }
 
     pub fn state_of(&self, who: &Id) -> ThreadState {
@@ -116,53 +125,61 @@ impl PrivateThread {
     }
 
     /// Who may add and remove (design, "Private threads and who sees them"): anyone in the thread,
-    /// and the vault's Owner or an Admin. Gives whether the mover is in the thread.
-    fn require_may_change(&self, actor: &Actor, standing: VaultStanding) -> Result<bool, Refusal> {
+    /// and the vault's Owner or an Admin. Gives whether the mover is in the thread, and what the
+    /// mover stands on: the Owner, and anyone who is not in, on their standing in the vault.
+    fn require_may_change(&self, actor: &Actor, standing: VaultStanding) -> Result<(bool, Basis), Refusal> {
         let is_in = self.state_of(&actor.who) == ThreadState::In;
         if !is_in && standing == VaultStanding::Other {
             return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the thread {} and is no Owner or Admin of the vault", actor.who, self.thread)));
         }
-        Ok(is_in)
+        Ok((is_in, self.basis(is_in && standing != VaultStanding::Owner)))
+    }
+
+    fn basis(&self, on_the_roster: bool) -> Basis {
+        match on_the_roster {
+            true => Basis::Roster,
+            false => Basis::Outside,
+        }
     }
 
     /// Adds `who`, at any time, with the history the adder picks. An Admin who is not in the thread
     /// gives "from now" only: what they may not read themselves they cannot hand on, to anyone or
     /// to themselves. The Owner gives either.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let is_in = self.require_may_change(actor, standing)?;
+        let (is_in, on) = self.require_may_change(actor, standing)?;
         if !is_in && standing != VaultStanding::Owner && history == History::Full {
             return Err(Refusal::new(words::FULL_HISTORY_FROM_OUTSIDE, format!("{} is not in the thread {} and gives no history of it", actor.who, self.thread)));
         }
-        self.added(actor.who, who, history, at)
+        self.added(actor.who, on, who, history, at)
     }
 
     /// Removes `who`: access ends from that moment (SP-3).
     pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        self.require_may_change(actor, standing)?;
-        self.removed(actor.who, who, at)
+        let (_, on) = self.require_may_change(actor, standing)?;
+        self.removed(actor.who, on, who, at)
     }
 
     /// Adds `who`, by the thread's starter (the old signature; see [`Self::add_by`]).
     pub fn add(&self, actor: &Actor, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         self.require_starter(actor)?;
-        self.added(actor.who, who, history, at)
+        self.added(actor.who, self.basis(self.state_of(&actor.who) == ThreadState::In), who, history, at)
     }
 
     /// Removes `who`, by the starter (the old signature; see [`Self::remove_by`]).
     pub fn remove(&self, actor: &Actor, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         self.require_starter(actor)?;
-        self.removed(actor.who, who, at)
+        self.removed(actor.who, self.basis(self.state_of(&actor.who) == ThreadState::In), who, at)
     }
 
-    fn added(&self, by: Id, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+    fn added(&self, by: Id, on: Basis, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         crate::room::refuse_erased(&self.log, &who)?;
         THREAD_LIFE.go(self.state_of(&who), ThreadMove::Add, ThreadState::In)?;
-        Ok(self.with(at, by, ChangeWhat::Add { who, history, role: None }))
+        Ok(self.with(at, by, on, ChangeWhat::Add { who, history, role: None }))
     }
 
-    fn removed(&self, by: Id, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+    fn removed(&self, by: Id, on: Basis, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(self.state_of(&who), ThreadMove::Remove, ThreadState::Out)?;
-        Ok(self.with(at, by, ChangeWhat::Remove { who }))
+        Ok(self.with(at, by, on, ChangeWhat::Remove { who }))
     }
 
     /// What the vault's Owner and Admins see of a private thread: that it exists, and five facts
@@ -188,19 +205,19 @@ impl PrivateThread {
     /// The member leaves.
     pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(self.state_of(&actor.who), ThreadMove::Leave, ThreadState::Out)?;
-        Ok(self.with(at, actor.who, ChangeWhat::Leave { who: actor.who }))
+        Ok(self.with(at, actor.who, Basis::Roster, ChangeWhat::Leave { who: actor.who }))
     }
 
     /// Writes that `who` was erased from the vault (SC5), as [`crate::room::RoomRoster::erase`] does.
     pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<PrivateThread> {
-        self.with(at, by, ChangeWhat::Erase { who })
+        self.with(at, by, Basis::Outside, ChangeWhat::Erase { who })
     }
 
     /// Takes a line another machine wrote, judged again as [`crate::room::RoomRoster::take_line`] does.
-    pub fn take_line(&self, line: &crate::log::Change, mover: &crate::acts::Mover) -> Result<PrivateThread, Refusal> {
+    pub fn take_line(&self, line: &crate::log::Change, after: &[ChangeId], mover: &crate::acts::Mover<'_>) -> Result<PrivateThread, Refusal> {
         let mut log = self.log.clone();
         log.take(line.clone())?;
-        let known = PrivateThread { log: self.log.as_known_by(line.knew()), ..self.clone() };
+        let known = PrivateThread { log: self.log.as_proved_for(line, after)?, ..self.clone() };
         let actor = Actor { who: mover.who, kind: mover.kind };
         let again = match line.what() {
             ChangeWhat::Add { who, history, .. } => known.add_by(&actor, mover.standing, *who, *history, line.at())?,
@@ -216,8 +233,8 @@ impl PrivateThread {
         Ok(PrivateThread { log, ..self.clone() })
     }
 
-    fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<PrivateThread> {
-        let (log, line) = self.log.write(at, by, what);
+    fn with(&self, at: Moment, by: Id, on: Basis, what: ChangeWhat) -> Changed<PrivateThread> {
+        let (log, line) = self.log.write(at, by, on, what);
         Changed { roster: PrivateThread { log, ..self.clone() }, line }
     }
 
