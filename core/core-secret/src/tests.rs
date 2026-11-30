@@ -70,6 +70,8 @@ mod second_pass;
 mod two_phases;
 /// What the keystore's own file holds after an erase and after a dropped deposit.
 mod keystore_file;
+/// The second reader's lines on custody that need a test of their own.
+mod second_reading;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

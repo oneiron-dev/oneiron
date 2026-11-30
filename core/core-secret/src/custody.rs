@@ -36,7 +36,7 @@ mod export;
 mod handing;
 
 pub use deposit::{
-    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, deposit, deposit_travelled, put_deposited, rotate_deposited,
+    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, ResolvedDeposit, deposit, deposit_travelled, put_deposited, put_resolved, resolve_deposit, rotate_deposited, rotate_resolved,
     seal_value_for_custody, sweep_deposits,
 };
 pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
@@ -477,9 +477,13 @@ pub(crate) fn must_be_kept(record: &CustodyRecord) -> Result<(), Refusal> {
     }
 }
 
-/// What a version's sealed bytes are bound to: its own wrapping key (one key, one version).
-fn seal_binding(wrap: &WrapKeyHandle) -> [u8; 33] {
-    wrap.0.to_stored()
+/// What a version's sealed bytes are bound to: the kept value's id and the version's own wrapping
+/// key (one key, one version), so a record of another value that names this key opens nothing.
+fn seal_binding(secret: &SecretId, wrap: &WrapKeyHandle) -> [u8; 66] {
+    let mut binding = [0u8; 66];
+    binding[..33].copy_from_slice(&secret.0.to_stored());
+    binding[33..].copy_from_slice(&wrap.0.to_stored());
+    binding
 }
 
 /// Opens one version of a kept value. Crate-private: only a lend, a reveal or a placed use calls it.
@@ -489,7 +493,7 @@ pub(crate) fn open_version(keystore: &Keystore, record: &CustodyRecord, number: 
         .ok_or_else(|| Refusal::new(words::CANNOT_OPEN, format!("the value has no version {number}")))?;
     let sealed = v.sealed.as_ref().ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the sealed bytes were dropped"))?;
     keystore
-        .open_under(&v.wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&v.wrap), sealed)
+        .open_under(&v.wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&record.id, &v.wrap), sealed)
         .ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the wrapping key is retired or not on this machine"))
 }
 
@@ -525,7 +529,7 @@ pub fn put(keystore: &mut Keystore, value: SecretValue, ask: PutAsk) -> Result<K
 fn put_as(keystore: &mut Keystore, id: SecretId, value: SecretValue, ask: PutAsk) -> Result<Kept, Refusal> {
     let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
     let pending = deposit::deposit_for(keystore, &value, Some(id), false)?;
-    deposit::kept_from(keystore, pending, id, state, ask)
+    deposit::kept_from(&deposit::resolve_deposit(keystore, pending)?, id, state, ask)
 }
 
 /// Rotate in one call: [`deposit`], then [`rotate_deposited`].

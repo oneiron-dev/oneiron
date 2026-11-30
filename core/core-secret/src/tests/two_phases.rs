@@ -152,12 +152,16 @@ fn t27_a_take_back_retires_its_keys_only_after_its_commit_and_an_older_record_th
 
 #[test]
 fn t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_step() {
-    let mut ks = Keystore::in_memory();
+    let folder = tempfile::tempdir().unwrap();
+    let mut ks = Keystore::open(folder.path()).unwrap();
     let (old, new) = (fake_openai_key('y'), fake_openai_key('z'));
     let kept = keep(&mut ks, &old, false);
     let pending = deposit(&mut ks, SecretValue::from_text(&new), Some(kept.id)).unwrap();
     let (rotated, _) = rotate_deposited(&ks, &kept, pending, id("owner"), Moment(30)).unwrap();
-    // A stop after the commit and before the step: nothing is lost, the step is owed.
+    // The commit lands and the process stops before the step: the keystore is opened again.
+    drop(ks);
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    // Nothing is lost, the step is owed.
     assert_eq!(open_version(&ks, &kept, 1).unwrap(), old.as_bytes());
     // At the next open the record of an older image asks for no live key; the committed one retires the old key.
     assert_eq!(resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired, 0);
@@ -166,6 +170,10 @@ fn t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_
     assert_eq!(open_version(&ks, &kept, 1).unwrap_err().word, words::CANNOT_OPEN, "no check-out of the old value through an old record");
     assert_eq!(ks.mask_known_values(&old), kept.handle().text(), "the rotated value stays masked (SE-4)");
     assert_eq!(resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired, 0, "an older record never retires the newest key");
+    assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes());
+    drop(ks);
+    let ks = Keystore::open(folder.path()).unwrap();
+    assert_eq!(open_version(&ks, &kept, 1).unwrap_err().word, words::CANNOT_OPEN, "the retire is on disk");
     assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes());
 }
 
@@ -276,6 +284,13 @@ fn a_public_key_a_signature_and_an_envelope_write_themselves_as_one_binary() {
     let envelope = Envelope::from_bytes(sealed.clone()).unwrap();
     let stored = postcard::to_allocvec(&envelope).unwrap();
     assert!(stored.ends_with(&sealed) && postcard::from_bytes::<Envelope>(&stored).unwrap() == envelope);
+    // In the stored form of a row, one binary token (bin 8: 0xc4, its length, the bytes), never an
+    // array of numbers, which a derived wrapper of `Vec<u8>` would write.
+    let in_form = core_rows::form::encode(&envelope).unwrap();
+    let mut token = vec![0xc4, u8::try_from(sealed.len()).unwrap()];
+    token.extend_from_slice(&sealed);
+    assert!(in_form.ends_with(&token), "one binary token in the stored form");
+    assert_eq!(core_rows::form::decode::<Envelope>(&in_form).unwrap(), envelope);
 }
 
 #[test]
