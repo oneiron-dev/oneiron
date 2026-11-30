@@ -1010,9 +1010,23 @@ impl Judged {
             settings: self.settings.clone(),
             at: self.times.recording,
             act: self.call.0,
-            // TRIAL[seam-T13]: the trial handed a body no scope; brief 20 fills this with the reader's scope value from proved facts.
-            scope: ScopeValue::nothing(self.actor.holder().id, self.times.authority),
+            // TRIAL[seam-T13]: the field is still the plain `ScopeValue`; it becomes the sealed `core_rows::scope::ReaderScope` (`ScopeSeal::sealed` of this same value) once Memory gives its reads by kind, by place, by time and of a document for a sealed scope: the core's Memory bodies read by those four, and a sealed scope has only `narrowed::scoped`'s read of a row, of rows, a count and the search.
+            scope: self.reader_value(),
         }
+    }
+
+    /// The scope of this act's reader, from proved facts (card T13): the caller's value, met with every other holder
+    /// on the way and every reader of the audience, so it admits a row exactly when each of them does (Scope's
+    /// `met_into_one`). A reader over every world (an Owner; a holder of the read power over the whole vault) has
+    /// its value made over the world of the act's place, as the view makes it for each row.
+    fn reader_value(&self) -> ScopeValue {
+        let worlds: BTreeSet<Id> = [self.input.place.world].into_iter().collect();
+        let mut readers = self.readers.iter();
+        let Some(caller) = readers.next() else {
+            return ScopeValue::nothing(self.actor.holder().id, self.times.authority);
+        };
+        let others: Vec<ScopeValue> = readers.chain(&self.audience.readers).map(|r| r.value_over(&worlds)).collect();
+        core_scope::reader::met_into_one(&caller.value_over(&worlds), &others)
     }
 }
 
@@ -1463,6 +1477,25 @@ mod tests {
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+    }
+
+    /// A promise (card T13): the one context a body is called with carries its reader's scope, made from proved
+    /// facts and never from the input. Two callers of one verb with the same input are handed their own sight: the
+    /// Owner the world of the act up to the sealed band, a holder of a Grant at one place that place below it.
+    #[test]
+    fn t13_the_context_of_an_act_carries_its_callers_scope_from_proved_facts() {
+        let v = vault();
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let frame = ActInput::default();
+        let of_owner = judged(&read, &request(&p, "ann", "notes.list", frame.clone())).expect("the Owner may list").context();
+        let of_bob = judged(&read, &request(&p, "bob", "notes.list", frame)).expect("bob may list").context();
+        assert_eq!(of_owner.place, of_bob.place, "the same place of the act");
+        assert_eq!(of_owner.scope.sights.iter().map(|s| (s.place, s.floor)).collect::<Vec<_>>(), vec![(world("a"), level::SEALED)]);
+        assert_eq!(of_bob.scope.reader, bob.id);
+        assert_eq!(of_bob.scope.sights.iter().map(|s| (s.place, s.floor)).collect::<Vec<_>>(), vec![(world("a"), level::RESTRICTED)]);
     }
 
     #[test]
