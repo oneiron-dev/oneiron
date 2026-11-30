@@ -15,7 +15,7 @@ fn receipts_of_the_write_after(scene: &Scene) -> (Receipt, Receipt) {
 
 // CHOICE[T21]: the card's decision (b) is the test: a receipt's id is made from no commit number, and a reader reads the lines it may read.
 /// The lines of the receipt of one write, with hidden writes woven in before it: who, where, when, on what basis
-/// and what changed are the same; only the id may differ while it is made from the commit number.
+/// and what changed are the same (the id has its own test below).
 #[test]
 fn t21_the_lines_of_a_receipt_are_the_same_with_a_hidden_write_woven_in() {
     let scene = Scene::weave(ReaderOf::OnePlace);
@@ -26,9 +26,9 @@ fn t21_the_lines_of_a_receipt_are_the_same_with_a_hidden_write_woven_in() {
     assert!(differ.iter().all(|field| *field == "id"), "more than the id differs: {differ:?}");
 }
 
-/// The card: the id tells nothing.
+/// The card: the id tells nothing. It is minted from the machine, the call and how the call ended, never from a
+/// commit number.
 #[test]
-#[ignore = "card T21: a receipt's id is made from the call, its end and the Store's commit number (core-gate, commit/receipt.rs, `receipt_id`); the join that is missing: the commit door mints the id and keeps it with the receipt"]
 fn t21_the_id_of_a_receipt_is_the_same_with_a_hidden_write_woven_in() {
     let scene = Scene::weave(ReaderOf::OnePlace);
     let (plain, woven) = receipts_of_the_write_after(&scene);

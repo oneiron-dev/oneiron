@@ -16,7 +16,7 @@
 pub mod scene;
 mod vault;
 
-pub use vault::{Vault, Who, at, declared_verbs, decode, done, done_as, encode, id, vault_place};
+pub use vault::{Vault, Who, at, declared_verbs, decode, done, done_as, encode, id, line_spec, vault_place};
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, SeenRow, TableSelection};
 use core_gate::{CallAnswer, Receipt};

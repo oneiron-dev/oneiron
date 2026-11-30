@@ -16,8 +16,8 @@ fn twins_with_one_readable_row() -> (GateTwins, Place, Place, RowKey) {
     let world = id("the home world");
     let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
     let thread = Place { relationship: Axis::One(id("another person's own thread")), ..garden };
-    let (base, devices, reader, _, readable) = Scene::base(ReaderOf::OnePlace, garden, thread);
-    (GateTwins::of(base, devices, reader, garden), garden, Place::whole_world(id("the cellar's world")), readable[0].clone())
+    let (base, devices, made) = Scene::base(ReaderOf::OnePlace, garden, thread);
+    (GateTwins::of(base, devices, made.reader, garden), garden, Place::whole_world(id("the cellar's world")), made.readable[0].clone())
 }
 
 fn applied(what: &str, answer: CallAnswer) {
