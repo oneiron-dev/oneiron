@@ -3,7 +3,7 @@
 Three numbers (core wave, fifth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
 other builds): `cargo check -p core-run` after a warm one-line edit 0.30 s (the workspace's check after such an edit
 1.72 s); `cargo test -p core-run` 2.74 s (build and run; the two properties of the owed outcome are about 1.5 s of it);
-7,145 lines of Rust (4,508 of code, 2,637 of tests; 79 tests). Under both budgets (10 s, 40,000 lines).
+7,182 lines of Rust (4,508 of code, 2,674 of tests; 80 tests). Under both budgets (10 s, 40,000 lines).
 
 Seven passes: the first two are the trial's (below, unchanged); the last five are the parts "Core wave", "Core wave,
 second run", "Core wave, third run", "Core wave, fourth run" and "Core wave, fifth run" at the end.
@@ -866,6 +866,12 @@ run-61 | FAULT | light | The property over two machines (`tests/owed_property.rs
   let-gos, take-overs, renewals and late landings of two machines on one Store. It found a second final end in the
   first form of `let_outcome_go` (a let-go made again after the mark had ended); the case is kept in
   `proptest-regressions/tests/owed_home.txt`.
+
+And one in a file of its own, `tests/root_settles.rs`, for an old-fix property whose mapped tests held only parts of it:
+
+- `only_the_executor_that_stands_ends_a_roots_work_and_its_hold_is_settled_only_after_that_end_is_recorded` (RN18): while
+  a paid try runs nothing is there to settle; after its end the index names the try with the hold it recorded at its
+  start; an executor that another machine replaced ends nothing, so nothing of it is settled.
 
 Changed with the rule, names kept: the three tests of the owed outcome in `tests/fourth_run.rs` and the property of
 `tests/owed_property.rs` hand the home; the property's model now has a home, moves it at a take-over, and lets a
