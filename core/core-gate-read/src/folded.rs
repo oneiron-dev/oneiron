@@ -32,6 +32,7 @@ use core_machine::MachineId;
 use core_people::acts::Ended;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// A store that holds a vault id is folded from its log, never from its rows (VA-12).
 pub const ROOTED_STORE: Name = Name::new("gate.rooted_store");
@@ -134,8 +135,9 @@ pub(crate) struct Values {
     /// (Grant's notes: reading the value on every act cost about 15 times the judgement).
     pub(crate) role_value: Value,
     pub(crate) roles: Result<RoleTable, Refusal>,
-    /// Grant's answer `owners`, made once per state.
-    pub(crate) owners: Vec<PersonId>,
+    /// Grant's answer `owners`, made once per state WHEN IT IS ASKED FOR: the fold empties the cell
+    /// after an act counted and scans no Grant for an act that asks for no Owner.
+    pub(crate) owners: OnceLock<Vec<PersonId>>,
     /// The last key that was the root, kept when a fork leaves no root key (VA-6), so that
     /// People still knows how the vault is rooted.
     pub(crate) last_root: Option<PublicKey>,
@@ -150,7 +152,7 @@ impl Values {
             order: Vec::new(),
             roles: RoleTable::read(&role_value),
             role_value,
-            owners: Vec::new(),
+            owners: OnceLock::new(),
             last_root: None,
         }
     }
@@ -225,6 +227,8 @@ impl Folded {
         // Rows of Grant that do not read give nothing (GR-1); Grant names them, the fold drops them.
         f.grant = core_grant::rows::part_from_rows(view).0;
         f.setting = SettingPart::from_rows(view);
+        // Scope's rooms and private threads, each row read strictly under its own id.
+        f.scope = core_scope::acts::Rosters::from_rows(view)?;
         // TRIAL[join-t26-one-name]: this form names the one machine by the copy's storage id, as the trial did; it stays only until `open` and `bring_in` call `at_open_of_key` with the signing key the keystore holds.
         f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
         f.store_seq = view.seq();
@@ -270,7 +274,7 @@ impl Folded {
 
     /// The Owners who are in (Grant's answer), in id order.
     pub fn owners(&self) -> &[PersonId] {
-        &self.values.owners
+        self.values.owners.get_or_init(|| core_grant::owners(&self.grant, &self.people))
     }
 
     /// The value of the role table in force at the vault: the strictest (no role) when the key is
@@ -319,7 +323,7 @@ impl Folded {
     /// and the Gate's own folded state cannot be replaced from outside `core-gate`.
     // CHOICE[bgc-2]: one test builder, not `pub values`: the only use of `Folded.values` above this crate is the fixture of `core-gate`'s effect tests.
     pub fn with_owners(mut self, owners: Vec<PersonId>) -> Folded {
-        self.values.owners = owners;
+        self.values.owners = OnceLock::from(owners);
         self
     }
 
@@ -339,8 +343,9 @@ impl Folded {
         }
     }
 
+    /// Grant's or People's part moved: the Owners are read again the next time they are asked for.
     pub(crate) fn refresh_owners(&mut self) {
-        self.values.owners = core_grant::owners(&self.grant, &self.people);
+        self.values.owners = OnceLock::new();
     }
 
     /// The role table in force: Setting's part at the vault's slot, over the accepted default
