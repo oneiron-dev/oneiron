@@ -150,7 +150,7 @@ fn sc_2_a_repeating_job_that_missed_five_periods_runs_once_then_counts_on_from_n
     // The vault was down from 1 to 55: the occurrences 10, 20, 30, 40 and 50 were missed.
     let row = b.row(&key).unwrap();
     assert_eq!(
-        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here(), &KnownZones::NONE),
+        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here(), &KnownZones::NONE).expect("no wall time here"),
         AfterAbsence::RunsOnceThenCountsOn { missed: 5, next_after_run: m(60) }
     );
     assert_eq!(b.tick(55, &here()).len(), 1);
@@ -172,7 +172,7 @@ fn sc_3_a_one_time_deadline_in_the_past_still_fires_late_in_due_order() {
     assert_eq!(order, [(second, m(50), Verdict::Start), (first, m(100), Verdict::Start)]);
     let row = b.row(&DueKey::new(job.name.clone(), first)).unwrap();
     assert_eq!(
-        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here(), &KnownZones::NONE),
+        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here(), &KnownZones::NONE).expect("no wall time here"),
         AfterAbsence::FiresLate { late_by_ms: 400 }
     );
     assert_eq!(b.tick(500, &here()).len(), 2);
@@ -193,7 +193,7 @@ fn sc_3_an_occurrence_past_its_window_lapses_and_never_runs() {
     assert_eq!(start(&b.view(), &key, m(200), &here()).unwrap_err().word, words::PAST_ITS_WINDOW);
     assert_eq!(lapse(&b.view(), &key, m(140)).unwrap_err().word, words::WITHIN_ITS_WINDOW);
     let row = b.row(&key).unwrap();
-    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here(), &KnownZones::NONE), AfterAbsence::Lapses { late_by_ms: 100 });
+    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::Lapses { late_by_ms: 100 });
     assert!(b.tick(200, &here()).is_empty(), "a lapsed occurrence never runs");
     assert_eq!(b.rows(), 0, "a one-time row that lapsed is removed");
 
@@ -223,7 +223,7 @@ fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     b.apply_unchecked(drop_index);
     assert!(!index_faults(&b.view()).is_empty());
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here(), &KnownZones::NONE), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
+    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
     b.apply(rebase(&b.view(), m(1000)));
     assert_eq!(b.row(&sweep_key).unwrap().next_due(), m(1010));
     let items = due(&b.view(), m(1000), &here());
@@ -240,7 +240,7 @@ fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     assert!(due(&b.view(), m(0), &restored()).is_empty());
     assert_eq!(start(&b.view(), &sweep_key, m(0), &restored()).unwrap_err().word, words::WAITS_FOR_JOIN);
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored(), &KnownZones::NONE), AfterAbsence::WaitsForJoin);
+    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::WaitsForJoin);
     // The join's own work, armed on the copy after it landed, runs.
     let retry = deadline("replica.retry_exchange");
     let on_copy_b = Arming { this_copy: restored().id, ..arming(0) };
@@ -486,10 +486,10 @@ fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
     b.apply(arm(&b.view(), &job, None, None, &none(), &arming(0)));
     b.tick(0, &here());
     let row = b.row(&key).unwrap();
-    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here(), &KnownZones::NONE);
-    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here(), &KnownZones::NONE);
+    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here(), &KnownZones::NONE).expect("no wall time here");
+    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here(), &KnownZones::NONE).expect("no wall time here");
     assert_eq!(short, long);
-    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here(), &KnownZones::NONE), AfterAbsence::NotDue { due_at: m(10) });
+    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::NotDue { due_at: m(10) });
 }
 
 #[test]
@@ -804,6 +804,36 @@ mod wall_time {
         assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 2 * DAY)));
         b.apply(rebase_with_zones(&b.view(), m(SUNDAY_0900_JST + 3 * DAY + 5_000), &zones));
         assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 4 * DAY)));
+    }
+
+    /// SC13: an overdue wall time keeps the occurrence of its recorded trigger when its zone is named in the table but
+    /// carries no offsets. No offsets means no rules, so the zone is not known here: arming refuses, and finish, lapse,
+    /// rebase and the answer after a restore refuse the row as it is; none reads it as the end of its series and deletes it.
+    #[test]
+    fn an_overdue_wall_time_whose_zone_is_named_with_no_offsets_is_refused_unchanged_and_never_deleted() {
+        let mut b = Bench::new();
+        let known = KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), tokyo())]));
+        let no_rules = KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), ZoneOffsets { offsets: Vec::new() })]));
+        let job = JobDecl::new(Name::new("core.morning"), When::PerArming).lapse_after(LapseAfter::Fixed { ms: 1_000 });
+        let key = DueKey::new(job.name.clone(), None);
+        let word = |batch: Result<Batch, Refusal>| batch.map(|_| ()).map_err(|r| r.word);
+        let at = arming(SUNDAY_0900_JST);
+        assert_eq!(word(arm_with_zones(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at, &no_rules)), Err(words::NEVER_FIRES));
+        b.apply(arm_with_zones(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at, &known));
+        b.apply(start(&b.view(), &key, m(SUNDAY_0900_JST), &here()));
+        let started = b.row(&key);
+        let overdue = m(SUNDAY_0900_JST + 10);
+        assert_eq!(word(finish_with_zones(&b.view(), &key, overdue, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(b.row(&key), started, "finish keeps the row as it was");
+        b.apply(finish_with_zones(&b.view(), &key, overdue, &known));
+        let armed = b.row(&key);
+        let late = m(SUNDAY_0900_JST + DAY + 5_000);
+        assert_eq!(word(lapse_with_zones(&b.view(), &key, late, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(word(rebase_with_zones(&b.view(), late, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        let row = armed.clone().expect("armed for the next morning");
+        assert_eq!(after_absence(&row, late, Away::Restored, &here(), &no_rules).map_err(|r| r.word), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(b.row(&key), armed, "lapse and rebase keep the row as it was");
+        assert_eq!(b.rows(), 1, "never deleted");
     }
 
     #[test]
