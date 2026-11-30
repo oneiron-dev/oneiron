@@ -1,40 +1,55 @@
 //! The one versioned format for sealed envelopes (step 2, seam 3 and choice 18).
 //!
-//! Format 1, as stored: `format (1 byte) | nonce (24 bytes) | ciphertext with its 16-byte tag`.
-//! The cipher is XChaCha20-Poly1305 with a random nonce. The associated data is the stored id of
-//! `(format, purpose, binding)` under [`PURPOSE_ENVELOPE_FRAME`], so an envelope opens only for the
-//! purpose and the thing it was sealed for: a kept value's version, a piece of a Store file, the
-//! keystore file. Neither the purpose nor the binding is stored; the opener names both, and a wrong
-//! one fails the tag. A new format is added beside this one, never in its place.
+//! The format is the leaf's (`leaf-crypto`, the sealed envelope with its authenticated header, its
+//! suite table and its strict parser); this module is the only place of the crate that calls the
+//! leaf's seal and open. As stored: `format (1 byte) | parts`, each part `length (4 bytes, little
+//! endian) | one envelope of the leaf`. One part holds at most [`leaf_crypto::MAX_PLAINTEXT_LEN`]
+//! bytes; a longer plain text is cut into parts here, so no caller splits by hand.
+//!
+//! What binds an envelope to its use is the extra associated data: the stored id of `(format,
+//! purpose, binding, part, parts)` under [`PURPOSE_ENVELOPE_FRAME`]. So an envelope opens only for
+//! the purpose and the thing it was sealed for (a kept value's version, a piece of a Store file, the
+//! keystore file), and a part cannot be moved, dropped or repeated. Neither the purpose nor the
+//! binding is stored; the opener names both, and a wrong one fails the tag.
 //!
 //! The sealing key never leaves this crate: [`seal_with`] and [`open_with`] are crate-private, so
-//! only custody (the keystore, the file key) can seal or open.
+//! only custody (the keystore, the file key) can seal or open. [`seal_for_machine`] seals for
+//! another machine's receiving key (card T26); only that machine's keystore opens it.
 
+use crate::words;
 use core_base::fingerprint::{Id, Purpose};
-use serde::{Deserialize, Serialize};
+use core_base::register::Refusal;
 use std::fmt;
 
-/// The version byte of the envelope format.
-pub const ENVELOPE_FORMAT: u8 = 1;
-const NONCE_LEN: usize = 24;
-const TAG_LEN: usize = 16;
-const HEAD_LEN: usize = 1 + NONCE_LEN;
+/// The version byte of the envelope format. Format 2 is the leaf's envelope in parts (format 1 was
+/// the trial's bare nonce and ciphertext, which no vault ever stored).
+pub const ENVELOPE_FORMAT: u8 = 2;
 
 /// The purpose under which an envelope's associated data is framed.
 pub const PURPOSE_ENVELOPE_FRAME: Purpose = Purpose::new("secret.envelope_frame");
 
+// CHOICE[leaf-header]: the leaf's header names a purpose of the old engine's closed list, a key id, a recipient and a vault. This crate binds by its own purpose and binding in the extra associated data, so every header carries the same three names and one purpose per way of wrapping.
+const HEADER_NAME: &[u8] = b"core-secret";
+const EPOCH: u64 = 1;
+const AEAD: leaf_crypto::SuiteId = leaf_crypto::SuiteId::XCHACHA20POLY1305_V1;
+const KEM: leaf_crypto::SuiteId = leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1;
+const UNDER_A_KEY: leaf_crypto::Purpose = leaf_crypto::Purpose::CustodyCompartment;
+const FOR_A_MACHINE: leaf_crypto::Purpose = leaf_crypto::Purpose::HomeHandoff;
+
 /// A sealed envelope. It holds only ciphertext, so it may be stored in a row, shown by length, and
-/// sent; nothing outside this crate can open it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// sent; nothing outside this crate can open it. In a binary form it writes itself as one binary.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Envelope {
     bytes: Vec<u8>,
 }
 
+crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, |b: &[u8]| Envelope::from_bytes(b.to_vec()));
+
 impl Envelope {
-    /// Reads an envelope from stored bytes. `None` when the bytes are too short to be one, or of
-    /// an unknown format.
+    /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format or do
+    /// not read as whole parts.
     pub fn from_bytes(bytes: Vec<u8>) -> Option<Envelope> {
-        (bytes.len() >= HEAD_LEN + TAG_LEN && bytes[0] == ENVELOPE_FORMAT).then_some(Envelope { bytes })
+        (bytes.first() == Some(&ENVELOPE_FORMAT) && parts(&bytes[1..]).is_some()).then_some(Envelope { bytes })
     }
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
@@ -53,38 +68,134 @@ impl fmt::Debug for Envelope {
     }
 }
 
-fn associated_data(purpose: Purpose, binding: &[u8]) -> [u8; 33] {
-    Id::of(PURPOSE_ENVELOPE_FRAME, &[&[ENVELOPE_FORMAT], purpose.as_str().as_bytes(), binding]).to_stored()
+/// The parts of a stored envelope (after the format byte): at least one, each whole.
+fn parts(mut rest: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let (len, tail) = rest.split_first_chunk::<4>()?;
+        let len = u32::from_le_bytes(*len) as usize;
+        if len == 0 || tail.len() < len {
+            return None;
+        }
+        out.push(&tail[..len]);
+        rest = &tail[len..];
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn associated_data(purpose: Purpose, binding: &[u8], part: usize, of: usize) -> [u8; 33] {
+    let (part, of) = ((part as u64).to_le_bytes(), (of as u64).to_le_bytes());
+    Id::of(PURPOSE_ENVELOPE_FRAME, &[&[ENVELOPE_FORMAT], purpose.as_str().as_bytes(), binding, &part, &of]).to_stored()
+}
+
+/// Seals `plain` in parts of at most `part_len` bytes, each under the key `key_of` gives.
+fn seal_parts<'k>(leaf_purpose: leaf_crypto::Purpose, key_of: &dyn Fn() -> leaf_crypto::SealKey<'k>, purpose: Purpose, binding: &[u8], plain: &[u8], part_len: usize) -> Result<Envelope, leaf_crypto::Error> {
+    let params = leaf_crypto::SealParams { suite: AEAD, purpose: leaf_purpose, epoch: EPOCH, key_id: HEADER_NAME, recipient: HEADER_NAME, vault_id: HEADER_NAME };
+    let chunks: Vec<&[u8]> = if plain.is_empty() { vec![plain] } else { plain.chunks(part_len).collect() };
+    let mut bytes = vec![ENVELOPE_FORMAT];
+    for (i, chunk) in chunks.iter().enumerate() {
+        let aad = associated_data(purpose, binding, i, chunks.len());
+        let part = leaf_crypto::seal_with_aad(&params, key_of(), chunk, &aad, &mut getrandom::SysRng)?.to_bytes();
+        bytes.extend_from_slice(&u32::try_from(part.len()).expect("a part is shorter than 4 GiB").to_le_bytes());
+        bytes.extend_from_slice(&part);
+    }
+    Ok(Envelope { bytes })
+}
+
+/// Opens every part with the key `key_of` gives. The plain bytes stay in wiped storage on the way.
+fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, key_of: &dyn Fn() -> leaf_crypto::OpenKey<'k>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let (format, rest) = sealed.split_first()?;
+    let parts = (*format == ENVELOPE_FORMAT).then(|| parts(rest))??;
+    let policy = leaf_crypto::OpenPolicy {
+        purpose: leaf_purpose,
+        vault_id: HEADER_NAME,
+        recipient: HEADER_NAME,
+        key_id: HEADER_NAME,
+        wraps: &[wrap],
+        aead_suites: &[AEAD],
+        kem_suites: &[KEM],
+        min_epoch: EPOCH,
+        argon2_max: leaf_crypto::Argon2Cost::RFC9106_SECOND,
+    };
+    // Sized once, so it never grows: a grown buffer leaves an unwiped copy behind.
+    let mut plain = Vec::with_capacity(sealed.len());
+    for (i, part) in parts.iter().enumerate() {
+        let aad = associated_data(purpose, binding, i, parts.len());
+        let opened = leaf_crypto::Envelope::parse(part).and_then(|e| e.open_with_aad(key_of(), &policy, &aad));
+        match opened {
+            Ok(bytes) => plain.extend_from_slice(&bytes),
+            Err(_) => {
+                wipe_vec(&mut plain);
+                return None;
+            }
+        }
+    }
+    Some(plain)
 }
 
 /// Seals `plain` under `key` for `purpose` and `binding`.
 pub(crate) fn seal_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], plain: &[u8]) -> Envelope {
-    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-    let cipher = chacha20poly1305::XChaCha20Poly1305::new(key.into());
-    let mut nonce = [0u8; NONCE_LEN];
-    getrandom::getrandom(&mut nonce).expect("the operating system gives random bytes");
-    let aad = associated_data(purpose, binding);
-    let sealed = cipher
-        .encrypt((&nonce).into(), Payload { msg: plain, aad: &aad })
-        .expect("sealing in memory does not fail");
-    let mut bytes = Vec::with_capacity(HEAD_LEN + sealed.len());
-    bytes.push(ENVELOPE_FORMAT);
-    bytes.extend_from_slice(&nonce);
-    bytes.extend_from_slice(&sealed);
-    Envelope { bytes }
+    let kek = leaf_crypto::Kek::from_bytes_ref(key);
+    seal_parts(UNDER_A_KEY, &|| leaf_crypto::SealKey::SymmetricKek(&kek), purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN)
+        .expect("sealing in memory under a whole key does not fail")
 }
 
 /// Opens envelope bytes sealed under `key` for `purpose` and `binding`. `None` when the bytes were
 /// changed, were sealed for another purpose, thing or key, or are of an unknown format.
 pub(crate) fn open_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-    if sealed.len() < HEAD_LEN + TAG_LEN || sealed[0] != ENVELOPE_FORMAT {
-        return None;
+    let kek = leaf_crypto::Kek::from_bytes_ref(key);
+    open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, &|| leaf_crypto::OpenKey::SymmetricKek(&kek), purpose, binding, sealed)
+}
+
+/// A machine's public key to receive what is sealed for it (card T26; format 1: the docs' hybrid
+/// key agreement, X25519 with ML-KEM-1024). Safe to store, show and send: it stands in the
+/// machine's signed profile. In a binary form it writes itself as one binary.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReceivingKey {
+    bytes: Vec<u8>,
+}
+
+crate::codec::one_binary!(ReceivingKey, "a machine's receiving key", ReceivingKey::as_bytes, ReceivingKey::from_bytes);
+
+/// The purpose under which a receiving key's id is made.
+pub const PURPOSE_RECEIVING_KEY: Purpose = Purpose::new("secret.receiving_key");
+
+impl ReceivingKey {
+    /// Reads a receiving key. `None` when the bytes are not a whole key of the suite.
+    pub fn from_bytes(bytes: &[u8]) -> Option<ReceivingKey> {
+        leaf_crypto::HybridPublicKey::from_bytes(bytes).ok().map(|_| ReceivingKey { bytes: bytes.to_vec() })
     }
-    let cipher = chacha20poly1305::XChaCha20Poly1305::new(key.into());
-    let nonce: [u8; NONCE_LEN] = sealed[1..HEAD_LEN].try_into().ok()?;
-    let aad = associated_data(purpose, binding);
-    cipher.decrypt((&nonce).into(), Payload { msg: &sealed[HEAD_LEN..], aad: &aad }).ok()
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    /// The id of this key, the same on every machine.
+    pub fn id(&self) -> Id {
+        Id::of(PURPOSE_RECEIVING_KEY, &[&self.bytes])
+    }
+    pub(crate) fn of(key: &leaf_crypto::HybridSecretKey) -> ReceivingKey {
+        ReceivingKey { bytes: key.public_key().to_bytes() }
+    }
+}
+
+impl fmt::Debug for ReceivingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ReceivingKey({})", self.id().short())
+    }
+}
+
+/// Seals `plain` for the machine that holds `to`'s private half, for `purpose` and `binding` (card
+/// T26, SE-10: what leaves a machine is sealed under a fresh key of its own, wrapped for its
+/// reader; a file key never travels). No key of this machine is used: only
+/// `Keystore::open_sealed_for_this_machine` on the receiving machine opens it.
+pub fn seal_for_machine(to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Envelope, Refusal> {
+    let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
+    let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
+    seal_parts(FOR_A_MACHINE, &|| leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: KEM }, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN).map_err(unreadable)
+}
+
+/// Opens what [`seal_for_machine`] sealed for the machine that holds `key`.
+pub(crate) fn open_for_machine(key: &leaf_crypto::HybridSecretKey, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, &|| leaf_crypto::OpenKey::Hybrid(key), purpose, binding, sealed)
 }
 
 /// 32 fresh random bytes: a new key, or the seed of a new id. Secret is the one notion that draws
@@ -97,7 +208,7 @@ pub(crate) fn fresh_bytes32() -> [u8; 32] {
 
 /// Fills `bytes` from the operating system's source of randomness, in place.
 pub(crate) fn fill_random(bytes: &mut [u8]) {
-    getrandom::getrandom(bytes).expect("the operating system gives random bytes");
+    getrandom::fill(bytes).expect("the operating system gives random bytes");
 }
 
 /// Overwrites bytes that held a secret, with writes the compiler may not drop (`zeroize`).
@@ -150,10 +261,35 @@ mod tests {
         assert!(open_with(&key, A, b"thing-2", env.as_bytes()).is_none(), "another thing");
         assert!(open_with(&fresh_bytes32(), A, b"thing-1", env.as_bytes()).is_none(), "another key");
         let mut other_format = env.as_bytes().to_vec();
-        other_format[0] = 2;
+        other_format[0] = 1;
         assert!(open_with(&key, A, b"thing-1", &other_format).is_none(), "an unknown format");
         assert!(Envelope::from_bytes(other_format).is_none());
-        assert!(Envelope::from_bytes(vec![1; 10]).is_none(), "too short");
+        assert!(Envelope::from_bytes(vec![2; 10]).is_none(), "not whole parts");
+        assert!(Envelope::from_bytes(env.as_bytes().to_vec()).is_some());
         assert!(!format!("{env:?}").contains("value"));
+    }
+
+    #[test]
+    fn a_long_plain_text_is_sealed_in_parts_that_cannot_be_moved_dropped_or_repeated() {
+        let key = fresh_bytes32();
+        let kek = leaf_crypto::Kek::from_bytes_ref(&key);
+        let env = seal_parts(UNDER_A_KEY, &|| leaf_crypto::SealKey::SymmetricKek(&kek), A, b"thing", b"ten bytes!", 4).unwrap();
+        assert_eq!(open_with(&key, A, b"thing", env.as_bytes()).as_deref(), Some(&b"ten bytes!"[..]));
+        let whole = parts(&env.as_bytes()[1..]).unwrap();
+        assert_eq!(whole.len(), 3);
+        let framed = |order: &[usize]| {
+            let mut bytes = vec![ENVELOPE_FORMAT];
+            for &i in order {
+                bytes.extend_from_slice(&(whole[i].len() as u32).to_le_bytes());
+                bytes.extend_from_slice(whole[i]);
+            }
+            bytes
+        };
+        assert_eq!(framed(&[0, 1, 2]), env.as_bytes());
+        for changed in [&[1, 0, 2][..], &[0, 1], &[0, 1, 2, 2], &[0, 0, 2]] {
+            assert!(open_with(&key, A, b"thing", &framed(changed)).is_none(), "{changed:?}");
+        }
+        let empty = seal_with(&key, A, b"thing", b"");
+        assert_eq!(open_with(&key, A, b"thing", empty.as_bytes()).as_deref(), Some(&b""[..]));
     }
 }

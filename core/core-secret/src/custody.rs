@@ -3,10 +3,15 @@
 //!
 //! Each move here is called by the Gate after it judged the act. A move gives back the row bodies
 //! the Gate writes ([`CustodyRecord`] in [`TABLE_CUSTODY`], [`LendRecord`] in [`TABLE_LEND`]) and
-//! the body of the receipt ([`CustodyReceipt`]); it writes no row. A move that makes or retires a
-//! key also changes the keystore, which is Secret's own and lies outside the Store: the keystore is
-//! saved FIRST, before any row names a new key, and a key is retired before the row says "erased".
-//! TRIAL[secret-4]: custody spans two stores (the keystore here, the rows in the Store) with no one commit; the order above is the mend.
+//! the body of the receipt ([`CustodyReceipt`]); it writes no row. The keystore is Secret's own, the
+//! other store of custody's state, and the two share no commit. So every move has TWO PHASES in ONE
+//! order, by its direction (card T27, SE-7): what ADDS is saved in the keystore first, as pending,
+//! and the commit then names it ([`deposit`], then [`put_deposited`] or [`rotate_deposited`]); what
+//! DESTROYS commits its intent first and destroys after it ([`prepare_erase`], then
+//! [`finish_erase`]; [`take_back`] or a rotation, then [`retire_after`]); what LETS BYTES OUT commits its record and receipt first and hands the bytes
+//! to a port after it ([`hand_over_to`], [`hand_reveal_to`], [`write_custody_section`]). A step cut
+//! between its two phases is finished at `open` ([`resume_retires`], [`sweep_deposits`]). Neither
+//! phase needs the Store's writer held: the first is done before the commit, the second after it.
 //!
 //! The bytes of a kept value leave custody in three ways only, each against a value the caller
 //! cannot make by itself (SE-1, SE-7):
@@ -25,14 +30,19 @@
 //! the owner's export carries his values sealed for the archive ([`prepare_export`],
 //! [`export_values`], [`import_values`]).
 
+mod deposit;
 mod erase_after_commit;
 mod export;
 mod handing;
 
-pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases};
+pub use deposit::{
+    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, deposit, deposit_travelled, put_deposited, rotate_deposited,
+    seal_value_for_custody, sweep_deposits,
+};
+pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
 pub use export::{
-    ArchiveKey, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport, SealedValues, export_values,
-    import_values, prepare_export,
+    ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,
+    SealedValues, export_values, import_kept_value, import_values, prepare_export, write_custody_handles, write_custody_section,
 };
 pub use handing::{LendHandedOver, NoRecipient, NoSandbox, RevealHandedOver, RevealRecipient, Sandbox, cleanup_seen_by, hand_over_to, hand_reveal_to};
 
@@ -83,6 +93,8 @@ pub enum ValueMove {
     Use,
     Lend,
     Reveal,
+    /// The Owner's own archive carries the value (card T27: the fourth receipted way out).
+    Archive,
     Rotate,
     TakeBack,
     Erase,
@@ -94,14 +106,15 @@ pub enum ValueMove {
 pub static KEPT_VALUE_LIFE: Life<ValueState, ValueMove> = Life {
     of: "Secret, step 3 1.2 (the kept value)",
     rows: &[
-        Row { from: ValueState::Absent, by: ValueMove::Put, to: ValueState::Kept, keeps: &["SE-1", "SE-2"] },
+        Row { from: ValueState::Absent, by: ValueMove::Put, to: ValueState::Kept, keeps: &["SE-1", "SE-2", "SE-7", "SE-8"] },
         Row { from: ValueState::Kept, by: ValueMove::Use, to: ValueState::Kept, keeps: &["SE-1", "SE-3"] },
         Row { from: ValueState::Kept, by: ValueMove::Lend, to: ValueState::Kept, keeps: &["SE-1", "SE-3", "SE-7"] },
-        Row { from: ValueState::Kept, by: ValueMove::Reveal, to: ValueState::Kept, keeps: &["SE-1", "SE-3"] },
-        Row { from: ValueState::Kept, by: ValueMove::Rotate, to: ValueState::Kept, keeps: &["SE-4", "SE-5"] },
+        Row { from: ValueState::Kept, by: ValueMove::Reveal, to: ValueState::Kept, keeps: &["SE-1", "SE-3", "SE-7"] },
+        Row { from: ValueState::Kept, by: ValueMove::Archive, to: ValueState::Kept, keeps: &["SE-1", "SE-7", "SE-9"] },
+        Row { from: ValueState::Kept, by: ValueMove::Rotate, to: ValueState::Kept, keeps: &["SE-4", "SE-5", "SE-7", "SE-8"] },
         Row { from: ValueState::Kept, by: ValueMove::TakeBack, to: ValueState::TakenBack, keeps: &["SE-4", "SE-5"] },
-        Row { from: ValueState::Kept, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-5", "SE-6"] },
-        Row { from: ValueState::TakenBack, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-6"] },
+        Row { from: ValueState::Kept, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-5", "SE-6", "SE-7"] },
+        Row { from: ValueState::TakenBack, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-6", "SE-7"] },
     ],
 };
 
@@ -238,14 +251,11 @@ impl fmt::Debug for RevealedValue {
 /// body has this digest ([`committed_body_digest`] of the body bytes).
 ///
 /// Secret sits below the Store and cannot name `core_rows::store::Committed`. The Store implements this
-/// trait for its commit answer (NOTES.md, "For the lead"); the bytes of a lend or a reveal are
-/// handed over only against it. TRIAL[secret-5]: the shape forces the order only as far as the implementer cannot be faked (today `Committed { pub seq }` can be).
-///
-/// Second pass (store-15): a proof made by a store's writer that holds this keystore's
-/// [`crate::CommitWitnessKey`] carries a [`CommitWitness`], which only that holder can make and
-/// [`Keystore::verify_commit`] checks. The moves of the second pass require it; the first pass's
-/// [`hand_over`] and [`hand_reveal`] check it whenever there is one, and require it once the
-/// keystore gave its witness key.
+/// trait for its commit answer, only to CARRY the proof: the proof itself is the [`CommitWitness`]
+/// (card T27, SE-9), which only the store's writer that holds this keystore's
+/// [`crate::CommitWitnessKey`] can make and [`Keystore::verify_commit`] checks. What `holds_body`
+/// answers counts for nothing in a move of the two-phase order. Only the Store implements this
+/// trait (the workspace's boundary check holds that).
 pub trait CommitProof {
     fn holds_body(&self, digest: &Id) -> bool;
     /// The witness of this commit by the store's writer. The default: none.
@@ -254,14 +264,14 @@ pub trait CommitProof {
     }
 }
 
-/// The check of the first pass's hand-overs: the witness when the proof carries one or the
-/// keystore gave its witness key (then a proof that only says yes is refused), else the proof's
-/// own answer.
-fn check_commit(keystore: &Keystore, proof: &dyn CommitProof, digest: &Id, unproved: &str) -> Result<(), Refusal> {
+/// The check of the two hand-overs that still give bytes to the caller: the witness when the proof
+/// carries one or the keystore gave its witness key, else the proof's own answer.
+// TRIAL[join-b05-2]: the branch without a witness stays only until the Gate's `open` hands the Store's writer this keystore's witness key (card T27); then `hand_over`, `hand_reveal` and this check go, and `hand_over_to` and `hand_reveal_to` are the only doors.
+fn check_commit(keystore: &Keystore, proof: &dyn CommitProof, digest: &BodyDigest, unproved: &str) -> Result<(), Refusal> {
     if proof.witness().is_some() || keystore.gave_witness_key() {
-        return keystore.verify_commit(proof, digest).map(|_| ());
+        return digest.witnessed(keystore, proof).map(|_| ());
     }
-    if proof.holds_body(digest) { Ok(()) } else { Err(Refusal::new(words::NOT_COMMITTED, unproved.to_string())) }
+    if proof.holds_body(&digest.in_form) || proof.holds_body(&digest.positional) { Ok(()) } else { Err(Refusal::new(words::NOT_COMMITTED, unproved.to_string())) }
 }
 
 /// The digest of a row body, as the Store's [`CommitProof`] compares it.
@@ -269,8 +279,44 @@ pub fn committed_body_digest(body: &[u8]) -> Id {
     Id::of(PURPOSE_COMMITTED_BODY, &[body])
 }
 
-fn body_digest<T: Serialize>(value: &T) -> Id {
-    committed_body_digest(&postcard::to_allocvec(value).expect("a row body encodes"))
+/// The stored body of one of Secret's rows: the stored form, version 1, with fields by name
+/// (`core_rows::form`; the Gate writes it as the row's body, as `Draft::in_form` does). Read back
+/// with the one reader of its kind: [`read_custody_record`], [`read_lend_record`].
+pub fn row_body<T: Serialize>(row: &T) -> Vec<u8> {
+    core_rows::form::encode(row).expect("a custody row has canonical bytes")
+}
+
+fn read_row<T: Serialize + serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Refusal> {
+    core_rows::form::decode(body).map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("{what} does not read: {e}")))
+}
+
+/// The one reader of a custody record's stored body.
+pub fn read_custody_record(body: &[u8]) -> Result<CustodyRecord, Refusal> {
+    read_row(body, "a custody record")
+}
+
+/// The one reader of a lend's stored body.
+pub fn read_lend_record(body: &[u8]) -> Result<LendRecord, Refusal> {
+    read_row(body, "a lend")
+}
+
+/// The digest of a row body a commit must hold, in the stored form and in the positional form.
+// TRIAL[join-b05-3]: the positional digest stays only until the Gate writes Secret's rows with `row_body`; a commit that holds either form of the row is taken until then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyDigest {
+    in_form: Id,
+    positional: Id,
+}
+
+impl BodyDigest {
+    /// Checks the witnessed commit for the row in either form.
+    pub(crate) fn witnessed(&self, keystore: &Keystore, proof: &dyn CommitProof) -> Result<crate::WitnessedCommit, Refusal> {
+        keystore.verify_commit(proof, &self.in_form).or_else(|_| keystore.verify_commit(proof, &self.positional))
+    }
+}
+
+fn body_digest<T: Serialize>(value: &T) -> BodyDigest {
+    BodyDigest { in_form: committed_body_digest(&row_body(value)), positional: committed_body_digest(&postcard::to_allocvec(value).expect("a row body encodes")) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -431,26 +477,9 @@ pub(crate) fn must_be_kept(record: &CustodyRecord) -> Result<(), Refusal> {
     }
 }
 
-fn seal_binding(secret: SecretId, version: u32) -> Vec<u8> {
-    let mut b = secret.0.to_stored().to_vec();
-    b.extend_from_slice(&version.to_le_bytes());
-    b
-}
-
-/// Seals one version under a new wrapping key and remembers its value for masking. With `save`,
-/// the keystore is saved before the version is given back; without, the caller saves before any
-/// row names the key.
-fn keep_version(keystore: &mut Keystore, secret: SecretId, number: u32, value: &SecretValue, now: Moment, save: bool) -> Result<KeptVersion, Refusal> {
-    let wrap = keystore.make_wrapping_key();
-    let sealed = keystore
-        .seal_under(&wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(secret, number), value.bytes())
-        .expect("the wrapping key was made just above");
-    keystore.remember_value(secret, number, value.bytes());
-    if save {
-        // The key is kept before any row names it.
-        keystore.save_changes()?;
-    }
-    Ok(KeptVersion { number, made: now, wrap, sealed: Some(sealed) })
+/// What a version's sealed bytes are bound to: its own wrapping key (one key, one version).
+fn seal_binding(wrap: &WrapKeyHandle) -> [u8; 33] {
+    wrap.0.to_stored()
 }
 
 /// Opens one version of a kept value. Crate-private: only a lend, a reveal or a placed use calls it.
@@ -460,7 +489,7 @@ pub(crate) fn open_version(keystore: &Keystore, record: &CustodyRecord, number: 
         .ok_or_else(|| Refusal::new(words::CANNOT_OPEN, format!("the value has no version {number}")))?;
     let sealed = v.sealed.as_ref().ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the sealed bytes were dropped"))?;
     keystore
-        .open_under(&v.wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(record.id, number), sealed)
+        .open_under(&v.wrap, PURPOSE_KEPT_VALUE_SEAL, &seal_binding(&v.wrap), sealed)
         .ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the wrapping key is retired or not on this machine"))
 }
 
@@ -483,58 +512,28 @@ pub struct Kept {
     pub receipt: CustodyReceipt,
 }
 
-/// Put (step 3, 1.2, row 1): absent to kept, version 1. "Never a claim": the value is sealed in
-/// custody and only its handle goes on.
-///
-/// Safe to call before the commit: it only ADDS (a wrapping key and an entry of the known-value
-/// index, saved first). A put whose commit is refused leaves an orphan key, and no data is lost.
-// TRIAL[secret-17]: an orphan key of a refused put is not collected: a refused commit does not prove the change did not land, and collecting by "every record listed" destroys a live key when the list is short.
+/// Put in one call: [`deposit`], then [`put_deposited`]. The value is in the caller's hands and
+/// the keystore is written inside the verb.
+// TRIAL[join-b05-1]: kept for the Gate's put body and the scan's lift until the host deposits before `call` and `secret.put_args` carries the handle (card T27, SE-8).
 pub fn put(keystore: &mut Keystore, value: SecretValue, ask: PutAsk) -> Result<Kept, Refusal> {
-    put_as(keystore, SecretId::of(&[&crate::envelope::fresh_bytes32()]), value, ask, true)
+    let pending = deposit(keystore, value, None)?;
+    put_deposited(keystore, pending, ask)
 }
 
-/// A put under a given id: a fresh one, or the id a value had in the archive it comes back from.
-fn put_as(keystore: &mut Keystore, id: SecretId, value: SecretValue, ask: PutAsk, save: bool) -> Result<Kept, Refusal> {
+/// A put under the id a value had in the archive it comes back from. The caller saves the
+/// keystore before any row names the key.
+fn put_as(keystore: &mut Keystore, id: SecretId, value: SecretValue, ask: PutAsk) -> Result<Kept, Refusal> {
     let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
-    if value.is_empty() {
-        return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
-    }
-    let version = keep_version(keystore, id, 1, &value, ask.now, save)?;
-    let record = CustodyRecord {
-        id,
-        state,
-        place: ask.place,
-        bindings: ask.bindings,
-        placement: ask.placement,
-        paid: ask.paid,
-        versions: vec![version],
-        open_lends: BTreeSet::new(),
-        reveals: 0,
-    };
-    let receipt = CustodyReceipt::Put { secret: id, version: 1, by: ask.by };
-    Ok(Kept { handle: Handle(id), record, receipt })
+    let pending = deposit::deposit_for(keystore, &value, Some(id), false)?;
+    deposit::kept_from(keystore, pending, id, state, ask)
 }
 
-/// Rotate (row "rotate"): the owner's act, never by itself. Nothing in this crate rotates on a
-/// time or a count; the Gate calls this only for the owner's act. The next version is sealed under
-/// its own new wrapping key; the old versions stay sealed, and their values stay masked (SE-4). An
-/// open lend keeps the old value until it is renewed (SE-5).
-///
-/// Safe to call before the commit: it only ADDS a version (its key saved first) and destroys
-/// nothing; a rotation whose commit is refused leaves an orphan key and the record as it was.
+/// Rotate in one call: [`deposit`], then [`rotate_deposited`].
+// TRIAL[join-b05-1]: kept for the Gate's rotate body until the host deposits before `call` (card T27, SE-8).
 pub fn rotate(keystore: &mut Keystore, record: &CustodyRecord, value: SecretValue, by: Id, now: Moment) -> Result<(CustodyRecord, CustodyReceipt), Refusal> {
     must_be_kept(record)?;
-    let state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Rotate, ValueState::Kept)?;
-    if value.is_empty() {
-        return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
-    }
-    let from = record.version();
-    let to = from + 1;
-    let version = keep_version(keystore, record.id, to, &value, now, true)?;
-    let mut next = record.clone();
-    next.state = state;
-    next.versions.push(version);
-    Ok((next, CustodyReceipt::Rotated { secret: record.id, from, to, by }))
+    let pending = deposit(keystore, value, Some(record.id))?;
+    rotate_deposited(keystore, record, pending, by, now)
 }
 
 /// The result of a take back or an erase: the record, every lend that was open (now ended), and the
@@ -595,6 +594,7 @@ pub fn take_back(record: &CustodyRecord, open_lends: &[LendRecord], by: Id) -> R
 /// commit then fails, the record still reads "kept" but opens nothing, and the Gate runs the
 /// erase again (retiring is idempotent).
 ///
+// TRIAL[join-b05-2]: the erase in one call destroys before the commit; it stays only until the Gate's erase body calls `prepare_erase` and `finish_erase` alone, then it goes.
 /// UNSAFE TO CALL BEFORE THE COMMIT (gate-j1-5, secret-4): the keys are gone the moment this
 /// returns, so an erase whose commit is then refused, goes stale or is held for an ask has already
 /// destroyed a value with no copy. Use [`prepare_erase`], then [`finish_erase`] against the
@@ -638,7 +638,7 @@ pub struct RevealAsk {
 pub struct PendingReveal {
     secret: SecretId,
     version: u32,
-    digest: Id,
+    digest: BodyDigest,
 }
 
 #[derive(Debug)]
@@ -703,7 +703,7 @@ pub struct PendingLend {
     lend: LendId,
     secret: SecretId,
     version: u32,
-    digest: Id,
+    digest: BodyDigest,
 }
 
 impl PendingLend {

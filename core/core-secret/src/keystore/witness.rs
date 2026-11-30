@@ -1,8 +1,9 @@
 //! The witness of a commit (second pass, store-15).
 //!
-//! Secret sits below the Store and cannot name its commit answer, so a hand-over of bytes takes
-//! any [`CommitProof`]: and any crate can write a type that says yes. The witness closes that
-//! without naming the Store: at open the Gate asks this keystore for its one
+//! Secret sits below the Store and cannot name its commit answer. The proof of a commit is the
+//! [`CommitWitness`] alone (card T27, SE-9: "only the Store's writer can make the proof of a
+//! commit"): no crate can make a value that passes for one. [`CommitProof`] only carries it; what
+//! an implementer says by itself counts for nothing in the moves of the two-phase order. at open the Gate asks this keystore for its one
 //! [`CommitWitnessKey`] and hands it to the store's writer, which moves it in and keeps it. The
 //! writer then witnesses each commit it proves: a tag, in the one envelope format, over the store's
 //! name, the commit's number and the digests of the row bodies it put. Only the holder of the key
@@ -138,7 +139,7 @@ impl Keystore {
     /// another store, changed), and `secret.not_committed` when the commit did not put that row.
     pub fn verify_commit(&self, proof: &dyn CommitProof, digest: &Id) -> Result<WitnessedCommit, Refusal> {
         let w = self.checked_witness(proof)?;
-        if !w.holds_body(digest) || !proof.holds_body(digest) {
+        if !w.holds_body(digest) {
             return Err(Refusal::new(words::NOT_COMMITTED, "the witnessed commit did not put this row; no bytes before it"));
         }
         Ok(WitnessedCommit { store: w.store, seq: w.seq })

@@ -79,3 +79,46 @@ impl<'a> Reader<'a> {
         self.rest.is_empty()
     }
 }
+
+/// Gives a public value its one stored form: ONE binary in a binary form (as `Id` writes itself),
+/// lowercase hex in a form people read. `$bytes` is a function to the value's bytes, `$read` reads them back
+/// (`None` refuses). A list of numbers is read too, so a derived form written earlier still reads.
+macro_rules! one_binary {
+    ($ty:ty, $what:literal, $bytes:expr, $read:expr) => {
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                let bytes = ($bytes)(self);
+                let bytes: &[u8] = bytes.as_ref();
+                if to.is_human_readable() { to.serialize_str(&core_base::hex::encode(bytes)) } else { to.serialize_bytes(bytes) }
+            }
+        }
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<$ty, D::Error> {
+                struct Stored;
+                impl<'de> serde::de::Visitor<'de> for Stored {
+                    type Value = $ty;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(concat!($what, ": one binary, or its lowercase hex text"))
+                    }
+                    fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<$ty, E> {
+                        let read: Option<$ty> = ($read)(bytes);
+                        read.ok_or_else(|| E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self))
+                    }
+                    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$ty, E> {
+                        let bytes = core_base::hex::decode_vec(text).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(text), &self))?;
+                        self.visit_bytes(&bytes)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<$ty, A::Error> {
+                        let mut bytes = Vec::new();
+                        while let Some(byte) = list.next_element::<u8>()? {
+                            bytes.push(byte);
+                        }
+                        self.visit_bytes(&bytes)
+                    }
+                }
+                if from.is_human_readable() { from.deserialize_any(Stored) } else { from.deserialize_bytes(Stored) }
+            }
+        }
+    };
+}
+pub(crate) use one_binary;

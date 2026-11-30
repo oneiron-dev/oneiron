@@ -66,6 +66,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 /// The second pass's tests (NOTES.md, "Second pass").
 mod second_pass;
+/// Card T27: the two phases of every move, called apart.
+mod two_phases;
 
 // ---- the fixed surface --------------------------------------------------------------------
 
@@ -128,7 +130,7 @@ fn words_kinds_purposes_and_act_kinds_are_declared_once_under_secret() {
     }
     let owned: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("secret", p)).collect();
     assert!(core_base::fingerprint::check_purposes_distinct(&owned).is_ok());
-    assert_eq!(INVARIANTS.len(), 7);
+    assert_eq!(INVARIANTS.len(), 10);
 }
 
 // ---- the keystore on disk -----------------------------------------------------------------

@@ -15,11 +15,11 @@ core-decls = { workspace = true }
 core-rows = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
-ed25519-dalek = { workspace = true }
-getrandom = { workspace = true }
-chacha20poly1305 = { workspace = true }
-# Second pass (secret-2): a wipe the compiler cannot drop. Already in the lock (a dependency of ed25519-dalek and chacha20).
-zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+# Every primitive (the cipher, the signature, the key agreement) is the leaf's: this crate names none of its own.
+leaf-crypto = { path = "../../leaves/leaf-crypto" }
+# The operating system's random bytes, at the leaf's release: the one draw of the core (`Keystore::random`).
+getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

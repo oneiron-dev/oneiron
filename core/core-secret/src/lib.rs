@@ -13,8 +13,8 @@
 //! key of every version of a kept value, and the index of known values that masking reads.
 //!
 //! The parts:
-//! - [`envelope`]: the one sealed format (version byte, nonce, XChaCha20-Poly1305, bound to a
-//!   purpose and to the thing it is for).
+//! - [`envelope`]: the one sealed format (the leaf's envelope in parts, bound to a purpose and to
+//!   the thing it is for), and the seal for another machine's receiving key (card T26).
 //! - [`Keystore`]: in memory or in a folder on this machine, sealed under one machine key file.
 //! - [`custody`]: the two lives of step 3, 1.2 (the kept value, a lend) as [`Life`] statics, the
 //!   row bodies, and the moves put, rotate, take back, erase, reveal, lend, renew, end; masking.
@@ -34,6 +34,13 @@
 //! ([`Keystore::file_key_for_folder`]; gate-g6-2); a use bound to the Grant's binding and the
 //! verb's purpose (`broker::admit_bound_use`; gate-g7-11, gate-g7-12); wipes by `zeroize`.
 //!
+//! Core wave (NOTES.md, "Core wave, first run"): every primitive is `leaf-crypto`'s, called only
+//! in [`envelope`] and in [`verify`] and `sign_with` here; a public key, a signature and an
+//! envelope write themselves as one binary; [`PublicKey::id`] is the one id rule of a key; every
+//! move of custody has two phases in one order (card T27: `custody::deposit`, `put_deposited`,
+//! `rotate_deposited`, `sweep_deposits`, `write_custody_section`); a custody record and a lend have
+//! a stored body with one reader each (`custody::row_body`).
+//!
 //! FIXED SURFACE (other crates are built against it; extend, do not break): [`PublicKey`],
 //! [`Signature`], [`KeyHandle`], [`Keystore`] with `generate`, `public`, `sign`; [`verify`];
 //! [`SIGNATURE_FORMAT`]; [`FileKey`] with `generate`, `seal`, `open` (the key for the Store's files).
@@ -42,7 +49,6 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Invariant, Name};
-use ed25519_dalek::Verifier;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -58,7 +64,7 @@ pub use custody::{
     CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState, LentValue,
     RevealedValue, SecretValue, ValueState, committed_body_digest,
 };
-pub use envelope::{ENVELOPE_FORMAT, Envelope};
+pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, seal_for_machine};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
@@ -82,15 +88,25 @@ core_base::typed_id!(
     pub FileKeyName, "secret.file_key_name"
 );
 
-/// The version of the signature format. A new format is added beside the old one.
+/// The version of the signature format. Format 1: the leaf's signature record, suite Ed25519. A
+/// new format (a passkey's P-256, a second suite) is added beside it, never in its place.
 pub const SIGNATURE_FORMAT: u8 = 1;
 
-/// A public key (format 1: Ed25519). Safe to store, show and send.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+const SIGNING_SUITE: leaf_crypto::SuiteId = leaf_crypto::SuiteId::SIG_ED25519_V1;
+// CHOICE[leaf-header]: the leaf's record names one of the old engine's six purposes; this crate's own purpose is framed into the signed bytes, so every record carries the same one.
+const RECORD_PURPOSE: leaf_crypto::SigPurpose = leaf_crypto::SigPurpose::Receipt;
+const RECORD_EPOCH: u64 = 1;
+
+/// A public key (format 1: Ed25519). Safe to store, show and send. In a binary form it writes
+/// itself as ONE binary of 33 bytes (the format byte, then the key), as an `Id` does; a row that
+/// holds one needs no adapter.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PublicKey {
     format: u8,
     bytes: [u8; 32],
 }
+
+codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored);
 
 impl PublicKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -99,9 +115,22 @@ impl PublicKey {
     pub fn format(&self) -> u8 {
         self.format
     }
-    /// The id of this key, the same on every machine.
+    /// The ONE id rule of a public key, the same on every machine: the signer of an act
+    /// (`core_rows::act::ActParts::signer`), the handle of the key in a keystore ([`KeyHandle`]),
+    /// the root a vault keeps and a machine's name (card T26) are all this id.
     pub fn id(&self) -> Id {
         Id::of(PURPOSE_PUBLIC_KEY, &[&[self.format], &self.bytes])
+    }
+    /// The stored form: the format byte, then the 32 bytes of the key.
+    pub fn to_stored(&self) -> [u8; 33] {
+        let mut stored = [self.format; 33];
+        stored[1..].copy_from_slice(&self.bytes);
+        stored
+    }
+    /// Reads the stored form. `None` for another length or a format this build does not know.
+    pub fn from_stored(stored: &[u8]) -> Option<PublicKey> {
+        let (format, bytes) = stored.split_first()?;
+        (*format == SIGNATURE_FORMAT).then_some(PublicKey { format: *format, bytes: bytes.try_into().ok()? })
     }
 }
 
@@ -114,11 +143,25 @@ impl fmt::Debug for PublicKey {
 /// The purpose under which a public key's id is made.
 pub const PURPOSE_PUBLIC_KEY: Purpose = Purpose::new("secret.public_key");
 
-/// A signature in the one versioned format.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A signature in the one versioned format. In a binary form it writes itself as ONE binary (the
+/// format byte, then the leaf's signature record).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Signature {
     format: u8,
     bytes: Vec<u8>,
+}
+
+codec::one_binary!(Signature, "a signature", Signature::to_stored, Signature::from_stored);
+
+impl Signature {
+    /// The stored form: the format byte, then the signature record.
+    pub fn to_stored(&self) -> Vec<u8> {
+        [&[self.format][..], &self.bytes[..]].concat()
+    }
+    /// Reads the stored form. `None` when there is no format byte; [`verify`] judges the rest.
+    pub fn from_stored(stored: &[u8]) -> Option<Signature> {
+        stored.split_first().map(|(format, bytes)| Signature { format: *format, bytes: bytes.to_vec() })
+    }
 }
 
 impl fmt::Debug for Signature {
@@ -133,31 +176,41 @@ pub(crate) fn signed_bytes(purpose: Purpose, message: &[u8]) -> [u8; 32] {
     *Id::of(purpose, &[&[SIGNATURE_FORMAT], message]).as_bytes()
 }
 
-/// Checks a signature. Pure: no key is held.
+/// Checks a signature. Pure: no key is held. The ONE verifier of the core: the leaf's strict
+/// record parser and its strict Ed25519 check, for this key's id as the record's signer.
 pub fn verify(key: &PublicKey, purpose: Purpose, message: &[u8], signature: &Signature) -> bool {
     if key.format != SIGNATURE_FORMAT || signature.format != SIGNATURE_FORMAT {
         return false;
     }
-    let Ok(vk) = ed25519_dalek::VerifyingKey::from_bytes(&key.bytes) else {
+    let Ok(leaf_key) = leaf_crypto::VerifyingKey::from_bytes(SIGNING_SUITE, &key.bytes) else {
         return false;
     };
-    let Ok(sig) = ed25519_dalek::Signature::from_slice(&signature.bytes) else {
+    let Ok(record) = leaf_crypto::SignatureRecord::parse(&signature.bytes) else {
         return false;
     };
-    vk.verify(&signed_bytes(purpose, message), &sig).is_ok()
+    let signer = key.id().to_stored();
+    let policy = leaf_crypto::VerifyPolicy { suite: SIGNING_SUITE, purpose: RECORD_PURPOSE, signer: &signer, min_epoch: RECORD_EPOCH };
+    record.verify(&signed_bytes(purpose, message), &policy, &[(&signer[..], &leaf_key)]).is_ok()
 }
 
-pub(crate) fn signature_of(sig: ed25519_dalek::Signature) -> Signature {
-    Signature { format: SIGNATURE_FORMAT, bytes: sig.to_bytes().to_vec() }
+/// Signs with the key made from `seed`, whose public key is `public`.
+pub(crate) fn sign_with(seed: &[u8; 32], public: &PublicKey, purpose: Purpose, message: &[u8]) -> Signature {
+    let key = leaf_crypto::SigningKey::ed25519_from_seed(seed);
+    let signer = public.id().to_stored();
+    let record = leaf_crypto::sign(SIGNING_SUITE, RECORD_PURPOSE, RECORD_EPOCH, &signer, &signed_bytes(purpose, message), &[(&signer[..], &key)], &mut getrandom::SysRng)
+        .expect("an Ed25519 record of a whole key and a 33-byte signer is signed");
+    Signature { format: SIGNATURE_FORMAT, bytes: record.to_bytes() }
 }
 
-/// A handle to a private key kept in a [`Keystore`]. The handle is not the key: it can be stored
-/// and passed, and shows nothing.
+/// A handle to a private key kept in a [`Keystore`]: the id of its public key ([`PublicKey::id`]).
+/// The handle is not the key: it can be stored and passed, and shows nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct KeyHandle(pub Id);
 
-pub(crate) fn public_of(key: &ed25519_dalek::SigningKey) -> PublicKey {
-    PublicKey { format: SIGNATURE_FORMAT, bytes: key.verifying_key().to_bytes() }
+/// The public key of the signing key made from `seed`.
+pub(crate) fn public_of(seed: &[u8; 32]) -> PublicKey {
+    let bytes = leaf_crypto::SigningKey::ed25519_from_seed(seed).verifying_key().to_bytes();
+    PublicKey { format: SIGNATURE_FORMAT, bytes: bytes.try_into().expect("an Ed25519 public key is 32 bytes") }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -168,6 +221,7 @@ pub(crate) fn public_of(key: &ed25519_dalek::SigningKey) -> PublicKey {
 pub fn purposes() -> Vec<Purpose> {
     vec![
         PURPOSE_PUBLIC_KEY,
+        PURPOSE_RECEIVING_KEY,
         SecretId::PURPOSE,
         LendId::PURPOSE,
         WrapKeyHandle::PURPOSE,
@@ -182,6 +236,7 @@ pub fn purposes() -> Vec<Purpose> {
         PURPOSE_IMAGE_SEAL,
         PURPOSE_ARCHIVE_SEAL,
         custody::PURPOSE_ARCHIVED_VALUES,
+        custody::PURPOSE_TRAVELLING_VALUE,
     ]
 }
 
@@ -258,6 +313,16 @@ pub mod words {
     pub const FILE_KEY_NAME_UNREADABLE: Name = Name::new("secret.file_key_name_unreadable");
     /// An archive's sealed values do not open under the key and the archive given, or are not of a known form.
     pub const ARCHIVE_UNREADABLE: Name = Name::new("secret.archive_unreadable");
+    /// The stored body of a custody record or a lend does not read in the stored form.
+    pub const ROW_UNREADABLE: Name = Name::new("secret.row_unreadable");
+    /// No pending deposit of that handle is kept on this machine: it was swept, or made elsewhere.
+    pub const NO_DEPOSIT: Name = Name::new("secret.no_deposit");
+    /// The deposit is already a version of the value it rotates.
+    pub const DEPOSIT_ALREADY_NAMED: Name = Name::new("secret.deposit_already_named");
+    /// The bytes given as a machine's receiving key are not a whole key of the suite (card T26).
+    pub const RECEIVING_KEY_UNREADABLE: Name = Name::new("secret.receiving_key_unreadable");
+    /// The envelope was not sealed for this machine's receiving key, or for another purpose or thing.
+    pub const NOT_SEALED_FOR_THIS_MACHINE: Name = Name::new("secret.not_sealed_for_this_machine");
     /// The verb declares no purpose for a use of a kept value (gate-g7-12).
     pub const NO_DECLARED_PURPOSE: Name = Name::new("secret.no_declared_purpose");
     /// The Grant's binding names another purpose than the one the verb declared.
@@ -303,20 +368,28 @@ pub fn words() -> Vec<Name> {
         FILE_KEY_NAME_MISSING,
         FILE_KEY_NAME_UNREADABLE,
         ARCHIVE_UNREADABLE,
+        ROW_UNREADABLE,
+        NO_DEPOSIT,
+        DEPOSIT_ALREADY_NAMED,
+        RECEIVING_KEY_UNREADABLE,
+        NOT_SEALED_FOR_THIS_MACHINE,
         NO_DECLARED_PURPOSE,
         PURPOSE_NOT_DECLARED,
     ]
 }
 
-/// The invariants of Secret (step 3, 1.2), by id.
+/// The invariants of Secret (step 3, 1.2; SE-7 to SE-9 as card T27 mends them, SE-10 from card T26), by id.
 pub const INVARIANTS: &[Invariant] = &[
-    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, and where a receipted reveal put them." },
+    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, where a receipted reveal put them, and in the Owner's own archive, unless he left its secrets out." },
     Invariant { id: "SE-2", says: "Custody rows do not travel between machines as ordinary rows, and a custody row is not closed by another machine's delete mark alone." },
     Invariant { id: "SE-3", says: "Every use is judged at the Gate when it happens: the Grant live, the binding current." },
     Invariant { id: "SE-4", says: "A value that was rotated or taken back stays masked wherever it once appeared, also after a restore." },
     Invariant { id: "SE-5", says: "A take-back ends every open lend. A rotation reaches a process that holds the old value only when its lend is renewed." },
     Invariant { id: "SE-6", says: "An erased secret leaves no fingerprint anywhere." },
-    Invariant { id: "SE-7", says: "The lend and its receipt are written before the bytes are handed over." },
+    Invariant { id: "SE-7", says: "Every move of custody has two phases. A key or a sealed value is saved before the row that names it. A key is destroyed, and bytes are handed over, only after the commit that says so, against the Store's witness of that commit. A step cut between the two is finished at open. A refused commit destroys nothing and lets nothing out." },
+    Invariant { id: "SE-8", says: "The value of a put or a rotation is handed to Secret and never carried in an act's input; a held act holds a handle." },
+    Invariant { id: "SE-9", says: "Only the Store's writer can make the proof of a commit." },
+    Invariant { id: "SE-10", says: "A file key never leaves its machine. What leaves is sealed under a key of its own, wrapped for its readers." },
 ];
 
 /// The declaration of one kind of row of Secret, in the terms this crate can name.

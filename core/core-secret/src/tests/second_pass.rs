@@ -12,17 +12,17 @@ use serde::Serialize;
 
 /// The trial's stand-in for a store's writer that took this keystore's witness key at open: what
 /// the Store's three lines give (NOTES.md, "Second pass").
-struct WitnessingWriter {
+pub(super) struct WitnessingWriter {
     key: CommitWitnessKey,
     seq: u64,
 }
 
 impl WitnessingWriter {
-    fn open(ks: &mut Keystore) -> WitnessingWriter {
+    pub(super) fn open(ks: &mut Keystore) -> WitnessingWriter {
         WitnessingWriter { key: ks.commit_witness_key(id("store")).unwrap(), seq: 0 }
     }
     /// One commit that put rows with these body digests.
-    fn commit(&mut self, bodies: &[Id]) -> WitnessedTestCommit {
+    pub(super) fn commit(&mut self, bodies: &[Id]) -> WitnessedTestCommit {
         self.seq += 1;
         let bodies: BTreeSet<Id> = bodies.iter().copied().collect();
         WitnessedTestCommit { witness: self.key.witness(self.seq, &bodies), bodies }
@@ -30,11 +30,11 @@ impl WitnessingWriter {
 }
 
 /// The digest of a row body, as the Store lists it.
-fn digest<T: Serialize>(body: &T) -> Id {
+pub(super) fn digest<T: Serialize>(body: &T) -> Id {
     committed_body_digest(&postcard::to_allocvec(body).unwrap())
 }
 
-struct WitnessedTestCommit {
+pub(super) struct WitnessedTestCommit {
     bodies: BTreeSet<Id>,
     witness: CommitWitness,
 }
@@ -49,7 +49,7 @@ impl CommitProof for WitnessedTestCommit {
 }
 
 /// A liar without the witness key: it says yes to every body (store-15).
-struct SaysYes;
+pub(super) struct SaysYes;
 
 impl CommitProof for SaysYes {
     fn holds_body(&self, _digest: &Id) -> bool {
@@ -71,8 +71,8 @@ impl CommitProof for BorrowedWitness {
 
 /// A sandbox that keeps what it is handed, as the lend says, and tears down on demand.
 #[derive(Default)]
-struct RecordingSandbox {
-    taken: Vec<(LendId, Vec<u8>)>,
+pub(super) struct RecordingSandbox {
+    pub(super) taken: Vec<(LendId, Vec<u8>)>,
     torn_down: BTreeSet<LendId>,
 }
 
