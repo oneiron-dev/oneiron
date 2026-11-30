@@ -16,7 +16,7 @@ use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
 use std::collections::BTreeSet;
 
 fn human(who: &str) -> Actor {
-    Actor { who: id(who), kind: ActorKind::Human }
+    crate::test_values::human(id(who))
 }
 fn world() -> Place {
     Place::whole_world(id("world"))
@@ -72,10 +72,12 @@ fn two_threads_of_one_room_with_different_rosters_never_share_a_reader() {
     assert_eq!(by_the_other_roster.unseen.iter().map(|u| u.reader).collect::<Vec<_>>(), vec![id("second")]);
 }
 
-fn act(n: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
-    let id = Id::of(Purpose::new("test.scope.two_threads"), &[&[n], &payload]);
+/// The act number `seq` of the one key of `by`. The acts of this file are one chain: each is
+/// written after the one before it, so a key's numbers rise along its own ancestry.
+fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
+    let id = Id::of(Purpose::new("test.scope.two_threads"), &[by.as_bytes(), &[seq], &payload]);
     let signer = self::id(&format!("a key of {by}"));
-    ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer, seq: u64::from(n), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(n)), payload }
+    ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer, seq: u64::from(seq), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(seq)), payload }
 }
 fn person(who: &str) -> Mover<'static> {
     Mover { before: &[], who: id(who), kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
@@ -93,8 +95,12 @@ fn the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_s
     let r1 = act(1, "first", made.as_act(), &[]);
     let r2 = act(2, "first", second.as_act(), &[&r1]);
     let r3 = act(3, "first", third.as_act(), &[&r2]);
-    let (a1, b1) = (act(4, "first", start_a.as_act(), &[&r3]), act(5, "first", start_b.as_act(), &[&r3]));
-    let (a2, b2) = (act(6, "first", add_a.as_act(), &[&a1]), act(7, "first", add_b.as_act(), &[&b1]));
+    // The acts of the two threads lie between each other: the fold finds what each line knew
+    // through the acts of the other thread.
+    let a1 = act(4, "first", start_a.as_act(), &[&r3]);
+    let b1 = act(5, "first", start_b.as_act(), &[&a1]);
+    let a2 = act(6, "first", add_a.as_act(), &[&b1]);
+    let b2 = act(7, "first", add_b.as_act(), &[&a2]);
     let mut part = Rosters::default();
     for a in [&r1, &r2, &r3, &a1, &b1, &a2, &b2] {
         RosterActs.fold_act(&mut part, a, &person("first")).unwrap();
@@ -109,8 +115,8 @@ fn the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_s
     let elsewhere = Place { relationship: Axis::One(id("another place")), ..world() };
     let at_another_place = PrivateThread::start(thread_a, room, elsewhere, &human("first"), Moment(4)).unwrap();
     let by_another_starter = PrivateThread::start(thread_a, room, shared(), &human("third"), Moment(4)).unwrap();
-    for (n, by, second_roster) in [(8, "first", at_another_place), (9, "third", by_another_starter)] {
-        let refused = RosterActs.fold_act(&mut part, &act(n, by, second_roster.as_act(), &[&r3]), &person(by));
+    for (seq, by, second_roster) in [(8, "first", at_another_place), (1, "third", by_another_starter)] {
+        let refused = RosterActs.fold_act(&mut part, &act(seq, by, second_roster.as_act(), &[&b2]), &person(by));
         assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED, "{by}");
     }
     assert_eq!(part, before);

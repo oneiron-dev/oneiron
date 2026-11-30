@@ -18,11 +18,13 @@ use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A room is made: the payload is the roster as [`RoomRoster::make`] gives it.
+/// A room is made: the payload is the roster as [`RoomRoster::make_at`] gives it (the fold refuses
+/// a head of the unchecked `make`); a body gets kind and payload from [`Changed::as_act`].
 pub const ACT_ROOM_MADE: Name = Name::new("scope.room.made");
 /// One line of a room's member list: the payload is [`line_payload`].
 pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
-/// A private thread is started: the payload is the audience as [`PrivateThread::start`] gives it.
+/// A private thread is started: the payload is the audience as [`PrivateThread::start_in`] gives
+/// it, never the unchecked `start`; kind and payload come from [`Changed::as_act`].
 pub const ACT_THREAD_STARTED: Name = Name::new("scope.thread.started");
 /// One line of a private thread's audience: the payload is [`line_payload`].
 pub const ACT_THREAD_LINE: Name = Name::new("scope.thread.line");
@@ -247,16 +249,13 @@ mod tests {
     use super::*;
     use crate::log::{Basis, History};
     use crate::roles::RoomRoles;
-    use crate::test_values::id;
+    use crate::test_values::{human, id};
     use crate::{Axis, Moment, Place};
     use core_rows::act::{ParentRef, VaultRef};
 
     fn act(kind: Name, n: u8, payload: Vec<u8>, parents: &[&ActParts]) -> ActParts {
         let id = Id::of(core_base::fingerprint::Purpose::new("test.scope.acts"), &[&[n], &payload]);
         ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer: self::id("a key of the mover"), seq: u64::from(n), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(n)), payload }
-    }
-    fn human(who: Id) -> Actor {
-        Actor { who, kind: ActorKind::Human }
     }
     fn person(who: Id) -> Mover<'static> {
         Mover { before: &[], who, kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }

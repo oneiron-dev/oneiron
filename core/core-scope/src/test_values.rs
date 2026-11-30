@@ -3,13 +3,17 @@
 
 use crate::audience::Shown;
 use crate::reader::{Proved, reader_scope};
-use crate::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
+use crate::{Actor, ActorKind, Axis, Moment, Place, ScopeValue, Sight, Window, level};
 use core_base::fingerprint::{Id, Purpose};
 use proptest::prelude::*;
 
 const P: Purpose = Purpose::new("test.scope.values");
 pub fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
+}
+/// A person who acts, by their id (a fixture looks its id up at the call).
+pub fn human(who: Id) -> Actor {
+    Actor { who, kind: ActorKind::Human }
 }
 fn axis(kind: &str, n: u8) -> Axis {
     if n == 0 { Axis::Whole } else { Axis::One(id(&format!("{kind}{n}"))) }
