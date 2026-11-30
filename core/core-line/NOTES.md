@@ -1,12 +1,13 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,216 (code 1,283, tests 933)
+check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,235 (code 1,283, tests 952)
 
 ## The core wave, run b14-line-3 (1 Dec 2026)
 
 - **One value per line** (card T28): `line.cap` is a family key: one `Int` per line at the line's item
   (`cap_place(line)` = `SettingPlace::Item(line id)`), read with `ReadAt::item`. The key also admits the vault (the
-  walk's item 8.3 sets every key there): a vault row caps every line, met with each line's own row, so it only tightens. The one map, its `*` entry
+  walk's item 8.3 sets every key there): a vault row caps every line, met with each line's own row, so it only tightens
+  (`a_cap_at_the_vault_binds_every_line_and_only_tightens`). The one map, its `*` entry
   (`EVERY_LINE`) and `cap_entry` are gone; `TRIAL[line-2]` and `TRIAL[seam-family]` are resolved.
 - **A cap is ordered** (`SmallerIsStricter`): the default `NO_CAP` (`i64::MAX`) stands for "no row", wider than any
   number; the strictest is zero. Switching a cap on or lowering it is a tightening (Setting's `classify_change`), and no
@@ -119,7 +120,7 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   the owner's own machine (declared by the caller of `needs_hold`, never inferred); else a hold.
 - `kinds()`: the four kinds all travel (other machines read status from them and decide nothing), over a live vault the
   live rows stand. `INVARIANTS` LN-1 to LN-8. `words()` (22 words, all `line.*`).
-- Tests: 30, all pass (20 of the trial, 4 of run b14-line-1, 4 of run b14-line-2, 2 of run b14-line-3). Named after the invariants: `ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale`
+- Tests: 31, all pass (20 of the trial, 4 of run b14-line-1, 4 of run b14-line-2, 3 of run b14-line-3). Named after the invariants: `ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale`
   (two batches from one view; the second is `store.stale`; tried again it is `line.over_cap`), `ln_1_only_the_issuer_writes_a_line`,
   three `ln_2_*`, `ln_3_*` (with a settle and a give-back racing from one view), `ln_4_*`, two `ln_5_*`, `ln_6_*` (with two
   tries of one work racing from one view), `ln_7_*`; and the hand-on, a removed issuer, a hold racing a hand-on, the Grant's
@@ -246,5 +247,5 @@ charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiro
 
 ## Size
 
-Code 1,283 lines (`src/*.rs` without `tests.rs`); tests 933 lines (30 tests). `tools/crate_seconds.sh core-line` (4 jobs,
+Code 1,283 lines (`src/*.rs` without `tests.rs`); tests 952 lines (31 tests). `tools/crate_seconds.sh core-line` (4 jobs,
 run b14-line-3): check after a warm one-line edit 0.23 s, the workspace check after it 2.39 s, `cargo test -p core-line` 0.77 s.

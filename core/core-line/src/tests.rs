@@ -847,6 +847,25 @@ fn a_cap_switched_on_at_zero_refuses_every_hold() {
     assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
 }
 
+/// The door the vault's place opens: a row of the cap at the vault caps every line, met with each line's own row, so it
+/// only tightens: a line's lower cap stands under a higher vault row, and no value shows as a relaxed risky Setting.
+#[test]
+fn a_cap_at_the_vault_binds_every_line_and_only_tightens() {
+    let mut w = World::new();
+    let (own, none) = (w.open(usd(), None), w.open(credit(), None));
+    w.set_cap(&own, 50);
+    let at_vault = |w: &mut World, cap: i64| {
+        let batch = set(&w.view(), &w.keys, &KEY_CAP, core_setting::SettingPlace::Vault, Value::Int(cap)).expect("set");
+        let a = w.a;
+        w.apply(batch, a).expect("lands");
+    };
+    at_vault(&mut w, 30);
+    assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(30), Cap::AtMost(30)));
+    at_vault(&mut w, 100);
+    assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(50), Cap::AtMost(100)));
+    assert!(core_setting::relaxed_risky(&w.view(), &w.keys).is_empty());
+}
+
 /// Folds signed acts on `line`'s slot of the cap through Setting's own fold, and lands the rows its projection writes.
 /// Each act is (name, the cap it switches on or `None` for a clear, the acts it saw).
 fn fold_cap_acts(w: &mut World, line: &LineId, acts: &[(&str, Option<i64>, &[&str])]) {
