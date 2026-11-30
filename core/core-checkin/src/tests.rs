@@ -139,6 +139,8 @@ mod gate_stand_in;
 mod open_asks_list;
 #[path = "tests_notice.rs"]
 mod notice_to_whom;
+#[path = "tests_old_fix.rs"]
+mod old_fix;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
@@ -232,6 +234,7 @@ fn ga_8_a_read_never_waits() {
     assert_eq!(decide_for(&a, &deputy, &yes(), &mode_in(Mode::AlwaysAsk), None, 2), Decision::Go(GoBasis::Read));
 }
 
+/// CK14: the model's chance under the threshold is a reason to ask, never to refuse or clip the act.
 #[test]
 fn no_answer_from_the_model_is_unsure_which_asks() {
     let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::Unstated);
@@ -249,6 +252,7 @@ fn no_answer_from_the_model_is_unsure_which_asks() {
     assert_eq!(low, port::Sureness::Unsure);
 }
 
+/// CK29: a child stays within its parent's mode: the strictest row along the chain wins (a narrower ladder is a mode row now).
 #[test]
 fn the_strictest_mode_wins_along_the_chain() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
@@ -493,6 +497,7 @@ fn with_two_owners_erase_waits_out_the_veto_window() {
 // The ladder
 // ---------------------------------------------------------------------------------------------
 
+/// CK28: a rung left out is named in `skipped`, never dropped in silence; every other rung keeps its people.
 #[test]
 fn the_ladder_goes_in_order_and_skips_who_would_ask() {
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
@@ -591,6 +596,7 @@ fn ck_2_nobody_settles_their_own_ask() {
     assert!(answer(&v.view(), &given(ask, "carol", Reply::ApproveOnce), &live(), &here(1)).is_ok());
 }
 
+/// CK20: an answer is pinned to the ask by its id and the exact effect, never by a place in a list.
 #[test]
 fn ck_4_an_answer_for_another_effect_is_refused() {
     let mut v = Vault::new();
@@ -688,6 +694,7 @@ fn an_undoable_act_asked_when_unsure_goes_ahead_on_silence() {
     assert_eq!(v.settled_markers(), 1, "the Gate applies it with a receipt and its undo");
 }
 
+/// CK14: an ask that runs past every wait is held and stays answerable; no threshold expires it.
 #[test]
 fn ck_8_a_held_ask_stays_answerable_and_ends_nothing() {
     let mut v = Vault::new();
@@ -746,6 +753,7 @@ fn ck_9_a_persons_own_data_has_one_rung_and_no_wait() {
     assert_eq!(decide_for(&own, &dana, &yes(), &mode_in(Mode::AlwaysAsk), None, 1), Decision::Go(GoBasis::ItsOwnData));
 }
 
+/// CK20: bind and spend expect the ask as it was read: a second spend from the same read is refused as stale.
 #[test]
 fn ck_5_a_go_is_spent_once_by_the_gate() {
     let mut v = Vault::new();
