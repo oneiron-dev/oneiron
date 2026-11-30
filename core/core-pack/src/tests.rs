@@ -43,7 +43,7 @@ fn mail(version: Version) -> Declaration {
         n("mail.message.send"),
         n("mail.draft"),
         n("mail.receipt"),
-        n("checkin.outbound_send"),
+        n("checkin.class.outbound_send"),
         Undo::ByVerbWithin { verb: n("mail.message.recall"), window: n("mail.undo_window") },
         &[n("mail.send")],
     );
@@ -51,7 +51,7 @@ fn mail(version: Version) -> Declaration {
     send.money = Some(MoneyOut { quote: Quote::Setting { key: n("mail.price"), unit: n("credit") }, payer: PayerLine::Input });
     send.place = PlaceFrom::Input;
     send.shows_to = ShownTo::Input { people: true, contacts: true };
-    let recall = VerbDecl::write(n("mail.message.recall"), n("mail.receipt"), n("mail.receipt"), n("checkin.reversible_work"), Undo::Unstated, &[n("mail.send")]);
+    let recall = VerbDecl::write(n("mail.message.recall"), n("mail.receipt"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
     d.verbs = vec![send, recall, VerbDecl::read(n("mail.message.list"), n("mail.query"), n("mail.list"))];
     d.keys = vec![
         KeyDecl::new(n("mail.undo_window"), Value::Int(30_000), Value::Int(0), CompareRule::SmallerIsStricter),
@@ -450,7 +450,8 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
     assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
     assert_eq!(wider.setting_classes.len(), 1);
-    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { .. })), "nothing in force changes");
+    // Card T13: the new code owes its test run; what is in force does not change, so the verb table is not rebuilt.
+    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)), "nothing in force changes");
     apply(&mut w, b);
     let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
     assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
@@ -700,4 +701,313 @@ fn a_compiled_body_answers_with_bytes_and_a_batch_and_writes_nothing() {
     let outcomes = body.hook(&n("mail.audit"), &cx, &store.snapshot(), &HookPoint { verb: n("mail.message.send"), phase: Phase::After, args: vec![], result: Some(vec![]) }).unwrap();
     check_outcomes(&mail(Version::new(1, 0, 0)).hooks[0], &outcomes).expect("declared outcomes only");
     assert_eq!(body.pin(), mail(Version::new(1, 0, 0)).pin());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Card T15: every name resolves in the table that owns it; card T12: ports, operations and the outcome entry
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn t15_a_class_an_effect_or_a_power_nobody_declares_stops_the_build_and_the_install_naming_the_nearest() {
+    // The trial's fault met four times by hand: a class spelled without Check-in's prefix for classes.
+    let mut misspelt = mail(Version::new(1, 0, 0));
+    if let Access::Write { class, .. } = &mut misspelt.verbs[1].access {
+        *class = n("checkin.reversible_work");
+    }
+    let r = refused_with(put_together(&core(), &[misspelt]), words::UNKNOWN_REFERENCE);
+    assert!(r.why.contains("checkin.reversible_work"), "{r}");
+    // A power under the pack's own name that no verb of it is guarded by: the nearest declared name is shown.
+    let mut asks = mail(Version::new(1, 0, 0));
+    asks.grant_asked.powers.insert(n("mail.message.lst"));
+    let r = refused_with(put_together(&core(), &[asks.clone()]), words::UNKNOWN_REFERENCE);
+    assert!(r.why.contains("nearest declared name is mail.message.list"), "{r}");
+    // The same at install while the vault runs.
+    let tables = put_together(&core(), &[]).expect("the core alone is a build");
+    let mut asks_notes = notes();
+    asks_notes.grant_asked.powers.insert(n("notes.lst"));
+    refused_with(check_install(&tables, &asks_notes), words::UNKNOWN_REFERENCE);
+    assert!(check_install(&tables, &notes()).is_ok());
+    // A risky Setting asked for that Setting's table does not have (the join of `risky_asked`, brief 19).
+    let mut risky = notes();
+    risky.risky_asked = vec![RiskyAsked { key: n("setting.no_such_guard"), why: "a test".into() }];
+    refused_with(put_together(&core(), &[risky]), words::UNKNOWN_REFERENCE);
+}
+
+#[test]
+fn t15_a_name_under_a_pack_not_in_the_build_waits_for_it_and_refuses_nothing() {
+    let mut fills = notes();
+    fills.ports_filled = vec![n("calendar.slot")];
+    let tables = put_together(&core(), &[fills.clone()]).expect("a port of a pack that is not here does not stop the build");
+    assert_eq!(tables.waiting.len(), 1);
+    assert_eq!(tables.waiting[0].name, n("calendar.slot"));
+    assert!(!tables.holds(NameTable::Port, &n("calendar.slot")));
+    // Once the pack that offers it is in the build, it resolves; a misspelling under that pack's name then stops it.
+    let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
+    calendar.ports_offered = vec![PortDecl::new(n("calendar.slot"), n("calendar.ask"), n("calendar.free"))];
+    assert!(put_together(&core(), &[fills.clone(), calendar.clone()]).unwrap().waiting.is_empty());
+    // At install while the vault runs, the answer names what waits, so the Gate can show the item as not available here.
+    let in_force = put_together(&core(), &[]).unwrap();
+    let waits = check_install(&in_force, &fills).expect("an install is not refused for a pack that is not here");
+    assert_eq!(waits.iter().map(|u| u.name.clone()).collect::<Vec<_>>(), vec![n("calendar.slot")]);
+    fills.ports_filled = vec![n("calendar.slots")];
+    refused_with(put_together(&core(), &[fills, calendar]), words::UNKNOWN_REFERENCE);
+}
+
+fn wire_send(safe_to_repeat: bool) -> PortDecl {
+    let mut port = PortDecl::new(n("mail.wire"), n("mail.draft"), n("mail.receipt"));
+    port.operations = vec![core_pack_api::PortOperation {
+        name: n("mail.wire.send"),
+        reach: core_pack_api::Reach::EffectOutside,
+        request: n("mail.draft"),
+        answer: n("mail.receipt"),
+        look_up: true,
+        safe_to_repeat,
+    }];
+    port
+}
+
+/// The mail pack whose send calls its own port's operation and is heard by a verb only the core calls.
+fn mail_with_port(safe_to_repeat: bool) -> Declaration {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.ports_offered = vec![wire_send(safe_to_repeat)];
+    let heard = VerbDecl::write(n("mail.message.outcome"), n("mail.outcome"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
+    d.verbs.push(VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..heard });
+    d.verbs[0].ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.send") }];
+    d.verbs[0].on_outcome = Some(n("mail.message.outcome"));
+    d
+}
+
+#[test]
+fn t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_declared_operation() {
+    let tables = put_together(&core(), &[mail_with_port(false)]).expect("the send, its port and its outcome entry");
+    assert!(!tables.safe_to_repeat(&n("mail.message.send")), "an effect outside not declared safe to repeat");
+    assert!(put_together(&core(), &[mail_with_port(true)]).unwrap().safe_to_repeat(&n("mail.message.send")));
+    assert!(!tables.safe_to_repeat(&n("mail.message.list")), "a verb that calls no effect outside sends nothing again");
+    // The entry that hears the outcome may be called by others: refused.
+    let mut open_entry = mail_with_port(false);
+    open_entry.verbs.last_mut().unwrap().callers = core_pack_api::Callers::HoldersOfPower;
+    refused_with(validate(&open_entry), words::OUTCOME_ENTRY);
+    // The entry is no verb of this pack.
+    let mut elsewhere = mail_with_port(false);
+    elsewhere.verbs[0].on_outcome = Some(n("mail.nobody"));
+    refused_with(validate(&elsewhere), words::OUTCOME_ENTRY);
+    // The entry an effect that left the Store is settled by is also a verb: a caller could say "sent".
+    let mut settled = mail_with_port(false);
+    settled.verbs[0].leaves_store = Some(core_pack_api::LeavesStore {
+        port: n("mail.wire"),
+        answer: n("mail.receipt"),
+        answer_from: core_pack_api::AnswerOrigin::Port,
+        settled_by: n("mail.message.list"),
+    });
+    refused_with(validate(&settled), words::OUTCOME_ENTRY);
+    // An operation the port does not declare: refused in the pack itself, and at the build for another pack's port.
+    let mut wrong_op = mail_with_port(false);
+    wrong_op.verbs[0].ports[0].operation = n("mail.wire.sned");
+    refused_with(validate(&wrong_op), words::NO_SUCH_OPERATION);
+    let mut caller = notes();
+    caller.body = BodyForm::Compiled;
+    let mut ask = VerbDecl::read(n("notes.mail_out"), n("notes.note"), n("notes.note"));
+    ask.ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.fetch") }];
+    caller.verbs = vec![ask];
+    refused_with(put_together(&core(), &[mail_with_port(false), caller]), words::NO_SUCH_OPERATION);
+}
+
+#[test]
+fn t15_t12_an_upgrade_that_asks_a_new_risky_setting_or_a_new_port_operation_widens() {
+    let old = mail(Version::new(1, 0, 0));
+    let mut new = mail_with_port(false);
+    new.version = Version::new(1, 1, 0);
+    new.risky_asked = vec![RiskyAsked { key: n("mail.undo_window"), why: "send at once".into() }];
+    let w = widening(&old, &new);
+    assert_eq!(w.risky_asked, BTreeSet::from([n("mail.undo_window")]));
+    assert_eq!(w.port_calls, BTreeSet::from([(n("mail.message.send"), n("mail.wire"), n("mail.wire.send"))]));
+    assert_eq!(w.callers, BTreeSet::from([n("mail.message.outcome")]), "a verb new with another way of calling");
+    assert!(!w.is_empty());
+    assert!(widening(&new, &new).is_empty());
+}
+
+#[test]
+fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
+    let tables = put_together(&core(), &[mail(Version::new(1, 0, 0))]).unwrap();
+    let member = n("member");
+    let list = n("mail.message.list");
+    let check = check_role_rows(&tables, [(&member, &list)]).expect("a role holds a power a verb is guarded by");
+    assert!(check.owner_only.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
+    let ghost = n("memory.share_own_ghost");
+    refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
+}
+
+#[test]
+fn the_words_are_the_contracts_list_and_the_runtimes_each_once() {
+    let all = words();
+    assert!(all.contains(&core_pack_api::words::NO_SETTLE_ENTRY), "the contract's one list is taken whole");
+    assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
+}
+
+#[test]
+fn t13_an_install_of_code_owes_the_test_run_and_an_install_of_words_owes_none() {
+    // Card T13: "An install of a pack that carries code owes that run"; the core runs it at a tick where the body is
+    // and records the verdict for the candidate's hash. A pack of words and data is active at once and owes nothing.
+    let (store, mut w) = store_with_core();
+    let (row, batch) = install(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()).expect("installs");
+    assert_eq!(row.state, PackState::Candidate);
+    apply(&mut w, batch);
+    let owed = store.markers(&WORK_TEST_RUN);
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].key, b"mail".to_vec(), "the marker names the pack; its row names the hash to test");
+    let (row, batch) = install(&store.snapshot(), &notes(), place()).expect("installs");
+    assert_eq!(row.state, PackState::Active);
+    apply(&mut w, batch);
+    assert_eq!(store.markers(&WORK_TEST_RUN).len(), 1, "words and data owe no test run");
+    // A new version of code beside the active pin owes its own run.
+    let (_, batch) = upgrade(&store.snapshot(), &notes_with_code(), place()).expect("an upgrade");
+    assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+}
+
+fn notes_with_code() -> Declaration {
+    let mut d = notes();
+    d.version = Version::new(2, 0, 0);
+    d.body = BodyForm::Sandboxed { code: ContentHash::of(b"the notes body") };
+    d
+}
+
+// ---------------------------------------------------------------------------------------------
+// The organ: its recipe and its frame are values; the runner is the host's (PK6, PK22)
+// ---------------------------------------------------------------------------------------------
+
+fn recipe() -> OrganRecipe {
+    OrganRecipe {
+        version: Some("1.0.0".into()),
+        threads: None,
+        memory_bytes: None,
+        builds: vec![OrganBuild { platform: "x86_64-unknown-linux-gnu".into(), hash: ContentHash::of(b"the organ"), bytes: 9 }],
+    }
+}
+
+struct Runner(bool);
+impl OrganRunner for Runner {
+    fn start(&self, _build: &OrganBuild) -> Result<(), Refusal> {
+        if self.0 { Ok(()) } else { Err(Refusal::new(n("host.sandbox_refused"), "the sandbox would not start it")) }
+    }
+}
+
+#[test]
+fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_an_absent_runner_is_a_visible_non_start() {
+    let r = recipe();
+    r.check().expect("a recipe with one plain build");
+    let pinned = r.hash();
+    let linux = "x86_64-unknown-linux-gnu";
+    assert!(matches!(start_organ(Some(&Runner(true)), &r, &pinned, linux), OrganStart::Started { .. }));
+    let not = |s: OrganStart| match s {
+        OrganStart::NotStarted { word, .. } => word,
+        OrganStart::Started { .. } => panic!("started where it must not"),
+    };
+    assert_eq!(not(start_organ(None, &r, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
+    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(start_organ(Some(&Runner(false)), &r, &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
+    // The old facet's checks.
+    let mut twice = recipe();
+    twice.builds.push(twice.builds[0].clone());
+    refused_with(twice.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { builds: Vec::new(), ..recipe() }.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { threads: Some(0), ..recipe() }.check(), words::ORGAN_RECIPE);
+}
+
+proptest::proptest! {
+    /// PK22: a message of any size reaches the other side whole, across as many frames as the limit makes; the size
+    /// is never a reason to cut or refuse it.
+    #[test]
+    fn pk22_a_message_of_any_size_crosses_whole_in_frames(message in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4096), limit in 1u32..600) {
+        let bytes = organ::frames(&message, limit);
+        let (read, used) = organ::read_message(&bytes, limit).expect("the frames read back");
+        proptest::prop_assert_eq!(read, message);
+        proptest::prop_assert_eq!(used, bytes.len());
+    }
+}
+
+#[test]
+fn pk22_a_frame_over_the_limit_or_cut_short_is_refused_never_read_short() {
+    let bytes = organ::frames(b"hello organ", 4);
+    refused_with(organ::read_message(&bytes, 3), words::ORGAN_FRAME);
+    refused_with(organ::read_message(&bytes[..bytes.len() - 1], 4), words::ORGAN_FRAME);
+    let mut flag = bytes.clone();
+    flag[4] = 7;
+    refused_with(organ::read_message(&flag, 4), words::ORGAN_FRAME);
+}
+
+// ---------------------------------------------------------------------------------------------
+// PACK-FILES: a file is served at the pin in force, by its declared path, with the pinned bytes only
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_with_its_pinned_bytes() {
+    let (store, mut w) = store_with_core();
+    let mut v1 = notes();
+    v1.files = vec![FileDecl::of("skills/notes/SKILL.md", b"# Notes v1\n")];
+    apply(&mut w, install(&store.snapshot(), &v1, place()).unwrap().1);
+    let file = file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md").expect("declared at the pin in force");
+    assert_eq!(file.pin, v1.pin(), "the reader learns which version it read (PK12)");
+    assert_eq!(serve(&file, Some(b"# Notes v1\n")), Ok(&b"# Notes v1\n"[..]));
+    // Bytes of another version, or none here: never served as the file.
+    refused_with(serve(&file, Some(b"# Notes v2\n")), words::FILE_BYTES_NOT_PINNED);
+    refused_with(serve(&file, None), words::FILE_BYTES_MISSING);
+    // A path the declaration does not list, as a repository path would be (PK14), and a pack not installed.
+    refused_with(file_in_force(&store.snapshot(), &n("notes"), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
+    refused_with(file_in_force(&store.snapshot(), &n("mail"), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
+    // A pack switched off serves nothing until it is on again.
+    apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
+    refused_with(file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
+}
+
+#[test]
+fn pk13_the_packs_own_list_and_the_vaults_are_compared_and_a_line_only_the_vault_holds_is_shown() {
+    // Draft chapter 2, "The pack's own list, and the vault's": two writers, so that an agent can compare them.
+    let mut d = notes();
+    d.values = vec![KeyValue { key: n("setting.test_cadence"), value: Value::Int(120_000) }];
+    d.risky_asked = vec![RiskyAsked { key: n("setting.allow_unsigned_bodies"), why: "a test".into() }];
+    let pack = pack_list(&d);
+    assert_eq!(pack.len(), 2);
+    let landed = |key: &'static str, v: i64| ChangeLine { key: n(key), value: Some(Value::Int(v)) };
+    let relaxed = ChangeLine { key: n("setting.allow_unsigned_bodies"), value: Some(Value::Bool(true)) };
+    assert!(compare(&pack, &[landed("setting.test_cadence", 120_000), relaxed.clone()]).agrees(), "the Owner's relaxing matches the ask");
+    let differs = compare(&pack, &[landed("setting.test_cadence", 120_000), relaxed, landed("setting.other", 1)]);
+    assert_eq!(differs.only_in_vault, vec![landed("setting.other", 1)], "a change the pack did not list is shown");
+    let missing = compare(&pack, &[]);
+    assert_eq!(missing.only_in_pack.len(), 2);
+}
+
+#[test]
+fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    apply(&mut w, remove(&store.snapshot(), &n("mail"), place()).unwrap());
+    // The same bytes again: the verdict it earned stands, and no test run is owed.
+    let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
+    assert_eq!(row.state, PackState::Active);
+    assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+    // Other bytes under the same name: a candidate, tested again.
+    let mut m1b = m1.clone();
+    m1b.words.error_words.push(n("mail.refused"));
+    let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
+    assert_eq!(row.state, PackState::Candidate);
+    assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+}
+
+#[test]
+fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refused() {
+    let shape = |path: &str, class: RequestClass| RequestShape { host: "api.example".into(), method: "POST".into(), path: path.into(), class };
+    let with = |shapes: Vec<RequestShape>| {
+        let mut d = mail(Version::new(1, 0, 0));
+        d.requests.shapes = shapes;
+        validate(&d)
+    };
+    refused_with(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
+    refused_with(with(vec![shape("/v1/**", RequestClass::Send), shape("/v1/users/me", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
+    // The same class, or shapes no one request can match both of: kept.
+    assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Send)]).is_ok());
+    assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
+    assert!(with(vec![shape("/v1/users/*", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
 }

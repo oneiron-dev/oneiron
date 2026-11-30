@@ -132,9 +132,18 @@ fn tables() -> Tables {
         VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[effect.clone()])
     };
     let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
-    idempotent.idempotent_outside = true;
+    idempotent.ports = vec![core_pack_api::PortCall { port: SMTP, operation: Name::new("mail.smtp.send_once") }];
     mail.verbs = vec![verb(MAIL_SEND), idempotent];
-    mail.ports_offered = vec![PortDecl { name: SMTP, input: Name::new("mail.message"), output: Name::new("mail.sent") }];
+    let mut smtp = PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"));
+    smtp.operations = vec![core_pack_api::PortOperation {
+        name: Name::new("mail.smtp.send_once"),
+        reach: core_pack_api::Reach::EffectOutside,
+        request: Name::new("mail.message"),
+        answer: Name::new("mail.sent"),
+        look_up: false,
+        safe_to_repeat: true,
+    }];
+    mail.ports_offered = vec![smtp];
     core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
 }
 

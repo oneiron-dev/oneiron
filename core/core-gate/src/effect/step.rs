@@ -89,7 +89,7 @@ fn sender(gate: &Gate) -> RunHolder {
 }
 
 fn declared_idempotent(gate: &Gate, verb: &Name) -> bool {
-    gate.tables.verbs.get(verb).is_some_and(|e| e.decl.idempotent_outside)
+    gate.tables.safe_to_repeat(verb)
 }
 
 fn answer_kept(gate: &Gate, verb: &Name) -> bool {

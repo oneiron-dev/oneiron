@@ -403,10 +403,11 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         b.call_raw(&pv::INSTALL, ana, world(), notes(Version::new(1, 0, 0)).encode()).unwrap();
         let mut v2 = notes(Version::new(2, 0, 0));
-        v2.grant_asked.powers.insert(Name::new("notes.read_all"));
+        // Card T15: a power asked for resolves in the table of powers; the core's power to read does.
+        v2.grant_asked.powers.insert(Name::new("memory.read"));
         let upgraded: CatalogueAnswer = output(&b.call_raw(&pv::UPGRADE, ana, world(), v2.encode()).unwrap());
         let widening = upgraded.widening.expect("an upgrade says what it widens");
-        assert!(widening.powers.contains(&Name::new("notes.read_all")));
+        assert!(widening.powers.contains(&Name::new("memory.read")));
         let row = upgraded.row.expect("the row after the upgrade");
         assert_eq!(row.upgrade.map(|u| u.pin), Some(v2.pin()), "the new version waits beside the pin (PK-6)");
     }

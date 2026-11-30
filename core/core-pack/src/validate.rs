@@ -4,7 +4,7 @@
 
 use core_schedule::JobDeclRules;
 use core_setting::KeyDeclRules;
-use crate::declaration::{Access, BodyForm, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
+use crate::declaration::{Access, BodyForm, Callers, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
 use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
@@ -87,6 +87,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             }
             _ => {}
         }
+        check_outside(decl, verb)?;
         // DESIGN.md 4.4 and A34: a pack declares itself out of no guarded act. A write that names
         // no effect would meet no guarded row bound to an effect (DESIGN.md 3.7).
         if let Access::Write { .. } = &verb.access {
@@ -137,6 +138,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("port", &port.name);
         }
         seen.once("port", &port.name)?;
+        seen.once_in_list(&port.name, "operation", &port.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>())?;
     }
     seen.once_in_list(pack, "port it fills", &decl.ports_filled)?;
     seen.once_in_list(pack, "kind it hears", &decl.hears)?;
@@ -174,12 +176,57 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return Err(seen.twice(&format!("request shape {} {}{}", s.method, s.host, s.path)));
         }
     }
+    // Secret's broker takes the first shape that matches, in the canonical order, which is no order of meaning: two
+    // shapes one request can match, of two classes, would class it by their spelling (brief 19, "request-table
+    // ambiguity").
+    for (i, a) in decl.requests.shapes.iter().enumerate() {
+        for b in &decl.requests.shapes[i + 1..] {
+            let same_door = a.host.eq_ignore_ascii_case(&b.host) && a.method.eq_ignore_ascii_case(&b.method);
+            if same_door && a.class != b.class && paths_overlap(&a.path, &b.path) {
+                return Err(Refusal::new(
+                    words::REQUEST_AMBIGUOUS,
+                    format!("the pack {pack}: one {} request to {} can match both {} and {}, of two classes", a.method, a.host, a.path, b.path),
+                ));
+            }
+        }
+    }
     // DESIGN.md 4.1: "A body: the code behind its verbs, jobs and hooks. A pack may have none."
     if decl.body == BodyForm::None && (!decl.verbs.is_empty() || !decl.jobs.is_empty() || !decl.hooks.is_empty()) {
         return Err(Refusal::new(
             words::NOTHING_RUNS_IT,
             format!("the pack {pack} has no body and declares verbs, jobs or hooks that nothing would run"),
         ));
+    }
+    Ok(())
+}
+
+/// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls; the
+/// entry an effect that left the Store is settled by is no verb, so no caller can state that a send arrived; a port
+/// call to a port of this pack names an operation the port declares.
+fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Result<(), Refusal> {
+    let entry = |why: String| Err(Refusal::new(words::OUTCOME_ENTRY, format!("the verb {}: {why}", verb.name)));
+    if let Some(outside) = &verb.leaves_store {
+        if decl.verbs.iter().any(|v| v.name == outside.settled_by) {
+            return entry(format!("its answer from outside is settled by {}, which is also a verb a caller could call", outside.settled_by));
+        }
+    }
+    if let Some(hears) = &verb.on_outcome {
+        match decl.verbs.iter().find(|v| &v.name == hears) {
+            None => return entry(format!("the entry {hears} that hears its outcome is not a verb of the pack {}", decl.name)),
+            Some(v) if v.callers != Callers::CoreOnly => {
+                return entry(format!("the entry {hears} that hears its outcome may be called by others than the core"));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut calls = BTreeSet::new();
+    for call in &verb.ports {
+        if !calls.insert(call) {
+            return Err(Seen::new(&decl.name).twice(&format!("port operation {} {} (in {})", call.port, call.operation, verb.name)));
+        }
+        if let Some(port) = decl.ports_offered.iter().find(|p| p.name == call.port) {
+            crate::build::check_operation(&verb.name, port, &call.operation)?;
+        }
     }
     Ok(())
 }
@@ -229,6 +276,24 @@ fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::
         }
     }
     Ok(())
+}
+
+/// True when one path can match both patterns of Secret's request shapes (`*`: one segment; a last `**`: the rest).
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let seg = |p: &str| p.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (seg(a), seg(b));
+    let mut i = 0;
+    loop {
+        let rest = |p: &[String]| i + 1 == p.len() && p[i] == "**";
+        if (i < a.len() && rest(&a)) || (i < b.len() && rest(&b)) {
+            return true;
+        }
+        match (a.get(i), b.get(i)) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == "*" || y == "*" || x == y => i += 1,
+            _ => return false,
+        }
+    }
 }
 
 /// A file's path is relative, has no empty, `.` or `..` part, and no backslash.

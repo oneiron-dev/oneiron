@@ -6,9 +6,9 @@
 //! ONE value, [`Tables`], with a part for each notion: the Gate hands each notion its own part
 //! (step 2, 4.2: "Nobody below the Gate reads the catalogue").
 
-use crate::declaration::{Declaration, EffectDecl, HookAt, HookDecl, PortDecl, Pin, VerbDecl, VerbPattern};
-use crate::validate::{is_reserved, validate};
-use crate::{CORE, words};
+use crate::declaration::{Callers, Declaration, EffectDecl, HookAt, HookDecl, NameTable, NameTables, NameUsed, PortDecl, Pin, VerbDecl, VerbPattern};
+use crate::validate::{is_reserved, own_prefixes, validate};
+use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::schedule::JobDecl;
 use core_decls::secret::RequestTable;
@@ -56,12 +56,106 @@ pub struct Tables {
     pub requests: BTreeMap<Name, RequestTable>,
     /// The declarations that went in, in name order.
     pub pins: Vec<Pin>,
+    /// Names under the prefix of a pack that is not in this build: the item that uses one is not available here
+    /// until that pack arrives (card T15). The build is not refused for them.
+    pub waiting: Vec<NameUsed>,
+    /// Powers the core's own declaration uses that no verb is named by and the role table's core powers do not hold
+    /// (card T15: "the five get their verb, or move under the pack that will bring it").
+    // TRIAL[pack-core-powers]: shown, not refused, until each gets its verb (`machine.hold` is the first); a pack's power that resolves nowhere is refused.
+    pub core_powers_without_verb: Vec<NameUsed>,
+}
+
+// TRIAL[seam-classes]: card T15 puts Check-in's class names in a seam crate below Pack; until then a class resolves when it sits under Check-in's prefix for classes, or under the declaring pack's own name (a declaration has no item for a pack's own classes yet).
+const CHECKIN_CLASS_PREFIX: Name = Name::new("checkin.class");
+
+/// The tables of names, read off the lists of a build (card T15): an effect, a port and a Setting key resolve where
+/// one declaration declares them; a power is a verb's name, or one of the core's powers of the role table.
+fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool) -> bool {
+    match table {
+        NameTable::CheckinClass => name.is_under(&CHECKIN_CLASS_PREFIX),
+        NameTable::Effect => effect,
+        // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
+        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name),
+        NameTable::Port => port,
+        NameTable::SettingKey => key,
+    }
+}
+
+impl NameTables for Tables {
+    fn holds(&self, table: NameTable, name: &Name) -> bool {
+        holds_name(
+            table,
+            name,
+            self.effects.get(name).is_some(),
+            self.verbs.get(name).is_some(),
+            self.ports.get(name).is_some(),
+            self.keys.get(name).is_some(),
+        )
+    }
+}
+
+/// A verb's call to a port operation: the operation is one the port declares. A port that lists no operations is
+/// called whole, inside the vault, under any operation name (card T12).
+pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result<(), Refusal> {
+    if port.operations.is_empty() || port.operation(operation).is_some() {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        words::NO_SUCH_OPERATION,
+        format!("the verb {verb} calls the operation {operation} of the port {}, which declares no such operation", port.name),
+    ))
+}
+
+/// What the check of the role rows against the verbs found (card T15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleCheck {
+    /// Verbs of the core that only the Owner can call: their callers are holders of their power, and no role row
+    /// holds it. Shown, not refused: some are the Owner's by design.
+    pub owner_only: Vec<Name>,
+}
+
+/// Card T15: the role rows, given as (role, power) pairs, checked against the table of verbs both ways. A power a
+/// role row holds that no verb of the build is guarded by stops the build ("A missing power is a missing verb",
+/// ARCH-0082); a core verb that no role row reaches and whose callers say no other way is listed as Owner-only.
+pub fn check_role_rows<'a>(tables: &Tables, rows: impl IntoIterator<Item = (&'a Name, &'a Name)>) -> Result<RoleCheck, Refusal> {
+    let mut held = std::collections::BTreeSet::new();
+    for (role, power) in rows {
+        if !tables.verbs.iter().any(|d| &d.what.decl.power == power) {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!("the role {role} holds the power {power}, which no verb of this build is guarded by"),
+            ));
+        }
+        held.insert(power.clone());
+    }
+    let owner_only = tables
+        .verbs
+        .iter()
+        .filter(|d| d.owner == CORE && d.what.decl.callers == Callers::HoldersOfPower && !held.contains(&d.what.decl.power))
+        .map(|d| d.name.clone())
+        .collect();
+    Ok(RoleCheck { owner_only })
 }
 
 impl Tables {
     /// The verbs whose owner is this pack.
     pub fn verbs_of<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbEntry> + 'a {
         self.verbs.iter().filter(move |d| &d.owner == pack).map(|d| &d.what)
+    }
+    /// True when the verb declares at least one port operation that is an effect outside, and every such operation is
+    /// declared safe to send again (card T12: "An operation of a port declared safe to repeat"; GA-5).
+    pub fn safe_to_repeat(&self, verb: &Name) -> bool {
+        let Some(entry) = self.verbs.get(verb) else { return false };
+        let mut effects = entry.decl.ports.iter().filter_map(|c| self.ports.get(&c.port).and_then(|p| p.operation(&c.operation)));
+        let mut any = false;
+        let all = effects.all(|op| {
+            if op.reach != crate::declaration::Reach::EffectOutside {
+                return true;
+            }
+            any = true;
+            op.safe_to_repeat
+        });
+        any && all
     }
     /// The hooks that run before (or after) a verb, in order.
     pub fn hooks_on<'a>(&'a self, verb: &'a Name, phase: crate::declaration::Phase) -> impl Iterator<Item = &'a HookEntry> + 'a {
@@ -115,8 +209,10 @@ pub fn open_tables(
 /// Checks a declaration that is about to be installed while the vault runs against the tables in
 /// force: it validates, its names clash with none in force, its references resolve, and it brings
 /// values for keys that exist and no new key (DESIGN.md 3.8 and 4.5; Setting's own check). For an
-/// upgrade, the names of the version in force are left out first: a newer version is not a clash.
-pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
+/// upgrade, the names of the version in force are left out first: a newer version is not a clash. The answer is the
+/// names under a pack that is not installed: the item that uses one is not available here until that pack arrives
+/// (card T15); the install is not refused for them.
+pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
     if is_reserved(&decl.name) {
         return Err(reserved(&decl.name));
     }
@@ -153,6 +249,21 @@ struct TablesBuilder {
     references: Vec<(Name, &'static str, Name)>,
     /// Values for keys, checked against the table of keys at the end.
     values: Vec<(Name, Name, core_decls::setting::Value)>,
+    /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
+    taken: Vec<Declaration>,
+}
+
+impl NameTables for TablesBuilder {
+    fn holds(&self, table: NameTable, name: &Name) -> bool {
+        holds_name(
+            table,
+            name,
+            self.effects.contains_key(name),
+            self.verbs.contains_key(name),
+            self.ports.contains_key(name),
+            self.keys.contains_key(name),
+        )
+    }
 }
 
 fn twice(sort: &str, name: &Name, first: &Name, second: &Name) -> Refusal {
@@ -189,6 +300,7 @@ impl TablesBuilder {
             pins: Vec::new(),
             references: Vec::new(),
             values: Vec::new(),
+            taken: Vec::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -215,6 +327,7 @@ impl TablesBuilder {
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
             references: Vec::new(),
             values: Vec::new(),
+            taken: Vec::new(),
         }
     }
 
@@ -225,9 +338,10 @@ impl TablesBuilder {
 
     /// As `add`, for an install while the vault runs: its keys are already in the build, so they
     /// are not declared again (Setting's `check_pack_install` checked them).
-    fn add_without_keys(&mut self, decl: &Declaration) -> Result<(), Refusal> {
+    fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
         self.add_inner(decl, false)?;
-        self.check_references()
+        self.check_references()?;
+        self.resolve_names().map(|(waiting, _)| waiting)
     }
 
     fn add_inner(&mut self, decl: &Declaration, with_keys: bool) -> Result<(), Refusal> {
@@ -306,6 +420,7 @@ impl TablesBuilder {
         }
         self.owners.push(owner.clone());
         self.pins.push(decl.pin());
+        self.taken.push(decl.clone());
 
         for v in &decl.verbs {
             for e in &v.effects {
@@ -342,9 +457,8 @@ impl TablesBuilder {
         for k in &decl.hears {
             self.references.push((owner.clone(), "kind", k.clone()));
         }
-        for p in &decl.ports_filled {
-            self.references.push((owner.clone(), "port", p.clone()));
-        }
+        // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
+        // this build waits for it.
         for v in &decl.values {
             self.values.push((owner.clone(), v.key.clone(), v.value.clone()));
         }
@@ -372,8 +486,61 @@ impl TablesBuilder {
         Ok(())
     }
 
+    /// Card T15: every class, effect, power, port and Setting key a declaration names resolves in the table that owns
+    /// it. A name under the core's prefixes, the pack's own name or a pack of this build that resolves nowhere stops
+    /// the build or the install, naming the nearest declared name; a name under a pack not here waits for it.
+    fn resolve_names(&self) -> Result<(Vec<NameUsed>, Vec<NameUsed>), Refusal> {
+        let mut waiting = Vec::new();
+        let mut core_powers = Vec::new();
+        for decl in &self.taken {
+            let own = own_prefixes(decl);
+            for used in decl.unresolved(self) {
+                let under = |p: &Name| used.name.is_under(p);
+                if used.table == NameTable::CheckinClass && own.iter().any(under) {
+                    continue; // TRIAL[seam-classes]
+                }
+                if decl.name == CORE && used.table == NameTable::Power {
+                    core_powers.push(used); // TRIAL[pack-core-powers]
+                    continue;
+                }
+                let stops = used.name == CORE || CORE_PREFIXES.iter().any(under) || own.iter().any(under) || self.owners.iter().any(under);
+                if !stops {
+                    waiting.push(used);
+                    continue;
+                }
+                let nearest = self.nearest(used.table, &used.name).map(|n| format!("; the nearest declared name is {n}")).unwrap_or_default();
+                return Err(Refusal::new(
+                    words::UNKNOWN_REFERENCE,
+                    format!("the pack {} names the {:?} {} (in {}), which nobody in this build declares{nearest}", decl.name, used.table, used.name, used.by),
+                ));
+            }
+            for verb in &decl.verbs {
+                for call in &verb.ports {
+                    if let Some((_, port)) = self.ports.get(&call.port) {
+                        check_operation(&verb.name, port, &call.operation)?;
+                    }
+                }
+            }
+        }
+        Ok((waiting, core_powers))
+    }
+
+    /// The declared name of the table that shares the longest start with `name`.
+    fn nearest(&self, table: NameTable, name: &Name) -> Option<Name> {
+        let names: Vec<&Name> = match table {
+            NameTable::Effect => self.effects.keys().collect(),
+            NameTable::Power => self.verbs.keys().chain(core_decls::grant::powers::CORE).collect(),
+            NameTable::Port => self.ports.keys().collect(),
+            NameTable::SettingKey => self.keys.keys().collect(),
+            NameTable::CheckinClass => Vec::new(),
+        };
+        let shared = |n: &Name| n.as_str().chars().zip(name.as_str().chars()).take_while(|(a, b)| a == b).count();
+        names.into_iter().max_by_key(|n| (shared(n), std::cmp::Reverse((*n).clone()))).cloned()
+    }
+
     fn close(self) -> Result<Tables, Refusal> {
         self.check_references()?;
+        let (waiting, core_powers_without_verb) = self.resolve_names()?;
         fn register<T>(list: &'static str, map: BTreeMap<Name, (Name, T)>) -> Register<T> {
             let mut b = RegisterBuilder::new(list);
             for (name, (owner, what)) in map {
@@ -387,7 +554,14 @@ impl TablesBuilder {
                 Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} brings a value for {key}, which no declaration has"))
             })?;
             if !core_setting::value_fits(decl, value) {
-                return Err(Refusal::new(core_setting::words::WRONG_TYPE, format!("the pack {owner} brings a value for {key} of another type")));
+                // The one fit check says no for two reasons: another type, or the right type in a shape the key's
+                // rule cannot compare (a set with an entry twice). The message says which.
+                let why = if core_decls::setting::ValueType::of(value) != decl.value_type {
+                    "of another type"
+                } else {
+                    "of the right type that does not fit the key's rule (a set holds an entry twice)"
+                };
+                return Err(Refusal::new(core_setting::words::WRONG_TYPE, format!("the pack {owner} brings a value for {key} {why}")));
             }
         }
         let mut hooks: Vec<HookEntry> = self.hooks.into_values().map(|(_, h)| h).collect();
@@ -406,6 +580,8 @@ impl TablesBuilder {
             purposes: register("purpose", self.purposes),
             requests: self.requests,
             pins,
+            waiting,
+            core_powers_without_verb,
         })
     }
 }

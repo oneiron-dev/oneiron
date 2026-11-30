@@ -89,7 +89,7 @@ fn write_verb(name: Name) -> VerbDecl {
         name,
         Name::new("notes.input"),
         Name::new("notes.output"),
-        Name::new("checkin.reversible_work"),
+        Name::new("checkin.class.reversible_work"),
         core_pack_api::Undo::Unstated,
         &[],
     )

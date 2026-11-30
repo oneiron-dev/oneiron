@@ -1,5 +1,9 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
+Numbers of the core wave's first run (1 Dec 2026, a shared build machine, one run): `cargo check -p core-pack` after a warm one-line
+edit: 0.62 s; `cargo test -p core-pack`: 1.94 s (workspace check after the edit 3.04 s); lines of Rust: 3,122 (2,113 code,
+1,009 tests; 2,227 before the run).
+
 ## Built
 
 - **The declaration** (`src/declaration.rs`): ONE serde type, `Declaration`, holding everything a pack may declare and
@@ -196,8 +200,8 @@
   the declaration does not change.
 - `CHOICE[C16]` (effects of a verb), `CHOICE[C21]` (carrier of a refusing default), `CHOICE[C61]` (the declaration outlives the
   pack), `CHOICE[C62]` (a body answers with a batch), `CHOICE[C63]` (declared verbs or ports only), `CHOICE[C64]` (the live list
-  is Pack's), `CHOICE[C73]` (D10 is pack data), `CHOICE[C74]` (answer not kept; "could not start"), `CHOICE[C75]` (idempotent
-  declared on the verb), `CHOICE[C76]` (`meet`), `CHOICE[C78]` (switch off).
+  is Pack's), `CHOICE[C73]` (D10 is pack data), `CHOICE[C74]` (answer not kept; "could not start"), `CHOICE[C75]` (safe to
+  repeat, declared on the port operation since card T12), `CHOICE[C76]` (`meet`), `CHOICE[C78]` (switch off).
 
 ## Invariants not tested here
 
@@ -244,3 +248,32 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
   tests: 689 lines (`tests.rs`).
 - Last `nice -n 10 cargo check -p core-pack`: 0.5 s after a touch (the first check, with the lower crates, took 13 s). Last
   `nice -n 10 cargo test -p core-pack`: 1.3 s after a touch; 31 tests run in 0.01 s.
+
+## The core wave, first run (1 Dec 2026): points
+
+- cw1-1 | CONTRACT-GAP | heavy | Card T15 built: `put_together` and `check_install` resolve every class, effect, power, port and Setting key a declaration names (`Declaration::unresolved`); a name under the core's prefixes, the pack's own name or a pack of the build that resolves nowhere is refused with the nearest declared name; one under a pack not in the build waits (`Tables.waiting`).
+- cw1-2 | TABLE-GAP | medium | Check-in's class names are not in a seam crate below Pack (card T15 asks for it): a class resolves when it sits under `checkin.class` or under the pack's own name, and a declaration has no item for a pack's own classes (`TRIAL[seam-classes]`).
+- cw1-3 | CROSS-NOTION | medium | The core's own declaration uses powers no verb is named by (`machine.hold`; `memory.derive` and four more pass only through Grant's list of core powers): shown in `Tables.core_powers_without_verb`, not refused, until each gets its verb (`TRIAL[pack-core-powers]`, `TRIAL[pack-powers]`).
+- cw1-4 | CONTRADICTION | medium | `LeavesStore.settled_by` (an entry that is no verb) and `VerbDecl.on_outcome` (card T12: a verb only the core calls) both name who hears an outcome; `validate` checks both; card T12's entry is meant to replace `LeavesStore`.
+- cw1-5 | TYPE-GAP | medium | `KindDecl` has no `protected` (T15) and no `can_be_erased` (T11): the Store writes kinds in its journal positionally, so a field left out of the bytes cannot be read back; the seam waits for the lead.
+- cw1-6 | CROSS-NOTION | medium | `RequestFrame` stays in the Gate: it names Secret's handle and binding, which Pack does not name; `IntentOutcome` is Pack's now (`outside.rs`).
+- cw1-7 | CONTRACT-GAP | light | A job's own name is not a power: a power is a verb's name (ARCH-0082, "A missing power is a missing verb"), and `JobDecl.power` resolves like every power.
+- cw1-8 | CONTRACT-GAP | medium | Card T13: an install, a replace or an upgrade of code owes the test run (`WORK_TEST_RUN`, keyed by the pack's name); the Gate drains it and calls `record_verdict`.
+- cw1-9 | CONTRACT-GAP | medium | Card T12: `validate` refuses an outcome entry that is not a verb of the same pack only the core calls, a settle entry that is a verb, and a call to an operation the port does not declare (also across packs at the build); `Tables::safe_to_repeat` reads GA-5 from the port operations.
+- cw1-10 | CROSS-NOTION | light | `check_role_rows` checks the role rows against the verbs both ways; the Gate calls it with Grant's role table (Pack does not name Grant). Owner-only core verbs come back as a list.
+- cw1-11 | SILENT | light | The joins of brief 19: the words are the contract's list and the runtime's (`words()`); an upgrade's `Widening` counts new risky asks, new port operations and changed callers; a value of the right type that does not fit its key says so.
+- cw1-12 | CONTRACT-GAP | medium | The organ (old `pack_catalog/organs.rs`, `oneiron-organ-protocol/src/frame.rs`): the recipe and the frame are values (`organ.rs`); the runner is the host's port (`OrganRunner`), and no runner is `OrganStart::NotStarted`, never a success. The old upper bound on an organ's memory is not brought (a number is a Setting). Socket, descriptors and deadlines stay the host's.
+
+- cw1-13 | FAULT | medium | Fixed: a reinstall after removal of the same pin was taken as a replay of the first install and left the pack removed; it is an install now, and it honours a passed verdict only for the hash that verdict judged (PK2, PK9).
+- cw1-14 | SILENT | medium | Secret's broker classes a request by the first shape that matches, in the canonical order (no order of meaning): `validate` now refuses two shapes one request can match with two classes (`pack.request_ambiguous`).
+- cw1-15 | CONTRACT-GAP | medium | PACK-FILES: `file_in_force` names a file by pack and declared path at the pin in force (the reader learns the pin), and `serve` hands only the pinned bytes; bytes not here are `pack.file_bytes_missing`, not an empty file (PK12, PK14). The reader's Grant and the fetch by hash are the Gate's.
+- cw1-16 | CONTRACT-GAP | light | The pack's own list of changes (`pack_list`, from its values and risky asks) and the one comparison with the vault's list (`compare`); the vault's list is brief 22's (PK13).
+- cw1-17 | TYPE-GAP | light | Catalogue rows are still written and read positionally (`Draft::of` and `Row::read`, 3 places in catalogue.rs), left as the lead's rule 3 says; a field added to `CatalogueRow` or `Verdict` (T13: who made a verdict) needs the stored form of T16 first.
+
+## Where a stopwatch or a counter of the engine will hang (Pack)
+
+- `put_together`, `open_tables`: seconds per build put together; names resolved, names waiting, core powers without a verb.
+- `check_install`: seconds per install check; refusals by word.
+- `organ::frames`, `organ::read_message`: bytes and frames per message.
+- `start_organ`: starts and non-starts, by word.
+- `file_in_force`, `serve`: files served, bytes served, absences and refusals by word.

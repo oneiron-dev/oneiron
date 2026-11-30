@@ -29,6 +29,10 @@
 
 pub mod build;
 pub mod catalogue;
+pub mod changes;
+pub mod files;
+pub mod organ;
+pub mod outside;
 pub mod validate;
 
 #[cfg(test)]
@@ -40,18 +44,23 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, Tables, VerbEntry, check_install, open_tables, put_together};
+pub use build::{HookEntry, RoleCheck, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, put_together};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, Widening, accept_upgrade, check_proof, drop_upgrade,
+    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, check_proof, drop_upgrade,
     first_commit, forget, here, install, lift_hold, meet, pick, read_catalogue, read_row, record_verdict, remove, replace,
     row_key, rows_remain, switch_off, switch_on, upgrade, widening,
 };
 pub use declaration::{
-    Access, ActorClass, BodyForm, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt,
-    HookDecl, HostMoment, KeyValue, MoneyOut, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset,
-    ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked,
+    HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin,
+    PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version, Words,
 };
+pub use changes::{ChangeLine, Comparison, compare, pack_list};
+pub use files::{PackFile, file_in_force, serve};
+pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
+pub use outside::IntentOutcome;
 pub use validate::{is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
@@ -90,7 +99,7 @@ pub const CORE_PREFIXES: &[Name] = &[
 
 /// The words a refusal of Pack can end in.
 pub mod words {
-    pub use core_pack_api::words::{DECLARATION_UNREADABLE, HOOK_OUTCOME_NOT_ALLOWED, INPUT_FRAME};
+    pub use core_pack_api::words::{DECLARATION_UNREADABLE, HOOK_OUTCOME_NOT_ALLOWED, INPUT_FRAME, NO_SETTLE_ENTRY};
     use core_base::register::Name;
     /// A pack declares a name that does not sit under its own name.
     pub const NOT_UNDER_OWN_NAME: Name = Name::new("pack.not_under_own_name");
@@ -122,16 +131,39 @@ pub mod words {
     /// A catalogue row is not proved by the install act it is checked against (PK-7).
     pub const NOT_PROVED: Name = Name::new("pack.not_proved");
 
+    /// The entry that hears the outcome of a verb's effects outside is not a verb of the same pack that only the core
+    /// calls, or the entry of an effect that left the Store is also a verb (card T12).
+    pub const OUTCOME_ENTRY: Name = Name::new("pack.outcome_entry");
+    /// A verb calls a port operation the port does not declare (card T12).
+    pub const NO_SUCH_OPERATION: Name = Name::new("pack.no_such_operation");
+    /// Two request shapes of one pack can match one request and give it two classes.
+    pub const REQUEST_AMBIGUOUS: Name = Name::new("pack.request_ambiguous");
+    /// A pack's declaration in force lists no file at that path.
+    pub const FILE_NOT_DECLARED: Name = Name::new("pack.file_not_declared");
+    /// The bytes of a declared file are not on this machine.
+    pub const FILE_BYTES_MISSING: Name = Name::new("pack.file_bytes_missing");
+    /// The bytes found under a file's hash are not the ones its pin declares.
+    pub const FILE_BYTES_NOT_PINNED: Name = Name::new("pack.file_bytes_not_pinned");
+    /// An organ's recipe does not hold together.
+    pub const ORGAN_RECIPE: Name = Name::new("pack.organ_recipe");
+    /// An organ was not started: no runner here, no build for this platform, or not the pinned recipe.
+    pub const ORGAN_NOT_STARTED: Name = Name::new("pack.organ_not_started");
+    /// A message between the host and an organ does not read as frames.
+    pub const ORGAN_FRAME: Name = Name::new("pack.organ_frame");
+
+    /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
-        HOOK_OUTCOME_NOT_ALLOWED, NOTHING_RUNS_IT, DECLARATION_UNREADABLE, FILE_PATH, INPUT_FRAME, NOT_INSTALLED,
-        ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH, UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED,
+        NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
+        UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
+        ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
+        REQUEST_AMBIGUOUS,
     ];
 }
 
-/// Every word a refusal of Pack can end in.
+/// Every word a refusal of Pack can end in: the contract's own list, then the runtime's.
 pub fn words() -> Vec<Name> {
-    words::ALL.to_vec()
+    core_pack_api::words::ALL.iter().chain(words::ALL).cloned().collect()
 }
 
 /// The invariants of step 3, 1.16.

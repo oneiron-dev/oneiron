@@ -635,7 +635,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
             None => header.clone(),
         };
         let carried = judged.audience.route.clone().map(|route| Carried { route, rows: out.shown.iter().map(CarriedRow::from_shown).collect() });
-        let facts = JournalFacts { idempotent_outside: Some(judged.verb.idempotent_outside), carried };
+        let facts = JournalFacts { idempotent_outside: Some(gate.tables.safe_to_repeat(&judged.verb.name)), carried };
         match crate::effect::journal_with(&read.snapshot, &journal_header, &out.outside, f.hold, &facts, times) {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),

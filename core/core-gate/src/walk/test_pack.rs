@@ -121,7 +121,7 @@ pub(super) fn send_declaration() -> Declaration {
     let mut d = Declaration::new(SENDER, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SENT, guarded: false }];
-    d.ports_offered = vec![core_pack_api::PortDecl { name: WIRE, input: Name::new("walksend.text"), output: Name::new("walksend.answer") }];
+    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, Name::new("walksend.text"), Name::new("walksend.answer"))];
     d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT])];
     d
 }

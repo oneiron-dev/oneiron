@@ -116,7 +116,7 @@ pub(crate) fn leaves_store(verb: &VerbDecl) -> bool {
     let sends = matches!(&verb.access, Access::Write { class, .. } if *class == classes::OUTBOUND_SEND || *class == classes::LEGAL_SEND);
     verb.money.is_some()
         || verb.losses.iter().any(|l| matches!(l, Loss::MoneyLeaving | Loss::SecretLeaving))
-        || verb.idempotent_outside
+        || verb.leaves_store.is_some()
         || sends
 }
 

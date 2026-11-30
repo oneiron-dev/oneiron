@@ -223,10 +223,6 @@ pub struct VerbDecl {
     pub shows_to: ShownTo,
     /// Present for a verb that can make money leave.
     pub money: Option<MoneyOut>,
-    /// Its effect outside the vault does no more when sent again under the same act's id
-    /// (step 3, 1.14 and GA-5).
-    // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
-    pub idempotent_outside: bool,
     /// Its answer is not kept for a repeat of the same call (step 2, D2; #7603).
     // CHOICE[C74]: a verb may say its answer is not kept for a repeat; a hook's end "could not start" stands apart from "failed".
     pub answer_not_kept: bool,
@@ -240,6 +236,45 @@ pub struct VerbDecl {
     // CHOICE[recipients]: a send names its recipients by address in the frame the core reads, not as contact ids the pack looked up.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reads_recipients: bool,
+    /// The port operations it may call (card T12). An operation not listed here is stopped, naming the missing line.
+    /// Whether its effect leaves the vault, and whether it is safe to send again, is read from these operations.
+    // CHOICE[T12]: "leaves the vault" is worked out from the operations a verb declares; it is not a field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<PortCall>,
+    /// The verb of this same pack that hears the outcome of its effects outside; only the core calls it (card T12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_outcome: Option<Name>,
+    /// Who may call it (card T15). Left out of the bytes when it is the plain way: holders of its power.
+    #[serde(default, skip_serializing_if = "Callers::is_holders_of_power")]
+    pub callers: Callers,
+}
+
+/// Who may call a verb (card T15: "A verb says who may call it in one of three ways"), and the entry only the core
+/// calls (card T12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Callers {
+    /// Holders of its power.
+    #[default]
+    HoldersOfPower,
+    /// The subject's own: the person an invitation names accepts it, one's own export, one's own mode row.
+    SubjectOwn,
+    /// By the holder rule of the item it changes: a Setting key's mark, a job's class.
+    ByItemHolderRule,
+    /// Only the core calls it: the entry that hears the outcome of an effect outside. No caller's input reaches it.
+    CoreOnly,
+}
+
+impl Callers {
+    pub fn is_holders_of_power(&self) -> bool {
+        matches!(self, Callers::HoldersOfPower)
+    }
+}
+
+/// One port operation a verb may call: the port by its declared name and the operation by its name (card T12).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PortCall {
+    pub port: Name,
+    pub operation: Name,
 }
 
 impl VerbDecl {
@@ -257,10 +292,12 @@ impl VerbDecl {
             place: PlaceFrom::Call,
             shows_to: ShownTo::Caller,
             money: None,
-            idempotent_outside: false,
             answer_not_kept: false,
             leaves_store: None,
             reads_recipients: false,
+            ports: Vec::new(),
+            on_outcome: None,
+            callers: Callers::HoldersOfPower,
         }
     }
     /// The same verb, whose effect leaves the Store as `outside` says.
@@ -446,6 +483,57 @@ pub struct PortDecl {
     pub name: Name,
     pub input: Name,
     pub output: Name,
+    /// Its operations, each with its reach (card T12). A port that lists none is called whole, inside the vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<PortOperation>,
+}
+
+impl PortDecl {
+    /// A port called whole, inside the vault, with these forms.
+    pub fn new(name: Name, input: Name, output: Name) -> PortDecl {
+        PortDecl { name, input, output, operations: Vec::new() }
+    }
+    pub fn operation(&self, name: &Name) -> Option<&PortOperation> {
+        self.operations.iter().find(|o| &o.name == name)
+    }
+}
+
+/// How far a port operation reaches (card T12, "Declared").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reach {
+    /// Inside the vault's machines: it answers while the body runs.
+    Inside,
+    /// A read outside: it changes nothing on the far side and is safe to repeat; sent inside the act.
+    ReadOutside,
+    /// An effect outside (a send, a charge, a key handed out): journalled, sent after the commit, and its outcome
+    /// reaches the pack through its entry.
+    EffectOutside,
+}
+
+/// One operation of a port (card T12): its reach, the forms of its request and its answer, whether the far side can
+/// be asked by the act's id, and whether it is safe to send again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortOperation {
+    pub name: Name,
+    pub reach: Reach,
+    pub request: Name,
+    pub answer: Name,
+    /// The far side can be asked by the act's id what became of the request.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub look_up: bool,
+    /// Sent again under the same key, it does no more (GA-5).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub safe_to_repeat: bool,
+}
+
+impl PortOperation {
+    /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
+    pub fn repeats_safely(&self) -> bool {
+        self.reach != Reach::EffectOutside || self.safe_to_repeat
+    }
+    pub fn leaves_vault(&self) -> bool {
+        self.reach != Reach::Inside
+    }
 }
 
 /// A role preset for the pack's own verbs: these powers of its own join the role's row.
@@ -655,6 +743,7 @@ impl Declaration {
         }
         d.verbs.sort_by(|a, b| a.name.cmp(&b.name));
         for v in &mut d.verbs {
+            v.ports.sort();
             v.effects.sort();
             v.losses.sort_by_key(|l| loss_rank(*l));
         }
@@ -677,6 +766,9 @@ impl Declaration {
         }
         d.hears.sort();
         d.ports_offered.sort_by(|a, b| a.name.cmp(&b.name));
+        for p in &mut d.ports_offered {
+            p.operations.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         d.ports_filled.sort();
         d.words.purposes.sort();
         d.words.receipt_words.sort();
@@ -740,6 +832,9 @@ impl Declaration {
                 add(NameTable::Effect, effect, &verb.name);
             }
             add(NameTable::Power, &verb.power, &verb.name);
+            for call in &verb.ports {
+                add(NameTable::Port, &call.port, &verb.name);
+            }
             if let Some(outside) = &verb.leaves_store {
                 add(NameTable::Port, &outside.port, &verb.name);
                 if let Some(power) = outside.answer_from.stated_under() {

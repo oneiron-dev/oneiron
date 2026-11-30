@@ -279,7 +279,7 @@ fn memory_part() -> NotionPart {
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
     p.part.ports_offered =
-        vec![PortDecl { name: ports::EMBEDDER, input: Name::new("memory.index.text"), output: Name::new("memory.index.vector") }];
+        vec![PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector"))];
     p.part.words.error_words = core_memory::words();
     p.part.words.purposes = purpose_names(&memory_purposes());
     p
@@ -358,7 +358,7 @@ fn replica_part() -> NotionPart {
     p.part.kinds = core_replica::notion::kinds();
     p.part.jobs = core_replica::notion::jobs();
     p.part.effects = vec![effect(effects::REPLICA)];
-    p.part.ports_offered = vec![PortDecl { name: ports::PATH, input: Name::new("replica.unit"), output: Name::new("replica.unit") }];
+    p.part.ports_offered = vec![PortDecl::new(ports::PATH, Name::new("replica.unit"), Name::new("replica.unit"))];
     p.part.words.error_words = core_replica::notion::words();
     p.part.words.purposes = purpose_names(&replica_purposes());
     p
@@ -384,8 +384,8 @@ fn checkin_part() -> NotionPart {
     p.part.effects = core_checkin::GuardedEffect::ALL.iter().map(|g| EffectDecl { name: g.name(), guarded: true }).collect();
     p.part.effects.push(effect(effects::CHECKIN));
     p.part.ports_offered = vec![
-        PortDecl { name: ports::SURE_MODEL, input: Name::new("checkin.typed_question"), output: Name::new("checkin.typed_answer") },
-        PortDecl { name: ports::NOTIFIER, input: Name::new("checkin.notice"), output: Name::new("checkin.delivery") },
+        PortDecl::new(ports::SURE_MODEL, Name::new("checkin.typed_question"), Name::new("checkin.typed_answer")),
+        PortDecl::new(ports::NOTIFIER, Name::new("checkin.notice"), Name::new("checkin.delivery")),
     ];
     p.part.words.error_words = core_checkin::words();
     p.part.words.purposes = purpose_names(&pairs_only(core_checkin::purposes()));
@@ -402,11 +402,7 @@ fn gate_part() -> NotionPart {
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key()];
     p.part.effects = vec![effect(effects::GATE)];
-    p.part.ports_offered = vec![PortDecl {
-        name: ports::SANDBOX_RUNNER,
-        input: Name::new("gate.sandboxed_call"),
-        output: Name::new("gate.sandboxed_answer"),
-    }];
+    p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
     p.part.words.purposes = purpose_names(&gate_purposes());
@@ -1329,13 +1325,14 @@ pub(crate) mod tests {
     fn pk_5_an_installed_declaration_that_names_what_nobody_declares_is_left_out() {
         let (store, mut w) = store_with_core();
         let mut relay = words_pack("relay");
-        relay.ports_filled = vec![n("elsewhere.port")];
+        // Card T15: a name under the pack's own name that nobody declares stops it; one under a pack not here waits.
+        relay.ports_filled = vec![n("relay.port")];
         install_active(&store, &mut w, &relay);
         // A pack that fills a port a pack later in name order offers: taken on the second round.
         let mut alpha = words_pack("alpha");
         alpha.ports_filled = vec![n("zeta.port")];
         let mut zeta = words_pack("zeta");
-        zeta.ports_offered = vec![PortDecl { name: n("zeta.port"), input: n("zeta.in"), output: n("zeta.out") }];
+        zeta.ports_offered = vec![PortDecl::new(n("zeta.port"), n("zeta.in"), n("zeta.out"))];
         install_active(&store, &mut w, &alpha);
         install_active(&store, &mut w, &zeta);
         let core = core();
