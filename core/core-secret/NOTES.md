@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (core wave, third run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.33 s**; `cargo test -p core-secret` **1.01 s**; lines of Rust **7,340**
-(the test files 1,599 of them). Before this run: 7,092 (the test files 1,460). Before the core wave: 4,568.
-The second and third runs' changes are the parts "Core wave, second run" and "Core wave, third run".
+**The three numbers (core wave, fourth run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
+`cargo check -p core-secret` after a warm one-line edit **0.35 s**; `cargo test -p core-secret` **1.87 s**; lines of Rust **7,506**
+(the test files 1,609 of them). Before this run: 7,340 (the test files 1,599). Before the core wave: 4,568.
+The second, third and fourth runs' changes are the parts "Core wave, second run", "Core wave, third run" and "Core wave, fourth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
 The second pass (wave w6, same day) is the last part of this file, "Second pass".
@@ -540,6 +540,28 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
   and a field the Gate builds. MED `broker.rs:284` the eligibility at put: custody keeps any value; the check is now public for
   the Gate. MED and HIGH lines on `core-gate`, `core-gate-bodies`: not this crate's files.
 
+## Core wave, fourth run (1 Dec 2026): what changed
+
+- **The cover check of the strip** (the second reader's HIGH on `broker.rs`). Nothing is counted any more. After the plain pass,
+  `strip_uncovered` decodes what is left, up to `NESTED_DEPTH` layers of JSON and percent escapes, and keeps for every decoded
+  byte the span of the answer it stands for. A match of the value in any layer is one the plain pass did not cover: the runs
+  its bytes stand in go whole, and the check runs again; a match still found after four rounds leaves only the mark. A spelling
+  equal to the raw value, and overlapping matches, can no longer pass. `strip_nested` keeps one rule: a run still escaped after
+  `NESTED_DEPTH` layers goes whole. Property: `no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads`
+  (4,000 random values and nestings, beside the strip in `broker.rs`).
+- **`watchable` refuses a value that lies inside the mark** (`redacted`, `[redacted` ...): every stripped answer would hold it.
+- **A pending deposit never takes the place of a settled kept handle** (the second reader's MED on `keystore.rs`). The mask and
+  the scan's lookup (`known_secret_of`) name the least id that a settled version backs (its references outnumber its pending
+  deposits on that entry); only when pending deposits alone hold the bytes, the least of their ids. The strict half, that a
+  pending-only id is never given out, waits for the Gate: the keystore learns of a commit only at `sweep_deposits`, so between
+  a put and the next sweep every new value is pending-only (see "For the lead").
+- **Wiping** (the second reader's MED on `broker.rs`): the forms a dedup drops are wiped (`longest_first_wiping_repeats`), and
+  the copies the wrapped and nested passes made are wiped before `strip_value` returns. The cloned plain array is gone.
+- **Test data** (LOW): the assignment scan's test makes its made-up values at run time; the word list's digest is written by
+  `core_base::hex::encode`.
+- **Not taken**: MED randomness below the host and the lend's id: seam questions, as in the earlier runs. Lines on `core-gate`
+  and `core-gate-bodies`: not this crate's files.
+
 ## The old-fix properties of brief 05, and the test that holds each
 
 | property | held by |
@@ -555,7 +577,7 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 | SC9 receipts and views carry no value | `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them` |
 | SC10 each use admitted at dispatch against the live grant and exact binding | `se_3_every_use_is_judged_when_it_happens` |
 | SC11 one receipt per presentation | `se_3_every_use_is_judged_when_it_happens` (one admission, one receipt, one request) |
-| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back`; `a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole` |
+| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back`; `a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole`; `no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads` |
 | SC13 a lend and its receipt commit before bytes | `se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller` |
 | SC14 a reveal delivers once | `se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit` (the ticket is consumed) |
 | SC15 lends end; records stay until clean-up | `a_lend_ends_at_its_cutoff_and_its_clean_up_is_owed_until_seen_done` |
