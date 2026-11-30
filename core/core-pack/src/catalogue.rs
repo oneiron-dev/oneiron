@@ -91,6 +91,10 @@ pub static PACK_LIFE: Life<PackState, PackMove> = Life {
         LifeRow { from: S::Removed, by: M::Install, to: S::Active, keeps: &["PK-1", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Install, to: S::Candidate, keeps: &["PK-1", "PK-2", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Forget, to: S::Absent, keeps: &["PK-1"] },
+        // A candidate whose row holds the bytes rows still in the vault are read by (a reinstall carries them, a replace
+        // keeps them) is removed into "removed", not out of the catalogue (PK-1).
+        LifeRow { from: S::Candidate, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
+        LifeRow { from: S::RefusedCandidate, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
     ],
 };
 
@@ -552,8 +556,9 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
     // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
+    let live = live_held(view, &old)?;
     let mut held = old.held.clone();
-    if !kinds_have_rows(view, &old.declaration(&old.choice.pin.hash)?) {
+    if !live.contains(&old.choice.pin.hash) {
         held.remove(&old.choice.pin.hash);
     }
     let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
@@ -577,7 +582,7 @@ pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Wide
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.take() {
-        row.held.remove(&up.pin.hash);
+        release_upgrade_bytes(&mut row, &up);
     }
     row.held.insert(new.content_hash(), new.encode());
     row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
@@ -609,7 +614,7 @@ pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch,
     let (found, mut row) = need_row(view, pack)?;
     PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
     let up = row.upgrade.take().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
-    row.held.remove(&up.pin.hash);
+    release_upgrade_bytes(&mut row, &up);
     Ok(write(Some(&found), &row, place, false))
 }
 
@@ -630,22 +635,39 @@ pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 }
 
 // CHOICE[C61]: a pack's declaration is enough to keep, sync, export and erase its rows, and stays until those rows are gone.
-/// Remove. A candidate's row goes. An active or switched-off pack's verbs and jobs go (the Gate
-/// disarms its jobs from the marker); ITS DECLARATION STAYS for as long as rows of its kinds
-/// remain (PK-1).
+/// Remove. A candidate's row goes, unless it holds bytes rows still in the vault are read by. An active or
+/// switched-off pack's verbs and jobs go (the Gate disarms its jobs from the marker); ITS DECLARATION STAYS for as
+/// long as rows of its kinds remain (PK-1).
 pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, row) = need_row(view, pack)?;
-    crate::removal::removal(&found, row, place).map(|r| r.batch)
+    let live = live_held(view, &row)?;
+    crate::removal::removal(&found, row, &live, place).map(|r| r.batch)
 }
 
 /// True when a row of a kind any held declaration of this pack declares is still in the vault.
 pub fn rows_remain(view: &dyn View, row: &CatalogueRow) -> Result<bool, Refusal> {
+    Ok(!live_held(view, row)?.is_empty())
+}
+
+/// The held declarations of `row` with a row of one of their kinds in `view`: the facts a removal or a replace judges
+/// on, read at the door in the act's own view (PK-1).
+pub fn live_held(view: &dyn View, row: &CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal> {
+    let mut live = BTreeSet::new();
     for hash in row.held.keys() {
         if kinds_have_rows(view, &row.declaration(hash)?) {
-            return Ok(true);
+            live.insert(*hash);
         }
     }
-    Ok(false)
+    Ok(live)
+}
+
+/// An upgrade that goes (dropped, superseded, or the pack removed) takes its bytes with it, unless a pin this row
+/// chose had the same hash: rows were written under that pin and are read by those bytes (PK-1).
+pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate) {
+    let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
+    if !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
+        row.held.remove(&up.pin.hash);
+    }
 }
 
 /// True when a row of a kind this declaration declares is in the vault.
