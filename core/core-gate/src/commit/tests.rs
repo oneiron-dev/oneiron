@@ -661,7 +661,8 @@ fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_t
     assert_eq!(done.receipt.acts, acts.iter().map(|a| a.id()).collect::<Vec<_>>(), "the receipt lists the three acts appended");
     let view = g.store.snapshot();
     for act in &acts {
-        assert_eq!(core_vault::log::verdict(&view, &act.id()), Some(core_vault::Verdict::Counted), "{}", act.body.kind);
+        // An end that counts is recorded as proved (card T2); every other act that counts, as counted.
+        assert!(matches!(core_vault::log::verdict(&view, &act.id()), Some(core_vault::Verdict::Counted | core_vault::Verdict::Proved)), "{}", act.body.kind);
     }
     assert!(g.folded.people.is_in(&p2), "the admission counts");
     assert_eq!(g.folded.grant.grant(&given).map(|(_, s)| s), Some(core_grant::GrantState::Ended), "the give counted, then its take-back");
