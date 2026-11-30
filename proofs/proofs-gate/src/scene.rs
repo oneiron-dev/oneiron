@@ -3,7 +3,8 @@
 
 use crate::{GateTwins, Vault, Who, decode, encode, id, line_spec, read_verbs, vault_place};
 use core_gate::CallAnswer;
-use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
+use core_gate::core_body::part_a::memory::{self as memory_verbs, PutEntityInput, PutRecordInput};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_b::line as line_verbs;
 use core_line::LineId;
 use core_people::PersonId;
@@ -11,7 +12,8 @@ use core_project::ProjectId;
 use core_grant::Reach;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
-use core_pack_api::rows::memory::Source;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::{KeyHandle, Keystore};
@@ -49,6 +51,12 @@ pub struct Scene {
     pub project: ProjectId,
     /// A project of the cellar's world, started in the woven twin only, when the reader's Grant does not reach the cellar.
     pub hidden_project: Option<ProjectId>,
+    /// An entity at the garden, written in every twin (`memory.read_document` is asked about it), or why the bench could not write it.
+    pub document: Result<EntityId, String>,
+    /// An entity at the cellar, and a cap switched on at the hidden line (a value of a family
+    /// key at one item): both in the woven twin only, when the reader's Grant does not reach the cellar.
+    pub hidden_document: Option<EntityId>,
+    pub hidden_cap: bool,
     /// The rows the reader may read.
     pub readable: Vec<RowKey>,
     /// The rows the reader may not read, each with what hides it.
@@ -72,7 +80,23 @@ pub struct Base {
     pub owners_device: KeyHandle,
     pub line: LineId,
     pub project: ProjectId,
+    pub document: Result<EntityId, String>,
     pub readable: Vec<RowKey>,
+}
+
+/// An entity of Memory's contact kind, made by `act`; its id comes from its kind and its origin. No kind this build
+/// declares holds a text document, so `memory.read_document` answers an empty text for an entity the reader is
+/// shown and nothing for any other: the question still tells a shown entity from one that is not.
+fn document(origin: &str, mut act: impl FnMut(&Name, Vec<u8>) -> CallAnswer) -> Result<EntityId, String> {
+    let kind = core_memory::KIND_CONTACT;
+    let entity = EntityId::of(&[kind.as_str().as_bytes(), origin.as_bytes()]);
+    let put = PutEntityInput { kind, origin: origin.as_bytes().to_vec(), label: "a neighbour".into(), fields: BTreeMap::new(), level: level::PRIVATE, written_from: Vec::new() };
+    landed(act(&memory_verbs::PUT_ENTITY, encode(&put))).map(|()| entity)
+}
+
+/// The cap of one line: a value of Line's family key at the line's own item, set at the vault's place.
+fn cap_of(line: LineId, cap: i64) -> Vec<u8> {
+    encode(&SlotValue { key: core_line::KEY_CAP, place: core_setting::SettingPlace::Item(line.0), value: Value::Int(cap) })
 }
 
 /// A record of Memory's own kind. Its id comes from its kind and its origin.
@@ -126,7 +150,11 @@ impl Scene {
         let line = base.open_line(owner, garden);
         let owners_device = base.enrol_device(&mut devices, owner);
         let project = base.start_project(&devices, &owners_device, owner, "beds", garden.world);
-        (base, devices, Base { reader: reader_key, other: other_key, owner, owners_device, line, project, readable: vec![first] })
+        // A cap at the garden's line and an entity in the garden: what the two item reads of Setting and
+        // `memory.read_document` answer about.
+        crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET, cap_of(line, 100), vault_place()));
+        let document = document("a contact of the garden", |verb, args| base.act(&devices, Who::Owner, verb, args, garden));
+        (base, devices, Base { reader: reader_key, other: other_key, owner, owners_device, line, project, document, readable: vec![first] })
     }
 
     /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
@@ -137,7 +165,7 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, owner, owners_device, line, project, mut readable }) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, owner, owners_device, line, project, document: page, mut readable }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
@@ -146,6 +174,8 @@ impl Scene {
         let mut not_woven = Vec::new();
         let mut hidden_line = None;
         let mut hidden_project = None;
+        let mut hidden_document = None;
+        let mut hidden_cap = false;
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
             Err(why) => not_woven.push(format!("{what}: {why}")),
@@ -170,6 +200,20 @@ impl Scene {
             match twins.start_hidden_project(&owners_device, owner, "cellar shelves", cellar.world) {
                 Ok(project) => hidden_project = Some(project),
                 Err(why) => not_woven.push(format!("a project of a world the reader's Grant does not reach: {why}")),
+            }
+            // A value of a family key at an item the reader's Grant does not reach: the hidden line's cap.
+            if let Some(line) = hidden_line {
+                match landed(twins.hidden(Who::Owner, &setting_verbs::SET, cap_of(line, 7), vault_place())) {
+                    Ok(()) => hidden_cap = true,
+                    Err(why) => not_woven.push(format!("a cap at a line the reader's Grant does not reach: {why}")),
+                }
+            }
+            // A document is asked for by its entity's id.
+            if page.is_ok() {
+                match document("a contact of the cellar", |verb, args| twins.hidden(Who::Owner, verb, args, cellar)) {
+                    Ok(entity) => hidden_document = Some(entity),
+                    Err(why) => not_woven.push(format!("a document at a place the reader's Grant does not reach: {why}")),
+                }
             }
             for (what, text, place) in [
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
@@ -200,7 +244,7 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, readable, hidden, hidden_notes, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

@@ -20,6 +20,7 @@ core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-project = { workspace = true }
 core-secret = { workspace = true }
+core-setting = { workspace = true }
 core-vault = { workspace = true }
 pack-notes = { path = "../../packs/pack-notes" }
 postcard = { workspace = true }

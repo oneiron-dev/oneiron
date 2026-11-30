@@ -2201,6 +2201,7 @@ dependencies = [
  "core-people",
  "core-project",
  "core-secret",
+ "core-setting",
  "core-vault",
  "pack-notes",
  "postcard",
