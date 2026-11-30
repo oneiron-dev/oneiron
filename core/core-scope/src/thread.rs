@@ -94,13 +94,15 @@ pub struct PrivateThread {
     place: Place,
     starter: Id,
     log: ChangeLog,
+    /// The id of the call that started the thread, when its start named one ([`Self::start_seeded`]).
+    seed: Option<Id>,
 }
 
 impl PrivateThread {
     /// A new private thread; its starter is in it and sees its whole history.
     pub fn start(thread: Id, room: Id, place: Place, starter: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(ThreadState::NotIn, ThreadMove::Add, ThreadState::In)?;
-        let empty = PrivateThread { thread, room, place, starter: starter.who, log: ChangeLog::new(thread) };
+        let empty = PrivateThread { thread, room, place, starter: starter.who, log: ChangeLog::new(thread), seed: None };
         let (log, line) = empty.log.write(at, starter.who, Basis::Outside, ChangeWhat::Add { who: starter.who, history: History::Full, role: None });
         Ok(Changed { roster: PrivateThread { log, ..empty }, line })
     }
@@ -108,17 +110,27 @@ impl PrivateThread {
     /// The id of the thread `starter` starts in `room` at `place` at `at`: the fingerprint of its
     /// start, as [`RoomRoster::id_of`] is a room's.
     pub fn id_of(room: &Id, place: &Place, starter: &Id, at: Moment) -> Id {
-        Id::of(PURPOSE_THREAD, &[&room.to_stored(), &encode(place), &starter.to_stored(), &at.0.to_le_bytes()])
+        Self::id_seeded(room, place, starter, at, None)
     }
 
-    /// [`Self::start`], checked, of the thread whose id its start gives ([`Self::id_of`]): the call
-    /// a body makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
+    fn id_seeded(room: &Id, place: &Place, starter: &Id, at: Moment, seed: Option<&Id>) -> Id {
+        crate::room::making_id(PURPOSE_THREAD, &[&room.to_stored(), &encode(place), &starter.to_stored(), &at.0.to_le_bytes()], seed)
+    }
+
+    /// [`Self::start_seeded`] with no seed.
+    pub fn start_in(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        Self::start_seeded(room, place, starter, standing, at, None)
+    }
+
+    /// [`Self::start`], checked, of the thread whose id is the fingerprint of its start and of
+    /// `seed` (the id of the body's call, as for [`RoomRoster::make_seeded`]): the call a body
+    /// makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
     /// the room as the starter's act knew it. For every starter the room is known there (the
     /// vault's Owner too); the starter is in it, or is the vault's Owner; and the thread's place
     /// is one made for it, which shares no row with the room's: a place inside the room's would
     /// show the thread to the room, and a place that covers the room's would show the room's rows
     /// to someone in the thread who is not in the room.
-    pub fn start_in(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+    pub fn start_seeded(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment, seed: Option<Id>) -> Result<Changed<PrivateThread>, Refusal> {
         if room.log().is_empty() {
             return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a thread is started in the room {}, which the start was written after no act of", room.room())));
         }
@@ -128,7 +140,8 @@ impl PrivateThread {
         if place.stricter(room.place()).is_some() {
             return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of a thread shares rows with the place of its room {}", room.room())));
         }
-        Self::start(Self::id_of(&room.room(), &place, &starter.who, at), room.room(), place, starter, at)
+        let started = Self::start(Self::id_seeded(&room.room(), &place, &starter.who, at, seed.as_ref()), room.room(), place, starter, at)?;
+        Ok(Changed { roster: PrivateThread { seed, ..started.roster }, line: started.line })
     }
 
     pub fn thread(&self) -> Id {
@@ -142,6 +155,9 @@ impl PrivateThread {
     }
     pub fn starter(&self) -> Id {
         self.starter
+    }
+    pub fn seed(&self) -> Option<Id> {
+        self.seed
     }
     pub fn log(&self) -> &ChangeLog {
         &self.log
@@ -309,7 +325,7 @@ impl PrivateThread {
 
     /// The merge of two machines' copies of one thread's audience (SP-4).
     pub fn merge(&self, other: &PrivateThread) -> Result<PrivateThread, Refusal> {
-        if self.thread != other.thread || self.room != other.room || self.place != other.place || self.starter != other.starter {
+        if self.thread != other.thread || self.room != other.room || self.place != other.place || self.starter != other.starter || self.seed != other.seed {
             return Err(Refusal::new(words::OTHER_ROSTER, format!("two copies of the thread {} differ in more than their logs", self.thread)));
         }
         Ok(PrivateThread { log: self.log.merge(&other.log)?, ..self.clone() })

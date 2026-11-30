@@ -18,12 +18,12 @@ use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A room is made: the payload is the roster as [`RoomRoster::make_at`] gives it (the fold refuses
+/// A room is made: the payload is the roster as [`RoomRoster::make_seeded`] gives it (the fold refuses
 /// a head of the unchecked `make`); a body gets kind and payload from [`Changed::as_act`].
 pub const ACT_ROOM_MADE: Name = Name::new("scope.room.made");
 /// One line of a room's member list: the payload is [`line_payload`].
 pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
-/// A private thread is started: the payload is the audience as [`PrivateThread::start_in`] gives
+/// A private thread is started: the payload is the audience as [`PrivateThread::start_seeded`] gives
 /// it, never the unchecked `start`; kind and payload come from [`Changed::as_act`].
 pub const ACT_THREAD_STARTED: Name = Name::new("scope.thread.started");
 /// One line of a private thread's audience: the payload is [`line_payload`].
@@ -181,7 +181,7 @@ impl FoldRule for RosterActs {
             let made: RoomRoster = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "room"))?;
             let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();
             // The room's id is the fingerprint of its making, so two acts that make one id make one room.
-            if RoomRoster::make_at(*made.place(), made.roles().clone(), &actor, first.at())?.roster != made {
+            if RoomRoster::make_seeded(*made.place(), made.roles().clone(), &actor, first.at(), made.seed())?.roster != made {
                 return Err(not_as_made(act));
             }
             let room = made.room();
@@ -194,7 +194,7 @@ impl FoldRule for RosterActs {
             // The room the thread hangs in, as this act was proved to know it: for every starter
             // the room is among the acts the start was written after.
             let room = part.rooms.get(&made.room()).ok_or_else(|| never_made(&made.room()))?.as_known_by(&part.after(&from, &made.room()));
-            if PrivateThread::start_in(&room, *made.place(), &actor, mover.standing, first.at())?.roster != made {
+            if PrivateThread::start_seeded(&room, *made.place(), &actor, mover.standing, first.at(), made.seed())?.roster != made {
                 return Err(not_as_made(act));
             }
             let thread = made.thread();
@@ -397,6 +397,37 @@ mod tests {
         assert_eq!(RosterActs.fold_act(&mut part, &a3, &lacking).unwrap_err().word, words::LOG_INCOMPLETE);
     }
 
+    /// Two makings by one maker at one place with one role table in one moment are two rooms when
+    /// the calls that made them differ, and one room when the call is the same: the id of the
+    /// call is a seed of the room's id, and the fold makes each roster anew with its seed. The
+    /// same for two threads started in one room in one moment.
+    #[test]
+    fn two_makings_in_one_moment_are_two_rosters_when_their_calls_differ() {
+        let owner = id("owner");
+        let place = |name: &str| Place { relationship: Axis::One(id(name)), ..Place::whole_world(id("world")) };
+        let make = |call: &str| RoomRoster::make_seeded(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1), Some(id(call))).unwrap();
+        let (one, other) = (make("one call"), make("another call"));
+        assert!(one.roster.room() != other.roster.room() && make("one call") == one);
+        assert_eq!(RoomRoster::from_bytes(&one.roster.to_bytes()).unwrap(), one.roster);
+        let start = |call: &str| PrivateThread::start_seeded(&one.roster, place("the threads' place"), &human(owner), VaultStanding::Other, Moment(2), Some(id(call))).unwrap();
+        let (a, b) = (start("one call"), start("another call"));
+        assert_ne!(a.roster.thread(), b.roster.thread());
+        assert_eq!(PrivateThread::from_bytes(&a.roster.to_bytes()).unwrap(), a.roster);
+        let r1 = act(ACT_ROOM_MADE, 1, head_payload(&one.roster), &[]);
+        let r2 = act(ACT_ROOM_MADE, 2, head_payload(&other.roster), &[&r1]);
+        let t1 = act(ACT_THREAD_STARTED, 3, head_payload(&a.roster), &[&r2]);
+        let t2 = act(ACT_THREAD_STARTED, 4, head_payload(&b.roster), &[&t1]);
+        let mut part = Rosters::default();
+        for a in [&r1, &r2, &t1, &t2] {
+            RosterActs.fold_act(&mut part, a, &person(owner)).unwrap();
+        }
+        assert_eq!((part.rooms.len(), part.threads.len()), (2, 2));
+        // A head that carries a seeded id and not its seed is not as its maker makes one.
+        let without_its_seed = RoomRoster::make(one.roster.room(), place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        let refused = RosterActs.fold_act(&mut part, &act(ACT_ROOM_MADE, 5, head_payload(&without_its_seed), &[&t2]), &person(owner));
+        assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED);
+    }
+
     proptest::proptest! {
         /// A roster is one making: its id is the fingerprint of its making, so two acts that make
         /// one id carry one roster and the first to arrive chooses nothing; a making that names
@@ -411,16 +442,22 @@ mod tests {
             let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
             let more = added.roster.add(&human(owner), guest, History::Full, None, Moment(3)).unwrap();
             let elsewhere = RoomRoster::make(room, place("another place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
-            let first = act(ACT_ROOM_MADE, 1, head_payload(&made), &[]);
-            let again = act(ACT_ROOM_MADE, 2, head_payload(&made), &[]);
-            let line = act(ACT_ROOM_LINE, 3, line_payload(room, &added.line), &[&first]);
-            let after_both = act(ACT_ROOM_LINE, 4, line_payload(room, &more.line), &[&again, &line]);
-            let at_another_place = act(ACT_ROOM_MADE, 5, head_payload(&elsewhere), &[]);
-            let made_after_its_line = act(ACT_ROOM_MADE, 6, head_payload(&made), &[&line]);
+            // The graph has the shape a vault's log takes: every act is written after an act of
+            // the log (here an act of another notion, `root`), and the numbers of one key rise by
+            // one along its own ancestry, so the acts written without knowing of each other are
+            // by three keys of the one mover.
+            let by_key = |key: &str, seq: u64, a: ActParts| ActParts { signer: id(key), seq, ..a };
+            let root = act(Name::new("test.another.notion"), 0, Vec::new(), &[]);
+            let first = by_key("one key", 1, act(ACT_ROOM_MADE, 1, head_payload(&made), &[&root]));
+            let again = by_key("another key", 1, act(ACT_ROOM_MADE, 2, head_payload(&made), &[&root]));
+            let line = by_key("one key", 2, act(ACT_ROOM_LINE, 3, line_payload(room, &added.line), &[&first]));
+            let after_both = by_key("one key", 3, act(ACT_ROOM_LINE, 4, line_payload(room, &more.line), &[&again, &line]));
+            let at_another_place = by_key("a third key", 1, act(ACT_ROOM_MADE, 5, head_payload(&elsewhere), &[&root]));
+            let made_after_its_line = by_key("another key", 2, act(ACT_ROOM_MADE, 6, head_payload(&made), &[&again, &line]));
             let acts = [&first, &again, &line, &after_both, &at_another_place, &made_after_its_line];
             // An act arrives after the acts it names: Vault proves an act's signed parents first.
-            let (mut part, mut arrived) = (Rosters::default(), Vec::new());
-            while arrived.len() < acts.len() {
+            let (mut part, mut arrived) = (Rosters::default(), vec![root.id]);
+            while arrived.len() <= acts.len() {
                 for a in order.iter().map(|n| acts[*n]) {
                     if !arrived.contains(&a.id) && a.parents.iter().all(|p| arrived.contains(&p.0)) {
                         let _ = RosterActs.fold_act(&mut part, a, &person(owner));

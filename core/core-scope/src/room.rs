@@ -79,6 +79,17 @@ pub struct RoomRoster {
     place: Place,
     roles: RoomRoles,
     log: ChangeLog,
+    /// The id of the call that made the room, when its making named one ([`Self::make_seeded`]).
+    seed: Option<Id>,
+}
+
+/// The fingerprint of a making: its parts, and the seed of the call that made it when it named
+/// one. A making that names no seed keeps the id it had without one.
+pub(crate) fn making_id(purpose: Purpose, parts: &[&[u8]], seed: Option<&Id>) -> Id {
+    let seed = seed.map(Id::to_stored);
+    let mut all = parts.to_vec();
+    all.extend(seed.iter().map(|s| &s[..]));
+    Id::of(purpose, &all)
 }
 
 impl RoomRoster {
@@ -88,7 +99,7 @@ impl RoomRoster {
     // OPEN[C-01]: when a project carries a default world, the world of a room's place comes from its project; until then the Gate hands the place in.
     pub fn make(room: Id, place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         roles.check()?;
-        let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room) };
+        let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room), seed: None };
         ROOM_LIFE.go(RoomState::NotIn, RoomMove::Add, RoomState::In)?;
         let role = empty.roles.first().cloned();
         let (log, line) = empty.log.write(at, maker.who, Basis::Outside, ChangeWhat::Add { who: maker.who, history: History::Full, role });
@@ -99,17 +110,33 @@ impl RoomRoster {
     /// making. So one id is one making: two acts that make the same id carry the same room, and
     /// neither the order they arrive in nor a second maker chooses its place or its roles.
     pub fn id_of(place: &Place, roles: &RoomRoles, maker: &Id, at: Moment) -> Id {
-        Id::of(PURPOSE_ROOM, &[&encode(place), &encode(roles), &maker.to_stored(), &at.0.to_le_bytes()])
+        Self::id_seeded(place, roles, maker, at, None)
     }
 
-    /// [`Self::make`] of the room whose id its making gives ([`Self::id_of`]): the call a body
-    /// makes, and the one the fold of `scope.room.made` judges a room by.
+    fn id_seeded(place: &Place, roles: &RoomRoles, maker: &Id, at: Moment, seed: Option<&Id>) -> Id {
+        making_id(PURPOSE_ROOM, &[&encode(place), &encode(roles), &maker.to_stored(), &at.0.to_le_bytes()], seed)
+    }
+
+    /// [`Self::make`] of the room whose id its making gives ([`Self::id_of`]), with no seed.
     pub fn make_at(place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
-        Self::make(Self::id_of(&place, &roles, &maker.who, at), place, roles, maker, at)
+        Self::make_seeded(place, roles, maker, at, None)
+    }
+
+    /// [`Self::make`] of the room whose id is the fingerprint of its making and of `seed`: the
+    /// call a body makes, with the id of its call (known before any act is signed) as the seed,
+    /// and the one the fold of `scope.room.made` judges a room by. One maker's two makings at one
+    /// place with one role table in one moment are two rooms when their calls differ, and the
+    /// same call made again is the same room.
+    pub fn make_seeded(place: Place, roles: RoomRoles, maker: &Actor, at: Moment, seed: Option<Id>) -> Result<Changed<RoomRoster>, Refusal> {
+        let made = Self::make(Self::id_seeded(&place, &roles, &maker.who, at, seed.as_ref()), place, roles, maker, at)?;
+        Ok(Changed { roster: RoomRoster { seed, ..made.roster }, line: made.line })
     }
 
     pub fn room(&self) -> Id {
         self.room
+    }
+    pub fn seed(&self) -> Option<Id> {
+        self.seed
     }
     pub fn place(&self) -> &Place {
         &self.place
@@ -312,7 +339,7 @@ impl RoomRoster {
 
     /// The merge of two machines' copies of one room's roster (SP-4).
     pub fn merge(&self, other: &RoomRoster) -> Result<RoomRoster, Refusal> {
-        if self.room != other.room || self.place != other.place || self.roles != other.roles {
+        if self.room != other.room || self.place != other.place || self.roles != other.roles || self.seed != other.seed {
             return Err(Refusal::new(words::OTHER_ROSTER, format!("two copies of the room {} differ in more than their logs", self.room)));
         }
         Ok(RoomRoster { log: self.log.merge(&other.log)?, ..self.clone() })
