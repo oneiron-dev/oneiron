@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/arm.rs, crates/oneiron/src/schedule/tables.rs @ fc850abbb26
 //! The due row, its key, and the one helper that writes a row and its place in the due index in
 //! one batch (SC-1).
 //!
@@ -8,12 +9,12 @@
 
 use crate::trigger::TriggerRules;
 use crate::declaration::BackoffRules;
-use core_decls::schedule::{Backoff, JobDecl};
+use core_decls::schedule::{Backoff, JobDecl, JobPlace};
 use crate::trigger::Trigger;
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::{Location, Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 
@@ -110,12 +111,26 @@ pub struct ThisCopy {
 pub struct Arming {
     /// The recording clock, read by the Gate inside the write.
     pub now: Moment,
-    /// Where the firing's act is judged: the place of what the job is about (TRIAL[schedule-9]).
+    /// The place the Store keeps the row at, and, for a job declared at its subject, the place of what the job is
+    /// about (TRIAL[schedule-9]). Where the firing is judged is [`Arming::location_of`].
+    // TRIAL[seam-T5]: a stored row still names a world (`core_rows::store::Row::place`), so a job of the vault's level is kept at the Gate's place of the vault's own rows.
     pub place: Place,
     /// The copy that arms the row ([`ThisCopy::id`]).
     pub this_copy: Id,
     /// The armer, when a person or a pack arms under its Grant; `None` for the core.
     pub armed_by: Option<ArmedBy>,
+}
+
+impl Arming {
+    /// Where a firing of `job` armed by this arming is judged: the vault's own level for a job declared at the
+    /// vault (no world, no sight of one), the arming's place for a job declared at its subject (card T5).
+    // CHOICE[T5]: the declaration says the kind of place; the arming gives the subject's place; the due row keeps the `Location`.
+    pub fn location_of(&self, job: &JobDecl) -> Location {
+        match job.place {
+            JobPlace::Vault => Location::Vault,
+            JobPlace::Subject => Location::At(self.place),
+        }
+    }
 }
 
 /// One armed job, as stored. Every field a move needs is a copy taken at arming, so that firing
@@ -151,6 +166,12 @@ pub struct DueRow {
     pub(crate) retry: Option<Retry>,
     /// The notice of a refused firing was owed once already (CHOICE C35); cleared by a firing that runs.
     pub(crate) refusal_noticed: bool,
+    /// Where the firing is judged (card T5): [`Arming::location_of`] at arming, kept by every move.
+    pub(crate) location: Location,
+    /// A copy of the power the job's run needs from its pack's own Grant (card T17); `None`: a job of the core.
+    pub(crate) power: Option<Name>,
+    /// A copy of the declaration's "paid": a run can make money leave, so the Gate holds the amount first (card T17).
+    pub(crate) paid: bool,
 }
 
 impl DueRow {
@@ -175,7 +196,17 @@ impl DueRow {
             armed_on: arming.this_copy,
             retry: None,
             refusal_noticed: false,
+            location: arming.location_of(job),
+            power: job.power.clone(),
+            paid: job.paid,
         }
+    }
+
+    /// Reads a due row from its stored row: the one reader of the form, for this crate and the crates that read
+    /// a due row. `None`: the body does not read as a due row.
+    // TRIAL[seam-T16]: the body is still positional (`Draft::of`, `Row::read`); moving it to the stored form (`Draft::in_form`) changes this reader alone.
+    pub fn from_row(stored: &Row) -> Option<DueRow> {
+        stored.read::<DueRow>()
     }
 
     /// The row armed again with a new trigger or a new window, or `None` when nothing changes.
@@ -187,7 +218,9 @@ impl DueRow {
         let same = self.trigger == trigger
             && self.lapse_after_ms == lapse_after_ms
             && self.backoff == job.backoff
-            && self.wakes_stopped_vault == job.wakes_stopped_vault;
+            && self.wakes_stopped_vault == job.wakes_stopped_vault
+            && self.power == job.power
+            && self.paid == job.paid;
         if same {
             return None;
         }
@@ -195,6 +228,8 @@ impl DueRow {
         row.lapse_after_ms = lapse_after_ms;
         row.backoff = job.backoff;
         row.wakes_stopped_vault = job.wakes_stopped_vault;
+        row.power = job.power.clone();
+        row.paid = job.paid;
         if self.trigger != trigger {
             row.next_due = match self.finished_at {
                 Some(last) => trigger.first_due_after_run(last),
@@ -249,6 +284,15 @@ impl DueRow {
     }
     pub fn wakes_stopped_vault(&self) -> bool {
         self.wakes_stopped_vault
+    }
+    pub fn location(&self) -> Location {
+        self.location
+    }
+    pub fn power(&self) -> Option<&Name> {
+        self.power.as_ref()
+    }
+    pub fn paid(&self) -> bool {
+        self.paid
     }
 
     /// True when this row came with a restored image (it was armed on another copy).
@@ -346,8 +390,7 @@ pub(crate) struct Found {
 
 impl Found {
     pub(crate) fn read(stored: Row) -> Result<Found, Refusal> {
-        let due = stored
-            .read::<DueRow>()
+        let due = DueRow::from_row(&stored)
             .ok_or_else(|| Refusal::new(words::UNREADABLE_ROW, "a due row could not be read"))?;
         Ok(Found { stored, due })
     }

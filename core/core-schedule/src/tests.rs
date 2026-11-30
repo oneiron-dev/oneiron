@@ -566,3 +566,200 @@ fn the_catch_up_rule_and_the_back_off_as_lifted() {
     assert_eq!(retry_after(7, RETRY_FIRST_MS, RETRY_CAP_MS), RETRY_CAP_MS);
     assert_eq!(retry_after(u32::MAX, RETRY_FIRST_MS, RETRY_CAP_MS), RETRY_CAP_MS);
 }
+
+#[test]
+fn t5_a_firing_is_judged_at_the_jobs_location_the_vault_or_its_subject() {
+    // The row of a vault-level job is kept at the Gate's place of the vault's own rows; it fires at the vault's level,
+    // which names no world. A job declared at its subject fires at the place its arming gives.
+    let mut b = Bench::new();
+    let upkeep = every("pack.upkeep", 100);
+    let per_subject = deadline("pack.remind").at_its_subject();
+    let subject_place = Place::whole_world(id("subject's world"));
+    b.apply(arm(&b.view(), &upkeep, None, None, &none(), &arming(0)));
+    let at_subject = Arming { place: subject_place, ..arming(0) };
+    b.apply(arm(&b.view(), &per_subject, Some(id("ask")), Some(Trigger::At(m(0))), &none(), &at_subject));
+    let items = due(&b.view(), m(0), &here());
+    let location = |job: &str| items.iter().find(|i| i.key.job.as_str() == job).map(|i| i.location);
+    assert_eq!(location("pack.upkeep"), Some(core_rows::scope::Location::Vault));
+    assert_eq!(location("pack.remind"), Some(core_rows::scope::Location::At(subject_place)));
+    // Every move keeps it: a failure, a finish, a restore.
+    let key = DueKey::new(upkeep.name.clone(), None);
+    b.apply(start(&b.view(), &key, m(0), &here()));
+    b.apply(fail(&b.view(), &key, m(1)));
+    b.apply(rebase(&b.view(), m(500)));
+    assert_eq!(b.row(&key).map(|r| r.location()), Some(core_rows::scope::Location::Vault));
+}
+
+mod install {
+    //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
+    use super::*;
+    use core_rows::scope::Location;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    enum Shape {
+        Every { period_ms: u64, first: Option<i64> },
+        Cadence { period_ms: u64 },
+        Deadline,
+        PerArming,
+    }
+
+    fn shape() -> impl Strategy<Value = Shape> {
+        prop_oneof![
+            (1u64..10_000, proptest::option::of(-5_000i64..5_000))
+                .prop_map(|(period_ms, first)| Shape::Every { period_ms, first }),
+            (1u64..10_000).prop_map(|period_ms| Shape::Cadence { period_ms }),
+            Just(Shape::Deadline),
+            Just(Shape::PerArming),
+        ]
+    }
+
+    /// A pack's declaration of up to six jobs, with what each says of power, place, "paid" and the home machine.
+    fn declared() -> impl Strategy<Value = Vec<(Shape, bool, bool, bool, bool)>> {
+        proptest::collection::vec((shape(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()), 0..6)
+    }
+
+    const NAMES: [&str; 6] = ["pack.j0", "pack.j1", "pack.j2", "pack.j3", "pack.j4", "pack.j5"];
+    const KEYS: [&str; 6] = ["pack.k0", "pack.k1", "pack.k2", "pack.k3", "pack.k4", "pack.k5"];
+
+    proptest! {
+        /// The promise: every job a pack declares that the core arms by itself is due at the first tick at or after
+        /// its first occurrence (the first tick after the install for an interval with no first moment), with no
+        /// Grant given by hand and no reopen; it fires at its declared location under its declared power and "paid";
+        /// a deadline, a job armed per arming, and a home-only job off the home machine get no row.
+        #[test]
+        fn t17_a_packs_declared_jobs_are_due_at_the_first_tick_after_install_with_no_grant_by_hand(
+            jobs in declared(), now in 10_000u64..1_000_000, home in any::<bool>(),
+        ) {
+            let mut in_force = none();
+            let decls: Vec<JobDecl> = jobs.iter().enumerate().map(|(i, (shape, power, at_subject, paid, home_only))| {
+                let name = Name::new(NAMES[i]);
+                let mut job = match shape {
+                    Shape::Every { period_ms, first } => {
+                        let first = first.map(|d| m(now.saturating_add_signed(d)));
+                        // A first moment is said by a cadence key; a fixed interval has none.
+                        if first.is_some() {
+                            in_force.insert(Name::new(KEYS[i]), Trigger::Every { period_ms: *period_ms, first }.to_value());
+                            JobDecl::new(name, When::Setting(Name::new(KEYS[i])))
+                        } else {
+                            JobDecl::new(name, When::Every { period_ms: *period_ms })
+                        }
+                    }
+                    Shape::Cadence { period_ms } => {
+                        in_force.insert(Name::new(KEYS[i]), cadence(*period_ms));
+                        JobDecl::new(name, When::Setting(Name::new(KEYS[i])))
+                    }
+                    Shape::Deadline => JobDecl::new(name, When::Deadline),
+                    Shape::PerArming => JobDecl::new(name, When::PerArming),
+                };
+                if *power { job = job.under_power(Name::new("pack.jobs.run")); }
+                if *at_subject { job = job.at_its_subject(); }
+                if *paid { job = job.paid(); }
+                if *home_only { job = job.on_the_home_machine().may_be_taken_again(); }
+                job
+            }).collect();
+            // An installer's Grant handed in is not the row's: the core arms the pack's jobs.
+            let installer = ArmedBy { who: id("installer"), grant: Some(id("installer's grant")) };
+            let at_install = Arming { armed_by: Some(installer), ..arming(now) };
+
+            let mut b = Bench::new();
+            b.apply(first_due_rows(&decls, &in_force, &at_install, home));
+
+            let armed: Vec<&JobDecl> = decls.iter()
+                .filter(|j| j.repeats_by_itself() && (j.runs_on != RunsOn::HomeMachine || home))
+                .collect();
+            prop_assert_eq!(b.rows(), armed.len());
+            let first_due = |job: &JobDecl| -> Moment {
+                let trigger = match &job.when {
+                    When::Every { period_ms } => Trigger::Every { period_ms: *period_ms, first: None },
+                    When::Setting(key) => Trigger::from_value(&in_force[key]).expect("a cadence"),
+                    _ => unreachable!("only repeating jobs are armed"),
+                };
+                trigger.first_due(m(now))
+            };
+            for job in &armed {
+                let at = first_due(job).max(m(now));
+                if at.0 > now {
+                    prop_assert!(due(&b.view(), m(at.0 - 1), &here()).iter().all(|i| i.key.job != job.name), "not due early");
+                }
+                let item = due(&b.view(), at, &here()).into_iter().find(|i| i.key.job == job.name);
+                let item = item.expect("due at its first occurrence");
+                prop_assert_eq!(item.verdict, Verdict::Start);
+                prop_assert_eq!(item.armed_by, None);
+                prop_assert_eq!(item.location, if job.place == JobPlace::Subject { Location::At(place()) } else { Location::Vault });
+                prop_assert_eq!(&item.power, &job.power);
+                prop_assert_eq!(item.paid, job.paid);
+            }
+            // The first tick after the install runs exactly the jobs whose first occurrence has come.
+            let ran: BTreeSet<Name> = b.tick(now, &here()).into_iter().map(|k| k.job).collect();
+            let owed: BTreeSet<Name> = armed.iter().filter(|j| first_due(j) <= m(now)).map(|j| j.name.clone()).collect();
+            prop_assert_eq!(ran, owed);
+            // Installed again over its own rows, the part is refused as stale by its expectations.
+            if let Some(job) = armed.first() {
+                let again = first_due_rows(std::slice::from_ref(*job), &in_force, &at_install, home).expect("the part is made");
+                prop_assert!(again.expects.iter().all(|e| e.is == core_rows::store::Expected::Absent));
+            }
+        }
+    }
+}
+
+mod wall_time {
+    //! The civil-time vectors of `crates/oneiron-schedule-contract/src/trigger.rs`, in milliseconds.
+    use super::*;
+
+    /// A zone at a fixed offset from UTC, as a test's whole time-zone database.
+    struct Fixed {
+        name: &'static str,
+        offset_secs: i64,
+    }
+
+    impl ZoneRules for Fixed {
+        fn knows(&self, zone: &str) -> bool {
+            zone == self.name
+        }
+        fn wall_to_utc(&self, zone: &str, date: CivilDate, hour: u8, minute: u8) -> Option<u64> {
+            if !self.knows(zone) {
+                return None;
+            }
+            let local = date.days_since_epoch() * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60;
+            u64::try_from(local - self.offset_secs).ok()
+        }
+        fn date_of(&self, zone: &str, utc: u64) -> Option<CivilDate> {
+            if !self.knows(zone) {
+                return None;
+            }
+            let local = i64::try_from(utc).ok()? + self.offset_secs;
+            CivilDate::from_days_since_epoch(local.div_euclid(86_400))
+        }
+    }
+
+    const TOKYO: Fixed = Fixed { name: "Asia/Tokyo", offset_secs: 9 * 3_600 };
+    /// 2026-11-15 00:00:00 UTC, a Sunday: 09:00 in Tokyo.
+    const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
+    const DAY: u64 = 86_400_000;
+
+    fn at_nine(days: Vec<Weekday>) -> WallTime {
+        WallTime { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
+    }
+
+    #[test]
+    fn a_wall_time_fires_at_its_next_occurrence_on_its_days() {
+        let daily = at_nine(Vec::new());
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST)));
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST + 1), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
+        // A week missed: one run, then the next morning.
+        assert_eq!(daily.next_after(m(SUNDAY_0900_JST + 7 * DAY + 5_000), &TOKYO), Some(m(SUNDAY_0900_JST + 8 * DAY)));
+        let weekdays = at_nine(vec![Weekday::Monday, Weekday::Friday]);
+        assert_eq!(weekdays.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
+        assert_eq!(weekdays.next_after(m(SUNDAY_0900_JST + DAY), &TOKYO), Some(m(SUNDAY_0900_JST + 5 * DAY)));
+    }
+
+    #[test]
+    fn a_wall_time_that_can_never_fire_is_refused() {
+        let civil = |hour, zone: &str, days| WallTime { hour, minute: 0, zone: zone.to_owned(), days };
+        assert!(civil(24, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Mars/Olympus", Vec::new()).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Asia/Tokyo", vec![Weekday::Monday, Weekday::Monday]).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_none());
+    }
+}

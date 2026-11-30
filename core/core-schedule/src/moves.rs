@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/run.rs @ fc850abbb26
 //! The moves of step 3's table 1.12. Each takes a view, the values the Gate hands down and the
 //! moment, and gives a `Batch`; none writes (step 2, 4.1 rule 1). Each checks its row of
 //! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.
@@ -32,9 +33,7 @@ pub fn arm(
     in_force: &InForce,
     arming: &Arming,
 ) -> Result<Batch, Refusal> {
-    job.check()?;
-    let trigger = job.trigger_for(given, in_force)?;
-    let lapse = job.lapse_for(in_force)?;
+    let (trigger, lapse) = armed_with(job, given, in_force)?;
     let key = DueKey::new(job.name.clone(), subject);
     match find(view, &key)? {
         None => arm_new(&key, job, trigger, lapse, arming, None),
@@ -48,6 +47,18 @@ pub fn arm(
             arm_again(&found, &key, job, trigger, lapse, arming.now)
         }
     }
+}
+
+/// The trigger and the lapse window an arming of `job` copies into its row, once the declaration keeps its rules.
+fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce) -> Result<(Trigger, Option<u64>), Refusal> {
+    job.check()?;
+    Ok((job.trigger_for(given, in_force)?, job.lapse_for(in_force)?))
+}
+
+/// True for a job the core arms by itself when its declaration comes into force on this machine: it repeats by
+/// itself (an interval or a cadence key, about nothing), and a job wanted once in the vault only on the home machine.
+fn armed_when_in_force(job: &JobDecl, home_machine: bool) -> bool {
+    job.repeats_by_itself() && (job.runs_on != RunsOn::HomeMachine || home_machine)
 }
 
 fn arm_new(
@@ -96,10 +107,27 @@ pub fn arm_jobs_in_force(
     let mut batch = Batch::new();
     for declared in jobs.iter() {
         let job = &declared.what;
-        if !job.repeats_by_itself() || (job.runs_on == RunsOn::HomeMachine && !home_machine) {
-            continue;
+        if armed_when_in_force(job, home_machine) {
+            batch = batch.and(arm(view, job, None, None, in_force, arming)?);
         }
-        batch = batch.and(arm(view, job, None, None, in_force, arming)?);
+    }
+    Ok(batch)
+}
+
+/// The first due rows of the jobs a pack declares, as a part of its install's one batch (card T17): values in,
+/// a batch part out, no view. Every job the core arms by itself (an interval or a cadence key, about nothing; a
+/// job wanted once in the vault only when `home_machine`) gets its due row and its index entry, due at its first
+/// occurrence: at `arming.now` for an interval with no first moment, so the first tick at or after the install
+/// runs it, with no Grant given by hand and no reopen. The core arms them: the row names no armer, and a run is
+/// judged under the power the job declares from its pack's own Grant, at the job's `Location`. A deadline or a
+/// job armed per arming waits for the verb that arms it. Each row is expected absent: an install over rows that
+/// exist is refused as stale, and [`arm_jobs_in_force`] (with a view) is the door at `open`.
+pub fn first_due_rows(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+    let by_the_core = Arming { armed_by: None, ..*arming };
+    let mut batch = Batch::new();
+    for job in jobs.iter().filter(|job| armed_when_in_force(job, home_machine)) {
+        let (trigger, lapse) = armed_with(job, None, in_force)?;
+        batch = batch.and(arm_new(&DueKey::new(job.name.clone(), None), job, trigger, lapse, &by_the_core, None)?);
     }
     Ok(batch)
 }

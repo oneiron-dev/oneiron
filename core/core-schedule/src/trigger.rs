@@ -1,7 +1,9 @@
+// PORTED FROM crates/oneiron-schedule-contract/src/trigger.rs @ fc850abbb26
 //! When a job fires, and when it fires next. Pure arithmetic on moments of the recording clock
 //! (milliseconds). Lifted from the engine's `crates/oneiron-schedule-contract/src/trigger.rs`
 //! (`Trigger::first_due`, `Trigger::next_due`, `retry_after`), without the wall-clock trigger.
 
+use crate::civil::{CivilDate, Weekday, ZoneRules};
 use crate::words;
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
@@ -110,4 +112,60 @@ impl TriggerRules for Trigger {
 pub fn retry_after(failures: u32, first: u64, cap: u64) -> u64 {
     let factor = 1u64.checked_shl(failures.saturating_sub(1)).unwrap_or(u64::MAX);
     first.saturating_mul(factor).min(cap)
+}
+
+/// Milliseconds in a second: moments here are milliseconds, the zone rules count seconds.
+const MS_PER_SECOND: u64 = 1_000;
+
+// TRIAL[seam-civil]: `core_decls::schedule::Trigger` has no wall-time shape; this stands in for `Trigger::Civil` until the seam adds it (LEAD.md SEAM-1).
+/// A wall-time trigger: at `hour:minute` in the IANA zone `zone`, on `days` (every day when empty). Ported from
+/// the `Civil` shape of `crates/oneiron-schedule-contract/src/trigger.rs`; its moments are milliseconds of the
+/// recording clock, and the zone rules are handed in (no clock and no zone table in this crate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WallTime {
+    pub hour: u8,
+    pub minute: u8,
+    pub zone: String,
+    pub days: Vec<Weekday>,
+}
+
+impl WallTime {
+    /// Its cadence, for the back-off's cap: a day.
+    pub const PERIOD_MS: u64 = 24 * 60 * 60 * MS_PER_SECOND;
+
+    /// Why it can never fire, if it cannot: a wall time past 23:59, a zone the rules do not know, a day named twice.
+    pub fn refusal(&self, zones: &dyn ZoneRules) -> Option<Refusal> {
+        let why = if self.hour > 23 || self.minute > 59 {
+            "a wall time is 00:00 to 23:59"
+        } else if !zones.knows(&self.zone) {
+            "the zone is no IANA zone the zone rules know"
+        } else if self.days.iter().enumerate().any(|(i, day)| self.days[..i].contains(day)) {
+            "a day is named twice"
+        } else {
+            return None;
+        };
+        Some(Refusal::new(words::NEVER_FIRES, why))
+    }
+
+    /// When a job armed at `now` is first due: its first occurrence at or after now.
+    pub fn first_due(&self, now: Moment, zones: &dyn ZoneRules) -> Option<Moment> {
+        self.at_or_after(now, zones)
+    }
+
+    /// The catch-up rule: after a run at `now`, however many days were missed, the first occurrence after now.
+    pub fn next_after(&self, now: Moment, zones: &dyn ZoneRules) -> Option<Moment> {
+        self.at_or_after(Moment(now.0.saturating_add(1)), zones)
+    }
+
+    /// The first occurrence at or after `at`, within the week ahead.
+    fn at_or_after(&self, at: Moment, zones: &dyn ZoneRules) -> Option<Moment> {
+        let at_secs = at.0.div_ceil(MS_PER_SECOND);
+        let today = zones.date_of(&self.zone, at_secs)?;
+        (0..=7)
+            .filter_map(|offset| today.plus_days(offset))
+            .filter(|date: &CivilDate| self.days.is_empty() || self.days.contains(&date.weekday()))
+            .filter_map(|date| zones.wall_to_utc(&self.zone, date, self.hour, self.minute))
+            .find(|utc| *utc >= at_secs)
+            .map(|utc| Moment(utc.saturating_mul(MS_PER_SECOND)))
+    }
 }
