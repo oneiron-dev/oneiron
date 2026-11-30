@@ -497,6 +497,10 @@ defaults. Each refusal names the Setting that would let it through. With a guard
   (`mnemonic`, the segments, the runs of one-word segments, the checksum) ported without its stream (a write reaches the scan
   whole). The checksum is SHA-256 by BIP39: `sha2 =0.11.0` (the leaf's release, already in the lock). The provider table (the
   first table) was already the old `PROVIDER_RULES`; checked row by row and marked.
+- The scan's sensitive assignment (`src/scan/assignment.rs`): the old `detect()`'s generic rule, a value assigned to a
+  credential's name in dotenv, shell, JSON or YAML, its literals copied as they are (FIX 7200, FIX 5392 rule 5); after the
+  providers, so a provider's precise name wins at one start. Not brought: the blocklist (its entries file is data outside
+  the old repository's Rust; a NEED for the lead if it is wanted).
 - The key material of world keys (`src/world_key.rs`): a wrap for one machine's receiving key, bound to the world, generation,
   owner, policy revision and commitment; the key split by an erasable pad; the commitment checked after the open. Not ported,
   one line each in the file's head.

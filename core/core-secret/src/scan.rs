@@ -8,6 +8,7 @@
 //! with each span replaced by its handle. The scan never refuses a write: [`lift`] fails only when
 //! the keystore cannot be written.
 
+mod assignment;
 mod recovery_phrase;
 mod wordlist;
 
@@ -32,6 +33,7 @@ pub const SLACK_TOKEN: Name = Name::new("secret.scan.slack_token");
 pub const STRIPE_LIVE_KEY: Name = Name::new("secret.scan.stripe_live_key");
 pub const PRIVATE_KEY_BLOCK: Name = Name::new("secret.scan.private_key_block");
 pub const RECOVERY_PHRASE: Name = Name::new("secret.scan.recovery_phrase");
+pub const SENSITIVE_ASSIGNMENT: Name = Name::new("secret.scan.sensitive_assignment");
 
 /// The whole list. A token is a longest run of ASCII letters, digits, `_` and `-`; a key is read at
 /// a token's start or anywhere inside one (ARCH-0069 `#readers-embedded-built`).
@@ -43,6 +45,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: SLACK_TOKEN, says: "xoxb-, xoxp-, xoxa-, xoxr- or xoxs- and 24 or more token bytes" },
     Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
     Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
+    Pattern { name: SENSITIVE_ASSIGNMENT, says: "a value of eight or more letters and digits assigned to a credential's name (password, token, api_key, ..._secret, ...), not a stand-in, a variable or a template" },
     Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment or as a run of one-word segments" },
 ];
 
@@ -187,6 +190,8 @@ pub fn find(text: &str) -> Vec<Found> {
         }
         i = token_end;
     }
+    // After the providers: at one start the provider's precise name wins (the sort is stable).
+    found.extend(assignment::assignment_spans(text).into_iter().map(|(start, end)| Found { start, end, pattern: SENSITIVE_ASSIGNMENT }));
     found.sort_by_key(|f| f.start);
     // A provider key inside a private key block is part of the block.
     let mut out: Vec<Found> = Vec::with_capacity(found.len());
