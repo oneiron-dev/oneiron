@@ -21,13 +21,10 @@
 //! are removed at open.
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, WriterLock, check_format_stamp, io, sync_folder, write_whole};
+use crate::files::{BlobFiles, StoreFiles, check_format_stamp, io, write_whole};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -101,51 +98,44 @@ fn is_tail(bytes: &[u8], at: usize, end: Option<usize>) -> bool {
     end == Some(bytes.len()) || bytes[at..].iter().all(|b| *b == 0)
 }
 
-fn cut_back(path: &Path, len: usize) -> Result<(), Refusal> {
-    let f = OpenOptions::new().write(true).open(path).map_err(|e| io("open the journal", e))?;
-    f.set_len(len as u64).and_then(|_| f.sync_all()).map_err(|e| io("cut the journal back", e))
-}
-
 fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
 
 pub(crate) struct JournalEngine {
-    folder: PathBuf,
+    files: Arc<dyn StoreFiles>,
     key: Arc<FileKey>,
-    journal: Mutex<File>,
+    /// Held for each append and for a whole compaction: nothing is appended while the journal is replaced.
+    writing: Mutex<()>,
     head: Mutex<LogHead>,
     log_bytes: AtomicU64,
     blobs: BlobFiles,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
-    _lock: WriterLock,
+    _lock: Box<dyn Send + Sync>,
 }
 
 impl JournalEngine {
-    /// Opens (or makes) the store in `folder`. Gives the engine, the image and the plain bytes
+    /// Opens (or makes) the store in `files`. Gives the engine, the image and the plain bytes
     /// of every record after it, in order, for the door to apply again.
-    pub fn open(folder: &Path, key: Arc<FileKey>, format_stamp: &str) -> Result<(JournalEngine, Opened), Refusal> {
+    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(JournalEngine, Opened), Refusal> {
         crate::files::check_stamp_text(format_stamp)?;
-        fs::create_dir_all(folder).map_err(|e| io("make the store's folder", e))?;
-        let lock = WriterLock::take(folder)?;
-        let journal_path = folder.join(JOURNAL_FILE);
-        let has_journal = fs::exists(&journal_path).map_err(|e| io("look for the journal", e))?;
-        check_format_stamp(folder, ENGINE_FORMAT, format_stamp, has_journal)?;
+        files.make_folder("").map_err(|e| io("make the store's folder", e))?;
+        let lock = files.lock_writer()?;
+        let has_journal = files.exists(JOURNAL_FILE).map_err(|e| io("look for the journal", e))?;
+        check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_journal)?;
 
-        let (head, head_end, records) = read_journal(folder, &journal_path, &key)?;
+        let (head, head_end, records, length) = read_journal(files.as_ref(), &key)?;
         let image = match head.image {
             None => None,
-            Some(hash) => Some(read_image(folder, &key, head.generation, &hash)?),
+            Some(hash) => Some(read_image(files.as_ref(), &key, head.generation, &hash)?),
         };
-        remove_leftovers(folder, head.generation)?;
-        let length = fs::metadata(&journal_path).map_err(|e| io("read the journal's length", e))?.len();
-        let journal = OpenOptions::new().append(true).open(&journal_path).map_err(|e| io("open the journal", e))?;
-        let blobs = BlobFiles::open(folder, key.clone())?;
+        remove_leftovers(files.as_ref(), head.generation)?;
+        let blobs = BlobFiles::open(files.clone(), key.clone())?;
         let engine = JournalEngine {
-            folder: folder.to_path_buf(),
+            files,
             key,
-            journal: Mutex::new(journal),
+            writing: Mutex::new(()),
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(length.saturating_sub(head_end as u64)),
             blobs,
@@ -154,41 +144,39 @@ impl JournalEngine {
         };
         Ok((engine, Opened { image, first_record: head.first_record, records }))
     }
+
+    /// One call of the boundary that writes: an `Err` stops the store until it is opened again
+    /// (memory and disk may then disagree).
+    fn wrote<T>(&self, what: &str, done: std::io::Result<T>) -> Result<T, Refusal> {
+        done.map_err(|e| {
+            self.seam.stop();
+            io(what, e)
+        })
+    }
 }
 
 /// True when some image file (not a temporary one) is in the folder.
-fn has_image(folder: &Path) -> Result<bool, Refusal> {
-    let entries = fs::read_dir(folder).map_err(|e| io("list the store's folder", e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| io("list the store's folder", e))?;
-        let name = entry.file_name();
-        if name.to_str().is_some_and(|n| n.starts_with(IMAGE_PREFIX) && !n.ends_with(".tmp")) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn has_image(files: &dyn StoreFiles) -> Result<bool, Refusal> {
+    let names = files.list("").map_err(|e| io("list the store's folder", e))?;
+    Ok(names.iter().any(|n| n.starts_with(IMAGE_PREFIX) && !n.ends_with(".tmp")))
 }
 
 /// A journal whose head never landed whole holds no record: its head is written again. Only
 /// the first journal of a store can be in that state (a fresh journal takes the journal's name
 /// only once its head is flushed), so with an image beside it the head is damaged, not new.
-fn write_first_head(folder: &Path, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>), Refusal> {
-    if has_image(folder)? {
+fn write_first_head(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
+    if has_image(files)? {
         return Err(damaged("the head of the journal is lost and an image lies beside it"));
     }
     let frame = frame_of(&key.seal(0, &LogHead::first().plain()));
-    write_whole(folder, JOURNAL_FILE, &frame)?;
-    Ok((LogHead::first(), frame.len(), Vec::new()))
+    write_whole(files, "", JOURNAL_FILE, &frame)?;
+    Ok((LogHead::first(), frame.len(), Vec::new(), frame.len() as u64))
 }
 
 /// Reads the head and every record back; writes the head of a new journal; cuts a torn tail
-/// away. Gives the head, where it ends, and the plain records.
-fn read_journal(folder: &Path, path: &Path, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>), Refusal> {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(io("read the journal", e)),
-    };
+/// away. Gives the head, where it ends, the plain records and the length the journal keeps.
+fn read_journal(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
+    let bytes = files.read(JOURNAL_FILE).map_err(|e| io("read the journal", e))?.unwrap_or_default();
     let (head, head_end) = match frame_at(&bytes, 0) {
         Frame::Whole { sealed, end } => {
             let plain = key
@@ -196,12 +184,13 @@ fn read_journal(folder: &Path, path: &Path, key: &FileKey) -> Result<(LogHead, u
                 .ok_or_else(|| Refusal::new(words::KEY_MISMATCH, "the key handed in does not open this store's files"))?;
             (LogHead::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?, end)
         }
-        Frame::Torn => return write_first_head(folder, key),
-        Frame::Damaged { end } if is_tail(&bytes, 0, end) => return write_first_head(folder, key),
+        Frame::Torn => return write_first_head(files, key),
+        Frame::Damaged { end } if is_tail(&bytes, 0, end) => return write_first_head(files, key),
         Frame::Damaged { .. } => return Err(damaged("the head of the journal is damaged and records follow it")),
     };
     let mut records = Vec::new();
     let mut at = head_end;
+    let cut_back = |at: usize| files.cut(JOURNAL_FILE, at as u64).map_err(|e| io("cut the journal back", e));
     while at < bytes.len() {
         let number = head.first_record + records.len() as u64;
         match frame_at(&bytes, at) {
@@ -213,30 +202,26 @@ fn read_journal(folder: &Path, path: &Path, key: &FileKey) -> Result<(LogHead, u
                 at = end;
             }
             Frame::Torn => {
-                cut_back(path, at)?;
-                break;
+                cut_back(at)?;
+                return Ok((head, head_end, records, at as u64));
             }
             Frame::Damaged { end } => {
                 if !is_tail(&bytes, at, end) {
                     return Err(damaged(format!("record {number} of the journal is damaged and records follow it")));
                 }
-                cut_back(path, at)?;
-                break;
+                cut_back(at)?;
+                return Ok((head, head_end, records, at as u64));
             }
         }
     }
-    Ok((head, head_end, records))
+    Ok((head, head_end, records, bytes.len() as u64))
 }
 
 /// Reads the image the head names: one whole frame whose sealed bytes have the hash the head
 /// holds, opened under the generation's own number.
-fn read_image(folder: &Path, key: &FileKey, generation: u64, hash: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
-    let bytes = match fs::read(folder.join(image_file(generation))) {
-        Ok(b) => b,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(damaged(format!("the image {generation} that the journal follows is missing")));
-        }
-        Err(e) => return Err(io("read the image", e)),
+fn read_image(files: &dyn StoreFiles, key: &FileKey, generation: u64, hash: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
+    let Some(bytes) = files.read(&image_file(generation)).map_err(|e| io("read the image", e))? else {
+        return Err(damaged(format!("the image {generation} that the journal follows is missing")));
     };
     match frame_at(&bytes, 0) {
         Frame::Whole { sealed, end } if end == bytes.len() && core_base::fingerprint::file_hash(sealed) == *hash => key
@@ -247,21 +232,17 @@ fn read_image(folder: &Path, key: &FileKey, generation: u64, hash: &[u8; 32]) ->
 }
 
 /// Removes what an interrupted compaction left: temporary files, and images no head names.
-fn remove_leftovers(folder: &Path, generation: u64) -> Result<(), Refusal> {
+fn remove_leftovers(files: &dyn StoreFiles, generation: u64) -> Result<(), Refusal> {
     let named = image_file(generation);
     let mut removed = false;
-    let entries = fs::read_dir(folder).map_err(|e| io("list the store's folder", e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| io("list the store's folder", e))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+    for name in files.list("").map_err(|e| io("list the store's folder", e))? {
         let leftover = name == JOURNAL_TMP || (name.starts_with(IMAGE_PREFIX) && name != named);
         if leftover {
-            fs::remove_file(entry.path()).map_err(|e| io("remove what a compaction left", e))?;
+            files.remove(&name).map_err(|e| io("remove what a compaction left", e))?;
             removed = true;
         }
     }
-    if removed { sync_folder(folder) } else { Ok(()) }
+    if removed { files.flush_folder("").map_err(|e| io("flush the store's folder", e)) } else { Ok(()) }
 }
 
 impl Engine for JournalEngine {
@@ -269,30 +250,21 @@ impl Engine for JournalEngine {
         self.seam.alive()?;
         let frame = frame_of(&self.key.seal(number, plain));
         self.seam.reached(CommitStep::Sealed)?;
-        let mut file = hold(&self.journal);
-        if self.seam.cuts_at(CommitStep::PartWritten) {
-            // The crash point of a torn write: half the frame lands, then the process "dies".
-            let _ = file.write_all(&frame[..frame.len() / 2]);
-        } else if let Err(e) = file.write_all(&frame) {
-            // Part of the frame may be in the file: the next open cuts it away, and until then
-            // nothing more may be appended after it.
-            self.seam.stop();
-            return Err(io("append to the journal", e));
-        }
+        let _writing = hold(&self.writing);
+        // Part of the frame may be in the file after a failed append: the next open cuts it
+        // away, and until then nothing more may be appended after it.
+        let whole = if self.seam.cuts_at(CommitStep::PartWritten) { &frame[..frame.len() / 2] } else { &frame[..] };
+        self.wrote("append to the journal", self.files.append(JOURNAL_FILE, whole))?;
         self.seam.reached(CommitStep::PartWritten)?;
         self.seam.reached(CommitStep::Written)?;
-        if let Err(e) = file.sync_data() {
-            self.seam.stop();
-            return Err(io("flush the journal", e));
-        }
+        self.wrote("flush the journal", self.files.flush(JOURNAL_FILE))?;
         self.log_bytes.fetch_add(frame.len() as u64, Ordering::SeqCst);
         self.seam.reached(CommitStep::Synced)
     }
 
     fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        // Held for the whole compaction: nothing is appended while the journal is replaced.
-        let mut journal = hold(&self.journal);
+        let _writing = hold(&self.writing);
         let old = *hold(&self.head);
         let generation = old.generation + 1;
         let sealed = self.key.seal(image_piece(generation), image);
@@ -301,45 +273,31 @@ impl Engine for JournalEngine {
         let head_frame = frame_of(&self.key.seal(0, &head.plain()));
         self.seam.reached(CompactionStep::ImageSealed)?;
 
-        // Until the fresh journal takes the journal's name, a failed step leaves the old journal
-        // and its image as they were: the store goes on, and the next open removes the rest.
+        // Until the fresh journal takes the journal's name, an interrupted compaction leaves the
+        // old journal and its image as they were, and the next open removes the rest.
         let name = image_file(generation);
-        let tmp = self.folder.join(format!("{name}.tmp"));
-        let mut file = File::create(&tmp).map_err(|e| io("create the image", e))?;
-        if self.seam.cuts_at(CompactionStep::ImagePartWritten) {
-            let _ = file.write_all(&image_frame[..image_frame.len() / 2]);
-        } else {
-            file.write_all(&image_frame).map_err(|e| io("write the image", e))?;
-        }
+        let tmp = format!("{name}.tmp");
+        let whole = if self.seam.cuts_at(CompactionStep::ImagePartWritten) { &image_frame[..image_frame.len() / 2] } else { &image_frame[..] };
+        self.wrote("write the image", self.files.write_new(&tmp, whole))?;
         self.seam.reached(CompactionStep::ImagePartWritten)?;
-        file.sync_all().map_err(|e| io("flush the image", e))?;
-        drop(file);
         self.seam.reached(CompactionStep::ImageWritten)?;
-        fs::rename(&tmp, self.folder.join(&name)).map_err(|e| io("put the image in place", e))?;
-        sync_folder(&self.folder)?;
+        self.wrote("put the image in place", self.files.rename(&tmp, &name))?;
+        self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         self.seam.reached(CompactionStep::ImageInPlace)?;
 
-        // The fresh journal is opened for appending before it takes the journal's name: the
-        // handle follows the file, so no commit can land in the old journal after the switch.
-        let tmp = self.folder.join(JOURNAL_TMP);
-        let _ = fs::remove_file(&tmp);
-        let mut fresh = OpenOptions::new().append(true).create_new(true).open(&tmp).map_err(|e| io("create the fresh journal", e))?;
-        fresh.write_all(&head_frame).and_then(|_| fresh.sync_all()).map_err(|e| io("write the fresh journal", e))?;
+        self.wrote("write the fresh journal", self.files.write_new(JOURNAL_TMP, &head_frame))?;
         self.seam.reached(CompactionStep::LogWritten)?;
-        fs::rename(&tmp, self.folder.join(JOURNAL_FILE)).map_err(|e| io("put the fresh journal in place", e))?;
-        *journal = fresh;
+        self.wrote("put the fresh journal in place", self.files.rename(JOURNAL_TMP, JOURNAL_FILE))?;
         *hold(&self.head) = head;
         self.log_bytes.store(0, Ordering::SeqCst);
-        if let Err(refusal) = sync_folder(&self.folder) {
-            // The switch may not be on the disk: a commit appended now could be lost with it.
-            self.seam.stop();
-            return Err(refusal);
-        }
+        // The switch may not be on the disk until the folder is flushed: a commit appended
+        // before that could be lost with it, so a failure here stops the store.
+        self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         self.seam.reached(CompactionStep::LogInPlace)?;
         if old.generation > 0 {
             // An image left here is removed by the next open.
-            let _ = fs::remove_file(self.folder.join(image_file(old.generation)));
-            let _ = sync_folder(&self.folder);
+            let _ = self.files.remove(&image_file(old.generation));
+            let _ = self.files.flush_folder("");
         }
         self.seam.reached(CompactionStep::OldImageRemoved)
     }

@@ -20,7 +20,7 @@
 //! (LMDB keeps the freed pages for reuse).
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, WriterLock, check_format_stamp, check_stamp_text, io};
+use crate::files::{BlobFiles, FolderFiles, StoreFiles, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
@@ -105,7 +105,7 @@ pub(crate) struct LmdbEngine {
     log_bytes: AtomicU64,
     blobs: BlobFiles,
     seam: Seam,
-    _lock: WriterLock,
+    _lock: Box<dyn Send + Sync>,
 }
 
 impl LmdbEngine {
@@ -113,11 +113,12 @@ impl LmdbEngine {
     /// of every record after it, in order, for the door to apply again.
     pub fn open(folder: &Path, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
         check_stamp_text(format_stamp)?;
-        fs::create_dir_all(folder).map_err(|e| io("make the store's folder", e))?;
-        let lock = WriterLock::take(folder)?;
+        let files: Arc<dyn StoreFiles> = Arc::new(FolderFiles::new(folder));
+        files.make_folder("").map_err(|e| io("make the store's folder", e))?;
+        let lock = files.lock_writer()?;
         let env_path = folder.join(LMDB_FOLDER);
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
-        check_format_stamp(folder, ENGINE_FORMAT, format_stamp, has_data)?;
+        check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
@@ -177,7 +178,7 @@ impl LmdbEngine {
             plain_records.push(plain);
         }
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
-        let blobs = BlobFiles::open(folder, key.clone())?;
+        let blobs = BlobFiles::open(files, key.clone())?;
         let engine = LmdbEngine {
             env,
             records,

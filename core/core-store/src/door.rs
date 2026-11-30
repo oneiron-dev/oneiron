@@ -1,6 +1,7 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
 use crate::engine::{CommitStep, Engine, MemoryEngine, Opened, hold};
+use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
@@ -224,9 +225,17 @@ impl Store {
     /// does not open the files, and with [`words::DAMAGED`] when a record before the journal's
     /// last cannot be read.
     pub fn open(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
+    }
+
+    /// Opens the store whose files are `files` (the journal engine), as [`Store::open`] does for
+    /// a folder. Every byte the store reads or writes goes through `files`, one call per durable
+    /// step, and an `Err` from a call that writes stops the store until it is opened again: a
+    /// proof stops a commit or a compaction after any call by handing in a value that refuses it.
+    pub fn open_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
         // TRIAL[store-1]: the key is taken as an `Arc<FileKey>`, not `&FileKey`: every commit is sealed long after `open`.
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = JournalEngine::open(folder, key.into(), format_stamp)?;
+        let (engine, opened) = JournalEngine::open(files, key.into(), format_stamp)?;
         Store::from_opened(Box::new(engine), opened)
     }
 
@@ -467,8 +476,8 @@ impl WriteHandle {
     /// Writes the whole state as one sealed image and starts a fresh log after it, so that an
     /// open reads the image and replays only what came after. The state readers see does not
     /// change. Interrupted at any step (a crash, a full disk), the store opens to exactly the
-    /// state before it or after it, which are the same moment; after a failed step before the
-    /// switch the store goes on with its old log. When to compact is the caller's choice.
+    /// state before it or after it, which are the same moment; after any failed step the store
+    /// stops until it is opened again. When to compact is the caller's choice.
     pub fn compact(&mut self) -> Result<Compacted, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;

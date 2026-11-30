@@ -497,3 +497,125 @@ fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
     });
     assert_eq!(two.unwrap().seq, one.seq + 1);
 }
+
+/// The files of a store that refuse their n-th write, as a proof hands them in (wave 0's boundary):
+/// a refused append writes half its bytes first (a torn write).
+struct RefusingFiles {
+    inner: FolderFiles,
+    writes: std::sync::atomic::AtomicU64,
+    refuse_at: std::sync::atomic::AtomicU64,
+}
+
+impl RefusingFiles {
+    fn new(folder: &Path) -> RefusingFiles {
+        RefusingFiles { inner: FolderFiles::new(folder), writes: 0.into(), refuse_at: u64::MAX.into() }
+    }
+    /// Refuses the `n`-th write from now.
+    fn refuse_in(&self, n: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.refuse_at.store(self.writes.load(SeqCst) + n, SeqCst);
+    }
+    fn write(&self) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = self.writes.fetch_add(1, SeqCst) + 1;
+        if n == self.refuse_at.load(SeqCst) { Err(std::io::Error::other("refused by the proof")) } else { Ok(()) }
+    }
+}
+
+impl StoreFiles for RefusingFiles {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+    fn exists(&self, name: &str) -> std::io::Result<bool> {
+        self.inner.exists(name)
+    }
+    fn list(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.inner.list(under)
+    }
+    fn make_folder(&self, under: &str) -> std::io::Result<()> {
+        self.inner.make_folder(under)
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.write_new(name, bytes)
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        if let Err(e) = self.write() {
+            let _ = self.inner.append(name, &bytes[..bytes.len() / 2]);
+            return Err(e);
+        }
+        self.inner.append(name, bytes)
+    }
+    fn flush(&self, name: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.flush(name)
+    }
+    fn cut(&self, name: &str, len: u64) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.cut(name, len)
+    }
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.rename(from, to)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.remove(name)
+    }
+    fn flush_folder(&self, under: &str) -> std::io::Result<()> {
+        self.write()?;
+        self.inner.flush_folder(under)
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
+        self.inner.lock_writer()
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.inner.folder()
+    }
+}
+
+/// ST-2 through the one boundary of the Store's files, with no build flag (wave 0's b24-1): a commit and a
+/// compaction refused at each write of their own stop the store; opened again, the commit is there whole or
+/// not at all, and the compaction leaves the same moment.
+#[test]
+fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all() {
+    let fk = Arc::new(FileKey::generate());
+    for kind in ["commit", "compaction"] {
+        let mut landed = 0;
+        let mut cut = 0;
+        for n in 1.. {
+            let dir = tempfile::tempdir().unwrap();
+            let files = Arc::new(RefusingFiles::new(dir.path()));
+            let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
+            commit(&mut w, put("a", "1"));
+            if kind == "compaction" {
+                w.compact().unwrap();
+                commit(&mut w, put("b", "1"));
+            }
+            let before = store.snapshot().every_row();
+            files.refuse_in(n);
+            let got = if kind == "commit" {
+                w.apply(Change::from_batch(put("b", "2").delete(key("a")), &stamp())).map(|_| ())
+            } else {
+                w.compact().map(|_| ())
+            };
+            let Err(refused) = got else { break };
+            assert_eq!(refused.word, words::IO, "{kind} at write {n}");
+            assert_eq!(w.apply(Change::from_batch(put("c", "1"), &stamp())).unwrap_err().word, words::STOPPED);
+            drop((store, w));
+            let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+            let after = store.snapshot().every_row();
+            if after == before {
+                cut += 1;
+            } else {
+                assert_eq!(kind, "commit", "a compaction never changes the moment (write {n})");
+                assert_eq!((value(&store.snapshot(), "a"), value(&store.snapshot(), "b").as_deref()), (None, Some("2")));
+                landed += 1;
+            }
+        }
+        assert!(cut >= 1, "{kind}: some write cut it");
+        if kind == "commit" {
+            assert!(landed >= 1, "a commit refused after its flush is there after the open");
+        }
+    }
+}

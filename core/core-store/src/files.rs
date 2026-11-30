@@ -1,14 +1,16 @@
-//! What every engine on disk shares: the writer lock (ST-1), the format stamp (ST-4), whole-file
-//! writes, and the large bytes beside the rows. The journal and the LMDB engine differ only in
-//! where they keep the records and the image; these files are the same in both.
+//! What every engine on disk shares: the one boundary of the Store's files ([`StoreFiles`]), the
+//! writer lock (ST-1), the format stamp (ST-4), whole-file writes, and the large bytes beside the
+//! rows. The journal and the LMDB engine differ only in where they keep the records and the image;
+//! these files are the same in both.
 
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) const WRITER_LOCK_FILE: &str = "oneiron.writer.lock";
 pub(crate) const FORMAT_FILE: &str = "oneiron.format";
@@ -18,21 +20,159 @@ pub(crate) const BLOB_FOLDER: &str = "blobs";
 /// numbers with bit 62 set, so the sealed bytes of one can never be taken for another.
 const BLOB_PIECE_BIT: u64 = 1 << 63;
 
+/// The one boundary of the Store's files, handed in at open ([`crate::Store::open_on`]). Every
+/// byte the journal engine reads or writes, the format stamp, the writer lock and the large bytes
+/// go through it, one call per durable step. An `Err` from any call that writes stops the Store
+/// until it is opened again ([`words::STOPPED`]).
+///
+/// A name is a file of the store's folder, or `blobs/<name>` for a file of large bytes. The
+/// production value is [`FolderFiles`]; a proof wraps it to stop a commit or a compaction after
+/// any call, or to cut a write short (a torn write), with no build flag of this crate.
+pub trait StoreFiles: Send + Sync {
+    /// The whole file `name`, or `None` when it is not there.
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    /// True when the file `name` is there.
+    fn exists(&self, name: &str) -> io::Result<bool>;
+    /// The names of the files in the store's folder (`under` empty) or in its folder `under`.
+    fn list(&self, under: &str) -> io::Result<Vec<String>>;
+    /// Makes the store's folder and its folder `under` (when not empty), when missing.
+    fn make_folder(&self, under: &str) -> io::Result<()>;
+    /// Writes `bytes` as the whole of the file `name` (made, or emptied first) and flushes it.
+    fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
+    /// Appends `bytes` at the end of the file `name`. Not flushed: [`StoreFiles::flush`] is the
+    /// durable step.
+    fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()>;
+    /// Makes the data of the file `name` durable.
+    fn flush(&self, name: &str) -> io::Result<()>;
+    /// Cuts the file `name` back to `len` bytes, durably.
+    fn cut(&self, name: &str, len: u64) -> io::Result<()>;
+    /// Gives the file `from` the name `to`, in place of a file of that name.
+    fn rename(&self, from: &str, to: &str) -> io::Result<()>;
+    /// Removes the file `name`; a file that is not there is no error.
+    fn remove(&self, name: &str) -> io::Result<()>;
+    /// Makes the list of names of the store's folder (`under` empty) or of its folder `under` durable.
+    fn flush_folder(&self, under: &str) -> io::Result<()>;
+    /// Takes the one writer's lock of the store (ST-1): held as long as the value given lives.
+    /// Refused with [`words::WRITER_LOCKED`] while another open store holds it.
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
+    /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
+    fn folder(&self) -> Option<&Path>;
+}
+
+/// The Store's files in one folder of this machine.
+pub struct FolderFiles {
+    folder: PathBuf,
+    /// The files open for appending, by name. A rename moves the handle with the file, so an
+    /// append after a switch of journals lands in the file that now has the name.
+    appending: Mutex<BTreeMap<String, File>>,
+}
+
+impl FolderFiles {
+    pub fn new(folder: &Path) -> FolderFiles {
+        FolderFiles { folder: folder.to_path_buf(), appending: Mutex::new(BTreeMap::new()) }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    fn appending(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, File>> {
+        crate::engine::hold(&self.appending)
+    }
+
+    fn with_appending<T>(&self, name: &str, f: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+        let mut open = self.appending();
+        if !open.contains_key(name) {
+            let file = OpenOptions::new().append(true).open(self.path(name))?;
+            open.insert(name.to_string(), file);
+        }
+        f(open.get_mut(name).expect("opened above"))
+    }
+}
+
+impl StoreFiles for FolderFiles {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.path(name)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn exists(&self, name: &str) -> io::Result<bool> {
+        fs::exists(self.path(name))
+    }
+    fn list(&self, under: &str) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.path(under))? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                out.push(name.to_string());
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+    fn make_folder(&self, under: &str) -> io::Result<()> {
+        fs::create_dir_all(self.path(under))
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.appending().remove(name);
+        let mut f = File::create(self.path(name))?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.with_appending(name, |f| f.write_all(bytes))
+    }
+    fn flush(&self, name: &str) -> io::Result<()> {
+        self.with_appending(name, |f| f.sync_data())
+    }
+    fn cut(&self, name: &str, len: u64) -> io::Result<()> {
+        self.appending().remove(name);
+        let f = OpenOptions::new().write(true).open(self.path(name))?;
+        f.set_len(len)?;
+        f.sync_all()
+    }
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.path(from), self.path(to))?;
+        let mut open = self.appending();
+        open.remove(to);
+        if let Some(file) = open.remove(from) {
+            open.insert(to.to_string(), file);
+        }
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.appending().remove(name);
+        match fs::remove_file(self.path(name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+    fn flush_folder(&self, under: &str) -> io::Result<()> {
+        File::open(self.path(under))?.sync_all()
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        Ok(Box::new(WriterLock::take(&self.folder)?))
+    }
+    fn folder(&self) -> Option<&Path> {
+        Some(&self.folder)
+    }
+}
+
 pub(crate) fn io(what: &str, e: std::io::Error) -> Refusal {
     Refusal::new(words::IO, format!("could not {what}: {}", e.kind()))
 }
 
-pub(crate) fn sync_folder(folder: &Path) -> Result<(), Refusal> {
-    File::open(folder).and_then(|f| f.sync_all()).map_err(|e| io("flush the store's folder", e))
-}
-
 /// Writes a whole file under a temporary name, flushes it, and renames it into place.
-pub(crate) fn write_whole(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), Refusal> {
-    let tmp = folder.join(format!("{name}.tmp"));
-    let mut f = File::create(&tmp).map_err(|e| io("create a file", e))?;
-    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| io("write a file", e))?;
-    fs::rename(&tmp, folder.join(name)).map_err(|e| io("rename a file", e))?;
-    sync_folder(folder)
+pub(crate) fn write_whole(files: &dyn StoreFiles, under: &str, name: &str, bytes: &[u8]) -> Result<(), Refusal> {
+    let join = |n: &str| if under.is_empty() { n.to_string() } else { format!("{under}/{n}") };
+    let tmp = join(&format!("{name}.tmp"));
+    files.write_new(&tmp, bytes).map_err(|e| io("write a file", e))?;
+    files.rename(&tmp, &join(name)).map_err(|e| io("rename a file", e))?;
+    files.flush_folder(under).map_err(|e| io("flush the store's folder", e))
 }
 
 /// The OS lock on `oneiron.writer.lock`, held for the life of the open store (ST-1).
@@ -88,14 +228,11 @@ pub(crate) fn check_stamp_text(format_stamp: &str) -> Result<(), Refusal> {
 /// ST-4: the stamp on disk is exactly `engine_format` and this build's `format_stamp`, in both
 /// directions. A store with data and no stamp is refused, never stamped anew; an empty folder
 /// is stamped. Conversion, if ever, belongs to an import.
-pub(crate) fn check_format_stamp(folder: &Path, engine_format: &str, format_stamp: &str, has_data: bool) -> Result<(), Refusal> {
+pub(crate) fn check_format_stamp(files: &dyn StoreFiles, engine_format: &str, format_stamp: &str, has_data: bool) -> Result<(), Refusal> {
     check_stamp_text(format_stamp)?;
     let expected = format!("{engine_format}\nbuild {format_stamp}\n");
-    let stamp_path = folder.join(FORMAT_FILE);
-    let has_stamp = fs::exists(&stamp_path).map_err(|e| io("look for the format stamp", e))?;
-    match (has_stamp, has_data) {
-        (true, _) => {
-            let found = fs::read(&stamp_path).map_err(|e| io("read the format stamp", e))?;
+    match (files.read(FORMAT_FILE).map_err(|e| io("read the format stamp", e))?, has_data) {
+        (Some(found), _) => {
             if found != expected.as_bytes() {
                 return Err(Refusal::new(
                     words::FORMAT_MISMATCH,
@@ -108,8 +245,8 @@ pub(crate) fn check_format_stamp(folder: &Path, engine_format: &str, format_stam
             }
             Ok(())
         }
-        (false, true) => Err(Refusal::new(words::FORMAT_MISMATCH, "the store has data and no format stamp")),
-        (false, false) => write_whole(folder, FORMAT_FILE, expected.as_bytes()),
+        (None, true) => Err(Refusal::new(words::FORMAT_MISMATCH, "the store has data and no format stamp")),
+        (None, false) => write_whole(files, "", FORMAT_FILE, expected.as_bytes()),
     }
 }
 
@@ -133,35 +270,32 @@ pub(crate) fn blob_piece(hash: &BlobHash) -> u64 {
 /// Large bytes beside the rows: `blobs/<hex of the hash>`, one sealed file per BLAKE3 hash of the
 /// plain bytes, the same for every engine on disk.
 pub(crate) struct BlobFiles {
-    folder: PathBuf,
+    files: Arc<dyn StoreFiles>,
     key: Arc<FileKey>,
 }
 
 impl BlobFiles {
-    pub fn open(store_folder: &Path, key: Arc<FileKey>) -> Result<BlobFiles, Refusal> {
-        let folder = store_folder.join(BLOB_FOLDER);
-        fs::create_dir_all(&folder).map_err(|e| io("make the folder of large bytes", e))?;
-        Ok(BlobFiles { folder, key })
+    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>) -> Result<BlobFiles, Refusal> {
+        files.make_folder(BLOB_FOLDER).map_err(|e| io("make the folder of large bytes", e))?;
+        Ok(BlobFiles { files, key })
     }
 
-    fn path(&self, hash: &BlobHash) -> PathBuf {
-        self.folder.join(hash.to_hex())
+    fn name(hash: &BlobHash) -> String {
+        format!("{BLOB_FOLDER}/{}", hash.to_hex())
     }
 
     pub fn stage(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         let sealed = self.key.seal(blob_piece(hash), plain);
-        write_whole(&self.folder, &hash.to_hex(), &sealed)
+        write_whole(self.files.as_ref(), BLOB_FOLDER, &hash.to_hex(), &sealed)
     }
 
     pub fn has(&self, hash: &BlobHash) -> bool {
-        self.path(hash).is_file()
+        self.files.exists(&Self::name(hash)).unwrap_or(false)
     }
 
     pub fn read(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
-        let sealed = match fs::read(self.path(hash)) {
-            Ok(b) => b,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io("read large bytes", e)),
+        let Some(sealed) = self.files.read(&Self::name(hash)).map_err(|e| io("read large bytes", e))? else {
+            return Ok(None);
         };
         match self.key.open(blob_piece(hash), &sealed) {
             Some(plain) if BlobHash::of(&plain) == *hash => Ok(Some(plain)),
@@ -170,37 +304,22 @@ impl BlobFiles {
     }
 
     pub fn remove(&self, hash: &BlobHash) -> Result<(), Refusal> {
-        match fs::remove_file(self.path(hash)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(io("remove large bytes", e)),
-        }
+        self.files.remove(&Self::name(hash)).map_err(|e| io("remove large bytes", e))
     }
 
     /// The hashes of every blob file in the folder (temporary files are not listed).
     pub fn list(&self) -> Result<Vec<BlobHash>, Refusal> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(&self.folder).map_err(|e| io("list the large bytes", e))? {
-            let entry = entry.map_err(|e| io("list the large bytes", e))?;
-            if let Some(hash) = entry.file_name().to_str().and_then(unhex) {
-                out.push(hash);
-            }
-        }
-        out.sort();
-        Ok(out)
+        let names = self.files.list(BLOB_FOLDER).map_err(|e| io("list the large bytes", e))?;
+        Ok(names.iter().filter_map(|n| unhex(n)).collect())
     }
 
     pub fn sweep(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
-        let entries = fs::read_dir(&self.folder).map_err(|e| io("list the large bytes", e))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| io("list the large bytes", e))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let unused = name.ends_with(".tmp") || unhex(name).is_some_and(|h| !in_use(&h));
+        for name in self.files.list(BLOB_FOLDER).map_err(|e| io("list the large bytes", e))? {
+            let unused = name.ends_with(".tmp") || unhex(&name).is_some_and(|h| !in_use(&h));
             if unused {
-                fs::remove_file(entry.path()).map_err(|e| io("remove large bytes no row uses", e))?;
+                self.files.remove(&format!("{BLOB_FOLDER}/{name}")).map_err(|e| io("remove large bytes no row uses", e))?;
             }
         }
-        sync_folder(&self.folder)
+        self.files.flush_folder(BLOB_FOLDER).map_err(|e| io("flush the folder of large bytes", e))
     }
 }

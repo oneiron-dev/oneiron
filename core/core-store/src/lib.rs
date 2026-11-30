@@ -70,6 +70,7 @@ mod tests_third_pass;
 mod tests_fourth_pass;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
+pub use files::{FolderFiles, StoreFiles};
 pub use door::{Compacted, FeedPage, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,
