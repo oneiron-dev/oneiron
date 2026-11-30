@@ -359,12 +359,13 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
         return answer.to_vec();
     }
     let (mut b64, mut forms) = forms_of(value);
-    let unwrapped = strip_wrapped(answer, &b64);
+    let mut unwrapped = strip_wrapped(answer, &b64);
     let answer = unwrapped.as_deref().unwrap_or(answer);
-    let undecoded = strip_nested(answer);
+    let mut undecoded = strip_nested(answer);
     let answer = undecoded.as_deref().unwrap_or(answer);
     let (out, _) = strip_forms_before(answer, &forms, answer.len());
-    for f in forms.iter_mut().chain(b64.iter_mut()) {
+    // Every buffer made here that held a form of the value is wiped, the passes' copies too.
+    for f in forms.iter_mut().chain(b64.iter_mut()).chain(unwrapped.iter_mut()).chain(undecoded.iter_mut()) {
         wipe_vec(f);
     }
     strip_uncovered(out, value)
@@ -488,15 +489,25 @@ fn forms_of(value: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             }
         }
     }
-    b64.sort_by_key(|f| std::cmp::Reverse(f.len()));
-    b64.dedup();
+    longest_first_wiping_repeats(&mut b64);
     let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
     forms.extend(b64.iter().cloned());
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
     forms.push(percent_encoded(value, b"0123456789abcdef"));
-    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-    forms.dedup();
+    longest_first_wiping_repeats(&mut forms);
     (b64, forms)
+}
+
+/// Sorts forms longest first and drops a form equal to one before it, wiping the one it drops.
+fn longest_first_wiping_repeats(forms: &mut Vec<Vec<u8>>) {
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    forms.dedup_by(|later, earlier| {
+        let repeat = later == earlier;
+        if repeat {
+            wipe_vec(later);
+        }
+        repeat
+    });
 }
 
 /// Replaces each form that STARTS before `limit`, longest first; gives the bytes out and where it
