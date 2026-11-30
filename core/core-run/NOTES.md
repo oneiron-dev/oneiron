@@ -1,9 +1,9 @@
 # core-run: the builder's notes (notion 16, Run)
 
-Three numbers (core wave, fourth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
-other builds): `cargo check -p core-run` after a warm one-line edit 0.32 s (the workspace's check after such an edit
-1.76 s); `cargo test -p core-run` 2.73 s (build and run; the property of the owed outcome is about 1.2 s of it);
-6,719 lines of Rust (4,416 of code, 2,303 of tests; 74 tests). Under both budgets (10 s, 40,000 lines).
+Three numbers (core wave, fifth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
+other builds): `cargo check -p core-run` after a warm one-line edit 0.30 s (the workspace's check after such an edit
+1.72 s); `cargo test -p core-run` 2.74 s (build and run; the two properties of the owed outcome are about 1.5 s of it);
+7,145 lines of Rust (4,508 of code, 2,637 of tests; 79 tests). Under both budgets (10 s, 40,000 lines).
 
 Seven passes: the first two are the trial's (below, unchanged); the last five are the parts "Core wave", "Core wave,
 second run", "Core wave, third run", "Core wave, fourth run" and "Core wave, fifth run" at the end.
@@ -845,6 +845,7 @@ run-57 | CONTRACT-GAP | medium | The machine that records an outcome is the exec
 run-58 | CONTRACT-GAP | medium | "Work wanted once" is told by the kind's name (`run.tell_the_pack`), not by a field of the kind: a second kind wanted once needs a field on `WorkKind`, which is a new item of a stored form.
 run-59 | CONTRACT-GAP | light | A home that holds the work's row and not yet its index entry can deliver (no entry is deleted) and its let-go is a request to itself, settled when the entry arrives. An entry that arrives after the delivery is taken out by `let_outcome_go` (`LetGo::NotOwed`).
 run-60 | CONTRACT-GAP | light | The claim and the start of an owed try do not ask for the home: a machine that is not the home can run the pack's entry, and its commit is refused at `deliver_outcome`. The Gate drains `outcomes_owed` on the home only.
+run-62 | CONTRACT-GAP | medium | A home that is not named for the owed work (it does not hold the pack's body) cannot take it over (`run.not_named`), and no other machine may: the outcome stays owed until the home is named or the home moves.
 run-61 | FAULT | light | The property over two machines (`tests/owed_property.rs`) did not fail when `take_again_as` lost the home rule: the path needs many moves in one order. That door is held by the test `owed_work_is_taken_by_the_home_machine_and_by_no_other_...`.
 
 ### Meter places added
