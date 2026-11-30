@@ -1,5 +1,4 @@
-//! The core's own verb bodies, for the crate of the Gate above this one (`core-gate`): workspace-internal edges, not a second
-//! host or pack interface.
+//! Workspace-internal edges, not a second host or pack interface: the core's own verb bodies, for `core-gate` above this crate.
 //!
 //! Notion 19, **Gate**, cut in three crates (`core-gate-read`, `core-gate-bodies`, `core-gate`). This one holds the core's own
 //! verbs, declared like a pack's ([`core_body`]): each is a declaration and a body that is handed a view and values and answers
