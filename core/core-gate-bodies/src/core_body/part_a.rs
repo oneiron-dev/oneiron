@@ -44,8 +44,7 @@ use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::{ActContext, EffectDecl, VerbDecl};
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Place, Window};
-use core_scope::{ScopeValue, Sight};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, KindDecl};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -201,21 +200,6 @@ pub(crate) fn inside_act_place(cx: &ActContext, row_place: &Place) -> Result<(),
     }
 }
 
-/// What the reader may see, for Memory's scoped reads: the scope the act's context carries, which
-/// the Gate fills from proved facts (card T13). So a proved Owner opens a sealed row through
-/// `memory.search`, and a reader whose sight ends below a row's level does not.
-// TRIAL[join-T13]: the Gate's `Judged::context` still hands a scope with no sight (its TRIAL[seam-T13]); for such a context the trial's stand-in stays (the act's place, every moment, up to the restricted level, the rest left to the narrowed view). Once the context carries the caller's scope, this function is `cx.scope.clone()` and the stand-in arm goes.
-pub(crate) fn reader_scope(cx: &ActContext) -> ScopeValue {
-    if !cx.scope.sights.is_empty() {
-        return cx.scope.clone();
-    }
-    ScopeValue {
-        reader: cx.actor.id,
-        at: cx.at,
-        sights: vec![Sight { place: cx.place, window: Window::ALWAYS, floor: core_rows::scope::level::RESTRICTED }],
-    }
-}
-
 /// The declaration of a kind of row in force in this vault.
 pub(crate) fn kind_decl<'f>(facts: &CoreFacts<'f>, kind: &Name) -> Result<&'f KindDecl, Refusal> {
     facts
@@ -308,7 +292,8 @@ pub(crate) mod testing {
         pub(crate) machine: Id,
         pub(crate) copy: Id,
         pub(crate) signer: Option<core_secret::PublicKey>,
-        /// The reader's scope the next contexts carry; none: a scope with no sight, as the Gate hands today.
+        /// The reader's scope the next contexts carry. None: the sight of a caller whose standing covers the place of
+        /// the call (all of that place, always, up to the restricted level), as the Gate makes it from proved facts.
         pub(crate) scope: Option<core_rows::scope::ScopeValue>,
         n: u64,
     }
@@ -373,7 +358,11 @@ pub(crate) mod testing {
                 settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
                 at: Moment(self.n),
                 act: id(&format!("act {}", self.n)),
-                scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue::nothing(actor.id, Moment(self.n))),
+                scope: self.scope.clone().unwrap_or_else(|| core_rows::scope::ScopeValue {
+                    reader: actor.id,
+                    at: Moment(self.n),
+                    sights: vec![core_rows::scope::Sight { place, window: core_rows::scope::Window::ALWAYS, floor: core_rows::scope::level::RESTRICTED }],
+                }),
             };
             (frame.encode(), cx)
         }
