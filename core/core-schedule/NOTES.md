@@ -1,5 +1,21 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
+Figures (core wave, `tools/crate_seconds.sh core-schedule`): check after a one-line edit CHECK_S s; tests TEST_S s;
+RUST_LINES lines of Rust (CODE_LINES without the tests).
+
+## Core wave, builder b15-schedule-1 (Tue 1 Dec 2026)
+
+Points, one per line (`id | kind | weight | one line`):
+
+- T5 | TYPE-GAP | medium | A job's arming now yields a `core_rows::scope::Location`: `Arming::location_of` gives `Location::Vault` for a job declared at the vault and `Location::At(arming.place)` for one declared at its subject; the due row keeps it through every move, and `DueItem::location` hands it to the Gate (CHOICE[T5]). The Store still wants a `Place` on every row, so a vault-level row is kept at the Gate's place of the vault's own rows (TRIAL[seam-T5]).
+- join-T5 | CROSS-NOTION | medium | `DueItem::place` is kept for Run and the Gate's tick, which read it today; they move to `DueItem::location` (TRIAL[join-T5]).
+- T17 | CONTRACT-GAP | heavy | `first_due_rows(jobs, in_force, arming, home_machine)`: values in, a part of the install's one batch out. Every job the core arms by itself gets its row and index entry, due at its first occurrence (at the install's moment for an interval with no first moment), armed by the core (no armer), each row expected absent. The row copies the declaration's `power` and `paid`, and `DueItem` carries them, so the Gate judges a firing under the pack's own Grant without reading the declaration. Property: `install::t17_a_packs_declared_jobs_are_due_at_the_first_tick_after_install_with_no_grant_by_hand`. The other half (the install commit calls it; the first tick runs the job) is the Gate's, tested by gate G1.
+- schedule-8 | TABLE-GAP | light | Resolved: `due` reads the due index as a range up to the moment handed in (`View::scan_range`), not the whole index.
+- seam-civil | TYPE-GAP | medium | The civil-time piece is copied (`civil.rs`: `CivilDate`, `Weekday`, `ZoneRules`, from `crates/oneiron-schedule-contract/src/civil.rs`), its one change the derive of an outside crate the workspace does not have. `core_decls::schedule::Trigger` has no wall-time shape, so `WallTime` stands in (TRIAL[seam-civil]) with the old trigger's civil arithmetic and its vectors in milliseconds; a due row cannot hold one until the seam adds `Trigger::Civil`. Zone rules are handed in; no clock and no zone table here.
+- seam-T16 | SILENT | light | The due row's body is still positional (`Draft::of`, `Row::read`: three writes, one read, all behind `DueRow::from_row` and `write`). Adding `location`, `power` and `paid` changed its form; no vault of this workspace holds a due row yet. A field added later wants the stored form (`Draft::in_form`) first, so `#[serde(default)]` can hold.
+- gate-jb-8 | CROSS-NOTION | light | The ignored walk test `item_8_a_job_wanted_once_follows_the_home_machine` (a due row that stays started when a receipt travels) is the Gate's: receipt ids and their travel, not the Schedule's moves. Still ignored after this change.
+- SC1, SC5, SC8, SC11 | CROSS-NOTION | light | Properties of the formal pass held by the Gate's tick and Run (rotation among sources, bounded drains, a trigger satisfied by a queued Run, a paused host); the Schedule gives `due` in due order and one `work_key` per occurrence.
+
 Builder: Claude Opus 5.5, wave 1, Sun 29 Nov 2026. Copy: `build/w1/schedule/core`. Read: DESIGN.md 3.14, 4.2 item 4,
 4.3 item 7, part 5 (restore row); step 2 parts 3.9, 3.11, 4.3 to 4.5, 5.1 row 14; step 3 1.12, 1.13 (the copy brought
 back), 1.14; ARCH-0086 1.1 to 1.4; LIFT-MAP section 8.
@@ -61,9 +77,8 @@ back), 1.14; ARCH-0086 1.1 to 1.4; LIFT-MAP section 8.
 - **schedule-7** `core_setting::Value` has no trigger type. Built: a cadence value is `Map {every_ms, first_at_ms?}` or
   `Map {at_ms}` (`Trigger::from_value`, `to_value`); a lapse window is `Int` milliseconds. The Setting builder must declare
   cadence keys of this form.
-- **schedule-8** "A scan by time is a prefix scan": the index key starts with the due time, so its key order is due
-  order, but `View` has only `scan(table, prefix)`. "Due at now" is no prefix; the scan reads the whole index and stops in
-  memory at the first later entry.
+- **schedule-8** (resolved in the core wave) "A scan by time is a prefix scan": the index key starts with the due
+  time, so its key order is due order; `due` now reads it with `View::scan_range` up to the moment handed in.
 - **schedule-9** The design gives a due row no place; the Store's form puts one on every row, and the firing needs one
   (trial point 3). Built: `Arming.place`, kept on re-arm, given back in each `DueItem`.
 - **schedule-10** Two tables retry a failed firing: Schedule's back-off (SC-9) and Run's "next try" (RN-5). Built: a
@@ -122,8 +137,8 @@ join" would be where such a list goes; not built, since the design adds no excep
 
 ## Left to build
 
-- Wall-clock triggers (`Civil`: an hour and minute in a zone, on some days): ARCH-0086 has them; they need a zone table
-  handed in as a value (`civil.rs` and `ZoneRules` lift as they are). The task's three shapes do not include them.
+- Wall-clock triggers (`Civil`: an hour and minute in a zone, on some days): `civil.rs` is copied and `WallTime` holds
+  the arithmetic; a due row holds one once `core_decls::schedule::Trigger` has the shape (seam-civil).
 - The declarations of the verbs `vault.schedules.list/arm/disarm/run`: the form of a verb's declaration is Pack's.
 - Removing the rows about an erased subject, or armed by an erased person (the engine's `erase_schedule_subject`,
   `erase_schedule_actor`): seam 8 does not name due rows; nothing needs it yet.
@@ -142,7 +157,7 @@ join" would be where such a list goes; not built, since the design adds no excep
 
 ## For the lead
 
-- Store: `View` needs a bounded scan (`scan_from(table, start, limit)`) for "what is due" and the wake time (schedule-8).
+- Store: `View::scan_range` serves "what is due" (schedule-8, resolved); `next_wake` still scans the index from its start.
 - Setting: declare cadence keys of the form of `Trigger::from_value` and lapse windows as `Int` ms (schedule-7); a key's
   hook as data names the jobs, and the Gate calls `arm_again_from_changed_key` with the new value in the commit.
 - Gate: hand `ThisCopy` (this copy's storage id and Replica's "joined") and `Arming.place`; call `arm_jobs_in_force` in the
