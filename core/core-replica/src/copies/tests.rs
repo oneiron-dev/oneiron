@@ -341,7 +341,13 @@ fn a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refus
     assert_eq!(restore_over_live(&store.snapshot(), &image, &key, &unknown).unwrap_err().word, core_schedule::words::ZONE_NOT_KNOWN);
     assert_eq!(store.snapshot().seq(), seq, "nothing was written");
     let known = RestoreFacts { zones: &zones, ..unknown };
-    restore_over_live(&store.snapshot(), &image, &key, &known).expect("with its zone the restore lands");
+    let restored = restore_over_live(&store.snapshot(), &image, &key, &known).expect("with its zone the restore lands");
+    let here = core_schedule::ThisCopy { id: id("live"), joined: true };
+    assert_eq!(core_schedule::due(&store.snapshot(), later, &here).len(), 1, "before the restore the morning job is overdue");
+    apply(&mut wh, restored.batch());
+    let thursday_0900 = Moment(SUNDAY_0900_JST + 4 * core_decls::schedule::DAY_MS);
+    assert!(core_schedule::due(&store.snapshot(), later, &here).is_empty(), "rebased past the restore's moment");
+    assert_eq!(core_schedule::due(&store.snapshot(), thursday_0900, &here).len(), 1, "due again at the next 09:00 in its zone");
 }
 
 #[test]
