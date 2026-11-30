@@ -32,6 +32,8 @@ pub mod rows;
 mod tests;
 #[cfg(test)]
 mod compare_tests;
+#[cfg(test)]
+mod legal_tests;
 
 pub use archive::{
     Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, TakeOut, VaultArchive, approve_retained,
@@ -50,7 +52,7 @@ pub use join::{
     CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word,
     join_through_joined_machine, may_run, may_vouch, record_own_enrolment,
 };
-pub use legal::{LegalOrder, SealedCopyForLegalOrder, make_sealed_copy};
+pub use legal::{LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy};
 pub use life::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, HOME_LIFE, HomeMove,
     HomeState, INVARIANTS,

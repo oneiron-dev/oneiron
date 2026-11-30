@@ -602,6 +602,14 @@ impl SealForMachine for SealFor<'_> {
             .ok_or_else(|| core_base::register::Refusal::new(Name::new("test.no_key_for"), "no key to receive for that machine"))
     }
 }
+/// A stand-in of Secret's seal for the Owner's receiving key (the key here is the Owner's alone).
+// TRIAL[join-secret-seal]: as `SealFor`.
+pub(super) struct SealForTheOwner<'a>(pub(super) &'a FileKey);
+impl SealForOwner for SealForTheOwner<'_> {
+    fn seal_for_owner(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, core_base::register::Refusal> {
+        Ok(self.0.seal_for(core_secret::SealPurpose::Image, binding, plain))
+    }
+}
 struct OpenHere<'a>(&'a FileKey);
 impl OpenSealedHere for OpenHere<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
@@ -855,11 +863,12 @@ fn a_sealed_copy_for_a_legal_order_holds_exactly_what_the_order_covers() {
     put(&mut wh, Draft::of(RowKey::new(NOTE, b"elsewhere".to_vec()), NOTE, other_place, &"held".to_string()));
     put(&mut wh, Draft::of(RowKey::new(NOTE, b"elsewhere2".to_vec()), NOTE, other_place, &"held too".to_string()));
     let order = LegalOrder { order: id("order 1"), rows: [RowKey::new(NOTE, b"a".to_vec())].into_iter().collect(), places: vec![other_place] };
-    let (copy, batch) = make_sealed_copy(&s.store.snapshot(), &order, &FileKey::generate(), Moment(8)).expect("made");
+    let owner = FileKey::generate();
+    let (copy, batch) = make_sealed_copy(&s.store.snapshot(), &order, &SealForTheOwner(&owner), Moment(8)).expect("made");
     assert_eq!(copy.rows(), 3, "one row by key and the two rows of the ordered place");
     assert!(batch.wants.iter().all(|w| matches!(w, Want::Put(d) if d.key.table == TABLE_LEGAL_COPY)), "only the record, never the content");
     let nothing = LegalOrder { order: id("order 2"), rows: BTreeSet::new(), places: vec![Place::whole_world(id("no such world"))] };
-    assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &FileKey::generate(), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
+    assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &SealForTheOwner(&owner), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
 }
 
 #[test]
