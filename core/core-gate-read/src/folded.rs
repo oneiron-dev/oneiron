@@ -54,6 +54,8 @@ pub struct Folded {
     /// Replica's part: the copies that joined on the owner's word (Replica keeps the rule of
     /// `replica.no_other_machine_left`; the fixed fields have no place for it).
     pub copies: core_replica::copies::CopiesPart,
+    /// Scope's part: every room and every private thread, each folded from its signed lines.
+    pub scope: core_scope::acts::Rosters,
     /// The values judgements keep asking for, made once per folded state.
     pub(crate) values: Values,
 }
@@ -184,6 +186,7 @@ impl Folded {
             rooted: false,
             store_seq: 0,
             copies: Default::default(),
+            scope: Default::default(),
             values: Values::empty(),
         }
     }

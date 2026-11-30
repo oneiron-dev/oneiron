@@ -108,13 +108,17 @@ pub(crate) enum KindOwner {
     Setting,
     Secret,
     Replica,
+    Scope,
 }
+
+/// Scope's fold rule (the seam's `FoldRule`): its four signed kinds and their fold.
+static SCOPE_RULE: core_scope::acts::RosterActs = core_scope::acts::RosterActs;
 
 /// The table of kinds of signed act to their notion, made once from each notion's `ACT_KINDS`.
 pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
     static TABLE: OnceLock<BTreeMap<Name, KindOwner>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let lists: [(&[Name], KindOwner); 7] = [
+        let lists: [(&[Name], KindOwner); 8] = [
             (core_vault::ACT_KINDS, KindOwner::Vault),
             (core_people::ACT_KINDS, KindOwner::People),
             (core_grant::ACT_KINDS, KindOwner::Grant),
@@ -122,6 +126,7 @@ pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
             (core_setting::ACT_KINDS, KindOwner::Setting),
             (core_secret::acts::ACT_KINDS, KindOwner::Secret),
             (core_replica::copies::ACT_KINDS, KindOwner::Replica),
+            (SCOPE_RULE.kinds(), KindOwner::Scope),
         ];
         let mut table = BTreeMap::new();
         for (kinds, owner) in lists {
@@ -281,7 +286,8 @@ pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal>
 // CHOICE[C25]: the Gate checks in the commit of every change of keys, owners or recovery that a way to own remains.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
 pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
-    let changed = before.people != after.people || before.values.owners != after.values.owners;
+    // Vault's part too: a hand-over of the root or the end of "the account alone vouches" changes the ways to own.
+    let changed = before.people != after.people || before.values.owners != after.values.owners || before.vault != after.vault;
     if !changed {
         return Ok(());
     }
@@ -583,6 +589,7 @@ fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
+        Some(KindOwner::Scope) => fold_scope(next, cx, act, parts),
         None => Err(Refusal::new(KIND_NOT_OWNED, format!("no notion keeps the rule of {}", act.body.kind))),
     }
 }
@@ -655,6 +662,11 @@ fn signer_proves_for_grant(f: &Folded, act: &SignedAct) -> core_grant::fold::Sig
             let by = if p.by == core_people::ProvedBy::FirstOwnerSignIn { ProvedBy::MachineWord } else { ProvedBy::OwnKey };
             SignerProves::Person { actor: p.person, by }
         }
+        // Why nobody, in Grant's words: our host's key once the vault holds an owner key; any other key.
+        None if f.rooting() == (core_people::Rooting::Hosted { host: act.body.signer }) && f.people.owner_key_required() => SignerProves::Nobody(Refusal::new(
+            core_grant::words::OWNER_KEY_REQUIRED,
+            "the vault holds an owner key: our host's word no longer counts for owning",
+        )),
         None => SignerProves::Nobody(Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")),
     }
 }
@@ -715,6 +727,7 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         f.setting = Default::default();
         f.secret = Default::default();
         f.copies = Default::default();
+        f.scope = Default::default();
         f.hold_machine_ends_again();
     }
     Ok(())
@@ -937,6 +950,58 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Scope's four signed kinds: a room made, a line of its member list, a private thread started, a
+/// line of its audience. People, Grant and Setting sit above Scope, so the Gate hands what it
+/// proved of the mover at this act as values: whom the signer proves (People's one answer), their
+/// standing in the vault (Grant's), and the counted acts of Scope the act was written after.
+// TRIAL[join-scope-fold]: three values are not yet as the act knew them: the Owner's standing is read from Grant's part as folded so far; `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place); `erased` is never handed, since People's part does not say which act erased a person. Scope gives no rows from `Rosters`, so the fold writes no roster row: the body's rows stay the view.
+fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+    use core_scope::acts::Mover;
+    use core_scope::{ActorKind, VaultStanding};
+    let nobody = || Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault");
+    let (parts, person) = (parts.ok_or_else(nobody)?, signer_person(f, act).ok_or_else(nobody)?);
+    let kind = match f.people.kind(&person) {
+        Some(core_people::PersonKind::Agent) => ActorKind::Agent,
+        _ => ActorKind::Human,
+    };
+    let at = act_at(f, act.id(), act);
+    let admin = || {
+        f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
+            g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at)
+        })
+    };
+    let standing = if core_grant::is_owner(person, &f.grant, &f.people) {
+        VaultStanding::Owner
+    } else if admin() {
+        VaultStanding::Admin
+    } else {
+        VaultStanding::Other
+    };
+    // The counted acts of Scope nearest before this act: the walk goes from its parents through
+    // the acts of every other notion, and through Scope's acts that counted for nothing.
+    let (mut todo, mut seen, mut before) = (act.body.parents.clone(), BTreeSet::new(), Vec::new());
+    while let Some(a) = todo.pop() {
+        if !seen.insert(a) {
+            continue;
+        }
+        if f.scope.counted(&a.0) {
+            before.push(a.0);
+        } else if let Some(parents) = f.values.ancestry.parents(&a) {
+            todo.extend_from_slice(parents);
+        }
+    }
+    let slot = core_setting::SlotId { key: core_scope::room::SETTING_AGENT_JOINS_BY_ITSELF, place: core_setting::SettingPlace::Vault };
+    let agent_joins_by_itself = matches!(
+        f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Unreadable),
+        Some((core_setting::SlotRead::Value(core_decls::setting::Value::Bool(true)), _))
+    );
+    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None };
+    let mut scope = f.scope.clone();
+    SCOPE_RULE.fold_act(&mut scope, &parts, &mover)?;
+    f.scope = scope;
+    Ok(())
+}
+
 fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
     let owner_keys: BTreeSet<PublicKey> = f.values.owners.iter().flat_map(|o| f.people.owner_keys_of(o)).collect();
     let mut copies = f.copies.clone();
@@ -1022,12 +1087,10 @@ fn people_rows(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
 /// in: it is made again when either changes (Project's notes, TRIAL[project-13]). A project whose
 /// refresh refuses keeps its row.
 fn project_rows(view: &dyn View, after: &Folded) -> Batch {
-    let handed = core_project::Handed {
-        people: &after.people,
-        owners: after.values.owners.iter().copied().collect(),
-        rooted: after.rooted,
-        through_parent: BTreeMap::new(),
-    };
+    // Project's judgement of the root project's first seal reads People's first admission (the
+    // act by which the rooting admitted the first person, and the key that signed it).
+    let handed = core_project::Handed::new(&after.people, after.values.owners.iter().copied(), after.rooted)
+        .with_rooting(after.rooting(), after.people.first_admission());
     let mut projects: BTreeSet<core_project::ProjectId> = core_project::read::links(view).into_keys().collect();
     projects.extend(core_project::read::root_project(view));
     let mut batch = Batch::new();
@@ -1294,6 +1357,8 @@ mod tests {
         assert_eq!(x.setting, y.setting);
         assert_eq!(x.secret, y.secret);
         assert_eq!(x.copies, y.copies);
+        assert_eq!(x.scope, y.scope);
+        assert_eq!(x.values.ends, y.values.ends, "the proved ends held");
         assert_eq!(x.rooted, y.rooted);
         assert_eq!(x.order(), y.order());
         assert_eq!(x.owners(), y.owners());
@@ -1306,7 +1371,7 @@ mod tests {
 
     #[test]
     fn the_table_of_kind_owners_holds_every_kind_of_every_notion_once() {
-        let lists: [(&[Name], KindOwner); 7] = [
+        let lists: [(&[Name], KindOwner); 8] = [
             (core_vault::ACT_KINDS, KindOwner::Vault),
             (core_people::ACT_KINDS, KindOwner::People),
             (core_grant::ACT_KINDS, KindOwner::Grant),
@@ -1314,6 +1379,7 @@ mod tests {
             (core_setting::ACT_KINDS, KindOwner::Setting),
             (core_secret::acts::ACT_KINDS, KindOwner::Secret),
             (core_replica::copies::ACT_KINDS, KindOwner::Replica),
+            (SCOPE_RULE.kinds(), KindOwner::Scope),
         ];
         let mut count = 0;
         for (kinds, owner) in lists {
@@ -1324,6 +1390,32 @@ mod tests {
         }
         assert_eq!(kind_owners().len(), count, "no kind is named by two notions");
         assert_eq!(kind_owners().get(&core_pack::ACT_INSTALL), None, "Pack's install act has no rule yet");
+    }
+
+    /// Scope's four signed kinds have an owner in the fold: a room its maker signs counts and is in
+    /// Scope's part (before, the act fell to "kind not owned"); a making signed by another person
+    /// than its maker counts for nothing, with Scope's own word.
+    #[test]
+    fn a_room_made_by_a_signed_act_is_folded_by_scopes_rule() {
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::{Actor, ActorKind};
+        let Second { mut m, mut a, k2, .. } = second();
+        let maker = Actor { who: first_person().0, kind: ActorKind::Human };
+        let made = RoomRoster::make_at(Place::whole_world(id("the room's world")), RoomRoles::shipped(), &maker, Moment(50)).expect("a room");
+        let (kind, payload) = made.as_act();
+        let act = a.s.next(&m, &a.owner, a.vault, kind, payload);
+        assert_eq!(m.take(&act), FoldOutcome::Counted);
+        assert_eq!(log::verdict(&m.view(), &act.id()), Some(Verdict::Counted));
+        assert!(m.folded.scope.rooms.contains_key(&made.roster.room()));
+        assert!(m.folded.scope.counted(&act.id().0));
+        let other = RoomRoster::make_at(Place::whole_world(id("another world")), RoomRoles::shipped(), &maker, Moment(51)).expect("a room");
+        let (kind, payload) = other.as_act();
+        let not_by_its_maker = a.s.next(&m, &k2, a.vault, kind, payload);
+        assert_eq!(m.take(&not_by_its_maker), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&m.view(), &not_by_its_maker.id()), Some(Verdict::CountsForNothing(core_scope::words::LOG_LINE_ALTERED)));
+        assert!(!m.folded.scope.rooms.contains_key(&other.roster.room()));
+        assert_same(&opened(&m), &m.folded);
     }
 
     #[test]
