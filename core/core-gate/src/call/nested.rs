@@ -1,4 +1,4 @@
-//! What a pack's body may ask of the core while it runs (`core_pack::CoreCalls`; DESIGN.md 4.3
+//! What a pack's body may ask of the core while it runs (`core_pack_api::CoreCalls`; DESIGN.md 4.3
 //! item 11; step 2, 4.4, the third of the six things below the tables).
 //!
 //! `call_verb` enters `run` again with `Origin::Nested { outer, chain }`: the inner act is judged
@@ -21,10 +21,10 @@ use super::run;
 use crate::effect::OutsideRequest;
 use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
 use crate::Gate;
-use core_grant::Holder;
-use core_pack::CoreCalls;
+use core_decls::grant::Holder;
+use core_pack_api::CoreCalls;
 use core_base::register::{Name, Refusal};
-use core_scope::Place;
+use core_rows::scope::Place;
 use std::cell::{Cell, RefCell};
 
 /// The most holders a call may carry on its way: the first caller, who it is for, and the packs

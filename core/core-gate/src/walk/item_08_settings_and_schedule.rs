@@ -6,7 +6,8 @@ use crate::Gate;
 use crate::core_body::part_a::schedule::DueShown;
 use crate::core_body::part_a::setting::{Nothing, SlotValue, ValueInForce};
 use crate::tick::TickBudget;
-use core_setting::{PlaceKind, SettingPlace};
+use core_decls::setting::PlaceKind;
+use core_setting::SettingPlace;
 
 fn list(gate: &mut Gate, name: &str) -> Vec<ValueInForce> {
     let me = owner(gate);
@@ -14,7 +15,7 @@ fn list(gate: &mut Gate, name: &str) -> Vec<ValueInForce> {
 }
 
 /// The slot of a key for the Owner of a vault of start A: the first place kind the key allows.
-fn slot_for(gate: &Gate, kinds: &[PlaceKind]) -> (SettingPlace, core_scope::Place) {
+fn slot_for(gate: &Gate, kinds: &[PlaceKind]) -> (SettingPlace, core_rows::scope::Place) {
     match kinds.first() {
         Some(PlaceKind::Machine) => (SettingPlace::Machine(gate.machine), vault_place()),
         Some(PlaceKind::Person) => (SettingPlace::Person(first_person(gate).0), vault_place()),
@@ -107,9 +108,9 @@ fn item_8_a_due_row_fires_once_on_one_machine_of_two() {
     // role, so its write waits for the Owner's answer on A.
     let me = owner(&a);
     let work = core_grant::fold::Give {
-        holder: core_grant::Holder::machine(m.0),
+        holder: core_decls::grant::Holder::machine(m.0),
         role: None,
-        powers: [core_grant::powers::WORK].into_iter().collect(),
+        powers: [core_decls::grant::powers::WORK].into_iter().collect(),
         reach: core_grant::Reach::At(home()),
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: Default::default(),
@@ -121,8 +122,8 @@ fn item_8_a_due_row_fires_once_on_one_machine_of_two() {
         kind: core_memory::shapes::KIND_RECORD,
         text: "seen by the machine".into(),
         fields: Default::default(),
-        source: core_memory::Source::ToolOutput,
-        level: core_scope::level::PRIVATE,
+        source: core_rows::memory::Source::ToolOutput,
+        level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: b"b writes for item 8".to_vec(),
     };

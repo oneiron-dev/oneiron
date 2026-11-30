@@ -12,10 +12,11 @@ use crate::tick::TickBudget;
 use crate::types::ReceiptEnd;
 use crate::{CallAnswer, Gate};
 use core_grant::fold::{Give, TakeBack};
-use core_grant::{GrantKind, Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::{GrantKind, Reach};
 use core_machine::MachineId;
 use core_base::register::Name;
-use core_store::{RowKey, View};
+use core_rows::store::{RowKey, View};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -34,12 +35,12 @@ fn give(m: MachineId, powers: &[Name]) -> Give {
 /// B's write of a tool's output (a machine writes as Memory's outside writer).
 fn b_writes(a: &mut Gate, b: &Gate, j: &Joiner, name: &str, origin: &str, t: crate::Times) -> CallAnswer {
     let mut r = record("from the machine", origin);
-    r.source = core_memory::Source::ToolOutput;
+    r.source = core_rows::memory::Source::ToolOutput;
     call_signed(a, &b.keystore, &j.key, name, "memory.put_record", &r, home(), t)
 }
 
 fn record_key(origin: &str) -> RowKey {
-    core_memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
+    core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
 }
 
 /// A (in folder `f`) with B paired and given `powers` at the home world.
@@ -54,7 +55,7 @@ fn a_and_b(f: &Folders, powers: &[Name]) -> (Gate, Gate, Joiner, MachineId) {
 }
 
 fn write_powers() -> Vec<Name> {
-    vec![core_grant::powers::WORK, core_grant::powers::READ]
+    vec![core_decls::grant::powers::WORK, core_decls::grant::powers::READ]
 }
 
 fn applied_of(gate: &Gate, verb: &str) -> usize {
@@ -111,7 +112,7 @@ fn ga_1_every_row_written_by_open_call_and_tick_is_stamped_with_a_receipt_of_its
 /// The input bytes of B's write `origin`, as `b_writes` frames them.
 fn a_input(origin: &str, a: &Gate) -> Vec<u8> {
     let mut r = record("from the machine", origin);
-    r.source = core_memory::Source::ToolOutput;
+    r.source = core_rows::memory::Source::ToolOutput;
     framed(a, "memory.put_record", &r, home())
 }
 
@@ -130,7 +131,7 @@ fn ga_2_a_grant_taken_back_between_the_answer_and_the_tick_refuses_the_resumed_a
     held(b_writes(&mut a, &b, &j, "b writes", "b1", at(3_100)));
     let asks = open_asks(&mut a, me, "asks", at(3_110));
     done(answer(&mut a, me, "yes", &asks[0], core_checkin::Reply::ApproveOnce, at(3_200)));
-    let grant = a.folded.grant.standing_of(&Holder::machine(m.0)).iter().find(|g| g.powers.contains(&core_grant::powers::WORK)).map(|g| g.id).expect("B's Grant of work (since the join B also holds the pairing's Grant to hold the vault)");
+    let grant = a.folded.grant.standing_of(&Holder::machine(m.0)).iter().find(|g| g.powers.contains(&core_decls::grant::powers::WORK)).map(|g| g.id).expect("B's Grant of work (since the join B also holds the pairing's Grant to hold the vault)");
     done(call(&mut a, me, "take back", "grant.take_back", &TakeBack { grant }, vault_place(), at(3_210)));
     let report = a.tick(at(3_300), TickBudget::default());
     assert!(a.store.snapshot().get(&record_key("b1")).is_none(), "nothing of the act: {:?}", report.refused);
@@ -282,7 +283,7 @@ fn ga_7_money_held_before_an_effect_is_settled_once_after_it() {
     done(call(&mut a, me, "lift", "pack.lift_hold", &test_pack::PAID, vault_place(), at(1_110)));
     let spec = LineSpec { payer: first_person(&a).0, unit: Unit::new(UnitClass::Credit, test_pack::UNIT), place: home(), issuer: Some(MachineId(a.machine)) };
     let line: LineId = done_as(call(&mut a, me, "line", "line.open", &spec, vault_place(), at(1_200)));
-    let input = core_pack::ActInput { payer: Some(line.0), amount: Some(5), args: encode(&"tea".to_string()), ..Default::default() }.encode();
+    let input = core_pack_api::ActInput { payer: Some(line.0), amount: Some(5), args: encode(&"tea".to_string()), ..Default::default() }.encode();
     let t = at(1_300);
     let r = req(&a, me, "buy", test_pack::BUY.as_str(), input, home(), t);
     done(a.call(r, t));

@@ -30,14 +30,16 @@ use crate::folded::{FoldContext, Folded};
 use crate::types::ReadState;
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::{Give, act_kinds as grant_kinds};
-use core_grant::{GrantId, Holder, HolderKind, Reach};
+use core_decls::grant::{Holder, HolderKind};
+use core_grant::{GrantId, Reach};
 use core_machine::MachineId;
 use core_people::acts as people_acts;
 use core_people::{PersonId, Power};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, ParentChain};
+use core_rows::scope::Moment;
+use core_scope::ParentChain;
 use core_secret::PublicKey;
-use core_store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
 use core_vault::life::RootState;
 use core_vault::log::{self, Arrival, Verdict};
 use core_vault::part::KIND_FIRST_ACT;
@@ -212,7 +214,7 @@ pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Re
 
 /// The acts of one commit, in the order given, each folded on the state the ones before it leave.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
+pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     let mut folded = read.folded.clone();
@@ -229,7 +231,7 @@ pub(crate) fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldS
 /// `read.snapshot`, in the markers' order, chained. `tick` clears each of those markers in the
 /// commit that applies the steps. A marker whose act is no longer held gives `Known`.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
+pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     let mut folded = read.folded.clone();
@@ -276,7 +278,7 @@ pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal>
 // TRIAL[gate-g4-3]: "one way to open the vault remains" is Secret's half (the wraps of the data key) and is not built (TRIAL[people-14]); only People's half runs, with Grant's Owners.
 // CHOICE[C25]: the Gate checks in the commit of every change of keys, owners or recovery that a way to own remains.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
+pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
     let changed = before.people != after.people || before.values.owners != after.values.owners;
     if !changed {
         return Ok(());
@@ -555,9 +557,9 @@ fn fold_people(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<
     h.person_is_last_owner =
         *k == KIND_PERSON_PUT_OUT && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &f.grant, &f.people));
     let power = if *k == KIND_PERSON_ADMITTED || *k == KIND_KEY_ENROLLED || *k == KIND_INVITEE_ACCEPTED {
-        Some(core_grant::powers::INVITE)
+        Some(core_decls::grant::powers::INVITE)
     } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
-        Some(core_grant::powers::REMOVE)
+        Some(core_decls::grant::powers::REMOVE)
     } else {
         None
     };
@@ -703,7 +705,7 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 
 /// The place of the vault's own rows: the place of the log (TRIAL[vault-7], TRIAL[grant-2]).
 // TRIAL[gate-g4-10]: Scope has no place for the whole vault; Grant's and Machine's views are written at the log's place, which the lead should name once for every notion.
-fn vault_place() -> core_scope::Place {
+fn vault_place() -> core_rows::scope::Place {
     log::log_place()
 }
 
@@ -754,7 +756,7 @@ fn people_rows(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
     persons.extend(after.people.everyone_in());
     let mut batch = Batch::new();
     for p in persons {
-        let key = RowKey::by_id(core_memory::TABLE_ENTITY, p.0);
+        let key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, p.0);
         let (Some(found), Some(mut row), Some(want)) =
             (view.get(&key), core_people::person::read_person(view, &p), after.people.standing(&p))
         else {
@@ -801,18 +803,21 @@ mod tests {
     use crate::types::Times;
     use crate::verbs::VerbTable;
     use core_grant::fold::{FirstGrants, TakeBack, payload as grant_payload};
-    use core_grant::{GrantKind, powers};
+    use core_decls::grant::powers;
+    use core_grant::GrantKind;
     use core_machine::MachineClass;
-    use core_pack::{Declaration, Tables, Version, put_together};
+    use core_pack_api::{Declaration, Version};
+    use core_pack::{Tables, put_together};
     use core_people::PersonKind;
     use core_people::acts::{
         Admitted, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KeyClass, KeyEnrolment,
         KeyRemoval, PURPOSE_KEY_POSSESSION, PutOut, PutOutHow, possession_message,
     };
     use core_replica::CopyState;
-    use core_scope::Place;
+    use core_rows::scope::Place;
     use core_secret::{KeyHandle, Keystore};
-    use core_store::{Change, Marker, Op, Store, WriteHandle};
+    use core_rows::store::{Change, Marker, Op};
+    use core_store::{Store, WriteHandle};
     use core_vault::{ActBody, RootedBy, VaultId, vault_id_of};
     use serde::Serialize;
     use std::sync::Arc;

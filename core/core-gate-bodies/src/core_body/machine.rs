@@ -11,15 +11,17 @@
 use super::{act, args, draft, effects, needs_root, output, read, this_machine, write, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
-use core_grant::{Reach, powers as grant_powers};
+use core_decls::grant::powers as grant_powers;
+use core_grant::Reach;
 use core_machine::acts::{AgentNamed, HomePick, KIND_AGENT_NAMED, KIND_HOME_PICKED, KIND_PROFILE, ProfileAnswer, RemovalReason};
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, TemporaryUse};
 use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
-use core_pack::{ActContext, Undo};
+use core_pack_api::{ActContext, Undo};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
-use core_setting::{Loss, SettingActPayload, SettingPlace, SlotId, SlotWrite};
-use core_store::{Batch, View};
+use core_decls::setting::Loss;
+use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
+use core_rows::store::{Batch, View};
 use core_vault::checkpoint::{PairingPin, QuorumPolicy};
 use serde::{Deserialize, Serialize};
 
@@ -230,7 +232,7 @@ fn read_machines(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &Core
 mod tests {
     use super::super::testing::*;
     use super::*;
-    use core_grant::Holder;
+    use core_decls::grant::Holder;
     use core_machine::{MachineRecord, MachineStanding, Residence};
 
     /// Machine's dial and Replica's are one table read by both halves (Machine's notes, second
@@ -271,7 +273,7 @@ mod tests {
             &core_grant::act_kinds::GIVE,
             &payload,
             id("give"),
-            core_scope::Moment(5),
+            core_rows::scope::Moment(5),
             &bed.folded.people,
             &core_grant::default_role_table(),
             &core_scope::ParentChain::alone(super::super::vault_place()),

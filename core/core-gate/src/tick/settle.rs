@@ -9,10 +9,10 @@ use core_line::{HoldId, HoldStage};
 use core_machine::MachineId;
 use core_base::register::Refusal;
 use core_run::{ClosedAs, EndHow};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::custody::{EndReason, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP};
 use core_secret::{CustodyRecord, KeyHandle, LendRecord};
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_vault::{ActBody, SignedAct};
 
 /// Line: a hold still held whose try ended done (its effect is confirmed) is settled at `tick`

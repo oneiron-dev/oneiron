@@ -2,9 +2,9 @@
 //! verbs (`walknote.write`, a write; `walknote.count`, a read), and a compiled body. Item 10
 //! installs it; item 9 exports the rows it leaves behind.
 
-use core_pack::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 
 pub(super) const PACK: Name = Name::new("walknote");
 pub(super) const NOTE: Name = Name::new("walknote.note");
@@ -81,8 +81,8 @@ pub(super) fn paid_declaration() -> Declaration {
     d.kinds = vec![KindDecl::new(ORDER, ORDER, Shape::Table)];
     d.effects = vec![EffectDecl { name: ORDERS, guarded: false }];
     let mut buy = VerbDecl::write(BUY, Name::new("walkpaid.what"), Name::new("walkpaid.done"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[ORDERS]);
-    buy.losses = vec![core_setting::Loss::MoneyLeaving];
-    buy.money = Some(core_pack::MoneyOut { quote: core_pack::Quote::Input { unit: UNIT }, payer: core_pack::PayerLine::Input });
+    buy.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    buy.money = Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: UNIT }, payer: core_pack_api::PayerLine::Input });
     d.verbs = vec![buy];
     d
 }
@@ -121,7 +121,7 @@ pub(super) fn send_declaration() -> Declaration {
     let mut d = Declaration::new(SENDER, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SENT, guarded: false }];
-    d.ports_offered = vec![core_pack::PortDecl { name: WIRE, input: Name::new("walksend.text"), output: Name::new("walksend.answer") }];
+    d.ports_offered = vec![core_pack_api::PortDecl { name: WIRE, input: Name::new("walksend.text"), output: Name::new("walksend.answer") }];
     d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT])];
     d
 }
@@ -198,6 +198,6 @@ pub(super) fn asking_declaration() -> Declaration {
     let mut d = Declaration::new(ASKER, Version::new(1, 0, 0));
     d.body = BodyForm::None;
     d.kinds = vec![KindDecl::new(Name::new("walkgrant.seen"), Name::new("walkgrant.seen"), Shape::Table)];
-    d.grant_asked.powers.insert(core_grant::powers::READ);
+    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d
 }

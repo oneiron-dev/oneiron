@@ -22,8 +22,8 @@ use core_machine::MachineId;
 use core_memory::PresenceState as S;
 use core_base::register::{Name, Refusal};
 use core_schedule::DueItem;
-use core_scope::Moment;
-use core_store::{Marker, RowKey, View};
+use core_rows::scope::Moment;
+use core_rows::store::{Marker, RowKey, View};
 use std::collections::BTreeSet;
 
 /// Memory's sweep of the old carriers, as a job of the core (Memory sits below Schedule and
@@ -32,9 +32,9 @@ pub(crate) const JOB_ERASE_SWEEP: Name = Name::new("memory.erase_sweep");
 
 /// The writer of the core's own upkeep of an erase (Memory's `WriteContext`).
 // TRIAL[gate-g7-tick-5]: Memory's writer has the classes human, agent and outside, none for the core's own upkeep; the sweep and the confirmations are written by this machine as `Outside`, as the purge is.
-fn writer(gate: &Gate, times: Times) -> core_memory::WriteContext {
-    core_memory::WriteContext {
-        writer: core_memory::Writer { id: gate.machine, class: core_memory::WriterClass::Outside },
+fn writer(gate: &Gate, times: Times) -> core_rows::memory::WriteContext {
+    core_rows::memory::WriteContext {
+        writer: core_rows::memory::Writer { id: gate.machine, class: core_rows::memory::WriterClass::Outside },
         at: times.recording,
     }
 }
@@ -195,7 +195,7 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
         return Err(Refusal::new(core_memory::words::NO_SUCH_ERASE, "the erase is not purged yet; nothing is swept before the purge"));
     }
     let this = MachineId(gate.machine);
-    let mut batch = core_store::Batch::new();
+    let mut batch = core_rows::store::Batch::new();
     if stage == S::ErasedSweepOwed {
         crate::commit::compact_when_larger(gate, 0)?;
         batch = core_memory::sweep_done(&gate.store.snapshot(), &writer(gate, times), &asked)?;

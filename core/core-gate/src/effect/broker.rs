@@ -14,9 +14,10 @@ use crate::Gate;
 use core_base::register::Refusal;
 use core_scope::audience::Shown;
 use core_secret::CustodyRecord;
-use core_secret::broker::{AdmittedUse, OutsideRequest as BrokerRequest, PlacedRequest, RequestTable, UseAsk, admit_use, place};
+use core_decls::secret::RequestTable;
+use core_secret::broker::{AdmittedUse, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk, admit_use, place};
 use core_secret::custody::{CustodyReceipt, TABLE_CUSTODY};
-use core_store::{RowKey, View};
+use core_rows::store::{RowKey, View};
 
 /// What a send ended in, its answer stripped; and the broker's receipt of the use of a secret.
 pub(super) struct Sent {

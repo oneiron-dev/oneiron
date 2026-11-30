@@ -15,14 +15,15 @@ use crate::verbs::VerbBody;
 use core_checkin::{AskId, ModeRow, ModeRowId, ProofKind, Reply};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
-use core_memory::Source;
-use core_pack::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Undo, VerbDecl, Version};
+use core_rows::memory::Source;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Undo, VerbDecl, Version};
 use core_people::acts::KeyClass;
 use core_people::invitation::InvitationId;
 use core_people::{PersonId, PersonKind, Presented};
-use core_schedule::{DueItem, DueKey, DueRow, JobDecl, When};
+use core_decls::schedule::{JobDecl, When};
+use core_schedule::{DueItem, DueKey, DueRow};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
-use core_store::{Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Draft, Expected, KindDecl, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -112,7 +113,7 @@ fn trial_pack() -> Declaration {
     let mut d = Declaration::new(TRIAL, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(TRIAL_RAN, TRIAL_RAN, Shape::Table)];
-    d.effects = vec![core_pack::EffectDecl { name: Name::new("trial.count"), guarded: false }];
+    d.effects = vec![core_pack_api::EffectDecl { name: Name::new("trial.count"), guarded: false }];
     d.verbs = vec![VerbDecl::write(
         TRIAL_SWEEP,
         Name::new("trial.nothing"),
@@ -129,7 +130,7 @@ fn trial_pack() -> Declaration {
         Undo::OneWay,
         &[Name::new("trial.count")],
     ));
-    d.ports_offered = vec![core_pack::PortDecl { name: TRIAL_OUT, input: Name::new("trial.nothing"), output: Name::new("trial.done") }];
+    d.ports_offered = vec![core_pack_api::PortDecl { name: TRIAL_OUT, input: Name::new("trial.nothing"), output: Name::new("trial.done") }];
     d.jobs = vec![JobDecl::new(TRIAL_SWEEP, When::Every { period_ms: 100 })];
     d
 }
@@ -137,7 +138,7 @@ fn trial_pack() -> Declaration {
 struct TrialBody;
 
 impl CompiledBody for TrialBody {
-    fn pin(&self) -> core_pack::Pin {
+    fn pin(&self) -> core_pack_api::Pin {
         trial_pack().pin()
     }
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -229,7 +230,7 @@ fn tick_until_quiet(g: &mut Gate, from: u64, max: usize) -> Vec<TickReport> {
     panic!("not quiet after {max} ticks: {:?}", reports.last().map(|r| (&r.refused, r.drained)));
 }
 
-/// The owner and a second person, Bob, who holds `core_grant::powers::WORK` at the vault's place
+/// The owner and a second person, Bob, who holds `core_decls::grant::powers::WORK` at the vault's place
 /// and whose writes always ask (his Grant names no role): start C, Bob invited and admitted
 /// through the core's verbs, then rooted by the owner's key (`Gate::root`, start A), Bob's key
 /// enrolled by the owner, his Grant given.
@@ -258,7 +259,7 @@ fn two_people(store: StoreAt, keystore: Keystore) -> TwoPeople {
     let give = Give {
         holder: Holder::person(invited.person),
         role: None,
-        powers: [core_grant::powers::WORK].into_iter().collect(),
+        powers: [core_decls::grant::powers::WORK].into_iter().collect(),
         reach: Reach::At(place()),
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
@@ -275,7 +276,7 @@ fn record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
         text: text.into(),
         fields: BTreeMap::new(),
         source: Source::UserStated,
-        level: core_scope::level::PRIVATE,
+        level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: origin.to_vec(),
     };
@@ -283,7 +284,7 @@ fn record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
 }
 
 fn record_key(origin: &[u8]) -> RowKey {
-    RowKey::by_id(core_memory::shapes::TABLE_RECORD, core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin).0)
+    RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin).0)
 }
 
 fn settled_markers(g: &Gate) -> usize {

@@ -5,7 +5,7 @@
 //!
 //! | Line of step 2 | Made by |
 //! |---|---|
-//! | Store: a storage id of this copy | `core_store::storage_id_draft` |
+//! | Store: a storage id of this copy | `core_rows::store::storage_id_draft` |
 //! | Pack: the core's own catalogue row | `core_pack::first_commit` |
 //! | Setting: one row per key at its accepted default, the role table among them | `core_setting::first_commit` |
 //! | People: the first person | `core_people::person::first_person` |
@@ -23,12 +23,12 @@ use crate::tables::jobs_for_schedule;
 use crate::types::{CommitDone, Origin, ReceiptEnd, Times};
 use crate::{CallId, Gate, commit};
 use core_base::fingerprint::Id;
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_grant::fold::DefaultLine;
-use core_pack::Declaration;
+use core_pack_api::Declaration;
 use core_people::{PeoplePart, PersonId};
 use core_base::register::Refusal;
-use core_store::{Batch, Expected};
+use core_rows::store::{Batch, Expected};
 
 /// The engine's default Grants of a bare node, as lines (ARCH-0093 1.5: "whatever is 'on by
 /// default' is a line of the vault-creation batch").
@@ -57,7 +57,7 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     let call = CallId::of(&[b"first commit", &storage.to_stored()]);
 
     // Store: a storage id of this copy. It is not the vault's id.
-    let storage_row = core_store::storage_id_draft(storage, place);
+    let storage_row = core_rows::store::storage_id_draft(storage, place);
     let mut batch = Batch::new().expect(storage_row.key.clone(), Expected::Absent).put(storage_row);
 
     let made_with = match start {

@@ -12,13 +12,15 @@ use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{CallId, Ports};
 use core_checkin::{Act, AskId, AskRow, AskState, AskTo, Mode, ProofWanted, Reply, SettledBy, Settlement, Silence, Undo};
 use core_base::fingerprint::Purpose;
-use core_grant::{HolderKind, Reach};
+use core_decls::grant::HolderKind;
+use core_grant::Reach;
 use core_machine::MachineId;
 use core_memory::index::{Embedder, WORK_INDEX_OWED, WORK_VECTOR, encode_row_key, vector_key};
 use core_people::{PersonId, PersonKind};
 use core_run::{TryRef, TryState, WaitFor};
-use core_schedule::{Arming, DueItem, DueKey, DueRow, InForce, JobDecl, When};
-use core_store::{Draft, Indexed, KindDecl, RowKey, Shape, View};
+use core_decls::schedule::{JobDecl, When};
+use core_schedule::{Arming, DueItem, DueKey, DueRow, InForce};
+use core_rows::store::{Draft, Indexed, KindDecl, RowKey, Shape, View};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -63,7 +65,7 @@ fn test_tables_with(more: &[KindDecl]) -> core_pack::Tables {
     d.jobs.push(JobDecl::new(TRIAL_RETRIED, When::Every { period_ms: 10_000 }).may_be_taken_again());
     d.kinds.push(KindDecl::new(KIND_RAN, KIND_RAN, Shape::Table));
     d.kinds.push(KindDecl::new(KIND_NOTE, KIND_NOTE, Shape::Table));
-    let mut memo = KindDecl::new(KIND_MEMO, core_memory::shapes::TABLE_RECORD, Shape::Record);
+    let mut memo = KindDecl::new(KIND_MEMO, core_rows::memory::TABLE_RECORD, Shape::Record);
     memo.indexed = Indexed { words: true, vector: true, graph: false };
     d.kinds.push(memo);
     core_pack::put_together(&d, &[]).expect("the trial tables put together")
@@ -90,7 +92,7 @@ fn gate_with(joined: bool) -> Gate {
     commit::set_kinds(&mut g, &tables.kinds).expect("the test's kinds are handed to the Store");
     g.tables = Arc::new(tables);
     let resync = tick_with(&mut g, times(0), TickBudget::default(), TRIAL_JOBS);
-    assert!(resync.refused.iter().all(|r| r.word == core_store::words::FEED_GAP), "{:?}", resync.refused);
+    assert!(resync.refused.iter().all(|r| r.word == core_rows::store::words::FEED_GAP), "{:?}", resync.refused);
     g.copy.joined = joined;
     g
 }
@@ -263,22 +265,22 @@ impl Embedder for Fixed {
 /// A record of the vectored kind, written by Memory's own move: its batch owes `memory.index.vector`.
 fn memo(g: &mut Gate, at: u64) -> RowKey {
     let kind = g.tables.kinds.get(&KIND_MEMO).expect("declared").clone();
-    let cx = core_memory::WriteContext {
-        writer: core_memory::Writer { id: ada().id, class: core_memory::WriterClass::Human },
+    let cx = core_rows::memory::WriteContext {
+        writer: core_rows::memory::Writer { id: ada().id, class: core_rows::memory::WriterClass::Human },
         at: Moment(at),
     };
-    let new = core_memory::NewRecord {
+    let new = core_rows::memory::NewRecord {
         place: place(),
         text: "the boiler was serviced in March".to_string(),
         fields: BTreeMap::new(),
-        source: core_memory::Source::UserStated,
+        source: core_rows::memory::Source::UserStated,
         level: 0,
         written_from: Vec::new(),
         origin: b"trial origin 1".to_vec(),
     };
     let (rid, batch) = core_memory::put_record(&g.store.snapshot(), &kind, &cx, new).expect("a record");
     write(g, batch, at);
-    core_memory::record_key(rid)
+    core_rows::memory::record_key(rid)
 }
 
 #[test]
@@ -320,7 +322,7 @@ fn st_3_a_marker_rewritten_between_the_read_and_the_commit_is_not_cleared_by_the
     assert_ne!(now[0].token, taken.token);
     let seq = g.seq();
     let refused = index_one(&mut g, &taken, times(3)).expect_err("the old token clears nothing");
-    assert_eq!(refused.word, core_store::words::MARKER_NOT_YOURS);
+    assert_eq!(refused.word, core_rows::store::words::MARKER_NOT_YOURS);
     assert_eq!(g.seq(), seq, "nothing of the drain landed");
     assert_eq!(g.store.markers(&WORK_INDEX_OWED), now, "the new marker is left for the next tick");
     // The next tick takes the new one.
@@ -332,7 +334,7 @@ fn st_3_a_marker_rewritten_between_the_read_and_the_commit_is_not_cleared_by_the
     let taken = g.store.markers(&WORK_VECTOR).remove(0);
     write(&mut g, Batch::new().owe(WORK_VECTOR, encode_row_key(&row)), 6);
     let refused = vector_one(&mut g, &taken, &Fixed, times(7)).expect_err("the old token clears nothing");
-    assert_eq!(refused.word, core_store::words::MARKER_NOT_YOURS);
+    assert_eq!(refused.word, core_rows::store::words::MARKER_NOT_YOURS);
     assert_eq!(g.store.markers(&WORK_VECTOR).len(), 1);
 }
 
@@ -623,7 +625,7 @@ fn st_8_after_a_change_of_the_kinds_known_the_reader_resyncs() {
     let kinds = test_tables_with(&[KindDecl::new(extra.clone(), extra, Shape::Table)]);
     commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
     let report = tick(&mut g, 2);
-    assert!(report.refused.iter().any(|r| r.word == core_store::words::FEED_GAP), "the gap is told: {:?}", report.refused);
+    assert!(report.refused.iter().any(|r| r.word == core_rows::store::words::FEED_GAP), "the gap is told: {:?}", report.refused);
     let after = g.store.cursor(super::waits::FEED_READER).expect("still a place");
     assert!(after.through > cursor.through, "resynced to the newest state");
     let report = tick(&mut g, 3);

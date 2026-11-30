@@ -2,7 +2,7 @@
 //! already made"), their tables and the markers of work the Gate owes itself.
 
 use core_base::register::Name;
-use core_store::{KindDecl, Shape};
+use core_rows::store::{KindDecl, Shape};
 
 /// Receipts. They travel: proof is the vault's, not one machine's.
 pub const TABLE_RECEIPT: Name = Name::new("gate.receipt");

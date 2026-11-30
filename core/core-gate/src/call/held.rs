@@ -16,11 +16,11 @@ use crate::types::{CallAnswer, CallId, CommitPlan, HeldId, Origin, ReadState, Re
 use crate::Gate;
 use core_checkin::{AskId, AskPlan, AskState, Asker, Here, Ladder, WithdrawReason};
 use core_base::fingerprint::Id;
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_people::Proved;
 use core_base::register::{Name, Refusal};
-use core_scope::Place;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

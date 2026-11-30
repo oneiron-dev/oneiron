@@ -20,7 +20,7 @@ use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_machine::{MachineClass, MachineId, ResidenceLevel};
 use core_people::PersonId;
 use core_secret::Keystore;
-use core_store::RowKey;
+use core_rows::store::RowKey;
 use std::collections::BTreeMap;
 
 /// A machine that joins later, in its own folder: `Gate::open` with `Start::Joining` and an empty
@@ -82,13 +82,13 @@ pub(crate) fn keep_record(a: &mut Gate, text: &str, t: u64) -> RowKey {
         kind: core_memory::shapes::KIND_RECORD,
         text: text.into(),
         fields: BTreeMap::new(),
-        source: core_memory::Source::UserStated,
-        level: core_scope::level::PRIVATE,
+        source: core_rows::memory::Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: format!("walk record {t}").into_bytes(),
     };
     done(call(a, me, &format!("record {t}"), "memory.put_record", &input, home(), at(t)));
-    core_memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, format!("walk record {t}").as_bytes()))
+    core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, format!("walk record {t}").as_bytes()))
 }
 
 /// Rounds of the base host's one driver until both copies rest.
@@ -128,10 +128,10 @@ pub(crate) fn assert_same_fold(x: &Gate, y: &Gate) {
 // ---------------------------------------------------------------------------------------------
 
 pub(crate) mod walkdue {
-    use core_pack::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+    use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
     use core_base::register::{Name, Refusal};
-    use core_schedule::{JobDecl, When};
-    use core_store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
+    use core_decls::schedule::{JobDecl, When};
+    use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 
     pub(crate) const PACK: Name = Name::new("walkdue");
     /// The job, and the verb of the same name its firing calls: runs on the home machine only.

@@ -6,12 +6,12 @@
 use super::{draft, effects, needs_root, output, read, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_grant::powers;
-use core_pack::{ActContext, Undo};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
-use core_setting::Loss;
-use core_store::{Batch, View};
+use core_decls::setting::Loss;
+use core_rows::store::{Batch, View};
 use core_vault::end::EndAct;
 use core_vault::{ActId, RootedBy, VaultId};
 use serde::{Deserialize, Serialize};

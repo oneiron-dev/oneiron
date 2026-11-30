@@ -27,17 +27,18 @@ use super::{args, effects, needs_handle, output, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
-use core_pack::{ActContext, MoneyOut, PayerLine, Quote, Undo};
+use core_pack_api::{ActContext, MoneyOut, PayerLine, Quote, Undo};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_secret::broker::{AdmittedUse, Binding, OutsideRequest, Placement, RequestTable, UseAsk, admit_use};
+use core_rows::scope::{Moment, Place};
+use core_decls::secret::RequestTable;
+use core_secret::broker::{AdmittedUse, Binding, OutsideRequest, Placement, UseAsk, admit_use};
 use core_secret::custody::{
     CustodyReceipt, KIND_CUSTODY_RECORD, KIND_LEND, LendAsk, LendBasis, LendTarget, PendingLend, PendingReveal, PutAsk, PutBy,
     RevealAsk, RevealBasis, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
 };
 use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId, SecretValue};
-use core_setting::Loss;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_decls::setting::Loss;
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 pub const PUT: Name = Name::new("secret.put");
@@ -212,7 +213,7 @@ fn erase(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'
 
 /// Put (step 3, 1.2, row 1), with the keystore: the value sealed in custody, the handle back.
 // TRIAL[verbs-b-18]: put, rotate and erase change the keystore (TRIAL[secret-4]); a `CoreVerbFn` is handed no keystore. Built with `&mut Keystore` beside the fixed form; the Gate must run them outside the body form, check `Keystore::is_saved()` and then commit.
-pub(crate) fn put_with_keystore(keystore: &mut Keystore, cx: &ActContext, _view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+pub fn put_with_keystore(keystore: &mut Keystore, cx: &ActContext, _view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutArgs = args(&PUT, input)?;
     let ask = PutAsk { place: cx.place, bindings: a.bindings, placement: a.placement, paid: a.paid, by: PutBy::Owner(cx.actor.id), now: cx.at };
     let kept = core_secret::custody::put(keystore, SecretValue::new(a.value), ask)?;
@@ -220,7 +221,7 @@ pub(crate) fn put_with_keystore(keystore: &mut Keystore, cx: &ActContext, _view:
     Ok(CoreAnswer { output: output(&PutDone { secret: kept.record.id, handle: kept.handle.text() }), batch, acts: Vec::new() })
 }
 
-pub(crate) fn rotate_with_keystore(keystore: &mut Keystore, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+pub fn rotate_with_keystore(keystore: &mut Keystore, cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RotateArgs = args(&ROTATE, input)?;
     let (record, version) = read_record(view, a.secret)?;
     let (next, r) = core_secret::custody::rotate(keystore, &record, SecretValue::new(a.value), cx.actor.id, cx.at)?;
@@ -239,7 +240,7 @@ pub(crate) fn erase_with_keystore(keystore: &mut Keystore, _cx: &ActContext, vie
 
 /// What an erase leaves to do once its commit has landed: Secret's ticket (the keys to retire)
 /// and the record as the commit wrote it (reading erased), for the path with no witness.
-pub(crate) struct EraseAfterCommit {
+pub struct EraseAfterCommit {
     ticket: core_secret::custody::EraseTicket,
     erased: CustodyRecord,
 }
@@ -249,7 +250,7 @@ pub(crate) struct EraseAfterCommit {
 /// `secret.retire_keys` owed in the same commit, so a crash between the commit and the retire is
 /// finished at the next `tick` (`tick::owed::keys_to_retire`). The keys are retired only after the
 /// commit, by [`retire_after_commit`]. A refused, stale or held commit drops the ticket.
-pub(crate) fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAfterCommit), Refusal> {
+pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAfterCommit), Refusal> {
     let a: SecretArgs = args(&ERASE, input)?;
     let (record, version) = read_record(view, a.secret)?;
     let lends = open_lends(view, &record)?;
@@ -263,7 +264,7 @@ pub(crate) fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, E
 /// Once the erase's commit landed: every version's key retired on `keystore`, the keystore saved
 /// (SE-6). The marker `secret.retire_keys` is cleared by the next `tick`.
 // TRIAL[gate-a2-4]: Secret's `finish_erase` demands the Store's witness of the commit (store-15) and the Store in this copy gives none (its three lines are another builder's); built: the witnessed finish when the proof carries a witness, else Secret's `resume_erases` on the record as committed. The one line that switches: delete the `if proof.witness().is_none()` branch below once `open` calls `WriteHandle::take_witness_key`.
-pub(crate) fn retire_after_commit(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
+pub fn retire_after_commit(keystore: &mut Keystore, pending: EraseAfterCommit, proof: &dyn core_secret::custody::CommitProof) -> Result<(), Refusal> {
     if proof.witness().is_none() {
         return core_secret::custody::resume_erases(keystore, &[pending.erased]).map(|_| ());
     }
@@ -274,7 +275,7 @@ pub(crate) fn retire_after_commit(keystore: &mut Keystore, pending: EraseAfterCo
 
 /// A use without showing (row "use"): admitted here, placed by the Gate after the commit
 /// (`core_secret::broker::place`, then the broker's send and `strip_answer`).
-pub(crate) fn use_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>, paid: bool) -> Result<(CoreAnswer, AdmittedUse), Refusal> {
+pub fn use_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>, paid: bool) -> Result<(CoreAnswer, AdmittedUse), Refusal> {
     let verb = if paid { USE_PAID } else { USE };
     let a: UseArgs = args(&verb, input)?;
     let (record, _) = read_record(view, a.secret)?;
@@ -298,7 +299,7 @@ fn use_with_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 /// A lend (row "lend"): the custody record and the lend's row, written BEFORE any byte is handed
 /// over (SE-7). The ticket is the Gate's to keep across the commit (see the head).
 // TRIAL[verbs-b-19]: `PendingLend` is not `Clone`, not serde, has private fields and a random lend id, so it cannot leave a `CoreVerbFn` through `CoreAnswer` and cannot be made again after the commit; the Gate must run this function itself and keep the ticket, or Secret must give a constructor from the committed `LendRecord`.
-pub(crate) fn lend_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingLend), Refusal> {
+pub fn lend_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingLend), Refusal> {
     let a: LendArgs = args(&LEND, input)?;
     let (record, version) = read_record(view, a.secret)?;
     // A paid value is refused here (`secret.paid_without_hold`): this verb declares no money, so no
@@ -320,7 +321,7 @@ fn lend(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 }
 
 /// A reveal (row "reveal"): the record with the reveal counted, then the bytes after the commit.
-pub(crate) fn reveal_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingReveal), Refusal> {
+pub fn reveal_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingReveal), Refusal> {
     let a: RevealArgs = args(&REVEAL, input)?;
     let (record, version) = read_record(view, a.secret)?;
     let opened = core_secret::custody::reveal(&record, RevealAsk { to: cx.actor.id, why: a.why, basis: Some(a.basis) })?;
@@ -402,13 +403,13 @@ mod tests {
         let mut ks = Keystore::in_memory();
         let s = kept(&mut bed, &mut ks, false);
         let cx = bed.cx(person("ann"), "lend");
-        let args = LendArgs { secret: s, holder: id("sandbox holder"), target: LendTarget::Sandbox(id("sandbox")), until: core_scope::Moment(10_000), basis: LendBasis::OwnerYes(id("ann's yes")) };
+        let args = LendArgs { secret: s, holder: id("sandbox holder"), target: LendTarget::Sandbox(id("sandbox")), until: core_rows::scope::Moment(10_000), basis: LendBasis::OwnerYes(id("ann's yes")) };
         let snapshot = bed.store.snapshot();
         let (answer, pending) = lend_outside_body(&cx, &snapshot, &frame(&args), &bed.facts()).expect("the lend");
         let made: LendMade = postcard::from_bytes(&answer.output).unwrap();
         // The Gate's commit, with the proof (G5 uses `apply_proved` for this act).
-        let stamp = core_store::Stamp { who: id("ann"), when: core_scope::Moment(200), basis: id("lend"), machine: bed.machine };
-        let proof = bed.handle.apply_proved(core_store::Change::from_batch(answer.batch, &stamp)).expect("the commit");
+        let stamp = core_rows::store::Stamp { who: id("ann"), when: core_rows::scope::Moment(200), basis: id("lend"), machine: bed.machine };
+        let proof = bed.handle.apply_proved(core_rows::store::Change::from_batch(answer.batch, &stamp)).expect("the commit");
         assert!(core_secret::CommitProof::holds_body(&proof, &made.body_digest));
         let (record, _) = read_record(&bed.store.snapshot(), s).unwrap();
         assert!(record.open_lends.contains(&made.lend));
@@ -421,12 +422,12 @@ mod tests {
         let mut bed = Bed::with_owner("ann");
         let mut ks = Keystore::in_memory();
         let s = kept(&mut bed, &mut ks, false);
-        let args = LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: core_scope::Moment(10_000), basis: LendBasis::OwnerYes(id("yes")) };
+        let args = LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: core_rows::scope::Moment(10_000), basis: LendBasis::OwnerYes(id("yes")) };
         let l = bed.run(&verb("secret.lend"), person("ann"), "lend", &args).unwrap();
         let made: LendMade = postcard::from_bytes(&l.output).unwrap();
         bed.apply(l.batch);
         let t = bed.run(&verb("secret.take_back"), person("ann"), "tb", &SecretArgs { secret: s }).expect("the take back");
-        assert!(t.batch.wants.iter().any(|w| matches!(w, core_store::Want::Owe { work, .. } if *work == WORK_LEND_CLEANUP)));
+        assert!(t.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == WORK_LEND_CLEANUP)));
         bed.apply(t.batch);
         let snapshot = bed.store.snapshot();
         let (record, _) = read_record(&snapshot, s).unwrap();

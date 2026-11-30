@@ -11,18 +11,21 @@ use crate::types::{CommitPlan, Ports, ReceiptEnd};
 use crate::verbs::VerbTable;
 use core_checkin::{AskState, ProofKind, Reply, SettledBy, Settlement, classes};
 use core_base::fingerprint::Purpose;
-use core_grant::{Holder, HolderKind};
+use core_decls::grant::{Holder, HolderKind};
 use core_line::{Cap, HeldFor, HoldAnswer, HoldId, HoldRequest, HoldState, LineSpec, ThisMachine, Unit, UnitClass};
 use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
-use core_pack::{BodyForm, Declaration, EffectDecl, PortDecl, Tables, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, PortDecl, VerbDecl, Version};
+use core_pack::Tables;
 use core_people::PersonId;
 use core_run::{Started, StartedUnder, TryState, WorkKind};
 use core_scope::route::Route;
-use core_scope::{Moment, Place, level};
+use core_rows::scope::{Moment, Place};
+use core_rows::scope::level;
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, TABLE_CUSTODY};
 use core_secret::{Keystore, SecretValue};
-use core_store::{Draft, Expected, RowKey, Store};
+use core_rows::store::{Draft, Expected, RowKey};
+use core_store::Store;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -126,7 +129,7 @@ fn tables() -> Tables {
     let effect = Name::new("mail.message_sent");
     mail.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
     let verb = |name: Name| {
-        VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack::Undo::OneWay, &[effect.clone()])
+        VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[effect.clone()])
     };
     let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
     idempotent.idempotent_outside = true;
@@ -164,7 +167,7 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
     };
     g.folded.machine.admit(record);
     g.folded.machine.set_home(MachineId(g.machine));
-    g.folded.values.owners = vec![owner()];
+    g.folded = g.folded.clone().with_owners(vec![owner()]);
     g
 }
 

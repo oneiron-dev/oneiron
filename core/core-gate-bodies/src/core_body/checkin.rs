@@ -14,11 +14,11 @@ use core_checkin::{
     RowChange, WithdrawReason, classes, effects as guarded,
 };
 use core_base::fingerprint::Id;
-use core_grant::powers;
-use core_pack::{ActContext, Undo};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, Undo};
 use core_people::{PersonId, PersonKind, Strength};
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 pub const ANSWER: Name = Name::new("checkin.answer");
@@ -255,7 +255,7 @@ mod tests {
             rungs: vec![core_checkin::Rung { kind: core_checkin::RungKind::Owners, people: vec![person("ann"), person("scout")], waits_ms: Some(1_000) }],
             skipped: Vec::new(),
         };
-        let here = Here { machine: bed.machine, copy: id("copy"), now: core_scope::Moment(bed.at) };
+        let here = Here { machine: bed.machine, copy: id("copy"), now: core_rows::scope::Moment(bed.at) };
         let (row, batch) = core_checkin::open(&bed.store.snapshot(), &plan, &act, &asker, ladder, &here).expect("the ask opens");
         bed.apply(batch);
         row.id
@@ -280,7 +280,7 @@ mod tests {
         let a = bed.run(&verb("checkin.answer"), person("ann"), "yes", &mine).expect("the Owner's answer");
         let settled: Option<core_checkin::Settlement> = postcard::from_bytes(&a.output).unwrap();
         assert_eq!(settled.expect("settled").by, vec![person("ann")]);
-        assert!(a.batch.wants.iter().any(|w| matches!(w, core_store::Want::Owe { work, .. } if *work == core_checkin::WORK_SETTLED)));
+        assert!(a.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == core_checkin::WORK_SETTLED)));
         bed.apply(a.batch);
         let deny = AnswerArgs { reply: Reply::Deny, ..mine };
         assert_eq!(word(bed.run(&verb("checkin.answer"), person("ann"), "no", &deny)), core_checkin::words::ALREADY_SETTLED);

@@ -3,7 +3,7 @@
 
 use crate::kinds::{KIND_RECEIPT, TABLE_RECEIPT};
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
-use core_store::{Op, Row, RowKey, Stamp, View};
+use core_rows::store::{Op, Row, RowKey, Stamp, View};
 use std::collections::BTreeSet;
 
 fn end_tag(end: ReceiptEnd) -> u8 {

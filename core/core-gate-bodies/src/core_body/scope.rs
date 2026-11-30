@@ -13,8 +13,8 @@ use super::{answer, args, inside_act_place, person_of, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::powers;
-use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
 use core_scope::contact::{ContactScope, Giver};
 use core_scope::log::History;
@@ -22,7 +22,7 @@ use core_scope::roles::RoomRoles;
 use core_scope::room::{RoomRoster, RoomState};
 use core_scope::thread::PrivateThread;
 use core_scope::{Actor, ActorKind, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD};
-use core_store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 /// The effect of a move on a room's or a thread's roster.
@@ -204,7 +204,7 @@ pub struct ContactSights {
 // ---------------------------------------------------------------------------------------------
 
 /// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
-fn put_row(found: Option<&Row>, key: RowKey, table: &Name, place: core_scope::Place, body: Vec<u8>) -> Batch {
+fn put_row(found: Option<&Row>, key: RowKey, table: &Name, place: core_rows::scope::Place, body: Vec<u8>) -> Batch {
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     Batch::new().expect(key.clone(), is).put(Draft { key, kind: kind_of(table), place, body })
 }
@@ -358,7 +358,8 @@ mod tests {
     use super::super::testing::{Bench, id, output, world};
     use super::*;
     use core_people::PersonKind;
-    use core_scope::{Axis, Place, Roster, Window};
+    use core_rows::scope::{Axis, Place, Window};
+    use core_scope::Roster;
 
     fn room_place() -> Place {
         Place { relationship: Axis::One(id("kitchen talk")), ..world() }

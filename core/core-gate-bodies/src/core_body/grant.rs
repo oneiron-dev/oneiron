@@ -10,12 +10,14 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
 use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
-use core_grant::{GrantKind, GrantState, Holder, PassId, Reach, act_kinds, powers};
-use core_pack::{ActContext, Undo};
+use core_decls::grant::Holder;
+use core_decls::grant::powers;
+use core_grant::{GrantKind, GrantState, PassId, Reach, act_kinds};
+use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
-use core_setting::{Loss, Value};
-use core_store::{Batch, View};
+use core_rows::scope::Moment;
+use core_decls::setting::{Loss, Value};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,7 +133,7 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
 
 /// The Owner role is given only by `grant.make_owner`, the verb that declares the guarded effect.
 fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
-    if role.as_ref() == Some(&core_grant::roles::OWNER) {
+    if role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
         return Err(Refusal::new(super::words::OWNER_ROLE_OWN_VERB, "the Owner role is given by grant.make_owner, which asks as a hand-over of ownership"));
     }
     Ok(())
@@ -165,7 +167,7 @@ fn make_owner(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     let holder: Holder = args(&MAKE_OWNER, input)?;
     let g = Give {
         holder,
-        role: Some(core_grant::roles::OWNER),
+        role: Some(core_decls::grant::roles::OWNER),
         powers: BTreeSet::new(),
         reach: Reach::Vault,
         kind: GrantKind::Ordinary,
@@ -217,7 +219,7 @@ mod tests {
     use super::*;
 
     fn member_give(holder: Holder) -> RoleArgs {
-        RoleArgs { holder, role: core_grant::roles::MEMBER, reach: Reach::Vault }
+        RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
     }
 
     #[test]
@@ -232,7 +234,7 @@ mod tests {
         assert!(unreadable.is_empty());
         let g = part.standing_of(&bob);
         assert_eq!(g.len(), 1);
-        assert_eq!(g[0].role, Some(core_grant::roles::MEMBER));
+        assert_eq!(g[0].role, Some(core_decls::grant::roles::MEMBER));
     }
 
     #[test]
@@ -245,7 +247,7 @@ mod tests {
         assert_eq!(a.acts.len(), 1);
         assert_eq!(a.acts[0].kind, act_kinds::GIVE);
         let give: Give = postcard::from_bytes(&a.acts[0].payload).expect("Grant's payload");
-        assert_eq!((give.holder, give.role), (bob, Some(core_grant::roles::MEMBER)));
+        assert_eq!((give.holder, give.role), (bob, Some(core_decls::grant::roles::MEMBER)));
     }
 
     #[test]
@@ -253,7 +255,7 @@ mod tests {
         let mut bed = Bed::with_owner("ann");
         bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
         let bob = Holder::person(person("bob"));
-        let r = bed.run(&verb("grant.give_role"), person("ann"), "give", &RoleArgs { holder: bob, role: core_grant::roles::OWNER, reach: Reach::Vault });
+        let r = bed.run(&verb("grant.give_role"), person("ann"), "give", &RoleArgs { holder: bob, role: core_decls::grant::roles::OWNER, reach: Reach::Vault });
         assert_eq!(word(r), super::super::words::OWNER_ROLE_OWN_VERB);
         let a = bed.run(&verb("grant.make_owner"), person("ann"), "owner", &bob).expect("ann makes bob an Owner");
         bed.apply(a.batch);
@@ -281,7 +283,7 @@ mod tests {
                 &verb("grant.make_pass"),
                 person("ann"),
                 "pass",
-                &PassArgs { holder: Holder::person(person("bob")), power: core_grant::powers::WORK, reach: Reach::Vault, effect: id("one effect"), ends: None, fork: None },
+                &PassArgs { holder: Holder::person(person("bob")), power: core_decls::grant::powers::WORK, reach: Reach::Vault, effect: id("one effect"), ends: None, fork: None },
             )
             .expect("the pass");
         let pass: PassId = postcard::from_bytes(&a.output).unwrap();

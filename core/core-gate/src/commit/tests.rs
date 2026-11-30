@@ -7,11 +7,13 @@ use crate::types::{ActHeader, CallId, CallReq, Clock, Ports};
 use crate::verbs::VerbTable;
 use crate::words as gate_words;
 use core_base::fingerprint::Purpose;
-use core_grant::{Holder, HolderKind};
-use core_pack::{BodyForm, Declaration, EffectDecl, Tables, VerbDecl, Version};
+use core_decls::grant::{Holder, HolderKind};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, VerbDecl, Version};
+use core_pack::Tables;
 use core_base::register::Name;
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, Marker, RowKey, Shape, Store, View, Want};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, Marker, RowKey, Shape, View, Want};
+use core_store::Store;
 use std::sync::Arc;
 
 const P: Purpose = Purpose::new("test.g5");
@@ -40,8 +42,8 @@ fn person(text: &str) -> Holder {
     Holder { kind: HolderKind::Person, id: id(text) }
 }
 
-fn every(ms: i64) -> core_setting::Value {
-    core_setting::Value::Map([("every_ms".to_string(), core_setting::Value::Int(ms))].into_iter().collect())
+fn every(ms: i64) -> core_decls::setting::Value {
+    core_decls::setting::Value::Map([("every_ms".to_string(), core_decls::setting::Value::Int(ms))].into_iter().collect())
 }
 
 fn core_declaration() -> Declaration {
@@ -55,12 +57,12 @@ fn core_declaration() -> Declaration {
         core_schedule::kinds(),
     ]
     .concat();
-    let hook = core_setting::ChangeHook { jobs_armed_again: vec![JOB], waits_cleared: Vec::new() };
+    let hook = core_decls::setting::ChangeHook { jobs_armed_again: vec![JOB], waits_cleared: Vec::new() };
     d.keys = vec![
-        core_setting::KeyDecl::new(CADENCE, every(60_000), every(60_000), core_setting::CompareRule::NotComparable)
+        core_decls::setting::KeyDecl::new(CADENCE, every(60_000), every(60_000), core_decls::setting::CompareRule::NotComparable)
             .on_change(hook),
     ];
-    d.jobs = vec![core_schedule::JobDecl::new(JOB, core_schedule::When::Setting(CADENCE))];
+    d.jobs = vec![core_decls::schedule::JobDecl::new(JOB, core_decls::schedule::When::Setting(CADENCE))];
     d
 }
 
@@ -88,14 +90,14 @@ fn write_verb(name: Name) -> VerbDecl {
         Name::new("notes.input"),
         Name::new("notes.output"),
         Name::new("checkin.reversible_work"),
-        core_pack::Undo::Unstated,
+        core_pack_api::Undo::Unstated,
         &[],
     )
 }
 
 fn tables() -> Tables {
-    let mut memo = KindDecl::new(NOTES_MEMO, core_memory::shapes::TABLE_RECORD, Shape::Record);
-    memo.indexed = core_store::Indexed { words: true, vector: false, graph: false };
+    let mut memo = KindDecl::new(NOTES_MEMO, core_rows::memory::TABLE_RECORD, Shape::Record);
+    memo.indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
     let notes = pack(
         NOTES,
         vec![KindDecl::new(NOTES_NOTE, NOTES_NOTE, Shape::Table), memo],
@@ -353,7 +355,7 @@ fn st_3_a_wrong_marker_token_refuses_the_whole_commit() {
     let mut old_worker = plan("c13", ReceiptEnd::Applied, Batch::new().put(note("done", "work")));
     old_worker.clear = vec![taken.clone()];
     let refusal = commit_at(&mut g, old_worker, times(42)).expect_err("the marker is no longer the one taken");
-    assert_eq!(refusal.word, core_store::words::MARKER_NOT_YOURS);
+    assert_eq!(refusal.word, core_rows::store::words::MARKER_NOT_YOURS);
     assert_eq!(g.store.snapshot().seq(), seq, "nothing landed: not the row, not the receipt");
     assert!(g.store.snapshot().get(&RowKey::new(NOTES_NOTE, b"done".to_vec())).is_none());
 
@@ -434,21 +436,21 @@ fn a_read_that_writes_is_refused() {
 
 fn memo_batch(g: &Gate, writer: Id, origin: &[u8], written_from: Vec<RowKey>) -> (RowKey, Batch) {
     let kind = g.tables.kinds.get(&NOTES_MEMO).expect("declared").clone();
-    let cx = core_memory::WriteContext {
-        writer: core_memory::Writer { id: writer, class: core_memory::WriterClass::Human },
+    let cx = core_rows::memory::WriteContext {
+        writer: core_rows::memory::Writer { id: writer, class: core_rows::memory::WriterClass::Human },
         at: Moment(50),
     };
-    let new = core_memory::NewRecord {
+    let new = core_rows::memory::NewRecord {
         place: place(),
         text: "remember the milk".into(),
         fields: Default::default(),
-        source: core_memory::Source::UserStated,
+        source: core_rows::memory::Source::UserStated,
         level: 0,
         written_from,
         origin: origin.to_vec(),
     };
     let (record, batch) = core_memory::put_record(&g.store.snapshot(), &kind, &cx, new).expect("Memory's move");
-    (core_memory::record_key(record), batch)
+    (core_rows::memory::record_key(record), batch)
 }
 
 #[test]
@@ -459,7 +461,7 @@ fn a_pack_writes_its_own_kinds_in_memorys_tables_through_memorys_moves() {
     check_batch(&NOTES, &verb(&NOTES_WRITE), &first, &g.tables).expect("its own record and its index entries");
     commit_at(&mut g, plan("c20", ReceiptEnd::Applied, first), times(49)).expect("lands");
     let (_, batch) = memo_batch(&g, person("ada").id, b"memo-1", vec![source]);
-    assert!(batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.kind == core_memory::shapes::KIND_LINEAGE)));
+    assert!(batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.kind == core_rows::memory::KIND_LINEAGE)));
     check_batch(&NOTES, &verb(&NOTES_WRITE), &batch, &g.tables).expect("its own record, its lineage, its index entries");
     // The other pack may not write that record or its side rows.
     let refusal = check_batch(&OTHER, &verb(&NOTES_WRITE), &batch, &g.tables).expect_err("not its kind");
@@ -470,7 +472,7 @@ fn a_pack_writes_its_own_kinds_in_memorys_tables_through_memorys_moves() {
         wants: batch
             .wants
             .iter()
-            .filter(|w| matches!(w, Want::Put(d) if d.kind == core_memory::shapes::KIND_LINEAGE))
+            .filter(|w| matches!(w, Want::Put(d) if d.kind == core_rows::memory::KIND_LINEAGE))
             .cloned()
             .collect(),
     };
@@ -537,7 +539,7 @@ fn sg_4_a_changed_key_with_a_hook_arms_its_job_again_in_the_same_commit() {
     let due_key = core_schedule::DueKey::new(JOB, None).row_key();
     assert!(done.receipt.changed.contains(&due_key), "the due row changed in the commit of the change");
     let due: core_schedule::DueRow = g.store.snapshot().get(&due_key).and_then(|r| r.read()).expect("the due row");
-    assert_eq!(due.trigger(), &core_schedule::Trigger::Every { period_ms: 5_000, first: None });
+    assert_eq!(due.trigger(), &core_decls::schedule::Trigger::Every { period_ms: 5_000, first: None });
 }
 
 #[test]
@@ -617,7 +619,7 @@ fn give_read(holder: Holder) -> (Name, Vec<u8>) {
     let g = core_grant::fold::Give {
         holder,
         role: None,
-        powers: [core_grant::powers::READ].into(),
+        powers: [core_decls::grant::powers::READ].into(),
         reach: core_grant::Reach::Vault,
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: Default::default(),
@@ -698,7 +700,7 @@ fn memorys_own_erase_lands_through_the_door_and_an_emptied_body_without_its_mark
     assert_eq!(refusal.word, words::WRITER_MISMATCH);
     // `memory.erase`'s batch (Memory's `erase_begin`, the verb's body answers it as it is): the
     // emptied body under the erase's mark passes the writer check (gate-g7r-15 mended).
-    let cx = core_memory::WriteContext { writer: core_memory::Writer { id: person("ada").id, class: core_memory::WriterClass::Human }, at: Moment(52) };
+    let cx = core_rows::memory::WriteContext { writer: core_rows::memory::Writer { id: person("ada").id, class: core_rows::memory::WriterClass::Human }, at: Moment(52) };
     let (_, first) = core_memory::erase_begin(&g.store.snapshot(), &cx, &memo).expect("the erase begins");
     commit_at(&mut g, plan("erase", ReceiptEnd::Applied, first), times(52)).unwrap_or_else(|r| panic!("the erase's first commit lands: {r}"));
     assert!(g.store.snapshot().get(&memo).is_some_and(|r| r.body.is_empty()), "the body is emptied");

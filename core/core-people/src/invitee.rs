@@ -249,6 +249,23 @@ pub struct PresentedInvitee {
     pub signature: Signature,
 }
 
+/// The name of the verb an invitee calls on their own proof, before they are in: the Gate proves
+/// its caller with [`prove_invitee`], and its own body declares it under this name.
+pub const ACCEPT_INVITE: core_base::register::Name = core_base::register::Name::new("people.accept_invite");
+
+/// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
+/// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
+/// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
+/// with no root).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptInviteArgs {
+    pub invitation: InvitationId,
+    /// The link's secret.
+    pub secret: [u8; 32],
+    pub class: KeyClass,
+    pub signed: Option<core_vault::SignedAct>,
+}
+
 /// The bytes the invitee's key signs: the Gate's challenge and the invitation, so a caller's proof
 /// is never taken for an invitee's, nor one invitation's for another's.
 pub fn invitee_message(challenge: &Challenge, invitation: &InvitationId) -> Vec<u8> {

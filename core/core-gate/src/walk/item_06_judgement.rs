@@ -14,15 +14,16 @@ use crate::tick::TickBudget;
 use crate::types::ReceiptEnd;
 use crate::{CallAnswer, Gate};
 use core_grant::fold::{Give, TakeBack};
-use core_grant::{GrantKind, Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::{GrantKind, Reach};
 use core_machine::MachineId;
-use core_store::View;
+use core_rows::store::View;
 
 fn work_for(m: MachineId) -> Give {
     Give {
         holder: Holder::machine(m.0),
         role: None,
-        powers: [core_grant::powers::WORK, core_grant::powers::READ].into_iter().collect(),
+        powers: [core_decls::grant::powers::WORK, core_decls::grant::powers::READ].into_iter().collect(),
         reach: Reach::At(home()),
         kind: GrantKind::Ordinary,
         line_maxima: Default::default(),
@@ -35,12 +36,12 @@ fn work_for(m: MachineId) -> Give {
 /// Memory's `source_fits_writer`).
 fn by_b(a: &mut Gate, b: &Gate, j: &Joiner, name: &str, origin: &str, t: crate::Times) -> CallAnswer {
     let mut r = record("seen by the machine", origin);
-    r.source = core_memory::Source::ToolOutput;
+    r.source = core_rows::memory::Source::ToolOutput;
     call_signed(a, &b.keystore, &j.key, name, "memory.put_record", &r, home(), t)
 }
 
-fn record_key(origin: &str) -> core_store::RowKey {
-    core_memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
+fn record_key(origin: &str) -> core_rows::store::RowKey {
+    core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
 }
 
 /// 6.1 The proved person: a proof that does not verify, and a key that speaks for nobody, are
@@ -86,7 +87,7 @@ fn item_6_the_live_power_is_judged_else_the_act_waits_for_an_ask() {
     assert!(a.store.snapshot().get(&record_key("b1")).is_none(), "nothing of the act yet");
     assert_eq!(open_asks(&mut a, me, "asks", at(3_110)).len(), 1);
     // The Grant taken back: refused again.
-    let grant = a.folded.grant.standing_of(&Holder::machine(m.0)).iter().find(|g| g.powers.contains(&core_grant::powers::WORK)).map(|g| g.id).expect("B's Grant of work (since the join B also holds the pairing's Grant to hold the vault)");
+    let grant = a.folded.grant.standing_of(&Holder::machine(m.0)).iter().find(|g| g.powers.contains(&core_decls::grant::powers::WORK)).map(|g| g.id).expect("B's Grant of work (since the join B also holds the pairing's Grant to hold the vault)");
     done(call(&mut a, me, "take back", "grant.take_back", &TakeBack { grant }, vault_place(), at(3_200)));
     assert_eq!(refused(by_b(&mut a, &b, &j, "b, taken back", "b2", at(3_300))).0.word, core_grant::words::MISSING_POWER);
 }

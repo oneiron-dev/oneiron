@@ -6,12 +6,12 @@
 use super::{args, effects, output, read, this_machine, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
-use core_grant::powers;
+use core_decls::grant::powers;
 use core_line::{HandOnBasis, HoldId, LineCount, LineId, LineRow, LineSpec, NotHappened, ThisMachine};
 use core_machine::MachineId;
-use core_pack::{ActContext, Undo};
+use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 pub const OPEN: Name = Name::new("line.open");

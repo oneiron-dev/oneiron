@@ -16,21 +16,43 @@
 
 pub mod kinds;
 pub mod life;
-pub mod types;
-pub mod words;
+pub mod host; // the answer of a call, the ports of a host and its clock
 
 pub mod tables; // G2: the core's own declaration; the tables of declarations
-pub mod verbs; // G2: the table of verbs for the bodies this machine has
 
-pub mod judge; // G3: fetching values and judging one call
-pub mod view; // G3: the narrowed view and the list of rows served
+// The read side is the crate `core-gate-read` (judge, view, fold, folded, the table of verbs, the types, the words). Its modules
+// keep the paths they had in this crate, so `crate::judge::...` here and `core_gate::judge::...` in a host read as before the cut.
+// CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.
+pub use core_gate_read::{fold, folded, judge, view, words};
 
-pub mod fold; // G4: the fold step
-pub mod folded; // G4: the folded state as one value
+/// The types that cross the seams between the Gate's modules (`core_gate_read::types`), and what only a host and the entries
+/// share ([`crate::host`]).
+pub mod types {
+    pub use crate::host::{CallAnswer, Clock, Ports};
+    pub use core_gate_read::types::*;
+}
+
+/// G2: the table of verbs for the bodies this machine has (`core_gate_read::verbs`).
+pub mod verbs {
+    pub use core_gate_read::verbs::*;
+
+    #[cfg(test)]
+    mod tests;
+}
 
 pub mod commit; // G5: the only use of the Store's write handle
 
-pub mod core_body; // the core's own verbs, declared like a pack's
+/// The core's own verbs, declared like a pack's: the crate `core-gate-bodies`, under the paths it had in this crate. Replica's
+/// steps that need the Gate itself are added here under their old path ([`core_body::part_b::replica`]).
+pub mod core_body {
+    pub use core_gate_bodies::core_body::{all, part_a};
+
+    pub mod part_b {
+        pub use core_gate_bodies::core_body::part_b::*;
+
+        pub mod replica;
+    }
+}
 
 pub mod call; // G6
 pub mod open; // G6
@@ -64,13 +86,13 @@ pub struct Gate {
     /// The compiled packs of this build: their declarations and their bodies (the bodies this
     /// machine has). Kept so that the tables and the table of verbs can be built again after an
     /// install (the marker `pack.rebuild_verb_table`).
-    pub(crate) compiled: Vec<core_pack::Declaration>,
-    pub(crate) bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>,
+    pub(crate) compiled: Vec<core_pack_api::Declaration>,
+    pub(crate) bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>,
     /// A number made at each `open`: Run's journal tells a try of this process from one of an
     /// earlier process by it (Run's notes, run-10).
     pub(crate) boot: core_base::fingerprint::Id,
     /// The places whose public rows anyone may be shown (no notion says which they are: scope-7).
-    pub(crate) public_places: Vec<core_scope::Place>,
+    pub(crate) public_places: Vec<core_rows::scope::Place>,
     /// The key this machine signs with: the owner's key in start A, our host's key in start B,
     /// the machine's own key once it has a profile. `None` in start C.
     pub(crate) signing_key: Option<core_secret::KeyHandle>,
@@ -125,7 +147,7 @@ impl Gate {
 
     /// The store's commit number now.
     pub fn seq(&self) -> u64 {
-        use core_store::View;
+        use core_rows::store::View;
         self.store.snapshot().seq()
     }
 

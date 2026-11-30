@@ -62,7 +62,7 @@ pub(crate) fn accept_on_own_proof(
     invitation: core_people::InvitationId,
     secret: [u8; 32],
     name: &str,
-    place: core_scope::Place,
+    place: core_rows::scope::Place,
     times: Times,
 ) -> Result<crate::types::CallAnswer, Refusal> {
     let call = crate::types::CallId::of(&[name.as_bytes()]);
@@ -73,8 +73,8 @@ pub(crate) fn accept_on_own_proof(
             signature: keys.sign(key, core_people::invitee::PURPOSE_INVITEE_PROOF, &message).expect("the device's key signs"),
         };
         let args = people::AcceptInviteArgs { invitation, secret, class: core_people::acts::KeyClass::Device, signed };
-        let from_input = gate.tables.verbs.get(&people::ACCEPT_INVITE).is_some_and(|e| e.decl.place == core_pack::PlaceFrom::Input);
-        let input = core_pack::ActInput { place: from_input.then_some(place), args: postcard::to_allocvec(&args).expect("encodes"), ..core_pack::ActInput::default() }.encode();
+        let from_input = gate.tables.verbs.get(&people::ACCEPT_INVITE).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input);
+        let input = core_pack_api::ActInput { place: from_input.then_some(place), args: postcard::to_allocvec(&args).expect("encodes"), ..core_pack_api::ActInput::default() }.encode();
         CallReq { call, verb: people::ACCEPT_INVITE, input, presented, for_whom: None, place }
     };
     let signed = if gate.folded.rooted {

@@ -13,14 +13,13 @@ use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
 use core_memory::keys::{row_of_archive_key, row_of_lineage_key};
-use core_memory::shapes::{
-    ClaimBody, DocumentEdit, EdgeBody, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
-    TABLE_RECORD,
-};
-use core_memory::TABLE_ENTITY;
-use core_pack::{CORE, CORE_PREFIXES, Tables, VerbDecl};
+use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
+use core_rows::memory::TABLE_ENTITY;
+use core_pack_api::VerbDecl;
+use core_pack::{CORE, CORE_PREFIXES, Tables};
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, Draft, RowKey, Shape, View, Want};
+use core_rows::store::{Batch, Draft, RowKey, Shape, View, Want};
 use std::collections::BTreeSet;
 
 /// Tables no body writes, the core's own bodies included: the Gate's (receipts, keys of calls, held
@@ -294,7 +293,7 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
 
 /// The writer a row of Memory's names, for the tables whose bodies carry one.
 fn writer_of(table: &Name, body: &[u8]) -> Option<Option<Id>> {
-    let read = |w: Option<core_memory::shapes::Writer>| Some(w.map(|w| w.id));
+    let read = |w: Option<core_rows::memory::Writer>| Some(w.map(|w| w.id));
     if table == &TABLE_RECORD {
         read(postcard::from_bytes::<RecordBody>(body).ok().map(|b| b.writer))
     } else if table == &TABLE_CLAIM {
@@ -360,10 +359,13 @@ mod tests {
     use core_checkin::classes;
     use core_base::fingerprint::Purpose;
     use core_memory::index::{self as ix};
-    use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
-    use core_pack::{BodyForm, Declaration, Undo, Version, put_together};
-    use core_scope::{Moment, Place, level};
-    use core_store::{Change, Indexed, KindDecl, Shape, Stamp, Store, WriteHandle};
+    use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+    use core_pack_api::{BodyForm, Declaration, Undo, Version};
+    use core_pack::put_together;
+    use core_rows::scope::{Moment, Place};
+    use core_rows::scope::level;
+    use core_rows::store::{Change, Indexed, KindDecl, Shape, Stamp};
+    use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.check");
     const NOTES: Name = Name::new("notes");
@@ -424,7 +426,7 @@ mod tests {
             };
             let (rid, batch) = core_memory::put_record(&store.snapshot(), &k, &cx(), new).expect("Memory's move");
             apply(w, batch).expect("the record lands");
-            core_memory::record_key(rid)
+            core_rows::memory::record_key(rid)
         };
         let note = put(&mut w, &NOTE, "the harbour note", "n1");
         let letter = put(&mut w, &LETTER, "the harbour letter", "l1");

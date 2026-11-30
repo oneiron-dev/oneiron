@@ -15,16 +15,16 @@ use core_checkin::{AskId, ProofKind, Reply};
 use core_base::fingerprint::Purpose;
 use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantId, GrantKind, Reach};
-use core_memory::Source;
-use core_pack::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, PackState, Pin,
-    PlaceFrom, Undo, VerbDecl, Verdict, Version,
-};
+use core_rows::memory::Source;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version};
+use core_pack::{PackState, Verdict};
 use core_people::person::{PersonRow, first_person, part_from_rows, person_draft};
 use core_people::{PersonId, PersonKind, Presented, Standing};
 use core_replica::CopyState;
-use core_scope::{Moment, level};
-use core_store::{Change, Draft, KindDecl, Shape, Stamp, Store, WriteHandle};
+use core_rows::scope::Moment;
+use core_rows::scope::level;
+use core_rows::store::{Change, Draft, KindDecl, Shape, Stamp};
+use core_store::{Store, WriteHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -67,8 +67,8 @@ fn encode<T: Serialize>(v: &T) -> Vec<u8> {
 fn notes() -> Declaration {
     let mut d = Declaration::new(NOTES, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    let mut memo = KindDecl::new(MEMO, core_memory::shapes::TABLE_RECORD, Shape::Record);
-    memo.indexed = core_store::Indexed { words: true, vector: false, graph: false };
+    let mut memo = KindDecl::new(MEMO, core_rows::memory::TABLE_RECORD, Shape::Record);
+    memo.indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
     d.kinds = vec![KindDecl::new(NOTE, NOTE, Shape::Table), memo];
     d.effects = vec![EffectDecl { name: Name::new("notes.keep"), guarded: false }];
     let write = |name: Name| {
@@ -82,15 +82,15 @@ fn notes() -> Declaration {
     ];
     // The jobs `tick` fires as the verbs of the same names (gate-j1-1).
     d.jobs = vec![
-        core_schedule::JobDecl::new(NOTES_WRITE, core_schedule::When::PerArming),
-        core_schedule::JobDecl::new(NOTES_LIST, core_schedule::When::PerArming),
+        core_decls::schedule::JobDecl::new(NOTES_WRITE, core_decls::schedule::When::PerArming),
+        core_decls::schedule::JobDecl::new(NOTES_LIST, core_decls::schedule::When::PerArming),
     ];
-    d.hooks = vec![core_pack::HookDecl {
+    d.hooks = vec![core_pack_api::HookDecl {
         name: Name::new("notes.guard"),
-        at: core_pack::HookAt::Before(core_pack::VerbSelector { verbs: vec![core_pack::VerbPattern::Exact(NOTES_WRITE)], keys: Vec::new() }),
+        at: core_pack_api::HookAt::Before(core_pack_api::VerbSelector { verbs: vec![core_pack_api::VerbPattern::Exact(NOTES_WRITE)], keys: Vec::new() }),
         actors: Vec::new(),
         priority: 0,
-        outcomes: vec![core_pack::OutcomeKind::Continue, core_pack::OutcomeKind::Skip, core_pack::OutcomeKind::Rewrite],
+        outcomes: vec![core_pack_api::OutcomeKind::Continue, core_pack_api::OutcomeKind::Skip, core_pack_api::OutcomeKind::Rewrite],
     }];
     d
 }
@@ -229,7 +229,7 @@ fn bench() -> Gate {
     let copy = CopyState { storage: id("copy"), joined: true };
 
     // The first commit, from the lower crates' own first-commit functions.
-    apply(&mut w, Batch::new().put(core_store::storage_id_draft(copy.storage, world())));
+    apply(&mut w, Batch::new().put(core_rows::store::storage_id_draft(copy.storage, world())));
     apply(&mut w, core_pack::first_commit(&core, world()).expect("the core's catalogue row"));
     apply(&mut w, core_setting::first_commit(&tables.keys));
     apply(&mut w, first_person(ann(), PersonKind::Human, "ann", world()));
@@ -298,7 +298,7 @@ fn held_of(answer: CallAnswer) -> (HeldId, Receipt) {
 }
 
 fn record_key(origin: &[u8]) -> RowKey {
-    RowKey::by_id(core_memory::shapes::TABLE_RECORD, core_memory::record_id(&MEMO, origin).0)
+    RowKey::by_id(core_rows::memory::TABLE_RECORD, core_memory::record_id(&MEMO, origin).0)
 }
 
 /// The Owner gives `holder` the powers at the world (Grant's rows: the vault has no root).
@@ -383,7 +383,7 @@ fn ga_1_a_refused_act_has_a_receipt_and_no_row_of_its_own() {
 #[test]
 fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_writes_nothing() {
     let mut gate = bench();
-    let grant = give(&mut gate, "give bob", Holder::person(bob()), &[core_grant::powers::WORK]);
+    let grant = give(&mut gate, "give bob", Holder::person(bob()), &[core_decls::grant::powers::WORK]);
     let t = at(50);
     let flight = admit(&gate, req("for bob", core_memory_put(), put_record_frame("words", b"o3"), Some(Holder::person(bob()))), Origin::Host, t)
         .unwrap_or_else(|a| panic!("admitted: {a:?}"));
@@ -422,7 +422,7 @@ fn ga_3_the_same_request_gives_the_first_answer_another_is_refused_a_refusal_run
     // 3. A refusal is not kept: the same request runs again once the power is there.
     let for_bob = req("for bob", core_memory_put(), put_record_frame("bob's words", b"o6"), Some(Holder::person(bob())));
     assert_eq!(refused(gate.call(for_bob.clone(), at(33))).0.word, core_grant::words::MISSING_POWER);
-    give(&mut gate, "give bob", Holder::person(bob()), &[core_grant::powers::WORK]);
+    give(&mut gate, "give bob", Holder::person(bob()), &[core_decls::grant::powers::WORK]);
     done(gate.call(for_bob, at(34)));
     assert!(gate.store.snapshot().get(&record_key(b"o6")).is_some());
 }
@@ -568,7 +568,7 @@ fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
     // Without a Grant of its own the pack on the way cannot carry the inner act (A16).
     let (refusal, _) = refused(gate.call(req("relay early", NOTES_RELAY, text_frame("r"), None), at(25)));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER);
-    give(&mut gate, "give notes", judge::pack_holder(&NOTES), &[core_grant::powers::WORK]);
+    give(&mut gate, "give notes", judge::pack_holder(&NOTES), &[core_decls::grant::powers::WORK]);
     let call = req("relay", NOTES_RELAY, text_frame("r"), None);
     let (output, outer) = done(gate.call(call.clone(), at(30)));
     assert_eq!(outer.end, ReceiptEnd::Applied);
@@ -586,7 +586,7 @@ fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
 fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_call() {
     let mut gate = bench();
     done(gate.call(req("put", core_memory_put(), put_record_frame("the heron flew over the marsh", b"heron"), None), at(30)));
-    let query = SearchQuery { words: Some("heron".into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let query = SearchQuery { words: Some("heron".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
     let (output, receipt) = done(gate.call(req("search", Name::new("memory.search"), args_frame(&query), None), at(31)));
     let hits: Vec<SearchHit> = postcard::from_bytes(&output).expect("hits");
     assert_eq!(hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![record_key(b"heron")]);
@@ -665,7 +665,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     let (store, mut w) = Store::open_in_memory();
     w.set_kinds(&tables.kinds).expect("kinds");
     let copy = CopyState { storage: id("copy"), joined: true };
-    apply(&mut w, Batch::new().put(core_store::storage_id_draft(copy.storage, world())));
+    apply(&mut w, Batch::new().put(core_rows::store::storage_id_draft(copy.storage, world())));
     apply(&mut w, core_pack::first_commit(&core, world()).expect("the core's catalogue row"));
     apply(&mut w, core_setting::first_commit(&tables.keys));
     apply(&mut w, first_person(ann(), PersonKind::Human, "ann", world()));
@@ -747,7 +747,7 @@ fn a_core_verbs_draft_is_signed_with_the_acting_key_and_folded_in_the_acts_one_c
     let g = Give {
         holder: Holder::person(bob()),
         role: None,
-        powers: [core_grant::powers::WORK].into_iter().collect(),
+        powers: [core_decls::grant::powers::WORK].into_iter().collect(),
         reach: Reach::At(world()),
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),

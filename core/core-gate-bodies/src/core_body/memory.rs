@@ -10,16 +10,15 @@
 use super::{answer, args, inside_act_place, kind_decl, read_answer, reader_scope, write_context};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_grant::powers;
-use core_memory::index::Query;
-use core_memory::{
-    ClaimId, DocumentChange, EntityBody, EntityId, NewClaim, NewRecord, Source, Stake, claim_key, entity_key, record_key,
-};
-use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_decls::grant::powers;
+use core_rows::memory::Query;
+use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, record_key};
+use core_memory::{ClaimId, DocumentChange, NewClaim, Stake, claim_key, entity_key};
+use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
-use core_scope::Window;
-use core_setting::Loss;
-use core_store::{Row, RowKey, View};
+use core_rows::scope::Window;
+use core_decls::setting::Loss;
+use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -336,7 +335,7 @@ fn limit(n: u32) -> usize {
     n as usize
 }
 
-fn seen(rows: Vec<core_memory::Seen>) -> Vec<SeenRow> {
+fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
     rows.into_iter().map(|s| SeenRow { key: s.key, row: s.row }).collect()
 }
 
@@ -523,9 +522,10 @@ mod tests {
     use super::super::testing::{Bench, KIND_NOTE, id, output, world};
     use super::*;
     use core_memory::shapes::KIND_CLAIM;
-    use core_memory::{BeliefState, ClaimBody, EraseStatement, PresenceState, RecordBody, presence};
+    use core_rows::memory::RecordBody;
+    use core_memory::{BeliefState, ClaimBody, EraseStatement, PresenceState, presence};
     use core_people::PersonKind;
-    use core_scope::{Axis, Moment, Place};
+    use core_rows::scope::{Axis, Moment, Place};
 
     fn record_input(text: &str, source: Source) -> PutRecordInput {
         PutRecordInput {
@@ -554,7 +554,7 @@ mod tests {
         let row = b.view().get(&key).expect("the record is in the store");
         let body: RecordBody = row.read().unwrap();
         assert_eq!(body.writer.id, ana.id);
-        assert_eq!(body.writer.class, core_memory::WriterClass::Human);
+        assert_eq!(body.writer.class, core_rows::memory::WriterClass::Human);
         assert_eq!(row.place, project("garden"));
         assert_eq!(row.stamp.who, ana.id, "the writer is the stamp's who (memory-1)");
 
@@ -563,12 +563,12 @@ mod tests {
         let kind = KindSelection { kind: core_memory::shapes::KIND_RECORD, limit: 0 };
         let by_kind: Vec<SeenRow> = output(&b.call(&READ_BY_KIND, ana, project("garden"), &kind).unwrap());
         assert_eq!(by_kind.len(), 1);
-        let table = TableSelection { table: core_memory::shapes::TABLE_RECORD, limit: 0 };
+        let table = TableSelection { table: core_rows::memory::TABLE_RECORD, limit: 0 };
         let by_place: Vec<SeenRow> = output(&b.call(&READ_BY_PLACE, ana, project("garden"), &table).unwrap());
         assert_eq!(by_place.len(), 1);
         let elsewhere: Vec<SeenRow> = output(&b.call(&READ_BY_PLACE, ana, project("kitchen"), &table).unwrap());
         assert!(elsewhere.is_empty(), "a read at another place sees nothing of this one");
-        let time = TimeSelection { table: core_memory::shapes::TABLE_RECORD, written: Window { from: Some(Moment(100)), until: None }, limit: 0 };
+        let time = TimeSelection { table: core_rows::memory::TABLE_RECORD, written: Window { from: Some(Moment(100)), until: None }, limit: 0 };
         let later: Vec<SeenRow> = output(&b.call(&READ_BY_TIME, ana, project("garden"), &time).unwrap());
         assert!(later.is_empty(), "nothing was written after moment 100");
         let query = SearchQuery { words: Some("tomatoes".into()), vector: None, tables: Vec::new(), limit: 5 };
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(refused.word, core_memory::words::SOURCE_NOT_THE_WRITERS);
         let put = b.call(&PUT_RECORD, dreamer, world(), &record_input("i generated this", Source::Generated)).unwrap();
         let body: RecordBody = b.view().get(&output::<RowKey>(&put)).unwrap().read().unwrap();
-        assert_eq!(body.writer.class, core_memory::WriterClass::Agent);
+        assert_eq!(body.writer.class, core_rows::memory::WriterClass::Agent);
     }
 
     #[test]

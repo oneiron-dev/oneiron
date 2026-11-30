@@ -13,12 +13,12 @@ use crate::open::{OpenArgs, OpenRequest, Start, StoreAt};
 use crate::types::{CallAnswer, CallId, CallReq, Ports, Receipt, Times};
 use crate::{Gate, HeldId};
 use core_base::fingerprint::{Id, Purpose};
-use core_pack::ActInput;
+use core_pack_api::ActInput;
 use core_people::{PersonId, Presented};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore};
-use core_store::View;
+use core_rows::store::View;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
@@ -192,7 +192,7 @@ pub(super) fn req(gate: &Gate, caller: Caller, name: &str, verb: &str, input: Ve
 /// verbs (`pack.list_verbs`).
 pub(super) fn framed<T: Serialize>(gate: &Gate, verb: &str, form: &T, place: Place) -> Vec<u8> {
     let name = Name::parse(verb).expect("a verb name");
-    let from_input = gate.tables.verbs.get(&name).is_some_and(|e| e.decl.place == core_pack::PlaceFrom::Input);
+    let from_input = gate.tables.verbs.get(&name).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input);
     frame(form, from_input.then_some(place))
 }
 
@@ -200,7 +200,7 @@ pub(super) fn framed<T: Serialize>(gate: &Gate, verb: &str, form: &T, place: Pla
 /// as a pack's declaration for `pack.install`).
 pub(super) fn call_raw(gate: &mut Gate, caller: Caller, name: &str, verb: &str, args: Vec<u8>, place: Place, t: Times) -> CallAnswer {
     let n = Name::parse(verb).expect("a verb name");
-    let from_input = gate.tables.verbs.get(&n).is_some_and(|e| e.decl.place == core_pack::PlaceFrom::Input);
+    let from_input = gate.tables.verbs.get(&n).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input);
     let input = ActInput { place: from_input.then_some(place), args, ..ActInput::default() }.encode();
     let r = req(gate, caller, name, verb, input, place, t);
     gate.call(r, t)

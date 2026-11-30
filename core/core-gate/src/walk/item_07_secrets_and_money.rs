@@ -15,7 +15,7 @@ use crate::types::ReceiptEnd;
 use core_line::{LineId, LineSpec, Unit, UnitClass};
 use core_machine::MachineId;
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
-use core_store::View;
+use core_rows::store::View;
 use std::sync::Arc;
 
 /// A made-up value for the walk: never a real token.
@@ -46,7 +46,7 @@ fn item_7_a_secret_is_kept() {
     let f = Folders::new();
     let mut gate = start_a(&f);
     let kept = put_token(&mut gate, "put");
-    let key = core_store::RowKey::by_id(core_secret::custody::TABLE_CUSTODY, kept.secret.0);
+    let key = core_rows::store::RowKey::by_id(core_secret::custody::TABLE_CUSTODY, kept.secret.0);
     let record: core_secret::CustodyRecord = gate.store.snapshot().get(&key).and_then(|r| r.read()).expect("the custody record");
     assert_eq!(record.state, core_secret::ValueState::Kept);
     assert!(record.versions.iter().all(|v| gate.keystore.holds_wrapping_key(&v.wrap)), "sealed under a key the keystore holds");
@@ -94,7 +94,7 @@ fn start_a_with_walkpaid(f: &Folders) -> Gate {
 
 fn buy(gate: &mut Gate, name: &str, line: LineId, amount: u64, t: crate::Times) -> crate::CallAnswer {
     let me = owner(gate);
-    let input = core_pack::ActInput { place: None, payer: Some(line.0), amount: Some(amount), args: encode(&name.to_string()), ..Default::default() }.encode();
+    let input = core_pack_api::ActInput { place: None, payer: Some(line.0), amount: Some(amount), args: encode(&name.to_string()), ..Default::default() }.encode();
     let r = req(gate, me, name, BUY.as_str(), input, home(), t);
     gate.call(r, t)
 }

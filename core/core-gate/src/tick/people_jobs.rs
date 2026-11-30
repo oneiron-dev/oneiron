@@ -14,7 +14,7 @@ use crate::Gate;
 use core_people::invitation::{InvitationId, InvitationState, TABLE_INVITATION};
 use core_base::register::{Name, Refusal};
 use core_schedule::DueItem;
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use core_vault::ActId;
 
 /// An invitation's end.
@@ -31,7 +31,7 @@ pub(super) fn invitation_end(gate: &mut Gate, item: &DueItem, times: Times) -> R
     if inv.state != InvitationState::Waiting {
         return Ok(CoreMove::default());
     }
-    let place = view.get(&core_store::RowKey::by_id(TABLE_INVITATION, id.0)).map_or(item.place, |r| r.place);
+    let place = view.get(&core_rows::store::RowKey::by_id(TABLE_INVITATION, id.0)).map_or(item.place, |r| r.place);
     // `Invitation::ends_at` is on the recording clock.
     core_people::invitation::run_out(&view, &id, times.recording, place).map(CoreMove::batch)
 }

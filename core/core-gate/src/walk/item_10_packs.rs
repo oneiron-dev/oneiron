@@ -10,10 +10,11 @@ use super::test_pack::{self, COUNT, NOTE, PACK, WRITE};
 use crate::Gate;
 use crate::core_body::part_a::pack::{CatalogueAnswer, CatalogueListing, Nothing, PackGrantArgs, VerbListed, VerdictArgs, GIVE_GRANT, RECORD_VERDICT};
 use crate::core_body::part_b::grant::Shown;
-use core_grant::{GrantState, Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::{GrantState, Reach};
 use crate::open::Start;
 use core_pack::PackState;
-use core_store::View;
+use core_rows::store::View;
 use std::sync::Arc;
 
 /// A vault of start A whose build carries the `walknote` pack.

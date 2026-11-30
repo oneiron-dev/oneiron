@@ -13,11 +13,13 @@ use crate::core_body::part_a::memory::{
     ClaimRef, EraseReport, KindSelection, PutEntityInput, PutRecordInput, SearchHit, SearchQuery, SeenRow, StateClaimInput,
     SupersedeClaimInput, TableSelection, TimeSelection,
 };
-use core_memory::{EntityId, Source, Stake};
-use core_store::View;
+use core_rows::memory::{EntityId, Source};
+use core_memory::Stake;
+use core_rows::store::View;
 use core_base::register::Name;
-use core_scope::{Axis, Moment, Place, Window, level};
-use core_store::RowKey;
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_rows::scope::level;
+use core_rows::store::RowKey;
 use std::collections::BTreeMap;
 
 pub(super) fn record(text: &str, origin: &str) -> PutRecordInput {
@@ -64,7 +66,7 @@ fn by_kind(gate: &mut Gate, name: &str, kind: Name, place: Place) -> Vec<SeenRow
 
 fn search(gate: &mut Gate, name: &str, words: &str, place: Place) -> Vec<SearchHit> {
     let me = owner(gate);
-    let q = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let q = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
     done_as(call(gate, me, name, "memory.search", &q, place, at(5_000)))
 }
 
@@ -103,11 +105,11 @@ fn item_5_a_record_an_entity_and_a_claim_are_kept_with_their_sources_and_read_ba
     // By kind.
     assert_eq!(keys(&by_kind(&mut gate, "by kind", core_memory::shapes::KIND_CLAIM, home())), vec![cl.clone()]);
     // By place.
-    let at_home: Vec<SeenRow> = done_as(call(&mut gate, me, "by place", "memory.read_by_place", &TableSelection { table: core_memory::shapes::TABLE_RECORD, limit: 0 }, home(), at(5_000)));
+    let at_home: Vec<SeenRow> = done_as(call(&mut gate, me, "by place", "memory.read_by_place", &TableSelection { table: core_rows::memory::TABLE_RECORD, limit: 0 }, home(), at(5_000)));
     assert_eq!(keys(&at_home), vec![rec.clone()]);
     // By time: written in [4_000, 4_005).
     let window = Window { from: Some(Moment(4_000)), until: Some(Moment(4_005)) };
-    let then: Vec<SeenRow> = done_as(call(&mut gate, me, "by time", "memory.read_by_time", &TimeSelection { table: core_memory::shapes::TABLE_RECORD, written: window, limit: 0 }, home(), at(5_000)));
+    let then: Vec<SeenRow> = done_as(call(&mut gate, me, "by time", "memory.read_by_time", &TimeSelection { table: core_rows::memory::TABLE_RECORD, written: window, limit: 0 }, home(), at(5_000)));
     assert_eq!(keys(&then), vec![rec.clone()]);
     // 5.3 One plain search.
     assert_eq!(search(&mut gate, "search", "heron", home()).iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![rec]);
@@ -146,11 +148,11 @@ fn item_5_a_reader_whose_grant_reaches_one_facet_sees_no_row_of_another() {
     assert_eq!(keys(&seen), vec![garden.clone()], "bob sees his facet's row only");
     let by_id: Option<SeenRow> = done_as(call_from_device(&mut gate, &device, "bob by id", "memory.read_row", &kitchen, facet("garden"), at(5_010)));
     assert_eq!(by_id, None);
-    let q = SearchQuery { words: Some("kitchen".into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let q = SearchQuery { words: Some("kitchen".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
     let hits: Vec<SearchHit> = done_as(call_from_device(&mut gate, &device, "bob searches", "memory.search", &q, facet("garden"), at(5_020)));
     assert!(hits.is_empty(), "no hit from another facet");
     let (r, receipt) = refused(call_from_device(&mut gate, &device, "bob at the kitchen", "memory.read_row", &kitchen, facet("kitchen"), at(5_030)));
-    assert_eq!((r.word, receipt.map(|x| x.actor)), (core_grant::words::MISSING_POWER, Some(core_grant::Holder::person(bob))));
+    assert_eq!((r.word, receipt.map(|x| x.actor)), (core_grant::words::MISSING_POWER, Some(core_decls::grant::Holder::person(bob))));
 }
 
 /// 5.8 for a reader who may see less than the Owner, by band: a reader cleared below a row's
@@ -257,7 +259,7 @@ fn item_5_an_erase_waits_for_an_ask() {
     let ann = first_person(&gate);
     let rec = put(&mut gate, "record", &record("the heron nests by the marsh", "heron"), home(), at(4_000));
     let (held_id, receipt) = held(call(&mut gate, me, "erase", "memory.erase", &rec, home(), at(4_100)));
-    assert_eq!((receipt.end, receipt.actor), (crate::ReceiptEnd::Held, core_grant::Holder::person(ann)));
+    assert_eq!((receipt.end, receipt.actor), (crate::ReceiptEnd::Held, core_decls::grant::Holder::person(ann)));
     // The ask is his own confirm, and his only.
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), &held_id).expect("the held act");
     let (ask, _) = core_checkin::read_ask(&gate.store.snapshot(), row.ask).expect("its ask");

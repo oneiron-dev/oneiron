@@ -19,7 +19,7 @@ use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
 use core_grant::Reach;
 use core_replica::copies::VaultArchive;
 use core_secret::broker::{Binding, Destination, Placement};
-use core_store::View;
+use core_rows::store::View;
 use std::collections::BTreeMap;
 
 fn hex(bytes: &[u8]) -> String {
@@ -131,7 +131,7 @@ fn item_9_a_vault_taken_out_is_taken_in() {
     let mut a = start_a(&fa);
     let me = owner(&a);
     done(call(&mut a, me, "a note", "memory.put_record", &record_input("taken out and in"), home(), at(2_000)));
-    let row = core_memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, b"the walk's record for item 9"));
+    let row = core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, b"the walk's record for item 9"));
     let files = export(&mut a, "export", at(8_000));
     let key = a.signing_key.expect("the owner's key, on the owner's device");
     let fc = Folders::new();
@@ -183,8 +183,8 @@ fn record_input(text: &str) -> crate::core_body::part_a::memory::PutRecordInput 
         kind: core_memory::shapes::KIND_RECORD,
         text: text.into(),
         fields: BTreeMap::new(),
-        source: core_memory::Source::UserStated,
-        level: core_scope::level::PRIVATE,
+        source: core_rows::memory::Source::UserStated,
+        level: core_rows::scope::level::PRIVATE,
         written_from: Vec::new(),
         origin: b"the walk's record for item 9".to_vec(),
     }

@@ -63,14 +63,15 @@ use crate::Gate;
 use core_checkin::port::{DecisionModel, sureness_question};
 use core_checkin::{GoBasis, Here};
 use core_base::fingerprint::Id;
-use core_grant::{Allowed, Holder, HolderKind};
+use core_decls::grant::{Holder, HolderKind};
+use core_grant::Allowed;
 use core_line::{HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
 use core_machine::MachineId;
 use core_people::Challenge;
 use core_base::register::{Name, Refusal};
-use core_scope::Place;
+use core_rows::scope::Place;
 use core_setting::SettingPlace;
-use core_store::{Batch, Expected, Marker, RowKey, View};
+use core_rows::store::{Batch, Expected, Marker, RowKey, View};
 use core_vault::SignedAct;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
@@ -135,7 +136,7 @@ impl Gate {
     /// use core_gate::open::{OpenArgs, Start, StoreAt};
     /// use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Times};
     ///
-    /// let times = Times { recording: core_scope::Moment(1_000), authority: core_scope::Moment(1_000) };
+    /// let times = Times { recording: core_rows::scope::Moment(1_000), authority: core_rows::scope::Moment(1_000) };
     /// let mut gate = Gate::open(OpenArgs {
     ///     store: StoreAt::InMemory,
     ///     keystore: core_secret::Keystore::in_memory(),
@@ -150,7 +151,7 @@ impl Gate {
     /// let call = CallId::of(&[b"the host's first invite"]);
     /// let presented = gate.present_signing_key(call, times).expect("the owner's key is on this machine");
     /// let args = InviteArgs { kind: core_people::PersonKind::Human, label: "Bob".into(), lasts: 86_400_000, by_link: false };
-    /// let input = core_pack::ActInput { args: postcard::to_allocvec(&args).unwrap(), ..Default::default() }.encode();
+    /// let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).unwrap(), ..Default::default() }.encode();
     /// let req = CallReq { call, verb: INVITE, input, presented, for_whom: None, place: core_vault::log::log_place() };
     /// match gate.call(req, times) {
     ///     CallAnswer::Done { output, .. } => {
@@ -642,7 +643,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // `gate.call` keeps what it showed, and a repeat reads again. A read resumed from "held" ends its
     // open key with no answer.
     // TRIAL[gate-j7a-1]: a kept read answer held an erased note's words (notes-23); built: a read keeps no answer and, unless it was held, writes no `gate.call` row; it still leaves a receipt (the core does not yet list the kinds that leave none).
-    let read_only = matches!(judged.verb.access, core_pack::Access::Read);
+    let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
     let keep_answer = match &out.after {
         hands::After::ForHost(_) => None,
         _ if read_only => None,
@@ -739,7 +740,7 @@ fn land_refusal(gate: &mut Gate, f: &Flight, plan: CommitPlan, times: Times) -> 
 fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
     let changed = |prefix: &Name| done.receipt.changed.iter().any(|k| k.table.is_under(prefix));
     // TRIAL[gate-g6-9]: with no root the parts are made from rows, and the commit door moves the folded state only through signed acts; so after a commit that touched a part's rows the Gate makes every part again from rows (a scan of Memory's entities, Grant's, Setting's tables).
-    let parts = [Name::new("grant"), Name::new("setting"), Name::new("machine"), core_memory::TABLE_ENTITY];
+    let parts = [Name::new("grant"), Name::new("setting"), Name::new("machine"), core_rows::memory::TABLE_ENTITY];
     if !gate.folded.rooted && parts.iter().any(changed) {
         let read = gate.read_state(times);
         let cx = crate::folded::FoldContext::of(&read);

@@ -48,12 +48,13 @@ use crate::fold::{self, FoldOutcome};
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_machine::MachineId;
-use core_memory::{WriteContext, Writer, WriterClass, index};
+use core_rows::memory::{WriteContext, Writer, WriterClass};
+use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{MemoryPort, Outcome, Port, Taken, Then, Unit};
-use core_store::{Batch, Draft, Expected, Marker, Op, View, Want};
+use core_rows::store::{Batch, Draft, Expected, Marker, Op, View, Want};
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
 use handed::HandedValues;
@@ -590,7 +591,7 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
 /// A machine confirmed the erase of the bytes it held: Memory's case takes the confirmations,
 /// one machine per commit, until none is left or Memory refuses (before this machine's sweep the
 /// confirmation waits in Replica's rows; `tick` folds it after the sweep).
-fn fold_confirmations(gate: &mut Gate, cx: &Receiving, asked: &core_store::RowKey, report: &mut ReceiveReport) {
+fn fold_confirmations(gate: &mut Gate, cx: &Receiving, asked: &core_rows::store::RowKey, report: &mut ReceiveReport) {
     // TRIAL[gate-g7r-5]: Memory's `WriterClass` has no class for a machine of the vault; the sending machine writes as `Outside`.
     let wcx = WriteContext { writer: Writer { id: cx.from.0, class: WriterClass::Outside }, at: cx.times.recording };
     for _ in 0..CONFIRMATIONS_AT_ONCE {

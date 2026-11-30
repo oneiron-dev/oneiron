@@ -5,10 +5,10 @@ use super::waits::tries_here;
 use super::{Pass, words};
 use crate::Gate;
 use core_base::register::Refusal;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::LendRecord;
 use core_secret::custody::TABLE_LEND;
-use core_store::View;
+use core_rows::store::View;
 
 /// Step 7. `prune_feed` with the Setting `store.feed_retention_ms` in force (ST-8: an idle
 /// cursor holds the feed back no longer than that), and `compact_when_larger` with the Setting
@@ -56,7 +56,7 @@ impl Gate {
     /// an answer) is not counted, so a host that follows this never ticks in a loop.
     // TRIAL[gate-j2-18]: the design says `tick` is the host's clock and gives no way for a host to learn that a call owed work at once; `next_wake` names due rows only, so a held act answered between two ticks would wait for the next due row (a rung's wait: a day); built: this function, which a host calls after each call.
     pub fn owes_work(&self) -> bool {
-        use core_store::View as _;
+        use core_rows::store::View as _;
         let view = self.store.snapshot();
         let at_once = [
             core_pack::catalogue::WORK_REBUILD_VERB_TABLE,

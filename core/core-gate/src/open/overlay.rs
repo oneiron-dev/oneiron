@@ -6,8 +6,8 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_scope::Moment;
-use core_store::{Batch, Row, RowKey, Stamp, View, Want};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeMap;
 
 /// The purpose of the id of no one that stamps an overlay's rows.

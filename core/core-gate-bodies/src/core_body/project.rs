@@ -13,15 +13,16 @@
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
-use core_grant::{RoleTable, powers};
-use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_decls::grant::powers;
+use core_grant::RoleTable;
+use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_people::PersonId;
 use core_project::fold::Handed;
 use core_project::moves::{NewCard, StartValues};
 use core_project::{CardId, ProjectId, Revision, RevisionId, SignedRevision};
 use core_base::register::{Name, Refusal};
 use core_setting::ReadAt;
-use core_store::View;
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 
 /// The effect of a change of who answers for a project.
@@ -220,7 +221,7 @@ mod tests {
     use core_scope::ParentChain;
 
     /// A bench with ana, a human Owner, and the root project of the first commit.
-    fn with_root() -> (Bench, core_grant::Holder, ProjectId) {
+    fn with_root() -> (Bench, core_decls::grant::Holder, ProjectId) {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         b.owner(ana);

@@ -1,7 +1,7 @@
 //! Hooks before and after the verb (DESIGN.md 4.2 item 5; ARCH-0080): the declared hooks of
 //! installed packs whose body is here, in the order of `Tables::hooks` (priority, then the content
 //! hash). A hook never grants: its outcomes are checked against its declaration
-//! (`core_pack::check_outcomes`), and a rewrite of the arguments is judged again as if the caller
+//! (`core_pack_api::check_outcomes`), and a rewrite of the arguments is judged again as if the caller
 //! had sent it.
 //!
 //! Built: before the verb, continue, rewrite, skip and add a note; after it, continue, add a note
@@ -15,7 +15,8 @@ use crate::judge::Judged;
 use crate::types::ReadState;
 use crate::view::{BodyOf, NarrowedView, Reader};
 use crate::Gate;
-use core_pack::{ActorClass, CompiledBody, HookDecl, HookEntry, HookOutcome, HookPoint, Phase};
+use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
+use core_pack::HookEntry;
 use core_people::PersonKind;
 use core_base::register::{Name, Refusal};
 use core_scope::ScopeValue;
@@ -63,7 +64,7 @@ fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry,
     let Some(body) = body_here(gate, read, &hook.owner) else { return Ok(None) };
     let view = view_for(read, judged, &hook.owner);
     let outcomes = body.hook(&hook.decl.name, &judged.context(), &view, point)?;
-    core_pack::check_outcomes(&hook.decl, &outcomes)?;
+    core_pack_api::check_outcomes(&hook.decl, &outcomes)?;
     Ok(Some(outcomes))
 }
 

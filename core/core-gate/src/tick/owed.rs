@@ -12,7 +12,7 @@ use core_run::{TryId, TryState};
 use core_schedule::{DueKey, DueRow};
 use core_secret::LendRecord;
 use core_secret::custody::{TABLE_LEND, WORK_LEND_CLEANUP};
-use core_store::{Batch, Marker, RowKey, View};
+use core_rows::store::{Batch, Marker, RowKey, View};
 
 /// One marker cleared, with a batch, in one commit of its own.
 fn clear_with(gate: &mut Gate, pass: &mut Pass<'_>, marker: &Marker, batch: Batch) {

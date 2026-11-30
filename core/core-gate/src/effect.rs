@@ -53,11 +53,11 @@ use crate::types::{ActHeader, CallId, HeldId, Origin, Receipt, Times};
 use core_checkin::{AskId, AskState, TABLE_ASK};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, Expected, View};
+use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
 /// One request a body wants sent outside the vault's machines, through a declared port. A body
-/// asks for it with `core_pack::CoreCalls::call_port`; the Gate does not send it then: it is
+/// asks for it with `core_pack_api::CoreCalls::call_port`; the Gate does not send it then: it is
 /// journalled with the act's commit and sent afterwards under the act's id.
 // TRIAL[gate-g7-17]: no `VerbDecl` field says that a verb's effect leaves the Store or through which port; `call_port` answers at once in the contract, and the lead's ruling makes it "journalled" (an empty answer).
 #[derive(Clone, Debug, PartialEq, Eq)]

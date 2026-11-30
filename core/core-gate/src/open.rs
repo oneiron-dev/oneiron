@@ -50,15 +50,16 @@ use crate::types::{ActHeader, CommitPlan, Origin, Ports, Receipt, ReceiptEnd, Ti
 use crate::verbs::build_verb_table;
 use crate::{CallId, Gate, PURPOSE_BOOT, commit};
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_people::PersonKind;
-use core_pack::Pin;
+use core_pack_api::Pin;
 use core_base::register::{Name, Refusal};
-use core_scope::Place;
+use core_rows::scope::Place;
 use core_secret::{FileKey, KeyHandle, Keystore};
-use core_store::{Batch, Draft, Expected, RowKey, Store, View};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_store::Store;
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -94,8 +95,8 @@ pub struct OpenArgs {
     /// The machine's keystore (outside the Store).
     pub keystore: core_secret::Keystore,
     /// The declarations and the bodies of the packs compiled into this build.
-    pub compiled: Vec<core_pack::Declaration>,
-    pub bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>,
+    pub compiled: Vec<core_pack_api::Declaration>,
+    pub bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>,
     pub ports: Ports,
     /// Used only when the store is empty.
     pub start: Start,
@@ -179,11 +180,11 @@ impl OpenArgs {
             times,
         }
     }
-    pub fn compiled(mut self, compiled: Vec<core_pack::Declaration>) -> OpenArgs {
+    pub fn compiled(mut self, compiled: Vec<core_pack_api::Declaration>) -> OpenArgs {
         self.compiled = compiled;
         self
     }
-    pub fn bodies(mut self, bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>) -> OpenArgs {
+    pub fn bodies(mut self, bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>) -> OpenArgs {
         self.bodies = bodies;
         self
     }
@@ -548,7 +549,7 @@ pub(crate) fn rebuild_tables(gate: &mut Gate, _times: Times) -> Result<(), Refus
     rebuild_with(gate, &core_decl()?)
 }
 
-fn rebuild_with(gate: &mut Gate, core: &core_pack::Declaration) -> Result<(), Refusal> {
+fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let tables = open_tables_from(core, &gate.compiled, &view)?.tables;
     let verbs = build_verb_table(&tables, &crate::core_body::all(), &gate.bodies, &view)?;
@@ -663,14 +664,14 @@ fn run_here(gate: &Gate, times: Times) -> core_run::Here {
 fn in_force_at_vault(
     view: &dyn View,
     keys: &core_setting::KeyTable,
-    jobs: &core_base::register::Register<core_schedule::JobDecl>,
+    jobs: &core_base::register::Register<core_decls::schedule::JobDecl>,
 ) -> Result<core_schedule::InForce, Refusal> {
     let mut named = Vec::new();
     for job in jobs.iter() {
-        if let core_schedule::When::Setting(k) = &job.what.when {
+        if let core_decls::schedule::When::Setting(k) = &job.what.when {
             named.push(k.clone());
         }
-        if let core_schedule::Late::Lapse(core_schedule::LapseAfter::Setting(k)) = &job.what.late {
+        if let core_decls::schedule::Late::Lapse(core_decls::schedule::LapseAfter::Setting(k)) = &job.what.late {
             named.push(k.clone());
         }
     }

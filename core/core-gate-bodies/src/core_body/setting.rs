@@ -12,16 +12,15 @@ use core_grant::HolderPerson;
 use super::{answer, args, encode, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
-use core_grant::powers;
-use core_pack::{ActContext, Undo, VerbDecl};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, Undo, VerbDecl};
 use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
-use core_scope::{Axis, ParentChain};
-use core_setting::{
-    Actor, Direction, InForce, Kin, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source,
-    Sync, Value,
-};
-use core_store::{Batch, View};
+use core_rows::scope::Axis;
+use core_scope::ParentChain;
+use core_decls::setting::{Sync, Value};
+use core_setting::{Actor, Direction, InForce, Kin, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 /// The effect of a change of a Setting's value.
@@ -117,7 +116,7 @@ fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Re
 
 /// The slot a change writes must be the act's own: the vault's slot at a whole world, a project's
 /// at that project, a person's for the actor or the one the act is for, a machine's on that machine.
-// TRIAL[verbs-a-16]: a Setting's place (vault, project, person, machine) is no `core_scope::Place` (setting-2), so `PlaceFrom` cannot read it; the act is made at the call's place and the body checks the slot belongs to it.
+// TRIAL[verbs-a-16]: a Setting's place (vault, project, person, machine) is no `core_rows::scope::Place` (setting-2), so `PlaceFrom` cannot read it; the act is made at the call's place and the body checks the slot belongs to it.
 fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Result<(), Refusal> {
     let p = &cx.place;
     let fits = match place {
@@ -137,9 +136,9 @@ fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Re
 // TRIAL[verbs-a-9]: Grant's `Holder` names a pack by id and Setting's `Actor` by name; nothing handed to a body maps the one to the other, so a pack's own set is refused here.
 fn setting_actor(cx: &ActContext) -> Result<Actor, Refusal> {
     match cx.actor.kind {
-        core_grant::HolderKind::Person => Ok(Actor::Person(cx.actor.id)),
-        core_grant::HolderKind::Machine => Ok(Actor::Machine(cx.actor.id)),
-        core_grant::HolderKind::Pack => Err(Refusal::new(words::PACK_ACTOR_UNNAMED, "a pack's Holder carries no pack name for Setting")),
+        core_decls::grant::HolderKind::Person => Ok(Actor::Person(cx.actor.id)),
+        core_decls::grant::HolderKind::Machine => Ok(Actor::Machine(cx.actor.id)),
+        core_decls::grant::HolderKind::Pack => Err(Refusal::new(words::PACK_ACTOR_UNNAMED, "a pack's Holder carries no pack name for Setting")),
     }
 }
 
@@ -246,7 +245,7 @@ mod tests {
         let others = SlotValue { key: KEY_CAP, place: SettingPlace::Person(bob.id), value: Value::Int(3) };
         assert_eq!(b.call(&SET, ana, world(), &others).unwrap_err().word, words::OUTSIDE_THE_PLACE);
         let at_a_project = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(3) };
-        let project = core_scope::Place { project: Axis::One(id("p")), ..world() };
+        let project = core_rows::scope::Place { project: Axis::One(id("p")), ..world() };
         assert_eq!(b.call(&SET, ana, project, &at_a_project).unwrap_err().word, words::OUTSIDE_THE_PLACE);
     }
 

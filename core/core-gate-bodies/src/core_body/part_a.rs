@@ -2,9 +2,9 @@
 //! rule 1: "A verb's body does not write ... The core's own verbs are declared like a pack's";
 //! DESIGN.md "What a bare node can do", items 3, 5, 8 and 10; DESIGN.md 4.2 item 2).
 //!
-//! One file per notion. Each verb is a `core_pack::VerbDecl`, the form a pack's verb has, and a
+//! One file per notion. Each verb is a `core_pack_api::VerbDecl`, the form a pack's verb has, and a
 //! body of the form [`CoreVerbFn`]: it reads the frame of its input as its declaration says
-//! (`core_pack::read_input`), decodes its own form from the frame's arguments with postcard, calls
+//! (`core_pack_api::read_input`), decodes its own form from the frame's arguments with postcard, calls
 //! the lower notion's move with the view and the values of `ActContext` and `CoreFacts`, and answers
 //! with a [`CoreAnswer`]. It never writes, never signs (a signed act is an `ActDraft`), never judges
 //! a power: the Gate judged the declared power at the act's place before the body ran.
@@ -39,13 +39,14 @@ pub mod scope;
 pub mod setting;
 
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
-use core_grant::HolderKind;
-use core_memory::{WriteContext, Writer, WriterClass};
-use core_pack::{ActContext, EffectDecl, VerbDecl};
+use core_decls::grant::HolderKind;
+use core_rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::{ActContext, EffectDecl, VerbDecl};
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
-use core_scope::{Place, ScopeValue, Sight, Window};
-use core_store::{Batch, KindDecl};
+use core_rows::scope::{Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, KindDecl};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -67,7 +68,7 @@ pub(crate) fn declarations() -> Vec<VerbDecl> {
 /// The effects part A's verbs reach that are named by a notion of part A. None of them is guarded;
 /// the guarded ones are Check-in's.
 #[allow(dead_code)]
-pub(crate) fn effects() -> Vec<EffectDecl> {
+pub fn effects() -> Vec<EffectDecl> {
     let plain = |name| EffectDecl { name, guarded: false };
     vec![
         plain(memory::EFFECT_CONTENT),
@@ -81,13 +82,13 @@ pub(crate) fn effects() -> Vec<EffectDecl> {
 
 /// The kinds of row part A writes that no notion gives as a `KindDecl`: Scope's.
 #[allow(dead_code)]
-pub(crate) fn kinds() -> Vec<KindDecl> {
+pub fn kinds() -> Vec<KindDecl> {
     scope::kinds()
 }
 
 /// The purposes of the ids part A's bodies make.
 #[allow(dead_code)]
-pub(crate) fn purposes() -> Vec<Name> {
+pub fn purposes() -> Vec<Name> {
     vec![Name::new(scope::PURPOSE_ROOM.as_str()), Name::new(scope::PURPOSE_THREAD.as_str())]
 }
 
@@ -121,7 +122,7 @@ pub mod words {
 
 /// Every word of [`words`], for the merge into the Gate's `words()`.
 #[allow(dead_code)]
-pub(crate) fn words() -> Vec<Name> {
+pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 
@@ -132,7 +133,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// The arguments inside the frame of an input, read as the verb's declaration says: a frame that
 /// lacks what the declaration reads, or carries what it does not, is refused (`pack.input_frame`).
 pub(crate) fn frame_args(decl: &VerbDecl, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-    Ok(core_pack::read_input(decl, &cx.place, input)?.args)
+    Ok(core_pack_api::read_input(decl, &cx.place, input)?.args)
 }
 
 /// The verb's own form, decoded with postcard from the frame's arguments.
@@ -206,7 +207,7 @@ pub(crate) fn reader_scope(cx: &ActContext) -> ScopeValue {
     ScopeValue {
         reader: cx.actor.id,
         at: cx.at,
-        sights: vec![Sight { place: cx.place, window: Window::ALWAYS, floor: core_scope::level::RESTRICTED }],
+        sights: vec![Sight { place: cx.place, window: Window::ALWAYS, floor: core_rows::scope::level::RESTRICTED }],
     }
 }
 
@@ -234,13 +235,15 @@ pub(crate) mod testing {
     use crate::types::{CoreAnswer, CoreFacts, Times};
     use core_checkin::GuardedEffect;
     use core_base::fingerprint::{Id, Purpose};
-    use core_grant::Holder;
-    use core_pack::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom, Tables};
+    use core_decls::grant::Holder;
+    use core_pack_api::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom};
+    use core_pack::Tables;
     use core_people::{PersonId, PersonKind};
     use core_base::register::{Name, Refusal};
-    use core_scope::{Moment, Place};
-    use core_setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
-    use core_store::{Batch, Change, DocumentForm, KindDecl, Shape, Snapshot, Stamp, Store, WriteHandle};
+    use core_rows::scope::{Moment, Place};
+    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
+    use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Shape, Stamp};
+    use core_store::{Snapshot, Store, WriteHandle};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
     use std::collections::BTreeMap;
@@ -273,7 +276,7 @@ pub(crate) mod testing {
         d.verbs.extend(crate::core_body::part_b::grant::verbs().into_iter().map(|v| v.decl).filter(|v| v.name == crate::core_body::part_b::grant::TAKE_BACK));
         d.kinds.extend(core_memory::kinds());
         d.kinds.extend(super::kinds());
-        let mut note = KindDecl::new(KIND_NOTE, core_memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+        let mut note = KindDecl::new(KIND_NOTE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
         note.indexed.words = true;
         d.kinds.push(note);
         d.words.error_words.extend(super::words());
@@ -396,9 +399,10 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::core_declaration;
     use core_checkin::{GuardedEffect, act_classes};
-    use core_pack::{Access, VerbDecl, validate};
+    use core_pack_api::{Access, VerbDecl};
+    use core_pack::validate;
     use core_base::register::Name;
-    use core_setting::Loss;
+    use core_decls::setting::Loss;
     use std::collections::BTreeSet;
 
     #[test]
@@ -473,7 +477,7 @@ mod tests {
     fn every_read_of_part_a_shows_only_to_the_caller_and_reaches_nothing() {
         for d in super::declarations().into_iter().filter(|d| !d.is_write()) {
             assert!(d.effects.is_empty() && d.losses.is_empty() && d.money.is_none(), "{}", d.name);
-            assert_eq!(d.shows_to, core_pack::ShownTo::Caller);
+            assert_eq!(d.shows_to, core_pack_api::ShownTo::Caller);
         }
     }
 }

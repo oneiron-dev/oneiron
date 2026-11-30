@@ -5,7 +5,9 @@
 
 use super::bench::*;
 use crate::open::Start;
-use core_grant::{GrantState, Holder, roles};
+use core_decls::grant::Holder;
+use core_decls::grant::roles;
+use core_grant::GrantState;
 use core_people::{PersonId, PersonKind};
 use core_vault::RootedBy;
 use serde::Deserialize;

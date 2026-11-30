@@ -6,12 +6,14 @@ use super::*;
 use crate::fold::{FoldOutcome, fold_run};
 use crate::types::Receipt;
 use crate::verbs::VerbBody;
-use core_grant::{GrantState, roles};
+use core_decls::grant::roles;
+use core_grant::GrantState;
 use core_machine::{MachineClass, MachineId};
-use core_pack::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Verdict, Version};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Version};
+use core_pack::Verdict;
 use core_people::acts::{Admitted, KIND_PERSON_ADMITTED};
 use core_people::{PersonId, PersonKind};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_vault::{ActBody, RootedBy, SignedAct};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -183,7 +185,7 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert!(core_vault::log::identity(&view).is_none());
     assert!(!gate.folded.rooted);
     assert_eq!(gate.folded.rooting(), core_people::Rooting::None);
-    assert_eq!(core_store::read_storage_id(&view), Some(gate.machine));
+    assert_eq!(core_rows::store::read_storage_id(&view), Some(gate.machine));
     assert_eq!(gate.folded.machine.everyone_in(), vec![MachineId(gate.machine)], "the one machine is in");
     assert!(gate.folded.machine.record(&MachineId(gate.machine)).is_none(), "and has no profile");
     assert!(gate.signing_key.is_none());
@@ -352,15 +354,15 @@ fn sg_2_a_later_open_under_a_build_with_a_new_key_writes_its_default_in_one_comm
         tables_with_rows(&gate)["setting.default"]
     };
     let mut notes = crate::tables::tests::words_pack("notes");
-    notes.body = core_pack::BodyForm::Compiled;
+    notes.body = core_pack_api::BodyForm::Compiled;
     let limit = Name::new("notes.limit");
-    notes.keys = vec![core_setting::KeyDecl::new(
+    notes.keys = vec![core_decls::setting::KeyDecl::new(
         limit.clone(),
-        core_setting::Value::Int(5),
-        core_setting::Value::Int(0),
-        core_setting::CompareRule::SmallerIsStricter,
+        core_decls::setting::Value::Int(5),
+        core_decls::setting::Value::Int(0),
+        core_decls::setting::CompareRule::SmallerIsStricter,
     )];
-    notes.jobs = vec![core_schedule::JobDecl::new(Name::new("notes.sweep"), core_schedule::When::Every { period_ms: 60_000 })];
+    notes.jobs = vec![core_decls::schedule::JobDecl::new(Name::new("notes.sweep"), core_decls::schedule::When::Every { period_ms: 60_000 })];
     let reopen = |compiled: Vec<Declaration>| {
         let ks = Keystore::open(keys.path()).expect("the keystore opens again");
         let mut a = args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet);
@@ -386,10 +388,10 @@ fn sg_2_a_later_open_under_a_build_with_a_new_key_writes_its_default_in_one_comm
 // ---------------------------------------------------------------------------------------------
 
 struct Body {
-    pin: core_pack::Pin,
+    pin: core_pack_api::Pin,
 }
 impl CompiledBody for Body {
-    fn pin(&self) -> core_pack::Pin {
+    fn pin(&self) -> core_pack_api::Pin {
         self.pin.clone()
     }
     fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -464,7 +466,7 @@ fn va_12_a_vault_of_start_c_rooted_later_stands_as_one_of_start_a() {
 fn va_12_the_rooting_signs_one_batch_act_for_the_setting_rows_the_one_machine_holds() {
     let mut c = open(Start::NoRootYet);
     let key = crate::tables::keys::FEED_RETENTION_MS;
-    let day = core_setting::Value::Int(24 * 60 * 60 * 1000);
+    let day = core_decls::setting::Value::Int(24 * 60 * 60 * 1000);
     let b = core_setting::set(&c.store.snapshot(), &c.tables.keys, &key, core_setting::SettingPlace::Vault, day.clone())
         .expect("a value at the vault");
     commit_rows(&mut c, b"setting", b, at(1_500));
@@ -558,7 +560,7 @@ fn open_takes_what_open_args_lack_from_beside_it_and_a_struct_literal_still_buil
         .unwrap_or_else(|r| panic!("the vault opens: {r}"));
     let first = first_person(&gate);
     assert_eq!(first, PersonId(Id::of(PURPOSE_FIRST_PERSON, &[&Foreseen.draw(b"first person")])), "the first person's id is drawn from the host's source");
-    assert_eq!(core_store::read_storage_id(&gate.store.snapshot()), Some(Id::of(PURPOSE_STORAGE_ID, &[&Foreseen.draw(b"storage id")])));
+    assert_eq!(core_rows::store::read_storage_id(&gate.store.snapshot()), Some(Id::of(PURPOSE_STORAGE_ID, &[&Foreseen.draw(b"storage id")])));
     assert_eq!(core_people::person::read_person(&gate.store.snapshot(), &first).map(|p| p.kind), Some(PersonKind::Agent), "the first Owner may be an agent");
     assert_eq!(gate.folded.vault.root().map(|r| r.key), Some(host_pub), "start B roots on the host key handed in");
     // A recovery root the keystore already holds (start A).

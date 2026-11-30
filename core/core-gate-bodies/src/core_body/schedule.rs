@@ -9,12 +9,12 @@ use super::{answer, args, inside_act_place, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
 use core_base::fingerprint::Id;
-use core_grant::powers;
-use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
 use core_schedule::{DueKey, ThisCopy, Verdict};
-use core_scope::{Moment, Place};
-use core_store::View;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 
 /// The effect of a change of a due row.
@@ -107,7 +107,9 @@ mod tests {
     use super::super::testing::{Bench, id, output, world};
     use super::*;
     use core_people::PersonKind;
-    use core_schedule::{Arming, JobDecl, Trigger, When};
+    use core_decls::schedule::{JobDecl, When};
+    use core_decls::schedule::Trigger;
+    use core_schedule::Arming;
     use std::collections::BTreeMap;
 
     fn arm(b: &mut Bench, job: &JobDecl, given: Option<Trigger>) {

@@ -14,7 +14,9 @@ use crate::core_body::part_b::grant::{RoleArgs, Shown};
 use crate::core_body::part_b::people::{EnrolKeyArgs, InvitationArgs, InviteArgs, Invited, WayBackArgs, WayBackStarted, WhoIsIn};
 use crate::open::Start;
 use core_grant::fold::{Give, TakeBack};
-use core_grant::{Grant, GrantId, GrantKind, GrantState, Holder, Reach, roles};
+use core_decls::grant::Holder;
+use core_decls::grant::roles;
+use core_grant::{Grant, GrantId, GrantKind, GrantState, Reach};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind};
 use core_secret::KeyHandle;
@@ -57,7 +59,7 @@ fn invitation_waits(gate: &Gate, invited: &Invited, kind: PersonKind) {
     let (inv, _) = core_people::invitation::read_invitation(&gate.store.snapshot(), &invited.invitation).expect("the invitation's row");
     assert_eq!((inv.kind, inv.state, inv.person), (kind, core_people::InvitationState::Waiting, invited.person));
     let end = core_schedule::DueKey::new(crate::tables::jobs::INVITATION_END, Some(invited.invitation.0));
-    assert!(core_store::View::get(&gate.store.snapshot(), &end.row_key()).is_some(), "its end is armed in the invite's commit");
+    assert!(core_rows::store::View::get(&gate.store.snapshot(), &end.row_key()).is_some(), "its end is armed in the invite's commit");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -179,7 +181,7 @@ fn item_2_a_role_and_a_grant_by_hand_are_given_shown_and_one_is_taken_back() {
     let by_hand = Give {
         holder: Holder::person(scout),
         role: None,
-        powers: [core_grant::powers::READ, core_grant::powers::WORK].into_iter().collect(),
+        powers: [core_decls::grant::powers::READ, core_decls::grant::powers::WORK].into_iter().collect(),
         reach: Reach::At(home()),
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
@@ -206,7 +208,7 @@ fn item_2_a_role_and_a_grant_by_hand_are_given_shown_and_one_is_taken_back() {
 /// the Owner invites; accepts in bob's place (by hand: 2.3); enrols bob's first key with bob's
 /// proof of possession ("a holder of the power to add people, for a person who holds no key yet",
 /// people-6); gives the role.
-pub(super) fn start_a_with_bob_a_member(f: &Folders, at_place: core_scope::Place) -> (Gate, PersonId, Device) {
+pub(super) fn start_a_with_bob_a_member(f: &Folders, at_place: core_rows::scope::Place) -> (Gate, PersonId, Device) {
     let mut gate = start_a(f);
     let me = owner(&gate);
     let invited: Invited = done_as(invite(&mut gate, me, "invite bob", PersonKind::Human, "bob"));
@@ -235,7 +237,7 @@ fn item_2_in_a_rooted_vault_the_person_given_a_role_acts_under_it_until_it_is_ta
     let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), home(), at(1_400)));
     assert_eq!(receipt.actor, Holder::person(bob), "the act is bob's");
     let mut r = super::item_05_memory::record("bob's words", "bob");
-    r.level = core_scope::level::PRIVATE;
+    r.level = core_rows::scope::level::PRIVATE;
     let (_, receipt) = done(call_from_device(&mut gate, &device, "bob writes", "memory.put_record", &r, home(), at(1_410)));
     assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), crate::types::ReceiptEnd::Applied));
     assert!(!receipt.under.is_empty(), "under bob's role Grant");
@@ -301,7 +303,7 @@ fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     let started: WayBackStarted = done_as(call(&mut gate, by_root, "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
     let landing = core_schedule::DueKey::new(crate::tables::jobs::WAY_BACK_LANDING, None);
     assert!(
-        core_schedule::due(&gate.store.snapshot(), core_scope::Moment(u64::MAX), &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
+        core_schedule::due(&gate.store.snapshot(), core_rows::scope::Moment(u64::MAX), &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
             .iter()
             .any(|d| d.key.job == landing.job && d.due_at == started.due),
         "the landing is armed in the start's commit"

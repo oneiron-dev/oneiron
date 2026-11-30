@@ -24,7 +24,7 @@ use core_people::ProofKind;
 use core_base::register::{Name, Refusal};
 use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY};
 use core_secret::{CustodyRecord, PublicKey, SecretId};
-use core_store::{Batch, KindDecl, RowKey, View};
+use core_rows::store::{Batch, KindDecl, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -384,7 +384,7 @@ fn invite_by_link(
     gate: &mut Gate,
     read: &ReadState,
     judged: &Judged,
-    cx: &core_pack::ActContext,
+    cx: &core_pack_api::ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
     a: people::InviteArgs,

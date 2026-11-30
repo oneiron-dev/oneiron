@@ -20,12 +20,12 @@ use crate::folded::{FoldContext, Folded};
 use crate::tables::core_decl;
 use crate::types::{CallId, Origin, ReceiptEnd, Times};
 use crate::{Gate, commit};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_people::Presented;
 use core_base::register::Refusal;
 use core_replica::copies::{BringIn, BringInReport, BroughtIn, VaultArchive};
 use core_secret::PublicKey;
-use core_store::{Batch, KindDecl, Op, Row, Want};
+use core_rows::store::{Batch, KindDecl, Op, Row, Want};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The words a refusal of the bring-in can end in (joined by `open::words`).

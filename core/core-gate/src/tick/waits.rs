@@ -7,7 +7,8 @@ use super::{CoreCommit, Pass, VERB_TICK, land};
 use crate::Gate;
 use core_machine::MachineId;
 use core_run::{TryId, TryRow};
-use core_store::{Batch, FeedPage, Op, View};
+use core_rows::store::{Batch, Op, View};
+use core_store::FeedPage;
 
 /// The Gate's own reader of the Store's feed, for the waits (ST-8: a cursor per reader).
 pub(crate) const FEED_READER: &[u8] = b"gate.tick.waits";
@@ -28,8 +29,8 @@ const FEED_PAGE: usize = 256;
 pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
     let page = match gate.store.read_feed(FEED_READER, FEED_PAGE) {
         Ok(page) => page,
-        Err(r) if r.word == core_store::words::NO_CURSOR => return resync(gate, pass),
-        Err(r) if r.word == core_store::words::FEED_GAP => {
+        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass),
+        Err(r) if r.word == core_rows::store::words::FEED_GAP => {
             // TRIAL[gate-g7-tick-11]: after a gap, a wait whose signal fell into the cut is not woken (Run's `waking` reads feed entries only); built: resync and go on, so such a try stays parked until its row changes again.
             pass.refuse(r);
             return resync(gate, pass);
@@ -41,7 +42,7 @@ pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
 
 fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     let view = gate.store.snapshot();
-    let entries: Vec<core_store::FeedEntry> = page.items.iter().map(|i| i.entry.clone()).collect();
+    let entries: Vec<core_rows::store::FeedEntry> = page.items.iter().map(|i| i.entry.clone()).collect();
     let here = run_here(gate, pass.now());
     let lease_ms = match super::lease_ms(gate) {
         Ok(ms) => ms,
@@ -90,7 +91,7 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
 /// job's held act: the hold's commit, then the park) would wake the try at once. A due time, and
 /// a try whose row this page does not hold, wake as `waking` says.
 // TRIAL[gate-j2-15]: Run's `waking` does not compare an entry's commit with the commit of the wait it wakes; a signal written before the park woke the parked try in the same tick; built: the tick drops such a wake.
-fn signalled_after_park(entries: &[core_store::FeedEntry], try_id: TryId, signal: &core_run::WaitFor) -> bool {
+fn signalled_after_park(entries: &[core_rows::store::FeedEntry], try_id: TryId, signal: &core_run::WaitFor) -> bool {
     let try_row = core_run::try_key(try_id);
     let Some(parked) = entries.iter().filter(|e| e.key == try_row).map(|e| e.seq).max() else { return true };
     entries.iter().filter(|e| e.seq > parked).any(|e| match signal {
@@ -196,7 +197,7 @@ fn earlier_boots(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-fn stand_down(gate: &mut Gate, pass: &mut Pass<'_>, now: core_scope::Moment) {
+fn stand_down(gate: &mut Gate, pass: &mut Pass<'_>, now: core_rows::scope::Moment) {
     let stood_down = core_run::stood_down(&gate.store.snapshot(), MachineId(gate.machine));
     for try_id in stood_down {
         if !pass.take() {

@@ -30,7 +30,7 @@ use super::{LocalRow, OpenExtra, RecoveryRoot, Start, VERB_ROOTING, local_batch,
 use crate::fold::{FoldOutcome, fold_run};
 use crate::types::{Origin, Receipt, ReceiptEnd, Times};
 use crate::{CallId, Gate, commit};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_grant::fold::{DefaultLine, FirstGrants, act_kinds as grant_kinds, payload as grant_payload};
 use core_machine::{KEY_RESIDENCE, MachineClass, MachineId, ResidenceLevel};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
@@ -38,7 +38,7 @@ use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{SettingPlace, SlotWrite};
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use core_vault::{ActBody, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -232,8 +232,8 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
         let Some(id) = core_base::fingerprint::Id::from_stored(&k) else { continue };
         let g = core_grant::GrantId(id);
         if after.grant.grant(&g).is_none() && after.grant.own_data_grant(&g).is_none() {
-            let key = core_store::RowKey::by_id(core_grant::rows::TABLE_GRANT, id);
-            let b = Batch::new().expect(key.clone(), core_store::Expected::Version(row.version())).delete(key);
+            let key = core_rows::store::RowKey::by_id(core_grant::rows::TABLE_GRANT, id);
+            let b = Batch::new().expect(key.clone(), core_rows::store::Expected::Version(row.version())).delete(key);
             batch = batch.and(laid.take_in(b));
         }
     }

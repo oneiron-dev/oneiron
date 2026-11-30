@@ -22,13 +22,12 @@
 
 use super::{answer, args, frame_args, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
-use core_grant::powers;
+use core_decls::grant::powers;
 use core_pack::verbs as pv;
-use core_pack::{
-    ActContext, BodyHere, CatalogueRow, Declaration, Here, PackState, Pin, PlaceFrom, Verdict, VerbDecl, Widening,
-};
+use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
+use core_pack::{BodyHere, CatalogueRow, Here, PackState, Verdict, Widening};
 use core_base::register::{Name, Refusal};
-use core_store::{Batch, RowKey, View, Want};
+use core_rows::store::{Batch, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 
 pub const LIST_CATALOGUE: Name = Name::new("pack.list_catalogue");
@@ -67,7 +66,7 @@ fn record_verdict_decl() -> VerbDecl {
         Name::new("pack.verdict_args"),
         Name::new("pack.catalogue_row"),
         core_checkin::classes::REVERSIBLE_WORK,
-        core_pack::Undo::ByVerb { verb: pv::SWITCH_OFF },
+        core_pack_api::Undo::ByVerb { verb: pv::SWITCH_OFF },
         &[core_pack::EFFECT_CATALOGUE],
     )
 }
@@ -78,13 +77,13 @@ fn give_grant_decl() -> VerbDecl {
     let effects = [crate::core_body::part_b::effects::GRANTS, core_checkin::effects::WORLD_WIDENING];
     VerbDecl {
         power: powers::GIVE,
-        losses: vec![core_setting::Loss::SecretLeaving],
+        losses: vec![core_decls::setting::Loss::SecretLeaving],
         ..VerbDecl::write(
             GIVE_GRANT,
             Name::new("pack.grant_args"),
             Name::new("pack.nothing"),
             core_checkin::classes::WIDEN_OTHERS_GRANT,
-            core_pack::Undo::ByVerb { verb: crate::core_body::part_b::grant::TAKE_BACK },
+            core_pack_api::Undo::ByVerb { verb: crate::core_body::part_b::grant::TAKE_BACK },
             &effects,
         )
     }
@@ -95,7 +94,7 @@ fn give_grant_decl() -> VerbDecl {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictArgs {
     pub pack: Name,
-    pub hash: core_pack::ContentHash,
+    pub hash: core_pack_api::ContentHash,
     pub passed: bool,
 }
 
@@ -280,7 +279,7 @@ fn by_name(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
-    step: fn(&dyn View, &Name, core_scope::Place) -> Result<Batch, Refusal>,
+    step: fn(&dyn View, &Name, core_rows::scope::Place) -> Result<Batch, Refusal>,
 ) -> Result<CoreAnswer, Refusal> {
     let pack: Name = args(&pack_verb(name), cx, input)?;
     let batch = step(view, &pack, cx.place)?;
@@ -303,7 +302,7 @@ fn remove(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
 /// The catalogue as an agent is told it on this machine: each pack says what it is here, by the
 /// table of verbs (the core, always active, and every installed pack), else by Pack's own rule over
 /// the bodies this machine has (PK-4).
-pub(crate) fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[BodyHere]) -> CatalogueListing {
+pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[BodyHere]) -> CatalogueListing {
     let mut out = listing(view, Some(bodies));
     for entry in &mut out.packs {
         if let Some(here) = verbs.here_of(&entry.name) {
@@ -315,7 +314,7 @@ pub(crate) fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bod
 
 /// Every verb that can be called on this machine: the table of verbs, without a verb whose body is
 /// not here (DESIGN.md 4.3 item 12: such a verb would be passed on, which is not built).
-pub(crate) fn verbs_here(verbs: &crate::verbs::VerbTable) -> Vec<VerbListed> {
+pub fn verbs_here(verbs: &crate::verbs::VerbTable) -> Vec<VerbListed> {
     verbs
         .iter()
         .filter(|row| !matches!(row.body, crate::verbs::VerbBody::NotHere))
@@ -362,9 +361,9 @@ fn list_verbs(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
 mod tests {
     use super::super::testing::{Bench, output, world};
     use super::*;
-    use core_pack::{BodyForm, Version};
+    use core_pack_api::{BodyForm, Version};
     use core_people::PersonKind;
-    use core_store::{KindDecl, Shape};
+    use core_rows::store::{KindDecl, Shape};
 
     fn notes(version: Version) -> Declaration {
         let mut d = Declaration::new(Name::new("notes"), version);
@@ -373,7 +372,7 @@ mod tests {
         d
     }
 
-    fn state_of(b: &mut Bench, who: core_grant::Holder, pack: &str) -> Option<PackState> {
+    fn state_of(b: &mut Bench, who: core_decls::grant::Holder, pack: &str) -> Option<PackState> {
         let listing: CatalogueListing = output(&b.call(&LIST_CATALOGUE, who, world(), &Nothing).unwrap());
         listing.packs.into_iter().find(|p| p.name.as_str() == pack).map(|p| p.state)
     }

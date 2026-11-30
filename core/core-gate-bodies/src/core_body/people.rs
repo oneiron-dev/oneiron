@@ -12,23 +12,24 @@
 use super::{act, args, effects, needs_root, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_grant::powers;
-use core_pack::{ActContext, Undo};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, Undo};
 use core_people::acts::{KeyClass, PutOutHow};
 use core_people::invitation::{InvitationId, InviteDraft};
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
-use core_setting::Loss;
-use core_store::{Batch, View};
+use core_decls::setting::Loss;
+use core_rows::store::{Batch, View};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
 
 pub const INVITE: Name = Name::new("people.invite");
 pub const ACCEPT: Name = Name::new("people.accept");
-/// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`).
-pub const ACCEPT_INVITE: Name = Name::new("people.accept_invite");
+/// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`). People
+/// holds the name and the input form: the judgement below the bodies proves the invitee by them.
+pub use core_people::invitee::{ACCEPT_INVITE, AcceptInviteArgs};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
 pub const PUT_OUT: Name = Name::new("people.put_out");
@@ -71,19 +72,6 @@ pub struct Invited {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationArgs {
     pub invitation: InvitationId,
-}
-
-/// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
-/// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
-/// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
-/// with no root).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AcceptInviteArgs {
-    pub invitation: InvitationId,
-    /// The link's secret.
-    pub secret: [u8; 32],
-    pub class: KeyClass,
-    pub signed: Option<core_vault::SignedAct>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,7 +176,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 
 /// The invite's draft, for both starts: the invitation and, in a rooted vault, the admission the
 /// inviter signs. Admitted on this machine (PE-5, CHOICE C53 in People).
-pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<InviteDraft, Refusal> {
+pub fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<InviteDraft, Refusal> {
     let a: InviteArgs = args(&INVITE, input)?;
     let inviter = person_of(cx)?;
     core_people::invitation::invite(
@@ -207,7 +195,7 @@ pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>)
 /// A one-time due row of the core's `job` about `subject` at `at`, for the act's own commit (step
 /// 3, 1.6: "The Gate writes a due row of Schedule for it, so that `tick` runs it out"; 1.4: the wait
 /// of a way back in ends at `tick`). Nothing to write when the row is armed already.
-pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_base::fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
+pub fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_base::fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
     let Some(decl) = facts.tables.jobs.get(job) else {
         return Err(Refusal::new(core_schedule::words::NOT_ARMED, format!("the core's declaration holds no job {job}, so its deadline cannot be armed")));
     };
@@ -215,13 +203,13 @@ pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, s
         return Ok(Batch::new());
     }
     let arming = core_schedule::Arming { now: facts.times.recording, place: super::vault_place(), this_copy: facts.copy.storage, armed_by: None };
-    core_schedule::arm(view, decl, Some(subject), Some(core_schedule::Trigger::At(at)), &core_schedule::InForce::new(), &arming)
+    core_schedule::arm(view, decl, Some(subject), Some(core_decls::schedule::Trigger::At(at)), &core_schedule::InForce::new(), &arming)
 }
 
 /// The due row of an invitation's end, disarmed in the commit of its answer (an accept, a
 /// decline, a withdrawal): the deadline lives while the invitation waits.
-pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
-    let key = core_schedule::DueKey::new(crate::tables::jobs::INVITATION_END, Some(invitation.0));
+pub fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
+    let key = core_schedule::DueKey::new(core_gate_read::jobs::INVITATION_END, Some(invitation.0));
     if view.get(&key.row_key()).is_none() {
         return Ok(Batch::new());
     }
@@ -229,8 +217,8 @@ pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invi
 }
 
 /// The due row of an invitation's end, armed in the invite's commit.
-pub(crate) fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
-    arm_deadline(view, facts, &crate::tables::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
+pub fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
+    arm_deadline(view, facts, &core_gate_read::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
 }
 
 fn invite(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -300,7 +288,7 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
         return Err(Refusal::new(words::LEAVE_IS_OWN, "only the person themself leaves; another puts them out by a removal"));
     }
     let moved = core_people::person::put_out(view, &f.people, a.person, a.how, cx.place, f.rooted)?;
-    let holder = core_grant::Holder::person(a.person);
+    let holder = core_decls::grant::Holder::person(a.person);
     let standing: Vec<core_grant::GrantId> = f.grant.standing_of(&holder).iter().map(|g| g.id).collect();
     if f.rooted {
         // TRIAL[verbs-b-9]: one act carries several signed acts that depend on each other (the owner keys' removals, the put-out, then Grant's take-backs); the Gate must sign them in this order, each with the one before as a parent, and fold each before the next in the one commit.
@@ -367,7 +355,7 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
     needs_root(&START_WAY_BACK, facts)?;
     let a: WayBackArgs = args(&START_WAY_BACK, input)?;
     let wait = match cx.settings.get(&RECOVERY_WAIT_KEY) {
-        Some(core_setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
+        Some(core_decls::setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
         _ => RECOVERY_WAIT_DEFAULT_MS,
     };
     let start = core_people::keys::start_way_back_by_sign_in(&facts.folded.people, a.person, a.new_key, a.class, a.possession, a.remove, cx.at, wait)?;
@@ -455,15 +443,15 @@ mod tests {
         bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
         let bob = invited.person;
         let give = core_grant::fold::Give {
-            holder: core_grant::Holder::person(bob),
-            role: Some(core_grant::roles::MEMBER),
+            holder: core_decls::grant::Holder::person(bob),
+            role: Some(core_decls::grant::roles::MEMBER),
             powers: Default::default(),
             reach: core_grant::Reach::Vault,
             kind: core_grant::GrantKind::Ordinary,
             line_maxima: Default::default(),
             widens: None,
         };
-        let g = bed.run(&verb("grant.give_role"), ann, "give", &super::super::grant::RoleArgs { holder: give.holder, role: core_grant::roles::MEMBER, reach: give.reach }).unwrap();
+        let g = bed.run(&verb("grant.give_role"), ann, "give", &super::super::grant::RoleArgs { holder: give.holder, role: core_decls::grant::roles::MEMBER, reach: give.reach }).unwrap();
         bed.apply(g.batch);
         bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
         assert_eq!(bed.folded.grant.standing_of(&give.holder).len(), 1);

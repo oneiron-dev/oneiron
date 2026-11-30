@@ -23,8 +23,9 @@ use core_people::{PersonId, Rooting};
 use core_base::register::{Name, Refusal};
 use core_replica::CopyState;
 use core_secret::PublicKey;
-use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead, Value};
-use core_store::View;
+use core_decls::setting::Value;
+use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
+use core_rows::store::View;
 use core_vault::part::RootedBy;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::BTreeMap;
@@ -230,6 +231,15 @@ impl Folded {
             (Some(since), until) => Some(KeyStanding { since, until }),
             _ => None,
         }
+    }
+
+    /// A test builder for the crates of the Gate above this one: the same state with `owners` as Grant's answer, for a
+    /// folded state a fixture makes by hand, with no Grant rows behind it. The fold never calls it (it reads the Owners
+    /// from Grant's and People's parts, `refresh_owners`). It opens no door: every part of a `Folded` is a public field,
+    /// and the Gate's own folded state cannot be replaced from outside `core-gate`.
+    pub fn with_owners(mut self, owners: Vec<PersonId>) -> Folded {
+        self.values.owners = owners;
+        self
     }
 
     pub(crate) fn refresh_owners(&mut self) {

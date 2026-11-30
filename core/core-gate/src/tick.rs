@@ -43,10 +43,10 @@ use crate::commit;
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Marker, Op};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Marker, Op};
 use core_vault::SignedAct;
 
 /// How much one tick may do (the host's budget; "A host calls housekeeping(budget) on its own tick").

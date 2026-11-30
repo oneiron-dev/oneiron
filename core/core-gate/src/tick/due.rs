@@ -28,9 +28,10 @@ use core_grant::{GrantId, GrantState};
 use core_machine::MachineId;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_run::{EndHow, TryRef, WaitFor, WorkId};
-use core_schedule::{DueItem, DueKey, InForce, JobDecl, Late, LapseAfter, ThisCopy, Verdict, When};
-use core_scope::Moment;
-use core_store::{Batch, Marker, RowKey, View};
+use core_decls::schedule::{JobDecl, Late, LapseAfter, When};
+use core_schedule::{DueItem, DueKey, InForce, ThisCopy, Verdict};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Marker, RowKey, View};
 use core_vault::SignedAct;
 
 /// What a core job's move answers: the rows it writes, the signed acts it appends, and the markers
@@ -466,7 +467,7 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
         };
     }
     // A pack's job: its body is called by the job's name (`CompiledBody::call`), as an act.
-    let input = core_pack::ActInput {
+    let input = core_pack_api::ActInput {
         place: None,
         audience: Vec::new(),
         payer: None,
@@ -606,7 +607,7 @@ pub(super) fn arm_once(gate: &Gate, pass: &Pass<'_>, job: &Name, subject: Id, at
         this_copy: gate.copy.storage,
         armed_by: None,
     };
-    let trigger = core_schedule::Trigger::At(at);
+    let trigger = core_decls::schedule::Trigger::At(at);
     core_schedule::arm(&view, decl, Some(subject), Some(trigger), &InForce::new(), &arming).map(Some)
 }
 

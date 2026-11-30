@@ -17,12 +17,13 @@ use crate::open::Start;
 use crate::receive::exchange_until_quiet;
 use crate::Gate;
 use bench_b::*;
-use core_grant::{Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer};
 use core_machine::{MachineClass, MachineId, ResidenceLevel};
 use core_people::PersonId;
 use core_secret::{KeyHandle, Keystore};
-use core_store::View;
+use core_rows::store::View;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -300,7 +301,7 @@ fn the_home_machines_half_of_the_hand_over_judges_the_mark_seals_the_image_and_f
     let input = frame(&crate::core_body::part_b::replica::HandOverArgs { to: m, mark }, None);
     let read = a.read_state(at(4_300));
     let ann = Holder::person(first_person(&a));
-    let cx = core_pack::ActContext { actor: ann, for_whom: ann, place: vault_place(), settings: Default::default(), at: core_scope::Moment(4_300), act: id("hand over") };
+    let cx = core_pack_api::ActContext { actor: ann, for_whom: ann, place: vault_place(), settings: Default::default(), at: core_rows::scope::Moment(4_300), act: id("hand over") };
     let (answer, handed) = match crate::core_body::part_b::replica::hand_over_step(&mut a, &read, &cx, &input) {
         Ok(x) => x,
         Err(r) => panic!("the home judges B's mark and seals the image: {r}"),
@@ -326,7 +327,7 @@ fn two_copies_in_step_differ_in_what_the_vault_holds_only_by_their_receipts_of_a
     let mark = b.gate.mark_full_copy(at(4_200)).expect("B marks what it holds");
     let key = a.folded.machine.record(&m).expect("B's record").key;
     assert_eq!(mark.signer, key, "signed with the key Machine names for B");
-    let kinds: Vec<core_store::KindDecl> = a.tables.kinds.iter().map(|d| d.what.clone()).collect();
+    let kinds: Vec<core_rows::store::KindDecl> = a.tables.kinds.iter().map(|d| d.what.clone()).collect();
     let on_a = core_replica::copies::what_the_vault_holds(&a.store.snapshot(), &kinds);
     let differ: Vec<String> = on_a.iter().filter(|(t, p)| mark.mark.tables.get(*t) != Some(*p)).map(|(t, _)| t.to_string()).collect();
     assert_eq!(differ, vec![crate::kinds::TABLE_RECEIPT.to_string()]);
@@ -396,7 +397,7 @@ fn item_4_a_machine_is_paired_on_the_owners_yes_in_a_hosted_vault_by_acts_our_ho
     let mut acts = Vec::new();
     for d in redeemed.acts {
         seq += 1;
-        let body = core_vault::ActBody { vault: Some(vault), kind: d.kind, payload: d.payload, signer, seq, parents, at: core_scope::Moment(3_010) };
+        let body = core_vault::ActBody { vault: Some(vault), kind: d.kind, payload: d.payload, signer, seq, parents, at: core_rows::scope::Moment(3_010) };
         let act = core_vault::SignedAct::sign(body, &a.keystore, &key).expect("our host signs");
         parents = vec![act.id()];
         acts.push(act);

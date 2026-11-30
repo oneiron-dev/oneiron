@@ -3,11 +3,12 @@
 //! your notes and wrap it, do not edit it.
 
 use core_base::fingerprint::Id;
-use core_grant::Holder;
-use core_pack::{Tables, VerbDecl};
+use core_decls::grant::Holder;
+use core_pack_api::VerbDecl;
+use core_pack::Tables;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Marker, Op, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Marker, Op, View};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -40,7 +41,7 @@ pub struct Times {
 pub struct CallReq {
     pub call: CallId,
     pub verb: Name,
-    /// The input bytes: the frame `core_pack::ActInput` around the verb's own form.
+    /// The input bytes: the frame `core_pack_api::ActInput` around the verb's own form.
     pub input: Vec<u8>,
     /// What the caller presents to be proved (People's own type).
     pub presented: core_people::Presented,
@@ -72,7 +73,7 @@ pub struct ActDraft {
     pub payload: Vec<u8>,
 }
 
-/// What one of the core's own verbs answers with: like a pack's `core_pack::Answer`, plus the
+/// What one of the core's own verbs answers with: like a pack's `core_pack_api::Answer`, plus the
 /// signed acts it wants appended. A pack's body can never ask for a signed act.
 #[derive(Clone, Debug, Default)]
 pub struct CoreAnswer {
@@ -95,7 +96,7 @@ pub struct CoreFacts<'a> {
 
 /// The body of one of the core's own verbs.
 pub type CoreVerbFn =
-    fn(cx: &core_pack::ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal>;
+    fn(cx: &core_pack_api::ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal>;
 
 /// One of the core's own verbs: its declaration (the same form a pack's verb has) and its body.
 #[derive(Clone)]
@@ -108,7 +109,7 @@ pub struct CoreVerb {
 /// view served"). The floor of a send and the readers of a derived row are taken from these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServedRow {
-    pub key: core_store::RowKey,
+    pub key: core_rows::store::RowKey,
     pub version: Id,
     pub place: Place,
     pub written: Moment,
@@ -147,7 +148,7 @@ pub struct Receipt {
     /// The declared word a refusal ended in.
     pub word: Option<Name>,
     /// What changed: the keys the commit put or deleted (never a row's content).
-    pub changed: Vec<core_store::RowKey>,
+    pub changed: Vec<core_rows::store::RowKey>,
     /// The signed acts appended in this commit.
     pub acts: Vec<core_vault::ActId>,
     /// The outer act, when a body called this one.
@@ -190,43 +191,8 @@ pub struct CommitPlan {
 /// The answer to a commit that landed.
 #[derive(Clone, Debug)]
 pub struct CommitDone {
-    pub committed: core_store::Committed,
+    pub committed: core_rows::store::Committed,
     pub receipt: Receipt,
-}
-
-/// What a host gets back from `call`.
-#[derive(Clone, Debug)]
-pub enum CallAnswer {
-    /// The act was applied; its output and its receipt.
-    Done { output: Vec<u8>, receipt: Receipt },
-    /// The act waits for an ask (the held act and its ask are rows).
-    Held { held: HeldId, receipt: Receipt },
-    /// The act was refused; the refusal's receipt, when one could be written.
-    Refused { refusal: Refusal, receipt: Option<Receipt> },
-}
-
-/// The clock port: read again inside a commit to stamp its rows.
-pub trait Clock {
-    fn now(&self) -> Times;
-}
-
-/// The ports the core works without (DESIGN.md 4.3 item 14; step 2, 5.2 R14), each with a
-/// working empty state.
-#[derive(Default)]
-pub struct Ports {
-    pub clock: Option<Arc<dyn Clock + Send + Sync>>,
-    /// The model that says sure or unsure (empty: unsure, so it asks).
-    pub sure_model: Option<Arc<dyn core_checkin::port::DecisionModel + Send + Sync>>,
-    /// The notifier (empty: a host lists the asks).
-    pub notifier: Option<Arc<dyn core_checkin::port::Notifier + Send + Sync>>,
-    /// The embedder (empty: no vectors).
-    pub embedder: Option<Arc<dyn core_memory::index::Embedder + Send + Sync>>,
-    /// The ports through which an effect leaves the vault's machines, by declared name (empty:
-    /// a verb that needs one is reported as not available here).
-    pub outside: std::collections::BTreeMap<Name, Arc<dyn crate::effect::OutsidePort + Send + Sync>>,
-    /// The path between machines (empty: nothing travels; one driver in memory ships with the
-    /// bare host).
-    pub path: Option<Box<dyn core_replica::path::Port + Send>>,
 }
 
 /// One read state: a snapshot and the folded state that belongs to it. A judgement never mixes

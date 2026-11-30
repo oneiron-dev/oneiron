@@ -35,7 +35,7 @@ use core_machine::MachineId;
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
 use core_run::{Asker as TryAsker, EndHow, ExecutorState, Here as RunHere, Holder as RunHolder, Started, TryId, TryRef, TryState, WorkOutcome};
-use core_store::{Batch, Expected, Marker, View};
+use core_rows::store::{Batch, Expected, Marker, View};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

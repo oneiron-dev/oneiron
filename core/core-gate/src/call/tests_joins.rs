@@ -10,12 +10,15 @@ use crate::effect::{IntentState, LookUp, OutsidePort, RequestFrame, SendOutcome,
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{CallAnswer, CallId, CallReq, Ports};
 use core_checkin::{ProofKind as AnswerProof, Reply};
-use core_grant::{Reach, roles};
-use core_memory::Source;
-use core_pack::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortDecl, Undo, VerbDecl, Verdict, Version};
+use core_decls::grant::roles;
+use core_grant::Reach;
+use core_rows::memory::Source;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortDecl, Undo, VerbDecl, Version};
+use core_pack::Verdict;
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind, Presented};
-use core_scope::{Moment, level};
+use core_rows::scope::Moment;
+use core_rows::scope::level;
 use core_secret::KeyHandle;
 use core_secret::broker::{Binding, Destination, OutsideRequest as BrokerRequest, Placement};
 use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
@@ -114,7 +117,7 @@ fn mail() -> Declaration {
     d.verbs = vec![VerbDecl::write(MAIL_SEND, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT])];
     d.ports_offered = vec![PortDecl { name: SMTP, input: Name::new("mail.message"), output: Name::new("mail.sent") }];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
-    d.jobs = vec![core_schedule::JobDecl::new(MAIL_SEND, core_schedule::When::PerArming)];
+    d.jobs = vec![core_decls::schedule::JobDecl::new(MAIL_SEND, core_decls::schedule::When::PerArming)];
     d
 }
 
@@ -312,7 +315,7 @@ fn an_erase_whose_commit_is_refused_leaves_the_value_usable_and_one_that_lands_r
     let view = b.gate.store.snapshot();
     let (answer, pending) = crate::core_body::part_b::secret::erase_rows(&view, &frame(&secret_verbs::SecretArgs { secret: s })).expect("the erase's rows");
     drop(view);
-    let owes = |w: &core_store::Want| matches!(w, core_store::Want::Owe { work, .. } if *work == core_secret::custody::WORK_RETIRE_KEYS);
+    let owes = |w: &core_rows::store::Want| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == core_secret::custody::WORK_RETIRE_KEYS);
     assert_eq!(answer.batch.wants.iter().filter(|w| owes(w)).count(), 1, "the erase's batch owes secret.retire_keys");
     let gone = RowKey::by_id(core_secret::custody::TABLE_CUSTODY, s.0);
     let plan = CommitPlan {
@@ -643,7 +646,7 @@ fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_
     done(b.call("give bob a role", grant_verbs::GIVE_ROLE, &role, at(2_003)));
 
     // Bob calls a verb the role covers (a read, `memory.read`) and is allowed.
-    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
     let req = by_key(&b.gate, &bob_key, "bob searches", Name::new("memory.search"), frame(&query), at(2_004));
     let (_, receipt) = done(b.gate.call(req, at(2_004)));
     assert_eq!(receipt.actor, Holder::person(bob));
@@ -753,7 +756,7 @@ fn an_invitee_accepts_on_their_own_proof_and_their_new_key_speaks_for_them() {
     let give = core_grant::fold::Give {
         holder: crate::judge::pack_holder(&Name::new("other")),
         role: None,
-        powers: [core_grant::powers::READ].into_iter().collect(),
+        powers: [core_decls::grant::powers::READ].into_iter().collect(),
         reach: Reach::Vault,
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
@@ -783,7 +786,7 @@ fn an_invitee_accepts_on_their_own_proof_and_their_new_key_speaks_for_them() {
     assert!(word == core_people::words::INVITATION_CLOSED || word == core_people::words::BAD_PROOF, "a second accept is refused: {word}");
     let role = grant_verbs::RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::Vault };
     done(b.call("give bob a role", grant_verbs::GIVE_ROLE, &role, at(2_005)));
-    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
     let message = b.gate.challenge_for(CallId::of(&[b"bob searches"]), at(2_006)).message();
     let presented = Presented::Key { key: bob_pub, signature: bob_keys.sign(&bob_key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("signs") };
     let req = CallReq { call: CallId::of(&[b"bob searches"]), verb: Name::new("memory.search"), input: frame(&query), presented, for_whom: None, place: place() };
@@ -800,7 +803,7 @@ fn an_admission_signed_at_the_invite_is_refused_at_the_accept_once_the_inviter_s
     let give = core_grant::fold::Give {
         holder: crate::judge::pack_holder(&Name::new("other")),
         role: None,
-        powers: [core_grant::powers::READ].into_iter().collect(),
+        powers: [core_decls::grant::powers::READ].into_iter().collect(),
         reach: Reach::Vault,
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
@@ -823,7 +826,7 @@ fn the_commit_door_lands_a_signed_act_the_fold_refuses_as_applied_so_call_folds_
     let give = core_grant::fold::Give {
         holder: Holder::person(b.ann),
         role: None,
-        powers: [core_grant::powers::READ].into_iter().collect(),
+        powers: [core_decls::grant::powers::READ].into_iter().collect(),
         reach: Reach::Vault,
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),

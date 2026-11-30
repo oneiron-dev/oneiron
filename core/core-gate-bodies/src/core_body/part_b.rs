@@ -4,7 +4,7 @@
 //!
 //! Each notion's file gives `pub(crate) fn verbs() -> Vec<CoreVerb>`: a declaration of the same
 //! form a pack's verb has, and a body of the form `CoreVerbFn`. A body decodes its arguments from
-//! the frame (`core_pack::ActInput::args`, postcard), calls the lower notion's move with the view
+//! the frame (`core_pack_api::ActInput::args`, postcard), calls the lower notion's move with the view
 //! and the values of `ActContext` and `CoreFacts`, and answers rows wanted (a `Batch`) and the
 //! signed acts it wants appended (`ActDraft`s, in the order the Gate must sign, append and fold
 //! them). It never writes, never signs, never judges a power.
@@ -31,13 +31,13 @@
 use core_grant::HolderPerson;
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
-use core_pack::{Access, ActContext, ActInput, EffectDecl, Undo, VerbDecl};
+use core_pack_api::{Access, ActContext, EffectDecl, Undo, VerbDecl};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
-use core_scope::{ParentChain, Place};
-use core_setting::Loss;
+use core_rows::scope::Place;
+use core_scope::ParentChain;
+use core_decls::setting::Loss;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 // The notions' files sit beside this one in `core_body/`.
 #[path = "checkin.rs"]
@@ -72,10 +72,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 }
 
 /// The words a refusal of a part-B body can end in (joined into `crate::words::words()` at the merge).
-pub(crate) mod words {
+pub mod words {
     use core_base::register::Name;
     /// The input's frame or its arguments do not decode as the verb's input form.
-    pub const INPUT_UNREADABLE: Name = Name::new("gate.verb_input_unreadable");
+    pub use core_gate_read::judge::words::INPUT_UNREADABLE;
     /// The lower move needs a handle the body form does not hand (the keystore, a key, a file key,
     /// a whole view): the Gate runs it as a step of its own (see the module head).
     pub const BODY_NEEDS_HANDLE: Name = Name::new("gate.body_needs_handle");
@@ -104,14 +104,14 @@ pub(crate) mod words {
     ];
 }
 
-pub(crate) fn words() -> Vec<Name> {
+pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a
 /// write that names none would meet no guarded row: `pack.write_without_effect`). The nine guarded
 /// effects are Check-in's names (`core_checkin::effects`), declared once for the core by G2.
-pub(crate) mod effects {
+pub mod effects {
     use core_base::register::Name;
     pub const ROSTER: Name = Name::new("people.roster");
     pub const KEYS: Name = Name::new("people.keys");
@@ -130,7 +130,7 @@ pub(crate) mod effects {
 }
 
 /// Part B's own effects as declarations (none of them guarded).
-pub(crate) fn effect_decls() -> Vec<EffectDecl> {
+pub fn effect_decls() -> Vec<EffectDecl> {
     effects::ALL.iter().map(|n| EffectDecl { name: n.clone(), guarded: false }).collect()
 }
 
@@ -170,21 +170,16 @@ pub(crate) fn write(
 // ---------------------------------------------------------------------------------------------
 
 /// The verb's arguments: the frame's `args`, in the verb's own input form (postcard). The Gate
-/// read the frame's place, audience and amount before the body ran (`core_pack::read_input`).
-pub(crate) fn args<T: DeserializeOwned>(verb: &Name, input: &[u8]) -> Result<T, Refusal> {
-    let frame: ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {verb} is not a frame")))?;
-    postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode as its input form")))
-}
+/// read the frame's place, audience and amount before the body ran (`core_pack_api::read_input`).
+pub use core_gate_read::judge::args;
 
 /// The output bytes of a body: its output form, in postcard.
-pub(crate) fn output<T: Serialize>(value: &T) -> Vec<u8> {
+pub fn output<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("an output of plain data encodes")
 }
 
 /// A lower crate's draft of a signed act (People's form, which Machine uses too) as the Gate's.
-pub(crate) fn act(d: core_people::ActDraft) -> ActDraft {
+pub fn act(d: core_people::ActDraft) -> ActDraft {
     ActDraft { kind: d.kind, payload: d.payload }
 }
 
@@ -194,7 +189,7 @@ pub(crate) fn draft<T: Serialize>(kind: Name, payload: &T) -> ActDraft {
 }
 
 /// The proved actor as a person.
-pub(crate) fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
+pub fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
     cx.actor
         .as_person()
         .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "this verb is a person's act, and the actor is a machine or a pack"))
@@ -212,7 +207,7 @@ pub(crate) fn needs_root(verb: &Name, facts: &CoreFacts<'_>) -> Result<(), Refus
 
 /// The 32 bytes a move wants as a nonce or a challenge, from the act's own id.
 // TRIAL[verbs-b-1]: a body has no randomness (rule 3); a nonce or a pairing challenge is taken from the act's id, which the host makes and which is unique per act (GA-3), but not secret.
-pub(crate) fn bytes_of_act(cx: &ActContext) -> [u8; 32] {
+pub fn bytes_of_act(cx: &ActContext) -> [u8; 32] {
     let stored = cx.act.to_stored();
     let mut out = [0u8; 32];
     out.copy_from_slice(&stored[1..]);
@@ -269,12 +264,14 @@ pub(crate) mod testing {
     use crate::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb, Times};
     use core_base::fingerprint::{Id, Purpose};
-    use core_grant::Holder;
-    use core_pack::{ActContext, ActInput, BodyForm, Declaration, EffectDecl, Tables, Version};
+    use core_decls::grant::Holder;
+    use core_pack_api::{ActContext, ActInput, BodyForm, Declaration, EffectDecl, Version};
+    use core_pack::Tables;
     use core_people::{PersonId, PersonKind};
     use core_base::register::{Name, Refusal};
-    use core_scope::{Moment, Place};
-    use core_store::{Batch, Change, Committed, Stamp, Store, WriteHandle};
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Change, Committed, Stamp};
+    use core_store::{Store, WriteHandle};
     use serde::Serialize;
 
     pub const P: Purpose = Purpose::new("gate.test");
@@ -298,9 +295,9 @@ pub(crate) mod testing {
         d.effects.extend(core_checkin::GuardedEffect::ALL.iter().map(|g| EffectDecl { name: g.name(), guarded: true }));
         d.words.error_words = super::words();
         // People's two deadlines, which the core declares for People (`tables::jobs`).
-        d.jobs = [crate::tables::jobs::INVITATION_END, crate::tables::jobs::WAY_BACK_LANDING]
+        d.jobs = [core_gate_read::jobs::INVITATION_END, core_gate_read::jobs::WAY_BACK_LANDING]
             .into_iter()
-            .map(|name| core_schedule::JobDecl::new(name, core_schedule::When::Deadline))
+            .map(|name| core_decls::schedule::JobDecl::new(name, core_decls::schedule::When::Deadline))
             .collect();
         d
     }
@@ -328,7 +325,7 @@ pub(crate) mod testing {
         /// A vault with no root whose first person (an Owner) is `ann`, as the first commit makes it.
         pub fn with_owner(name: &str) -> Bed {
             let mut bed = Bed::new();
-            bed.apply(Batch::new().put(core_store::storage_id_draft(id("copy"), place())));
+            bed.apply(Batch::new().put(core_rows::store::storage_id_draft(id("copy"), place())));
             let ann = person(name);
             let first = core_people::person::first_person(ann, PersonKind::Human, name, place());
             bed.apply(first);
@@ -391,7 +388,7 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use core_checkin::effects as guarded;
-    use core_pack::Access;
+    use core_pack_api::Access;
     use core_base::register::Name;
     use std::collections::BTreeSet;
 

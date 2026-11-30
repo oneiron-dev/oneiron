@@ -59,7 +59,8 @@ use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEn
 use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
-use core_store::{BlobHash, Change, Committed, Compacted, Expectation, Expected, KindDecl, Op, ProofOfCommit, Stamp, View};
+use core_rows::store::{BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, Stamp, View};
+use core_store::{Compacted, ProofOfCommit};
 use core_vault::SignedAct;
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge).
@@ -149,7 +150,7 @@ pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) ->
 /// (TRIAL[gate-g4-4]: `FoldStep` carries no word of its own).
 pub(crate) fn verdict_word(step: &FoldStep) -> Option<Name> {
     step.batch.wants.iter().find_map(|w| match w {
-        core_store::Want::Put(d) if d.key.table == core_vault::log::TABLE_VERDICT => {
+        core_rows::store::Want::Put(d) if d.key.table == core_vault::log::TABLE_VERDICT => {
             match postcard::from_bytes::<core_vault::log::Verdict>(&d.body).ok()? {
                 core_vault::log::Verdict::CountsForNothing(word) => Some(word),
                 core_vault::log::Verdict::Counted => None,
@@ -177,7 +178,7 @@ fn is_joining_first_commit(plan: &CommitPlan) -> bool {
         && plan.arrived.is_empty()
         && plan.clear.is_empty()
         && !plan.batch.wants.is_empty()
-        && plan.batch.wants.iter().all(|w| matches!(w, core_store::Want::Put(d) if d.key.table == core_store::TABLE_COPY))
+        && plan.batch.wants.iter().all(|w| matches!(w, core_rows::store::Want::Put(d) if d.key.table == core_rows::store::TABLE_COPY))
 }
 
 // TRIAL[gate-g5-15]: CommitPlan holds no moment, so with no clock port `commit` has none to stamp with and refuses.
@@ -202,7 +203,7 @@ pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, 
         header: plan.header.clone(),
         end: ReceiptEnd::Refused,
         word: Some(word),
-        batch: core_store::Batch::new(),
+        batch: core_rows::store::Batch::new(),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear: Vec::new(),
@@ -246,7 +247,7 @@ fn land_with_outcomes(
     // ones before it leave (G4's overlay), so a chain made in one commit counts whole (g5-1, g6-14).
     let arrived_acts = plan.end == ReceiptEnd::Received;
     let mut folded = gate.folded.clone();
-    let mut batch = core_store::Batch::new();
+    let mut batch = core_rows::store::Batch::new();
     let mut appended = Vec::new();
     let mut outcomes = Vec::with_capacity(plan.acts.len());
     if !plan.acts.is_empty() {
@@ -362,7 +363,7 @@ fn land_with_outcomes(
             gate.writer.last = Some(proof);
             Ok((CommitDone { committed, receipt }, outcomes))
         }
-        Err(refusal) if refusal.word == core_store::words::STALE => {
+        Err(refusal) if refusal.word == core_rows::store::words::STALE => {
             if plan.end == ReceiptEnd::Applied {
                 // The row "go, apply the body's batch: stale" of step 3, 1.17.
                 GATE_LIFE.go(ActState::Go, ActMove::ApplyBatch, ActState::Stale)?;
@@ -405,7 +406,7 @@ pub(crate) fn set_kinds(gate: &mut Gate, kinds: &Register<KindDecl>) -> Result<C
 }
 
 /// Drops the feed no reader needs any more (ST-8), at `tick`; `retention` is `feeds.retention`.
-pub(crate) fn prune_feed(gate: &mut Gate, now: core_scope::Moment, retention: u64) -> Result<u64, Refusal> {
+pub(crate) fn prune_feed(gate: &mut Gate, now: core_rows::scope::Moment, retention: u64) -> Result<u64, Refusal> {
     gate.writer.handle.prune_feed(now, retention)
 }
 

@@ -16,7 +16,7 @@ use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
 use core_memory::index::{Embedder, VectorFill};
 use core_base::register::{Name, Refusal};
-use core_store::{Marker, RowKey};
+use core_rows::store::{Marker, RowKey};
 
 /// One family of markers and the function that drains it.
 // The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
@@ -506,8 +506,8 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "an erase's marker names no row"));
             continue;
         };
-        let cx = core_memory::WriteContext {
-            writer: core_memory::Writer { id: gate.machine, class: core_memory::WriterClass::Outside },
+        let cx = core_rows::memory::WriteContext {
+            writer: core_rows::memory::Writer { id: gate.machine, class: core_rows::memory::WriterClass::Outside },
             at: pass.times.recording,
         };
         let batch = match core_memory::purge(&gate.store.snapshot(), &cx, &asked) {

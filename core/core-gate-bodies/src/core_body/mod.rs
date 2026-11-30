@@ -8,7 +8,7 @@ pub mod part_b;
 use crate::types::CoreVerb;
 
 /// Every verb of the core with its body, part A then part B.
-pub(crate) fn all() -> Vec<CoreVerb> {
+pub fn all() -> Vec<CoreVerb> {
     let mut v = part_a::verbs();
     v.extend(part_b::verbs());
     v

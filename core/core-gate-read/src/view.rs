@@ -1,7 +1,7 @@
 //! G3: the narrowed view a body reads through, and the list of rows it served (DESIGN.md 4.3
 //! item 4; step 2, 5.2 R4 and R5, seams 6 and 7).
 //!
-//! A body is handed `&dyn core_store::View`. The Gate hands it a [`NarrowedView`]: over the
+//! A body is handed `&dyn core_rows::store::View`. The Gate hands it a [`NarrowedView`]: over the
 //! Store's `shown()` moment (a row of a kind this machine does not know is never given, ST-7),
 //! it gives a pack's body only
 //! - a row of one of Memory's tables where every reader may be shown it, by Memory's own read
@@ -27,12 +27,16 @@
 use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
-use core_memory::{ClaimBody, DocumentEdit, EdgeBody, EntityBody, EntityId, RecordBody, SourceMark};
+use core_rows::memory::{EntityBody, EntityId, RecordBody};
+use core_memory::{ClaimBody, DocumentEdit, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_base::register::Name;
 use core_scope::audience::Shown;
-use core_scope::{Moment, Place, ScopeValue, Sight, Window, level};
-use core_store::{Row, RowKey, Snapshot, View};
+use core_rows::scope::{Moment, Place, Window};
+use core_rows::scope::level;
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Row, RowKey, View};
+use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -40,7 +44,7 @@ use std::sync::Arc;
 /// The prefix of every table of Memory.
 const MEMORY: Name = Name::new("memory");
 /// Memory's tables of remembered content that its read rule answers for row by row.
-const CONTENT: [Name; 4] = [core_memory::TABLE_ENTITY, core_memory::shapes::TABLE_RECORD, core_memory::shapes::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
+const CONTENT: [Name; 4] = [core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
 
 /// The purpose of the id a served row carries in Scope's `Shown` (its table and key).
 pub const PURPOSE_SHOWN_ROW: Purpose = Purpose::new("gate.shown_row");
@@ -226,7 +230,7 @@ impl NarrowedView {
     fn worlds_of_document(&self, reader: &Reader, entity: EntityId) -> BTreeSet<Id> {
         let mut worlds = BTreeSet::new();
         if matches!(reader, Reader::Everything { .. }) {
-            let ekey = RowKey::by_id(core_memory::TABLE_ENTITY, entity.0);
+            let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
             if let Some(row) = self.base.get(&ekey) {
                 worlds.insert(row.place.world);
                 add_source_worlds(&self.base, &ekey, &mut worlds);
@@ -339,17 +343,17 @@ fn worlds_of_entry(key: &RowKey, row: &Row) -> Option<BTreeSet<Id>> {
 // TRIAL[gate-g3-3]: Memory's `level_of` is private to Memory; the view reads the band from Memory's public body types itself.
 fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     let t = &key.table;
-    let read = if *t == core_memory::TABLE_ENTITY {
+    let read = if *t == core_rows::memory::TABLE_ENTITY {
         row.read::<EntityBody>().map(|b| b.level)
-    } else if *t == core_memory::shapes::TABLE_RECORD {
+    } else if *t == core_rows::memory::TABLE_RECORD {
         row.read::<RecordBody>().map(|b| b.level)
-    } else if *t == core_memory::shapes::TABLE_CLAIM {
+    } else if *t == core_rows::memory::TABLE_CLAIM {
         row.read::<ClaimBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_EDGE {
         row.read::<EdgeBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         row.read::<DocumentEdit>()
-            .and_then(|e| base.get(&RowKey::by_id(core_memory::TABLE_ENTITY, e.entity.0)))
+            .and_then(|e| base.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, e.entity.0)))
             .and_then(|r| r.read::<EntityBody>())
             .map(|b| b.level)
     } else {
@@ -367,13 +371,16 @@ mod tests {
     use crate::folded::Folded;
     use crate::types::Times;
     use crate::verbs::VerbTable;
-    use core_memory::index::{self as ix, Query};
+    use core_rows::memory::Query;
+    use core_memory::index as ix;
     use core_memory::narrowed;
-    use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
-    use core_pack::{BodyForm, Declaration, Version, put_together};
+    use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+    use core_pack_api::{BodyForm, Declaration, Version};
+    use core_pack::put_together;
     use core_base::register::Refusal;
     use core_replica::CopyState;
-    use core_store::{Change, Indexed, KindDecl, Shape, Stamp, Store, WriteHandle};
+    use core_rows::store::{Change, Indexed, KindDecl, Shape, Stamp};
+    use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.view");
     const NOTES: Name = Name::new("notes");
@@ -391,7 +398,7 @@ mod tests {
         core.kinds.extend(core_memory::kinds());
         let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
         notes.body = BodyForm::Compiled;
-        let mut note = KindDecl::new(NOTE, core_memory::shapes::TABLE_RECORD, Shape::Record);
+        let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
         note.indexed = Indexed { words: true, vector: false, graph: false };
         notes.kinds = vec![note];
         Arc::new(put_together(&core, &[notes]).expect("the test build puts together"))
@@ -455,11 +462,11 @@ mod tests {
         let (rid, batch) = core_memory::put_record(&view(v, caller), &kind, &cx, new)?;
         let stamp = Stamp { who: writer, when: Moment(50), basis: id("receipt"), machine: id("this machine") };
         v.write.apply(Change::from_batch(batch, &stamp))?;
-        Ok(RowKey::by_id(core_memory::shapes::TABLE_RECORD, rid.0))
+        Ok(RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0))
     }
 
     fn search(view: &NarrowedView, words: &str) -> Vec<(RowKey, u32)> {
-        let query = Query { words: Some(words.into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 10 };
+        let query = Query { words: Some(words.into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 10 };
         narrowed::plain_search(view, &query).into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect()
     }
 
@@ -493,7 +500,7 @@ mod tests {
         }
         // Since Memory's fourth pass no shared count row is written: each row's own word document
         // is its count, and a search sums the documents the reader may see.
-        let tables = std::collections::BTreeSet::from([core_memory::shapes::TABLE_RECORD]);
+        let tables = std::collections::BTreeSet::from([core_rows::memory::TABLE_RECORD]);
         let documents: u64 = ix::counts_in(&v.store.snapshot(), &tables).iter().map(|c| c.documents).sum();
         assert_eq!(documents, 5, "every note was counted once");
         assert!(v.store.snapshot().scan(&ix::TABLE_COUNT, b"").is_empty(), "no shared count row");

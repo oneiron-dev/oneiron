@@ -9,9 +9,9 @@
 use crate::kinds::{KIND_CALL, TABLE_CALL};
 use crate::types::{ActHeader, CallId, CallReq, ReceiptEnd, ReceiptId};
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_base::register::Refusal;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 pub(super) const PURPOSE_REQUEST: Purpose = Purpose::new("gate.request");

@@ -6,10 +6,11 @@
 
 use core_pack::Tables;
 use core_base::register::{Refusal, RegisterBuilder};
-use core_schedule::JobDecl;
-use core_scope::Moment;
-use core_setting::{DefaultRow, KeyDecl, RowValue, TABLE_VALUE, Value, ValueRow, default_row_key, slot_of_row_key};
-use core_store::{Batch, Op, RowKey, View, Want};
+use core_decls::schedule::JobDecl;
+use core_rows::scope::Moment;
+use core_decls::setting::{KeyDecl, Value};
+use core_setting::{DefaultRow, RowValue, TABLE_VALUE, ValueRow, default_row_key, slot_of_row_key};
+use core_rows::store::{Batch, Op, RowKey, View, Want};
 
 /// One change of a row, as the hook reads it: the key, and the new body (`None`: deleted).
 type Changed<'a> = (&'a RowKey, Option<&'a [u8]>);

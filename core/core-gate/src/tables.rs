@@ -2,7 +2,7 @@
 //! 4.2 "How each cycle is broken", last row; 4.4 `open`; 4.5 "Before any vault: the build"; step 3,
 //! 1.16 PK-5).
 //!
-//! The core is declared like a pack: ONE `core_pack::Declaration` named `core`, put together from
+//! The core is declared like a pack: ONE `core_pack_api::Declaration` named `core`, put together from
 //! every notion's part. Each notion defines the declaration of its own handle (Store: `KindDecl`;
 //! Setting: `KeyDecl`; Schedule: `JobDecl`); where a notion gives its list in another form, the
 //! adapter is here and `NOTES-G2.md` lists it. The Gate reads the catalogue when the vault opens
@@ -24,12 +24,14 @@
 
 use crate::verbs::VerbTable;
 use core_base::fingerprint::Purpose;
-use core_pack::{BodyForm, CORE, Declaration, EffectDecl, PackState, Pin, PortDecl, Tables, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, Pin, PortDecl, VerbDecl, Version};
+use core_pack::{CORE, PackState, Tables};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
-use core_schedule::JobDecl;
-use core_secret::broker::RequestTable;
-use core_setting::{CompareRule, KeyDecl, KeyTable, PlaceKind, Value};
-use core_store::{KindDecl, OverLive, RowKey, Shape, View};
+use core_decls::schedule::JobDecl;
+use core_decls::secret::RequestTable;
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_setting::KeyTable;
+use core_rows::store::{KindDecl, OverLive, RowKey, Shape, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the core's own declaration (the version Pack's own part carries).
@@ -104,16 +106,7 @@ pub mod keys {
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
 /// (NOTES-G7-TICK, "Every marker and due job": declared by NOBODY). Each is a one-time deadline
 /// that its notion's move names (`When::Deadline`).
-pub mod jobs {
-    use core_base::register::Name;
-    /// People's way back by sign-in lands when its wait is over (`WayBackStart::due`, `land_way_back`).
-    pub const WAY_BACK_LANDING: Name = Name::new("people.way_back_landing");
-    /// An invitation runs out at its end (`Invitation::ends_at`, `run_out`).
-    pub const INVITATION_END: Name = Name::new("people.invitation_end");
-    /// Memory's erase sweep, owed by the purge (`memory.erase.sweep`; memory-7: Memory sits below
-    /// Schedule).
-    pub const ERASE_SWEEP: Name = Name::new("memory.erase_sweep");
-}
+pub use core_gate_read::jobs;
 
 /// Today's feed retention: seven days (`oneiron-records/src/feeds/mod.rs`, `FEED_RETENTION_SECS`).
 pub const FEED_RETENTION_DEFAULT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -219,7 +212,7 @@ fn recovery_wait_key() -> KeyDecl {
 /// An invitation's length: the shorter is the stricter. Past it the invitation lets nobody in, so
 /// the default refuses work and names its carrier: a one-time way in, held by whoever has its link.
 fn invitation_lasts_key() -> KeyDecl {
-    use core_setting::{Carrier, WorkBound};
+    use core_decls::setting::{Carrier, WorkBound};
     let carrier = Carrier::ProofOrFact {
         what: "an invitation is a one-time way into the vault, held by whoever has its link; its end bounds how long a lost link opens it".into(),
     };
@@ -233,7 +226,7 @@ fn invitation_lasts_key() -> KeyDecl {
 /// declaration must gain"). Join B: before, the declaration said "not taken again" and only the
 /// tick's overlay said otherwise.
 fn deadline_job(name: Name) -> JobDecl {
-    JobDecl::new(name, core_schedule::When::Deadline).may_be_taken_again()
+    JobDecl::new(name, core_decls::schedule::When::Deadline).may_be_taken_again()
 }
 
 fn register_part() -> NotionPart {
@@ -263,9 +256,9 @@ fn secret_part() -> NotionPart {
 
 fn store_part() -> NotionPart {
     let mut p = empty("store");
-    p.part.kinds = core_store::kinds();
+    p.part.kinds = core_rows::store::kinds();
     p.part.keys = vec![feed_retention_key(), compaction_threshold_key()];
-    p.part.words.error_words = core_store::words();
+    p.part.words.error_words = core_rows::store::words();
     p.part.words.purposes = purpose_names(&store_purposes());
     p
 }
@@ -609,10 +602,10 @@ pub fn core_decl() -> Result<Declaration, Refusal> {
 // ---------------------------------------------------------------------------------------------
 
 fn store_purposes() -> Vec<Purpose> {
-    vec![core_store::PURPOSE_ROW_VERSION, core_store::PURPOSE_MARKER]
+    vec![core_rows::store::PURPOSE_ROW_VERSION, core_rows::store::PURPOSE_MARKER]
 }
 fn memory_purposes() -> Vec<Purpose> {
-    let mut v = vec![core_memory::EntityId::PURPOSE, core_memory::shapes::RecordId::PURPOSE, core_memory::shapes::ClaimId::PURPOSE];
+    let mut v = vec![core_rows::memory::EntityId::PURPOSE, core_rows::memory::RecordId::PURPOSE, core_memory::shapes::ClaimId::PURPOSE];
     v.extend_from_slice(core_memory::index::INDEX_PURPOSES);
     v
 }
@@ -871,10 +864,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
     use core_base::fingerprint::Id;
-    use core_pack::{ActContext, EffectDecl, Undo, Verdict, words as pack_words};
-    use core_schedule::When;
-    use core_scope::{Moment, Place};
-    use core_store::{Batch, Change, Stamp, Store, WriteHandle};
+    use core_pack_api::{ActContext, EffectDecl, Undo};
+    use core_pack::{Verdict, words as pack_words};
+    use core_decls::schedule::When;
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Change, Stamp};
+    use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.tables");
 
@@ -1099,7 +1094,7 @@ pub(crate) mod tests {
         }
         // A trial finding, printed and not asserted: write verbs whose class is not one of Check-in's.
         for v in &with_test_verbs.verbs {
-            if let core_pack::Access::Write { class, .. } = &v.access {
+            if let core_pack_api::Access::Write { class, .. } = &v.access {
                 if !core_checkin::classes::ALL.contains(class) {
                     println!("CLASS-UNKNOWN-TO-CHECKIN verb={} class={class}", v.name);
                 }
@@ -1203,7 +1198,7 @@ pub(crate) mod tests {
         // a new core pin in every vault (NOTES-G2, the hash).
         let mut c = a.clone();
         let k = c.kinds.iter_mut().find(|k| !k.travels()).expect("a kind that stays");
-        k.travel = core_store::Travel::StaysOnOneMachine { reason: "another sentence".into() };
+        k.travel = core_rows::store::Travel::StaysOnOneMachine { reason: "another sentence".into() };
         assert_ne!(c.content_hash(), a.content_hash());
     }
 
@@ -1260,7 +1255,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_word_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| part(ps, "vault").words.error_words.push(core_store::words::STALE));
+        let r = join_after(|ps| part(ps, "vault").words.error_words.push(core_rows::store::words::STALE));
         names_both(&r, "store", "vault");
     }
 

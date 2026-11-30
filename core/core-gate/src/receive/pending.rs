@@ -14,8 +14,9 @@ use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_replica::{Taken, Then, Unit};
-use core_scope::Moment;
-use core_store::{Batch, Op, Row, RowKey, Snapshot, Stamp, View, Want};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Op, Row, RowKey, Stamp, View, Want};
+use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const PURPOSE_PENDING: Purpose = Purpose::new("gate.receive_pending");

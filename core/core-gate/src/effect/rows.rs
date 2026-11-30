@@ -8,17 +8,18 @@ use crate::life::ActState;
 use crate::types::CallId;
 use core_checkin::AskId;
 use core_base::fingerprint::{Id, Purpose};
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_line::HoldId;
 use core_base::register::{Name, Refusal};
 use core_run::WorkId;
 use core_scope::audience::Shown;
 use core_scope::route::Route;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::broker::Binding;
 use core_secret::SecretId;
 use core_secret::custody::CustodyReceipt;
-use core_store::{Draft, Marker, RowKey, Snapshot, View};
+use core_rows::store::{Draft, Marker, RowKey, View};
+use core_store::Snapshot;
 use serde::{Deserialize, Serialize};
 
 /// The id of one intent (the act's id and the request's number).
