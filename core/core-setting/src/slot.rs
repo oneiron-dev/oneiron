@@ -141,7 +141,7 @@ pub fn encode_value(value: &Value) -> Vec<u8> {
 }
 
 /// A signed act of a Setting kind, as the Gate hands it in after the frame verified it.
-// TRIAL[setting-1]: Setting's manifest does not lean on Vault, so fold_act takes the act's id, kind and payload, not a core_vault::SignedAct.
+// TRIAL[setting-1]: the one call is now `SettingFold` over `core_rows::act::ActParts` (card T1); this value stays until the Gate's fold makes that call instead of `fold_act`.
 #[derive(Clone, Copy, Debug)]
 pub struct SettingAct<'a> {
     pub id: Id,
