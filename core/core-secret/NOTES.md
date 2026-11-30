@@ -393,7 +393,8 @@ bytes, this section holds.
   `seal_for_machine`, `Keystore::open_sealed_for_this_machine`.
 - *Card T27, a move that adds.* `custody::deposit` (the host, before `call`: sealed, remembered for masking, saved),
   `put_deposited` and `rotate_deposited` (pure: they read the keystore and give rows), `sweep_deposits` (one read by key per
-  pending deposit; kept, waiting or dropped). A put's id is made from its deposit's handle.
+  pending deposit; kept, waiting or dropped). A put's id is made from its deposit's handle. When the act must travel,
+  `seal_value_for_custody` seals the value for the custody machine and `deposit_travelled` opens and deposits it there.
 - *Card T27, the proof.* `Keystore::verify_commit` takes the witness's word alone; what a `CommitProof` says by itself
   counts for nothing in `finish_erase`, `hand_over_to`, `hand_reveal_to`, `export_values`, `write_custody_section`.
 - *Card T27, the Owner's archive.* `write_custody_section` (each kept value with its handle, bindings and placement, to the
@@ -410,7 +411,7 @@ b05-4 | TYPE-GAP | medium | The leaf's envelope header names a purpose from a cl
 b05-5 | CONTRACT-GAP | medium | `sweep_deposits` believes the Gate's read by key: an answer "no record" for a put that did commit drops its key. It is one read per deposit by the id the deposit names, and a failed read stops the sweep; it is not checked against a witness.
 b05-6 | SILENT | medium | A deposited value is masked from the deposit on. A value that is already known keeps its first entry of the index: a second put of the same value does not move the entry, and an erase of the first then unmasks the second.
 b05-7 | CONTRACT-GAP | medium | The machine key that seals the keystore file is still a plain file beside it. `leaf-keystore` (the platform's keystore behind one trait) is not wrapped yet; when it is, this crate's tests need a slot that lives in process memory as a plain public constructor, not behind the leaf's cargo feature `test-keystore`.
-b05-8 | SILENT | light | A signature is the leaf's record and longer than the bare 64 bytes; a sealed piece of a Store file is longer by the leaf's header and one key derivation dearer. Neither is measured yet.
+b05-8 | SILENT | light | A signature is the leaf's record: 159 bytes stored, where the bare one was 65. A sealed piece of a Store file carries the leaf's header: 137 bytes over its plain text, where the bare form had 41, and one key derivation more. The seconds are not measured yet.
 b05-9 | CONTRACT-GAP | heavy | The guard before a secret leaving is not a declared risky Setting yet: `secret.reveal_without_basis`, `secret.lend_without_basis`, `secret.no_recipient` and `secret.no_sandbox` name no Setting that would let the move through. It needs the key's name and the Gate handing its value in.
 b05-10 | TABLE-GAP | light | The Owner's archive is the move `Archive` of the kept value's life (kept to kept), as card T27 adds the row; each carried value is still counted in `reveals` and receipted as a reveal to the Owner.
 b05-11 | TYPE-GAP | light | No format for a passkey's P-256 key or signature: `SIGNATURE_FORMAT` 1 is the leaf's Ed25519 record, and the leaf has no P-256 suite.

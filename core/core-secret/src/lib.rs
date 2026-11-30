@@ -236,6 +236,7 @@ pub fn purposes() -> Vec<Purpose> {
         PURPOSE_IMAGE_SEAL,
         PURPOSE_ARCHIVE_SEAL,
         custody::PURPOSE_ARCHIVED_VALUES,
+        custody::PURPOSE_TRAVELLING_VALUE,
     ]
 }
 

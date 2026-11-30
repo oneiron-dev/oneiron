@@ -17,9 +17,9 @@
 //! entry of the known-value index are dropped).
 
 use super::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, Kept, KeptVersion, PURPOSE_KEPT_VALUE_SEAL, PutAsk, SecretValue, ValueMove, ValueState, must_be_kept, seal_binding};
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, ReceivingKey, seal_for_machine};
 use crate::{Handle, Keystore, SecretId, WrapKeyHandle, words};
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,27 @@ pub struct PendingDeposit {
 /// rotates): the value sealed under a new wrapping key and remembered for masking, the keystore
 /// saved, all before any act names it. The bytes are wiped when `value` drops here.
 pub fn deposit(keystore: &mut Keystore, value: SecretValue, rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
+    deposit_for(keystore, &value, rotates, true)
+}
+
+/// The purpose a put's or a rotation's value is sealed for when its act must travel.
+pub const PURPOSE_TRAVELLING_VALUE: Purpose = Purpose::new("secret.travelling_value");
+
+/// Seals the value of a put or a rotation for the machine that holds custody, when the act must
+/// travel there (card T27: "the value goes sealed for the machine that holds custody"). The act
+/// carries the envelope; `binding` is what the act is (its request's id), so the envelope opens
+/// for that act alone. Only that machine's [`deposit_travelled`] opens it.
+pub fn seal_value_for_custody(to: &ReceivingKey, value: SecretValue, binding: &[u8]) -> Result<Envelope, Refusal> {
+    if value.is_empty() {
+        return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
+    }
+    seal_for_machine(to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
+}
+
+/// [`deposit`] of a value that travelled sealed for this machine: opened with this keystore's
+/// receiving key inside Secret and deposited at once; the plain bytes go nowhere else.
+pub fn deposit_travelled(keystore: &mut Keystore, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
+    let value = SecretValue::new(keystore.open_sealed_for_this_machine(PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
     deposit_for(keystore, &value, rotates, true)
 }
 

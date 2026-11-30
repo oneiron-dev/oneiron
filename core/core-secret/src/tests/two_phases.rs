@@ -4,7 +4,7 @@
 
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
-use crate::custody::{CarriedCustody, CustodySection, ExportAsk, ExportBasis, deposit, import_kept_value, prepare_export, put_deposited, rotate_deposited, sweep_deposits, write_custody_handles, write_custody_section};
+use crate::custody::{CarriedCustody, CustodySection, ExportAsk, ExportBasis, deposit, deposit_travelled, seal_value_for_custody, import_kept_value, prepare_export, put_deposited, rotate_deposited, sweep_deposits, write_custody_handles, write_custody_section};
 use core_base::register::Refusal;
 
 fn put_ask() -> PutAsk {
@@ -103,6 +103,28 @@ fn t27_a_refused_rotation_leaves_the_record_and_its_value_as_they_were() {
     assert_eq!(ks.mask_known_values(&old), record.handle().text(), "the old value is kept and masked");
     assert_eq!(ks.mask_known_values(&new), new, "the refused value left no fingerprint");
     assert_eq!(open_version(&ks, &record, 1).unwrap(), old.as_bytes());
+}
+
+#[test]
+fn t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody() {
+    let mut custody_machine = Keystore::in_memory();
+    let to = custody_machine.receiving_key().unwrap();
+    let value = fake_openai_key('w');
+    // On the machine where the owner types it: sealed for the custody machine, bound to the act.
+    let travelling = seal_value_for_custody(&to, SecretValue::from_text(&value), b"request 1").unwrap();
+    assert!(!contains(&postcard::to_allocvec(&travelling).unwrap(), value.as_bytes()), "the act carries ciphertext");
+    assert_eq!(seal_value_for_custody(&to, SecretValue::new(Vec::new()), b"request 1").unwrap_err().word, words::EMPTY_VALUE);
+
+    let mut another = Keystore::in_memory();
+    another.receiving_key().unwrap();
+    assert_eq!(deposit_travelled(&mut another, &travelling, b"request 1", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(deposit_travelled(&mut custody_machine, &travelling, b"request 2", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert!(custody_machine.pending_deposits().is_empty() && another.pending_deposits().is_empty(), "a refused envelope deposits nothing");
+
+    let pending = deposit_travelled(&mut custody_machine, &travelling, b"request 1", None).unwrap();
+    let kept = put_deposited(&custody_machine, pending, put_ask()).unwrap();
+    assert_eq!(open_version(&custody_machine, &kept.record, 1).unwrap(), value.as_bytes());
+    assert_eq!(custody_machine.mask_known_values(&value), kept.handle.text());
 }
 
 // ---- a move that lets bytes out: the Owner's archive --------------------------------------------

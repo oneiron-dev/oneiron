@@ -35,7 +35,10 @@ mod erase_after_commit;
 mod export;
 mod handing;
 
-pub use deposit::{DepositsSwept, PendingDeposit, PendingHandle, deposit, put_deposited, rotate_deposited, sweep_deposits};
+pub use deposit::{
+    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, deposit, deposit_travelled, put_deposited, rotate_deposited,
+    seal_value_for_custody, sweep_deposits,
+};
 pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases};
 pub use export::{
     ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,
