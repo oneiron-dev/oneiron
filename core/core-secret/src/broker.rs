@@ -122,8 +122,9 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
 }
 
 /// True when the path before its query is plain: it starts with `/`, and holds no escape (`%`), no
-/// backslash, no `.` or `..` segment, no empty segment, no fragment and no byte outside visible
-/// ASCII. What the service resolves is then what the pack's table sorted.
+/// backslash, no `.` or `..` segment, no empty segment (so no trailing `/` and no `//`), no fragment
+/// and no byte outside visible ASCII. What the service resolves is then what the pack's table sorted.
+/// The old `check_path` refused the same; a request the Gate takes for the broker meets it.
 // PORTED FROM crates/oneiron-broker/src/call.rs (`check_path`: the path in plain form, no escapes and no dot segments, checked before any key is read).
 pub fn plain_path(path: &str) -> bool {
     let route = path.split('?').next().unwrap_or("");
@@ -342,8 +343,10 @@ pub const STRIPPED: &[u8] = b"[redacted]";
 pub const MIN_PLACED_LEN: usize = 8;
 
 /// True when every form of `value` can be found again in an answer, so a placed value can be stripped.
+/// [`place`] refuses a value that is not; the Gate can ask it at a put meant for the broker, so the
+/// Owner learns it then and not at the first use.
 // PORTED FROM crates/oneiron-broker/src/strip.rs (the watchable rule): a key outside the URL-byte alphabet, holding `%`, shorter than 8 or holding the redaction mark is refused, never injected.
-fn watchable(value: &[u8]) -> bool {
+pub fn watchable(value: &[u8]) -> bool {
     value.len() >= MIN_PLACED_LEN && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%') && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
 }
 
