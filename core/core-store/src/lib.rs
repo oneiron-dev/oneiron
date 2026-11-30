@@ -61,6 +61,7 @@ mod lmdb;
 mod life;
 mod overlay;
 mod state;
+mod step_files;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -87,6 +88,7 @@ pub use life::{
 };
 pub use overlay::{Overlay, SavedStretch};
 pub use state::{Cursor, FeedItem};
+pub use step_files::{StepFiles, StopAfter};
 
 // The Store's plain values live in `core-rows` (one definition); named here for the crates that hold the engine.
 pub use core_rows::store::*;

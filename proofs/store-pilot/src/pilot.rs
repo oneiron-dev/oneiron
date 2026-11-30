@@ -7,7 +7,7 @@
 
 use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
 use crate::model::{self, Model, Token};
-use crate::step_files::{StepFiles, StopAfter};
+use core_store::{StepFiles, StopAfter};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
@@ -112,9 +112,9 @@ impl DiskEngine {
 
     fn open(self, folder: &Path, key: Arc<FileKey>, build: &str) -> Result<(Store, WriteHandle), Refusal> {
         match self {
-            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(folder)), key, build),
+            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(Some(folder))), key, build),
             #[cfg(feature = "lmdb")]
-            DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(folder)), key, build),
+            DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(Some(folder))), key, build),
             #[cfg(not(feature = "lmdb"))]
             DiskEngine::Lmdb => unreachable!("`chosen` gives LMDB only with the feature `lmdb`"),
         }
