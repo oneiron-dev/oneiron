@@ -485,17 +485,27 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     delete_row(cx, view, facts, key)
 }
 
-/// The first commit of Memory's erase: the soft marks and emptied bodies on every row reached, the
-/// case, and the marker of the purge owed. Its output is the erase statement: Memory's half of what
-/// the erase reaches (Replica's half, who else holds the bytes, is not here).
+/// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
+/// carry are one batch of Memory's. Its output is the erase statement: Memory's half of what the
+/// erase reaches (Replica's half, who else holds the bytes, is not here). When the row erased is a
+/// person's, the same commit holds Check-in's one batch for that person (CK23) and Scope's line in
+/// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
-    if let Some(row) = view.get(&key) {
+    let found = view.get(&key);
+    if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
-    let (statement, batch) = core_memory::erase_begin(view, &write_context(cx, facts)?, &key)?;
-    Ok(answer(&statement, batch))
+    let (statement, batch) = core_memory::erase_taken(view, &write_context(cx, facts)?, &key)?;
+    let mut erased = answer(&statement, batch);
+    let person = found.filter(|row| row.kind == core_people::person::KIND_PERSON).and_then(|_| core_base::fingerprint::Id::from_stored(&key.key));
+    if let Some(person) = person {
+        let (rosters, acts) = super::scope::roster_erasures(view, facts, person, cx.actor.id, cx.at);
+        erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
+        erased.acts = acts;
+    }
+    Ok(erased)
 }
 
 fn redact(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -685,13 +695,15 @@ mod tests {
         let statement: EraseStatement = output(&answer);
         assert_eq!(statement.asked, source);
         assert!(statement.keys().contains(&derived), "the row derived from it is in the reach");
-        assert_eq!(presence(&b.view(), &source), Some(PresenceState::EraseBegun));
-        assert_eq!(b.store.markers(&core_memory::words::WORK_ERASE_PURGE).len(), 1, "the purge is owed, not done");
-        assert!(b.store.markers(&core_memory::words::WORK_ERASE_SWEEP).is_empty(), "no sweep is owed before the purge (ME-5)");
+        // Card T11: the erase is taken in its one commit; nothing is left for a second one.
+        assert_eq!(presence(&b.view(), &source), Some(PresenceState::ErasedSweepOwed));
+        assert!(b.view().get(&source).is_none() && b.view().get(&derived).is_none(), "no read gives a reached row after the commit");
+        assert!(b.store.markers(&core_memory::words::WORK_ERASE_PURGE).is_empty(), "no purge is owed: it was in the erase's commit");
+        assert!(!b.store.markers(&core_memory::words::WORK_ERASE_SWEEP).is_empty(), "the sweep is owed by the same commit");
         let report: Option<EraseReport> = output(&b.call(&READ_ERASE, ana, world(), &source).unwrap());
         let report = report.expect("the erase has a case");
-        assert_eq!(report.stage, PresenceState::EraseBegun);
-        assert!(!report.complete_in_vault, "begun is not complete");
+        assert_eq!(report.stage, PresenceState::ErasedSweepOwed);
+        assert!(!report.complete_in_vault, "taken is not complete");
         assert_eq!(report.case.reach, statement.keys());
     }
 
@@ -712,5 +724,60 @@ mod tests {
         let mut input = record_input("x", Source::Observed);
         input.kind = Name::new("mail.message");
         assert_eq!(b.call(&PUT_RECORD, ana, world(), &input).unwrap_err().word, super::super::words::UNKNOWN_KIND);
+    }
+    /// Cards T11, CK23 and SC5: the erase of a person's row is ONE commit that holds Memory's erase,
+    /// Check-in's batch for that person and Scope's line in every roster that names them.
+    #[test]
+    fn the_erase_of_a_person_joins_check_ins_batch_and_scopes_roster_lines_in_its_one_commit() {
+        use super::super::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
+        use core_checkin::{Author, Mode, ModeRow, RowChange, Subject, Whom};
+        let mut b = Bench::new();
+        let first = b.person("first", PersonKind::Human);
+        let second = b.person("second", PersonKind::Human);
+        let gone = core_people::PersonId(second.id);
+        b.apply(first.id, core_people::person::first_person(gone, PersonKind::Human, "second", world())).unwrap();
+        let room: core_base::fingerprint::Id = output(&b.call(&MAKE_ROOM, first, world(), &Nothing).unwrap());
+        let add = RoomAdd { room, who: second.id, history: core_scope::log::History::Full, role: None };
+        b.call(&ADD_TO_ROOM, first, world(), &add).unwrap();
+        let (about, at, whom, author) = (Subject::Class(core_checkin::classes::ERASE), core_grant::Reach::At(world()), Whom::Everyone, Author::OwnerLoosening(gone));
+        let row = ModeRow { id: core_checkin::mode_row_id(&about, &at, &whom, &author), about, at, whom, mode: Mode::AskWhenUnsure, author };
+        let written = core_checkin::write_row(&b.view(), &RowChange::Put(row), world()).unwrap();
+        b.apply(first.id, written).unwrap();
+
+        let key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, second.id);
+        b.call(&ERASE, first, world(), &key).expect("the erase of the person's row");
+        assert!(b.view().get(&key).is_none(), "Memory's erase is taken");
+        assert!(core_checkin::read_mode_rows(&b.view()).rows.iter().all(|r| r.author.person() != gone), "no row of Check-in speaks under the person's id");
+        assert_eq!(b.call(&ADD_TO_ROOM, first, world(), &add).unwrap_err().word, core_scope::words::PERSON_ERASED, "no add brings them back");
+    }
+
+    /// Card T13: Memory's read verbs read under the scope the act's context carries. A proved
+    /// Owner's scope opens a sealed row through `memory.search`; a sight that ends below a row's
+    /// level does not show it.
+    #[test]
+    fn a_search_reads_under_the_scope_the_context_carries() {
+        use core_rows::scope::{ScopeValue, Sight, level};
+        let mut b = Bench::new();
+        let reader = b.person("reader", PersonKind::Human);
+        let mut input = record_input("the sealed tomatoes", Source::Observed);
+        input.level = level::SEALED;
+        let sealed: RowKey = output(&b.call(&PUT_RECORD, reader, world(), &input).unwrap());
+        let mut input = record_input("the sensitive tomatoes", Source::Observed);
+        input.level = level::SENSITIVE;
+        let sensitive: RowKey = output(&b.call(&PUT_RECORD, reader, world(), &input).unwrap());
+        let query = SearchQuery { words: Some("tomatoes".into()), vector: None, tables: Vec::new(), limit: 0 };
+        let mut found = |up_to: Option<u8>| -> Vec<RowKey> {
+            b.scope = up_to.map(|floor| ScopeValue { reader: reader.id, at: b.now(), sights: vec![Sight { place: world(), window: Window::ALWAYS, floor }] });
+            let mut keys: Vec<RowKey> = output::<Vec<SearchHit>>(&b.call(&SEARCH, reader, world(), &query).unwrap()).into_iter().map(|h| h.key).collect();
+            keys.sort();
+            keys
+        };
+        let mut both = vec![sealed.clone(), sensitive.clone()];
+        both.sort();
+        assert_eq!(found(Some(level::SEALED)), both, "the Owner's scope opens the sealed row");
+        assert_eq!(found(Some(level::SENSITIVE)), vec![sensitive.clone()]);
+        assert!(found(Some(level::PRIVATE)).is_empty(), "a sight that ends below the row's level shows nothing");
+        // TRIAL[join-T13]: a context with no sight still reads under the stand-in, which ends at the restricted level.
+        assert_eq!(found(None), vec![sensitive]);
     }
 }
