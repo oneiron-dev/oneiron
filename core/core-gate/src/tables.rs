@@ -1378,3 +1378,7 @@ pub(crate) mod tests {
         assert_eq!(opened.core_row, CoreRow::Other(core().pin()));
     }
 }
+
+/// The joins of the bodies and of the read side with Setting and Scope, through the real Gate.
+#[cfg(test)]
+mod joins_bodies;
