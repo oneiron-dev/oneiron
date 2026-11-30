@@ -144,7 +144,7 @@ fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare(
     assert_eq!(pick(&last).expect("the last compare").compare, last.id());
 }
 
-/// The old mark path, kept while the Gate's present `hand_over_step` calls it (`TRIAL[join-t26-gate]`;
+/// The old mark path, kept while the Gate's present `hand_over_step` calls it (under the mark join-t26-gate;
 /// the second reader on the baselines rp_8 and rp_9, whose condition moved to the compare): a mark
 /// signed by another machine's key is refused, a copy that lacks a row the home holds is refused,
 /// only the home hands over, and the home freezes once and refuses a second hand-over.
