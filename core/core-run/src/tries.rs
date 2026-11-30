@@ -739,9 +739,17 @@ pub fn stop_confirmed(view: &dyn View, here: &Here, at: TryRef, holder: &Holder)
     Ok(batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work)))
 }
 
+/// The recheck of the Grant a try runs under, as a judgement on values: the Gate looks the Grant
+/// up and hands "it stands: yes or no". While it stands nothing changes (an empty batch). Once it
+/// does not, the claimed, running or parked try is ended by [`revoke`]. Who the starter is was
+/// proved once; whether the Grant stands is live.
+pub fn grant_rechecked(view: &dyn View, here: &Here, try_id: TryId, grant_stands: bool) -> Result<Batch, Refusal> {
+    if grant_stands { Ok(Batch::new()) } else { revoke(view, here, try_id) }
+}
+
 /// Stop, when the Grant the try started under is taken back (the core, at the recheck before each
-/// send and at each step; RN-10): closed as revoked, a stop asked for a running one. Its result
-/// does not land (RN-16); what it used is settled by Line.
+/// send and at each step; RN-10): a claimed, running or parked try is closed as revoked, a stop
+/// asked for a running one. Its result does not land (RN-16); what it used is settled by Line.
 pub fn revoke(view: &dyn View, here: &Here, try_id: TryId) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     if loaded.tr.value.machine != here.machine {

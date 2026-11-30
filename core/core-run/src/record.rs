@@ -12,13 +12,32 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 
-/// One row a try's view served it: the key, the version it had, and its place. The floor of a
-/// send is taken from these (#10623), and an answer through a port can name them (#9395).
+/// One row a try's view served it: the key, the version it had, its place, and which part of it.
+/// The floor of a send is taken from these (#10623), an answer through a port can name them
+/// (#9395), and the try's read coverage is summed from them (`read_coverage.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Served {
     pub key: RowKey,
+    #[serde(with = "core_rows::form::id33")]
     pub version: Id,
     pub place: Place,
+    /// The part of the row's bytes that was served, from and up to; `None`: the whole row. Only
+    /// the core's view can witness a part; no pack can add it later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<(u64, u64)>,
+}
+
+/// The key of a served entry: the whole row under the list's own key; a part under 0x01 and its
+/// two ends before the row's key, so that the parts of one row are entries of their own.
+fn served_key(try_id: TryId, served: &Served) -> RowKey {
+    let Some((from, up_to)) = served.part else { return listed_key(TABLE_SERVED, try_id, &served.key) };
+    let mut key = try_id.0.to_stored().to_vec();
+    key.extend_from_slice(served.key.table.as_str().as_bytes());
+    key.push(1);
+    key.extend_from_slice(&from.to_be_bytes());
+    key.extend_from_slice(&up_to.to_be_bytes());
+    key.extend_from_slice(&served.key.key);
+    RowKey::new(TABLE_SERVED, key)
 }
 
 /// The key of an entry in a per-try list: the try, then the listed row's table, 0x00, its key.
@@ -37,22 +56,24 @@ fn open_here(loaded: &Loaded, at: TryRef, here: core_machine::MachineId) -> Resu
     fence_stands(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here).map(|_| ())
 }
 
-/// Records what the view served the try, in the commit of the step that read it. A row served
-/// twice is one entry, with the version of its last serving. Refused for a try that is closed or
-/// under a fence that no longer stands (RN-3).
+/// Records what the view served the try, in the commit of the step that read it. A row, or one
+/// part of a row, served twice is one entry, with the version of its last serving. Refused for a
+/// try that is closed or under a fence that no longer stands (RN-3). The entries are written in
+/// the stored form, where a field added later leaves the older bytes readable.
 pub fn record_served(view: &dyn View, here: &crate::Here, at: TryRef, rows: &[Served]) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let place = loaded.tr.place();
-    let batch = rows.iter().fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
-        batch.put(Draft::of(listed_key(TABLE_SERVED, at.try_id, &served.key), KIND_SERVED, place, served))
-    });
-    Ok(batch)
+    rows.iter().try_fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
+        Draft::in_form(served_key(at.try_id, served), KIND_SERVED, place, served)
+            .map(|draft| batch.put(draft))
+            .map_err(|e| Refusal::new(words::UNREADABLE_ROW, e.to_string()))
+    })
 }
 
 /// What the view served the try, in key order.
 pub fn served(view: &dyn View, try_id: TryId) -> Vec<Served> {
-    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read()).collect()
+    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 /// The renewals of the try's claim, as journalled (#10501), in order.

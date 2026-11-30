@@ -450,7 +450,7 @@ fn what_a_try_was_served_is_dropped_only_once_no_send_and_no_replay_needs_it() {
     let mut a = Bench::a();
     let holder = worker(ma(), "boot 1");
     let t1 = a.running(new_work("w", effect()), 0);
-    let row = |k: &[u8]| Served { key: RowKey::new(Name::new("memory.row"), k.to_vec()), version: id("v"), place: place() };
+    let row = |k: &[u8]| Served { key: RowKey::new(Name::new("memory.row"), k.to_vec()), version: id("v"), place: place(), part: None };
     a.apply(record_served(&a.view(), &a.here(1), a.tr(t1).reference(), &[row(b"a"), row(b"b")]), 1);
     let free = ServedNeed { sends_unfrozen: 0, replay_until: None };
     assert_eq!(word(drop_served(&a.view(), &a.here(2), t1, free)), words::STILL_NEEDED, "an open try may still send");
