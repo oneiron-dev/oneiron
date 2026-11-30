@@ -518,15 +518,12 @@ fn decoded_matches(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<(us
 }
 
 /// One pass of `escape` over `bytes`; each byte out keeps the span of the answer it stands for.
-fn decoded_mapped(bytes: &[u8], at: &[(usize, usize)], escape: fn(&[u8], usize) -> Option<(u8, usize)>) -> (Vec<u8>, Vec<(usize, usize)>) {
+fn decoded_mapped(bytes: &[u8], at: &[(usize, usize)], escape: Escape) -> (Vec<u8>, Vec<(usize, usize)>) {
     let (mut out, mut out_at) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()));
-    let mut i = 0;
-    while i < bytes.len() {
-        let (b, n) = escape(bytes, i).unwrap_or((bytes[i], 1));
+    each_decoded(bytes, escape, |b, i, n| {
         out.push(b);
         out_at.push((at[i].0, at[i + n - 1].1));
-        i += n;
-    }
+    });
     (out, out_at)
 }
 
@@ -731,15 +728,24 @@ fn decoded_layer(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// One pass of `escape` over `bytes`; an escape that does not read stays as it is.
-fn decoded_with(bytes: &[u8], escape: fn(&[u8], usize) -> Option<(u8, usize)>) -> Vec<u8> {
+fn decoded_with(bytes: &[u8], escape: Escape) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
+    each_decoded(bytes, escape, |b, _, _| out.push(b));
+    out
+}
+
+/// The byte an escape at `i` of the bytes stands for, and how many bytes it reads.
+type Escape = fn(&[u8], usize) -> Option<(u8, usize)>;
+
+/// The one walk of an escape over `bytes`: hands each byte out with the offset it starts at and the
+/// bytes it reads; an escape that does not read is its own byte.
+fn each_decoded(bytes: &[u8], escape: Escape, mut emit: impl FnMut(u8, usize, usize)) {
     let mut i = 0;
     while i < bytes.len() {
         let (b, n) = escape(bytes, i).unwrap_or((bytes[i], 1));
-        out.push(b);
+        emit(b, i, n);
         i += n;
     }
-    out
 }
 
 /// The byte a percent escape at `i` stands for, and its length.
