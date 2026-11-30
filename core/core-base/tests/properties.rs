@@ -290,9 +290,10 @@ proptest! {
         let record = Small { name: name.clone(), size, note: note.clone() };
         let canonical = canonical_bytes(&record).unwrap();
         let mut entries = vec![(rmpv::Value::from("name"), rmpv::Value::from(name)), (rmpv::Value::from("size"), rmpv::Value::from(size))];
+        // Between the two, where the canonical order has it: with no turn and nothing added, the bytes are canonical.
         match note {
-            Some(note) => entries.push((rmpv::Value::from("note"), rmpv::Value::from(note))),
-            None if unset_spelled => entries.push((rmpv::Value::from("note"), rmpv::Value::Nil)),
+            Some(note) => entries.insert(1, (rmpv::Value::from("note"), rmpv::Value::from(note))),
+            None if unset_spelled => entries.insert(1, (rmpv::Value::from("note"), rmpv::Value::Nil)),
             None => {}
         }
         if unknown {
@@ -307,10 +308,12 @@ proptest! {
             Ok(read) => {
                 prop_assert_eq!(&canonical_bytes(&read).unwrap(), &bytes);
                 prop_assert_eq!(&bytes, &canonical);
-                prop_assert_eq!(read, record);
+                prop_assert_eq!(&read, &record);
             }
             Err(_) => prop_assert_ne!(&bytes, &canonical, "the canonical bytes always read"),
         }
+        let untouched = turn == 0 && !unknown && trailing.is_none() && !(unset_spelled && record.note.is_none());
+        prop_assert_eq!(bytes == canonical, untouched, "only the map as it is written is canonical");
         if let Ok(read) = read_canonical::<u64>(&noise) {
             prop_assert_eq!(&canonical_bytes(&read).unwrap(), &noise);
         }
