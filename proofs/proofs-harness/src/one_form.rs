@@ -17,6 +17,9 @@ const H7: &str = "H7 one form";
 // TRIAL[seam-h7-forms]: a form joins by its row in the Register of forms (purpose, version, exact or sound only, one pinned example), which no seam crate holds yet; until then by this trait.
 /// A value with one byte form.
 pub trait Form: Sized + Clone + PartialEq + Debug + Serialize {
+    /// Exact: one value has one form, as two parties need who must reach the same name without talking.
+    /// `false` for a form that is sound only: two different values still never share a form.
+    const EXACT: bool = true;
     /// The value's form. A form that is not the core's canonical bytes says here how it is written.
     fn form(&self) -> Vec<u8> {
         canonical_bytes(self).expect("a joined form has canonical bytes")
@@ -29,8 +32,8 @@ pub trait Form: Sized + Clone + PartialEq + Debug + Serialize {
 }
 
 /// The pinned example gives its golden bytes and reads back from them; two different values have different
-/// forms; a form reads back as its value; and no second spelling of a value is read: bytes that are taken are
-/// exactly the form of what they read as.
+/// forms; a form reads back as its value. For an exact form also: equal values have equal forms, and no second
+/// spelling of a value is read (bytes that are taken are exactly the form of what they read as).
 pub fn holds<T: Form>(values: impl Strategy<Value = T> + Clone) -> Held {
     let (example, golden) = T::pinned();
     let form = example.form();
@@ -44,6 +47,10 @@ pub fn holds<T: Form>(values: impl Strategy<Value = T> + Clone) -> Held {
         let form = a.form();
         claim(a == b || form != b.form(), "two different values share a form")?;
         claim(T::read(&form) == Some(a.clone()), "a form does not read back as its value")?;
+        if !T::EXACT {
+            return Ok(());
+        }
+        claim(a != b || form == b.form(), "one value has two forms")?;
         // Bytes near the form: one more byte, a cut, or one byte changed.
         let mut near = form.clone();
         match byte % 3 {

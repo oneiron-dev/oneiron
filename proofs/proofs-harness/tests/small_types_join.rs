@@ -575,6 +575,20 @@ impl one_form::Form for HoldReadLoosely {
     }
 }
 
+/// The same reader on a form that says it is sound only: no fault.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct HoldSoundOnly(Hold);
+impl one_form::Form for HoldSoundOnly {
+    const EXACT: bool = false;
+    fn read(bytes: &[u8]) -> Option<HoldSoundOnly> {
+        rmp_serde::from_slice(bytes).ok()
+    }
+    fn pinned() -> (HoldSoundOnly, Vec<u8>) {
+        let (hold, golden) = Hold::pinned();
+        (HoldSoundOnly(hold), golden)
+    }
+}
+
 /// A fault: a form that leaves the amount out, so two holds share it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct HoldWithoutAmount(Hold);
@@ -609,6 +623,7 @@ fn holds() -> impl Strategy<Value = Hold> + Clone {
 }
 
 join!(h7_hold: one_form::holds(holds()));
+join!(h7_hold_sound_only: one_form::holds(holds().prop_map(HoldSoundOnly)));
 
 #[test]
 fn h7_finds_planted_faults() {
