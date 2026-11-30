@@ -75,6 +75,10 @@ pub enum PlaceKind {
     Project,
     Person,
     Machine,
+    /// One item of a family of keys (cards T28 and T30): one value per item, a line or a machine's device, named by its
+    /// id. An item's row sits at the level of the whole vault and meets the vault's row as a machine's does. Added last,
+    /// so the bytes of every older place stay as they were.
+    Item,
 }
 
 /// The key's own rule for comparing two values: which of two is stricter. A closed list
@@ -311,5 +315,21 @@ mod tests {
         let bytes = encode(&risky).unwrap();
         assert!(bytes.windows(6).any(|w| w == b"set_by"));
         assert_eq!(decode::<KeyDecl>(&bytes).unwrap().set_by, SetBy::Risky);
+    }
+
+    /// The door: a family key's place (one value per item) travels in a declaration's stored form, and a key declared at
+    /// the four older places keeps the bytes it had before the item existed.
+    #[test]
+    fn a_family_key_declares_one_value_per_item_and_older_places_keep_their_bytes() {
+        let cap = KeyDecl::new(Name::new("line.cap_per_day"), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
+        let older = cap.clone().at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person, PlaceKind::Machine]);
+        let bytes = encode(&older).unwrap();
+        assert!(!bytes.windows(4).any(|w| w == b"Item"), "a key at the older places does not name the item");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), older);
+        let family = cap.at(&[PlaceKind::Vault, PlaceKind::Item]);
+        let bytes = encode(&family).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"Item"));
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), family);
+        assert!(family.admits(PlaceKind::Item) && !family.admits(PlaceKind::Machine));
     }
 }
