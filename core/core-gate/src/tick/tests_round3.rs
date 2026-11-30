@@ -54,3 +54,69 @@ fn t21_the_call_of_a_core_commit_does_not_count_the_stores_commits() {
     assert_eq!(later.call, again.call);
     assert_ne!(later.id, again.id, "each commit keeps a receipt of its own");
 }
+
+/// Start A in memory: the owner's key roots the vault, and `open` makes the recovery root here.
+fn start_a() -> Gate {
+    let args = OpenArgs {
+        store: StoreAt::InMemory,
+        keystore: core_secret::Keystore::in_memory(),
+        compiled: Vec::new(),
+        bodies: Vec::new(),
+        ports: Ports::default(),
+        start: Start::OwnersKey,
+        first_person: "the first person".into(),
+        times: at(1_000),
+    };
+    Gate::open(args).unwrap_or_else(|r| panic!("start A opens: {r}"))
+}
+
+/// A way back in for the first person, opened at `ms` by the recovery root's key and naming
+/// `settler`, with its landing armed for the end of the wait in the same commit. Gives the hold,
+/// the new key and the end of the wait.
+fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, core_secret::PublicKey, Moment) {
+    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS, possession_message};
+    let first = gate.folded.people.first_person().expect("a first person");
+    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
+    let new = gate.keystore.generate();
+    let new_key = gate.keystore.public(&new).expect("the new key");
+    let statement = possession_message(gate.folded.vault.vault(), first, new_key, KeyClass::Device);
+    let possession = gate.keystore.sign(&new, PURPOSE_KEY_POSSESSION, &statement).expect("the new key signs its possession");
+    let wait = number_in_force(gate, &RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS as i64).expect("the wait in force");
+    let ask = core_people::keys::WayBackAsk { person: first, new_key, class: KeyClass::Device, possession, remove: Vec::new() };
+    let start = core_people::keys::open_hold(&gate.folded.people, ask, Moment(ms), wait, settler).expect("the hold opens");
+    let act = settle::signed_by(gate, core_secret::KeyHandle(root.id()), start.act.kind, start.act.payload, Moment(ms)).expect("the recovery root signs the hold");
+    let hold = act.id();
+    let mut report = TickReport::default();
+    let pass = Pass { times: at(ms), budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let armed = due::arm_once(gate, &pass, &people_jobs::JOB_WAY_BACK_LANDING, hold.0, start.due).expect("the landing arms").expect("no landing was armed before");
+    let mut c = CoreCommit::new(gate, people_jobs::JOB_WAY_BACK_LANDING, b"the hold").batch(armed);
+    c.acts.push(act);
+    land(gate, c, at(ms)).expect("the hold and its landing's due row land");
+    (hold, new_key, start.due)
+}
+
+/// Card T24: the one end of a way back in is the settling machine's. The machine a hold names
+/// lands it at the tick after the wait, signed by the key of its own profile (the fold counts a
+/// landing from no other key: the key this machine acts with is the root's). A copy that is not
+/// the named settler writes nothing at that tick, and the hold goes on waiting.
+#[test]
+fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
+    let mut settler = start_a();
+    let me = settler.machine;
+    let first = settler.folded.people.first_person();
+    let own_key = settler.folded.machine.record(&core_machine::MachineId(me)).expect("this machine's profile").key;
+    assert_ne!(settler.signing_key.and_then(|k| settler.keystore.public(&k)), Some(own_key), "the acting key is the root's, not the machine's");
+    let (hold, new_key, due) = hold_naming(&mut settler, me, 2_000);
+    let report = settler.tick(at(due.0 + 1), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(settler.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Landed));
+    assert_eq!(settler.folded.people.person_of_key(&new_key), first, "the new key speaks for the person");
+
+    let mut other = start_a();
+    let elsewhere = Id::of(PURPOSE_TICK, &[b"a machine that is not this one"]);
+    let (hold, new_key, due) = hold_naming(&mut other, elsewhere, 2_000);
+    let report = other.tick(at(due.0 + 1), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting), "another copy settles nothing");
+    assert_eq!(other.folded.people.person_of_key(&new_key), None);
+}

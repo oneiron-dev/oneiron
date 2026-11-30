@@ -92,11 +92,31 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// A signed act of the core's own upkeep (a Grant's lapse entry, a way back's landing), signed by
-/// this machine's key after every head of the log, to be folded in its commit.
+/// A signed act of the core's own upkeep (a Grant's lapse entry), signed by the key this machine
+/// acts with after every head of the log, to be folded in its commit.
 pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
-    let no_key = || Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore");
-    let key: KeyHandle = gate.signing_key.ok_or_else(no_key)?;
+    let key = gate.signing_key.ok_or_else(no_key)?;
+    signed_by(gate, key, kind, payload, at)
+}
+
+/// A signed act that counts only from this machine itself (card T24: the one end of a way back in
+/// is the settling machine's), signed by the key of this machine's own profile. The key this
+/// machine acts with may be the root's (the machine that rooted the vault holds both): that key
+/// names no machine, and the fold counts no landing from it.
+pub(super) fn machine_act(gate: &Gate, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+    let me = MachineId(gate.machine);
+    let of_profile = gate.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
+    // A vault with no root has one machine and no profile: its acting key is the machine's when it names it.
+    let acting = gate.signing_key.filter(|k| gate.keystore.public(k).is_some_and(|p| MachineId::of_key(&p) == me));
+    let key = of_profile.or(acting).filter(|k| gate.keystore.holds(k)).ok_or_else(no_key)?;
+    signed_by(gate, key, kind, payload, at)
+}
+
+fn no_key() -> Refusal {
+    Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore")
+}
+
+pub(super) fn signed_by(gate: &Gate, key: KeyHandle, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
     let view = gate.store.snapshot();
     let identity = core_vault::log::identity(&view)
         .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this store holds no vault to sign an act in"))?;

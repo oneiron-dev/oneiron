@@ -36,18 +36,25 @@ pub(super) fn invitation_end(gate: &mut Gate, item: &DueItem, times: Times) -> R
     core_people::invitation::run_out(&view, &id, times.recording, place).map(CoreMove::batch)
 }
 
-/// A way back's wait ended: People's `land_way_back`, signed by this machine's key ("a machine of
-/// the vault ... carries the landing"), folded in the firing's commit. A wait no longer waiting
-/// (cancelled, landed by an earlier try) needs nothing.
+/// A way back's wait ended (card T24): People's `land_way_back`, the one end of the hold, signed by
+/// the SETTLING machine's own key and folded in the firing's commit. Only the machine the hold
+/// names settles it: on any other copy the firing writes nothing, whatever key that copy holds. A
+/// wait no longer waiting (cancelled, landed by an earlier try) needs nothing.
 pub(super) fn way_back_landing(gate: &mut Gate, item: &DueItem, times: Times) -> Result<CoreMove, Refusal> {
     let hold = ActId(item.key.subject.ok_or_else(|| no_subject(&JOB_WAY_BACK_LANDING))?);
     let Some(waiting) = gate.folded.people.hold(&hold) else { return Ok(CoreMove::default()) };
-    if waiting.state != core_people::acts::WayBackState::Waiting {
+    if waiting.state != core_people::acts::WayBackState::Waiting || !settles_here(gate, waiting.settles) {
         return Ok(CoreMove::default());
     }
     let draft = core_people::keys::land_way_back(&gate.folded.people, hold, times.authority)?;
-    let act = super::settle::core_act(gate, draft.kind, draft.payload, times.authority)?;
+    let act = super::settle::machine_act(gate, draft.kind, draft.payload, times.authority)?;
     Ok(CoreMove { batch: Batch::new(), acts: vec![act], clear: Vec::new() })
+}
+
+/// True when this machine is the one a hold names as its settler. A hold that names none (opened
+/// before the card's `open_hold`) is settled by the machine whose tick meets its end, as before.
+pub(super) fn settles_here(gate: &Gate, settler: Option<core_base::fingerprint::Id>) -> bool {
+    settler.is_none_or(|machine| machine == gate.machine)
 }
 
 fn no_subject(job: &Name) -> Refusal {

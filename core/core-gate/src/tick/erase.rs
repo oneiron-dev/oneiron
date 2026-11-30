@@ -95,6 +95,8 @@ fn carry_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bo
             let Some(batch) = next else { break };
             let c = CoreCommit::new(gate, core_memory::words::WORK_ERASE_CARRY, &marker.key).batch(batch);
             pass.landed(land(gate, c, pass.times)?);
+            // A confirmation folded into Memory's case is work this pass did, as the record above is.
+            pass.drained(1);
         }
     }
     // 3. Complete in the vault: every machine that held the bytes has confirmed (ME-6).
