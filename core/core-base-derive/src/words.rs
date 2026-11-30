@@ -7,7 +7,8 @@
 //! An enum whose names differ from serde's (or that has no serde derive) states its own spelling:
 //! `#[register("x.y", rename_all = "..")]` replaces serde's spelling for every row, and
 //! `#[register(name = "..")]` on a variant names that one row. The code written here names
-//! `::core_base::register`, which holds the trait and re-exports this derive.
+//! `::core_base::register`, which holds the trait and re-exports this derive; an enum in a crate that
+//! reaches `core-base` through another crate gives the path: `#[words(crate = "core_pack_api::base")]`.
 
 use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
@@ -45,6 +46,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "a Register takes no generic parameters",
         ));
     }
+    let core_base = words_crate(input)?;
     let register = register_attr(input)?;
     check_register_name(&register.name)?;
     let rule = match register.rename_all {
@@ -84,7 +86,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
 
-        impl ::core_base::register::Words for #ident {
+        impl #core_base::register::Words for #ident {
             const NAME: &'static str = #register_name;
             const ROWS: &'static [Self] = &[ #( Self::#variants ),* ];
 
@@ -93,6 +95,25 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+/// The enum-level `#[words(crate = "..")]`: the path under which the deriving crate names `core-base`.
+/// Without the line it is `::core_base`.
+fn words_crate(input: &DeriveInput) -> syn::Result<syn::Path> {
+    let mut path: Option<syn::Path> = None;
+    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("words")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("crate") {
+                return Err(meta.error("#[words(..)] takes only `crate = \"path::of::core_base\"`"));
+            }
+            if path.is_some() {
+                return Err(meta.error("the crate's path is given twice"));
+            }
+            path = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+            Ok(())
+        })?;
+    }
+    Ok(path.unwrap_or_else(|| syn::parse_quote!(::core_base)))
 }
 
 /// Reads the one enum-level `#[register("lower.dotted", rename_all = "..")]`.
