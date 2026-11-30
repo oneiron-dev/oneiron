@@ -7,10 +7,11 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Core wave, run 2 (the second reader's findings on card T26, and the ports)
 
-check_s: 0.52 | test_s: 3.14 | rust_lines: 9933 (from `tools/crate_seconds.sh core-replica`, run on the build
+check_s: 0.53 | test_s: 1.94 | rust_lines: 9988 (from `tools/crate_seconds.sh core-replica`, run on the build
 machine beside other builds, not on the measuring machine)
 
 What changed, in one place each:
+- The judgement of a compare reads the copy's level from its holding row, else from Machine's record of it.
 - The compare (`copies::home`): a row is listed by what travels of it (`travelling_version`): a signed act by its own id,
   any other row by its kind, place and body, never by the stamp a machine gave it (`Row::version` holds the stamp, and a
   machine stamps an arriving act with its own commit). `LEFT_OUT_OF_THE_COMPARE` leaves out the Gate's receipts by name
@@ -54,8 +55,8 @@ The FIX check of the PORT pieces (old paths at fc850abbb26; a mark `PORTED FROM`
   public-recipient seal kept at `copies::legal` (test `a_legal_copy_is_sealed_for_the_owner_alone_and_never_comes_back_in`),
   the recipient the Owner by his ruling. FIX 13866, 13867, 21898 (the host's live capture, its outbox and drain) fall away.
 - the merge's documents (`sync/documents/`, 37 notes, 17 FIX numbers): 10872 (x6), RP19, open (b16-2-5). 12789 (x4) and
-  5999: a send is judged when it is made (`units_for_peer` reads the Grant at send; `rp_6_*`) and a revocation that
-  landed first refuses what arrives (`rp_13_*`). 3819: the state and its seal in one write (`Restored::batch`, `receive`).
+  5999: a send is made from the Grant as it stands (`units_for_peer`; `rp_6_*`), and a unit that waited on the way is
+  judged by the sender's Grant when it arrives (`a_unit_that_waited_on_the_way_is_judged_by_the_senders_grant_when_it_arrives`). 3819: the state and its seal in one write (`Restored::batch`, `receive`).
   2458 (x4), 8871 (x2), 8873, 8861, 3553 (x5), 10598, 7783, 6204: a document's text and edits are the outside crate Loro
   (ARCH-0023b); kept here only that an arriving edit indexes its entity in either order
   (`an_arriving_document_edit_indexes_its_entity_in_either_order`). 8874, 10159: only an authorized purge drops history,
@@ -69,12 +70,12 @@ The old-fix properties of brief 16 (each held by a named test, or why it fell aw
 - RP4: `rp_1_an_arriving_row_is_checked_for_form_and_not_for_content`. RP31: `rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing`.
 - RP5: `rp_2_*`. RP6: `rp_3_a_hard_delete_outranks_any_later_change_that_arrives`, `rp_3_a_delete_mark_for_a_row_the_engine_protects_is_kept_as_evidence`.
 - RP7: `rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased`, `a_restore_over_a_live_vault_takes_content_keeps_live_*`.
-- RP8: `rp_6_a_machine_is_sent_only_what_its_grant_admits`, `each_of_the_six_residence_levels_is_sent_what_the_page_says_it_holds`.
+- RP8: `rp_6_a_machine_is_sent_only_what_its_grant_admits`, `each_of_the_six_residence_levels_is_sent_what_the_page_says_it_holds`, `a_unit_that_waited_on_the_way_is_judged_by_the_senders_grant_when_it_arrives`.
 - RP9: `rp_7_dropping_a_local_copy_is_never_a_delete`.
 - RP10: `the_home_goes_from_a_to_b_and_back`, `rp_9_the_old_home_freezes_*`, `the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_hand_over`.
 - RP11: `rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged`, `a_unit_set_aside_and_sent_again_is_kept_once_and_not_written_again`.
 - RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices: `two_copies_in_step_are_each_full_after_both_took_rows_in`.
-- RP13: `a_restore_over_a_live_vault_takes_content_keeps_live_*`. RP16: `a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing`.
+- RP13: `a_restore_over_a_live_vault_takes_content_keeps_live_*`. RP16: `a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing`, `a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole` (the restore lands and the job is due at its next time).
 - RP14: `rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on`. RP28: `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`.
 - RP15: `an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit`; clearing the work is the Gate's tick.
 - RP17: `the_path_is_a_port_and_a_retry_is_a_due_row_of_the_schedule`.
