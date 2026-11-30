@@ -5,17 +5,17 @@
 //! The way back in (DESIGN.md 3.1, "Kept from the accepted pages"; ARCH-0096 1.4):
 //! - another key of theirs vouches: [`enrol_key`], signed by that key, no wait;
 //! - the printed kit: [`enrol_key`] signed by the recovery root's key, no wait;
-//! - sign-in and recovery PIN: [`start_way_back_by_sign_in`], signed by the recovery root's key as
-//!   the recovery box releases it; the owner-grade change waits. What the Gate must wire for it
-//!   is in [`WayBackStart`].
+//! - sign-in and recovery PIN: [`open_hold`], signed by the recovery root's key as the recovery
+//!   box releases it; the owner-grade change waits, and the machine at the vault's root settles
+//!   it once ([`settle_hold`]). What the Gate must wire for it is in [`WayBackStart`].
 //!
 //! There is no other way: our host's key enrols no owner key once the vault has held one, and no
 //! move here takes our host's word for an owner-grade change (VA-4, VA-7: no staff override).
 
 use crate::acts::{
     ActDraft, HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH,
-    KIND_WAY_BACK_CANCELLED, KIND_WAY_BACK_HELD, KIND_WAY_BACK_LANDED, KeyClass, KeyEnrolment, KeyRemoval, KeyState,
-    RecoveryRootSet, SignInSwitch, WAY_BACK_LIFE, WayBackAnswer, WayBackHeld, WayBackMove, WayBackState,
+    CancelRequest, HowEnded, KIND_WAY_BACK_CANCEL_REQUESTED, KIND_WAY_BACK_ENDED, KIND_WAY_BACK_HELD, KeyClass, KeyEnrolment,
+    KeyRemoval, KeyState, RecoveryRootSet, SignInSwitch, WAY_BACK_LIFE, WayBackEnd, WayBackHeld, WayBackMove, WayBackState,
 };
 use crate::{PeoplePart, PersonId, words};
 use core_base::fingerprint::Id;
@@ -79,9 +79,10 @@ pub fn reset_passkeys(part: &PeoplePart, person: PersonId) -> Result<Vec<ActDraf
 }
 
 /// Set the person's recovery root, signed by a key of theirs (the vault's first owner key does it
-/// in the commit that makes it, PE-8), or by the kit when it is issued again. It names both public
+/// in the commit that makes it, PE-8), or by the kit when it is issued again. It names BOTH public
 /// keys of the root (card T24): `root`, the authority key, which the recovery box also holds, and
-/// `anchor`, made from the kit's seed alone.
+/// `anchor`, made from the kit's seed alone. With the second key missing it is refused: a root
+/// is never made or replaced with one key.
 pub fn set_recovery_root_keys(
     part: &PeoplePart,
     person: PersonId,
@@ -91,15 +92,18 @@ pub fn set_recovery_root_keys(
 ) -> Result<ActDraft, Refusal> {
     person_in(part, &person)?;
     fresh(part, &root)?;
-    if let Some(anchor) = &anchor {
-        fresh(part, anchor)?;
-    }
+    let Some(anchor) = anchor.filter(|a| *a != root) else {
+        return Err(Refusal::new(words::RECOVERY_ROOT_ONE_KEY, "a recovery root names both of its public keys: the authority key and the kit's second key"));
+    };
+    fresh(part, &anchor)?;
     Ok(ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person, root, possession, anchor }))
 }
 
-// TRIAL[join-T24-anchor]: the Gate's rooting and its `people.set_recovery_root` hand one key; this form goes when they hand the anchor too.
+// TRIAL[join-T24-anchor]: the Gate's rooting and its verb `people.set_recovery_root` hand ONE key. Until they hand the kit's second key, this form names a second key that nobody holds (the authority key's bytes, each inverted), so the root it sets has NO kit: its one key is the box's and only opens a hold. It goes when the Gate calls `set_recovery_root_keys` with both keys.
 pub fn set_recovery_root(part: &PeoplePart, person: PersonId, root: PublicKey, possession: Option<Signature>) -> Result<ActDraft, Refusal> {
-    set_recovery_root_keys(part, person, root, None, possession)
+    let mut stored = root.to_stored();
+    stored[1..].iter_mut().for_each(|b| *b = !*b);
+    set_recovery_root_keys(part, person, root, PublicKey::from_stored(&stored), possession)
 }
 
 /// "Switch back to web sign-in", signed by an owner key. It speaks for the owner keys it saw: all
@@ -109,15 +113,15 @@ pub fn switch_back_to_sign_in(part: &PeoplePart) -> ActDraft {
     ActDraft::of(KIND_SIGN_IN_SWITCH, &SignInSwitch { saw })
 }
 
-/// What starting the way back in by sign-in gives, and what the Gate must wire around it:
+/// What opening a hold gives, and what the Gate of the settling machine wires around it:
 /// - `act`: signed by the person's recovery root key as the recovery box releases it after the
-///   sign-in and the recovery PIN; folded at once, it holds the enrolment and the removals;
-/// - `due`: the Gate of the settling machine writes a due row of Schedule at this moment; when it
-///   fires, `tick` calls [`land_way_back`] and appends the landing in one commit (step 3 1.4, "the
-///   wait ends"). At wait 0 `due` is the hold's own stamp and the landing goes into the commit
-///   that opens the hold;
-/// - `ask`: the keys of the person that may cancel (VA-5). The Gate opens a Check-in ask to
-///   them; an answer "cancel" is the act of [`cancel_way_back`], signed by one of them;
+///   sign-in and the recovery PIN; folded at once, it holds the attempt;
+/// - `due`: the hold's end. The Gate writes a due row of Schedule at this moment; when it fires,
+///   `tick` signs every act of [`settle_hold`] in one commit (step 3 1.4, "the wait ends"). At
+///   wait 0 `due` is the hold's own stamp and those acts go into the commit that opens the hold;
+/// - `ask`: the keys of the person that may ask to cancel (VA-5). Every one is told at once; an
+///   answer "cancel" is the act of [`cancel_way_back`], signed by one of them or by the kit, and
+///   the settling machine answers it with [`settle_hold`];
 /// - the data opening at once is Secret's (the box releases the data key's seed at once).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WayBackStart {
@@ -140,59 +144,75 @@ pub struct WayBackAsk {
 /// Start the way back in by sign-in and recovery PIN: open a hold (card T24). Refused when the
 /// person has no recovery root: then this way does not exist, and nothing weaker takes its place
 /// (VA-4). `now` is the stamp the Gate gives the hold; `wait` is the recovery wait in force at
-/// the hold's parents ([`crate::acts::RECOVERY_WAIT`]); `settles` is the machine whose Gate
-/// makes the hold: only its landing counts.
+/// the hold's parents ([`crate::acts::RECOVERY_WAIT`]), any length; `settles` is the machine at
+/// the vault's root, whose Gate makes the hold: only its end counts.
 pub fn open_hold(part: &PeoplePart, ask: WayBackAsk, now: Moment, wait: u64, settles: Id) -> Result<WayBackStart, Refusal> {
-    hold_start(part, ask, now, wait, Some(settles))
-}
-
-// TRIAL[join-T24-settles]: the Gate's `people.start_way_back` names no settling machine yet; this form goes when it calls `open_hold` with its machine.
-#[allow(clippy::too_many_arguments)]
-pub fn start_way_back_by_sign_in(
-    part: &PeoplePart,
-    person: PersonId,
-    new_key: PublicKey,
-    class: KeyClass,
-    possession: Signature,
-    remove: Vec<PublicKey>,
-    now: Moment,
-    wait: u64,
-) -> Result<WayBackStart, Refusal> {
-    hold_start(part, WayBackAsk { person, new_key, class, possession, remove }, now, wait, None)
-}
-
-fn hold_start(part: &PeoplePart, ask: WayBackAsk, now: Moment, wait: u64, settles: Option<Id>) -> Result<WayBackStart, Refusal> {
     let WayBackAsk { person, new_key, class, possession, remove } = ask;
     person_in(part, &person)?;
-    if part.recovery_root_of(&person).is_none() {
+    let Some(root) = part.recovery_root_of(&person) else {
         return Err(Refusal::new(words::NO_RECOVERY_ROOT, "the person has no recovery root, so there is no way back by sign-in"));
-    }
+    };
     fresh(part, &new_key)?;
     WAY_BACK_LIFE.go(WayBackState::Rooted, WayBackMove::Start, WayBackState::Waiting)?;
     let due = Moment(now.0.saturating_add(wait));
     let act = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person, new_key, class, possession, remove, ends_at: due, settles });
-    let root = part.recovery_root_of(&person);
-    let ask = part.keys_of(&person).into_iter().filter(|k| Some(*k) != root).collect();
+    let ask = part.keys_of(&person).into_iter().filter(|k| *k != root).collect();
     Ok(WayBackStart { act, due, ask })
 }
 
-/// Cancel a wait, by any other key of the person or the kit (VA-5).
-pub fn cancel_way_back(part: &PeoplePart, hold: ActId) -> Result<ActDraft, Refusal> {
-    let state = part.hold(&hold).map_or(WayBackState::Rooted, |h| h.state);
-    WAY_BACK_LIFE.go(state, WayBackMove::Cancel, WayBackState::Cancelled)?;
-    Ok(ActDraft::of(KIND_WAY_BACK_CANCELLED, &WayBackAnswer { hold }))
+// TRIAL[join-T24-settles]: the Gate's `people.start_way_back` names no settling machine. A hold names the machine that settles it, so this form opens nothing; it goes when the Gate calls `open_hold` with the machine at the vault's root.
+#[allow(clippy::too_many_arguments)]
+pub fn start_way_back_by_sign_in(
+    _part: &PeoplePart,
+    _person: PersonId,
+    _new_key: PublicKey,
+    _class: KeyClass,
+    _possession: Signature,
+    _remove: Vec<PublicKey>,
+    _now: Moment,
+    _wait: u64,
+) -> Result<WayBackStart, Refusal> {
+    Err(Refusal::new(words::HOLD_NAMES_NO_SETTLER, "a hold names the machine at the vault's root that settles it; this door names none"))
 }
 
-/// Land a wait whose end has passed, at `tick`: the settling machine signs it, and only while it
-/// holds no cancel (a cancel that reached it is final, VA-5).
-pub fn land_way_back(part: &PeoplePart, hold: ActId, now: Moment) -> Result<ActDraft, Refusal> {
+/// Ask to cancel a hold, by any key of the person or the kit (VA-5): a request that travels to
+/// the settling machine. Refused on a machine that already holds the hold's end: too late.
+pub fn cancel_way_back(part: &PeoplePart, hold: ActId) -> Result<ActDraft, Refusal> {
+    match part.hold(&hold).map(|h| h.state) {
+        Some(WayBackState::Waiting) => Ok(ActDraft::of(KIND_WAY_BACK_CANCEL_REQUESTED, &CancelRequest { hold })),
+        Some(_) => Err(Refusal::new(words::CANCEL_TOO_LATE, "the hold has its end already; this request is too late and changes nothing")),
+        None => Err(Refusal::new(words::HOLD_NOT_WAITING, "no such wait")),
+    }
+}
+
+/// The one end of a hold, for the settling machine to sign, every act with its own key, in ONE
+/// commit (card T24). Called when a request reaches it and when the hold's end is due:
+/// - a request to cancel is held: the end "cancelled", naming it;
+/// - else, at or past the end: the end "landed", then the enrolment of the new key and one
+///   removal for each key the hold names that still stands, each an act of its own (a removal is
+///   an end as card T2 has it);
+/// - else refused: the wait has not ended.
+pub fn settle_hold(part: &PeoplePart, hold: ActId, now: Moment) -> Result<Vec<ActDraft>, Refusal> {
     let h = part.hold(&hold).ok_or_else(|| Refusal::new(words::HOLD_NOT_WAITING, "no such wait"))?;
-    if !h.cancels.is_empty() {
-        return Err(Refusal::new(words::HOLD_NOT_WAITING, "the wait was cancelled; a cancel is final"));
+    if h.state != WayBackState::Waiting {
+        return Err(Refusal::new(words::HOLD_NOT_WAITING, "the hold has its end already; it is settled once"));
+    }
+    let end = |how| ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how });
+    if let Some(request) = h.requests.first() {
+        WAY_BACK_LIFE.go(h.state, WayBackMove::Cancel, WayBackState::Cancelled)?;
+        return Ok(vec![end(HowEnded::Cancelled { request: *request })]);
     }
     if now < h.ends_at {
         return Err(Refusal::new(words::WAIT_NOT_OVER, "the wait has not ended"));
     }
     WAY_BACK_LIFE.go(h.state, WayBackMove::WaitEnds, WayBackState::Landed)?;
-    Ok(ActDraft::of(KIND_WAY_BACK_LANDED, &WayBackAnswer { hold }))
+    let enrol = KeyEnrolment { person: h.person, key: h.new_key, class: h.class, possession: Some(h.possession.clone()) };
+    let stands = |k: &&PublicKey| part.key_record(k).is_some_and(|r| r.state != KeyState::Without);
+    let removals = h.remove.iter().filter(stands).map(|key| ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person: h.person, key: *key }));
+    Ok([end(HowEnded::Landed), ActDraft::of(KIND_KEY_ENROLLED, &enrol)].into_iter().chain(removals).collect())
+}
+
+// TRIAL[join-T24-settles]: the Gate's `tick` appends ONE act for a wait that ended; this form gives it the first act of `settle_hold`, the end alone. It goes when `tick` signs every act of `settle_hold` as the settling machine.
+pub fn land_way_back(part: &PeoplePart, hold: ActId, now: Moment) -> Result<ActDraft, Refusal> {
+    settle_hold(part, hold, now).map(|mut acts| acts.remove(0))
 }

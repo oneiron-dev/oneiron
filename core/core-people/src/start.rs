@@ -14,7 +14,7 @@
 // CHOICE[C49]: three starts, one with no root yet; the rooting is one commit, signed acts for the rows it holds.
 
 use crate::acts::{ActDraft, KeyClass, Rooting};
-use crate::keys::{binding_draft, enrol_key, set_recovery_root};
+use crate::keys::{binding_draft, enrol_key, set_recovery_root, set_recovery_root_keys};
 use crate::person::rooting_admissions;
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::Refusal;
@@ -25,6 +25,23 @@ use core_secret::{PublicKey, Signature};
 /// ([`crate::person::part_from_rows`]); the Gate folds the acts into an EMPTY part, because from
 /// the rooting on the part is the log's (VA-12). The Gate hands `person_is_owner` for the first
 /// person from Grant's default Grants of the same commit.
+/// `kit_second` is the second public key of the recovery root, made from the kit's seed alone
+/// (card T24): the root names both keys.
+pub fn root_self_hosted_with_kit(
+    rows: &PeoplePart,
+    owner_key: PublicKey,
+    recovery_root: PublicKey,
+    kit_second: PublicKey,
+    root_possession: Signature,
+) -> Result<Vec<ActDraft>, Refusal> {
+    let first = rows.first_person().ok_or_else(|| Refusal::new(words::PERSON_UNKNOWN, "the first commit wrote no first person"))?;
+    let mut acts = rooting_admissions(rows);
+    acts.push(enrol_key(rows, first, owner_key, KeyClass::Device, None)?);
+    acts.push(set_recovery_root_keys(rows, first, recovery_root, Some(kit_second), Some(root_possession))?);
+    Ok(acts)
+}
+
+// TRIAL[join-T24-anchor]: the Gate's rooting hands one key of the recovery root; the root it makes has no kit (`keys::set_recovery_root`). It goes when the rooting calls `root_self_hosted_with_kit`.
 pub fn root_self_hosted(rows: &PeoplePart, owner_key: PublicKey, recovery_root: PublicKey, root_possession: Signature) -> Result<Vec<ActDraft>, Refusal> {
     let first = rows.first_person().ok_or_else(|| Refusal::new(words::PERSON_UNKNOWN, "the first commit wrote no first person"))?;
     let mut acts = rooting_admissions(rows);
@@ -56,6 +73,22 @@ pub struct FirstOwnerKey {
     pub recovery_root: ActDraft,
 }
 
+/// The first owner key on our host, its recovery root naming both of its public keys (card T24).
+pub fn first_owner_key_hosted_with_kit(
+    part: &PeoplePart,
+    person: PersonId,
+    key: PublicKey,
+    possession: Signature,
+    recovery_root: (PublicKey, PublicKey),
+    root_possession: Signature,
+) -> Result<FirstOwnerKey, Refusal> {
+    let enrol = enrol_key(part, person, key, KeyClass::Device, Some(possession))?;
+    let bind = binding_draft(person, key);
+    let recovery_root = set_recovery_root_keys(part, person, recovery_root.0, Some(recovery_root.1), Some(root_possession))?;
+    Ok(FirstOwnerKey { enrol, bind, recovery_root })
+}
+
+// TRIAL[join-T24-anchor]: one key of the recovery root, as the Gate hands it; see `root_self_hosted`.
 pub fn first_owner_key_hosted(
     part: &PeoplePart,
     person: PersonId,

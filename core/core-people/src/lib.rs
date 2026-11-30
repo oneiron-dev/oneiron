@@ -27,6 +27,11 @@
 //! an invitee and the accept in one act ([`invitee`]); who must sign each kind, as data
 //! ([`signer`]); each key's start and end of standing ([`PeoplePart::key_standing_acts`],
 //! [`PeoplePart::stood_at`]).
+//!
+//! Added in the core wave: whom a signer proves, the one answer every notion reads ([`whom`]);
+//! the way back in as card T24 has it: the recovery box's key opens a hold, the machine at the
+//! vault's root settles it once ([`keys::open_hold`], [`keys::settle_hold`]); which standing each
+//! kind ends ([`acts::ends`]) and from which act a key spoke ([`PeoplePart::spoke_at`]).
 
 pub mod acts;
 pub mod invitation;
@@ -111,6 +116,8 @@ pub struct PeoplePart {
     anchors: BTreeMap<PersonId, PublicKey>,
     /// The rooting's admission of the first person: written once ([`acts::FirstAdmission`]).
     first_admission: Option<acts::FirstAdmission>,
+    /// Per key: the act that bound it to its person ([`PeoplePart::spoke_at`]).
+    bound_acts: BTreeMap<PublicKey, ActId>,
 }
 
 impl PeoplePart {
@@ -153,6 +160,11 @@ impl PeoplePart {
     /// The keys bound to a person.
     pub fn keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
         self.keys.iter().filter(|(_, p)| *p == person).map(|(k, _)| *k).collect()
+    }
+    /// Every key of a person that stands on the roster, bound or only enrolled: what an end of
+    /// the person's standing takes ([`acts::standing_taken`]).
+    pub fn standing_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
+        self.roster.iter().filter(|(_, r)| r.person == *person && r.state != KeyState::Without).map(|(k, _)| *k).collect()
     }
 
     // --- Added beside the fixed surface ------------------------------------------------------
@@ -204,9 +216,8 @@ impl PeoplePart {
     }
     /// True when the act is signed by a recovery root's authority key ALONE: what the recovery
     /// box releases. It opens a hold and proves nobody for anything else (card T24).
-    // TRIAL[join-T24-anchor]: a root that names no second key is the recovery root of before the card: its one key is kit and box at once, and this is false for it.
     pub fn signed_by_box(&self, body: &core_vault::ActBody) -> bool {
-        self.recovery_root_holder(&body.signer).is_some_and(|person| self.anchors.contains_key(&person)) && !self.signed_by_kit(body)
+        self.recovery_root_holder(&body.signer).is_some() && !self.signed_by_kit(body)
     }
     /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
     /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
@@ -267,7 +278,16 @@ impl PeoplePart {
     // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it. It goes when the Gate's two passes of card T2 call `stood_for` instead.
     pub fn stood_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), None) = self.key_standing_acts(key) else { return false };
-        self.key_stands(key) && (parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p)))
+        self.key_stands(key) && had_seen(&start, parents, ancestry)
+    }
+
+    /// Whether a key SPOKE for its person when an act with these parents was written (card T23):
+    /// the act that BOUND it is among the act's ancestors, and no end of it is held here. For a
+    /// key our host enrolled, that is the person's own binding, not the enrolment (PE-6): an act
+    /// that had seen only the enrolment is signed by a key that proved nobody yet.
+    pub fn spoke_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let Some(bound) = self.bound_acts.get(key) else { return false };
+        self.stood_at(key, parents, ancestry) && had_seen(bound, parents, ancestry)
     }
 
     /// Card T2's form of VA-11 for a person's key, for a fold that has proved the ends first: the
@@ -275,8 +295,7 @@ impl PeoplePart {
     /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.
     pub fn stood_for(&self, key: &PublicKey, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), end) = self.key_standing_acts(key) else { return false };
-        let started = parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p));
-        started && end.is_none_or(|end| !ancestry.reaches(&end, act))
+        had_seen(&start, parents, ancestry) && end.is_none_or(|end| !ancestry.reaches(&end, act))
     }
 
     /// Whether an invitee's accept has spent this invitation.
@@ -305,7 +324,18 @@ impl PeoplePart {
                 _ => {}
             }
         }
+        // The act that bound each key: its enrolment, or on our host the person's own binding.
+        let bound: Vec<PublicKey> = self.keys.keys().filter(|k| !before.keys.contains_key(k)).copied().collect();
+        for key in bound {
+            self.bound_acts.entry(key).or_insert(act);
+        }
     }
+}
+
+/// True when an act with these parents had seen the act `id`: it is one of them, or an ancestor
+/// of one. People's one place for this question.
+pub(crate) fn had_seen(id: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+    parents.contains(id) || parents.iter().any(|p| ancestry.is_ancestor(id, p))
 }
 
 /// The kinds of row People declares: the person (an entity of Memory) and the invitation.
@@ -365,6 +395,12 @@ pub mod words {
     /// The recovery root's authority key alone, the box's release, signed something other than
     /// the opening of a hold (card T24).
     pub const BOX_OPENS_A_HOLD_ONLY: Name = Name::new("people.box_opens_a_hold_only");
+    /// A recovery root was to be set with its second key missing (card T24).
+    pub const RECOVERY_ROOT_ONE_KEY: Name = Name::new("people.recovery_root_one_key");
+    /// A hold was to be opened that names no machine to settle it (card T24).
+    pub const HOLD_NAMES_NO_SETTLER: Name = Name::new("people.hold_names_no_settler");
+    /// A request to cancel a hold that has its end already (card T24).
+    pub const CANCEL_TOO_LATE: Name = Name::new("people.cancel_too_late");
     /// The switch back to web sign-in exists only on our host.
     pub const NOT_HOSTED: Name = Name::new("people.not_hosted");
     /// The invitation is not on this machine's rows.
@@ -414,6 +450,7 @@ pub fn words() -> Vec<Name> {
         INVITATION_NOT_OVER, WRONG_MACHINE, ADMISSION_MISMATCH, BAD_PROOF, KEY_NOT_BOUND, PROOF_TOO_WEAK,
         NOT_OWNER_GRADE, NO_OWNER_IN, NO_WAY_TO_OWN, RECOVERY_ROOT_MISSING, ROW_MISSING,
         INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF, WAIT_NOT_IN_FORCE, BOX_OPENS_A_HOLD_ONLY,
+        RECOVERY_ROOT_ONE_KEY, HOLD_NAMES_NO_SETTLER, CANCEL_TOO_LATE,
     ]
 }
 
@@ -426,6 +463,7 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", acts::PURPOSE_KIT_SECOND),
         ("people", proof::PURPOSE_CALLER_PROOF),
         ("people", proof::PURPOSE_SIGN_IN_VOUCH),
+        ("people", proof::PURPOSE_KIT_CALLER),
         ("people", invitee::PURPOSE_INVITATION_SECRET),
         ("people", invitee::PURPOSE_INVITER_ADMISSION),
         ("people", invitee::PURPOSE_INVITEE_PROOF),
@@ -472,7 +510,7 @@ pub const INVARIANTS: &[Invariant] = &[
     Invariant { id: "VA-4", says: "The way back in never falls silently to a weaker proof." },
     Invariant {
         id: "VA-5",
-        says: "A way back in opened with what the recovery box released is held for the wait in force. It lands only by the settling machine's act, after the end. Before that any owner key or the kit cancels it, and a cancel is final. The box's key signs nothing but the opening of a hold.",
+        says: "A way back in opened with the box's key is held for the wait in force and is settled once, by the machine at the vault's root: cancelled if a request of any owner key or of the kit reached it before the end, else landed at or after it. The box's key signs nothing but the opening of a hold.",
     },
     Invariant { id: "VA-7", says: "No staff override." },
 ];
