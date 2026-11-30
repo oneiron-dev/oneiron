@@ -298,6 +298,12 @@ pub struct Widening {
     pub hooks: BTreeSet<(Name, OutcomeKind)>,
     /// Ports of others it newly fills.
     pub ports_filled: BTreeSet<Name>,
+    /// Risky Settings it newly asks the Owner to relax (`Declaration.risky_asked`, by key).
+    pub risky_asked: BTreeSet<Name>,
+    /// (verb, port, operation) triples: a port operation a verb may call that it could not before (card T12).
+    pub port_calls: BTreeSet<(Name, Name, Name)>,
+    /// Verbs whose way of saying who may call them is new or changed (card T15).
+    pub callers: BTreeSet<Name>,
 }
 
 impl Widening {
@@ -310,6 +316,9 @@ impl Widening {
             && self.requests.is_empty()
             && self.hooks.is_empty()
             && self.ports_filled.is_empty()
+            && self.risky_asked.is_empty()
+            && self.port_calls.is_empty()
+            && self.callers.is_empty()
     }
 }
 
@@ -353,7 +362,20 @@ pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
         requests,
         hooks: new_in(&hooks(old), &hooks(new)),
         ports_filled: new_in(&old.ports_filled.iter().cloned().collect(), &new.ports_filled.iter().cloned().collect()),
+        risky_asked: new_in(&old.risky_asked.iter().map(|r| r.key.clone()).collect(), &new.risky_asked.iter().map(|r| r.key.clone()).collect()),
+        port_calls: new_in(&port_calls(old), &port_calls(new)),
+        callers: new
+            .verbs
+            .iter()
+            .filter(|v| !old.verbs.iter().any(|o| o.name == v.name && o.callers == v.callers))
+            .filter(|v| old.verbs.iter().any(|o| o.name == v.name) || !v.callers.is_holders_of_power())
+            .map(|v| v.name.clone())
+            .collect(),
     }
+}
+
+fn port_calls(d: &Declaration) -> BTreeSet<(Name, Name, Name)> {
+    d.verbs.iter().flat_map(|v| v.ports.iter().map(|c| (v.name.clone(), c.port.clone(), c.operation.clone()))).collect()
 }
 
 // ---------------------------------------------------------------------------------------------

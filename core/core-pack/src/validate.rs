@@ -4,7 +4,7 @@
 
 use core_schedule::JobDeclRules;
 use core_setting::KeyDeclRules;
-use crate::declaration::{Access, BodyForm, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
+use crate::declaration::{Access, BodyForm, Callers, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
 use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
@@ -87,6 +87,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             }
             _ => {}
         }
+        check_outside(decl, verb)?;
         // DESIGN.md 4.4 and A34: a pack declares itself out of no guarded act. A write that names
         // no effect would meet no guarded row bound to an effect (DESIGN.md 3.7).
         if let Access::Write { .. } = &verb.access {
@@ -137,6 +138,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return not_own("port", &port.name);
         }
         seen.once("port", &port.name)?;
+        seen.once_in_list(&port.name, "operation", &port.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>())?;
     }
     seen.once_in_list(pack, "port it fills", &decl.ports_filled)?;
     seen.once_in_list(pack, "kind it hears", &decl.hears)?;
@@ -180,6 +182,37 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             words::NOTHING_RUNS_IT,
             format!("the pack {pack} has no body and declares verbs, jobs or hooks that nothing would run"),
         ));
+    }
+    Ok(())
+}
+
+/// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls; the
+/// entry an effect that left the Store is settled by is no verb, so no caller can state that a send arrived; a port
+/// call to a port of this pack names an operation the port declares.
+fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Result<(), Refusal> {
+    let entry = |why: String| Err(Refusal::new(words::OUTCOME_ENTRY, format!("the verb {}: {why}", verb.name)));
+    if let Some(outside) = &verb.leaves_store {
+        if decl.verbs.iter().any(|v| v.name == outside.settled_by) {
+            return entry(format!("its answer from outside is settled by {}, which is also a verb a caller could call", outside.settled_by));
+        }
+    }
+    if let Some(hears) = &verb.on_outcome {
+        match decl.verbs.iter().find(|v| &v.name == hears) {
+            None => return entry(format!("the entry {hears} that hears its outcome is not a verb of the pack {}", decl.name)),
+            Some(v) if v.callers != Callers::CoreOnly => {
+                return entry(format!("the entry {hears} that hears its outcome may be called by others than the core"));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut calls = BTreeSet::new();
+    for call in &verb.ports {
+        if !calls.insert(call) {
+            return Err(Seen::new(&decl.name).twice(&format!("port operation {} {} (in {})", call.port, call.operation, verb.name)));
+        }
+        if let Some(port) = decl.ports_offered.iter().find(|p| p.name == call.port) {
+            crate::build::check_operation(&verb.name, port, &call.operation)?;
+        }
     }
     Ok(())
 }

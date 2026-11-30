@@ -40,7 +40,7 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, Tables, VerbEntry, check_install, open_tables, put_together};
+pub use build::{HookEntry, RoleCheck, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, put_together};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
     TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, Widening, accept_upgrade, check_proof, drop_upgrade,
@@ -48,9 +48,10 @@ pub use catalogue::{
     row_key, rows_remain, switch_off, switch_on, upgrade, widening,
 };
 pub use declaration::{
-    Access, ActorClass, BodyForm, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt,
-    HookDecl, HostMoment, KeyValue, MoneyOut, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset,
-    ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
+    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl, GrantAsked,
+    HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin,
+    PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version, Words,
 };
 pub use validate::{is_reserved, own_prefixes, validate};
 
@@ -90,7 +91,7 @@ pub const CORE_PREFIXES: &[Name] = &[
 
 /// The words a refusal of Pack can end in.
 pub mod words {
-    pub use core_pack_api::words::{DECLARATION_UNREADABLE, HOOK_OUTCOME_NOT_ALLOWED, INPUT_FRAME};
+    pub use core_pack_api::words::{DECLARATION_UNREADABLE, HOOK_OUTCOME_NOT_ALLOWED, INPUT_FRAME, NO_SETTLE_ENTRY};
     use core_base::register::Name;
     /// A pack declares a name that does not sit under its own name.
     pub const NOT_UNDER_OWN_NAME: Name = Name::new("pack.not_under_own_name");
@@ -122,16 +123,23 @@ pub mod words {
     /// A catalogue row is not proved by the install act it is checked against (PK-7).
     pub const NOT_PROVED: Name = Name::new("pack.not_proved");
 
+    /// The entry that hears the outcome of a verb's effects outside is not a verb of the same pack that only the core
+    /// calls, or the entry of an effect that left the Store is also a verb (card T12).
+    pub const OUTCOME_ENTRY: Name = Name::new("pack.outcome_entry");
+    /// A verb calls a port operation the port does not declare (card T12).
+    pub const NO_SUCH_OPERATION: Name = Name::new("pack.no_such_operation");
+
+    /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
-        HOOK_OUTCOME_NOT_ALLOWED, NOTHING_RUNS_IT, DECLARATION_UNREADABLE, FILE_PATH, INPUT_FRAME, NOT_INSTALLED,
-        ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH, UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED,
+        NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
+        UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION,
     ];
 }
 
-/// Every word a refusal of Pack can end in.
+/// Every word a refusal of Pack can end in: the contract's own list, then the runtime's.
 pub fn words() -> Vec<Name> {
-    words::ALL.to_vec()
+    core_pack_api::words::ALL.iter().chain(words::ALL).cloned().collect()
 }
 
 /// The invariants of step 3, 1.16.

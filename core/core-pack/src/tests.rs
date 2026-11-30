@@ -43,7 +43,7 @@ fn mail(version: Version) -> Declaration {
         n("mail.message.send"),
         n("mail.draft"),
         n("mail.receipt"),
-        n("checkin.outbound_send"),
+        n("checkin.class.outbound_send"),
         Undo::ByVerbWithin { verb: n("mail.message.recall"), window: n("mail.undo_window") },
         &[n("mail.send")],
     );
@@ -51,7 +51,7 @@ fn mail(version: Version) -> Declaration {
     send.money = Some(MoneyOut { quote: Quote::Setting { key: n("mail.price"), unit: n("credit") }, payer: PayerLine::Input });
     send.place = PlaceFrom::Input;
     send.shows_to = ShownTo::Input { people: true, contacts: true };
-    let recall = VerbDecl::write(n("mail.message.recall"), n("mail.receipt"), n("mail.receipt"), n("checkin.reversible_work"), Undo::Unstated, &[n("mail.send")]);
+    let recall = VerbDecl::write(n("mail.message.recall"), n("mail.receipt"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
     d.verbs = vec![send, recall, VerbDecl::read(n("mail.message.list"), n("mail.query"), n("mail.list"))];
     d.keys = vec![
         KeyDecl::new(n("mail.undo_window"), Value::Int(30_000), Value::Int(0), CompareRule::SmallerIsStricter),
@@ -700,4 +700,141 @@ fn a_compiled_body_answers_with_bytes_and_a_batch_and_writes_nothing() {
     let outcomes = body.hook(&n("mail.audit"), &cx, &store.snapshot(), &HookPoint { verb: n("mail.message.send"), phase: Phase::After, args: vec![], result: Some(vec![]) }).unwrap();
     check_outcomes(&mail(Version::new(1, 0, 0)).hooks[0], &outcomes).expect("declared outcomes only");
     assert_eq!(body.pin(), mail(Version::new(1, 0, 0)).pin());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Card T15: every name resolves in the table that owns it; card T12: ports, operations and the outcome entry
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn t15_a_class_an_effect_or_a_power_nobody_declares_stops_the_build_and_the_install_naming_the_nearest() {
+    // The trial's fault met four times by hand: a class spelled without Check-in's prefix for classes.
+    let mut misspelt = mail(Version::new(1, 0, 0));
+    if let Access::Write { class, .. } = &mut misspelt.verbs[1].access {
+        *class = n("checkin.reversible_work");
+    }
+    let r = refused_with(put_together(&core(), &[misspelt]), words::UNKNOWN_REFERENCE);
+    assert!(r.why.contains("checkin.reversible_work"), "{r}");
+    // A power under the pack's own name that no verb of it is guarded by: the nearest declared name is shown.
+    let mut asks = mail(Version::new(1, 0, 0));
+    asks.grant_asked.powers.insert(n("mail.message.lst"));
+    let r = refused_with(put_together(&core(), &[asks.clone()]), words::UNKNOWN_REFERENCE);
+    assert!(r.why.contains("nearest declared name is mail.message.list"), "{r}");
+    // The same at install while the vault runs.
+    let tables = put_together(&core(), &[]).expect("the core alone is a build");
+    let mut asks_notes = notes();
+    asks_notes.grant_asked.powers.insert(n("notes.lst"));
+    refused_with(check_install(&tables, &asks_notes), words::UNKNOWN_REFERENCE);
+    assert!(check_install(&tables, &notes()).is_ok());
+    // A risky Setting asked for that Setting's table does not have (the join of `risky_asked`, brief 19).
+    let mut risky = notes();
+    risky.risky_asked = vec![RiskyAsked { key: n("setting.no_such_guard"), why: "a test".into() }];
+    refused_with(put_together(&core(), &[risky]), words::UNKNOWN_REFERENCE);
+}
+
+#[test]
+fn t15_a_name_under_a_pack_not_in_the_build_waits_for_it_and_refuses_nothing() {
+    let mut fills = notes();
+    fills.ports_filled = vec![n("calendar.slot")];
+    let tables = put_together(&core(), &[fills.clone()]).expect("a port of a pack that is not here does not stop the build");
+    assert_eq!(tables.waiting.len(), 1);
+    assert_eq!(tables.waiting[0].name, n("calendar.slot"));
+    assert!(!tables.holds(NameTable::Port, &n("calendar.slot")));
+    // Once the pack that offers it is in the build, it resolves; a misspelling under that pack's name then stops it.
+    let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
+    calendar.ports_offered = vec![PortDecl::new(n("calendar.slot"), n("calendar.ask"), n("calendar.free"))];
+    assert!(put_together(&core(), &[fills.clone(), calendar.clone()]).unwrap().waiting.is_empty());
+    fills.ports_filled = vec![n("calendar.slots")];
+    refused_with(put_together(&core(), &[fills, calendar]), words::UNKNOWN_REFERENCE);
+}
+
+fn wire_send(safe_to_repeat: bool) -> PortDecl {
+    let mut port = PortDecl::new(n("mail.wire"), n("mail.draft"), n("mail.receipt"));
+    port.operations = vec![core_pack_api::PortOperation {
+        name: n("mail.wire.send"),
+        reach: core_pack_api::Reach::EffectOutside,
+        request: n("mail.draft"),
+        answer: n("mail.receipt"),
+        look_up: true,
+        safe_to_repeat,
+    }];
+    port
+}
+
+/// The mail pack whose send calls its own port's operation and is heard by a verb only the core calls.
+fn mail_with_port(safe_to_repeat: bool) -> Declaration {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.ports_offered = vec![wire_send(safe_to_repeat)];
+    let heard = VerbDecl::write(n("mail.message.outcome"), n("mail.outcome"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
+    d.verbs.push(VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..heard });
+    d.verbs[0].ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.send") }];
+    d.verbs[0].on_outcome = Some(n("mail.message.outcome"));
+    d
+}
+
+#[test]
+fn t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_declared_operation() {
+    let tables = put_together(&core(), &[mail_with_port(false)]).expect("the send, its port and its outcome entry");
+    assert!(!tables.safe_to_repeat(&n("mail.message.send")), "an effect outside not declared safe to repeat");
+    assert!(put_together(&core(), &[mail_with_port(true)]).unwrap().safe_to_repeat(&n("mail.message.send")));
+    assert!(!tables.safe_to_repeat(&n("mail.message.list")), "a verb that calls no effect outside sends nothing again");
+    // The entry that hears the outcome may be called by others: refused.
+    let mut open_entry = mail_with_port(false);
+    open_entry.verbs.last_mut().unwrap().callers = core_pack_api::Callers::HoldersOfPower;
+    refused_with(validate(&open_entry), words::OUTCOME_ENTRY);
+    // The entry is no verb of this pack.
+    let mut elsewhere = mail_with_port(false);
+    elsewhere.verbs[0].on_outcome = Some(n("mail.nobody"));
+    refused_with(validate(&elsewhere), words::OUTCOME_ENTRY);
+    // The entry an effect that left the Store is settled by is also a verb: a caller could say "sent".
+    let mut settled = mail_with_port(false);
+    settled.verbs[0].leaves_store = Some(core_pack_api::LeavesStore {
+        port: n("mail.wire"),
+        answer: n("mail.receipt"),
+        answer_from: core_pack_api::AnswerOrigin::Port,
+        settled_by: n("mail.message.list"),
+    });
+    refused_with(validate(&settled), words::OUTCOME_ENTRY);
+    // An operation the port does not declare: refused in the pack itself, and at the build for another pack's port.
+    let mut wrong_op = mail_with_port(false);
+    wrong_op.verbs[0].ports[0].operation = n("mail.wire.sned");
+    refused_with(validate(&wrong_op), words::NO_SUCH_OPERATION);
+    let mut caller = notes();
+    caller.body = BodyForm::Compiled;
+    let mut ask = VerbDecl::read(n("notes.mail_out"), n("notes.note"), n("notes.note"));
+    ask.ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.fetch") }];
+    caller.verbs = vec![ask];
+    refused_with(put_together(&core(), &[mail_with_port(false), caller]), words::NO_SUCH_OPERATION);
+}
+
+#[test]
+fn t15_t12_an_upgrade_that_asks_a_new_risky_setting_or_a_new_port_operation_widens() {
+    let old = mail(Version::new(1, 0, 0));
+    let mut new = mail_with_port(false);
+    new.version = Version::new(1, 1, 0);
+    new.risky_asked = vec![RiskyAsked { key: n("mail.undo_window"), why: "send at once".into() }];
+    let w = widening(&old, &new);
+    assert_eq!(w.risky_asked, BTreeSet::from([n("mail.undo_window")]));
+    assert_eq!(w.port_calls, BTreeSet::from([(n("mail.message.send"), n("mail.wire"), n("mail.wire.send"))]));
+    assert_eq!(w.callers, BTreeSet::from([n("mail.message.outcome")]), "a verb new with another way of calling");
+    assert!(!w.is_empty());
+    assert!(widening(&new, &new).is_empty());
+}
+
+#[test]
+fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
+    let tables = put_together(&core(), &[mail(Version::new(1, 0, 0))]).unwrap();
+    let member = n("member");
+    let list = n("mail.message.list");
+    let check = check_role_rows(&tables, [(&member, &list)]).expect("a role holds a power a verb is guarded by");
+    assert!(check.owner_only.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
+    let ghost = n("memory.share_own_ghost");
+    refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
+}
+
+#[test]
+fn the_words_are_the_contracts_list_and_the_runtimes_each_once() {
+    let all = words();
+    assert!(all.contains(&core_pack_api::words::NO_SETTLE_ENTRY), "the contract's one list is taken whole");
+    assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
 }
