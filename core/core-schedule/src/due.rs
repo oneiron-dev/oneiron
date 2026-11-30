@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/arm/due_times.rs @ fc850abbb26
 //! What is due at a moment handed in, and the rule after downtime or a restore. All pure: the
 //! Schedule answers and writes nothing here (SC-6).
 

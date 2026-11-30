@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/run.rs @ fc850abbb26
 //! The moves of step 3's table 1.12. Each takes a view, the values the Gate hands down and the
 //! moment, and gives a `Batch`; none writes (step 2, 4.1 rule 1). Each checks its row of
 //! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.

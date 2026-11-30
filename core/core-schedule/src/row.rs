@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/arm.rs, crates/oneiron/src/schedule/tables.rs @ fc850abbb26
 //! The due row, its key, and the one helper that writes a row and its place in the due index in
 //! one batch (SC-1).
 //!

@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/schedule/mod.rs @ fc850abbb26
 //! The rules of a job's declaration. The declaration itself is data and lives in `core_decls::schedule`
 //! (DESIGN.md 4.2 item 4). What runs is not here: the body is the pack's, called by the Gate through `call`
 //! (step 2, 4.4).

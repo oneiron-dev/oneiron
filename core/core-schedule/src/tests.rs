@@ -702,3 +702,64 @@ mod install {
         }
     }
 }
+
+mod wall_time {
+    //! The civil-time vectors of `crates/oneiron-schedule-contract/src/trigger.rs`, in milliseconds.
+    use super::*;
+
+    /// A zone at a fixed offset from UTC, as a test's whole time-zone database.
+    struct Fixed {
+        name: &'static str,
+        offset_secs: i64,
+    }
+
+    impl ZoneRules for Fixed {
+        fn knows(&self, zone: &str) -> bool {
+            zone == self.name
+        }
+        fn wall_to_utc(&self, zone: &str, date: CivilDate, hour: u8, minute: u8) -> Option<u64> {
+            if !self.knows(zone) {
+                return None;
+            }
+            let local = date.days_since_epoch() * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60;
+            u64::try_from(local - self.offset_secs).ok()
+        }
+        fn date_of(&self, zone: &str, utc: u64) -> Option<CivilDate> {
+            if !self.knows(zone) {
+                return None;
+            }
+            let local = i64::try_from(utc).ok()? + self.offset_secs;
+            CivilDate::from_days_since_epoch(local.div_euclid(86_400))
+        }
+    }
+
+    const TOKYO: Fixed = Fixed { name: "Asia/Tokyo", offset_secs: 9 * 3_600 };
+    /// 2026-11-15 00:00:00 UTC, a Sunday: 09:00 in Tokyo.
+    const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
+    const DAY: u64 = 86_400_000;
+
+    fn at_nine(days: Vec<Weekday>) -> WallTime {
+        WallTime { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
+    }
+
+    #[test]
+    fn a_wall_time_fires_at_its_next_occurrence_on_its_days() {
+        let daily = at_nine(Vec::new());
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST)));
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST + 1), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
+        // A week missed: one run, then the next morning.
+        assert_eq!(daily.next_after(m(SUNDAY_0900_JST + 7 * DAY + 5_000), &TOKYO), Some(m(SUNDAY_0900_JST + 8 * DAY)));
+        let weekdays = at_nine(vec![Weekday::Monday, Weekday::Friday]);
+        assert_eq!(weekdays.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
+        assert_eq!(weekdays.next_after(m(SUNDAY_0900_JST + DAY), &TOKYO), Some(m(SUNDAY_0900_JST + 5 * DAY)));
+    }
+
+    #[test]
+    fn a_wall_time_that_can_never_fire_is_refused() {
+        let civil = |hour, zone: &str, days| WallTime { hour, minute: 0, zone: zone.to_owned(), days };
+        assert!(civil(24, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Mars/Olympus", Vec::new()).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Asia/Tokyo", vec![Weekday::Monday, Weekday::Monday]).refusal(&TOKYO).is_some());
+        assert!(civil(9, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_none());
+    }
+}
