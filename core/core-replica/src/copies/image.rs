@@ -9,6 +9,7 @@
 //! nor records as retired fails closed.
 
 use super::archive::{PURPOSE_BROUGHT_BACK, PURPOSE_PENDING_STAMP, index_markers, take_mark_of_copy, with_first_stamps};
+use super::home::{OpenSealedHere, SealForMachine};
 use super::pending::Pending;
 use super::rows::{BroughtBack, CopyStateRow, RetainedState, brought_back_draft, copy_state_draft, copy_state_expectation};
 use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, WholeView, declaration, is_empty_place, is_made_again, words};
@@ -16,6 +17,7 @@ use crate::reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, MarkChain, is_ma
 use core_base::fingerprint::Id;
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
+use core_machine::MachineId;
 use core_rows::scope::Moment;
 use core_secret::custody::{CustodyRecord, TABLE_CUSTODY};
 use core_secret::{FileKey, WrapKeyHandle};
@@ -78,7 +80,7 @@ impl SavedImage {
 }
 
 #[derive(Serialize, Deserialize)]
-struct ImageRows {
+pub(crate) struct ImageRows {
     storage: Id,
     seq: u64,
     rows: Vec<(RowKey, Row)>,
@@ -99,14 +101,39 @@ pub fn seal_image(
     quorum: Option<QuorumPolicy>,
     at: Moment,
 ) -> Result<SavedImage, Refusal> {
+    let (storage, plain) = image_plain(view, kinds)?;
+    Ok(saved_image(view, form, storage, key.seal(IMAGE_PIECE, &plain), quorum, at))
+}
+
+/// Seals a full image of a view for one machine with Secret's seal for that machine's key (card
+/// T26: a fresh key wrapped for its encryption key; no file key leaves this machine). `binding`
+/// ties the sealed bytes to the one hand-over they are for.
+pub(crate) fn seal_image_for(
+    view: &dyn WholeView,
+    kinds: &[KindDecl],
+    to: MachineId,
+    seal: &dyn SealForMachine,
+    binding: &[u8],
+    at: Moment,
+) -> Result<SavedImage, Refusal> {
+    let (storage, plain) = image_plain(view, kinds)?;
+    Ok(saved_image(view, ImageForm::HandOver, storage, seal.seal_for(to, binding, &plain)?, None, at))
+}
+
+/// Every row of every kind, kinds this machine does not know included, except the kinds that
+/// declare `not_imaged` (made again on each machine).
+// TRIAL[seam-with-the-home]: card T26 has the hand-over image hold only what the next home lacks (the kinds declared "with the home" and the home's custody); `KindDecl` has no such class yet, so every image carries every row and the restore's `OverLive` classes decide what is taken.
+fn image_plain(view: &dyn WholeView, kinds: &[KindDecl]) -> Result<(Id, Vec<u8>), Refusal> {
     let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let rows: Vec<(RowKey, Row)> = view
         .every_row()
         .into_iter()
         .filter(|(_, r)| !declaration(kinds, &[], &r.kind).is_some_and(|d| d.over_live == OverLive::NotImaged))
         .collect();
-    let plain = postcard::to_allocvec(&ImageRows { storage, seq: view.seq(), rows }).expect("an image encodes");
-    let sealed = key.seal(IMAGE_PIECE, &plain);
+    Ok((storage, postcard::to_allocvec(&ImageRows { storage, seq: view.seq(), rows }).expect("an image encodes")))
+}
+
+fn saved_image(view: &dyn WholeView, form: ImageForm, storage: Id, sealed: Vec<u8>, quorum: Option<QuorumPolicy>, at: Moment) -> SavedImage {
     let content = Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&sealed]);
     let vault = core_vault::log::identity(view).map(|i| i.vault);
     let (covers, covered) = match (vault, quorum) {
@@ -117,23 +144,40 @@ pub fn seal_image(
         }
         _ => (None, Vec::new()),
     };
-    Ok(SavedImage { form, storage, seq: view.seq(), at, covers, covered, attestations: Vec::new(), content, sealed })
+    SavedImage { form, storage, seq: view.seq(), at, covers, covered, attestations: Vec::new(), content, sealed }
+}
+
+fn bad_image(why: &str) -> Refusal {
+    refuse(words::IMAGE_UNREADABLE, why.to_string())
+}
+
+fn check_content(image: &SavedImage) -> Result<(), Refusal> {
+    if Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&image.sealed]) != image.content {
+        return Err(bad_image("the sealed bytes do not match the image's fingerprint"));
+    }
+    if image.covers.as_ref().is_some_and(|h| h.content != image.content) {
+        return Err(bad_image("the checkpoint header names another image"));
+    }
+    Ok(())
+}
+
+fn rows_of(image: &SavedImage, plain: &[u8]) -> Result<ImageRows, Refusal> {
+    let rows: ImageRows = postcard::from_bytes(plain).map_err(|_| bad_image("the image's rows do not read"))?;
+    if rows.storage != image.storage || rows.seq != image.seq {
+        return Err(bad_image("the image's rows are of another copy or moment than its header"));
+    }
+    Ok(rows)
 }
 
 fn open_image(image: &SavedImage, key: &FileKey) -> Result<ImageRows, Refusal> {
-    let bad = |why: &str| refuse(words::IMAGE_UNREADABLE, why.to_string());
-    if Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&image.sealed]) != image.content {
-        return Err(bad("the sealed bytes do not match the image's fingerprint"));
-    }
-    if image.covers.as_ref().is_some_and(|h| h.content != image.content) {
-        return Err(bad("the checkpoint header names another image"));
-    }
-    let plain = key.open(IMAGE_PIECE, &image.sealed).ok_or_else(|| bad("the image does not open under this key"))?;
-    let rows: ImageRows = postcard::from_bytes(&plain).map_err(|_| bad("the image's rows do not read"))?;
-    if rows.storage != image.storage || rows.seq != image.seq {
-        return Err(bad("the image's rows are of another copy or moment than its header"));
-    }
-    Ok(rows)
+    check_content(image)?;
+    rows_of(image, &key.open(IMAGE_PIECE, &image.sealed).ok_or_else(|| bad_image("the image does not open under this key"))?)
+}
+
+/// Opens an image sealed for this machine ([`seal_image_for`]) with this machine's keystore.
+pub(crate) fn open_image_here(image: &SavedImage, opener: &dyn OpenSealedHere, binding: &[u8]) -> Result<ImageRows, Refusal> {
+    check_content(image)?;
+    rows_of(image, &opener.open_sealed(binding, &image.sealed).ok_or_else(|| bad_image("the image was not sealed for this machine"))?)
 }
 
 /// What the key store holds, as a value the Gate takes from Secret: the wrapping keys it holds,
@@ -283,7 +327,17 @@ pub(crate) fn restore_over_live_under(
     facts: &RestoreFacts<'_>,
     reading: DeletedSinceTheCopy,
 ) -> Result<Restored, Refusal> {
-    let img = open_image(image, key)?;
+    restore_opened(view, image, open_image(image, key)?, facts, reading)
+}
+
+/// The restore over a live vault of an image already opened.
+pub(crate) fn restore_opened(
+    view: &dyn WholeView,
+    image: &SavedImage,
+    img: ImageRows,
+    facts: &RestoreFacts<'_>,
+    reading: DeletedSinceTheCopy,
+) -> Result<Restored, Refusal> {
     COPY_BACK_LIFE.go(CopyBackState::SavedImageOverLiveVault, CopyBackMove::Restore, CopyBackState::LiveVaultWithImageContent)?;
     let here = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let same_install = img.storage == here;

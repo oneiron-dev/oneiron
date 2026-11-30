@@ -1,6 +1,6 @@
 //! Tests of the copies part, named after the invariants and the moves they show.
 
-use super::rows::{TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
+use super::rows::{TABLE_COMPARE_WITH_HOME, TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
@@ -536,6 +536,9 @@ struct Two {
     machines: MachinePart,
     ma: MachineId,
     mb: MachineId,
+    /// Stand-ins of each machine's key to receive what is sealed for it (card T26).
+    ea: FileKey,
+    eb: FileKey,
 }
 
 fn two_machines() -> Two {
@@ -560,28 +563,55 @@ fn two_machines() -> Two {
         });
     }
     machines.set_home(ma);
-    Two { a, awh, b, bwh, ks, ka, kb, machines, ma, mb }
+    Two { a, awh, b, bwh, ks, ka, kb, machines, ma, mb, ea: FileKey::generate(), eb: FileKey::generate() }
 }
 
-#[test]
-fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
-    let mut t = two_machines();
+/// A stand-in of Secret's seal for a machine's key and of its open with that machine's keystore.
+// TRIAL[join-secret-seal]: Secret's key-agreement suite replaces this stand-in.
+struct SealFor<'a>(Vec<(MachineId, &'a FileKey)>);
+impl SealForMachine for SealFor<'_> {
+    fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, core_base::register::Refusal> {
+        let key = self.0.iter().find(|(m, _)| *m == to).map(|(_, k)| *k);
+        key.map(|k| k.seal_for(core_secret::SealPurpose::Image, binding, plain))
+            .ok_or_else(|| core_base::register::Refusal::new(Name::new("test.no_key_for"), "no key to receive for that machine"))
+    }
+}
+struct OpenHere<'a>(&'a FileKey);
+impl OpenSealedHere for OpenHere<'_> {
+    fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        self.0.open_for(core_secret::SealPurpose::Image, binding, sealed)
+    }
+}
+
+impl Two {
+    fn seal(&self) -> SealFor<'_> {
+        SealFor(vec![(self.ma, &self.ea), (self.mb, &self.eb)])
+    }
+    fn key_of(&self, m: MachineId) -> &KeyHandle {
+        if m == self.ma { &self.ka } else { &self.kb }
+    }
+    /// The compare of RP-11 between `home`, frozen, and `copy`, signed by both.
+    fn compare(&self, home: (&Store, MachineId), copy: (&Store, MachineId), at: u64) -> CompareRecord {
+        let kinds = kinds_here();
+        let point = point_at_home(&home.0.snapshot(), &kinds, home.1, Moment(at));
+        let signed = compare_with_home(&copy.0.snapshot(), &kinds, &point, copy.1, &self.ks, self.key_of(copy.1)).expect("the copy holds what the home held");
+        countersign_compare(&point, &signed, &self.machines, &self.ks, self.key_of(home.1)).expect("the home signs too")
+    }
+}
+
+/// Every row of a kind that travels that `from` holds and `to` lacks, taken in: the two meet.
+fn meet(from: &Store, to: &Store, to_wh: &mut WriteHandle) {
     let kinds = kinds_here();
-    let mark = mark_full_copy(&t.b.snapshot(), &kinds, t.mb, &t.ks, &t.kb, Moment(5)).expect("mark");
-    judge_full_copy(&t.a.snapshot(), &kinds, &t.machines, &mark).expect("b holds what a holds; a's own choice is no part of the vault");
-    let forged = mark_full_copy(&t.b.snapshot(), &kinds, t.mb, &t.ks, &t.ka, Moment(5)).expect("signed by a's key");
-    assert_eq!(judge_full_copy(&t.a.snapshot(), &kinds, &t.machines, &forged).unwrap_err().word, words::MARK_NOT_SIGNED);
-    put(&mut t.awh, row(NOTE, "new", &"only on a".to_string()));
-    assert_eq!(judge_full_copy(&t.a.snapshot(), &kinds, &t.machines, &mark).unwrap_err().word, words::NOT_A_FULL_COPY);
-    put(&mut t.bwh, row(NOTE, "new", &"only on a".to_string()));
-    let mark = mark_full_copy(&t.b.snapshot(), &kinds, t.mb, &t.ks, &t.kb, Moment(6)).expect("mark");
-    let mut removed = t.machines.clone();
-    removed.remove(&t.mb);
-    assert_eq!(judge_full_copy(&t.a.snapshot(), &kinds, &removed, &mark).unwrap_err().word, words::MACHINE_NOT_IN);
-    let facts = HandOverFacts { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, mark: &mark };
-    let handed = hand_over(&t.a.snapshot(), &facts, &FileKey::generate(), &t.ks, &t.ka, Moment(7)).expect("hand over");
-    let touched: BTreeSet<Name> = handed
-        .batch
+    for (key, r) in from.snapshot().every_row() {
+        let travels = !kinds.iter().any(|k| k.name == r.kind && !k.travels());
+        if travels && to.snapshot().get(&key).is_none_or(|here| here.version() != r.version()) {
+            put(to_wh, Draft { key, kind: r.kind.clone(), place: r.place, body: r.body.clone() });
+        }
+    }
+}
+
+fn tables_touched(batch: &Batch) -> BTreeSet<Name> {
+    batch
         .wants
         .iter()
         .map(|w| match w {
@@ -589,10 +619,43 @@ fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
             Want::Delete(k) => k.table.clone(),
             Want::Owe { work, .. } => work.clone(),
         })
-        .collect();
-    assert_eq!(touched, [TABLE_HOME_HANDOVER].into_iter().collect(), "no key, no root, no act of the log");
-    let not_home = HandOverFacts { kinds: &kinds, machines: &t.machines, me: t.mb, to: t.ma, mark: &mark };
-    assert_eq!(hand_over(&t.b.snapshot(), &not_home, &FileKey::generate(), &t.ks, &t.kb, Moment(7)).unwrap_err().word, words::NOT_THE_HOME);
+        .collect()
+}
+
+#[test]
+fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    judge_compare(&t.a.snapshot(), &t.machines, &record).expect("b holds what a holds; a's own choice is no part of the vault");
+    let point = point_at_home(&t.a.snapshot(), &kinds, t.ma, Moment(5));
+    let forged = compare_with_home(&t.b.snapshot(), &kinds, &point, t.mb, &t.ks, &t.ka).expect("signed by a's key");
+    assert_eq!(countersign_compare(&point, &forged, &t.machines, &t.ks, &t.ka).unwrap_err().word, words::COMPARE_NOT_SIGNED);
+    let one_side = CompareRecord { by_home: None, ..record.clone() };
+    assert_eq!(judge_compare(&t.a.snapshot(), &t.machines, &one_side).unwrap_err().word, words::COMPARE_NOT_SIGNED, "both sign");
+    put(&mut t.awh, row(NOTE, "new", &"only on a".to_string()));
+    let point = point_at_home(&t.a.snapshot(), &kinds, t.ma, Moment(6));
+    assert_eq!(compare_with_home(&t.b.snapshot(), &kinds, &point, t.mb, &t.ks, &t.kb).unwrap_err().word, words::NOT_A_FULL_COPY);
+    let stale = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    assert_eq!(
+        hand_over_on_compare(&t.a.snapshot(), &stale, &t.seal(), &t.ks, &t.ka, Moment(7)).unwrap_err().word,
+        words::NOT_A_FULL_COPY,
+        "the home holds more than at the compare"
+    );
+    put(&mut t.bwh, row(NOTE, "new", &"only on a".to_string()));
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 7);
+    let mut removed = t.machines.clone();
+    removed.remove(&t.mb);
+    assert_eq!(judge_compare(&t.a.snapshot(), &removed, &record).unwrap_err().word, words::MACHINE_NOT_IN);
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(8)).expect("hand over");
+    assert_eq!(
+        tables_touched(&handed.batch),
+        [TABLE_HOME_HANDOVER, TABLE_COMPARE_WITH_HOME].into_iter().collect(),
+        "no key, no root, no act of the log"
+    );
+    let not_home = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.mb, to: t.ma, compare: &record };
+    assert_eq!(hand_over_on_compare(&t.b.snapshot(), &not_home, &t.seal(), &t.ks, &t.kb, Moment(8)).unwrap_err().word, words::NOT_THE_HOME);
 }
 
 #[test]
@@ -600,19 +663,21 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     let mut t = two_machines();
     let kinds = kinds_here();
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma));
-    let mark = mark_full_copy(&t.b.snapshot(), &kinds, t.mb, &t.ks, &t.kb, Moment(5)).expect("mark");
-    let facts = HandOverFacts { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, mark: &mark };
-    let image_key = FileKey::generate();
-    let handed = hand_over(&t.a.snapshot(), &facts, &image_key, &t.ks, &t.ka, Moment(7)).expect("hand over");
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
     apply(&mut t.awh, handed.batch.clone());
     assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a is frozen before the image is sent");
-    assert_eq!(hand_over(&t.a.snapshot(), &facts, &image_key, &t.ks, &t.ka, Moment(8)).unwrap_err().word, words::HANDOVER_STATE);
+    assert_eq!(hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(8)).unwrap_err().word, words::HANDOVER_STATE);
     apply(&mut t.bwh, handed.batch.clone());
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b waits until it has adopted");
     let custody = KeyCustody::default();
     let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner") };
-    let (adopted, restored) =
-        adopt(&t.b.snapshot(), &handed.record, &handed.image, &image_key, &rf, &t.machines, t.mb, &t.ks, &t.kb).expect("adopt");
+    let adopt_b = |view: &Store, record: &rows::HandOverRecord, opener: &dyn OpenSealedHere| {
+        adopt(&view.snapshot(), record, &handed.image, opener, &rf, &t.machines, t.mb, &t.ks, &t.kb)
+    };
+    assert_eq!(adopt_b(&t.b, &handed.record, &OpenHere(&t.ea)).unwrap_err().word, words::IMAGE_UNREADABLE, "sealed for b's key alone");
+    let (adopted, restored) = adopt_b(&t.b, &handed.record, &OpenHere(&t.eb)).expect("adopt");
     assert_eq!(adopted.state, HomeState::HomeIsB);
     apply(&mut t.bwh, restored.batch());
     assert!(home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b serves once it has adopted");
@@ -620,15 +685,12 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     let record_on_a = restored.steps.last().expect("the record").1.clone();
     apply(&mut t.awh, record_on_a);
     assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a keeps its history and acts as home no more");
-    assert_eq!(
-        adopt(&t.b.snapshot(), &adopted, &handed.image, &image_key, &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
-        words::HANDOVER_STATE
-    );
+    assert_eq!(adopt_b(&t.b, &adopted, &OpenHere(&t.eb)).unwrap_err().word, words::HANDOVER_STATE);
 
     let mut u = two_machines();
-    let mark = mark_full_copy(&u.b.snapshot(), &kinds, u.mb, &u.ks, &u.kb, Moment(5)).expect("mark");
-    let facts = HandOverFacts { kinds: &kinds, machines: &u.machines, me: u.ma, to: u.mb, mark: &mark };
-    let handed = hand_over(&u.a.snapshot(), &facts, &image_key, &u.ks, &u.ka, Moment(7)).expect("hand over");
+    let record = u.compare((&u.a, u.ma), (&u.b, u.mb), 5);
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &u.machines, me: u.ma, to: u.mb, compare: &record };
+    let handed = hand_over_on_compare(&u.a.snapshot(), &facts, &u.seal(), &u.ks, &u.ka, Moment(7)).expect("hand over");
     apply(&mut u.awh, handed.batch.clone());
     apply(&mut u.bwh, handed.batch);
     let cancel = cancel_handover(&u.a.snapshot(), &handed.record).expect("cancel");
@@ -637,11 +699,120 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     assert!(home_work_allowed(&u.a.snapshot(), &u.machines, u.ma), "a serves again");
     assert!(!home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is shut out");
 
-    let picked = pick_another(&u.b.snapshot(), &HandOverFacts { kinds: &kinds, machines: &u.machines, me: u.mb, to: u.mb, mark: &mark }, u.ma, Moment(20))
+    let picked = pick_another(&u.b.snapshot(), &HandOverOnCompare { kinds: &kinds, machines: &u.machines, me: u.mb, to: u.mb, compare: &record }, u.ma, Moment(20))
         .expect("the owner picks b while a is away");
     apply(&mut u.bwh, picked.1);
     assert!(home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is home");
     assert!(home_work_allowed(&u.a.snapshot(), &u.machines, u.ma), "and a too, by its own copy, until they meet");
+}
+
+/// Card T26, its tests: two copies in step are each full after both took rows in. A row that stays
+/// on one machine (here a choice of one install; in the Gate a receipt of an arrival, card T21) is
+/// no part of the compare, so each copy is full against the other as home.
+#[test]
+fn two_copies_in_step_are_each_full_after_both_took_rows_in() {
+    let mut t = two_machines();
+    put(&mut t.bwh, row(INSTALL_CHOICE, "arrival on b", &"only b".to_string()));
+    for wh in [&mut t.awh, &mut t.bwh] {
+        put(wh, row(NOTE, "taken in by both", &"arrived".to_string()));
+    }
+    let b_full = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    let a_full = t.compare((&t.b, t.mb), (&t.a, t.ma), 5);
+    assert_eq!(b_full.compared.listing, a_full.compared.listing, "the same rows of the kinds that travel, by id and version");
+    put(&mut t.bwh, row(NOTE, "only b took this", &"more".to_string()));
+    t.compare((&t.a, t.ma), (&t.b, t.mb), 6);
+    let point = point_at_home(&t.b.snapshot(), &kinds_here(), t.mb, Moment(6));
+    assert_eq!(
+        compare_with_home(&t.a.snapshot(), &kinds_here(), &point, t.ma, &t.ks, &t.ka).unwrap_err().word,
+        words::NOT_A_FULL_COPY,
+        "a copy may hold more than the home, never less"
+    );
+}
+
+/// Card T26, its tests: the home goes from A to B and back; each move seals for the next home's key
+/// alone and the next home adopts in one write.
+#[test]
+fn the_home_goes_from_a_to_b_and_back() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let custody = KeyCustody::default();
+    for (n, (from, to)) in [(t.ma, t.mb), (t.mb, t.ma)].into_iter().enumerate() {
+        let at = 10 * (n as u64 + 1);
+        t.machines.set_home(from);
+        let (home, copy) = if from == t.ma { (&t.a, &t.b) } else { (&t.b, &t.a) };
+        let record = t.compare((home, from), (copy, to), at);
+        let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: from, to, compare: &record };
+        let handed = hand_over_on_compare(&home.snapshot(), &facts, &t.seal(), &t.ks, t.key_of(from), Moment(at + 1)).expect("hand over");
+        apply(&mut t.awh, handed.batch.clone());
+        apply(&mut t.bwh, handed.batch.clone());
+        let (home, copy) = if from == t.ma { (&t.a, &t.b) } else { (&t.b, &t.a) };
+        let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(at + 2), by: id("owner") };
+        let opener = OpenHere(if to == t.ma { &t.ea } else { &t.eb });
+        let (adopted, restored) = adopt(&copy.snapshot(), &handed.record, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
+        assert_eq!(adopted.state, HomeState::HomeIsB);
+        let record_row = restored.steps.last().expect("the record").1.clone();
+        let (home_wh, copy_wh) = if from == t.ma { (&mut t.awh, &mut t.bwh) } else { (&mut t.bwh, &mut t.awh) };
+        apply(copy_wh, restored.batch());
+        apply(home_wh, record_row);
+        assert!(!home_work_allowed(&home.snapshot(), &t.machines, from), "the old home acts as home no more");
+        assert!(home_work_allowed(&copy.snapshot(), &t.machines, to), "the new home serves");
+        let (home_now, home_wh) = if from == t.ma { (&t.a, &mut t.awh) } else { (&t.b, &mut t.bwh) };
+        meet(if to == t.ma { &t.a } else { &t.b }, home_now, home_wh);
+    }
+    assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a is home again");
+    assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
+}
+
+/// Card T26, its tests: a cancel before the adopt. B is shut out and cannot adopt what was sealed
+/// for it; A serves again and may hand over anew.
+#[test]
+fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
+    let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
+    apply(&mut t.awh, handed.batch.clone());
+    apply(&mut t.bwh, handed.batch.clone());
+    let cancel = cancel_handover(&t.a.snapshot(), &handed.record).expect("cancel");
+    apply(&mut t.awh, cancel.clone());
+    apply(&mut t.bwh, cancel);
+    let cancelled = rows::handovers(&t.b.snapshot()).pop().expect("b holds the cancelled record");
+    let custody = KeyCustody::default();
+    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner") };
+    assert_eq!(
+        adopt(&t.b.snapshot(), &cancelled, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
+        words::HANDOVER_STATE
+    );
+    assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a serves again");
+    assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
+    let again = t.compare((&t.a, t.ma), (&t.b, t.mb), 10);
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &again };
+    hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(11)).expect("a may hand over anew");
+}
+
+/// Card T26, its tests: a pick while A is away is full as of B's last compare with A; what A wrote
+/// after it stays on A, and joins B when the two meet; then A acts as home no more.
+#[test]
+fn a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet() {
+    let mut t = two_machines();
+    let kinds = kinds_here();
+    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
+    apply(&mut t.bwh, keep_compare(&record));
+    put(&mut t.awh, row(NOTE, "written by a while away", &"later".to_string()));
+    let kept = last_compare(&t.b.snapshot(), t.mb, t.ma).expect("b keeps its proof");
+    let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.mb, to: t.mb, compare: &kept };
+    let (picked, batch) = pick_another(&t.b.snapshot(), &facts, t.ma, Moment(20)).expect("the owner picks b while a is away");
+    assert_eq!(picked.compare, record.id(), "full as of that compare");
+    apply(&mut t.bwh, batch);
+    let later = RowKey::new(NOTE, b"written by a while away".to_vec());
+    assert!(t.b.snapshot().get(&later).is_none(), "a's later row stays on a");
+    assert!(home_work_allowed(&t.b.snapshot(), &t.machines, t.mb) && home_work_allowed(&t.a.snapshot(), &t.machines, t.ma));
+    meet(&t.a, &t.b, &mut t.bwh);
+    meet(&t.b, &t.a, &mut t.awh);
+    assert!(t.b.snapshot().get(&later).is_some(), "a's later row joins b when they meet");
+    assert!(home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b is home");
+    assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a, having met b, acts as home no more");
 }
 
 #[test]

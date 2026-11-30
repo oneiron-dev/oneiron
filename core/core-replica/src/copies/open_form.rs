@@ -129,6 +129,14 @@ pub(crate) struct KindEntry {
     pub open: u64,
 }
 
+/// The point a copy that is not the home was full as of (card T26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FullAsOf {
+    pub home: String,
+    pub seq: u64,
+    pub at: u64,
+}
+
 /// The manifest of an archive. It is signed by the key that made it; the signature is over the
 /// manifest's JSON with `signature` empty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +154,10 @@ pub(crate) struct Manifest {
     pub by: String,
     pub made_by: PublicKey,
     pub full_copy: bool,
+    /// A copy that is not the home is full as of its last compare with the home (card T26): the
+    /// home's commit and moment of that compare, and the home, hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_as_of: Option<FullAsOf>,
     pub files: Vec<FileEntry>,
     pub kinds: Vec<KindEntry>,
     pub attached: Vec<String>,

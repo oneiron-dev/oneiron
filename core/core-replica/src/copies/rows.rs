@@ -31,6 +31,10 @@ pub const KIND_RETAINED_ROW: Name = Name::new("replica.retained_row");
 /// One row per hand-over of the home machine.
 pub const TABLE_HOME_HANDOVER: Name = Name::new("replica.home_handover");
 pub const KIND_HOME_HANDOVER: Name = Name::new("replica.home_handover");
+/// The record of a compare with the home machine (card T26), kept by each of the two machines:
+/// keyed by the copy compared, then the home. Each machine keeps its own proof.
+pub const TABLE_COMPARE_WITH_HOME: Name = Name::new("replica.compare_with_home");
+pub const KIND_COMPARE_WITH_HOME: Name = Name::new("replica.compare_with_home");
 /// One row per sealed copy made for a legal order: what it covers, never its content.
 pub const TABLE_LEGAL_COPY: Name = Name::new("replica.legal_copy");
 pub const KIND_LEGAL_COPY: Name = Name::new("replica.legal_copy");
@@ -217,8 +221,8 @@ pub struct HandOverRecord {
     pub from: MachineId,
     pub to: MachineId,
     pub state: HomeState,
-    /// The fingerprint of the full-copy mark it was judged on.
-    pub mark: Id,
+    /// The fingerprint of the record of the compare it was judged on (card T26).
+    pub compare: Id,
     /// The fingerprint of the sealed image A made for B; none when A could not be reached.
     pub image: Option<Id>,
     pub at: Moment,
