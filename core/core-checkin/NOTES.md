@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: see the hand-in (measured on a shared builder machine, not the measuring machine) | test_s: see the hand-in | rust_lines: 4,357 (2,894 without tests; 4,217 and 2,847 before the core wave)
+check_s: 0.58 | test_s: 1.05 | rust_lines: 4,575 (3,007 without tests; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -11,6 +11,9 @@ check_s: see the hand-in (measured on a shared builder machine, not the measurin
 - t15-reaches | CONTRACT-GAP | heavy | Check-in's side of the Gate's `reaches(input, state)`: `row_change_reaches` (an Owner's loosening of a guarded effect switches a security control off; a tightening reaches nothing: checkin-20) and `setting_change_reaches(mark, direction)` (a loosening of a risky key, "cannot tell" included; the handed-in list of checkin-28 is gone).
 - join-payer | CROSS-NOTION | medium | The payer's rung takes the payer Line names to ask (`payer_to_ask` over `core_line::PayerVerdict`), before any hold exists; `LadderValues.pays` is that id. The answer's binding to the exact pending hold is the Gate's (the hold request in `Act.effect`).
 - join-schedule | CROSS-NOTION | light | The three wait jobs declare `.at_its_subject()` in their declaration; a due row is read through `DueRow::from_row`; `DAY_MS` is the Schedule's.
+- ck17 | CONTRACT-GAP | medium | The caller's cutoff is checked at admission: `open` lets an ask whose cutoff has already come go at once, asks nobody and arms nothing; at a climb `on_due` already looks at the cutoff first (CHOICE[C54]).
+- ck19-ck24 | CONTRACT-GAP | medium | `receipt_of(&ask) -> AskReceipt`: what a receipt about an ask records (rungs, skipped rungs, the climb, reply, proof, how, the answerer's rung, the floor's version, times), with no person's id; an ask closed with no answer has no reply. Writing the receipt is the Gate's.
+- room-add | CROSS-NOTION | light | Brief 18's "an agent's room add": rooms are a pack's notion; Check-in's part is the `member_add` class and the ask. The closed room's owners' rung and "from now on" are the rooms pack's.
 - mode-copy | DOCS-DIFFER | light | Brief 18's COPY of the old `check_in/mode.rs` is a PORT: the meet is `core_scope::stricter` (one place), and the old wire tokens belonged to the old fan-out.
 - ck23 | CONTRACT-GAP | medium | `erase_person(view, person)` gives the batch that puts one id for every erased person (`erased()`) where the person stood in an ask, keeping decisions, times and the rungs' facts. Not covered yet: the travelling answer rows (`checkin.answer_given`) and the mode rows that name the person; the erase verb that joins this batch is the Gate's (Memory's erase).
 
