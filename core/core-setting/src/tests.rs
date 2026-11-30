@@ -1238,6 +1238,27 @@ fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
     assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
 }
 
+/// SG-2: a row in conflict, or one whose standing says it cannot be read, is not hidden by a healthy row elsewhere in
+/// the chain: the read's standing is the worst of the rows that take part, and a row that cannot be read puts the
+/// key's strictest in force.
+#[test]
+fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
+    let (store, mut w, keys) = opened();
+    let decl = keys.get(&CAP).unwrap().clone();
+    let stored = |w: &mut WriteHandle, standing: SlotStanding| {
+        let body = ValueRow { key: CAP, place: SettingPlace::Vault, value: RowValue::Set(Value::Int(10)), standing };
+        apply(w, Batch::new().put(crate::row::value_draft(&decl, &body)), "a stored vault row");
+    };
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    stored(&mut w, SlotStanding::Conflict);
+    let cap = read(&store, &keys, &CAP, &reader);
+    assert_eq!((cap.value, cap.standing), (Value::Int(4), SlotStanding::Conflict), "the conflict shows");
+    stored(&mut w, SlotStanding::Unreadable);
+    let cap = read(&store, &keys, &CAP, &reader);
+    assert_eq!((cap.value, cap.standing), (Value::Int(0), SlotStanding::Unreadable), "the strictest is in force");
+}
+
 /// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
 /// stands relaxed only when the Owner moves its mark to normal.
 #[test]

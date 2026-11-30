@@ -196,14 +196,18 @@ pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -
     };
     match row.read::<ValueRow>() {
         Some(body) if body.key == decl.name && body.place == *place => match body.value {
-            RowValue::Set(v) if value_fits(decl, &v) => (SlotRead::Value(v), body.standing),
+            // A stored value whose standing says it cannot be read reads as one that cannot (SG-2).
+            RowValue::Set(v) if value_fits(decl, &v) && body.standing != SlotStanding::Unreadable => {
+                (SlotRead::Value(v), body.standing)
+            }
             _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
         },
         _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
     }
 }
 
-pub(crate) fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
+/// The accepted default of a key as stored: accepted, lost, or not readable.
+pub fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
     match view.get(&default_row_key(&decl.name)) {
         None => DefaultRead::Lost,
         Some(row) => match row.read::<DefaultRow>() {

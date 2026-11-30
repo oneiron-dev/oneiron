@@ -164,14 +164,14 @@ pub(crate) fn resolve(
         if let Some(place) = first_unreadable {
             return InForce { value, source: Source::Unreadable(place), standing: SlotStanding::Unreadable };
         }
+        // Every row takes part in the meet: the read's standing is the worst of them.
+        let standing = below.iter().filter(|r| r.2 != SlotRead::NoRow).fold(start_standing, |w, r| w.worse(r.3));
         // The narrowest row that gives the value decides; else the start.
         let decider = below.iter().find(|(_, _, read, _)| {
             as_value(read).is_some_and(|v| crate::compare::direction(decl.rule, &v, &value) == crate::Direction::Same)
         });
-        return match decider {
-            Some((_, place, _, standing)) => InForce { value, source: Source::Row(*place), standing: *standing },
-            None => InForce { value, source: start_source, standing: start_standing },
-        };
+        let source = decider.map_or(start_source, |(_, place, _, _)| Source::Row(*place));
+        return InForce { value, source, standing };
     }
 
     // No order: the narrowest rank that holds a row decides.
@@ -184,10 +184,12 @@ pub(crate) fn resolve(
     let Some((_, rows)) = ranks.into_iter().next() else {
         return InForce { value: start, source: start_source, standing: start_standing };
     };
-    let (place, read, standing) = rows[0];
-    if *read == SlotRead::Unreadable {
-        return InForce { value: strictest(), source: Source::Unreadable(Some(place)), standing: SlotStanding::Unreadable };
+    let (place, read, _) = rows[0];
+    if let Some((place, _, _)) = rows.iter().find(|(_, r, _)| **r == SlotRead::Unreadable) {
+        return InForce { value: strictest(), source: Source::Unreadable(Some(*place)), standing: SlotStanding::Unreadable };
     }
+    // The rows of the deciding rank take part: the read's standing is the worst of them.
+    let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
     // Two parents at one distance that disagree on a key with no order are a conflict, read as a conflict in a slot
     // with no common value is: the key's strictest is in force (`slot.rs`, `agreed`).
     if rows.iter().any(|(_, other, _)| *other != read) {

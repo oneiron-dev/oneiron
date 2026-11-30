@@ -65,7 +65,7 @@ pub use pack_default::{
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
+    accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, read_default, set,
     slot_of_row_key, store_place, value_row_key,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};

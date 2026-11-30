@@ -41,6 +41,15 @@ pub enum SlotStanding {
     Unreadable,
 }
 
+impl SlotStanding {
+    /// The worse of two standings, for a read that several rows take part in: a row in conflict or that cannot be read
+    /// is never hidden by a healthy one (SG-2).
+    pub fn worse(self, other: SlotStanding) -> SlotStanding {
+        let rank = |s: SlotStanding| s as u8;
+        if rank(other) > rank(self) { other } else { self }
+    }
+}
+
 /// The moves of a signed slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotMove {
