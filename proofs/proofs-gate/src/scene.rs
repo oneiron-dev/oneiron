@@ -1,0 +1,181 @@
+//! The one weave the tests of this crate read: a reader, rows the reader may read, and acts the reader may not
+//! read woven into the second vault. Every row is written through a verb.
+
+use crate::{GateTwins, Vault, Who, decode, encode, id, read_verbs};
+use core_gate::CallAnswer;
+use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
+use core_grant::Reach;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::powers;
+use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::scope::{Axis, Place, level};
+use core_pack_api::rows::store::RowKey;
+use core_secret::{KeyHandle, Keystore};
+use pack_notes::forms::PutArgs;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Whose reads are compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderOf {
+    /// A person whose Grant reaches one thread of one world.
+    OnePlace,
+    /// A person who is no Owner, with the read power over the whole vault: every world, below the sealed band.
+    EveryWorld,
+}
+
+/// The twins after the weave, and what was woven.
+pub struct Scene {
+    pub twins: GateTwins,
+    pub reader_of: ReaderOf,
+    /// The place the reader of one place reaches; the readable rows are here.
+    pub garden: Place,
+    /// A world the reader of one place does not reach.
+    pub cellar: Place,
+    /// Another person's own thread in the garden's world, outside the garden.
+    pub thread: Place,
+    /// Another person, who writes in that thread.
+    pub other: KeyHandle,
+    /// The rows the reader may read.
+    pub readable: Vec<RowKey>,
+    /// The rows the reader may not read, each with what hides it.
+    pub hidden: Vec<(&'static str, RowKey)>,
+    /// The notes of the notes pack the reader may not read (a note's key is the pack's own; they are counted by
+    /// the pack's digest).
+    pub hidden_notes: Vec<&'static str>,
+    /// The hidden acts this bench could not make through `call`, each with why.
+    pub not_woven: Vec<String>,
+    /// The write every twin made after the hidden acts: what its caller, the Owner, got back from each.
+    pub write_after: crate::Asked,
+}
+
+/// A record of Memory's own kind. Its id comes from its kind and its origin.
+pub fn record(text: &str, origin: &str, level: u8) -> PutRecordInput {
+    PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
+        text: text.into(),
+        fields: BTreeMap::new(),
+        source: Source::UserStated,
+        level,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    }
+}
+
+/// The power of every declared read verb: the reader's Grant names them all, so no read is refused for its power.
+pub fn read_powers() -> BTreeSet<Name> {
+    read_verbs().into_iter().map(|(_, decl)| decl.power).collect()
+}
+
+fn key_of(answer: CallAnswer) -> Result<RowKey, String> {
+    match answer {
+        CallAnswer::Done { output, .. } => Ok(decode(&output)),
+        CallAnswer::Held { .. } => Err("the act was held".to_string()),
+        CallAnswer::Refused { refusal, .. } => Err(format!("refused with {}: {}", refusal.word, refusal.why)),
+    }
+}
+
+impl Scene {
+    /// The vault every twin starts from, made through `call`: two people let in, their Grants, one record and one
+    /// note in the garden. Gives the vault, the devices' keys, the reader's key and the other person's.
+    pub fn base(reader_of: ReaderOf, garden: Place, thread: Place) -> (Vault, Keystore, KeyHandle, KeyHandle, Vec<RowKey>) {
+        let mut base = Vault::make();
+        let mut devices = Keystore::in_memory();
+        let (reader, reader_key) = base.let_in(&mut devices, "Bo");
+        let (other, other_key) = base.let_in(&mut devices, "Cy");
+        let reach = match reader_of {
+            ReaderOf::OnePlace => Reach::At(garden),
+            ReaderOf::EveryWorld => Reach::Vault,
+        };
+        base.give(reader, read_powers(), reach);
+        base.give(other, [powers::READ, powers::WORK].into_iter().collect(), Reach::At(thread));
+        // The notes pack's job counts the notes of each day and place at the first tick after the weave.
+        let owner = base.let_the_packs_job_run();
+        // The other person's own writes in their thread land without an ask.
+        base.never_asks(owner, other.0);
+        let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
+            .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
+        crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
+        (base, devices, reader_key, other_key, vec![first])
+    }
+
+    /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
+    pub fn weave(reader_of: ReaderOf) -> Scene {
+        let world = id("the home world");
+        // Two threads of one world, apart from each other: places on the relationship axis (a place of a project
+        // needs the project's own record first; the bench makes none).
+        let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
+        let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
+        let cellar = Place::whole_world(id("the cellar's world"));
+        let (base, devices, reader, other, mut readable) = Scene::base(reader_of, garden, thread);
+        let twins = GateTwins::of(base, devices, reader, garden);
+        let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
+
+        let mut hidden = Vec::new();
+        let mut hidden_notes = Vec::new();
+        let mut not_woven = Vec::new();
+        let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
+            Ok(key) => hidden.push((what, key)),
+            Err(why) => not_woven.push(format!("{what}: {why}")),
+        };
+        // A sealed row is sealed from everyone but the Owner: hidden from both readers.
+        woven("a sealed row in the garden", put(Who::Owner, "sealed seeds", "sealed", level::SEALED, garden));
+        if reader_of == ReaderOf::OnePlace {
+            woven("a row at a place the reader's Grant does not reach", put(Who::Owner, "seeds kept in the cellar", "cellar", level::PRIVATE, cellar));
+            // That reader's own write; were it held or refused, the Owner writes the row there.
+            let own = put(Who::Device(other), "seeds another person saved", "thread", level::PRIVATE, thread);
+            let held = own.is_err();
+            woven("a row of another reader's own thread, written by that reader", own);
+            if held {
+                woven("a row in another reader's own thread, written by the Owner", put(Who::Owner, "seeds another person saved", "thread, by the Owner", level::PRIVATE, thread));
+            }
+            for (what, text, place) in [
+                ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
+                ("a note of the notes pack in another reader's own thread", "seeds noted in the thread", thread),
+            ] {
+                match landed(twins.hidden(Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
+                    Ok(()) => hidden_notes.push(what),
+                    Err(why) => not_woven.push(format!("{what}: {why}")),
+                }
+            }
+        }
+        // A Grant's sight is every moment up to band 3 (`core-gate-read`, `judge.rs`, where a Grant's reach becomes
+        // a `Sight`): below the sealed band no band and no window hides a row from a holder at its place.
+        not_woven.push("a row at a band above the reader's floor: a Grant's sight is always band 3, the highest below sealed".to_string());
+        not_woven.push("a row outside the reader's window: a Grant's sight is always every moment".to_string());
+
+        // The write every twin makes after the hidden acts: in the woven twin its commit number is higher.
+        let write_after = twins.in_every_twin(Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("more seeds for the garden", "second", level::PRIVATE)), garden);
+        assert!(write_after.plain.applied && write_after.woven.applied, "the Owner's second record lands in every twin");
+        readable.push(decode(&write_after.plain.answer[b"applied:".len()..]));
+
+        // An Owner's erase is held for his own confirm: a held act and an open ask about a row the reader may not read.
+        if let Some((_, sealed)) = hidden.first().cloned() {
+            if let CallAnswer::Refused { refusal, .. } = twins.hidden(Who::Owner, &memory_verbs::ERASE, encode(&sealed), garden) {
+                not_woven.push(format!("an erase of the sealed row, held for the Owner's confirm: refused with {}: {}", refusal.word, refusal.why));
+            }
+        }
+        for _ in 0..2 {
+            twins.tick_every_twin();
+        }
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, readable, hidden, hidden_notes, not_woven, write_after };
+        let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
+        for key in keys {
+            scene.twins.ask_about(key);
+        }
+        scene.twins.ask_about(Scene::never_there());
+        scene
+    }
+
+    /// A key no row ever had.
+    pub fn never_there() -> RowKey {
+        RowKey::by_id(core_pack_api::rows::memory::TABLE_RECORD, id("no row ever had this key"))
+    }
+}
+
+fn landed(answer: CallAnswer) -> Result<(), String> {
+    match answer {
+        CallAnswer::Done { .. } => Ok(()),
+        CallAnswer::Held { .. } => Err("the act was held".to_string()),
+        CallAnswer::Refused { refusal, .. } => Err(format!("refused with {}: {}", refusal.word, refusal.why)),
+    }
+}
