@@ -353,6 +353,54 @@ mod tests {
         assert!(answer.acts.is_empty() && !answer.batch.is_empty());
     }
 
+    /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that
+    /// Grant's row as the judgement saw them, so a mark moved or a Grant taken back before the commit lands refuses it.
+    #[test]
+    fn a_change_of_a_risky_key_expects_its_mark_and_the_owners_grant_it_stands_on() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let moved: SetBy = output(&b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap());
+        assert_eq!(moved, SetBy::Risky);
+        let back = MarkMove { key: KEY_CAP, to: SetBy::Normal };
+        assert_eq!(b.call(&MOVE_MARK, member, world(), &back).unwrap_err().word, core_setting::words::MARK_NEEDS_OWNER);
+        let lower = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(4) };
+        assert_eq!(b.call(&SET, member, world(), &lower).unwrap_err().word, core_setting::words::RISKY_NEEDS_OWNER);
+
+        let give = core_grant::fold::Give {
+            holder: member,
+            role: None,
+            powers: [KEY_CAP].into_iter().collect(),
+            reach: Reach::Vault,
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            owner.as_person(),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            id("the give"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &ParentChain::alone(world()),
+            &world(),
+        )
+        .expect("the Owner gives the Grant that names the key");
+        b.folded.grant = part;
+        b.apply(owner.id, rows).unwrap();
+        let grant = b.folded.grant.standing_of(&member).first().expect("the member's Grant").id;
+
+        let answer = b.call(&SET, member, world(), &lower).unwrap();
+        let expected: Vec<&RowKey> = answer.batch.expects.iter().map(|e| &e.key).collect();
+        assert!(expected.contains(&&core_setting::mark_row_key(&KEY_CAP)), "the mark's row is expected as seen");
+        assert!(expected.contains(&&RowKey::by_id(core_grant::rows::TABLE_GRANT, grant.0)), "and the row of the Grant relied on");
+    }
+
     #[test]
     fn a_value_of_the_wrong_type_is_refused_by_setting() {
         let mut b = Bench::new();
