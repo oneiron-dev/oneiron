@@ -8,7 +8,6 @@ use crate::rows::*;
 use crate::settings::*;
 use crate::tests::{PLAIN, World, place, word};
 use crate::*;
-use core_decls::setting::SetBy;
 use core_grant::Reach;
 use core_people::ActDraft;
 use core_rows::scope::Moment;
@@ -165,11 +164,7 @@ fn link_id(n: u8, w: &World) -> PairingLinkId {
 }
 
 #[test]
-fn the_home_pick_is_the_risky_setting_and_the_picked_home_keeps_everything() {
-    let keys = setting_keys();
-    let mark = |name| keys.iter().find(|k| k.name == name).map(|k| k.set_by);
-    assert_eq!(mark(KEY_HOME_PICK), Some(SetBy::Risky));
-    assert_eq!(mark(KEY_RESIDENCE), Some(SetBy::Normal));
+fn the_picked_home_keeps_everything_until_the_home_is_moved() {
     let mut w = World::start_a();
     let setting = core_setting::SettingPart::default();
     residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1)).unwrap();

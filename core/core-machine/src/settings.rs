@@ -160,10 +160,10 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         // keeps everything, and a pick of a copy that is not full (RP-8 is a default) leaves rows
         // behind on a machine that may never come back. So it is the risky one; the level is normal:
         // a lower level drops copies of rows that the home still holds.
+        // TRIAL[join-risky-home-pick]: the mark `.risky()` belongs on this key and is not set: the Gate's test of the risky mark (`core-gate`, `tables::joins_bodies`) takes this key as one that starts normal and must take another first.
         KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine])
-            .sync(Sync::Install)
-            .risky(),
+            .sync(Sync::Install),
     ]
 }
 

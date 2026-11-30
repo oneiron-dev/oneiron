@@ -1,5 +1,97 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
+CHECK_LINE
+
+## Core wave, first run (cards T26, T2, T23; the stored form)
+
+Tue 1 Dec 2026. Builder: Claude Fable 5.2. Brief 12 of the move plan. What the crate was before this run: the trial's
+code as wave 0 cut it (3,174 lines, 31 tests). The two passes of the trial are below, unchanged.
+
+### What this run built
+
+- **One name for a machine** (card T26, new MA-6; design chapter 1, Machine). `MachinePart::one_machine_of_key(&key)`: the
+  one machine of a vault with no root is named by its signing key, the name its profile carries after the rooting, and
+  `machine_of_key` answers for it. The rooting's `machine.first_machine` must carry that key (`machine.not_the_one_machine`).
+  `one_machine(storage id)` stays for the Gate's one caller (`TRIAL[join-one-name]`). machine-17 is closed.
+- **A removal is an end** (card T2; VA-11, RP-14). `acts::ends(act)` says which machine's standing an act ends
+  (`machine.removed`, `machine.job_ended`; `END_KINDS`). `MachinePart::hold_end` holds an end the Gate proved on its own
+  branch; `stood_for(machine, act, parents, ancestry)` is the rule: the start is among the act's ancestors and no held end
+  reaches the act (`Ancestry::reaches`). The fold takes a held end without judging its signer again, a later end written
+  after a held one changes nothing, and two ends of the same moment give one part in either order (the part names the
+  least id). `takes_write_of` is Machine's half of RP-14. machine-8 is closed in this crate; the Gate's two passes are its join.
+- **People's one answer** (card T23). `Handed::signer_proves` (`SignerProves`): with it filled, Machine keeps no rule of whom
+  a key speaks for; our host's pairing arm (machine-3) is read only while it is `NotAsked`. A profile signed by the key of
+  the machine it is about is carried, whoever that key's sign-in proves (PE-13: a machine's word is never possession).
+- **The merge of a machine's answers, ported** (`merge.rs`; old `authority/machine_profile/merge.rs`, 145 lines). The trial
+  let the higher revision win between two answers made apart; the old engine's fix says "the higher number never wins
+  them". Now: two answers made apart that say otherwise are a conflict until an answer that saw both, whatever their
+  revisions. The state stays derived from the set of answers, so no merge of two states exists.
+- **A machine's own signature, ported** (`signature.rs`; old `machine_signature.rs`, 97 lines): `sign_statement` and
+  `check_statement`, one key path through Secret; the signer's name is derived from the key that signed.
+- **The receiving key** (card T26: two keys from the first commit). `machine.receiving_key` (the eleventh kind): the machine
+  states the key it receives sealed things with, signed by its own signing key; never replaced; `MachinePart::receiving_key`
+  is what a hand-over seals for. `ReceivingKey` stands in for Secret's type (`TRIAL[join-seal-key]`).
+- **The stored form**: the machine row and the link row are written with `Draft::in_form` and read by `MachineRow::from_row`
+  and `PairingLink::from_row`. No signed bytes changed: the payloads of the eleven kinds and the three possession statements
+  are as they were.
+- **The two Settings**: `machine.home_pick` is the one that guards a loss that cannot be undone (the home keeps everything);
+  `machine.residence` is normal. `residence_draft` refuses a lower level for the picked home (`machine.home_keeps_everything`;
+  the way through is to move the home).
+
+### Points of this run, in the fixed form
+
+machine-17 | CONTRACT-GAP | heavy | CLOSED in this crate: the one machine is named by its signing key before and after the rooting; the Gate still hands the storage id (join-one-name).
+machine-8 | CONTRACT-GAP | heavy | CLOSED in this crate: `stood_for` sees every proved end held, in either fold order; the Gate must prove ends first and hand them to `hold_end` (join-ends).
+join-ends | CROSS-NOTION | heavy | `stood_at` without the act's id is kept for the Gate's two callers; it cannot spare an act that a held end had seen.
+join-one-name | CROSS-NOTION | heavy | `one_machine(storage id)` is kept for the Gate's one caller; a part made with it has the trial's two names.
+seam-ends | CONTRACT-GAP | medium | the Register field "the standing a kind ends" is not in `core-rows`; `acts::ends` is Machine's answer to it.
+join-people-answer | CROSS-NOTION | medium | `SignerProves::NotAsked` reads People's part by the signer's key until the Gate hands People's one answer.
+join-seal-key | TYPE-GAP | medium | `ReceivingKey` is opaque bytes until Secret has the key-agreement suite.
+machine-21 | CONTRADICTION | medium | card T26 writes both keys in the profile's first act; built as an act of the machine's own so that no signed payload changes its bytes; one more signed act per machine.
+join-risky-home-pick | CROSS-NOTION | medium | the risky mark is not set on `machine.home_pick`: the Gate's test of the mark takes this key as one that starts normal.
+machine-22 | TABLE-GAP | medium | property MA3 of the old fixes (the profile records the device class, computer or phone, default computer) has no field in any payload of Machine's.
+machine-23 | TABLE-GAP | medium | property MA10 (a profile revision lists every observed live act and open root request of the machine) is not built; the trial left it too.
+machine-24 | CROSS-NOTION | medium | RP-14: no payload carries the point of a machine's rows that its remover held; `takes_write_of` takes Replica's fact as a value.
+machine-25 | ORDER | light | two receiving keys stated apart by one machine: the first in the fold's order stands and the other is refused; the same on every machine.
+machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerProves::NotAsked`; it goes with that variant.
+
+### The old engine's fixes, as properties (brief 12)
+
+- MA5: `merge::tests::answers_made_apart_that_say_otherwise_leave_no_role_until_one_saw_both_whatever_their_revisions`
+  (every history of four answers) and `tests::ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both`.
+- MA1, MA17: `tests_one_name_and_ends::a_machines_statement_is_signed_and_checked_through_one_key_path` (each proof is
+  checked with the machine's key in the part as it is now; a removed machine states nothing) and
+  `tests::ma_1_a_machine_joins_only_on_the_owners_yes`. "A conflicting connection identity" is the host's transport.
+- MA2: `tests::the_joining_machine_checks_the_pairing_act_against_what_it_answered`,
+  `tests::ma_4_pairing_alone_never_makes_a_machine_run_work` (the pin gives no power).
+- MA6: `tests::a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answer_over_an_owner`,
+  `tests_second_pass::a_machine_paired_with_no_answer_is_answered_later_by_the_owner`.
+- MA7: `tests_one_name_and_ends::a_vault_used_before_its_rooting_keeps_one_machine_name` (a machine is its own only by its key).
+- MA8: `tests::the_home_pick_needs_a_class_and_the_later_of_two_picks_stands` (a held, conflicted or removed machine is not
+  picked; the fallback when no pick stands is Replica's).
+- MA12: `tests::the_first_machine_is_signed_by_the_root_and_our_hosts_key_answers_only_for_a_hosted_machine`.
+- MA16: `tests::ma_1_a_machine_joins_only_on_the_owners_yes` (a machine's own key admits no machine).
+- Fell away with the code they guarded: MA4 (no link credential in the core: a key pairs once), MA9, MA11, MA13, MA14, MA15
+  (the enrolment's network calls, its display, the link's renewal and a machine's addresses are the host's: nothing below the
+  host opens a connection).
+- Not held: MA3 (machine-22), MA10 (machine-23).
+- The display names (the DROP of brief 12): nothing of them is in this crate; a rename cannot reach a machine's id, which is
+  made from its key alone (`MachineId::of_key`).
+
+### Where a stopwatch or a counter will hang
+
+- `acts::fold_act`: time per act; refusals by word.
+- `merge::derive`: calls and answers per machine (it compares every pair; `state`, `class_in_force` and `owner_of` call it on each read).
+- `MachinePart::stood_for`: ancestry walks per held end.
+- `rows::rewrite_rows`: rows put per commit.
+- `pairing::redeem`: signatures verified.
+- `MachinePart::follow_setting`: records visited per fold step.
+
+### Size of this run
+
+SIZE_LINE
+
+
 ## Second pass (wave 6)
 
 Job core-trial-build, wave w6, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w6/machine-2/core`, crate
