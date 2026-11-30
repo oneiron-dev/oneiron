@@ -423,6 +423,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
+    let of_the_job = firing.as_ref().is_some_and(|fp| fp.of_the_job);
     let power = match &firing {
         Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
         None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
@@ -433,29 +434,9 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).collect();
     // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
     let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
-    let wait = if !verb.is_write() {
-        // GA-8: a read never waits; Check-in is not asked.
-        Waits::Go(GoBasis::Read)
-    } else if decide_wait {
-        let facts = judge::wait_facts(read, f.call, &verb, &f.input, &f.actor, &power);
-        let own_grant = firing.is_some_and(|fp| fp.of_the_job) || matches!(f.origin, Origin::Outcome { .. });
-        if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
-            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
-            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
-            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
-            // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
-            Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
-        } else {
-            let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-            let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-            judge::does_it_wait(read, &facts, &power, answer.as_ref())?
-        }
-    } else {
-        // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
-        Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
-    };
     let money = judge::money(read, &verb, &input, &f.actor, &power)?;
-    Ok(Judged {
+    // GA-8: a read never waits; Check-in is not asked.
+    let mut judged = Judged {
         call: f.call,
         verb,
         owner: f.row.owner.clone(),
@@ -466,11 +447,91 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         settings,
         readers,
         audience,
-        wait,
+        wait: Waits::Go(GoBasis::Read),
         money,
         times: read.times,
         seq: read.snapshot.seq(),
+    };
+    if !judged.verb.is_write() {
+        return Ok(judged);
+    }
+    judged.wait = if decide_wait {
+        let facts = act_facts(gate, read, f, &judged)?;
+        let own_grant = of_the_job || matches!(f.origin, Origin::Outcome { .. });
+        if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
+            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
+            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
+            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
+            // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
+            Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
+        } else {
+            let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
+            let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+            let wait = judge::does_it_wait(read, &facts, &judged.power, answer.as_ref())?;
+            let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
+            if beyond && matches!(wait, Waits::Ask { .. }) {
+                body_would_answer(gate, read, f, &judged)?;
+                named_by_the_owners_grant(read, f, &judged, &facts, answer.as_ref())?.unwrap_or(wait)
+            } else {
+                wait
+            }
+        }
+    } else {
+        // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
+        Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
+    };
+    Ok(judged)
+}
+
+/// An act that would wait for a guard only THIS call reaches is asked about only when its body
+/// would answer: a caller the body refuses (a risky Setting changed by someone who is not the Owner
+/// and holds no Grant of his that names the key) is refused now, with the body's word, and no ask
+/// is opened that no answer could turn into leave. A body writes nothing, so running it on the
+/// judgement's view changes nothing; what it answered is dropped.
+// TRIAL[join-reaches-authority]: the authority over one key, one mode row or one give is judged inside the body, after the wait; the design puts every power before the wait. Built: the body run once more at the door, for these acts alone. It goes when the Gate's power check judges the key-specific authority (the second reader's line on the risky key's Grant).
+fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<(), Refusal> {
+    let VerbBody::Core(body) = &f.row.body else { return Ok(()) };
+    if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
+        return Ok(());
+    }
+    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+    body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
+}
+
+/// Card T10: "a Grant of the Owner's that names a guard covers another actor". For a change of a
+/// risky Setting the Grant that names the key is that Grant: the body answers nobody else who is
+/// not the Owner ([`body_would_answer`] ran before this). Such an act asks nobody for the guard;
+/// whatever else of the judgement would ask (the mode in force) still asks.
+// TRIAL[join-checkin-guards]: Check-in takes these as `Guards::granted` in `decide_with_guards`, and the judgement of the read side still calls `decide`, which hands none. Built: the judgement made once more without the guard this call reaches; when that one goes, the act goes on Check-in's basis "the guard is granted". It goes when the read side hands the guards in force.
+fn named_by_the_owners_grant(read: &ReadState, f: &Flight, judged: &Judged, facts: &judge::WaitFacts, model: Option<&core_checkin::port::TypedAnswer>) -> Result<Option<Waits>, Refusal> {
+    use crate::core_body::part_a::setting;
+    let a_setting = judged.verb.name == setting::SET || judged.verb.name == setting::CLEAR;
+    if !a_setting || facts.actor.is_owner {
+        return Ok(None);
+    }
+    let declared = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
+    Ok(match judge::does_it_wait(read, &declared, &judged.power, model)? {
+        Waits::Go(_) => Some(Waits::Go(GoBasis::GuardGranted(vec![core_checkin::GuardedEffect::SecurityControlOff]))),
+        Waits::Ask { .. } => None,
     })
+}
+
+/// Check-in's facts of one act, with ALL it reaches: the effects its verb declares for every call
+/// and, through the one door `core_body::reaches`, the guarded effects THIS call reaches beyond
+/// them (card T15: a guard bound to the change, not to the verb), read on the view the judgement
+/// reads. The first judgement, a judgement after a hook's rewrite, the held act's row and a
+/// resume all take their answer here, so they are judged on the same one.
+pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
+    let mut facts = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
+    if let VerbBody::Core(_) = &f.row.body {
+        let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+        let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
+        let more = core_checkin::undeclared_guarded(&facts.act.reaches, &reached);
+        facts.act.reaches.extend(more.into_iter().map(core_checkin::GuardedEffect::name));
+    }
+    Ok(facts)
 }
 
 /// From the judgement to the end: hooks, the wait, the hold, the body, the write.
@@ -506,6 +567,16 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
         if effect != held.effect {
             let r = Refusal::new(core_checkin::words::OTHER_EFFECT, "the held act's frozen input is not the effect that was asked about");
             return refuse(gate, &f, Some(&judged), r, Stage::Write, times);
+        }
+        // The same door as at the hold: what the act reaches on today's rows is what was asked about.
+        let more = act_facts(gate, &read, &f, &judged).map(|facts| facts.act.reaches.into_iter().find(|n| !held.reaches.contains(n)));
+        match more {
+            Ok(None) => {}
+            Ok(Some(effect)) => {
+                let r = Refusal::new(core_checkin::words::OTHER_EFFECT, format!("the held act now reaches {effect}, which the ask it waited for did not name"));
+                return refuse(gate, &f, Some(&judged), r, Stage::Write, times);
+            }
+            Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Write, times),
         }
     }
     if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {

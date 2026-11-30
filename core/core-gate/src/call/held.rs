@@ -110,7 +110,8 @@ pub struct HeldAct {
     pub ask: AskId,
     /// The Grants the act ran under when it was held.
     pub under: Vec<Id>,
-    /// What it will reach: the effects its verb declares.
+    /// What it will reach: the effects its verb declares and the guarded effects this call reaches
+    /// beyond them (`call::act_facts`).
     pub reaches: Vec<Name>,
     /// The commit the judgement read.
     pub seq: u64,
@@ -133,7 +134,10 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused { refusal: r, receipt: None };
     }
-    let facts = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
+    let facts = match super::act_facts(gate, read, f, judged) {
+        Ok(facts) => facts,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
     let pack = match &f.actor {
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
         _ => None,
@@ -167,7 +171,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         effect: facts.act.effect,
         ask: ask.id,
         under: judged.under(),
-        reaches: judged.verb.effects.clone(),
+        reaches: facts.act.reaches.iter().cloned().collect(),
         seq: judged.seq,
     };
     let key = held_key(&row.id);
