@@ -264,8 +264,10 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_n
 #[test]
 fn the_rooting_signs_the_marks_the_vault_holds_as_the_owners_moves() {
     let (mut gate, folder) = open_started(Vec::new(), Vec::new(), Start::NoRootYet);
-    let wait = crate::tables::keys::RECOVERY_WAIT_MS;
-    let longest = SlotValue { key: wait.clone(), place: SettingPlace::Vault, value: Value::Int(crate::tables::RECOVERY_WAIT_LONGEST_MS) };
+    // A key that is declared normal: the recovery wait is declared risky since card T24, so the vault would hold no
+    // mark row of the Owner's for it. The names below keep the test's first wording.
+    let wait = core_setting::KEY_UNDO_SEND_WINDOW_MS;
+    let longest = SlotValue { key: wait.clone(), place: SettingPlace::Vault, value: Value::Int(9_000) };
     fn one_machine<T: Serialize>(gate: &mut Gate, name: &str, verb: Name, args: &T, ms: u64) -> CallAnswer {
         let input = ActInput { args: postcard::to_allocvec(args).expect("a test value encodes"), ..ActInput::default() }.encode();
         gate.call(CallReq { call: CallId::of(&[name.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: vault() }, at(ms))
@@ -282,7 +284,7 @@ fn the_rooting_signs_the_marks_the_vault_holds_as_the_owners_moves() {
     assert_eq!(now.value, longest.value, "the value set under the mark is in force after the rooting");
     let (member, member_key) = b.person("Member", 2_200);
     b.give("the ordinary powers", Holder::person(member), Some(roles::MEMBER), &[SET], 2_300);
-    let default = SlotValue { value: Value::Int(crate::tables::RECOVERY_WAIT_DEFAULT_MS), ..longest };
+    let default = SlotValue { value: Value::Int(5_000), ..longest };
     assert_eq!(word(b.call_signing(member_key, "member sets the wait", SET, &default, vault(), 2_400)), core_setting::words::RISKY_NEEDS_OWNER);
 }
 

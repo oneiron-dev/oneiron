@@ -343,7 +343,7 @@ core_gate	walk::ga_across_entries::ga_3_the_same_act_after_a_close_and_a_reopen_
 core_gate	walk::ga_across_entries::ga_5_a_send_with_an_unknown_outcome_is_looked_up_then_asked_about_and_never_sent_again_blindly	ok	
 core_gate	walk::item_01_made_and_opened::item_1_start_c_is_made_by_the_first_commit_opened_again_and_rooted_later	ok	
 core_gate	walk::item_02_people_and_grants::item_2_one_verb_invites_a_human_or_an_agent_in_a_rooted_vault	ok	
-core_gate	walk::item_04_machines::the_home_machines_half_of_the_hand_over_judges_the_mark_seals_the_image_and_freezes_the_home	ignored	JOIN kinds.rs x Replica judge_full_copy: receipts of arrivals are rows of the travelling kind gate.receipt that never travel, so B's print of gate.receipt is never A's (gate-jb-5)
+core_gate	walk::item_04_machines::the_home_machines_half_of_the_hand_over_judges_the_mark_seals_the_image_and_freezes_the_home	ok	
 core_gate	walk::ga_across_entries::ga_7_money_held_before_an_effect_is_settled_once_after_it	ok	
 core_gate	walk::item_03_projects::item_3_projects_in_projects_with_a_lead_of_either_kind_or_none_a_board_people_and_a_goal_or_none	ok	
 core_gate	walk::item_01_made_and_opened::item_1_start_a_is_opened_again_and_its_owner_acts_after_the_reopen	ok	
@@ -1005,7 +1005,7 @@ pack_notes	tests::the_pack_goes_into_a_build_beside_the_core_with_no_change_to_i
 pack_notes	tests::the_job_counts_the_notes_written_since_the_last_digest	ok	
 pack_notes	tests::put_refuses_an_empty_note_and_a_note_over_the_cap_in_force	ok	
 real_vault[tests/real_vault.rs]	installed_code_becomes_active_when_its_test_passes	ok	
-real_vault[tests/real_vault.rs]	the_hook_after_put_annotates_the_receipt	ignored	GAP types.rs Receipt and CallAnswer: no field for a hook's annotation; call.rs write drops it (gate-g6-7)
+real_vault[tests/real_vault.rs]	the_hook_after_put_annotates_the_receipt	ok	
 real_vault[tests/real_vault.rs]	the_job_fires_at_tick_with_no_step_of_the_host_after_the_install	ignored	JOIN run is_home x tick arm_jobs_in_force (no home picked: armed, never claimed, silent); GAP install gives no Grant (gate-j2-13); DESIGN a pack's act always asks (gate-j2-14)
 real_vault[tests/real_vault.rs]	the_packs_verbs_are_not_callable_before_it_is_installed	ok	
 real_vault[tests/real_vault.rs]	it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_lifts_the_hold	ok	

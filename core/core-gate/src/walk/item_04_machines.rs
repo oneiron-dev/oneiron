@@ -289,7 +289,6 @@ fn item_4_the_home_is_handed_over() {
 /// WHOSE: JOIN of the Gate's receipts (lead, G5) and Replica's full-copy mark (TRIAL[gate-jb-5];
 /// gate-g7r-13: "a kind of its own for a receipt of an arrival, staying on one machine").
 #[test]
-#[ignore = "JOIN kinds.rs x Replica judge_full_copy: receipts of arrivals are rows of the travelling kind gate.receipt that never travel, so B's print of gate.receipt is never A's (gate-jb-5)"]
 fn the_home_machines_half_of_the_hand_over_judges_the_mark_seals_the_image_and_freezes_the_home() {
     let f = Folders::new();
     let (mut a, mut b, m) = two_machines_in_step(&f);
@@ -331,9 +330,10 @@ fn two_copies_in_step_differ_in_what_the_vault_holds_only_by_their_receipts_of_a
     let kinds: Vec<core_rows::store::KindDecl> = a.tables.kinds.iter().map(|d| d.what.clone()).collect();
     let on_a = core_replica::copies::what_the_vault_holds(&a.store.snapshot(), &kinds);
     let differ: Vec<String> = on_a.iter().filter(|(t, p)| mark.mark.tables.get(*t) != Some(*p)).map(|(t, _)| t.to_string()).collect();
-    assert_eq!(differ, vec![crate::kinds::TABLE_RECEIPT.to_string()]);
-    let refusal = core_replica::copies::judge_full_copy(&a.store.snapshot(), &kinds, &a.folded.machine, &mark).expect_err("judged not full");
-    assert_eq!(refusal.word, core_replica::copies::words::NOT_A_FULL_COPY);
+    // Card T21: the receipt of an arrival is a row of a local kind of its own, so two copies in step differ in
+    // nothing that travels and the mark is judged a full copy (the test's name says what it found before).
+    assert!(differ.is_empty(), "{differ:?}");
+    assert!(core_replica::copies::judge_full_copy(&a.store.snapshot(), &kinds, &a.folded.machine, &mark).is_ok(), "judged a full copy");
     let not_arrivals = |g: &Gate| -> std::collections::BTreeSet<_> {
         receipts(g).into_iter().filter(|r| r.end != crate::types::ReceiptEnd::Received).map(|r| r.id).collect()
     };
