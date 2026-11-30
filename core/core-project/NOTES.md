@@ -1,14 +1,16 @@
 # core-project: notes of the builder (notion 12, Project)
 
-Check after a one-line edit: 0.52 s. Tests (`cargo test -p core-project`, build and run): 2.12 s. Lines of Rust: 2,673 (tests 811, code 1,862). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026; not the measuring machine.
+Check after a one-line edit: 0.31 s. Tests (`cargo test -p core-project`, build and run): 2.10 s. Lines of Rust: 2,824 (tests 937, code 1,887). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026 (run 3); not the measuring machine.
 
-## Core wave, builder b13, runs 1 and 2 (1 Dec 2026)
+## Core wave, builder b13, runs 1 to 3 (1 Dec 2026)
 
 One line per point: `id | kind | weight | one line`.
 
-- rooting-proof | OPEN | heavy | Start B: `fold::root_seals_for_owner` lets the key handed as the vault's root seal a project for the first Owner, who holds no key. It is NOT WIRED and must not be as it stands (`OPEN[rooting-proof]`): (1) a root key handed in speaks for the first Owner for as long as it is handed, also after that Owner's own key ended our host's stand-in; (2) the value the Gate would hand, the vault's rooting, is the current custody key, so a hand-over of the home would drop the first seal and accept the new key's. The answer (a proof of the first seal that outlives custody) waits for cards T23 and T26. Narrowed in run 2 as far as needs no design decision: only a seal that names no earlier seal, only for the Owner the rooting names (`Handed::rooted_by(&rooting, first_owner)`).
+- rooting-proof | CHOICE | heavy | Start B: the root project's seal for the first Owner, who holds no key, is proved by People's first admission (`core_people::PeoplePart::first_admission()`, the act by which the rooting admitted the first person and the key that signed it), handed in with `Handed::admitted_first(Option<FirstAdmission>)`. The seal counts when it names no earlier seal, is signed by THAT key, for THAT person, who is still an Owner; the custody key of today plays no part (`fold::root_seals_for_owner`, `CHOICE[rooting-proof]`). The two faults of the earlier open mark are closed: (1) our host cannot seal again, since `moves::seal` refuses a seal that does not name every seal held, so after the rooting's seal no second seal names none; (2) a hand-over of the home does not change the first admission, so the first seal keeps counting and a seal by the new custody key does not (tests `tests::rooting::*`).
 - T6 | CROSS-NOTION | medium | Resolved. The compare of places along a project's ancestry is Scope's (`core_scope::ancestry::{inside_along, meet_along}`); `Slice::fits_under` and `Slice::meet` call it, and a place of an unrelated project is not read along another project's chain. Project keeps the one walk of its graph (`graph::walk_up`), which gives Scope the chain (`chain_from_links`). `CHOICE[T6]` marks the walk.
-- walk-order | ORDER | medium | The one walk has two orders: nearest first for the chain (its refusals come nearest first, with the trial's words) and depth first, last parent first, for the cycle check and for the fold of the slices in force (`read::effective_slice` meets the ancestors in the trial's order). The meet of two slices is the same both ways round, and the slice in force does not depend on the order the ancestors are met in (two properties in `tests::slice_meet_properties`). With Scope's meet, an unrestricted child of two parents that narrow to their own places reaches nothing: the two parents' places are apart, as in trial point 2 below.
+- walk-order | ORDER | medium | The one walk has two orders: nearest first for the chain and depth first, last parent first, for the cycle check and the ancestors. The chain refuses in the base's order with the base's words: the projects reached are checked by id, and the first that fails (a missing link record, "a project on the chain has no link record", or a cycle) refuses (test `the_chain_refuses_nearest_first_a_cycle_before_a_missing_parent`, its condition changed in run 3; the name is kept). The slice in force is `Slice::meet_in_force` (what `read::effective_slice` calls on the slices in force): the ancestors whose slices name the chain's own project are met first, then the others, so the answer does not depend on the order of the walk. Scope's meet of three is not associative when a parent narrows to its child's place: own {A}, A at {C}, B at {B} gave {C} with A first and nothing with B first; now {C} in either order (tests `tests::slice_order::*` and the property `t6_the_slice_in_force_is_the_same_whatever_order_the_ancestors_are_met_in`, whose own slice may name an ancestor and whose ancestors may name the chain's own project).
+- T6-TWO-PARENTS | QUESTION | light | `CHOICE[T6]` at `Slice::meet_in_force`: an unrestricted child of two parents narrowed to their own places, which are apart, reaches nothing (the trial gave one parent's place, by the order of the walk). The design's sentences: "A parent's narrowing can remove the child's authority. It never widens the child" (ARCH-0067 `#project-history-built`, "Parents") and PJ-3 "no wider than each parent's". They do not say whether the child keeps its own place, which sits inside both parents. Question for the design: if it does, Scope's meet of two ancestors' places along a chain lifts to the chain's own project; the change is Scope's, not Project's.
+- T23 | CROSS-NOTION | medium | `fold::signer_of` asks People's one answer, `core_people::whom_signer_proves` (at `At::Now`, no kit signature: a revision is not an act of the log), and keeps no rule of its own. The rooting it needs is handed in `Owners::rooting` (`Handed::with_rooting`). A recovery root's authority key alone now proves nobody for a revision (card T24); while the first Owner holds no owner key, our host's key proves them, as People says.
 - who-may-revise | PORT | medium | The seat rules are one declaration, `WHO_MAY_REVISE` (a move, who may make it, the refusal), read by a change, a resolution, a seal and the fold; the Gate reads the same. The design makes PJ-2 a default (draft, the list of guards: "a project's board adds its members"); no Setting names it yet.
 - last-lead | SILENT | light | The design names "one lead or nobody" (draft ch 1, Project; ch 8, the tables: Project) and a tie of two leads leaves nobody (PJ-1); it names no rule that keeps a last lead or a last board member, so none is added. Two board members who remove each other from the board meet to the seats both keep, which can be none; the Owners still rank Board on every project (ARCH-0067: "the Owners sit on every board through the root"), so someone can always name a lead and a board. The Owners' own ruling (the holder of the root stays) is Grant's and People's.
 - PJ3 | DOCS-DIFFER | light | Property PJ3 (revision hashes as arrays of 32 numbers in JSON) falls away: a revision id is core-base's one stored id of 33 bytes.
@@ -18,6 +20,21 @@ One line per point: `id | kind | weight | one line`.
 - ported | PORT | light | Each piece built in the trial carries a `PORTED FROM` line naming its old files, the old fixes it holds and the test per property: `revision.rs` (the signed revision, the goal), `fold.rs` (the fold in force, who may revise what), `life.rs` (row, lead, life), `moves.rs` (resolution and seal), `graph.rs` (the graph).
 
 Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read with the head of `src/lib.rs`.
+
+
+## Old-fix properties of brief 13 (run 3)
+
+| Property | Old fix | Held by |
+|---|---|---|
+| PJ1 the root's setup never replaces a lead the board chose | FIX 700 | `pj1_the_rootings_seal_keeps_the_lead_the_board_named`, `pj_1_a_project_has_one_lead_or_nobody_yet` |
+| PJ2 a roster read files nothing | FIX 1163 | `the_home_rooms_roster_is_the_projects_seats` (`read::roster` returns a value). FIX 1794 falls away: Project files no invitation |
+| PJ3 revision hashes as arrays of 32 numbers | FIX 3296 | falls away: a revision id is core-base's one stored id of 33 bytes |
+| PJ4 a record does not stay live once its person is out | FIX 4229, 4977, 3520 | `pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history`, `pj4_a_card_that_names_a_person_put_out_cannot_become_a_project` |
+| PJ5 each roster entry once | FIX 5174 | `the_home_rooms_roster_is_the_projects_seats` (`normalized`, `check_form`) |
+| PJ6 a link not held is reported, the revision set aside | FIX 9436, 11121 | `pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives` |
+| PJ7 a lead answers only inside its slice in force | FIX 11087, 11753 | `pj_3_a_sub_projects_slice_of_authority_is_no_wider_than_each_parents`, `t6_an_unrelated_project_cannot_borrow_a_chain`, `slice_order::*` |
+| PJ8 a flat root-first anchor chain | FIX 11119 | falls away: a revision names the one revision it follows |
+| PJ9 parents settled first, no fold nested per ancestor | FIX 11122 | `pj9_a_childs_fold_reads_its_parents_settled_state_in_force` |
 
 ## Built
 
@@ -92,7 +109,7 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
   Built: `Proof::Unsigned`, counted only while the vault has no root; the root's birth is one. At the rooting the Gate must
   have an Owner `seal` every project (`draft_seal` drafts from the unsigned history even after it stopped counting); until
   then a rooted vault's projects serve no authority. Added the row `started --seal--> started`. In start B the first Owner
-  holds no key; the root key's seal for them is built and not wired (`OPEN[rooting-proof]`, cards T23 and T26).
+  holds no key; the seal by the key that signed People's first admission counts for them (`CHOICE[rooting-proof]`, cards T23 and T26).
 - **TRIAL[project-3]** Table 1.10 has no row for the root's birth and none into the fork state. Added `none --first commit-->
   started`, `started --meet--> forked`, `forked --meet--> forked`. The fold sets the state; only the local moves call `go`
   (an arrival is not judged again). Read literally, the table lets a forked project take no change and no tear-down until it

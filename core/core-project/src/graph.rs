@@ -80,23 +80,25 @@ pub fn check_no_cycle(links: &Links, child: ProjectId, parents: &[ProjectId]) ->
 }
 
 /// The chain of parents of `project` as Scope's value: the project itself at distance 0, then every
-/// ancestor once, at its shortest distance, ordered by distance and then by place. Refused, nearest
-/// first, for a project with no link record and for a cycle back to `project`.
+/// ancestor once, at its shortest distance, ordered by distance and then by place. Refused for a
+/// project on the chain with no link record and for a cycle back to `project`, in the base's order:
+/// the projects reached are checked by id, and the first that fails gives the refusal, with the
+/// base's words.
 ///
 /// A graph reaches one ancestor by two paths of different length; the chain keeps the shorter, and
 /// orders equal distances by place, not by the order of reading, so two machines give the same
 /// chain: Scope's rule for a chain (`ParentChain::projects`, `ParentChain::nearest_first`).
 pub fn chain_from_links(project: ProjectId, links: &Links) -> Result<ParentChain, Refusal> {
-    let check = |p: ProjectId, link: Option<&Link>| {
-        let missing = if p == project { "the project has no link record" } else { "a parent on the chain has no link record" };
-        let link = link.ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, missing))?;
-        match link.parents.contains(&project) {
-            true => Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority")),
-            false => Ok(()),
+    let mut reached = walk_up(&[project], links, WalkOrder::Nearest, |_, _| Ok(()))?;
+    reached.sort();
+    let mut ancestors = Vec::with_capacity(reached.len());
+    for (p, d) in reached {
+        let link = links.get(&p).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "a project on the chain has no link record"))?;
+        if link.parents.contains(&project) {
+            return Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority"));
         }
-    };
-    let reached = walk_up(&[project], links, WalkOrder::Nearest, check)?;
-    let mut ancestors: Vec<(u32, Place)> = reached.into_iter().filter_map(|(p, d)| links.get(&p).map(|l| (d, l.place))).collect();
+        ancestors.push((d, link.place));
+    }
     ancestors.sort();
     Ok(ParentChain { ancestors })
 }
@@ -139,6 +141,19 @@ impl Slice {
             (Some(a), Some(b)) => Some(a.intersection(b).cloned().collect()),
         };
         Slice { places, powers }
+    }
+
+    /// The slice in force: this slice (the project's own) met with each ancestor's, the same
+    /// whatever order `ancestors` comes in. Scope's meet of two places is the same both ways round,
+    /// but a fold of three is not when an ancestor's slice names the chain's own project: the own
+    /// slice at a parent's place meets that place down to the chain's own, which then sits inside
+    /// a second parent, while met with the second parent first it reaches nothing. So the
+    /// ancestors whose slices name the chain's own project are met first, then the others.
+    // CHOICE[T6]: "A parent's narrowing can remove the child's authority. It never widens the child" (ARCH-0067 `#project-history-built`, "Parents"), and PJ-3 "a sub-project's slice of authority is no wider than each parent's": each parent's slice is met, and two parents narrowed to their own places, which are apart, leave a child of both no place (Scope's meet of two places apart is nothing; the trial gave one parent's place, by the order of the walk). Whether such a child keeps its own place is a question for the design (NOTES.md, T6-TWO-PARENTS).
+    pub fn meet_in_force(&self, ancestors: &[Slice], chain: &ParentChain) -> Slice {
+        let names_own = |s: &Slice| s.places.as_ref().is_some_and(|ps| ps.iter().any(|p| chain.ancestors.iter().any(|(d, own)| *d == 0 && own.project == p.project)));
+        let (first, rest): (Vec<&Slice>, Vec<&Slice>) = ancestors.iter().partition(|s| names_own(s));
+        first.into_iter().chain(rest).fold(self.clone(), |slice, a| slice.meet(a, chain))
     }
 
     /// True when the slice reaches no place or holds no power.

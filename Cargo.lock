@@ -625,6 +625,7 @@ dependencies = [
  "core-scope",
  "core-secret",
  "core-store",
+ "core-vault",
  "postcard",
  "proptest",
  "serde",
