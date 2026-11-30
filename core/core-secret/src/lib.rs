@@ -370,15 +370,18 @@ pub fn words() -> Vec<Name> {
     ]
 }
 
-/// The invariants of Secret (step 3, 1.2), by id.
+/// The invariants of Secret (step 3, 1.2; SE-7 to SE-9 as card T27 mends them, SE-10 from card T26), by id.
 pub const INVARIANTS: &[Invariant] = &[
-    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, and where a receipted reveal put them." },
+    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, where a receipted reveal put them, and in the Owner's own archive, unless he left its secrets out." },
     Invariant { id: "SE-2", says: "Custody rows do not travel between machines as ordinary rows, and a custody row is not closed by another machine's delete mark alone." },
     Invariant { id: "SE-3", says: "Every use is judged at the Gate when it happens: the Grant live, the binding current." },
     Invariant { id: "SE-4", says: "A value that was rotated or taken back stays masked wherever it once appeared, also after a restore." },
     Invariant { id: "SE-5", says: "A take-back ends every open lend. A rotation reaches a process that holds the old value only when its lend is renewed." },
     Invariant { id: "SE-6", says: "An erased secret leaves no fingerprint anywhere." },
-    Invariant { id: "SE-7", says: "The lend and its receipt are written before the bytes are handed over." },
+    Invariant { id: "SE-7", says: "Every move of custody has two phases. A key or a sealed value is saved before the row that names it. A key is destroyed, and bytes are handed over, only after the commit that says so, against the Store's witness of that commit. A step cut between the two is finished at open. A refused commit destroys nothing and lets nothing out." },
+    Invariant { id: "SE-8", says: "The value of a put or a rotation is handed to Secret and never carried in an act's input; a held act holds a handle." },
+    Invariant { id: "SE-9", says: "Only the Store's writer can make the proof of a commit." },
+    Invariant { id: "SE-10", says: "A file key never leaves its machine. What leaves is sealed under a key of its own, wrapped for its readers." },
 ];
 
 /// The declaration of one kind of row of Secret, in the terms this crate can name.

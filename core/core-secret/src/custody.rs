@@ -90,6 +90,8 @@ pub enum ValueMove {
     Use,
     Lend,
     Reveal,
+    /// The Owner's own archive carries the value (card T27: the fourth receipted way out).
+    Archive,
     Rotate,
     TakeBack,
     Erase,
@@ -101,14 +103,15 @@ pub enum ValueMove {
 pub static KEPT_VALUE_LIFE: Life<ValueState, ValueMove> = Life {
     of: "Secret, step 3 1.2 (the kept value)",
     rows: &[
-        Row { from: ValueState::Absent, by: ValueMove::Put, to: ValueState::Kept, keeps: &["SE-1", "SE-2"] },
+        Row { from: ValueState::Absent, by: ValueMove::Put, to: ValueState::Kept, keeps: &["SE-1", "SE-2", "SE-7", "SE-8"] },
         Row { from: ValueState::Kept, by: ValueMove::Use, to: ValueState::Kept, keeps: &["SE-1", "SE-3"] },
         Row { from: ValueState::Kept, by: ValueMove::Lend, to: ValueState::Kept, keeps: &["SE-1", "SE-3", "SE-7"] },
-        Row { from: ValueState::Kept, by: ValueMove::Reveal, to: ValueState::Kept, keeps: &["SE-1", "SE-3"] },
-        Row { from: ValueState::Kept, by: ValueMove::Rotate, to: ValueState::Kept, keeps: &["SE-4", "SE-5"] },
+        Row { from: ValueState::Kept, by: ValueMove::Reveal, to: ValueState::Kept, keeps: &["SE-1", "SE-3", "SE-7"] },
+        Row { from: ValueState::Kept, by: ValueMove::Archive, to: ValueState::Kept, keeps: &["SE-1", "SE-7", "SE-9"] },
+        Row { from: ValueState::Kept, by: ValueMove::Rotate, to: ValueState::Kept, keeps: &["SE-4", "SE-5", "SE-7", "SE-8"] },
         Row { from: ValueState::Kept, by: ValueMove::TakeBack, to: ValueState::TakenBack, keeps: &["SE-4", "SE-5"] },
-        Row { from: ValueState::Kept, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-5", "SE-6"] },
-        Row { from: ValueState::TakenBack, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-6"] },
+        Row { from: ValueState::Kept, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-5", "SE-6", "SE-7"] },
+        Row { from: ValueState::TakenBack, by: ValueMove::Erase, to: ValueState::Erased, keeps: &["SE-6", "SE-7"] },
     ],
 };
 
@@ -245,14 +248,11 @@ impl fmt::Debug for RevealedValue {
 /// body has this digest ([`committed_body_digest`] of the body bytes).
 ///
 /// Secret sits below the Store and cannot name `core_rows::store::Committed`. The Store implements this
-/// trait for its commit answer (NOTES.md, "For the lead"); the bytes of a lend or a reveal are
-/// handed over only against it. TRIAL[secret-5]: the shape forces the order only as far as the implementer cannot be faked (today `Committed { pub seq }` can be).
-///
-/// Second pass (store-15): a proof made by a store's writer that holds this keystore's
-/// [`crate::CommitWitnessKey`] carries a [`CommitWitness`], which only that holder can make and
-/// [`Keystore::verify_commit`] checks. The moves of the second pass require it; the first pass's
-/// [`hand_over`] and [`hand_reveal`] check it whenever there is one, and require it once the
-/// keystore gave its witness key.
+/// trait for its commit answer, only to CARRY the proof: the proof itself is the [`CommitWitness`]
+/// (card T27, SE-9), which only the store's writer that holds this keystore's
+/// [`crate::CommitWitnessKey`] can make and [`Keystore::verify_commit`] checks. What `holds_body`
+/// answers counts for nothing in a move of the two-phase order; a witness is its own proof and can
+/// be handed in as it is.
 pub trait CommitProof {
     fn holds_body(&self, digest: &Id) -> bool;
     /// The witness of this commit by the store's writer. The default: none.

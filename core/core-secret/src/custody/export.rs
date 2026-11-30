@@ -124,7 +124,7 @@ pub fn prepare_export(records: &[CustodyRecord], ask: ExportAsk) -> Result<Expor
             continue;
         }
         let mut next = record.clone();
-        next.state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Reveal, ValueState::Kept)?;
+        next.state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Archive, ValueState::Kept)?;
         next.reveals += 1;
         let version = next.version();
         opened.pending.entries.push((next.id, version, body_digest(&next)));
