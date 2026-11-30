@@ -74,7 +74,7 @@ The old-fix properties of brief 16 (each held by a named test, or why it fell aw
 - RP9: `rp_7_dropping_a_local_copy_is_never_a_delete`.
 - RP10: `the_home_goes_from_a_to_b_and_back`, `rp_9_the_old_home_freezes_*`, `the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_hand_over`.
 - RP11: `rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged`, `a_unit_set_aside_and_sent_again_is_kept_once_and_not_written_again`.
-- RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices: `two_copies_in_step_are_each_full_after_both_took_rows_in`.
+- RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices stay local: `the_home_goes_from_a_to_b_and_back` (the next home takes no choice of the old home's install), `rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install`, `two_copies_in_step_are_each_full_after_both_took_rows_in`.
 - RP13: `a_restore_over_a_live_vault_takes_content_keeps_live_*`. RP16: `a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing`, `a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole` (the restore lands and the job is due at its next time).
 - RP14: `rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on`. RP28: `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`.
 - RP15: `an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit`; clearing the work is the Gate's tick.
@@ -87,6 +87,8 @@ The old-fix properties of brief 16 (each held by a named test, or why it fell aw
 - RP23, RP25: `an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows`.
 - RP24, RP26: held by the types (an image is read from one `WholeView`; a status read takes a view and returns a value).
 - RP30: `two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps`.
+- ME20 (named by the brief's piece "sealed legal hold is not an import source", outside its table): `a_legal_copy_is_sealed_for_the_owner_alone_and_never_comes_back_in` (the sealed bytes read as no image, so no way back in restores them into a live vault).
+- MA14 (named by the brief's piece "what each machine holds, kept as history", outside its table): Machine's property and a host detail (an endpoint lookup that attributes dial receipts); the machine history itself fell away into Vault's log, no second store; no Replica test.
 
 ## Core wave, run 1 (card T26 and the joins of the move)
 

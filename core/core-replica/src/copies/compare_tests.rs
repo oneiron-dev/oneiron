@@ -6,7 +6,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Change, Draft, KindDecl, RowKey, Stamp, View};
+use core_rows::store::{Batch, Change, Draft, KindDecl, RowKey, Shape, Stamp, View};
 use core_secret::{KeyHandle, Keystore};
 use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, SignedAct, VaultId};
@@ -27,9 +27,15 @@ fn stamp_of(machine: &str, when: u64) -> Stamp {
 fn land(wh: &mut WriteHandle, b: Batch, stamp: &Stamp) {
     wh.apply(Change::from_batch(b, stamp)).expect("the batch lands");
 }
+/// The Gate's two kinds of receipt as card T21 has them: the receipt of an act travels, the receipt
+/// of an arrival stays on its machine. The compare reads that from the declarations handed in.
+const RECEIPT: Name = Name::new("gate.receipt");
+const RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
 fn kinds() -> Vec<KindDecl> {
     let mut k = core_rows::store::kinds();
     k.extend(core_vault::kinds());
+    k.push(KindDecl::new(RECEIPT, RECEIPT, Shape::Table));
+    k.push(KindDecl::new(RECEIPT_OF_ARRIVAL, RECEIPT_OF_ARRIVAL, Shape::Table).stays_on_one_machine("what arrived here is this machine's own record"));
     k
 }
 
@@ -56,7 +62,7 @@ fn copy(name: &str, ks: &mut Keystore, act: &SignedAct, with_receipt: bool) -> C
     let note = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"the same words".to_string());
     land(&mut wh, Batch::new().put(note), &stamp_of(name, 3));
     if with_receipt {
-        let receipt = Draft::of(RowKey::new(LEFT_OUT_OF_THE_COMPARE[0].clone(), b"arrival".to_vec()), LEFT_OUT_OF_THE_COMPARE[0].clone(), place(), &1u8);
+        let receipt = Draft::of(RowKey::new(RECEIPT_OF_ARRIVAL, b"arrival".to_vec()), RECEIPT_OF_ARRIVAL, place(), &1u8);
         land(&mut wh, Batch::new().put(receipt), &stamp_of(name, 4));
     }
     let key = ks.generate();
@@ -101,6 +107,24 @@ fn two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps(
     let changed = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"other words".to_string());
     land(&mut a.wh, Batch::new().put(changed), &stamp_of("a", 5));
     assert_ne!(listing(&a), listing(&b), "a changed body is a difference; a stamp is not");
+}
+
+/// Cards T21 and T26: a receipt of an act travels, so the compare covers it. A copy that lacks one
+/// is not full; only the kind declared to stay on one machine is left out.
+#[test]
+fn a_copy_that_lacks_a_receipt_that_travels_is_not_full() {
+    let mut ks = Keystore::in_memory();
+    let (mut a, b, _) = two_in_step(&mut ks);
+    let k = kinds();
+    let point = |c: &Copy| point_at_home(&c.store.snapshot(), &k, c.machine, Moment(9));
+    compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).expect("in step");
+    let arrival = Draft::of(RowKey::new(RECEIPT_OF_ARRIVAL, b"arrival".to_vec()), RECEIPT_OF_ARRIVAL, place(), &1u8);
+    land(&mut a.wh, Batch::new().put(arrival), &stamp_of("a", 4));
+    compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).expect("a receipt of an arrival is the home's own");
+    let receipt = Draft::of(RowKey::new(RECEIPT, b"of an act".to_vec()), RECEIPT, place(), &1u8);
+    land(&mut a.wh, Batch::new().put(receipt), &stamp_of("a", 5));
+    let lacking = compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).unwrap_err();
+    assert_eq!(lacking.word, words::NOT_A_FULL_COPY, "the copy lacks a receipt that travels");
 }
 
 /// Two machines in step, both in the vault, `a` the home.

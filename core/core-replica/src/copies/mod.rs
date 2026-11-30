@@ -40,10 +40,10 @@ pub use archive::{
     attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, verify_archive,
 };
 pub use home::{
-    CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, LEFT_OUT_OF_THE_COMPARE, OpenSealedHere, SealForMachine,
-    SignedFullCopyMark, TablePrint, adopt, cancel_handover, compare_with_home, countersign_compare, hand_over, hand_over_on_compare,
-    home_work_allowed, judge_compare, judge_full_copy, keep_compare, last_compare, mark_full_copy, pick_another, point_at_home,
-    travelling_version, what_the_vault_holds,
+    CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, OpenSealedHere, SealForMachine,
+    SignedFullCopyMark, TablePrint, adopt, cancel_handover, cancel_taken, compare_with_home, countersign_compare, hand_over, hand_over_on_compare,
+    home_work_allowed, judge_compare, judge_full_copy, keep_compare, last_compare, mark_full_copy, offer_leaves, pick_another, point_at_home,
+    take_cancel, travelling_version, what_the_vault_holds,
 };
 pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep, Restored, SavedImage, land_into_empty, restore_over_live, seal_image};
 #[cfg(test)]
@@ -227,7 +227,11 @@ pub fn purposes() -> Vec<Purpose> {
         home::PURPOSE_HOME_POINT,
         home::PURPOSE_COMPARE,
         home::PURPOSE_HANDOVER_IMAGE,
+        home::PURPOSE_WHAT_TRAVELS,
+        home::PURPOSE_OFFER_LEFT,
+        home::PURPOSE_CANCEL_TAKEN,
         legal::PURPOSE_LEGAL_COPY,
+        legal::PURPOSE_LEGAL_COPY_BINDING,
     ]
 }
 

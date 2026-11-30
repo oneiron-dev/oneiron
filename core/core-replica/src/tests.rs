@@ -350,8 +350,6 @@ fn the_merge_rule_is_one_small_rule_per_shape() {
     assert_eq!(rule(&NOTE, &NOTE), MergeRule::LaterStamp, "a row written in place: the later stamp");
     assert_eq!(rule(&core_memory::shapes::KIND_CLAIM, &core_rows::memory::TABLE_CLAIM), MergeRule::LaterStamp);
     assert_eq!(rule(&MEMO, &TABLE_RECORD), MergeRule::LaterStamp, "Memory's records take a redaction in place");
-    assert_eq!(rule(&Name::new("scope.thread_audience"), &TABLE_THREAD), MergeRule::ThreadAudienceUnion);
-    assert_eq!(rule(&Name::new("scope.room_roster"), &core_scope::TABLE_ROOM), MergeRule::RoomRosterUnion);
     assert_eq!(rule(&core_memory::shapes::KIND_ERASE_MARK, &TABLE_MARK), MergeRule::StrongerMark);
     assert_eq!(rule(&KIND_DELETE_MARK, &TABLE_DELETE_MARK), MergeRule::StrongerMark);
     // A kind this machine does not know: the rule the unit carries.
@@ -449,7 +447,7 @@ fn rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on() {
 // RP-2: any order, twice, the same rows and the same marks
 // ---------------------------------------------------------------------------------------------
 
-fn thread_units() -> (Unit, Unit) {
+pub(crate) fn thread_units() -> (Unit, Unit) {
     let starter = Actor { who: id("ana"), kind: ActorKind::Human };
     let start = PrivateThread::start(id("t1"), id("room"), world("w1"), &starter, Moment(1)).unwrap().roster;
     let on_a = start.add(&starter, id("bo"), History::Full, Moment(5)).unwrap().roster;
@@ -460,8 +458,8 @@ fn thread_units() -> (Unit, Unit) {
         ..row_by(m, at, Name::new("scope.thread_audience"), world("w1"), "")
     };
     (
-        Unit::Row(CarriedRow::new(key.clone(), row("a", 5, &on_a), MergeRule::ThreadAudienceUnion, Vec::new())),
-        Unit::Row(CarriedRow::new(key, row("c", 6, &on_c), MergeRule::ThreadAudienceUnion, Vec::new())),
+        Unit::Row(CarriedRow::new(key.clone(), row("a", 5, &on_a), MergeRule::LaterStamp, Vec::new())),
+        Unit::Row(CarriedRow::new(key, row("c", 6, &on_c), MergeRule::LaterStamp, Vec::new())),
     )
 }
 
@@ -499,9 +497,7 @@ fn rp_2_the_same_units_in_any_order_and_twice_give_the_same_rows_and_marks() {
     assert_eq!(end[&note_key("n1")].read::<String>().unwrap(), "from c, later", "the later stamp stands");
     assert!(!end.contains_key(&note_key("n2")), "the delete stands");
     assert!(end.contains_key(&mark_key_in(TABLE_DELETE_MARK, &note_key("n2"))), "and its mark is kept");
-    let thread = PrivateThread::from_bytes(&end[&RowKey::by_id(TABLE_THREAD, id("t1"))].body).unwrap();
-    let members: BTreeSet<Id> = thread.roster().members.iter().map(|m| m.who).collect();
-    assert_eq!(members, BTreeSet::from([id("ana"), id("bo"), id("cy")]), "two machines' adds: the union of the logs");
+    assert!(!end.contains_key(&RowKey::by_id(TABLE_THREAD, id("t1"))), "a roster is folded from counted acts, never taken from a row that arrives");
 }
 
 // ---------------------------------------------------------------------------------------------

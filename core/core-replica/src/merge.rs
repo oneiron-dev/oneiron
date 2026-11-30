@@ -8,8 +8,8 @@
 //! - a row written in place (an entity's fields, an edge's weight, a plain table, and Memory's
 //!   records and claims, see below) by the later stamp: the later recording moment, then the
 //!   machine id, then the version, so that every machine picks the same row;
-//! - a set kept as a change log (a room's roster, a private thread's audience) by the union of
-//!   the two logs, folded by Scope's own rule (SP-4);
+//! - a roster (a room's, a private thread's) has no rule here: every machine makes it from counted
+//!   acts by Scope's signed fold, and [`crate::receive`] refuses a roster row that arrives;
 //! - a mark: the stronger mark stands (redacted, then deleted, then erased); two erase marks of
 //!   one row join their sets. A delete mark and an erase mark outrank any change that arrives
 //!   later: that is [`crate::receive`]'s check before any merge (RP-3, ME-4).
@@ -25,9 +25,6 @@ use core_memory::marks::{EraseCase, Mark};
 use core_rows::memory::TABLE_RECORD;
 use core_memory::shapes::TABLE_MARK;
 use core_base::register::{Name, Refusal};
-use core_scope::room::RoomRoster;
-use core_scope::thread::PrivateThread;
-use core_scope::{TABLE_ROOM, TABLE_THREAD};
 use core_rows::store::{KindDecl, Row, RowKey, Shape};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -40,10 +37,6 @@ pub enum MergeRule {
     ByIdentity,
     /// Written in place: the later stamp stands.
     LaterStamp,
-    /// A room's roster: the union of the two change logs (Scope's fold).
-    RoomRosterUnion,
-    /// A private thread's audience: the union of the two change logs (Scope's fold).
-    ThreadAudienceUnion,
     /// A mark: the stronger stands; two erase marks join.
     StrongerMark,
 }
@@ -65,12 +58,6 @@ pub enum Merged {
 pub fn rule_for(kind: Option<&KindDecl>, table: &Name, carried: MergeRule) -> MergeRule {
     if *table == TABLE_MARK || *table == TABLE_DELETE_MARK {
         return MergeRule::StrongerMark;
-    }
-    if *table == TABLE_ROOM {
-        return MergeRule::RoomRosterUnion;
-    }
-    if *table == TABLE_THREAD {
-        return MergeRule::ThreadAudienceUnion;
     }
     // TRIAL[replica-3]: Memory rewrites a record (a redaction) and a claim (a close, an approval) in place, so "by identity" would set aside every close; both merge by the later stamp.
     if *table == TABLE_RECORD {
@@ -112,16 +99,6 @@ pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> 
             } else {
                 Merged::SetAside { stands: arriving.clone(), aside: held.clone() }
             }
-        }
-        MergeRule::RoomRosterUnion => {
-            let (a, b) = (RoomRoster::from_bytes(&held.body)?, RoomRoster::from_bytes(&arriving.body)?);
-            let body = a.merge(&b)?.to_bytes();
-            take_unless_same(held, Row { body, ..later_of(held, arriving).clone() })
-        }
-        MergeRule::ThreadAudienceUnion => {
-            let (a, b) = (PrivateThread::from_bytes(&held.body)?, PrivateThread::from_bytes(&arriving.body)?);
-            let body = a.merge(&b)?.to_bytes();
-            take_unless_same(held, Row { body, ..later_of(held, arriving).clone() })
         }
         MergeRule::StrongerMark => take_unless_same(held, stronger_mark(&key.table, held, arriving)?),
     })

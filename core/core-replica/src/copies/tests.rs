@@ -16,6 +16,8 @@ use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod handover_orders;
+
 const P: Purpose = Purpose::new("test.replica_copies");
 const NOTE: Name = Name::new("test.note");
 const MONEY: Name = Name::new("test.money");
@@ -711,13 +713,17 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     assert_eq!(hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(8)).unwrap_err().word, words::HANDOVER_STATE);
     apply(&mut t.bwh, handed.batch.clone());
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b waits until it has adopted");
+    let (offer, left) = offer_leaves(&t.a.snapshot(), &handed.record, &t.ks, &t.ka).expect("a signs that the offer leaves, before it is sent");
+    apply(&mut t.awh, left.clone());
+    apply(&mut t.bwh, left);
     let custody = KeyCustody::default();
     let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let adopt_b = |view: &Store, record: &rows::HandOverRecord, opener: &dyn OpenSealedHere| {
         adopt(&view.snapshot(), record, &handed.image, opener, &rf, &t.machines, t.mb, &t.ks, &t.kb)
     };
-    assert_eq!(adopt_b(&t.b, &handed.record, &OpenHere(&t.ea)).unwrap_err().word, words::IMAGE_UNREADABLE, "sealed for b's key alone");
-    let (adopted, restored) = adopt_b(&t.b, &handed.record, &OpenHere(&t.eb)).expect("adopt");
+    assert_eq!(adopt_b(&t.b, &handed.record, &OpenHere(&t.eb)).unwrap_err().word, words::HANDOVER_STATE, "an offer without a's word that it left");
+    assert_eq!(adopt_b(&t.b, &offer, &OpenHere(&t.ea)).unwrap_err().word, words::IMAGE_UNREADABLE, "sealed for b's key alone");
+    let (adopted, restored) = adopt_b(&t.b, &offer, &OpenHere(&t.eb)).expect("adopt");
     assert_eq!(adopted.state, HomeState::HomeIsB);
     apply(&mut t.bwh, restored.batch());
     assert!(home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b serves once it has adopted");
@@ -785,10 +791,14 @@ fn the_home_goes_from_a_to_b_and_back() {
         let handed = hand_over_on_compare(&home.snapshot(), &facts, &t.seal(), &t.ks, t.key_of(from), Moment(at + 1)).expect("hand over");
         apply(&mut t.awh, handed.batch.clone());
         apply(&mut t.bwh, handed.batch.clone());
+        let home = if from == t.ma { &t.a } else { &t.b };
+        let (offer, left) = offer_leaves(&home.snapshot(), &handed.record, &t.ks, t.key_of(from)).expect("the offer leaves");
+        apply(&mut t.awh, left.clone());
+        apply(&mut t.bwh, left);
         let (home, copy) = if from == t.ma { (&t.a, &t.b) } else { (&t.b, &t.a) };
         let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(at + 2), by: id("owner"), zones: &core_schedule::NO_ZONE };
         let opener = OpenHere(if to == t.ma { &t.ea } else { &t.eb });
-        let (adopted, restored) = adopt(&copy.snapshot(), &handed.record, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
+        let (adopted, restored) = adopt(&copy.snapshot(), &offer, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
         assert_eq!(adopted.state, HomeState::HomeIsB);
         let choice = RowKey::new(INSTALL_CHOICE, b"c".to_vec());
         let takes_a_choice = restored.steps.iter().any(|(_, b)| b.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == choice)));
@@ -807,8 +817,8 @@ fn the_home_goes_from_a_to_b_and_back() {
 }
 
 /// Card T26, its tests: a cancel before the adopt. B is shut out and cannot adopt what was sealed
-/// for it; A serves again and may hand over anew. Property RP28 of brief 16: the freeze pauses
-/// home work and discards no queued work.
+/// for it; A serves again, on B's signed word and never on its own once the offer left, and may
+/// hand over anew. Property RP28 of brief 16: the freeze pauses home work and discards no queued work.
 #[test]
 fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let mut t = two_machines();
@@ -819,18 +829,23 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let facts = HandOverOnCompare { kinds: &kinds, machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
     let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(7)).expect("hand over");
     apply(&mut t.awh, handed.batch.clone());
-    apply(&mut t.bwh, handed.batch.clone());
-    let cancel = cancel_handover(&t.a.snapshot(), &handed.record).expect("cancel");
-    apply(&mut t.awh, cancel.clone());
-    apply(&mut t.bwh, cancel);
+    let (offer, left) = offer_leaves(&t.a.snapshot(), &handed.record, &t.ks, &t.ka).expect("the offer leaves");
+    apply(&mut t.awh, left);
+    assert_eq!(cancel_handover(&t.a.snapshot(), &offer).unwrap_err().word, words::HANDOVER_STATE, "a alone cancels no offer that left");
+    let (taken, on_b) = take_cancel(&t.b.snapshot(), &offer, t.mb, &t.ks, &t.kb).expect("b takes the cancel");
+    assert!(!home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a stays frozen until it holds b's word");
+    apply(&mut t.bwh, on_b);
     let custody = KeyCustody::default();
     let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
-    assert_eq!(handed.record.state, HomeState::SealedNotYetAdopted, "the first offer still says it waits");
+    assert_eq!(offer.state, HomeState::SealedNotYetAdopted, "the first offer still says it waits");
     assert_eq!(
-        adopt(&t.b.snapshot(), &handed.record, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
+        adopt(&t.b.snapshot(), &offer, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
         words::HANDOVER_STATE,
         "b refuses the original sealed offer once it holds the cancel"
     );
+    let not_by_b = rows::HandOverRecord { cancel_taken_by_to: offer.left_by_from.clone(), ..taken.clone() };
+    assert_eq!(cancel_taken(&t.a.snapshot(), &not_by_b, &t.machines).unwrap_err().word, words::HANDOVER_STATE, "only b's signature frees a");
+    apply(&mut t.awh, cancel_taken(&t.a.snapshot(), &taken, &t.machines).expect("b's word frees a"));
     assert_eq!(cancel_handover(&t.a.snapshot(), &handed.record).unwrap_err().word, words::HANDOVER_STATE, "a cancelled offer is not cancelled twice");
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a serves again");
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));

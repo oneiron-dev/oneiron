@@ -231,6 +231,13 @@ pub struct HandOverRecord {
     pub sealed_by_from: Option<Signature>,
     /// B's signature that it took all of it in one write.
     pub adopted_by_to: Option<Signature>,
+    /// A's signature that the sealed offer leaves it: only an offer that carries it is adopted, and
+    /// while A's own record lacks it no machine was ever able to adopt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_by_from: Option<Signature>,
+    /// B's signature that it took the cancel before it adopted: A serves again on this alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_taken_by_to: Option<Signature>,
 }
 
 pub(crate) fn handover_key(id: Id) -> RowKey {
