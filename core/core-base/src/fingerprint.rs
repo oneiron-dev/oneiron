@@ -7,8 +7,17 @@
 //! - A purpose is declared by whoever uses it (a notion or a pack). This crate keeps no list of
 //!   purposes; [`check_purposes_distinct`] is run when a build is put together (the Gate's `open`).
 //! - An id made under an old rule version stays valid: the version is part of the id's bytes.
-//! - A plain hash of a file's bytes ([`file_hash`]) stays a plain BLAKE3 hash that any outside tool
-//!   can repeat.
+//! - A plain hash of a file's bytes ([`file_hash`], [`FileHasher`]) stays a plain BLAKE3 hash that
+//!   any outside tool can repeat.
+//! - A record has one canonical byte form ([`canonical_bytes`]): what is hashed or stored of a
+//!   typed value is these bytes, so a new field on a declared type changes no other value's bytes.
+//!   An id of a record is [`Id::of_record`]; an id of a longer layout is a [`Fingerprinter`].
+
+mod record;
+mod running;
+
+pub use record::{CanonicalBytesError, canonical_bytes, canonical_value_bytes};
+pub use running::{FileHasher, Fingerprinter};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -77,6 +86,18 @@ impl Id {
         Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() }
     }
 
+    /// The id of a typed value: one part, its [`canonical_bytes`]. Equals
+    /// `Id::of(purpose, &[&canonical_bytes(record)?])`.
+    ///
+    /// A value that is stored, signed or sent as encoded bytes is fingerprinted from those bytes
+    /// with [`Id::of`]; it is not encoded a second time.
+    ///
+    /// # Errors
+    /// [`CanonicalBytesError`] when the value has no canonical bytes.
+    pub fn of_record<T: Serialize + ?Sized>(purpose: Purpose, record: &T) -> Result<Id, CanonicalBytesError> {
+        Ok(Id::of(purpose, &[&canonical_bytes(record)?]))
+    }
+
     /// An id read back from stored bytes (33 bytes: the rule version, then the hash).
     pub fn from_stored(bytes: &[u8]) -> Option<Id> {
         if bytes.len() != 33 || bytes[0] == 0 || bytes[0] > RULE_VERSION {
@@ -104,16 +125,12 @@ impl Id {
 
     /// Hex text of the full id (66 characters).
     pub fn to_hex(&self) -> String {
-        let mut s = String::with_capacity(66);
-        for b in self.to_stored() {
-            s.push_str(&format!("{b:02x}"));
-        }
-        s
+        crate::hex::encode(&self.to_stored())
     }
 
     /// Short text for logs and receipts shown to people (the first 6 bytes of the hash).
     pub fn short(&self) -> String {
-        self.bytes[..6].iter().map(|b| format!("{b:02x}")).collect()
+        crate::hex::encode(&self.bytes[..6])
     }
 }
 

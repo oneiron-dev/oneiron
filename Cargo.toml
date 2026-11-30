@@ -15,6 +15,7 @@ publish = false
 
 [workspace.dependencies]
 core-base = { path = "core/core-base" }
+core-base-derive = { path = "core/core-base-derive" }
 core-scope = { path = "core/core-scope" }
 core-secret = { path = "core/core-secret" }
 core-store = { path = "core/core-store" }
@@ -41,6 +42,14 @@ chacha20poly1305 = "0.10"
 tempfile = "3"
 proptest = "1.12"
 proptest-state-machine = "0.9"
+# core-base: the canonical record bytes (named MessagePack, written one way)
+rmp = "0.8"
+rmp-serde = "1"
+rmpv = "1"
+# core-base-derive: the proc macro of `#[derive(Words)]`
+proc-macro2 = "1"
+quote = "1"
+syn = "2"
 
 [profile.dev]
 debug = "line-tables-only"

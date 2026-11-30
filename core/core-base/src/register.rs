@@ -12,9 +12,15 @@
 //! - [`Refusal`]: a refusal that ends in a declared word.
 //! - [`Life`]: the form of a table of states and moves (step 3). Every notion that has a life
 //!   writes its table in this form, and every change of state in its code passes [`Life::go`].
+//! - [`Words`]: a closed list of words that is a plain enum (`#[derive(Words)]`): the name table,
+//!   the reverse table and the list of all rows follow from the one declaration.
 //!
 //! The list of what a vault has installed is NOT a Register: it grows while the engine runs and is
 //! the Pack's catalogue (DESIGN.md 3.17, "Where closed is drawn").
+
+mod words;
+
+pub use words::Words;
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
