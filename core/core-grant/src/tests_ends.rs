@@ -157,3 +157,31 @@ fn a_delegate_whose_parent_grant_ended_has_no_standing_in_the_stored_state() {
     assert!(v.part.standing_of(&carol).is_empty(), "the judgement on use and the stored state give one answer");
     assert_eq!(word_of(v.judge_now(&carol, &powers::INVITE)), words::MISSING_POWER);
 }
+
+#[test]
+fn t2_a_grant_given_under_a_give_the_take_back_voids_counts_for_nothing_in_both_orders() {
+    for take_back_first in [true, false] {
+        let mut v = Log::new(&["alice", "bob", "carol"]);
+        let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+        let first = v.give("alice", bob, None, &[powers::GIVE, powers::INVITE], vec![v.root]);
+        let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&first) }), vec![first.id()]);
+        // The other branch: alice gives bob the same powers again, not knowing; bob passes one on.
+        let again = Give { holder: bob, role: None, powers: set(&[powers::GIVE, powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+        let blind = v.sign("alice", act_kinds::GIVE, payload(&again), vec![first.id()]);
+        let to_carol = Give { holder: carol, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+        let under = v.sign("bob", act_kinds::GIVE, payload(&to_carol), vec![blind.id()]);
+        if take_back_first {
+            v.fold(&take).unwrap();
+            assert!(v.fold(&blind).is_err() && v.fold(&under).is_err(), "neither give starts a power");
+        } else {
+            v.fold(&blind).unwrap();
+            v.fold(&under).unwrap();
+            v.fold(&take).unwrap();
+            assert_eq!(v.part.end_of(&grant_of(&under)).map(|e| e.cause), Some(EndCause::ReachedByEnd));
+        }
+        let ends = [proved(&take)];
+        let use_ = v.act_of_another_notion("carol", vec![take.id(), under.id()]);
+        assert_eq!(word_of(v.judge_act(&carol, &powers::INVITE, &use_, &ends)), words::MISSING_POWER, "take-back first: {take_back_first}");
+        assert!(v.part.standing_of(&carol).is_empty());
+    }
+}
