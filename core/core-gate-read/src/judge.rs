@@ -49,6 +49,7 @@ use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_scope::audience::{AudienceBound, Shown, judge_audience};
 use core_scope::contact::{ContactScope, contact_scope_value};
+use core_scope::reader::{Proved as ProvedReader, reader_scope};
 use core_scope::room::RoomRoster;
 use core_scope::route::Route;
 use core_scope::thread::PrivateThread;
@@ -404,8 +405,9 @@ pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, pe
 
 /// The scope value of `holder` at the read state's authority moment (step 2, 4.1): from the
 /// reaches of its Grants that give the read power, the rooms and private threads it is in, the
-/// projects it sits in. An Owner sees everything (ILDF2 P1). A Grant reaching the whole vault for a
-/// holder who is no Owner sees everything as well.
+/// projects it sits in. An Owner sees everything (ILDF2 P1), the sealed band included: "a sealed row is sealed from
+/// everyone else, and the Owner opens it". A holder who is no Owner with the read power over the whole vault sees every
+/// world below the sealed band. Everyone but an Owner gets the value from Scope's one rule (`reader_scope`).
 ///
 /// Its cost: the holder's Grants (one judgement of the read power per reach, and Project's chain
 /// for each); a scan of every room row and every private thread row, each decoded and its log
@@ -433,8 +435,8 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             continue;
         }
         match g.reach {
-            // TRIAL[gate-g3-28]: a holder who is no Owner with the read power over the whole vault (an Admin) is given everything, private threads included; what Owners and Admins see of a private thread (N22) is left to build in Scope.
-            Reach::Vault => return Reader::Everything { reader: holder.id, at },
+            // TRIAL[gate-g3-28]: a holder who is no Owner with the read power over the whole vault (an Admin) is given every world below the sealed band, private threads included; what Owners and Admins see of a private thread (N22) is left to build in Scope.
+            Reach::Vault => return Reader::EveryWorld { reader: holder.id, at },
             Reach::At(place) => sights.push(Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED }),
         }
     }
@@ -458,7 +460,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             }
         }
     }
-    Reader::Value(ScopeValue { reader: holder.id, at, sights })
+    Reader::Value(reader_scope(holder.id, at, ProvedReader::Sights(&sights)))
 }
 
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
@@ -472,7 +474,8 @@ pub(crate) fn contact_reader(read: &ReadState, contact: Id, public: &[Place]) ->
         .snapshot
         .get(&scope_row_key(core_scope::TABLE_CONTACT, contact))
         .and_then(|row| ContactScope::from_bytes(&row.body).ok());
-    Reader::Value(contact_scope_value(contact, given.as_ref(), read.times.authority, public))
+    let at = read.times.authority;
+    Reader::Value(reader_scope(contact, at, ProvedReader::Sights(&contact_scope_value(contact, given.as_ref(), at, public).sights)))
 }
 
 // ---------------------------------------------------------------------------------------------
