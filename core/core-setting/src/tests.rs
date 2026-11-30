@@ -6,6 +6,7 @@ use core_rows::scope::{Axis, Moment, Place};
 use core_scope::ParentChain;
 use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
+use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.setting");
 fn id(s: &str) -> Id {
@@ -904,8 +905,8 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let rule = SettingFold;
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
-    let none_before = |_: &Id| false;
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
+    let none_before = BTreeSet::new();
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
     let other = SettingHanded { signer_is_owner: false, ..owner };
     let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let mut part = SettingPart::new();
@@ -925,8 +926,8 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
     let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky }.encode());
     let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
-    let both_before = |a: &Id| *a == id("back") || *a == id("apart");
-    let after_both = SettingHanded { ancestor: &both_before, ..owner };
+    let both_before = BTreeSet::from([id("back"), id("apart")]);
+    let after_both = SettingHanded { ancestors: &both_before, ..owner };
     for order in [[&back, &apart], [&apart, &back]] {
         let mut p = SettingPart::new();
         order.iter().for_each(|a| rule.fold_act(&mut p, a, &owner).unwrap());
@@ -1319,11 +1320,11 @@ fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_t
     use core_rows::act::FoldRule;
     let (_, _, keys) = marked();
     let proofs = owner_proofs();
-    let none_before = |_: &Id| false;
-    let saw_move = |a: &Id| *a == id("guard to normal");
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
+    let none_before = BTreeSet::new();
+    let saw_move = BTreeSet::from([id("guard to normal")]);
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
     let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
-    let holder_after = SettingHanded { signer_is_owner: false, ancestor: &saw_move, ..owner };
+    let holder_after = SettingHanded { signer_is_owner: false, ancestors: &saw_move, ..owner };
     let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let off = act("guard off", vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
     let off = parts("guard off", off.kind, off.payload);

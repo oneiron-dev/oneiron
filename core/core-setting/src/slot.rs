@@ -502,7 +502,7 @@ pub(crate) fn fold_act_per_key(
 ) -> Result<(), Refusal> {
     if *act.kind == crate::mark::ACT_MOVE_MARK {
         // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
-        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &|_: &Id| false);
+        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &BTreeSet::new());
     }
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));
