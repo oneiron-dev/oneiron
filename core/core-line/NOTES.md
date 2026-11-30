@@ -1,5 +1,31 @@
 # core-line: notes of the builder (notion 13, Line)
 
+check after a warm one-line edit: CHECK_S s | tests: TEST_S s | lines of Rust: 1,975 (code 1,233, tests 742)
+
+## The core wave, run b14-line-1 (1 Dec 2026)
+
+- **The caller and the payer, as values** (draft.md, "Defects found in the trial core", "Money leaving"). `Caller { person,
+  maxima }` (the caller who acts, an agent being its own person; the maxima its Grants carry, line by line), `judge_payer(caller, line)` ->
+  `OwnLine { maximum }` | `Granted { maximum }` | `AskPayer { payer }`, and `hold_as(view, here, caller, request, cap)`.
+  A line of another payer that no Grant of the caller names is refused with `line.payer_must_be_asked` and nothing is held;
+  the maximum is the caller's on the line named, so naming another line never slips it. The old `hold(.., GrantMaximum)`
+  stays for the Gate's call (`TRIAL[join-payer]`).
+- **Brakes are off by default** (the owner's ruling of 30 Nov 2026 on holds, caps, rations and expiries). `line.cap`'s
+  default is the empty map and means no cap, for every unit; the key refuses no work. A line with no entry is never refused
+  for a cap. An entry that is not a whole number, or a row of the Setting that cannot be read, reads zero: a cap somebody
+  switched on is never read as off. Money already held stays held under a lower cap; an unknown outcome stays held.
+  `TRIAL[line-9]` is resolved (no unit carries a cap of its own); the word `line.cap_missing` is gone.
+- An over-cap refusal names the Setting and its entry that would let the hold through.
+
+| id | kind | weight | one line |
+|---|---|---|---|
+| B14-1 | CONTRACT-GAP | heavy | The Gate (core-gate-read `money`, core-gate `hold_money`) still calls `hold` with the maximum looked up by the line named; G1's fourth test passes only once it calls `hold_as` with the caller. |
+| B14-2 | CROSS-NOTION | medium | Grant's gathered `line_maxima` do not say who gave the Grant naming a line; Line reads such a Grant as the payer's word. Grant must refuse a Grant that names a line its giver does not pay. |
+| B14-3 | TYPE-GAP | medium | Card T28, one value per line: core-decls has no family of keys, so the cap stays one map with no order (`TRIAL[line-2]`); a seam request is with the lead. |
+| B14-4 | TYPE-GAP | medium | Card T28, the unit's two parts: `UnitClass` still mixes what is counted (money, seconds) with how it is paid (cash, credit). The stored form needs a new version: `counts` and `pays`. Not built. |
+| B14-5 | SILENT | light | `HoldNeed::Hold { capped }` is true for every unit and says nothing (`TRIAL[join-capped]`). |
+| B14-6 | CONTRACT-GAP | light | LN22 (erase removes party references without changing the spend of others) has no code in Line: the rows keep `payer`. |
+
 ## Built
 
 The fixed surface (`LineId`, `HoldId`, `HoldState`, `HoldSummary`) is unchanged. Modules: `rows` (rows, keys, reads),
@@ -14,17 +40,16 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   generation, and the list of its holds that are held (`out`). `read_count`; `read_line_count` sums every generation, and
   refuses if a count row cannot be read.
 - **The cap** is the Setting `line.cap` (`cap_key()`, a `core_setting::KeyDecl`): a Map from a line's id (hex) to its cap.
-  The default is the empty Map, so every capped line starts at zero; the default refuses work and names its carrier
-  (`Loss::MoneyLeaving`). `cap_in_force(view, keys, line)` reads it through `value_in_force` (Line reads Setting itself,
-  step 2 4.3) and gives `Cap::AtMost(n)`, or `Cap::Uncapped` for credit. A missing, negative, non-number or unreadable
-  entry reads zero.
+  The default is the empty Map: no line has a cap (see the run above). `cap_in_force(view, keys, line)` reads it through
+  `value_in_force` (Line reads Setting itself, step 2 4.3) and gives `Cap::AtMost(n)` for an entry, `Cap::Uncapped` for
+  none. A negative or non-number entry, or an unreadable row, reads zero.
 - **The hold** (`HoldRow`, table `line.hold`, keyed by `HoldId` = the id of the act or the try it is for) and the work's
   one held hold (`WorkRow`, table `line.work`). Table 1.11 as `HOLD_LIFE` (seven rows) and `ISSUER_LIFE` (two rows), with
   `HoldStage` and `HoldMove`, `IssuerStage` and `IssuerMove`; every move calls `go` before it builds its batch.
   - `hold(view, here, request, cap, grant_max)` -> `HoldAnswer::Held { batch, hold }` | `Exists(summary)` (a replay, GA-3)
     | `AskIssuer(IssuerRequest)`. Refused: another unit, zero, the act already has another hold, the work has a held hold,
     the amount passes the Grant's maximum, held plus spent plus the amount passes the cap (summed over every generation),
-    a capped line handed `Cap::Uncapped`, an issuer not in the vault.
+    an issuer not in the vault; with `hold_as`, a line of another payer that no Grant of the caller names.
   - `settle` (the effect confirmed; no cost reported pays the whole hold), `settle_late` (a receipt for a hold whose outcome
     was unknown), `give_back(why: NotHappened)`, `write_off(now, bound)` (after the pack's bound, measured from the hold
     row's stamp), `on_unknown_outcome` (writes nothing; the hold stays), `record_charge` (money that left by hand: a spent
@@ -40,10 +65,10 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   on the machine that takes the line over, only when Machine's part says the issuer was removed): the next generation
   with `to`; a removed issuer's generations pass to `to` with their held holds.
 - **`needs_hold(unit, charged, money_can_leave)`**: no hold when the verb says money cannot leave or when the work is on
-  the owner's own machine; else a hold, capped except for credit.
+  the owner's own machine (declared by the caller of `needs_hold`, never inferred); else a hold.
 - `kinds()`: the four kinds all travel (other machines read status from them and decide nothing), over a live vault the
   live rows stand. `INVARIANTS` LN-1 to LN-8. `words()` (22 words, all `line.*`).
-- Tests: 20, all pass. Named after the invariants: `ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale`
+- Tests: 24, all pass (20 of the trial, and the four of the run above). Named after the invariants: `ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale`
   (two batches from one view; the second is `store.stale`; tried again it is `line.over_cap`), `ln_1_only_the_issuer_writes_a_line`,
   three `ln_2_*`, `ln_3_*` (with a settle and a give-back racing from one view), `ln_4_*`, two `ln_5_*`, `ln_6_*` (with two
   tries of one work racing from one view), `ln_7_*`; and the hand-on, a removed issuer, a hold racing a hand-on, the Grant's
@@ -56,10 +81,8 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   the summary, cannot tell a write-off (the effect may have happened) from a give-back (it surely did not). `HoldSummary`
   also has no charged amount.
 - **TRIAL[line-2]** "Its cap is a Setting" (step 2, 3.1; step 3, 1.11). The cap belongs to one line, and the built Setting has
-  places (vault, project, person, machine) but no key family (ARCH-0086's `item`), and no order for a map of numbers.
-  An Int key read at the line's place does not keep "a cash line starts at zero until he raises it": with "the strictest
-  wins" a line's cap can only be raised by raising the vault's row, and then every new cash line at any place gets that
-  value. Built: one Map key with no order (`NotComparable`), whose missing entry reads zero. Cost: every change of a cap,
+  places (vault, project, person, machine) but no key family (ARCH-0086's `item`, card T28's "one value per line"), and no
+  order for a map of numbers. Built: one Map key with no order (`NotComparable`), whose missing entry is no cap. Cost: every change of a cap,
   raising or lowering, is "no safe move" (it asks), and two concurrent changes read the strictest (all caps zero) until
   settled. With items on a key with no order (ARCH-0086 1.2: "a read tries the item's row, then the row with no item") the
   cap could be a row per line.
@@ -79,8 +102,8 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   no row for money that left beyond its hold.
 - **TRIAL[line-8]** With no root, Machine's part is empty (step 2, 4.5 start C), so `is_in` is false for the one machine and
   Line refuses every hold. Built that way, since it is the safe reading and only `is_in`/`home` were allowed.
-- **TRIAL[line-9]** "Seconds of compute" says what is counted, not who pays. ARCH-0085 V1 gives a spend line `pays` (credit or
-  cash) beside `unit`. Built: a seconds line is capped like cash (starts at zero).
+- **TRIAL[line-9]** resolved in the core wave: no unit carries a cap of its own, so how a unit is paid no longer decides a cap.
+  "Seconds of compute" still says what is counted, not who pays (B14-4).
 - **TRIAL[line-10]** "The count per line" is kept per (line, generation), so that each count row has one writer (that
   generation's issuer). The line's count is the sum (`read_line_count`).
 - **TRIAL[line-11]** "Move the issuer: an Owner". Built: the move on the bases `EndOfGeneration` and `EveryHoldSettled` must be
@@ -130,7 +153,7 @@ open questions changes this crate.
 
 ## Lifted
 
-No code was copied. Rules taken from the engine clone (`/home/lexi/orchestrator-rack/work/engine-limits-audit-neon/repo`) and
+No code was copied. Rules taken from a clone of the old engine and
 the lift map (section 11): the claim is the hold, written in one write with the room check; a settle applies once, a
 matching replay writes nothing and a different end is refused; the charge is `min(billed, reserved)` and a write-off
 charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiron/src/gpu_job/allowance.rs`,
@@ -146,7 +169,7 @@ charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiro
 - **Setting** (line-2): a key family (ARCH-0086 `item`), or a per-entry order for a Map of Ints, would let a cap be lowered
   without asking.
 - **Fixed items** (line-1): `HoldState` has no `WrittenOff`; `HoldSummary` has no charged amount.
-- **The Gate** must: read the cap with `cap_in_force` and hand it in; hand the Grant's maximum as `GrantMaximum`; apply a
+- **The Gate** must: read the cap with `cap_in_force` and hand it in; hand the caller as `Caller` to `hold_as` (B14-1); apply a
   hold's batch in its own commit before the act's (C37); forward `AskIssuer` through the path and answer
   `issuer_unreachable` when it fails; settle in the commit of the outcome, or at `tick`; call `write_off` only for an
   Owner and `settle_late`/`write_off` only when its effect stood at unknown; hand in the pack's write-off bound; hand

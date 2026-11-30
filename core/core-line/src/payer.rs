@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 /// The caller of an act, as the Gate proved it.
 #[derive(Clone, Copy, Debug)]
 pub struct Caller<'a> {
-    /// The person the act is for.
+    /// The caller who acts, as proved: an agent is its own person here, not the person it works
+    /// for, so an agent pays from another's line only under a Grant that names the line.
     pub person: Id,
     /// The maximum of one hold that the caller's Grants carry, line by line (the lowest per line,
     /// as Grant's judgement gathers them). A line named here was granted to the caller to pay from.
