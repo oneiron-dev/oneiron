@@ -4,6 +4,70 @@
 
 (Measured three times within one hour on a shared build machine at 4 jobs: the check 0.21 to 0.52 s, the tests 0.63 to 1.06 s.)
 
+## Core wave, second run: what was added, and the points found
+
+- **Unproved sources are a value of their own** (`reader.rs`, `Sources::{Proved, Unproved}` on `Asked`): a row whose sources
+  could not be proved is refused by `readable` before any band or place is compared, so no scope reaches it, the Owner's
+  included. The sealed band is another thing: a sealed row's sources are proved, its band is `level::SEALED`, and the Owner opens it.
+- **The sealed band is in `core-rows`** (`core_rows::scope::level::SEALED`); the stand-in here and its mark are gone.
+- **Card T1, Scope's lines as signed acts** (`log.rs`): `RosterLines` implements `core_rows::act::FoldRule`. One act carries one
+  line of one roster (kinds `scope.room.line` and `scope.thread.line`, payload `act_payload(roster, &line)` in the stored form).
+  The part is `RosterLogs` (the change log of every room and thread). A line is taken when it is what its id says, names the
+  mover the Gate proved for the act's signer (handed in as an id), and knows only lines the log holds (`ChangeLog::take`). A
+  refused act leaves the part as it was; a replay changes nothing; any order of arrival that `knew` allows gives the same logs.
+- **GR-3's second half in the roster fold** (`log.rs`, `ChangeLog::fold`; `TRIAL[scope-9]` resolved): an add or a role set by a
+  mover whose own removal or erasure neither knew of the line nor was known to it counts for nothing once the two machines
+  meet, and neither does a move by someone whose every add known to that move counts for nothing. A mover with no add before
+  the line moved on a standing proved outside the roster (its maker, the vault's Owner) and stands.
+- **The vault's Owner is the implicit owner of every room** (`room.rs`, `add_by`, `set_role_by`, `remove_by` with a
+  `VaultStanding`): an Owner of the vault holds every power in a room, in it or not. The moves without a standing are the same
+  moves for someone with none.
+- **The relationship key as a set, and its meet** (`relationship.rs`, a port): every relationship, these and no other, or
+  nobody; `includes`, `is_inside`, `meet`, and the join with the axis (`of_axis`, `axis`). Kept beside the axis under
+  `TRIAL[seam-relationship-set]`.
+- **Address to contact: the one spelling of an address** (`address.rs`, a port, candidate b4): `mail_address` and
+  `AddressKey::of(channel, raw)`. Brought once; the old engine held the rule in two files.
+- **The placement stamp as two rules over values** (`placement.rs`, a port): `birth(producing act, declared default)` and
+  `restamp(stored, next)`.
+- **A contact's scope is made as everyone else's** (`contact.rs`): `contact_scope_value` ends in `reader_scope`, so a given
+  scope that claims every band, a stored one included, reaches no sealed row.
+- **Smaller:** a window that ends before the first moment shows nothing (`Window::meet`), so a scope of only such sights asks
+  for no row; a private thread's start is the moment of its first line, not the earliest clock reading of any line.
+
+Points, in the fixed form `id | kind | weight | one line`:
+
+- core-scope-w2-1 | TYPE-GAP | heavy | A set cannot sit on the relationship axis as the seam stands: `Axis` and `Place` are `Copy` and a place is written as a full literal in many crates; and the meanings differ in direction: the design's "relationship key is all or holds the active relationship" reads a row keyed "all" under every relationship, while a row whose axis is `Whole` is not inside a sight on one relationship. Kept beside the axis (`TRIAL[seam-relationship-set]`).
+- core-scope-w2-2 | CROSS-NOTION | heavy | Memory must hand a row of unknown or unreadable sources in as `Sources::Unproved`, never at a band; the band `level::SEALED` is only for the seal the Owner opens.
+- core-scope-w2-3 | CONTRACT-GAP | medium | A room's place and roles, and a thread's room, place and starter, are not lines of the log: `RosterLogs` holds who is in, and the row (or a first act of its own) still has to carry the rest. The Gate's body writes the whole roster as a row today.
+- core-scope-w2-4 | CONTRACT-GAP | medium | In the roster fold a remove by someone removed at the same time still counts (as both take-backs count in Grant), and a leave is no take-back. Two members who remove each other at once are both out; the vault's Owner adds from outside. Whether a room keeps someone as a vault keeps the holder of its root is not said.
+- core-scope-w2-5 | CONTRACT-GAP | medium | `placement::restamp` refuses a later write that moves a row or lowers its band with `scope.placement.changed_in_passing`; the act that does move a row or open its band, and the Setting that names it, are the Gate's and are not built.
+- core-scope-w2-6 | TABLE-GAP | medium | SC25 (a named person and their pens) and SC27 (a row addressed to named readers) have no sentence in the design; nothing is built for them.
+- core-scope-w2-7 | ORDER | medium | The read frontier (SC9) is not a value of Scope: no value of the Store's snapshot sits below Scope. A body gets one view per act, and a scope value is made from values of that view; a snapshot named on `ScopeValue` would be a seam.
+- core-scope-w2-8 | CONTRACT-GAP | light | `audience_scope` meets whoever calls with the readers there; it does not ask whether the caller is on the roster (the old room ceiling gave none to a caller off the roster). Whether someone outside may act in a room is the act's judgement.
+- core-scope-w2-9 | SILENT | light | `ChangeLog::fold` now walks every line against the lines of its mover and of the person it names; with the ancestors it is quadratic in the lines of one roster, at every `roster()` and `sights_of`.
+- core-scope-w2-10 | DOCS-DIFFER | light | Kept from the trial, each needing a sentence of the design: `scope-1` (no axis names a room), `scope-2` (the room's table has no way back from "out"), `scope-3` (making a room is no row of the table), `scope-5` (the powers of each room role), `scope-6` (a from-now reader and older rows: the design and the accepted page differ), `scope-7` ("what is public" has no place), `scope-11` (no row for an erased person).
+
+Properties of the brief, and the test of this run that holds each:
+
+- SC26 and the second reader's finding: `a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception`.
+- SC17: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable`.
+- SC2 (the governing ledger; a repeated add moves no window), card T1: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`.
+- SC22, SC15 (where a row was written is another type than what a read is bounded by): `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band`.
+- SC24, SC20 (a key of nobody), a14: `the_meet_of_two_relationship_keys_holds_exactly_what_both_hold`, `all_a_set_and_nobody_are_three_keys_and_a_set_is_sorted_once`.
+- b4: `two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused`.
+- SP-4 with GR-3's second half: `sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it`, and the changed condition in `sp_4_a_remove_that_meets_an_add_made_without_knowing_of_it_wins_both_ways_round`.
+- SC3, SC7 (the cases of the old room ceiling for a private thread): `an_owner_reading_a_private_thread_from_outside_meets_its_members_and_stands_alone_when_it_is_empty`.
+- The vault's Owner in every room: `the_owner_of_the_vault_holds_every_power_in_a_room_they_are_not_in`.
+- The sealed ruling for a contact: `a_contact_given_every_band_is_still_shown_no_sealed_row`.
+
+Where a stopwatch or a counter of the engine will hang, beside the first run's places: `log::RosterLines::fold_act` (acts
+folded, acts refused by word); `log::ChangeLog::fold` (lines folded, adds that count for nothing); `address::AddressKey::of`
+(calls; mail addresses that did not read and were carried as they came); `placement::birth` and `placement::restamp` (refusals
+by word).
+
+Stored forms read with `postcard::from_bytes` directly: still 1 place (`decode` in `lib.rs`, from the trial). The payload of
+an act is read through `core_rows::form::decode`.
+
 ## Core wave, first run: what was added, and the points found
 
 Built on top of the trial's code (below): `reader.rs`, `ancestry.rs`, `disclosure.rs`, one function in `audience.rs`, one line
@@ -39,7 +103,7 @@ kind in `log.rs`.
 
 Points, in the fixed form `id | kind | weight | one line`:
 
-- core-scope-w1-1 | CONTRACT-GAP | heavy | The sealed band is a row's value and is declared here, not beside the other bands in `core-rows` (`TRIAL[seam-sealed-band]`); Memory must hand a sealed row in at that band for the ruling to hold in a read.
+- core-scope-w1-1 | CONTRACT-GAP | heavy | (Mended in the second run: the band is `core_rows::scope::level::SEALED`.) Memory must hand a sealed row in at that band for the ruling to hold in a read.
 - core-scope-w1-2 | CROSS-NOTION | heavy | A holder who is no Owner and reads the whole vault must be handed in as `Proved::Sights` (whole worlds), never as `Proved::Owner`: only then is a sealed row sealed from them.
 - core-scope-w1-3 | CONTRADICTION | medium | Design chapter 6 lists no count of withheld rows among the releases; the old read receipt (`crates/oneiron/src/claim/scoped_read/receipt.rs`, `suppressed_count`) and the old disclosure block (`clamped_out`) carried one. Not brought.
 - core-scope-w1-4 | TYPE-GAP | medium | `Axis` is the whole or one id; the old relationship key is all, a set of ids, or nobody (`crates/oneiron-store/src/write_envelope/claim_body/relationship_scope.rs`). The set and its meet cannot be copied onto this `Axis`; the piece waits for the seam's answer.
@@ -109,7 +173,7 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
   `strictest` (an empty family gives `None`: it adds no term, ILDF2 pin P1), `stricter_by` (for a type that serves both ends,
   such as a band), `strictest_along(ParentChain, value_at)`, and trait `Meet` for Place, Window, Sight.
 - **Bands** (`lib.rs`, `level`): public 0, private 1, sensitive 2, restricted 3, unstamped = 2.
-- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words in the trial, 21 now), table names, `kinds()` (as `ScopeKind`, below).
+- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words in the trial, 21 after the first run of the core wave, 25 after the second), table names, `kinds()` (as `ScopeKind`, below).
 - Tests: 26 in the trial, 37 after the first run of the core wave; all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
   `sp_4_holds_for_a_private_thread_too`.
 
@@ -149,7 +213,7 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
   of the vault? not a private one?) is not said; it touches C-01 and C-07.
 - **TRIAL[scope-8] `floor` is named the other way round from the docs.** Asked by the lead; the answer is under "Trial
   points".
-- **TRIAL[scope-9] SP-4 is carried for one person only.** Step 3 says SP-4 is "in the manner of GR-3", whose second half
+- **scope-9 (resolved in the core wave, second run: the fold carries GR-3's second half) SP-4 was carried for one person only.** Step 3 says SP-4 is "in the manner of GR-3", whose second half
   reads "a use made without knowing of a take-back does not count once the two meet". Built: only a person's own add and
   remove meet. If bob is removed on one machine while, on another, bob adds cat and cat adds dan, after the merge bob is out but
   cat's add (if no remove of cat met it) and dan's add still count (the test shows dan stays in). Carrying GR-3 whole needs the

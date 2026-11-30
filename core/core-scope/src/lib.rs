@@ -167,7 +167,8 @@ pub mod words {
     pub const ROLE_LACKS_POWER: Name = Name::new("scope.role_lacks_power");
     pub const UNKNOWN_ROLE: Name = Name::new("scope.unknown_role");
     pub const ROLE_DECLARED_TWICE: Name = Name::new("scope.role_declared_twice");
-    /// An agent "never joins on its own" (ARCH-0006a `#rooms-threads`, item 6).
+    /// By default an agent joins only by a mention or a task (ARCH-0006a `#rooms-threads`, item 6);
+    /// the Setting [`crate::room::SETTING_AGENT_JOINS_BY_ITSELF`] lets it join by itself.
     pub const AGENT_NEVER_JOINS_ALONE: Name = Name::new("scope.agent_never_joins_alone");
     pub const NOT_THE_STARTER: Name = Name::new("scope.not_the_starter");
     /// A line of a change log knew a line the log lacks.

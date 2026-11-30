@@ -48,6 +48,11 @@ pub static ROOM_LIFE: Life<RoomState, RoomMove> = Life {
     ],
 };
 
+/// The Setting that lets an agent join a room by itself (design chapter 8, the roster's table: "By
+/// default an agent joins only by a mention or a task; a Setting lets it join by itself"). The
+/// Gate declares it in Setting's catalogue and hands its value in; Scope reads no Setting.
+pub const SETTING_AGENT_JOINS_BY_ITSELF: Name = Name::new("scope.room.agent_joins_by_itself");
+
 /// An erased person is added to no roster again.
 pub(crate) fn refuse_erased(log: &ChangeLog, who: &Id) -> Result<(), Refusal> {
     match log.is_erased(who) {
@@ -151,7 +156,7 @@ impl RoomRoster {
     /// [`Self::add`] by a mover whose standing in the vault the Gate proved.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         if actor.who == who && actor.kind == ActorKind::Agent {
-            return Err(Refusal::new(words::AGENT_NEVER_JOINS_ALONE, format!("the agent {who} may not add itself to the room {}", self.room)));
+            return Err(self.joins_only_when_added(&who));
         }
         let fold = self.fold();
         self.require_power(&fold, actor, standing, Power::Add)?;
@@ -165,6 +170,25 @@ impl RoomRoster {
         }
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)?;
         Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: Some(role) }))
+    }
+
+    fn joins_only_when_added(&self, agent: &Id) -> Refusal {
+        Refusal::new(
+            words::AGENT_NEVER_JOINS_ALONE,
+            format!("the agent {agent} joins the room {} only by a mention or a task; the Setting {SETTING_AGENT_JOINS_BY_ITSELF} lets an agent join by itself", self.room),
+        )
+    }
+
+    /// An agent joins by itself: only while [`SETTING_AGENT_JOINS_BY_ITSELF`] is on (`setting_is_on`
+    /// is its value, handed in). It needs no role to do so, joins from now and gets the role given
+    /// on add; the rest of an add holds (an erased person stays out, the table decides the move).
+    pub fn join_by_itself(&self, agent: &Actor, setting_is_on: bool, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        if agent.kind != ActorKind::Agent || !setting_is_on {
+            return Err(self.joins_only_when_added(&agent.who));
+        }
+        refuse_erased(&self.log, &agent.who)?;
+        ROOM_LIFE.go(self.state_of(&agent.who), RoomMove::Add, RoomState::In)?;
+        Ok(self.with(at, agent.who, ChangeWhat::Add { who: agent.who, history: History::FromNow, role: Some(self.roles.on_add().clone()) }))
     }
 
     /// Sets the role of a member, by a member whose role allows it.
@@ -350,6 +374,26 @@ mod tests {
         assert_eq!(r.remove_by(&outside, Owner, id("ann"), Moment(5)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         // And an agent that is no person's Owner standing still never joins on its own.
         assert_eq!(r.add_by(&agent("helper"), Other, id("helper"), History::FromNow, None, Moment(6)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
+    }
+
+    /// Design chapter 8, the roster's table: "By default an agent joins only by a mention or a
+    /// task; a Setting lets it join by itself." The refusal names that Setting.
+    #[test]
+    fn an_agent_joins_by_itself_only_while_the_setting_lets_it() {
+        let r = room();
+        for refused in [r.join_by_itself(&agent("helper"), false, Moment(2)), r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2))] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.word, words::AGENT_NEVER_JOINS_ALONE);
+            assert!(refused.why.contains(SETTING_AGENT_JOINS_BY_ITSELF.as_str()), "the refusal names the Setting that lets it through");
+        }
+        let joined = r.join_by_itself(&agent("helper"), true, Moment(3)).unwrap().roster;
+        assert_eq!((joined.state_of(&id("helper")), joined.role_of(&id("helper"))), (RoomState::In, Some(MEMBER)));
+        assert_eq!(joined.sights_of(&id("helper"))[0].window, Window { from: Some(Moment(3)), until: None }, "from now, never the history");
+        // The Setting is about agents: a person is in a room when someone there adds them.
+        assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
+        // An erased agent stays out, and joining twice is no move of the table.
+        assert_eq!(r.erase(id("helper"), id("ann"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
     }
 
     #[test]
