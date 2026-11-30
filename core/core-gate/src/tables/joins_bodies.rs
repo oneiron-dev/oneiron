@@ -277,9 +277,10 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
 
 /// A PRIVATE THREAD'S PEOPLE (design chapter 6: "anyone in the thread or the Owner or an Admin may add or remove
 /// people"). The Owner is not in the thread a member started and is not its starter; the Owner's standing in the vault
-/// is enough to add a person to it, with the full history. (Who is refused is held by the body's own test.)
+/// is enough to add a person to it, with the full history; an Admin's standing is enough to add from now only. (A person
+/// with no standing is refused in the body's own test.)
 #[test]
-fn the_owner_adds_a_person_to_a_private_thread_the_owner_is_not_in() {
+fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     let mut b = open_with(Vec::new(), Vec::new());
     let me = b.owner;
     let (member, member_key) = b.person("Member", 2_000);
@@ -291,7 +292,12 @@ fn the_owner_adds_a_person_to_a_private_thread_the_owner_is_not_in() {
     let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place };
     let thread: Id = done_as(b.call(member_key, "the member starts a thread", START_THREAD, &room, thread_place, 2_300));
 
+    // An Admin of the vault who is not in the thread may add people, from now only: what an Admin may not read is not
+    // theirs to hand on. (A person with no standing would be told `scope.not_a_member`.)
+    let (admin, admin_key) = b.person("Admin", 2_320);
+    b.give("the admin's role", Holder::person(admin), Some(roles::ADMIN), &[], 2_330);
     let guest_in = ThreadAdd { thread, who: guest.0, history: History::Full };
+    assert_eq!(word(b.call(admin_key, "the admin hands on the full history", ADD_TO_THREAD, &guest_in, thread_place, 2_400)), core_scope::words::FULL_HISTORY_FROM_OUTSIDE);
     let roster: core_scope::Roster = done_as(b.call(me, "the owner adds the guest", ADD_TO_THREAD, &guest_in, thread_place, 2_410));
     assert!(roster.member(&guest.0).is_some(), "the Owner, who is not in the thread, added the guest");
 }
