@@ -92,6 +92,13 @@ fn declared_idempotent(gate: &Gate, verb: &Name) -> bool {
     gate.tables.safe_to_repeat(verb)
 }
 
+/// The pack that owns `verb` and the entry it names in `on_outcome`, as the table of verbs in force
+/// says now. `None`: the verb hears no outcome, or its pack is not in the table (off, removed).
+fn told_now(gate: &Gate, verb: &Name) -> Option<super::rows::ToldTo> {
+    let row = gate.verbs.get(verb)?;
+    Some(super::rows::ToldTo { pack: row.owner.clone(), entry: row.entry.decl.on_outcome.clone()? })
+}
+
 fn answer_kept(gate: &Gate, verb: &Name) -> bool {
     !gate.tables.verbs.get(verb).is_some_and(|e| e.decl.answer_not_kept)
 }
@@ -242,6 +249,11 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         }
         if row.idempotent_outside.is_none() {
             row.idempotent_outside = Some(declared_idempotent(gate, &row.verb));
+        }
+        // Card T12: who hears the outcome is frozen here, before any send.
+        // TRIAL[join-T12-freeze-at-bind]: the card's moment is the bind; `journal` is handed no table of verbs and `JournalFacts` is built in `call.rs`, which this builder does not hold; built: the first move of `work`, the commit before the first send.
+        if row.told.is_none() {
+            row.told = told_now(gate, &row.verb);
         }
         // The work, its first try claimed and "started", and the intent, in one commit (Run's
         // `enqueue_and_start`, g7-15); the commit door's look-up of the Grants is the GA-2 check.
@@ -626,11 +638,23 @@ pub(super) fn record(
     };
     row.state = IntentState::Closed;
     // Card T12: the outcome and the mark that owes it to the sending pack land in this ONE commit,
-    // when the verb names an entry that hears it. The record never waits for the pack.
-    // Every final outcome is owed: sent, failed, not confirmed (`core_pack_api::OutcomeTold`).
-    let hears = gate.verbs.get(&row.verb).is_some_and(|v| v.entry.decl.on_outcome.is_some());
-    if hears {
-        batch = batch.owe(crate::kinds::WORK_OUTCOME_OWED, row.key.bytes());
+    // when the verb named an entry that hears it. The record never waits for the pack. Every final
+    // outcome is owed: sent, failed, not confirmed (`core_pack_api::OutcomeTold`). The mark is work
+    // in Run (`run.outcome_owed`): one executor, behind the fence; its three ends are the tick's.
+    // An intent that never reached the first move (refused before any send) froze nothing: the
+    // table in force now says who hears it.
+    if row.told.is_none() {
+        row.told = told_now(gate, &row.verb);
+    }
+    if row.told.is_some() {
+        let owed = core_run::OwedOutcome {
+            request_key: &row.key.bytes(),
+            place: row.place,
+            named: BTreeSet::new(),
+            // TRIAL[join-T12-pack-grant]: Run's record of the owed work names no Grant: the entry is an act of the pack's own and `call` judges the pack's own Grant as it runs, so a Grant taken back refuses the telling there; the tick's recheck of open tries does not end an owed outcome.
+            started_under: core_run::StartedUnder { act: row.key.call.0, grant: None },
+        };
+        batch = batch.and(core_run::owe_outcome(&view, &here, owed, crate::tick::lease_ms(gate)?)?.1);
     }
     row.outcome = Some(outcome);
     batch = batch.and(put_intent(gate, &row)?);

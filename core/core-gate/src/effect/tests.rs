@@ -791,3 +791,48 @@ fn two_requests_of_one_act_carry_one_hold_settled_once_and_go_under_two_ids() {
     assert!(again.is_empty());
     assert_eq!(script.sends(), 2);
 }
+
+/// One act with one request, sent and recorded, whose intent names the pack and the entry that
+/// hear its outcome. The table of verbs of these tests is empty, so the test writes the two names
+/// the first move of `work` would freeze from a verb's `on_outcome`.
+fn sent_and_owed(g: &mut Gate, call: &str, at: u64) -> Vec<u8> {
+    journal_act(g, &header(call, MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), at);
+    let mut row = intent(g, key(call, 0));
+    row.told = Some(super::rows::ToldTo { pack: Name::new("mail"), entry: Name::new("mail.on_outcome") });
+    let row_key = key(call, 0).row_key();
+    let version = g.store.snapshot().get(&row_key).expect("the intent").version();
+    let frozen = Batch::new().expect(row_key, core_rows::store::Expected::Version(version)).put(super::rows::intent_draft(&row));
+    commit_rows(g, frozen, at + 1);
+    tick(g, at + 10);
+    key(call, 0).bytes()
+}
+
+/// Card T12: the commit that records an outcome owes it to the sending pack as work in Run
+/// (`run.outcome_owed`), by the pack and the entry the intent froze. With no delivery the mark has
+/// two more ends, each with a receipt that says which: the pack was removed (the tick finds it),
+/// and a holder let it go. After either nothing is owed and no try follows.
+#[test]
+fn t12_a_recorded_outcome_is_owed_as_work_in_run_and_ends_when_its_pack_is_removed_or_a_holder_lets_it_go() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let removed = sent_and_owed(&mut g, "act", 100);
+    let view = g.store.snapshot();
+    assert_eq!(core_run::outcomes_owed(&view), vec![(removed.clone(), core_run::owed_work(&removed))]);
+    let owed_in = view.get(&RowKey::new(core_run::TABLE_OUTCOME_OWED, removed.clone())).expect("the mark").stamp.basis;
+    assert_eq!(owed_in, view.get(&key("act", 0).row_key()).expect("the intent").stamp.basis, "the mark is owed by the commit that records the outcome");
+    assert!(view.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the Gate keeps no mark of its own beside Run's");
+    drop(view);
+    // No catalogue holds the pack: it was removed. The tick ends the mark and tells nobody.
+    let report = g.tick(times(2_000), crate::tick::TickBudget::default());
+    assert!(report.receipts.iter().any(|r| r.verb == crate::tick::OUTCOME_PACK_REMOVED), "{:?}", report.receipts.iter().map(|r| r.verb.clone()).collect::<Vec<_>>());
+    let cancelled = |g: &Gate, request: &[u8]| core_run::read_work(&g.store.snapshot(), core_run::owed_work(request)).and_then(|w| w.outcome().cloned());
+    assert!(core_run::outcomes_owed(&g.store.snapshot()).is_empty());
+    assert_eq!(cancelled(&g, &removed), Some(core_run::WorkOutcome::Cancelled));
+
+    let let_go = sent_and_owed(&mut g, "another act", 3_000);
+    assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1);
+    let done = crate::tick::end_owed_outcome(&mut g, &let_go, crate::tick::OUTCOME_LET_GO, times(4_000)).expect("the holder's word lands");
+    assert_eq!(done.receipt.verb, crate::tick::OUTCOME_LET_GO);
+    assert!(core_run::outcomes_owed(&g.store.snapshot()).is_empty());
+    assert_eq!(cancelled(&g, &let_go), Some(core_run::WorkOutcome::Cancelled));
+}

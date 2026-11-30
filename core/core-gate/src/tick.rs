@@ -42,6 +42,8 @@ mod upkeep;
 mod waits;
 
 pub(crate) use due::{CORE_JOBS, CoreJob};
+#[cfg_attr(not(test), allow(unused_imports, reason = "the door of a holder who lets an owed outcome go: no verb calls it yet (TRIAL[join-T12-let-go])"))]
+pub(crate) use markers::{OUTCOME_LET_GO, OUTCOME_PACK_REMOVED, end_owed_outcome};
 
 use crate::commit;
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
