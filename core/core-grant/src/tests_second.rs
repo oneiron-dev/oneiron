@@ -267,6 +267,7 @@ fn a_give_signed_by_our_host_is_refused_once_an_owner_key_exists() {
     assert_eq!(v.part.standing_of(&machine_b)[0].giver, Giver::Person(v.first));
 }
 
+/// GR19 (old-fix property of brief 11): our host's key confers no Owner power by itself.
 #[test]
 fn our_host_stands_for_nobody_when_the_first_person_is_no_owner() {
     // Before the first Grants, the first person is no Owner yet: our host's word stands for nobody.
@@ -599,6 +600,9 @@ mod tests_lowering;
 #[cfg(test)]
 #[path = "tests_refold.rs"]
 mod tests_refold;
+#[cfg(test)]
+#[path = "tests_old_fixes.rs"]
+mod tests_old_fixes;
 
 #[cfg(test)]
 #[path = "tests_rule.rs"]

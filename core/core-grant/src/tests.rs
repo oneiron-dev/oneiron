@@ -176,6 +176,7 @@ fn the_default_role_table_reads_and_keeps_what_each_never_inherits() {
     assert_eq!(RoleTable::read(&t.to_value()).unwrap(), t);
 }
 
+/// GR31 (old-fix property of brief 11): standing that cannot be verified has its own word, apart from standing that is lost.
 #[test]
 fn a_missing_or_unreadable_role_table_refuses_the_mint_and_never_allows_everything() {
     assert_eq!(RoleTable::read_in_force(None).unwrap_err().word, words::ROLE_TABLE_MISSING);
@@ -200,6 +201,7 @@ fn a_missing_or_unreadable_role_table_refuses_the_mint_and_never_allows_everythi
     assert!(v.judge("alice", &powers::WORK, &Reach::Vault, 50).is_yes());
 }
 
+/// GR17 (old-fix property of brief 11): an Owner is recognised by structure, without relying on any one power such as read.
 #[test]
 fn a_missing_power_is_a_missing_verb_and_an_owner_holds_every_power() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -218,6 +220,7 @@ fn a_missing_power_is_a_missing_verb_and_an_owner_holds_every_power() {
 
 // --- GR ------------------------------------------------------------------------------------------
 
+/// GR1 (old-fix property of brief 11): standing comes from the fold of signed acts; with no root, from the one machine's rows.
 #[test]
 fn gr_1_standing_is_what_the_fold_says_and_a_row_gives_nothing_by_itself() {
     let mut v = Vault::new(&["alice", "bob", "carol"]);
@@ -289,6 +292,7 @@ fn gr_3_a_take_back_is_never_undone_by_a_give_made_without_knowing_of_it() {
     assert!(v.judge("bob", &powers::INVITE, &Reach::Vault, 50).is_yes());
 }
 
+/// GR3, GR4 (old-fix properties of brief 11): a holder never widens its own standing; only a new authorised give widens.
 #[test]
 fn gr_4_nobody_widens_their_own_grant() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -314,6 +318,7 @@ fn gr_4_nobody_widens_their_own_grant() {
     assert_eq!((g.role.clone(), state), (Some(roles::DEPUTY), GrantState::Standing), "the wider Grant replaces the row and keeps its id");
 }
 
+/// GR17, GR18 (old-fix properties of brief 11): every proven live Owner counts, a co-Owner too, and the vault is never left without one.
 #[test]
 fn gr_5_the_last_owner_can_never_be_removed() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -332,6 +337,7 @@ fn gr_5_the_last_owner_can_never_be_removed() {
     assert_eq!(owners(&v.part, &v.people), vec![v.person("alice")]);
 }
 
+/// GR21 (old-fix property of brief 11): repeating a take-back writes nothing; the first take-back's act stays the receipt.
 #[test]
 fn gr_6_taking_back_twice_is_the_same_as_once() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -374,6 +380,7 @@ fn gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry() {
     assert_eq!(word_of(v.judge("carol", &powers::READ, &Reach::Vault, 0)), words::MISSING_POWER);
 }
 
+/// GR19 (old-fix property of brief 11): an operator acts in a customer's vault only under the support Grant an Owner there gave.
 #[test]
 fn gr_9_a_support_grant_is_an_owners_and_ends_at_its_deadline() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -532,6 +539,7 @@ fn a_persons_own_data_answers_only_to_that_person() {
     assert_eq!(word_of(j(&v, &alice)), words::OWN_DATA_NOT_THEIRS);
 }
 
+/// GR10 (old-fix property of brief 11): a guest Grant's reach is inside its pact's signed ceiling.
 #[test]
 fn a_guest_grant_lives_in_its_pact_and_never_widens_the_host_vault() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -558,6 +566,7 @@ fn a_guest_grant_lives_in_its_pact_and_never_widens_the_host_vault() {
     assert_eq!(judge_guest(pact, guest, GuestPower::Read, &room, &v.part).unwrap_err().word, words::PACT_NOT_STANDING);
 }
 
+/// GR8, GR26 (old-fix properties of brief 11): a Grant stands only while its holder stands; what is left of a person who is out is inert history and confers nothing.
 #[test]
 fn a_person_out_of_the_vault_holds_nothing() {
     let mut v = Vault::new(&["alice", "bob"]);
@@ -632,6 +641,7 @@ fn op_3_a_pass_is_admitted_on_one_machine_only() {
     assert_eq!(bind_pass(&view, pass.id, id("act 1"), id("machine b")).unwrap_err().word, words::PASS_WRONG_MACHINE);
 }
 
+/// GR13 (old-fix property of brief 11): a pass gives only what it binds, for its named holder and act, and is refused for any other.
 #[test]
 fn op_4_a_bound_pass_is_spent_only_by_its_act() {
     let (store, mut write, pass, stamp, _) = pass_store();
