@@ -593,6 +593,39 @@ fn vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today() {
     assert_eq!(p1.state(), RootState::Rooted);
 }
 
+/// Card T1 and b07-9: Vault's rule is a `FoldRule` on an act's parts, which carry the signer by key id; the root is
+/// kept by key id, and the rule gives the same part as the fold of the whole signed act.
+#[test]
+fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
+    use core_rows::act::FoldRule;
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (_, lp) = key(&mut ks);
+    let (m, _) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [13; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().clone());
+    let h = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
+    let not_root = signed(&ks, &m, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: kp }, 1, vec![h.id()]);
+    let acts = [f.clone(), h.clone()];
+    let ancestry = Ancestry::of(&[f.clone(), h.clone(), not_root.clone()]);
+    let handed = Handed { ancestry: &ancestry, kit_anchor: None };
+    let mut by_parts = VaultPart::made();
+    for a in &acts {
+        fold_frame(&mut by_parts, a).unwrap();
+        assert!(VaultRule.kinds().contains(&a.body.kind));
+        VaultRule.fold_act(&mut by_parts, &a.parts().unwrap(), &handed).unwrap();
+    }
+    assert_eq!(by_parts.root_key(), Some(part::RootKey { key: lp.id(), since: h.id() }));
+    assert_eq!(by_parts.root().map(|r| r.key), Some(lp), "the join still gives the Gate the root's public key");
+    let before = by_parts.clone();
+    let refused = VaultRule.fold_act(&mut by_parts, &not_root.parts().unwrap(), &handed).unwrap_err();
+    assert_eq!(refused.word, words::NOT_THE_ROOT);
+    assert_eq!(by_parts, before, "a refusal leaves the part as it was");
+    let (by_act, _) = fold(&acts, None);
+    assert_eq!(by_act.root_key(), by_parts.root_key());
+    assert_eq!(by_act.succession(), by_parts.succession());
+}
+
 #[test]
 fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never_by_our_host() {
     let mut ks = Keystore::in_memory();
