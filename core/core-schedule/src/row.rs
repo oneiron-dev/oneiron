@@ -147,7 +147,7 @@ pub struct Arming {
     /// The recording clock, read by the Gate inside the write.
     pub now: Moment,
     /// The place the Store keeps the row at, and, for a job declared at its subject, the place of what the job is
-    /// about (TRIAL[schedule-9]). Where the firing is judged is [`Arming::location_of`].
+    /// about. Where the firing is judged is [`Arming::location_of`].
     // TRIAL[seam-T5]: a stored row still names a world (`core_rows::store::Row::place`), so a job of the vault's level is kept at the Gate's place of the vault's own rows.
     pub place: Place,
     /// The copy that arms the row ([`ThisCopy::id`]).

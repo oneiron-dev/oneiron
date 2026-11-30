@@ -8,7 +8,7 @@ use crate::declaration::BackoffRules;
 use crate::declaration::JobDeclArming;
 use crate::declaration::JobDeclRules;
 use core_decls::schedule::{JobDecl, LapseAfter, Late, RunsOn, When};
-use crate::declaration::window_from_value;
+use crate::declaration::{armable, window_from_value};
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
 use crate::trigger::{NO_ZONE, Trigger};
 use crate::{InForce, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
@@ -152,7 +152,7 @@ pub fn arm_again_from_changed_key(
         if !cadence && !window {
             continue;
         }
-        let new_trigger = if cadence { Some(Trigger::from_value(value)?) } else { None };
+        let new_trigger = if cadence { Some(armable(Trigger::from_value(value)?)?) } else { None };
         let new_window = if window { Some(window_from_value(value)?) } else { None };
         for (bytes, stored) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
             let row_key = DueKey::parse(&bytes).ok_or_else(unreadable)?;

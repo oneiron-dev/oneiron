@@ -7,6 +7,17 @@ Where a stopwatch or counter of the engine will hang (built by none here): `due`
 tick); `next_wake` (index entries scanned per idle call); `rebase` (rows and index entries rewritten per restore);
 `first_due_rows` and `arm_jobs_in_force` (rows armed per install and per `open`).
 
+## Core wave, builder b15-schedule-2 (Tue 1 Dec 2026)
+
+Points, one per line (`id | kind | weight | one line`):
+
+- seam-civil | TYPE-GAP | medium | Resolved: the seam has `Trigger::Civil { hour, minute, zone, days }` (the last variant) and `Weekday` as data; `TriggerRules` handles it and the `WallTime` stand-in is gone. A wall time's arithmetic takes its zone's rules as a value, `ZoneOffsets` (offsets from UTC, each from its instant on), in place of the old look-up handle `ZoneRules`; `refusal` takes whether the zone is known. A cadence value may be a wall time (`{hour, minute, zone, days}`).
+- join-civil | CROSS-NOTION | medium | No zone's rules reach an arming or a move yet (`NO_ZONE`, one place): `arm` refuses a wall time as a zone not known. The Gate looks a zone up outside the core and hands its `ZoneOffsets` in; then a due row can hold a wall time.
+- join-T16 | CROSS-NOTION | light | The due row is stored by name (`Draft::in_form`; ids as one binary; optional and later fields with `serde(default, skip_serializing_if)`), read by `DueRow::from_row`. `Row::read::<DueRow>()`, still called in core-checkin, core-gate and core-run, reads the same row through an open-tuple reader on `DueRow` until those callers move; then `DueRowFields` is `DueRow` again.
+- schedule-11 | CONTRACT-GAP | medium | `JobDeclRules::check` refuses a job the core arms by itself (an interval or a cadence key) declared at its subject: the core arms it about nothing, so no subject and no subject's place exist to fire at. Stands until those callers can hand a real subject and its place.
+- schedule-6, schedule-9 | ORDER | light | Resolved. schedule-6: copying a Setting's lapse window into the row is the one reading in which both ARCH-0086 sentences hold. schedule-9: where a firing is judged is the row's `Location` (card T5); the place the Store keeps the row at is seam-T5.
+- The marks that stay (schedule-1 to -5, -7, -10) keep their lines under "Not built as designed"; each is a place where the design's table or text is silent or contradicts itself, not a stand-in for code that is missing.
+
 ## Core wave, builder b15-schedule-1 (Tue 1 Dec 2026)
 
 Points, one per line (`id | kind | weight | one line`):
@@ -15,8 +26,8 @@ Points, one per line (`id | kind | weight | one line`):
 - join-T5 | CROSS-NOTION | medium | `DueItem::place` is kept for Run and the Gate's tick, which read it today; they move to `DueItem::location` (TRIAL[join-T5]).
 - T17 | CONTRACT-GAP | heavy | `first_due_rows(jobs, in_force, arming, home_machine)`: values in, a part of the install's one batch out. Every job the core arms by itself gets its row and index entry, due at its first occurrence (at the install's moment for an interval with no first moment), armed by the core (no armer), each row expected absent. The row copies the declaration's `power` and `paid`, and `DueItem` carries them, so the Gate judges a firing under the pack's own Grant without reading the declaration. Property: `install::t17_a_packs_declared_jobs_are_due_at_the_first_tick_after_install_with_no_grant_by_hand`. The other half (the install commit calls it; the first tick runs the job) is the Gate's, tested by gate G1.
 - schedule-8 | TABLE-GAP | light | Resolved: `due` reads the due index as a range up to the moment handed in (`View::scan_range`), not the whole index.
-- seam-civil | TYPE-GAP | medium | The civil-time piece is copied (`civil.rs`: `CivilDate`, `Weekday`, `ZoneRules`, from `crates/oneiron-schedule-contract/src/civil.rs`), its one change the derive of an outside crate the workspace does not have. `core_decls::schedule::Trigger` has no wall-time shape, so `WallTime` stands in (TRIAL[seam-civil]) with the old trigger's civil arithmetic and its vectors in milliseconds; a due row cannot hold one until the seam adds `Trigger::Civil`. Zone rules are handed in; no clock and no zone table here.
-- seam-T16 | SILENT | light | The due row's body is still positional (`Draft::of`, `Row::read`: three writes, one read, all behind `DueRow::from_row` and `write`). Adding `location`, `power` and `paid` changed its form; no vault of this workspace holds a due row yet. A field added later wants the stored form (`Draft::in_form`) first, so `#[serde(default)]` can hold.
+- seam-civil (resolved by b15-schedule-2) | TYPE-GAP | medium | The civil-time piece is copied (`civil.rs`: `CivilDate`, `Weekday`, `ZoneRules`, from `crates/oneiron-schedule-contract/src/civil.rs`), its one change the derive of an outside crate the workspace does not have. `core_decls::schedule::Trigger` has no wall-time shape, so `WallTime` stands in (TRIAL[seam-civil]) with the old trigger's civil arithmetic and its vectors in milliseconds; a due row cannot hold one until the seam adds `Trigger::Civil`. Zone rules are handed in; no clock and no zone table here.
+- seam-T16 (resolved by b15-schedule-2, now join-T16) | SILENT | light | The due row's body is still positional (`Draft::of`, `Row::read`: three writes, one read, all behind `DueRow::from_row` and `write`). Adding `location`, `power` and `paid` changed its form; no vault of this workspace holds a due row yet. A field added later wants the stored form (`Draft::in_form`) first, so `#[serde(default)]` can hold.
 - gate-jb-8 | CROSS-NOTION | light | The ignored walk test `item_8_a_job_wanted_once_follows_the_home_machine` (a due row that stays started when a receipt travels) is the Gate's: receipt ids and their travel, not the Schedule's moves. Still ignored after this change.
 - SC1, SC5, SC8, SC11 | CROSS-NOTION | light | Properties of the formal pass held by the Gate's tick and Run (rotation among sources, bounded drains, a trigger satisfied by a queued Run, a paused host); the Schedule gives `due` in due order and one `work_key` per occurrence.
 
@@ -76,14 +87,14 @@ back), 1.14; ARCH-0086 1.1 to 1.4; LIFT-MAP section 8.
 - **schedule-5** The design does not say where a job armed again counts from. The engine makes a re-armed job due at once,
   which runs a late job twice when the tick comes before the changed key (see trial point 2). Built: a changed trigger is
   due at its first occurrence after the last run.
-- **schedule-6** ARCH-0086 has `Late::Lapse(Setting)`, and "the runner never reads settings". Both hold only if the window
+- **schedule-6** (resolved in the core wave: the only reading that keeps both sentences) ARCH-0086 has `Late::Lapse(Setting)`, and "the runner never reads settings". Both hold only if the window
   is copied into the row like the trigger, and its key's hook arms the job again. Built so.
-- **schedule-7** `core_setting::Value` has no trigger type. Built: a cadence value is `Map {every_ms, first_at_ms?}` or
-  `Map {at_ms}` (`Trigger::from_value`, `to_value`); a lapse window is `Int` milliseconds. The Setting builder must declare
+- **schedule-7** `core_setting::Value` has no trigger type. Built: a cadence value is `Map {every_ms, first_at_ms?}`,
+  `Map {at_ms}` or a wall time `Map {hour, minute, zone, days}` (`Trigger::from_value`, `to_value`); a lapse window is `Int` milliseconds. The Setting builder must declare
   cadence keys of this form.
 - **schedule-8** (resolved in the core wave) "A scan by time is a prefix scan": the index key starts with the due
   time, so its key order is due order; `due` now reads it with `View::scan_range` up to the moment handed in.
-- **schedule-9** The design gives a due row no place; the Store's form puts one on every row, and the firing needs one
+- **schedule-9** (resolved in the core wave by card T5's `Location` and seam-T5) The design gives a due row no place; the Store's form puts one on every row, and the firing needs one
   (trial point 3). Built: `Arming.place`, kept on re-arm, given back in each `DueItem`.
 - **schedule-10** Two tables retry a failed firing: Schedule's back-off (SC-9) and Run's "next try" (RN-5). Built: a
   retry by back-off keeps the occurrence, so `DueItem::work_key()` is the same and Run's enqueue returns the run that
@@ -141,8 +152,8 @@ join" would be where such a list goes; not built, since the design adds no excep
 
 ## Left to build
 
-- Wall-clock triggers (`Civil`: an hour and minute in a zone, on some days): `civil.rs` is copied and `WallTime` holds
-  the arithmetic; a due row holds one once `core_decls::schedule::Trigger` has the shape (seam-civil).
+- Wall-clock triggers in a due row: the seam has `Trigger::Civil` and `TriggerRules` its arithmetic over a zone's
+  rules handed in as a value; the Gate's look-up of a zone and its hand-over into the moves is join-civil.
 - The declarations of the verbs `vault.schedules.list/arm/disarm/run`: the form of a verb's declaration is Pack's.
 - Removing the rows about an erased subject, or armed by an erased person (the engine's `erase_schedule_subject`,
   `erase_schedule_actor`): seam 8 does not name due rows; nothing needs it yet.
@@ -152,7 +163,9 @@ join" would be where such a list goes; not built, since the design adds no excep
 ## Lifted
 
 - `trigger.rs`: `Trigger::first_due`, `next_due` (here `next_after`), the refusal of a zero interval, `retry_after`, from
-  `crates/oneiron-schedule-contract/src/trigger.rs`; seconds became milliseconds, `Civil` left out.
+  `crates/oneiron-schedule-contract/src/trigger.rs`; seconds became milliseconds; the `Civil` shape takes its
+  zone's rules as a value. `civil.rs`: `CivilDate` from `crates/oneiron-schedule-contract/src/civil.rs`, its look-up
+  handle `ZoneRules` replaced by the value `ZoneOffsets`.
 - `row.rs`: the fields of `ScheduleRow` and `due_at` from `crates/oneiron/src/schedule/arm.rs:33-104`; the two key layouts
   from `arm.rs:117-147`; `next_occurrence` and the back-off and interruption handling of `start_in_txn` and `finished`
   from `crates/oneiron/src/schedule/run.rs:518-700`, rewritten as moves that give batches.

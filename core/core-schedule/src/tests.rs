@@ -794,7 +794,12 @@ mod wall_time {
         let own_timer = JobDecl::new(Name::new("agent.timer"), When::PerArming);
         let refused = arm(&b.view(), &own_timer, None, Some(civil(9, Vec::new())), &none(), &arming(0)).unwrap_err();
         assert_eq!(refused.word, words::NEVER_FIRES);
-        b.apply(Ok(Batch::new()));
+        // A cadence key changed to a wall time is refused the same way, not left on its old trigger in silence.
+        let key = Name::new("core.digest.cadence");
+        let digest = JobDecl::new(Name::new("core.digest"), When::Setting(key.clone()));
+        b.apply(arm(&b.view(), &digest, None, None, &BTreeMap::from([(key.clone(), cadence(100))]), &arming(0)));
+        let changed = arm_again_from_changed_key(&b.view(), &table(vec![digest]), &key, &civil(9, Vec::new()).to_value(), m(1));
+        assert_eq!(changed.unwrap_err().word, words::NEVER_FIRES);
     }
 
     #[test]

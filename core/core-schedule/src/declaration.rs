@@ -73,19 +73,24 @@ impl JobDeclArming for JobDecl {
                 ));
             }
         };
-        match trigger.refusal(NO_ZONE.is_some()) {
-            Some(refusal) => Err(refusal),
-            None => Ok(trigger),
-        }
+        armable(trigger)
     }
 
-    /// TRIAL[schedule-6]: a window that is a Setting is copied into the row like the trigger, since firing reads no Setting.
+    /// A window that is a Setting is copied into the row like the trigger: firing reads no Setting (ARCH-0086 1.3, 1.4).
     fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal> {
         match &self.late {
             Late::Run => Ok(None),
             Late::Lapse(LapseAfter::Fixed { ms }) => Ok(Some(*ms)),
             Late::Lapse(LapseAfter::Setting(key)) => window_from_value(value_in_force(in_force, key)?).map(Some),
         }
+    }
+}
+
+/// The trigger, when an arming can keep it: one that can fire, with the zone's rules an arming has.
+pub(crate) fn armable(trigger: Trigger) -> Result<Trigger, Refusal> {
+    match trigger.refusal(NO_ZONE.is_some()) {
+        Some(refusal) => Err(refusal),
+        None => Ok(trigger),
     }
 }
 
