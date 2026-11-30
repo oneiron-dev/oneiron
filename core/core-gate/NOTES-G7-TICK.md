@@ -263,12 +263,12 @@ included); tests 707 lines (`tick/tests.rs`, 19 tests). Last `nice -n 10 cargo c
 
 ## The third round: the tick and the effects (Tue 1 Dec 2026)
 
-Three numbers at the end of the run: `cargo check -p core-gate` after a warm one-line edit 0.48 s | `cargo test -p core-gate` 11.48 s | 24,707 lines of Rust in the crate, tests in (the seconds were measured at 24,701).
+Three numbers at the end of the run: `cargo check -p core-gate` after a warm one-line edit 0.46 s | `cargo test -p core-gate` 14.26 s | 24,731 lines of Rust in the crate, tests in.
 
 What changed, by card:
 
 - Card T21: the call of a commit of the tick's own work (`tick::core_call`) is the work, its subject and the moment on the commit's stamp. It counts no commits of the Store, and it does not use a marker's token, which the Store makes from its commit number.
-- Card T24: the landing of a way back in is signed by the key of this machine's own profile (`settle::machine_act`), and only the machine the hold names lands it (`people_jobs::settles_here`).
+- Card T24: the tick settles a hold with People's `settle_hold` only on the machine the hold names (`people_jobs::way_back_landing`); the end, the enrolment and each removal are acts of their own, signed as one chain by the key of this machine's own profile (`settle::machine_acts`) and folded in one commit.
 - Card T12: the intent freezes the sending pack and the entry that hears its outcome (`effect::rows::ToldTo`); the outcome's commit owes it as work in Run (`core_run::owe_outcome`); the tick tells it behind a try of that work and the fence check (`markers::tell_outcome`), and ends it with a receipt when the pack was removed or a holder lets it go (`markers::end_owed_outcome`). `CompiledBody::settle` left the pack contract.
 - VA4: the tick asks the vault's end row before any step (`core_vault::end::serves`).
 - Run: a wait is woken by the commit number of its own row (`core_run::waking_by_commit`); a hold that is settled or given back takes its tries out of Run's index in the same commit (`core_run::settled_in`).
@@ -283,7 +283,7 @@ join-T12-let-go | CONTRACT-GAP | medium | The end "a holder let it go" is a move
 join-T12-pack-grant | CROSS-NOTION | medium | Run's record of the owed work names no Grant; the entry's own call judges the pack's Grant. A take-back therefore refuses the telling and does not end the owed work.
 join-T12-refused | SILENT | heavy | An entry that refuses ends its try failed, and Run gives the core no next try of it: the outcome stays owed until a person asks again, the pack is removed or a holder lets it go. No verb asks again yet.
 join-T12-held | SILENT | medium | An entry held for an ask leaves its try running; after its lease Run takes the work again and the entry is called again while the first act waits.
-join-T24-no-settler | CROSS-NOTION | medium | A hold that names no settling machine (the body of `people.start_way_back` still opens one so) is landed by any machine whose tick meets its end, as before the card.
+join-T24-cancel-early | ORDER | medium | The tick settles a hold at the due row of its end, where a held request to cancel gives the end "cancelled". Nothing settles it at the moment a request is folded on the settling machine, and a wait of nothing is not settled in the commit that opens the hold.
 va4-kept-time | ORDER | light | The check of the end row stops every step in a deleted vault. The job that ends a deleted vault's kept time does not exist yet; when it does, the check lets that one job through.
 t21-same-moment | TYPE-GAP | light | Two commits of one work about one subject at one moment share a call; their receipts differ by their number among the receipts of that call.
 form-intent | TYPE-GAP | medium | The intent's row is positional: its new last field makes an intent written before it unreadable. A positional form has no optional tail.
