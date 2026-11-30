@@ -204,7 +204,9 @@ impl StoreFiles for FolderFiles {
         fs::create_dir_all(self.path(under))
     }
     fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        self.writing()?.appending.remove(name);
+        // The guard is held to the end of each call that writes: the store cannot close under it.
+        let mut held = self.writing()?;
+        held.appending.remove(name);
         let mut f = File::create(self.path(name))?;
         f.write_all(bytes)?;
         f.sync_all()
@@ -216,7 +218,8 @@ impl StoreFiles for FolderFiles {
         self.with_appending(name, |f| f.sync_data())
     }
     fn cut(&self, name: &str, len: u64) -> io::Result<()> {
-        self.writing()?.appending.remove(name);
+        let mut held = self.writing()?;
+        held.appending.remove(name);
         let f = OpenOptions::new().write(true).open(self.path(name))?;
         f.set_len(len)?;
         f.sync_all()
@@ -231,7 +234,8 @@ impl StoreFiles for FolderFiles {
         Ok(())
     }
     fn remove(&self, name: &str) -> io::Result<()> {
-        self.writing()?.appending.remove(name);
+        let mut held = self.writing()?;
+        held.appending.remove(name);
         match fs::remove_file(self.path(name)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             other => other,
