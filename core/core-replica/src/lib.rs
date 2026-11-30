@@ -68,6 +68,8 @@ mod tests_second_pass;
 mod tests_third_pass;
 #[cfg(test)]
 mod receive_tests;
+#[cfg(test)]
+mod path_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
@@ -198,6 +200,7 @@ pub fn kinds() -> Vec<KindDecl> {
         local(KIND_ERASE_CARRY, TABLE_ERASE_CARRY, "the machine that carries an erase on keeps whom it still waits for"),
         local(KIND_SET_ASIDE, TABLE_SET_ASIDE, "each machine checks what arrives for itself; what it set aside waits for a person here"),
         local(KIND_CONFLICT, TABLE_CONFLICT, "a write that gave way is kept on the machine that made it, for its writer (RP-14)"),
+        // PORTED FROM crates/oneiron/src/sync/window_rows.rs and origin_positions.rs @ fc850abbb26 (no FIX notes): a copy's position with each peer is Replica's own state, a row that stays here, moved by `behind::exchanged` and `behind::move_copy`. The windows' rows and the positions of another vault fall away: no windows (ARCH-0093) and no door between vaults. carrier.rs and carrier_parts.rs (FIX 8880, 4748, 12442, 11111, 22217, 3374: memory before assembling a carrier, credentials only on a protected route) are the host driver's (RP18, RP29).
         local(KIND_PEER, TABLE_PEER, "how far this copy is behind a peer is this copy's own state"),
         // Third pass: a machine's word about what it follows travels, so every sender reads it.
         KindDecl::new(KIND_FOLLOWS, TABLE_FOLLOWS, Shape::Table),
