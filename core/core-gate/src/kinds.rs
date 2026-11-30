@@ -10,6 +10,9 @@ pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
 /// Held acts: the frozen input, what it will reach, its preview; keyed by `HeldId`.
 pub const TABLE_HELD: Name = Name::new("gate.held");
 pub const KIND_HELD: Name = Name::new("gate.held");
+/// Outer acts whose body waits on a held inner act; keyed by the inner act's `HeldId`.
+pub const TABLE_WAITING: Name = Name::new("gate.waiting");
+pub const KIND_WAITING: Name = Name::new("gate.waiting");
 /// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
 pub const TABLE_CALL: Name = Name::new("gate.call");
 pub const KIND_CALL: Name = Name::new("gate.call");
@@ -27,12 +30,17 @@ pub const WORK_INTENT_OPEN: Name = Name::new("gate.intent_open");
 /// The outcome of an effect outside is recorded and owed to the pack that sent it (card T12): the
 /// marker's key is the intent's key; `tick` tells the pack once and clears it.
 pub const WORK_OUTCOME_OWED: Name = Name::new("gate.outcome_owed");
+/// A held inner act is decided (applied or dropped) and an outer act waits on it: the marker's key
+/// is the inner act's held id; `tick` runs the outer act's body again and the act's commit clears it.
+pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 
 pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
+        KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)
+            .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
         KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),

@@ -49,6 +49,11 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         drain: settled_asks,
     },
     MarkerDrain {
+        work: crate::kinds::WORK_INNER_DECIDED,
+        what: "Gate: a held inner act is decided and an outer act waits on it; call::run_again runs the outer act's body again, cleared in that act's commit",
+        drain: inner_acts_decided,
+    },
+    MarkerDrain {
         work: core_memory::index::WORK_VECTOR,
         what: "Memory: a vector owed; index::vector_fill through the embedder port",
         drain: vectors,
@@ -268,6 +273,62 @@ fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
             Ok(true) => pass.drained(1),
             Ok(false) => {}
             Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// `gate.inner_decided`: each outer act whose held inner act is decided runs again, in the same pass
+/// that resumed or dropped the inner act (this family follows `checkin.settled`). The act's own commit
+/// clears the marker (applied, kept waiting on another inner act, or refused with a receipt); with no
+/// commit, a marker whose waiting act is gone is cleared alone and any other stays for the next tick.
+/// An outer act that is a due job's firing has its try parked on its own held id: it ends as the act ends.
+fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let work = crate::kinds::WORK_INNER_DECIDED;
+    for marker in gate.store.markers(&work) {
+        if !pass.take() {
+            return;
+        }
+        let Some(inner) = Id::from_stored(&marker.key).map(HeldId) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
+            continue;
+        };
+        let firing = crate::call::read_waiting(&gate.store.snapshot(), &inner).and_then(|(row, _)| match row.origin {
+            crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
+            _ => None,
+        });
+        let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
+        let how = match answer {
+            CallAnswer::Done { receipt, .. } => {
+                pass.receipt(receipt);
+                Some(core_run::EndHow::Done)
+            }
+            CallAnswer::Held { receipt, .. } => {
+                pass.receipt(receipt);
+                None
+            }
+            CallAnswer::Refused { refusal, receipt } => {
+                let cause = refusal.word.clone();
+                let gone = receipt.is_none() && cause == crate::words::HELD_ACT_GONE;
+                let ended = receipt.is_some();
+                if let Some(receipt) = receipt {
+                    pass.receipt(receipt);
+                }
+                pass.refuse(refusal);
+                if gone {
+                    match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
+                        Ok(done) => pass.landed(done),
+                        Err(r) => pass.refuse(r),
+                    }
+                }
+                if !ended {
+                    continue;
+                }
+                Some(core_run::EndHow::Failed { cause })
+            }
+        };
+        pass.drained(1);
+        if let (Some((work, held)), Some(how)) = (firing, how) {
+            super::due::end_held_firing(gate, pass, work, held, how, &super::due::asked_of(told));
         }
     }
 }

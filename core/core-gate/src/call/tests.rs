@@ -396,7 +396,7 @@ fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_write
     let judged = judge_flight(&gate, &read, &flight, true).expect("bob holds the power at the call");
     // Between the judgement and the write, the Owner takes the Grant back.
     done(gate.call(req("take back", Name::new("grant.take_back"), args_frame(&TakeBack { grant }), None), at(51)));
-    let out = run_body(&mut gate, &flight, &judged, t).expect("the body ran");
+    let Ran::Answered(out) = run_body(&mut gate, &flight, &judged, t).expect("the body ran") else { panic!("the body waits on no inner act") };
     let (refusal, receipt) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), t));
     assert_eq!(refusal.word, crate::words::POWER_ENDED);
     assert!(refusal.why.contains(core_grant::words::MISSING_POWER.as_str()), "Grant's word in the reason: {}", refusal.why);
@@ -537,7 +537,7 @@ fn ga_6_a_stale_batch_lands_nothing_and_its_refusals_receipt_does() {
         .unwrap_or_else(|a| panic!("admitted: {a:?}"));
     let read = gate.read_state(t);
     let judged = judge_flight(&gate, &read, &flight, true).expect("judged");
-    let out = run_body(&mut gate, &flight, &judged, t).expect("the body ran on the old state");
+    let Ran::Answered(out) = run_body(&mut gate, &flight, &judged, t).expect("the body ran on the old state") else { panic!("the body waits on no inner act") };
     // Another act lands the same row first.
     let (_, second) = done(gate.call(req("second", core_memory_put(), put_record_frame("second words", b"same"), None), at(31)));
     let (refusal, receipt) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), t));

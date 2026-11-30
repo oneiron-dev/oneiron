@@ -71,7 +71,7 @@ pub enum FrozenOrigin {
 }
 
 impl FrozenOrigin {
-    fn freeze(origin: &Origin) -> FrozenOrigin {
+    pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
         match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             Origin::Nested { outer, chain } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },

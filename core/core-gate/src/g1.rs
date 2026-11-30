@@ -524,11 +524,12 @@ fn inner_act_held_then_resumed(dir: &tempfile::TempDir) -> (Gate, Keystore, core
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
     never_asks(&mut gate, bob, core_checkin::classes::OUTBOUND_SEND, at(1_510));
 
-    let waiting = refused(outer_as(&mut gate, &device, &key, at(2_100)));
+    let CallAnswer::Held { receipt: outer, .. } = outer_as(&mut gate, &device, &key, at(2_100)) else { panic!("the outer act is kept waiting, not refused") };
     let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).collect();
-    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {waiting:?}");
+    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {held:?}");
     let inner = held[0].call;
-    assert!(waiting.why.contains(&judge::held_of(inner).0.to_string()), "the outer act names the held inner act: {}", waiting.why);
+    let (waiting, _) = crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).expect("the outer act is a row that waits on the held inner act");
+    assert_eq!((waiting.call, outer.end), (outer.call, ReceiptEnd::Held), "the row is the outer act, and its receipt says it is held");
     assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing is written while it waits");
 
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
@@ -569,11 +570,54 @@ fn g1_3_a_held_inner_call_is_the_same_act_when_its_caller_runs_again_after_the_a
 /// G1 case 3, the held call, the Gate's own half: the outer act is kept waiting on its inner act, and
 /// the tick that resumes the inner act runs the outer act's body again, with no second call of the host.
 #[test]
-#[ignore = "core-gate/src/call.rs:584 (TRIAL[seam-inner-call]): a body that answers waits_on ends refused gate.nested_act_held; the Gate must keep the outer act waiting on the held inner act and run its body again when that act is decided"]
 fn g1_3_a_held_inner_call_resumes_as_the_same_act() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (gate, _, _, inner) = inner_act_held_then_resumed(&dir);
     let outer = receipts(&gate).into_iter().filter(|r| r.verb == OUTER && r.end == crate::types::ReceiptEnd::Applied).count();
     assert_eq!(outer, 1, "the tick ran the outer act's body again and it is done");
     one_inner_act_applied_once(&gate, inner);
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the row that kept the outer act left with its commit");
+    assert!(gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "and so did the tick's mark");
+}
+
+/// The other end of the held call: the Owner denies the inner act. The tick drops it and runs the outer
+/// act's body again; the body is refused that same inner act with the word of the denial, the outer act
+/// ends refused, and nothing waits. No second inner act is started and nothing is written.
+#[test]
+fn g1_3_a_denied_inner_call_ends_the_outer_act_that_waited_on_it() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let vault = crate::open::vault_place();
+    let (second, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(second),
+        role: None,
+        powers: [OUTER, WRITE].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give second", "grant.give", &give, vault, at(1_500)));
+    never_asks(&mut gate, second, core_checkin::classes::OUTBOUND_SEND, at(1_510));
+    assert!(matches!(outer_as(&mut gate, &device, &key, at(2_100)), CallAnswer::Held { .. }), "the outer act waits");
+    let inner = receipts(&gate).into_iter().find(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).expect("the inner act is held").call;
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
+    let deny = AnswerArgs { ask: row.ask, reply: core_checkin::Reply::Deny, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "deny", "checkin.answer", &deny, vault, at(2_300)));
+    let _ = gate.tick(at(2_400), TickBudget::default());
+
+    let all = receipts(&gate);
+    let ends = |verb: &Name| all.iter().filter(|r| &r.verb == verb).map(|r| r.end).collect::<Vec<_>>();
+    let is = |ends: Vec<ReceiptEnd>, last: ReceiptEnd| ends.len() == 2 && ends.contains(&ReceiptEnd::Held) && ends.contains(&last);
+    assert!(is(ends(&WRITE), ReceiptEnd::Dropped), "one inner act, held and dropped; none started again: {:?}", ends(&WRITE));
+    assert!(is(ends(&OUTER), ReceiptEnd::Refused), "the outer act was run again by the tick and ended refused: {:?}", ends(&OUTER));
+    let dropped_with = all.iter().find(|r| r.verb == WRITE && r.end == ReceiptEnd::Dropped).and_then(|r| r.word.clone());
+    let refused_with = all.iter().find(|r| r.verb == OUTER && r.end == ReceiptEnd::Refused).and_then(|r| r.word.clone());
+    assert_eq!(refused_with, dropped_with, "the body was refused its inner act with the word that act was dropped with");
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "nothing waits");
+    assert!(gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "the tick's mark is cleared");
+    assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing was written");
 }
