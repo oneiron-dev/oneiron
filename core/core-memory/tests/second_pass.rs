@@ -457,6 +457,8 @@ fn an_archive_takes_the_entries_out_and_a_restore_owes_them_again() {
     assert!(v.store.markers(&index::WORK_INDEX_OWED).is_empty());
 }
 
+/// ME24: a completion is added to the erase's case and never written over another machine's: of two built on
+/// one moment the second is refused and made again on the case as it stands.
 #[test]
 fn memory_10_two_confirmations_built_on_one_moment_never_write_over_each_other() {
     let mut v = Vault::new();

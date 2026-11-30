@@ -2,6 +2,20 @@
 
 `cargo check -p core-memory` after a warm one-line edit: 0.48 s | `cargo test -p core-memory`: 3.45 s | 8,924 lines of Rust (5,186 of code, 3,738 of tests)
 
+## Old-fix properties
+
+The ids are those of brief 08's table (the old engine's fixes, as properties). A property with a test is named in that test's
+doc comment by its id; `tests/old_fix_properties.rs` holds the three that had no test of their own (ME19, ME27, ME30). The
+lines here are the properties, or the parts of one, that have no test in this crate, and why.
+
+- ME20 | fell away from Memory | Memory has no hold: a legal hold is a copy's state, and `core-replica` keeps it (`src/copies/`, its test names ME20). What Memory keeps of it: a scrub that could not finish is recorded with what it left (`erase_steps::sweep_step_scrubbed`, held by the test of card T11), and a row under an erase mark is refused by every way in (`life::admit_way_in`), a hold included.
+- ME21 | the mechanism no longer exists | The old engine kept a body or a version apart from its row and counted the references that pinned it. Here a body is in its one row (ME6) and a version is a row of its own with its own lineage; nothing is shared by reference, so no purge waits on a count of pins. What an erase removes is decided by lineage alone (`lineage::erase_statement`).
+- ME18 | part | "Distinguishes a storage failure": a failure of the Store is the Store's refusal and reaches the caller as it is; Memory records only what a scrub left and whether this machine swept. The other parts are held by the test of card T11.
+- ME24 | part | "Only the attesting machine, after signing": which machine speaks is proved by the Gate before the move is called, and the signature is the Gate's; Memory's move takes the machine as a value. The parts Memory holds (after the cleanup, added and never written over) have tests.
+- ME27 | part | Memory has no advisory size: no move refuses or cuts a text or a cohort at a length, so "internal pages" has nothing to page. Held by the long text indexed whole and by the cohort of arrived rows.
+- ME30 | part | The old queue in memory (`crates/oneiron/src/embed/space.rs`) is not brought: the queue is the Store's markers, one for each row, so "in order" is the order of the markers' keys and a blocked row is a marker that stays. Held by the two tests that name ME30.
+- ME12 | part | "Only deletes archived rows whose revision and archive mark still match the preview" has no test: Memory has no purge of archived rows by a preview. An archive is a mark that a restore lifts; a delete is its own move.
+
 ## Core wave, second run: the two seams, the old word score, the graph walk's rounds, the vector graph as a kernel
 
 One line per point: `id | kind | weight | one line`. Old code is named by its path in the old repository.

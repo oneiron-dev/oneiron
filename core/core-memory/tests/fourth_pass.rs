@@ -570,6 +570,10 @@ fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_a
 /// rows, their lineage and their index entries are gone, so no read on this machine gives a
 /// reached row, the Owner's included; what the commit leaves holds no content; and it ends in the
 /// rows of the two commits it replaces.
+/// ME14 and ME16: the mark, the purge of the asked row and the purge of what was derived from it are one
+/// commit. ME17: what that commit leaves holds no word of the erased content, and a row the erase does not
+/// reach is unchanged. ME18 and ME23: the report of the scrub names what it could not remove, apart from
+/// "taken" and from "erased here", and holds no content.
 #[test]
 fn t11_an_erase_is_taken_in_its_first_commit_and_no_read_gives_a_reached_row_after_it() {
     let filled = || {

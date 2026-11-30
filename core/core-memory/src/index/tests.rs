@@ -413,6 +413,8 @@ fn st_3_a_vector_made_for_an_older_version_is_not_written() {
     assert!(store.markers(&WORK_VECTOR).is_empty());
 }
 
+/// ME30 (with `me30_a_row_the_embedder_cannot_answer_keeps_its_marker_and_holds_up_no_other_row`): work the
+/// embedder cannot answer stays owed and nothing waits on it.
 #[test]
 fn with_no_embedder_answer_the_marker_stays_and_the_words_and_the_walk_still_answer() {
     let (store, mut w) = Store::open_in_memory();

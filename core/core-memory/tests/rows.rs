@@ -230,6 +230,8 @@ fn a_proposed_claim_is_not_built_on() {
     assert_eq!(body_of(&v, &k).approval, ApprovalState::Rejected);
 }
 
+/// ME14: the affected row is marked before any destructive work (the soft mark of the first commit, which
+/// purges nothing), and the permanent mark is written by the commit that purges.
 #[test]
 fn me_3_a_mark_is_written_before_anything_is_purged() {
     let mut v = Vault::new();
@@ -251,6 +253,7 @@ fn me_3_a_mark_is_written_before_anything_is_purged() {
     assert!(matches!(mark_of(&v.view(), &r), Some(Mark::Erased { stage: PresenceState::ErasedSweepOwed, .. })), "the permanent mark");
 }
 
+/// ME15: a late arrival and a write made again never bring back a deleted or an erased row.
 #[test]
 fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     let mut v = Vault::new();
@@ -268,6 +271,7 @@ fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {
     assert_eq!(admit_way_in(&v.view(), &e, WayIn::Arrival).unwrap_err().word, w::ROW_ERASED);
 }
 
+/// ME23: the sweep and the carry are owed by the commit that purges, not by an earlier one.
 #[test]
 fn me_5_the_sweep_job_commits_with_the_purge_not_before() {
     let mut v = Vault::new();
@@ -282,6 +286,9 @@ fn me_5_the_sweep_job_commits_with_the_purge_not_before() {
     assert_eq!(v.store.markers(&w::WORK_ERASE_SWEEP).len(), 1);
 }
 
+/// ME24: a machine adds its completion to the erase only after its own cleanup (a confirmation before the
+/// sweep is refused), each completion is added to the case and none replaces it, and the erase is complete
+/// in the vault only when every holder has added one.
 #[test]
 fn me_6_an_erase_is_complete_in_the_vault_only_when_every_holder_confirmed() {
     let mut v = Vault::new();
@@ -387,6 +394,8 @@ fn me_10_a_delete_applied_twice_changes_nothing() {
     assert!(delete(&v.view(), &human(21), &r, DeleteCause::Asked).unwrap().is_empty());
 }
 
+/// ME19 (with `me19_the_erase_walk_reaches_a_chain_of_any_depth_and_names_a_row_two_ways_lead_to_once`): the
+/// walk names every row the erase reaches, by every kind of link, and none it does not reach.
 #[test]
 fn me_11_the_statement_names_every_row_the_erase_reaches_here() {
     let mut v = Vault::new();
@@ -413,6 +422,8 @@ fn me_11_the_statement_names_every_row_the_erase_reaches_here() {
     assert!(read_entity(&v.view(), &f).is_some());
 }
 
+/// ME22: the owed purge is a marker on disk before the purge is tried, and a purge tried again after it
+/// landed changes nothing.
 #[test]
 fn me_12_an_owed_purge_is_recorded_in_the_first_commit() {
     let mut v = Vault::new();
@@ -426,6 +437,8 @@ fn me_12_an_owed_purge_is_recorded_in_the_first_commit() {
     assert!(purge(&v.view(), &human(23), &r).unwrap().is_empty(), "a purge that landed changes nothing when tried again");
 }
 
+/// ME16: what was derived from a row is sealed by the same commit that redacts the row or drops it by
+/// retention, and a row derived after it is born sealed.
 #[test]
 fn me_13_a_redaction_and_a_retention_drop_seal_what_was_derived() {
     let mut v = Vault::new();
