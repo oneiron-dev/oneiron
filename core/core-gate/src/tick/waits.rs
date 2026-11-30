@@ -173,7 +173,7 @@ fn grants_rechecked(gate: &mut Gate, pass: &mut Pass<'_>, open: &[TryRow]) -> Ve
     let mut revoked = Vec::new();
     for tr in open {
         let Some(grant) = tr.record().grant.map(GrantId) else { continue };
-        if !matches!(tr.state(), TryState::Claimed | TryState::Running | TryState::Parked) || grant_stands(&gate.folded.grant, &grant, now) {
+        if !matches!(tr.state(), TryState::Claimed | TryState::Running | TryState::Parked) || grant_stands(&gate.folded.grant, &grant) {
             continue;
         }
         let view = gate.store.snapshot();
@@ -222,21 +222,26 @@ fn held_act_of(view: &dyn core_rows::store::View, tr: &TryRow) -> Option<crate::
 /// its record names was taken back since (the tick's steps run the settled asks before this
 /// step's recheck, so a go and a take-back that land between two ticks meet here first). What
 /// `markers::settle_one` asks before it resumes a firing's held act.
-pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId, now: core_rows::scope::Moment) -> bool {
+pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId) -> bool {
     let view = gate.store.snapshot();
     let Some(tr) = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)) else {
         return false;
     };
     tr.closed_as() == Some(&core_run::ClosedAs::Revoked)
-        || tr.record().grant.is_some_and(|grant| !grant_stands(&gate.folded.grant, &GrantId(grant), now))
+        || tr.record().grant.is_some_and(|grant| !grant_stands(&gate.folded.grant, &GrantId(grant)))
 }
 
-/// False once the Grant ended. A Grant that still stands and one this machine's fold does not hold
-/// count as standing here.
-// TRIAL[join-grant-end-cause]: Grant's fold says only that a Grant ended, not whether it was taken back or ran out by time, so a Grant taken back before its end by time cannot be told from one that ran out once that end has passed; built: the strict reading, an ended Grant whose cause is not known ends the open work.
-fn grant_stands(part: &core_grant::GrantPart, grant: &GrantId, _now: core_rows::scope::Moment) -> bool {
-    let state = part.grant(grant).map(|(_, state)| state).or_else(|| part.own_data_grant(grant).map(|(_, state)| state));
-    state != Some(GrantState::Ended)
+/// False once the Grant was ended by anything but time: taken back, given up by its holder, or
+/// reached by the end of another Grant (Grant's `end_of` keeps the cause of each end, so a Grant
+/// taken back before its end by time still reads as taken back after that time has passed). A
+/// Grant that ran out by time is no take-back: the open work goes on (RN-16). A Grant that still
+/// stands and one this machine's fold does not hold count as standing here.
+fn grant_stands(part: &core_grant::GrantPart, grant: &GrantId) -> bool {
+    match part.end_of(grant) {
+        Some(ended) => ended.cause == core_grant::EndCause::RanOut,
+        // An own-data Grant keeps no cause of its end: ended, it ends the open work.
+        None => part.own_data_grant(grant).is_none_or(|(_, state)| state != GrantState::Ended),
+    }
 }
 
 /// RN-9 at the first tick after an `open`: every claimed or running try of this machine held by

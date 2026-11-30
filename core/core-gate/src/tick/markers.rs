@@ -383,7 +383,7 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
     // go on, whatever the ask's answer says (the resume itself judges the pack, not the armer).
     // Its held act is dropped; Check-in withdraws the go that was not bound (CK-12) and owes this
     // marker again, so the next tick finds the act gone and clears the marker alone.
-    if is_go(&ask) && firing.is_some_and(|work| super::waits::firing_revoked(gate, work, pass.now())) {
+    if is_go(&ask) && firing.is_some_and(|work| super::waits::firing_revoked(gate, work)) {
         let receipt = crate::call::drop_held_clearing(gate, held, core_run::words::GRANT_GONE, Vec::new(), pass.times)?;
         pass.receipt(receipt);
         return Ok(true);
