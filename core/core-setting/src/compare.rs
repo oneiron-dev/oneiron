@@ -8,15 +8,16 @@ use core_decls::setting::{CompareRule, KeyDecl, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// True when `value` is of the key's type and of the shape its rule compares.
+/// True when `value` is of the key's type and of the shape its rule compares. A list read as a set holds no entry
+/// twice; how many entries it holds is never a reason to refuse it (SG12).
 pub fn value_fits(decl: &KeyDecl, value: &Value) -> bool {
     if ValueType::of(value) != decl.value_type {
         return false;
     }
+    let is_set = |v: &Value| v.as_list().is_some_and(|l| l.iter().collect::<BTreeSet<_>>().len() == l.len());
     match decl.rule {
-        CompareRule::SubsetPerEntryIsStricter => {
-            value.as_map().is_some_and(|m| m.values().all(|entry| entry.as_list().is_some()))
-        }
+        CompareRule::SubsetIsStricter | CompareRule::SupersetIsStricter => is_set(value),
+        CompareRule::SubsetPerEntryIsStricter => value.as_map().is_some_and(|m| m.values().all(is_set)),
         _ => true,
     }
 }

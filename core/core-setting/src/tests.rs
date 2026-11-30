@@ -823,3 +823,51 @@ fn undo_send_is_one_core_key_off_by_default() {
     set_now(&store, &mut w, &keys, &KEY_UNDO_SEND_WINDOW_MS, SettingPlace::Vault, Value::Int(10_000));
     assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(10_000));
 }
+
+// --- the properties of the order (SG12, SG13, SG17) ------------------------------------------------
+
+mod order_properties {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    fn set_of(members: &BTreeSet<String>) -> Value {
+        Value::List(members.iter().map(|m| text(m)).collect())
+    }
+
+    proptest! {
+        /// SG12: a set of any length fits its key; the same set with one entry repeated does not.
+        #[test]
+        fn sg12_a_set_is_refused_for_a_repeated_entry_never_for_its_length(
+            members in prop::collection::btree_set("[a-z]{1,4}", 1..400),
+        ) {
+            let decl = KeyDecl::new(PATHS, list(&[]), list(&[]), CompareRule::SubsetIsStricter);
+            prop_assert!(value_fits(&decl, &set_of(&members)));
+            let mut repeated: Vec<Value> = members.iter().map(|m| text(m)).collect();
+            repeated.push(repeated[0].clone());
+            prop_assert!(!value_fits(&decl, &Value::List(repeated)));
+        }
+
+        /// SG13 and SG17: whatever the rows, their meet is no wider than any of them, and meeting the same row
+        /// again leaves the value as it was.
+        #[test]
+        fn sg13_sg17_a_meet_only_tightens_and_the_same_input_again_changes_nothing(
+            a in prop::collection::btree_set("[a-c]", 0..4),
+            b in prop::collection::btree_set("[a-c]", 0..4),
+            x in any::<i64>(),
+            y in any::<i64>(),
+        ) {
+            let cases = [
+                (CompareRule::SubsetIsStricter, set_of(&a), set_of(&b)),
+                (CompareRule::SupersetIsStricter, set_of(&a), set_of(&b)),
+                (CompareRule::SmallerIsStricter, Value::Int(x), Value::Int(y)),
+                (CompareRule::LargerIsStricter, Value::Int(x), Value::Int(y)),
+            ];
+            for (rule, a, b) in cases {
+                let m = meet(rule, &a, &b).expect("a rule with a meet");
+                prop_assert!(no_wider(rule, &m, &a) && no_wider(rule, &m, &b));
+                prop_assert_eq!(meet(rule, &m, &b), Some(m.clone()));
+            }
+        }
+    }
+}
