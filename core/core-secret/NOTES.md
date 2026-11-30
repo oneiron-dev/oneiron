@@ -1,7 +1,7 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (core wave, second run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **1.00 s**; lines of Rust **6,916**
+`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **1.02 s**; lines of Rust **7,092**
 (the test files 1,460 of them). Before this run: 5,548 lines (the test files 1,220). Before the core wave: 4,568.
 The second run's changes are the last two parts of this file.
 
@@ -518,7 +518,7 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 
 | property | held by |
 |---|---|
-| SC1 a write is scanned before it is kept; values only in custody | `a_write_is_never_refused_for_a_secret_the_value_is_lifted_and_a_handle_left` |
+| SC1 a write is scanned before it is kept; values only in custody | `a_write_is_never_refused_for_a_secret_the_value_is_lifted_and_a_handle_left`; `a_value_assigned_to_a_credentials_name_is_found_and_a_stand_in_is_not` |
 | SC2 inputs stay sealed or become handles | `t27_a_held_put_that_is_refused_leaves_no_row_and_no_key`; `a_put_and_a_rotation_take_a_deposit_resolved_before_the_body` |
 | SC3 the same value in every layout | `a_recovery_phrase_is_found_in_every_layout_and_prose_or_a_wrong_checksum_is_not`; `the_scan_finds_its_declared_patterns_and_leaves_prose_alone` |
 | SC4 masking changes only the value's spans | `se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore` |
