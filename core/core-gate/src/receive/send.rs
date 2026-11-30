@@ -3,13 +3,12 @@
 //! the machine that sends, from the peer's wants.
 
 use super::handed::peer_wants;
-use crate::kinds::TABLE_RECEIPT;
-use crate::types::{Receipt, ReceiptEnd, Times};
+use crate::types::Times;
 use crate::Gate;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
 use core_replica::behind::{StoredBehind, peer_copy};
-use core_replica::{CarriedRow, Unit};
+use core_replica::Unit;
 use core_vault::{ActId, Ancestry, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,7 +52,8 @@ pub(crate) fn is_view_of_the_fold(unit: &Unit) -> bool {
 
 /// The signed acts first, parents before children (the fold's own order, so a peer that takes
 /// all of them holds none aside), then the catalogue rows, then the rest in key order. A receipt
-/// of an arrival is not sent (see [`is_receipt_of_an_arrival`]).
+/// of an arrival is not among them: its kind, `gate.receipt_of_arrival`, is declared to stay on one
+/// machine (card T21), and Replica sends no row of such a kind.
 pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
     let mut acts: Vec<SignedAct> = Vec::new();
     let mut catalogue = Vec::new();
@@ -62,7 +62,6 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
         match unit {
             Unit::Act(a) => acts.push(a),
             Unit::Catalogue(_) => catalogue.push(unit),
-            Unit::Row(ref c) if is_receipt_of_an_arrival(c) => {}
             _ => rest.push(unit),
         }
     }
@@ -74,12 +73,4 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
     out.extend(catalogue);
     out.extend(rest);
     out
-}
-
-/// A receipt whose end is `Received`: this machine's record that it took something in. It stays
-/// here; sent, it would arrive, be taken in with a receipt of its own, and that receipt would be
-/// sent back: two machines would write receipts for each other's receipts for ever.
-// TRIAL[gate-g7r-13]: receipts travel (`kinds.rs`), and the receipt of a receive is itself a receipt; the loop is cut by not sending receipts of arrivals. A kind of its own that stays on one machine would say it in the declaration.
-pub(super) fn is_receipt_of_an_arrival(c: &CarriedRow) -> bool {
-    c.key.table == TABLE_RECEIPT && c.row.read::<Receipt>().is_some_and(|r| r.end == ReceiptEnd::Received)
 }

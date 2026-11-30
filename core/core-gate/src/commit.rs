@@ -29,7 +29,8 @@
 //! - [`find_call`], [`same_request`], [`request_digest`], [`KeptCall`]: the key of a call (GA-3).
 //! - [`hook_rows`]`(view, tables, batch, now)`: what a changed key's hook owes. The commit joins it
 //!   itself for every change it applies; a maker calls it only to see it, never joins it again.
-//! - [`read_receipt`], [`receipt_key`]: a receipt as stored.
+//! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as stored; a receipt of an arrival is a row of
+//!   the local kind `gate.receipt_of_arrival` (card T21).
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
 //!   writes, through the one handle.
 //! - [`Writer::new`], [`Writer::last_proof`] (`pub`): the proof of the last commit (Secret's
@@ -51,7 +52,7 @@ pub(crate) use call_key::{find_call, request_digest, same_request};
 pub(crate) use check::check_batch;
 pub(crate) use check::check_side_rows_over;
 pub(crate) use hook::hook_rows;
-pub use receipt::{read_receipt, receipt_key};
+pub use receipt::{every_receipt, read_receipt, receipt_key};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
