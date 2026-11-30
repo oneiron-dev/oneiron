@@ -21,8 +21,9 @@ use core_scope::contact::{ContactScope, Giver};
 use core_scope::log::History;
 use core_scope::roles::RoomRoles;
 use core_scope::room::{RoomRoster, RoomState};
-use core_scope::thread::PrivateThread;
-use core_scope::{Actor, ActorKind, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
+use core_scope::thread::{PrivateThread, ThreadState};
+use core_scope::{Actor, ActorKind, ParentChain, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
+use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,7 @@ const F_ROOM_MEMBER: Name = Name::new("scope.room_member");
 const F_THREAD_ADD: Name = Name::new("scope.thread_add");
 const F_THREAD_MEMBER: Name = Name::new("scope.thread_member");
 const F_ROSTER: Name = Name::new("scope.roster");
+const F_THREAD_SEEN: Name = Name::new("scope.thread_seen");
 const F_CONTACT_SIGHTS: Name = Name::new("scope.contact_sights");
 const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 
@@ -128,10 +130,10 @@ fn start_thread_decl() -> VerbDecl {
     VerbDecl { output: F_THREAD_ID, ..roster_move(START_THREAD, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::Unstated) }
 }
 fn add_to_thread_decl() -> VerbDecl {
-    roster_move(ADD_TO_THREAD, F_THREAD_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_THREAD })
+    VerbDecl { output: F_THREAD_SEEN, ..roster_move(ADD_TO_THREAD, F_THREAD_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_THREAD }) }
 }
 fn remove_from_thread_decl() -> VerbDecl {
-    roster_move(REMOVE_FROM_THREAD, F_THREAD_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_THREAD })
+    VerbDecl { output: F_THREAD_SEEN, ..roster_move(REMOVE_FROM_THREAD, F_THREAD_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_THREAD }) }
 }
 fn leave_thread_decl() -> VerbDecl {
     roster_move(LEAVE_THREAD, F_THREAD_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_THREAD })
@@ -194,6 +196,15 @@ pub struct ThreadMember {
     pub who: Id,
 }
 
+/// What the mover of a private thread's people is answered. Someone in the thread reads who is in it. The vault's Owner
+/// or an Admin who moved it from outside is answered the five facts they may see of it (design chapter 6, "The releases:
+/// a closed list"; `core_scope::thread::ThreadFacts`), never who is in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThreadSeen {
+    Roster(Roster),
+    FromOutside { thread: Id, starter: Id, started: Moment, changed: Moment, members: u64 },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactSights {
     pub contact: Id,
@@ -241,9 +252,19 @@ fn write_room(found: Option<&Row>, roster: &RoomRoster) -> CoreAnswer {
     answer(&roster.roster(), batch)
 }
 
-fn write_thread(found: Option<&Row>, roster: &PrivateThread) -> CoreAnswer {
-    let batch = put_row(found, thread_key(roster.thread()), &TABLE_THREAD, *roster.place(), roster.to_bytes());
-    answer(&roster.roster(), batch)
+fn thread_batch(found: Option<&Row>, roster: &PrivateThread) -> Batch {
+    put_row(found, thread_key(roster.thread()), &TABLE_THREAD, *roster.place(), roster.to_bytes())
+}
+
+/// The answer of a move of a thread's people, by what the mover may see of the thread after it.
+fn write_thread(found: &Row, changed: &PrivateThread, mover: &Actor, standing: VaultStanding) -> Result<CoreAnswer, Refusal> {
+    let seen = if changed.state_of(&mover.who) == ThreadState::In {
+        ThreadSeen::Roster(changed.roster())
+    } else {
+        let f = changed.facts(standing).ok_or_else(|| Refusal::new(core_scope::words::NOT_A_MEMBER, "the mover is not in the thread and is no Owner or Admin of the vault"))?;
+        ThreadSeen::FromOutside { thread: f.thread, starter: f.starter, started: f.started, changed: f.changed, members: f.members as u64 }
+    };
+    Ok(answer(&seen, thread_batch(Some(found), changed)))
 }
 
 /// The proved person as Scope's `Actor`: who, and whether a human or an agent (People's answer).
@@ -256,19 +277,39 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     Ok(Actor { who: person.0, kind })
 }
 
-/// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
-/// the Owner or an Admin may add or remove people"): an Owner by Grant's answer; an Admin by a standing Grant of the Admin
-/// role over the whole vault that has not run out; else neither.
-fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
-    let admin = |g: &&core_grant::Grant| {
-        g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault && g.kind.ends().is_none_or(|ends| facts.times.authority < ends)
-    };
+/// Whether the proved mover is an Owner of the vault (Grant's answer): the implicit owner of every room.
+fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
     match cx.actor.as_person() {
-        Some(p) if core_grant::is_owner(p, grant, people) => VaultStanding::Owner,
-        Some(_) if grant.standing_of(&cx.actor).iter().any(admin) => VaultStanding::Admin,
+        Some(p) if core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people) => VaultStanding::Owner,
         _ => VaultStanding::Other,
     }
+}
+
+/// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
+/// the Owner or an Admin may add or remove people"): an Owner by Grant's answer; an Admin when Grant's judgement on use
+/// says a Grant of the Admin role over the whole vault gives the mover one of that role's powers now. So a Grant that ran
+/// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
+// TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
+fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
+    if owner_standing(cx, facts) == VaultStanding::Owner {
+        return VaultStanding::Owner;
+    }
+    let (grant, people, table) = (&facts.folded.grant, &facts.folded.people, facts.folded.role_table());
+    let of_the_admin_role = |id: core_grant::GrantId| {
+        grant.grant(&id).is_some_and(|(g, _)| g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault)
+    };
+    let given_now = |power: &Name| {
+        core_grant::judge_with(&cx.actor, power, &core_grant::Reach::Vault, grant, table, people, &ParentChain::default(), facts.times.authority)
+            .into_result()
+            .is_ok_and(|yes| yes.under.iter().any(|u| matches!(u.basis, core_grant::Basis::Grant(id) if of_the_admin_role(id))))
+    };
+    let admin = table.ok().and_then(|t| t.powers_of(&core_decls::grant::roles::ADMIN)).is_some_and(|powers| powers.iter().any(given_now));
+    if admin { VaultStanding::Admin } else { VaultStanding::Other }
+}
+
+/// The standing a move of a thread's people is judged by: asked of Grant only for a mover who is not in the thread.
+fn thread_standing(cx: &ActContext, facts: &CoreFacts<'_>, roster: &PrivateThread, mover: &Actor) -> VaultStanding {
+    if roster.state_of(&mover.who) == ThreadState::In { VaultStanding::Other } else { vault_standing(cx, facts) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -293,21 +334,21 @@ fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.add(&actor(cx, facts)?, a.who, a.history, a.role, cx.at)?;
+    let changed = roster.add_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?;
     Ok(write_room(Some(&row), &changed.roster))
 }
 
 fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.set_role(&actor(cx, facts)?, a.who, a.role, cx.at)?;
+    let changed = roster.set_role_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.role, cx.at)?;
     Ok(write_room(Some(&row), &changed.roster))
 }
 
 fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.remove(&actor(cx, facts)?, a.who, cx.at)?;
+    let changed = roster.remove_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, cx.at)?;
     Ok(write_room(Some(&row), &changed.roster))
 }
 
@@ -339,22 +380,26 @@ fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
 fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
-    let changed = roster.add_by(&actor(cx, facts)?, vault_standing(cx, facts), a.who, a.history, cx.at)?;
-    Ok(write_thread(Some(&row), &changed.roster))
+    let mover = actor(cx, facts)?;
+    let standing = thread_standing(cx, facts, &roster, &mover);
+    let changed = roster.add_by(&mover, standing, a.who, a.history, cx.at)?;
+    write_thread(&row, &changed.roster, &mover, standing)
 }
 
 fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
-    let changed = roster.remove_by(&actor(cx, facts)?, vault_standing(cx, facts), a.who, cx.at)?;
-    Ok(write_thread(Some(&row), &changed.roster))
+    let mover = actor(cx, facts)?;
+    let standing = thread_standing(cx, facts, &roster, &mover);
+    let changed = roster.remove_by(&mover, standing, a.who, cx.at)?;
+    write_thread(&row, &changed.roster, &mover, standing)
 }
 
 fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let thread: Id = args(&leave_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, thread)?;
     let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
-    Ok(write_thread(Some(&row), &changed.roster))
+    Ok(answer(&changed.roster.roster(), thread_batch(Some(&row), &changed.roster)))
 }
 
 /// The owner gives a contact its scope; whether the giver is an Owner is Grant's answer.
@@ -375,7 +420,14 @@ mod tests {
     use super::*;
     use core_people::PersonKind;
     use core_rows::scope::{Axis, Place, Window};
-    use core_scope::{Roster, ScopeValueRules};
+    use core_scope::ScopeValueRules;
+
+    fn roster_of(answer: &CoreAnswer) -> Roster {
+        match output(answer) {
+            ThreadSeen::Roster(roster) => roster,
+            outside => panic!("a mover in the thread is answered its roster, not {outside:?}"),
+        }
+    }
 
     fn room_place() -> Place {
         Place { relationship: Axis::One(id("kitchen talk")), ..world() }
@@ -443,16 +495,19 @@ mod tests {
         let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place() };
         assert_eq!(b.call(&START_THREAD, bob, thread_place, &room).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
         let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
-        let roster: Roster = output(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
+        let roster = roster_of(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
         assert!(roster.member(&bob.id).is_some());
         // Anyone in the thread adds people, the starter or not; someone outside it with no standing in the vault does not.
         let by_an_outsider = ThreadAdd { thread, who: cat.id, history: History::FromNow };
         assert_eq!(b.call(&ADD_TO_THREAD, cat, thread_place, &by_an_outsider).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
         let by_a_member = ThreadAdd { thread, who: cat.id, history: History::Full };
-        let roster: Roster = output(&b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member).unwrap());
-        assert!(roster.member(&cat.id).is_some(), "bob is in the thread and is not its starter");
+        let roster = roster_of(&b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member).unwrap());
+        assert!(roster.member(&cat.id).is_some(), "the member is not the starter");
         b.call(&LEAVE_THREAD, bob, thread_place, &thread).unwrap();
-        let roster: Roster = output(&b.call(&REMOVE_FROM_THREAD, ana, thread_place, &ThreadMember { thread, who: cat.id }).unwrap());
+        // Someone who left is outside again: they change the thread's people no more.
+        let after_leaving = b.call(&REMOVE_FROM_THREAD, bob, thread_place, &ThreadMember { thread, who: cat.id });
+        assert_eq!(after_leaving.unwrap_err().word, core_scope::words::NOT_A_MEMBER);
+        let roster = roster_of(&b.call(&REMOVE_FROM_THREAD, ana, thread_place, &ThreadMember { thread, who: cat.id }).unwrap());
         assert_eq!(roster.members.iter().map(|m| m.who).collect::<Vec<_>>(), vec![ana.id]);
         let stored = PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
         assert_eq!(stored.roster(), roster);

@@ -16,7 +16,8 @@
 //! 4. start A only: the owner key's enrolment, bound in the same write, and the first recovery
 //!    root (People's list, second part);
 //! 5. this machine's profile (`core_machine::pairing::first_machine_draft`);
-//! 6. Setting's batch act for the rows that travel (`core_setting::rooting_payload`), with this
+//! 6. Setting's moves of the marks held as rows (`core_setting::rooting_mark_moves`), then its batch act for the rows that
+//!    travel (`core_setting::rooting_payload`), with this
 //!    machine's residence level: a full copy (it is the home, and the only copy);
 //!
 //! then, in the same commit, the views the fold step gives for them, an Owner's seal of every
@@ -154,6 +155,9 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     drafts.push((grant_kinds::FIRST_GRANTS, grants));
     drafts.extend(people_after.into_iter().map(|d| (d.kind, d.payload)));
     drafts.push((profile.kind, profile.payload));
+    // The marks this vault holds as rows, each as the Owner's signed move, before the batch of values: the batch's writes
+    // of a risky key are then judged against the mark they were made under, and the rooting changes no mark.
+    drafts.extend(core_setting::rooting_mark_moves(view, &read.tables.keys).into_iter().map(|m| (core_setting::ACT_MOVE_MARK, m.encode())));
     // The batch act is never empty now (the residence is in it): TRIAL[gate-g6-15] no longer bites.
     drafts.push((core_setting::ACT_BATCH, settings.encode()));
 

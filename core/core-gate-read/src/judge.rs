@@ -49,7 +49,7 @@ use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_scope::audience::{AudienceBound, Shown, judge_audience};
 use core_scope::contact::{ContactScope, contact_scope_value};
-use core_scope::reader::{Proved as ProvedReader, reader_scope};
+use core_scope::reader::{Proved as ProvedReader, Sources, reader_scope};
 use core_scope::room::RoomRoster;
 use core_scope::route::Route;
 use core_scope::thread::PrivateThread;
@@ -85,11 +85,13 @@ pub mod words {
     /// Not in [`words`] below: the list of the bodies of part B declares it, where it stood before
     /// the decode moved down here, so the order of the core's words is the same.
     pub const INPUT_UNREADABLE: Name = Name::new("gate.verb_input_unreadable");
+    /// A row the view served, or a source of its words, could not be found: the answer is bound for nobody.
+    pub const SOURCE_UNPROVED: Name = Name::new("gate.source_unproved");
 
     pub fn words() -> Vec<Name> {
         vec![
             MACHINE_NOT_STANDING, PACK_NOT_INSTALLED, NOT_PROVED_HERE, NESTED_WITHOUT_CHAIN, NO_LINE_OF_PLACE, LINE_UNKNOWN,
-            AMOUNT_UNREADABLE, READ_STATE_OLDER,
+            AMOUNT_UNREADABLE, READ_STATE_OLDER, SOURCE_UNPROVED,
         ]
     }
 }
@@ -571,6 +573,15 @@ impl Audience {
         let values: Vec<ScopeValue> = self.readers.iter().map(|r| r.value_over(&worlds)).collect();
         judge_audience(shown, &self.destination, &self.contacts, &values, at).map_err(Refusal::from)
     }
+
+    /// [`Self::bind`] over what the view proved of its sources (`NarrowedView::sources`). An answer with an unproved
+    /// source is bound for nobody, before any band or place is compared: the Owner's scope does not admit it either.
+    pub fn bind_sources(&self, sources: &Sources, at: Moment) -> Result<AudienceBound, Refusal> {
+        match sources {
+            Sources::Proved(shown) => self.bind(shown, at),
+            Sources::Unproved => Err(Refusal::new(words::SOURCE_UNPROVED, "a row that was served, or a source of its words, cannot be found; it is shown to nobody")),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -606,10 +617,20 @@ pub fn held_of(call: CallId) -> HeldId {
 }
 
 // TRIAL[gate-g3-14]: Pack's `Undo` and Check-in's `Undo` are two types of one notion; mapped here: undone by a verb is undoable, undone within a window is one-way once that window closes.
-fn undo_of(undo: &core_pack_api::Undo) -> core_checkin::Undo {
+/// The window of an undo within a window is READ: the value in force of the Setting the verb names (the undo-send
+/// window, `core_setting::KEY_UNDO_SEND_WINDOW_MS`), for the person the act is for. While it holds a time the act is
+/// one-way only once that window closes; off (0), or a value that cannot be read as a time, there is no window and the
+/// act is one-way from the start.
+fn undo_of(read: &ReadState, person: Option<PersonId>, undo: &core_pack_api::Undo) -> core_checkin::Undo {
     match undo {
         core_pack_api::Undo::ByVerb { .. } => core_checkin::Undo::Undoable,
-        core_pack_api::Undo::ByVerbWithin { .. } => core_checkin::Undo::OneWayOnceSent,
+        core_pack_api::Undo::ByVerbWithin { window, .. } => {
+            let at = core_setting::ReadAt { person: person.map(|p| p.0), ..core_setting::ReadAt::vault() };
+            match core_setting::value_in_force(&read.snapshot, &read.tables.keys, window, &at).map(|f| f.value) {
+                Ok(Value::Int(ms)) if ms > 0 => core_checkin::Undo::OneWayOnceSent,
+                _ => core_checkin::Undo::OneWay,
+            }
+        }
         core_pack_api::Undo::OneWay => core_checkin::Undo::OneWay,
         core_pack_api::Undo::Unstated => core_checkin::Undo::Unstated,
     }
@@ -643,7 +664,7 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
     };
     let (class, undo, reads_only) = match &verb.access {
         Access::Read => (verb.name.clone(), core_checkin::Undo::Undoable, true),
-        Access::Write { class, undo } => (class.clone(), undo_of(undo), false),
+        Access::Write { class, undo } => (class.clone(), undo_of(read, person, undo), false),
     };
     let held = held_of(call);
     let act = Act {
@@ -1045,7 +1066,9 @@ mod tests {
         ];
         let write = VerbDecl::write(n("notes.write"), n("notes.text"), n("notes.done"), classes::REVERSIBLE_WORK, Undo::ByVerb { verb: n("notes.write") }, &[n("notes.keep")]);
         let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]);
-        d.verbs = vec![list, show, write, send];
+        let within = Undo::ByVerbWithin { verb: n("notes.write"), window: core_setting::KEY_UNDO_SEND_WINDOW_MS };
+        let post = VerbDecl::write(n("notes.post"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, within, &[n("notes.deliver")]);
+        d.verbs = vec![list, show, write, send, post];
         d
     }
     /// Another pack, whose plain table the notes pack's body may not read.
@@ -1065,6 +1088,7 @@ mod tests {
         );
         d.keys.extend(core_checkin::setting_keys());
         d.keys.push(core_line::cap_key());
+        d.keys.push(core_setting::undo_send_window_key());
         d
     }
 
@@ -1150,6 +1174,12 @@ mod tests {
     }
 
     fn vault() -> Vault {
+        vault_made(None, false)
+    }
+
+    /// The test vault; `window_ms` is the undo-send window set at the vault, if any; with `source_not_held` the memo of
+    /// world b was written from a record this copy does not hold.
+    fn vault_made(window_ms: Option<i64>, source_not_held: bool) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
@@ -1158,16 +1188,21 @@ mod tests {
             write.apply(Change::from_batch(b, &stamp)).expect("the test batch applies");
         };
         apply(core_setting::first_commit(&tables.keys));
+        if let Some(ms) = window_ms {
+            let key = core_setting::KEY_UNDO_SEND_WINDOW_MS;
+            apply(core_setting::set(&store.snapshot(), &tables.keys, &key, core_setting::SettingPlace::Vault, Value::Int(ms)).expect("the window is set"));
+        }
         let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
         let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
-        let mut memo_at = |place: Place, origin: &[u8]| {
-            let new = NewRecord { place, text: "a memo".into(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from: vec![], origin: origin.to_vec() };
+        let mut memo_at = |place: Place, origin: &[u8], written_from: Vec<RowKey>| {
+            let new = NewRecord { place, text: "a memo".into(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from, origin: origin.to_vec() };
             let (rid, batch) = core_memory::put_record(&store.snapshot(), &memo, &cx, new).expect("the memo is put");
             apply(batch);
             RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0)
         };
-        let memo_a = memo_at(world("a"), b"memo a");
-        let memo_b = memo_at(world("b"), b"memo b");
+        let memo_a = memo_at(world("a"), b"memo a", Vec::new());
+        let not_held = RowKey::by_id(core_rows::memory::TABLE_RECORD, id("a record this copy does not hold"));
+        let memo_b = memo_at(world("b"), b"memo b", if source_not_held { vec![not_held] } else { Vec::new() });
         let note = RowKey::new(n("notes.note"), b"n1".to_vec());
         let message = RowKey::new(n("mail.message"), b"m1".to_vec());
         apply(Batch::new().put(Draft::of(note.clone(), n("notes.note"), world("a"), &"a note".to_string())));
@@ -1278,6 +1313,19 @@ mod tests {
         }
     }
 
+    /// The undo-send window is read (design `PQ6`): a send that is undone within the window is one-way from the start
+    /// while the window is off, and one-way only once the window closes while the vault's Setting holds a time.
+    #[test]
+    fn a_send_undone_within_the_window_reads_the_undo_send_window_in_force() {
+        let p = People::new(&["ann"], &[]);
+        for (window_ms, undo) in [(None, core_checkin::Undo::OneWay), (Some(10_000), core_checkin::Undo::OneWayOnceSent)] {
+            let read = read_state(&vault_made(window_ms, false), &p, MachinePart::default(), true);
+            let req = request(&p, "ann", "notes.post", ActInput::default());
+            let j = judged(&read, &req).expect("the Owner is judged");
+            assert_eq!(wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power).act.undo, undo, "with the window {window_ms:?}");
+        }
+    }
+
     #[test]
     fn r4_a_row_the_caller_may_not_see_is_neither_scanned_nor_counted_nor_served() {
         let v = vault();
@@ -1370,6 +1418,27 @@ mod tests {
         assert_eq!(bound.readers, vec![carol.id]);
         let wider = Shown { row: id("memo a"), place: world("a"), written: Moment(10), level: level::PRIVATE };
         assert_eq!(word_of(j.audience.bind(&[wider], Moment(100))), core_scope::words::AUDIENCE_WIDER);
+    }
+
+    /// A source that cannot be found is no band (SC26): what the view served is unproved, and it is bound for nobody,
+    /// the Owner included. A served row whose sources are proved is bound as before.
+    #[test]
+    fn an_answer_with_a_source_that_cannot_be_found_is_unproved_and_bound_for_nobody() {
+        let v = vault_made(None, true);
+        let p = People::new(&["ann"], &[]);
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let ann = p.holder("ann");
+        let frame = ActInput { audience: vec![Named::Person(ann.id)], ..ActInput::default() };
+        let j = judged(&read, &request(&p, "ann", "notes.show", frame)).expect("the Owner may show to herself");
+        let core_view = || NarrowedView::new(&read, BodyOf::Core, scope_of(&read, &ann, read.folded.role_value()), Vec::new());
+        let unproved = core_view();
+        assert!(unproved.get(&v.memo_b).is_some(), "a core body is given the row written from a record that is not here");
+        assert_eq!(unproved.sources(), Sources::Unproved);
+        assert_eq!(word_of(j.audience.bind_sources(&unproved.sources(), Moment(100))), words::SOURCE_UNPROVED);
+        let proved = core_view();
+        assert!(proved.get(&v.memo_a).is_some());
+        assert!(matches!(proved.sources(), Sources::Proved(rows) if rows.len() == 1));
+        j.audience.bind_sources(&proved.sources(), Moment(100)).expect("the Owner is shown the row whose sources are proved");
     }
 
     #[test]

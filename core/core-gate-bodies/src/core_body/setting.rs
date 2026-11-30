@@ -11,7 +11,10 @@
 //! The mark of a Setting (design chapter 2, "Unsafe switches and the list of changes", where a switch reads "a risky
 //! Setting"): before a set or a clear, on the row's path and on the signed act's, Setting judges who may change the key
 //! (`core_setting::may_change`) from what is proved here: the mark in force, whether the actor is an Owner, and the Grant
-//! of an Owner's the actor holds that stands now and names the key. `setting.move_mark` is the Owner's move of a mark.
+//! of an Owner's the actor holds that stands now and names the key. `setting.move_mark` is the Owner's move of a mark:
+//! a row with no root, and in a rooted vault a signed act of Setting's kind (`core_setting::ACT_MOVE_MARK`), so that a
+//! mark is believed only from the Owner's signed move. A change that counts adds its entry to the vault's list of changes
+//! (`core_setting::record_change`) in its own commit.
 
 use core_grant::HolderPerson;
 use super::{answer, args, encode, read_answer, words};
@@ -25,7 +28,8 @@ use core_rows::scope::Axis;
 use core_scope::ParentChain;
 use core_decls::setting::{SetBy, Sync, Value};
 use core_grant::{Giver, Reach};
-use core_setting::{Actor, Caller, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+pub use core_setting::MarkMove;
 use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +38,9 @@ pub const EFFECT_VALUE: Name = Name::new("setting.value");
 
 pub const READ: Name = Name::new("setting.read");
 pub const LIST: Name = Name::new("setting.list");
+/// The read and the list for one item of a family of keys (a line): the item's own value first, then the walk of `READ`.
+pub const READ_ITEM: Name = Name::new("setting.read_item");
+pub const LIST_ITEM: Name = Name::new("setting.list_item");
 /// The core's set verb: a pack's hook before it may be bound to the pack's own keys (step 2, D5).
 pub const SET: Name = Name::new("setting.set");
 pub const CLEAR: Name = Name::new("setting.clear");
@@ -42,6 +49,8 @@ pub const MOVE_MARK: Name = Name::new("setting.move_mark");
 
 const F_KEY: Name = Name::new("setting.key");
 const F_NOTHING: Name = Name::new("setting.nothing");
+const F_ITEM_KEY: Name = Name::new("setting.item_key");
+const F_ITEM: Name = Name::new("setting.item");
 const F_IN_FORCE: Name = Name::new("setting.in_force");
 const F_ALL_IN_FORCE: Name = Name::new("setting.all_in_force");
 const F_SLOT_VALUE: Name = Name::new("setting.slot_value");
@@ -54,6 +63,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
         CoreVerb { decl: read_decl(), run: read },
         CoreVerb { decl: list_decl(), run: list },
+        CoreVerb { decl: read_item_decl(), run: read_item },
+        CoreVerb { decl: list_item_decl(), run: list_item },
         CoreVerb { decl: set_decl(), run: set },
         CoreVerb { decl: clear_decl(), run: clear },
         CoreVerb { decl: move_mark_decl(), run: move_mark },
@@ -66,15 +77,22 @@ fn read_decl() -> VerbDecl {
 fn list_decl() -> VerbDecl {
     VerbDecl { power: powers::READ, ..VerbDecl::read(LIST, F_NOTHING, F_ALL_IN_FORCE) }
 }
+fn read_item_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(READ_ITEM, F_ITEM_KEY, F_IN_FORCE) }
+}
+fn list_item_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(LIST_ITEM, F_ITEM, F_ALL_IN_FORCE) }
+}
 // TRIAL[verbs-a-14]: "a person who holds the key changes it" (ARCH-0086 1.5): the power depends on the key in the input, and a `VerbDecl` names one power; built as the verb's own name, which only an Owner holds until a role lists it.
 // TRIAL[verbs-a-15]: what a change can reach depends on the key and its direction (a loosened spend cap lets money leave; a security control turned off is a guarded effect); a `VerbDecl` declares effects and losses per verb and a `KeyDecl` has no class, so neither is declared here.
 fn set_decl() -> VerbDecl {
     VerbDecl::write(SET, F_SLOT_VALUE, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE])
 }
+/// A clear is a change of the value as a set is, under the one power to set: Setting's fold judges a signed change of
+/// either kind by that power, as the act knew the Grants.
 fn clear_decl() -> VerbDecl {
-    VerbDecl::write(CLEAR, F_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE])
+    VerbDecl { power: SET, ..VerbDecl::write(CLEAR, F_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE]) }
 }
-// TRIAL[setting-10]: the move is a row here in a rooted vault too; folded as a signed act (as a `sync: vault` value is) it waits for the fold's authority per key.
 fn move_mark_decl() -> VerbDecl {
     VerbDecl::write(MOVE_MARK, F_MARK_MOVE, F_MARK, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: MOVE_MARK }, &[EFFECT_VALUE])
 }
@@ -96,11 +114,11 @@ pub struct Slot {
     pub place: SettingPlace,
 }
 
-/// The input of `setting.move_mark`: the key and the mark the Owner moves it to. The output is the mark in force after it.
+/// The input of `setting.read_item`: a key of a family and the item (a line) whose value is read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarkMove {
+pub struct ItemKey {
     pub key: Name,
-    pub to: SetBy,
+    pub item: core_base::fingerprint::Id,
 }
 
 /// A value in force, with what decided it and the standing of the deciding row.
@@ -168,17 +186,34 @@ fn setting_actor(cx: &ActContext) -> Result<Actor, Refusal> {
 
 fn read(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: Name = args(&read_decl(), cx, input)?;
-    let f = core_setting::value_in_force(view, &facts.tables.keys, &key, &read_at(view, cx, facts)?)?;
+    read_one(view, facts, key, &read_at(view, cx, facts)?)
+}
+
+fn read_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ItemKey = args(&read_item_decl(), cx, input)?;
+    read_one(view, facts, a.key, &ReadAt { item: Some(a.item), ..read_at(view, cx, facts)? })
+}
+
+fn read_one(view: &dyn View, facts: &CoreFacts<'_>, key: Name, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
+    let f = core_setting::value_in_force(view, &facts.tables.keys, &key, at)?;
     Ok(read_answer(&in_force(key, f)))
 }
 
 fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_decl(), cx, input)?;
-    let at = read_at(view, cx, facts)?;
+    list_all(view, facts, &read_at(view, cx, facts)?)
+}
+
+fn list_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let item: core_base::fingerprint::Id = args(&list_item_decl(), cx, input)?;
+    list_all(view, facts, &ReadAt { item: Some(item), ..read_at(view, cx, facts)? })
+}
+
+fn list_all(view: &dyn View, facts: &CoreFacts<'_>, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
     let keys = &facts.tables.keys;
     let mut out = Vec::with_capacity(keys.len());
     for decl in keys.iter() {
-        out.push(in_force(decl.name.clone(), core_setting::value_in_force(view, keys, &decl.name, &at)?));
+        out.push(in_force(decl.name.clone(), core_setting::value_in_force(view, keys, &decl.name, at)?));
     }
     Ok(read_answer(&out))
 }
@@ -186,6 +221,16 @@ fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 /// True when the proved actor is an Owner of the vault (Grant's answer with People's).
 fn actor_is_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     cx.actor.as_person().is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people))
+}
+
+/// The mark in force for a judgement here. In a rooted vault it is the one the Owner's signed moves give (Setting's part
+/// of the fold), so a row of `setting.mark` no move stands behind is nobody's word; with no root the row is the state.
+fn mark_now(view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<SetBy, Refusal> {
+    let keys = &facts.tables.keys;
+    if !facts.folded.rooted {
+        return core_setting::mark_in_force(view, keys, key);
+    }
+    Ok(facts.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by))
 }
 
 fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
@@ -214,8 +259,8 @@ fn owner_grant_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, k
 /// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
 /// verdict stands on the mark's row and on the Grant it names, so the batch it answers with expects both as this view saw
 /// them: a mark moved or a Grant taken back before the commit lands refuses it.
-fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Batch, Refusal> {
-    let mark = core_setting::mark_in_force(view, &facts.tables.keys, key)?;
+fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<(MayChange, Batch), Refusal> {
+    let mark = mark_now(view, facts, key)?;
     let is_owner = actor_is_owner(cx, facts);
     let owner_grants: Vec<OwnerGrant> = match mark {
         SetBy::Risky if !is_owner => owner_grant_naming(cx, view, facts, key)?.into_iter().collect(),
@@ -223,10 +268,21 @@ fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Nam
     };
     let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
     let batch = expect_as_seen(view, core_setting::mark_row_key(key), Batch::new());
-    Ok(match verdict {
-        MayChange::UnderOwnerGrant(id) => expect_as_seen(view, RowKey::by_id(core_grant::rows::TABLE_GRANT, id), batch),
+    let batch = match &verdict {
+        MayChange::UnderOwnerGrant(id) => expect_as_seen(view, RowKey::by_id(core_grant::rows::TABLE_GRANT, *id), batch),
         MayChange::Ordinary | MayChange::Owner => batch,
-    })
+    };
+    Ok((verdict, batch))
+}
+
+/// A value at an item is set only for an item that exists: the row of the family's item (a line's, for `line.cap`).
+// TRIAL[join-setting-item-table]: a `KeyDecl` does not name the table of its family's items; the one family of this build is Line's, named here.
+fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), Refusal> {
+    let SettingPlace::Item(item) = place else { return Ok(()) };
+    if *key != core_line::KEY_CAP || view.get(&core_line::line_key(&core_line::LineId(*item))).is_some() {
+        return Ok(());
+    }
+    Err(Refusal::new(core_line::words::NO_SUCH_LINE, format!("the setting key {key} is set at a line, and no line of that id is here")))
 }
 
 /// A set (`value: Some`) or a clear (`None`) of one slot.
@@ -242,27 +298,36 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         None => core_setting::clear(view, keys, &key, place)?,
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
-    let relied_on = may_change(cx, view, facts, &key)?;
+    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    if value.is_some() {
+        item_exists(view, &key, &place)?;
+    }
+    // The entry of the vault's list of changes, in the change's own commit; it names the Owner's Grant a risky change stood on.
+    let under = match verdict {
+        MayChange::UnderOwnerGrant(id) => Some(id),
+        MayChange::Ordinary | MayChange::Owner => None,
+    };
+    let listed = |batch: Batch| core_setting::record_change(view, keys, batch, &key, core_setting::value_change(view, keys, &key, place, value.as_ref())?, under);
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
     let signed = facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
     let out = Change { direction: class.direction, relation: class.relation, signed };
     if !signed {
-        return Ok(answer(&out, relied_on.and(row_write)));
+        return Ok(answer(&out, listed(relied_on.and(row_write))?));
     }
     if facts.signer.is_none() {
         return Err(Refusal::new(crate::words::NO_KEY_HERE, "a change of a vault's Setting is signed, and no key of the actor's is kept here"));
     }
+    // A person's signed change is listed here: Setting's fold counts it in full (the Owner's, one under the Owner's Grant
+    // that names a risky key, and a normal key's under the power to set, by the same Grants as the act knew them).
+    // TRIAL[join-change-list-1]: a machine's signed change is counted by its proofs (a move to the stricter on its own row, else a proposal) and is not listed here; the fold's views would add the entry where the projection moves a row.
+    let batch = if cx.actor.as_person().is_some() { listed(relied_on)? } else { relied_on };
     let seen = facts.folded.setting.heads(&SlotId { key: key.clone(), place });
     let write = match &value {
         Some(v) => SlotWrite::set(key, place, v, seen),
         None => SlotWrite::clear(key, place, seen),
     };
     let payload = SettingActPayload { writes: vec![write] };
-    Ok(CoreAnswer {
-        output: encode(&out),
-        batch: relied_on,
-        acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }],
-    })
+    Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
 }
 
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -279,8 +344,25 @@ fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
 fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault)?;
+    let keys = &facts.tables.keys;
     let caller = Caller { is_owner: actor_is_owner(cx, facts), owner_grants: &[] };
-    Ok(answer(&a.to, core_setting::move_mark(view, &facts.tables.keys, &a.key, a.to, &caller)?))
+    // Setting's rule refuses here on both paths; with no root its batch (the mark's row and the entry in the list) is the move.
+    let row_move = core_setting::move_mark(view, keys, &a.key, a.to, &caller)?;
+    if !facts.folded.rooted {
+        return Ok(answer(&a.to, row_move));
+    }
+    // In a rooted vault the move is the Owner's signed act: the Gate signs it, Setting's fold judges it, and the mark's
+    // row is the fold's view. A row of `setting.mark` that arrives from elsewhere is nobody's word.
+    if facts.signer.is_none() {
+        return Err(Refusal::new(crate::words::NO_KEY_HERE, "a move of a Setting's mark is signed, and no key of the actor's is kept here"));
+    }
+    let from = mark_now(view, facts, &a.key)?;
+    let seen = expect_as_seen(view, core_setting::mark_row_key(&a.key), Batch::new());
+    if from == a.to {
+        return Ok(answer(&a.to, seen));
+    }
+    let batch = core_setting::record_change(view, keys, seen, &a.key, ChangeOf::Mark { from, to: a.to }, None)?;
+    Ok(CoreAnswer { output: encode(&a.to), batch, acts: vec![ActDraft { kind: core_setting::ACT_MOVE_MARK, payload: a.encode() }] })
 }
 
 #[cfg(test)]
@@ -288,7 +370,17 @@ mod tests {
     use super::super::testing::{Bench, KEY_CAP, KEY_LOCAL, id, output, world};
     use super::*;
     use core_people::PersonKind;
+    use core_rows::store::Want;
     use core_setting::ValueRow;
+
+    /// The entries of the list of changes a batch writes.
+    fn listed(batch: &Batch) -> Vec<core_setting::ChangeRow> {
+        let entry = |w: &Want| match w {
+            Want::Put(d) if d.key.table == core_setting::TABLE_CHANGE => core_rows::form::decode(&d.body).ok(),
+            _ => None,
+        };
+        batch.wants.iter().filter_map(entry).collect()
+    }
 
     #[test]
     fn a_value_is_read_listed_set_and_cleared_as_rows_with_no_root() {
@@ -342,8 +434,11 @@ mod tests {
         let answer = b.call(&SET, ana, world(), &looser).unwrap();
         let change: Change = output(&answer);
         assert_eq!(change, Change { direction: Direction::Loosens, relation: RowRelation::Other, signed: true });
-        assert!(answer.batch.is_empty(), "the signed act's rows are the fold's, written by the Gate");
-        assert_eq!(answer.batch.expects.len(), 1, "the batch expects the key's mark as the judgement saw it, and writes nothing");
+        // The value's rows are the fold's, written by the Gate. The body's batch holds the entry in the list of changes
+        // and expects the key's mark as the judgement saw it: no row.
+        assert_eq!((answer.batch.wants.len(), listed(&answer.batch).len()), (1, 1));
+        let [expected] = answer.batch.expects.as_slice() else { panic!("one expectation") };
+        assert_eq!((&expected.key, &expected.is), (&core_setting::mark_row_key(&KEY_CAP), &Expected::Absent));
         let [draft] = answer.acts.as_slice() else { panic!("one signed act is asked for") };
         assert_eq!(draft.kind, core_setting::ACT_SET);
         let payload = SettingActPayload::decode(&draft.payload).unwrap();
@@ -398,9 +493,13 @@ mod tests {
         let grant = b.folded.grant.standing_of(&member).first().expect("the member's Grant").id;
 
         let answer = b.call(&SET, member, world(), &lower).unwrap();
-        let expected: Vec<&RowKey> = answer.batch.expects.iter().map(|e| &e.key).collect();
-        assert!(expected.contains(&&core_setting::mark_row_key(&KEY_CAP)), "the mark's row is expected as seen");
-        assert!(expected.contains(&&RowKey::by_id(core_grant::rows::TABLE_GRANT, grant.0)), "and the row of the Grant relied on");
+        // Each row the verdict stood on is expected at the version this view holds.
+        for key in [core_setting::mark_row_key(&KEY_CAP), RowKey::by_id(core_grant::rows::TABLE_GRANT, grant.0)] {
+            let stored = Expected::Version(b.view().get(&key).expect("the row the verdict stood on").version());
+            assert!(answer.batch.expects.iter().any(|e| e.key == key && e.is == stored), "{key:?} is expected as seen");
+        }
+        // The entry in the list of changes names the Grant the change was made under.
+        assert_eq!(listed(&answer.batch).iter().map(|e| e.under).collect::<Vec<_>>(), vec![Some(grant.0)]);
     }
 
     #[test]

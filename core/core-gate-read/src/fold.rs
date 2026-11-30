@@ -643,31 +643,67 @@ fn fold_machine(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result
 }
 
 fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    use core_setting::{ActProofs, Actor, Doubt, Kin, SettingAct, SettingActPayload};
+    use core_rows::act::FoldRule;
+    use core_setting::{ActProofs, Actor, Doubt, Kin, OwnerGrant, SettingActPayload, SettingFold, SettingHanded};
     let id = act.id();
+    let ancestry = &f.values.ancestry;
     // d. Setting trusts the heads a write says it saw; the Gate checks they are among the act's
     // ancestors (Setting's notes).
-    if let Some(p) = SettingActPayload::decode(&act.body.payload) {
-        let ancestry = &f.values.ancestry;
-        if p.writes.iter().flat_map(|w| w.seen.iter()).any(|s| !ancestry.is_ancestor(&ActId(*s), &id)) {
-            return Err(Refusal::new(SEEN_NOT_ANCESTOR, "a write names as seen an act it was not written after"));
+    let payload = SettingActPayload::decode(&act.body.payload);
+    if let Some(p) = &payload
+        && p.writes.iter().flat_map(|w| w.seen.iter()).any(|s| !ancestry.is_ancestor(&ActId(*s), &id))
+    {
+        return Err(Refusal::new(SEEN_NOT_ANCESTOR, "a write names as seen an act it was not written after"));
+    }
+    let (decider, holder, signer_is_owner) = if let Some(p) = signer_person(f, act) {
+        (Some(Actor::Person(p.0)), Some(Holder::person(p)), core_grant::is_owner(p, &f.grant, &f.people))
+    } else if let Some(m) = signer_machine(f, act) {
+        (Some(Actor::Machine(m.0)), Some(Holder::machine(m.0)), false)
+    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
+        // TRIAL[gate-g4-8]: Setting's `Actor` has no "the root"; the rooting's acts (the moves of the marks and the batch of the rows the first person made on the one machine), signed by the root, are decided by the first person, as an Owner's.
+        (f.people.first_person().map(|p| Actor::Person(p.0)), None, true)
+    } else {
+        (None, None, false)
+    };
+    // The Grants of an Owner's the signer held at the act's parents that name a key the act writes: Grant's judgement of
+    // the key's name as the power, as the act knew the Grants, and the Grant it stands on is an Owner's give whose own
+    // powers name the key (the same reading as the body's, `core_body/setting.rs`).
+    let mut owner_grants: Vec<OwnerGrant> = Vec::new();
+    if let (Some(holder), false, Some(p)) = (&holder, signer_is_owner, &payload) {
+        let keys: BTreeSet<&Name> = p.writes.iter().map(|w| &w.key).collect();
+        for key in keys {
+            let verdict = core_grant::judge_at(
+                holder,
+                key,
+                &Reach::Vault,
+                &f.grant,
+                f.role_table(),
+                &f.people,
+                &ParentChain::default(),
+                cx.times.authority,
+                &act.body.parents,
+                ancestry,
+            );
+            let Ok(allowed) = verdict.into_result() else { continue };
+            let named = allowed.under.iter().filter_map(|u| u.basis.grant()).filter_map(|g| f.grant.grant(&g)).find(|(g, _)| {
+                g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
+            });
+            if let Some((g, _)) = named {
+                owner_grants.push(OwnerGrant { grant: g.id.0, keys: vec![key.clone()] });
+            }
         }
     }
-    let (decider, power_live) = if let Some(p) = signer_person(f, act) {
-        (Some(Actor::Person(p.0)), core_grant::is_owner(p, &f.grant, &f.people))
-    } else if let Some(m) = signer_machine(f, act) {
-        (Some(Actor::Machine(m.0)), false)
-    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
-        // TRIAL[gate-g4-8]: Setting's `Actor` has no "the root"; the rooting's batch act, signed by the root for the rows the first person made on the one machine, is decided by the first person.
-        (f.people.first_person().map(|p| Actor::Person(p.0)), true)
-    } else {
-        (None, false)
-    };
-    // TRIAL[gate-g4-9]: no Setting key declares the power that sets it (`set_by` is not built), so a power is live for an Owner only.
+    // For a normal key the act counts by these proofs: the power is live for an Owner, and for a signer who held the
+    // power to set at the act's parents (the kind's own name, which is the set verb's power: the Gate's ordinary check,
+    // made again as the act knew the Grants). For a risky key Setting's rule decides from the Owner and Grant facts,
+    // against the key's mark among the act's own ancestors.
+    let power_live = signer_is_owner || matches!(signer_holds(f, cx, act, &core_setting::ACT_SET), Power::Holds);
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
-    let sa = SettingAct { id: id.0, kind: &act.body.kind, payload: &act.body.payload };
+    let parts = act.parts().ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
+    let ancestor = |a: &Id| ancestry.is_ancestor(&ActId(*a), &id);
+    let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestor: &ancestor };
     let mut setting = f.setting.clone();
-    core_setting::fold_act(&mut setting, &sa, &proofs, &cx.tables.keys)?;
+    SettingFold.fold_act(&mut setting, &parts, &handed)?;
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     Ok(())

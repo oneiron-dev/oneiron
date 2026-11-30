@@ -58,7 +58,7 @@ pub struct MoveIssuerArgs {
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let lines = [effects::LINES];
     // No verb of Line declares a loss: opening a line, giving back or writing off moves no money
-    // (a cash line starts at zero until he raises its cap, the Setting `line.cap`); money leaves
+    // (no line has a cap until somebody switches one on at the line's item, the Setting `line.cap`); money leaves
     // only by an effect whose verb declares `Loss::MoneyLeaving` and is held at the Gate's `call`.
     vec![
         CoreVerb { decl: write(OPEN, "line.line_spec", "line.line_id", classes::BILLING, Undo::Unstated, &lines, &[], powers::BILLING), run: open },

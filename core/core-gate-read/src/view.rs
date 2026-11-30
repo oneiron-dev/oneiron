@@ -34,7 +34,7 @@ use core_base::register::Name;
 use core_scope::audience::Shown;
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
-use core_scope::reader::{Proved, reader_scope};
+use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
 use core_rows::store::{Row, RowKey, View};
 use core_store::Snapshot;
@@ -140,15 +140,31 @@ impl NarrowedView {
         self.served.borrow().values().cloned().collect()
     }
 
-    /// The rows served and every source their words came from, as Scope's `Shown`, once each: what
-    /// the audience rule and the route check judge (R5: "the readers of a derived row and the
-    /// audience of a send take their floor from what the view served, not from a list the body
-    /// hands in"). A source that could not be read at its write is given band `u8::MAX`, which no
-    /// reader but an Owner is cleared for.
+    /// The rows served and every source their words came from, once each, as Scope's `Sources`: what the audience rule
+    /// and the route check judge (R5: "the readers of a derived row and the audience of a send take their floor from
+    /// what the view served, not from a list the body hands in"). A served row that is gone from the view, or a source
+    /// that could not be found at its write, makes the whole answer `Unproved`: no proof is no band, and nobody, the
+    /// Owner included, is shown it (SC26). The sealed band is another thing: a row the Owner opens.
+    pub fn sources(&self) -> Sources {
+        match self.shown_and_proof() {
+            (shown, true) => Sources::Proved(shown),
+            (_, false) => Sources::Unproved,
+        }
+    }
+
+    /// [`Self::sources`] under its older signature: an unproved row or source is given at the sealed band.
+    // TRIAL[join-unproved]: kept for the call door's sites, which bind `shown()` (the Owner's scope admits the sealed band); they move to `sources()` and `Audience::bind_sources`, and this goes.
     pub fn shown(&self) -> Vec<Shown> {
+        self.shown_and_proof().0
+    }
+
+    fn shown_and_proof(&self) -> (Vec<Shown>, bool) {
         let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
+        let mut proved = true;
         for s in self.served.borrow().values() {
-            let level = self.base.get(&s.key).map_or(u8::MAX, |row| level_of(&self.base, &s.key, &row));
+            let row = self.base.get(&s.key);
+            proved &= row.is_some();
+            let level = row.map_or(level::SEALED, |row| level_of(&self.base, &s.key, &row));
             let id = shown_id(&s.key);
             out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
             if let Some(lineage) = core_memory::lineage_of(&self.base, &s.key) {
@@ -156,13 +172,16 @@ impl NarrowedView {
                     let id = shown_id(source);
                     let shown = match mark {
                         SourceMark::Seen { place, written, level } => Shown { row: id, place: *place, written: *written, level: *level },
-                        SourceMark::Unknown => Shown { row: id, place: s.place, written: s.written, level: u8::MAX },
+                        SourceMark::Unknown => {
+                            proved = false;
+                            Shown { row: id, place: s.place, written: s.written, level: level::SEALED }
+                        }
                     };
                     out.insert(id, shown);
                 }
             }
         }
-        out.into_values().collect()
+        (out.into_values().collect(), proved)
     }
 
     fn record(&self, key: &RowKey, row: &Row) {
