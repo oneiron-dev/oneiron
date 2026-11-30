@@ -62,3 +62,28 @@ proptest! {
         }
     }
 }
+
+/// A vector that is there without a node (it arrived from another machine, or its graph is being
+/// made again) owes its node: the fill of its marker links it and writes no vector again, and a
+/// second fill owes nothing.
+#[test]
+fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
+    let (store, mut w) = Store::open_in_memory();
+    let rows = [key(&NOTE, "r1"), key(&NOTE, "r2")];
+    for (row, text) in rows.iter().zip(["1 0 0", "0 1 0"]) {
+        index(&store, &mut w, &doc(row, room("a"), 100, 0, text, &[]));
+    }
+    drain_vectors(&store, &mut w, &Written);
+    let encoded = encode_row_key(&rows[1]);
+    let node = node_key(&unnamed_space(), &encoded);
+    let vector_before = store.snapshot().get(&vector_key(&encoded)).expect("the vector").version();
+    apply(&mut w, Batch::new().delete(node.clone()).owe(WORK_VECTOR, encoded.clone())).expect("the node is taken out by hand, the work owed");
+    drain_vectors(&store, &mut w, &Silent);
+    let view = store.snapshot();
+    assert!(view.get(&node).is_some(), "the node is linked again, with no embedder asked");
+    assert_eq!(view.get(&vector_key(&encoded)).expect("the vector").version(), vector_before, "the vector is not written again");
+    assert!(store.markers(&WORK_VECTOR).is_empty());
+    assert_eq!(vector_fill(&view, &encoded, &Silent), VectorFill::NothingOwed);
+    let first: NodeEntry = view.get(&node_key(&unnamed_space(), &encode_row_key(&rows[0]))).expect("the other node").body().expect("a node reads");
+    assert_eq!(first.neighbours, [encoded], "and its neighbour links back");
+}

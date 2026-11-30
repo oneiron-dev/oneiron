@@ -383,6 +383,10 @@ fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let weight = |n: &str| one_round.iter().find(|(x, _)| *x == id(n)).map(|(_, m)| *m).unwrap();
     assert!((weight("n4") - 0.85 * 0.75).abs() < 1e-6 && (weight("n2") - 0.85 * 0.25).abs() < 1e-6, "one round sends 1 - RESTART along the edges, by weight");
     assert!((weight("n1") - 1.15).abs() < 1e-6, "and RESTART of the round's mass back to the seed, on top of its start");
+    // The total in place of the old "the weights sum to 1": the mass of the ported rounds grows, and by how
+    // much is pinned here for one round (the seed's 1.15, and 0.85 along its edges) and for two.
+    let total = |steps: u32| graph_walk(&view, &sees_all(), &[id("n1")], steps).iter().map(|(_, m)| f64::from(*m)).sum::<f64>();
+    assert!((total(1) - 2.0).abs() < 1e-5 && (total(2) - 3.7225).abs() < 1e-4, "the totals of one and of two rounds: {} and {}", total(1), total(2));
     assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
     assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");
