@@ -651,12 +651,14 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
         if !pass.take() {
             return;
         }
+        let reads_place = gate.verbs.get(&entry).is_some_and(|v| v.entry.decl.place == core_pack_api::PlaceFrom::Input);
         let told = core_pack_api::OutcomeTold { act: intent.key.call.0, request: u32::from(intent.key.number), port: intent.port.clone(), outcome };
         let args = postcard::to_allocvec(&told).expect("an answer encodes: plain data");
         let req = CallReq {
             call: CallId::of(&[b"outcome told".as_slice(), marker.key.as_slice()]),
             verb: entry,
-            input: core_pack_api::ActInput { args, ..Default::default() }.encode(),
+            // An entry that reads its place from its input is told at the place of the act that sent.
+            input: core_pack_api::ActInput { args, place: reads_place.then_some(intent.place), ..Default::default() }.encode(),
             presented: core_people::Presented::OneMachine,
             for_whom: None,
             place: intent.place,
