@@ -556,6 +556,43 @@ fn va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither() {
     assert_eq!(log::append(&m.view(), &h2).unwrap_err().word, words::SEQUENCE_REUSED);
 }
 
+/// TRIAL[vault-8], the case of card T2's "a hand-over of the root settles by VA-6", as the code holds it today: one
+/// root key on two copies signs two hand-overs that do not see each other. When the copies meet, each frame refuses
+/// the other's hand-over (the signer's number is used already), so the two never meet in one log: each copy keeps
+/// its own successor, an act of that successor waits for ever on the other copy, and VA-6's fence is never reached.
+/// The fold's rule for VA-6 is shown on the whole set in `va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither`.
+#[test]
+fn vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let (l, lp) = key(&mut ks);
+    let (_, np) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [12; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().id());
+    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f]);
+    let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f]);
+    let by_l = signed(&ks, &l, v, OTHER_KIND, &1u8, 1, vec![h1.id()]);
+    let (mut one, mut two) = (Machine::new(), Machine::new());
+    for m in [&mut one, &mut two] {
+        m.apply(chain.rooting_batch(&m.view()).unwrap());
+    }
+    one.receive(&h1).unwrap();
+    one.receive(&by_l).unwrap();
+    two.receive(&h2).unwrap();
+    // The copies meet: each refuses the other's hand-over, and the act built on it waits.
+    assert_eq!(log::append(&one.view(), &h2).unwrap_err().word, words::SEQUENCE_REUSED);
+    assert!(matches!(two.receive(&by_l).unwrap(), Arrival::HeldAside(_)));
+    assert_eq!(two.receive(&h1).unwrap_err().word, words::SEQUENCE_REUSED);
+    assert!(log::held(&two.view(), &by_l.id()).is_some(), "the successor's act on the other copy never lands");
+    // Each copy folds its own successor in: neither reads VA-6's fence, and they read two roots.
+    let (p1, _) = fold(&log::acts(&one.view()), None);
+    let (p2, _) = fold(&log::acts(&two.view()), None);
+    assert_eq!(p1.root().unwrap().key, lp);
+    assert_eq!(p2.root().unwrap().key, np);
+    assert!(p1.fenced().is_empty() && p2.fenced().is_empty());
+    assert_eq!(p1.state(), RootState::Rooted);
+}
+
 #[test]
 fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never_by_our_host() {
     let mut ks = Keystore::in_memory();
