@@ -409,6 +409,7 @@ fn pk_3_install_asks_nothing_and_lands_active_or_as_a_candidate() {
     refused_with(install(&store.snapshot(), &core(), place()), words::RESERVED_NAME);
 }
 
+/// PK2, PK11: a verdict pins the evidence it judged (one content hash); a verdict on any other hash is refused.
 #[test]
 fn pk_2_a_verdict_belongs_to_one_content_hash() {
     let (store, mut w) = store_with_core();
@@ -988,6 +989,8 @@ fn pk13_the_packs_own_list_and_the_vaults_are_compared_and_a_line_only_the_vault
     assert_eq!(missing.only_in_pack.len(), 2);
 }
 
+/// PK2, PK9, PK18: a body installed again with the same fingerprint (content hash) keeps its approval; any other
+/// hash is tested again.
 #[test]
 fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     let (store, mut w) = store_with_core();

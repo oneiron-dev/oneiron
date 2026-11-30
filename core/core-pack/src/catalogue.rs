@@ -712,4 +712,6 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 }
 
 #[cfg(test)]
+mod pin_tests;
+#[cfg(test)]
 mod tests;

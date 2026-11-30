@@ -63,6 +63,8 @@ fn t15_a_newcomer_that_does_not_declare_what_waits_for_it_strands_the_waiter_and
     assert_eq!(stranded.iter().map(|u| u.name.to_string()).collect::<Vec<_>>(), ["calendar.slot"], "only the name it does not declare");
 }
 
+/// PK6, PK11: an upgrade reports "no change" (an empty widening) only when no part it asks for remains: a farther
+/// reach or a newly safe repeat is a part; a narrower reach is not.
 #[test]
 fn pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens() {
     use crate::declaration::{PortDecl, PortOperation, Reach};
