@@ -723,9 +723,9 @@ fn rp20_a_whole_state_and_its_increments_give_the_same_rows() {
     let taken = take_replacement(&c.view(), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).unwrap();
     c.handle.apply(taken.into_change(&c.stamp(20))).unwrap();
     let table = note_key("n1").table;
-    let notes = |x: &Copy| x.view().scan(&table, b"").into_iter().map(|(k, r)| (k, r.body)).collect::<Vec<_>>();
+    let notes = |x: &Copy| x.view().scan(&table, b"");
     assert_eq!(notes(&b).len(), 2);
-    assert_eq!(notes(&b), notes(&c), "the increments and the whole state give the same rows");
+    assert_eq!(notes(&b), notes(&c), "the increments and the whole state give the same rows, stamps included");
 }
 
 /// RP-14: the write that gave way is kept on the machine that made it, for its writer.
