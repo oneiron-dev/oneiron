@@ -294,6 +294,12 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
     }
+    // Card T12: an entry that hears the outcome of an effect outside is called by the core alone; to
+    // every caller it is no verb, whatever power the caller holds.
+    // TRIAL[join-T12-delivery]: the core's own delivery of an outcome is not built, so today no origin reaches such an entry.
+    if matches!(row.entry.decl.callers, core_pack_api::Callers::CoreOnly) {
+        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("{} is an entry only the core calls", req.verb))));
+    }
     let challenge = gate.challenge_for(req.call, times);
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
@@ -602,19 +608,20 @@ fn pins(read: &ReadState, allowed: &Allowed) -> Batch {
 /// (`core_run::record_served`), in the step's own commit. Only an act that is a due job's firing
 /// (`Origin::Job`) whose work has an open try here is a step of a try; a host's call is a step of
 /// none. The tick drops the rows after the try's close (`tick::due::drop_served_of`).
-// TRIAL[join-rc-fence]: Run refuses the record for a try under a fence that no longer stands (RN-3: such a try may write nothing); built: the act still lands and only the record is left out, because refusing the act here would be a new check no brief names.
-fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Batch {
-    let Origin::Job { work, .. } = &f.origin else { return Batch::new() };
+// A refusal of Run (a fence that no longer stands, a closed try: RN-3, such a try may write nothing) refuses
+// the act's commit: the act does not land beside a try it no longer runs under.
+fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Result<Batch, Refusal> {
+    let Origin::Job { work, .. } = &f.origin else { return Ok(Batch::new()) };
     if served.is_empty() {
-        return Batch::new();
+        return Ok(Batch::new());
     }
     let view = &read.snapshot;
     let open = core_run::read_work(view, core_run::WorkId(*work)).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
-    let Some(tr) = open else { return Batch::new() };
+    let Some(tr) = open else { return Ok(Batch::new()) };
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let rows: Vec<core_run::Served> =
         served.iter().map(|s| core_run::Served { key: s.key.clone(), version: s.version, place: s.place, part: s.part }).collect();
-    core_run::record_served(view, &here, tr.reference(), &rows).unwrap_or_default()
+    core_run::record_served(view, &here, tr.reference(), &rows)
 }
 
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
@@ -649,7 +656,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
-    let mut batch = out.batch.and(pins(&read, &allowed)).and(served_to_the_try(gate, &read, f, &out.served, times));
+    let served = match served_to_the_try(gate, &read, f, &out.served, times) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
+    let mut batch = out.batch.and(pins(&read, &allowed)).and(served);
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
