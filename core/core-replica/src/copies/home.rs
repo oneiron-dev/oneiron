@@ -19,7 +19,7 @@
 //! No file key, no signing key and no root moves.
 // CHOICE[C74]: Replica judges the hand-over of the home.
 // CHOICE[C56]: the new home adopts before it serves; a cancel shuts it out before the old one serves again.
-// PORTED FROM crates/oneiron/src/sync/home_handoff/ @ fc850abbb26 (the hand-over's states, freeze before send, adopt in one write; its envelope and key transit are Secret's seal now).
+// REWRITE of crates/oneiron/src/sync/home_handoff/ @ fc850abbb26 (card T26): its cases (freeze before send, adopt in one write, cancel, a pick while the home is away) are the specification; its envelope and key transit are Secret's seal now.
 
 use super::image::{ImageForm, RestoreFacts, Restored, SavedImage, open_image_here, restore_opened, seal_image, seal_image_for};
 use super::rows::{

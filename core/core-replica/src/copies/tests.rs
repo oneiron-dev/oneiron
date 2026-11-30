@@ -318,6 +318,32 @@ fn image_of(store: &Store, key: &FileKey) -> SavedImage {
     seal_image(&store.snapshot(), ImageForm::Backup, &kinds_here(), key, None, Moment(3)).expect("an image")
 }
 
+/// The join with Schedule: a restore hands the zone rules this machine knows to Schedule's rebase.
+/// A stored wall time whose zone is not among them refuses the whole restore with Schedule's word,
+/// and nothing is written; with its zone the same restore lands.
+#[test]
+fn a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole() {
+    const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
+    let (store, mut wh) = new_store("live");
+    let zones = core_schedule::KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), core_schedule::ZoneOffsets::fixed(9 * 3_600))]));
+    let job = core_schedule::JobDecl::new(Name::new("core.morning"), core_schedule::When::PerArming);
+    let arming = core_schedule::Arming { now: Moment(SUNDAY_0900_JST), place: place(), this_copy: id("live"), armed_by: None };
+    let morning = core_schedule::Trigger::Civil { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days: Vec::new() };
+    let armed = core_schedule::arm_with_zones(&store.snapshot(), &job, None, Some(morning), &core_schedule::InForce::new(), &arming, &zones);
+    apply(&mut wh, armed.expect("armed with its zone"));
+    put(&mut wh, row(NOTE, "a", &"before".to_string()));
+    let key = FileKey::generate();
+    let image = image_of(&store, &key);
+    let custody = KeyCustody::default();
+    let later = Moment(SUNDAY_0900_JST + 3 * core_decls::schedule::DAY_MS + 5_000);
+    let unknown = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: later, by: id("owner"), zones: &core_schedule::NO_ZONE };
+    let seq = store.snapshot().seq();
+    assert_eq!(restore_over_live(&store.snapshot(), &image, &key, &unknown).unwrap_err().word, core_schedule::words::ZONE_NOT_KNOWN);
+    assert_eq!(store.snapshot().seq(), seq, "nothing was written");
+    let known = RestoreFacts { zones: &zones, ..unknown };
+    restore_over_live(&store.snapshot(), &image, &key, &known).expect("with its zone the restore lands");
+}
+
 #[test]
 fn a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing() {
     let (store, mut wh) = new_store("live");

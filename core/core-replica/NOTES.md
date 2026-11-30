@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Core wave, run 1 (card T26 and the joins of the move)
 
-check_s: CHECK_S | test_s: TEST_S | rust_lines: RUST_LINES (from `tools/crate_seconds.sh core-replica`, run on the build
+check_s: 0.96 | test_s: 1.59 | rust_lines: 9504 (from `tools/crate_seconds.sh core-replica`, run on the build
 machine beside other builds, not on the measuring machine)
 
 What changed, in one place each:
@@ -43,7 +43,7 @@ Old-fix properties held here: RP-8 (`copies::tests::rp_8_only_a_full_copy_become
 `two_copies_in_step_are_each_full_after_both_took_rows_in`); RP-9 and RP-10 (`rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption`,
 `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`, `the_home_goes_from_a_to_b_and_back`); RP-14 for the home
 (`a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet`); RP-11
-(`tests_third_pass::whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values`).
+(`tests_third_pass::whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values`). The door of the zones: `a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole`.
 
 ## Third pass (wave 6): what the notions above and beside Replica asked for
 
