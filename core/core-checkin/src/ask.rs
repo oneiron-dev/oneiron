@@ -11,7 +11,7 @@
 use crate::act::{Act, ProofKind};
 use crate::decide::{AskPlan, AskTo, ProofWanted, Silence};
 use crate::ladder::{Ladder, Rung, RungKind};
-use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, mode_row_id, mode_row_key, read_mode_rows};
+use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, erase_person_from_rows, mode_row_id, mode_row_key};
 use crate::port::Notice;
 use crate::silence::{AtTop, End, end_of_silence};
 use crate::words;
@@ -478,7 +478,8 @@ fn people_in(ask: &AskRow) -> BTreeSet<Id> {
 /// whose data it is, the one person an ask goes to) takes that ask's next free [`erased_stand_in`]:
 /// the decisions, the votes and their count, the times, the rungs' kinds and waits and the states
 /// stay as they were. An answer the person gave on another machine and that was not judged yet is
-/// deleted, and so is a mode row written for that person alone: both speak for nobody now.
+/// deleted, and so is a mode row written for that person alone: both speak for nobody now. A mode
+/// row the person wrote about others stays as a decision, under a stand-in author.
 pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
     let mut batch = Batch::new();
     for (_, stored) in view.scan(&TABLE_ASK, &[]) {
@@ -521,15 +522,7 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
             batch = batch.delete(key);
         }
     }
-    for row in read_mode_rows(view).rows {
-        let key = mode_row_key(row.id);
-        if let (Whom::Person(p), Some(found)) = (&row.whom, view.get(&key)) {
-            if *p == person {
-                batch = batch.expect(key.clone(), Expected::Version(found.version())).delete(key);
-            }
-        }
-    }
-    batch
+    batch.and(erase_person_from_rows(view, person))
 }
 
 /// Reads an ask and the stored row it came from (its version is what a move expects).

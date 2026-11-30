@@ -39,3 +39,23 @@ fn an_erase_keeps_distinct_votes_distinct_and_leaves_no_row_that_speaks_for_the_
     assert!(answers_passed_on(&v.view()).is_empty() && read_mode_rows(&v.view()).rows.is_empty());
     assert!(erase_person(&v.view(), erased_one).is_empty(), "a second erase writes nothing");
 }
+
+/// A row the erased person wrote about others is a decision that stays: the same row under a stand-in
+/// author and the id that follows from it, with the person's id nowhere in it.
+#[test]
+fn an_erase_keeps_a_row_the_person_wrote_about_others_under_a_stand_in_author() {
+    let mut v = Vault::new();
+    let (writer, place) = (person("policy-holder"), project_place("p1"));
+    let (about, at, whom, author) = (Subject::Class(classes::OUTBOUND_SEND), Reach::At(place), Whom::Role(roles::MEMBER), Author::PolicyHolder(writer));
+    let row = ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode: Mode::AlwaysAsk, author };
+    v.apply(write_row(&v.view(), &RowChange::Put(row.clone()), place).unwrap()).unwrap();
+    v.apply(erase_person(&v.view(), writer)).unwrap();
+    let rows = read_mode_rows(&v.view()).rows;
+    assert_eq!(rows.len(), 1, "the decision stays, once");
+    let kept = &rows[0];
+    assert_eq!((&kept.about, &kept.at, &kept.whom, kept.mode), (&row.about, &row.at, &row.whom, row.mode));
+    assert!(matches!(kept.author, Author::PolicyHolder(p) if p != writer));
+    assert_eq!(kept.id, mode_row_id(&kept.about, &kept.at, &kept.whom, &kept.author));
+    assert!(!format!("{kept:?}").contains(&format!("{:?}", writer.0)), "the erased person's id is nowhere in the row");
+    assert!(erase_person(&v.view(), writer).is_empty(), "a second erase writes nothing");
+}

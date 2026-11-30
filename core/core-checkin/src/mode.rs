@@ -104,6 +104,16 @@ impl Author {
             | Author::StopAsking(p) => *p,
         }
     }
+    /// The same kind of author, another person.
+    pub fn with_person(self, p: PersonId) -> Author {
+        match self {
+            Author::PolicyHolder(_) => Author::PolicyHolder(p),
+            Author::Itself(_) => Author::Itself(p),
+            Author::Parent(_) => Author::Parent(p),
+            Author::OwnerLoosening(_) => Author::OwnerLoosening(p),
+            Author::StopAsking(_) => Author::StopAsking(p),
+        }
+    }
 }
 
 /// One mode row: for a subject, at a place, for whom, which mode holds; and who wrote it.
@@ -162,6 +172,41 @@ pub fn read_mode_rows(view: &dyn View) -> ModeRows {
         }
     }
     out
+}
+
+/// CK23 for the mode rows, a part of [`crate::erase_person`]. A row written for the erased person
+/// alone speaks for nobody now and is deleted. A row the person wrote about others is a decision that
+/// stays: it is written again under a stand-in author, made from what the row is about and a count
+/// and never from the person (so two rows of one erased person are not linked), and the row under the
+/// person's id is deleted.
+// TRIAL[checkin-30]: no page says what becomes of a row whose author is erased; built: the decision stays under a stand-in author, an erased Owner's loosening too (any Owner clears it).
+pub(crate) fn erase_person_from_rows(view: &dyn View, person: PersonId) -> Batch {
+    let stand_in = |parts: &[&[u8]]| PersonId(core_base::fingerprint::Id::of(crate::ask::PURPOSE_ERASED, parts));
+    let mut batch = Batch::new();
+    for (_, stored) in view.scan(&TABLE_MODE_ROW, &[]) {
+        let Some(row) = stored.read::<ModeRow>() else { continue };
+        let for_the_person = row.whom == Whom::Person(person);
+        if !for_the_person && row.author.person() != person {
+            continue;
+        }
+        let key = mode_row_key(row.id);
+        batch = batch.expect(key.clone(), Expected::Version(stored.version())).delete(key);
+        if for_the_person {
+            continue;
+        }
+        let parts = postcard::to_allocvec(&(&row.about, &row.at, &row.whom, row.author.with_person(stand_in(&[]))))
+            .expect("a mode row's parts encode");
+        let again = (0u32..)
+            .map(|n| {
+                let author = row.author.with_person(stand_in(&[&parts, &n.to_le_bytes()]));
+                ModeRow { id: mode_row_id(&row.about, &row.at, &row.whom, &author), author, ..row.clone() }
+            })
+            .find(|r| view.get(&mode_row_key(r.id)).is_none())
+            .expect("a free stand-in exists");
+        let key = mode_row_key(again.id);
+        batch = batch.expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_MODE_ROW, stored.place, &again));
+    }
+    batch
 }
 
 /// The role's shipped default mode per act class (ARCH-0082 `#role-defaults-title`). Cells that
