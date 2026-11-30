@@ -25,8 +25,8 @@ use core_memory::{
     erase_arrived, lineage_key, mark_key_of, mark_of, presence,
 };
 use core_base::register::Refusal;
-use core_scope::Moment;
-use core_store::{Batch, Draft, Expected, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeSet;
 
 // ---------------------------------------------------------------------------------------------
@@ -300,7 +300,7 @@ pub(crate) fn is_mark_table(key: &RowKey) -> bool {
 
 /// The rows that the marks among `rows` keep out (a copy brought back carries its own marks: an
 /// image's or an archive's rows never land beside a mark of the same copy that keeps them out).
-pub(crate) fn kept_out_by<'a>(rows: impl IntoIterator<Item = (&'a RowKey, &'a core_store::Row)>) -> BTreeSet<RowKey> {
+pub(crate) fn kept_out_by<'a>(rows: impl IntoIterator<Item = (&'a RowKey, &'a core_rows::store::Row)>) -> BTreeSet<RowKey> {
     rows.into_iter()
         .filter(|(k, _)| is_mark_table(k))
         .filter(|(k, r)| crate::merge::AnyMark::read(r, &k.table).is_some_and(|m| m.keeps_out()))

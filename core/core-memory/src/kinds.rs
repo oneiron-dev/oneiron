@@ -11,7 +11,7 @@ use crate::shapes::{
     KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
     TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
 };
-use core_store::{Indexed, KindDecl, OverLive, Shape};
+use core_rows::store::{Indexed, KindDecl, OverLive, Shape};
 
 /// Memory's own kinds.
 pub fn kinds() -> Vec<KindDecl> {

@@ -321,7 +321,7 @@ pub const INVARIANTS: &[Invariant] = &[
 
 /// The declaration of one kind of row of Secret, in the terms this crate can name.
 ///
-/// TRIAL[secret-1]: `core_store::kinds::KindDecl` is above Secret and cannot be named here; the Gate turns each of these into a `KindDecl`.
+/// TRIAL[secret-1]: `core_rows::store::kinds::KindDecl` is above Secret and cannot be named here; the Gate turns each of these into a `KindDecl`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindOfRow {
     pub name: Name,

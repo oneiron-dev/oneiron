@@ -51,9 +51,10 @@ pub use words::{
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_scope::{Moment, Place, ScopeValue};
-use core_store::kinds::{KindDecl, OverLive, Shape};
-use core_store::{Batch, Indexed, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_scope::ScopeValue;
+use core_rows::store::kinds::{KindDecl, OverLive, Shape};
+use core_rows::store::{Batch, Indexed, RowKey, View};
 use crate::lineage::{SourceMark, canonical_marks, sources_admit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -302,7 +303,7 @@ impl Narrowing<'_> {
 }
 
 /// What an index row of one indexed row carries of it: every index table but the shared counts.
-fn entry_of(key: &RowKey, row: &core_store::Row) -> Option<IndexedRow> {
+fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
     let t = &key.table;
     if *t == TABLE_ROW {
         row.read::<RowEntries>().map(|e| e.of)
@@ -327,7 +328,7 @@ fn entry_of(key: &RowKey, row: &core_store::Row) -> Option<IndexedRow> {
 /// the scoped read; a shared count only where the reader may see every row of its partition, so a
 /// count handed out never counts a row the reader may not see. A view that gives index rows by
 /// this rule, for every reader, lets [`search_narrowed`] narrow before any count, exactly.
-pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_store::Row) -> bool {
+pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::Row) -> bool {
     if key.table == TABLE_COUNT {
         return row.read::<WordCount>().is_some_and(|c| matches!(words::admission(scope, &c), words::Admission::Whole));
     }
@@ -335,7 +336,7 @@ pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_store::Row) -
 }
 
 /// The level an index row carries: the indexed row's, or a shared count's partition's.
-pub(crate) fn level_of_entry(key: &RowKey, row: &core_store::Row) -> Option<u8> {
+pub(crate) fn level_of_entry(key: &RowKey, row: &core_rows::store::Row) -> Option<u8> {
     if key.table == TABLE_COUNT {
         return row.read::<WordCount>().map(|c| c.level);
     }

@@ -12,8 +12,8 @@ use crate::moves::put_entity_in;
 use crate::shapes::{ClaimBody, Source, Stake, TABLE_CLAIM, WriteContext, claim_id, claim_key, entity_id, entity_key};
 use crate::{EntityBody, EntityId, read_entity};
 use core_base::register::{Name, Refusal};
-use core_scope::{Place, Window};
-use core_store::{Batch, KindDecl, RowKey, View};
+use core_rows::scope::{Place, Window};
+use core_rows::store::{Batch, KindDecl, RowKey, View};
 
 // CHOICE[C9]: a reader outside the vault is a contact; Memory keeps it, Scope keeps the scope the owner gave it.
 

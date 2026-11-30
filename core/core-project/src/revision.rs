@@ -11,7 +11,7 @@ use crate::{ProjectId, Seats, normalized, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -174,7 +174,7 @@ pub fn home_room_of(project: ProjectId) -> Id {
 
 /// The place of a project's own rows: one world, the project's own id on the project axis.
 pub fn place_of(project: ProjectId, world: Id) -> Place {
-    use core_scope::Axis;
+    use core_rows::scope::Axis;
     Place { world, facet: Axis::Whole, relationship: Axis::Whole, project: Axis::One(project.0) }
 }
 

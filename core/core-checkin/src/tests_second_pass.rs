@@ -3,7 +3,7 @@
 
 use super::*;
 use core_setting::{Direction, Value};
-use core_store::Op;
+use core_rows::store::Op;
 
 fn owners_values<'a>(owners: &[&str], candidates: &'a BTreeMap<PersonId, Candidate>) -> LadderValues<'a> {
     LadderValues {

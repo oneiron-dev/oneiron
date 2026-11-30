@@ -25,9 +25,10 @@ use core_memory::{
     erase_begin, lineage_of, mark_key_of, mark_of, purge, put_edge, put_entity, put_record, record_key, entity_key,
 };
 use core_base::register::{Name, RegisterBuilder};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{FileKey, Keystore};
-use core_store::{Batch, Draft, KindDecl, RowKey, Snapshot, View};
+use core_rows::store::{Batch, Draft, KindDecl, RowKey, View};
+use core_store::Snapshot;
 use core_vault::{ActBody, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -157,7 +158,7 @@ fn the_halves_lists_are_joined_and_no_name_is_declared_twice_across_them() {
     }
     // The whole list declares, as the Gate does it, beside every notion below.
     let mut b = RegisterBuilder::new("kind");
-    for (owner, list) in [("store", core_store::kinds()), ("memory", core_memory::kinds()), ("vault", core_vault::kinds()), ("replica", kinds)] {
+    for (owner, list) in [("store", core_rows::store::kinds()), ("memory", core_memory::kinds()), ("vault", core_vault::kinds()), ("replica", kinds)] {
         for k in list {
             b.declare(&Name::new(owner), k.name.clone(), k).expect("a kind declared once");
         }
@@ -260,7 +261,7 @@ fn an_eviction_takes_the_shared_counts_back_once_for_all_its_rows() {
     let mut joined = Batch::new();
     for k in &keys {
         let row = view.get(k).expect("held");
-        joined = joined.expect(k.clone(), core_store::Expected::Version(row.version())).delete(k.clone());
+        joined = joined.expect(k.clone(), core_rows::store::Expected::Version(row.version())).delete(k.clone());
         joined = joined.and(index::remove_entries(&view, k));
     }
     before.write(20, joined);
@@ -745,7 +746,7 @@ fn a_row_brought_back_keeps_its_first_stamp_and_does_not_win_over_a_later_edit()
         let xkinds = kinds_of(&x);
         let brought = bring_in(&x.view(), &archive, &BringIn { kinds: &xkinds, owner_keys: &keys, now: Moment(10_000), by: id("owner") }).expect("in");
         let stamp = x.stamp(10_000);
-        let change = if keep_first { brought.into_change(&stamp) } else { core_store::Change::from_batch(brought.batch(), &stamp) };
+        let change = if keep_first { brought.into_change(&stamp) } else { core_rows::store::Change::from_batch(brought.batch(), &stamp) };
         x.handle.apply(change).expect("applies");
         join_on_word(&mut x, 10_001);
         x

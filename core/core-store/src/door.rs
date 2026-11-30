@@ -9,7 +9,7 @@ use crate::carriers::{Carrier, Scrubbed};
 use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -567,7 +567,7 @@ fn bodies_put(ops: &[Op], next: &State) -> BTreeSet<Id> {
 /// serde, so no other crate can make one:
 ///
 /// ```compile_fail
-/// let forged = core_store::ProofOfCommit { committed: core_store::Committed { seq: 1 }, bodies: Default::default(), witness: None };
+/// let forged = core_store::ProofOfCommit { committed: core_rows::store::Committed { seq: 1 }, bodies: Default::default(), witness: None };
 /// ```
 // TRIAL[store-15]: Secret's `hand_over` takes any `&dyn CommitProof`; this type cannot be forged, but any crate can implement the trait for a type of its own.
 #[derive(Debug)]

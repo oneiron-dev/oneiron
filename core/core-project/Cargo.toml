@@ -7,14 +7,15 @@ publish.workspace = true
 
 [dependencies]
 core-base = { workspace = true }
-core-scope = { workspace = true }
-core-secret = { workspace = true }
-core-store = { workspace = true }
+core-grant = { workspace = true }
 core-memory = { workspace = true }
 core-people = { workspace = true }
-core-grant = { workspace = true }
+core-rows = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 
 [dev-dependencies]
+core-store = { workspace = true }
 tempfile = { workspace = true }

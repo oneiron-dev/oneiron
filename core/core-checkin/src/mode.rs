@@ -12,9 +12,10 @@ use core_grant::{Reach, roles};
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
 use core_scope::stricter::{Ranked, StrictEnd, stricter, strictest};
-use core_scope::{ParentChain, Place};
+use core_rows::scope::Place;
+use core_scope::ParentChain;
 use core_setting::Value;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -22,9 +22,9 @@ use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineId, MachinePart};
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
-use core_store::{Batch, Expected, KindDecl, View};
+use core_rows::store::{Batch, Expected, KindDecl, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -95,7 +95,7 @@ pub fn mark_full_copy(
     key: &KeyHandle,
     at: Moment,
 ) -> Result<SignedFullCopyMark, Refusal> {
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let mark = FullCopyMark { machine, storage, seq: view.seq(), at, tables: what_the_vault_holds(view, kinds) };
     let signer = keystore.public(key).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the machine's key is not here"))?;
     let bytes = postcard::to_allocvec(&mark).expect("a mark encodes");

@@ -15,7 +15,7 @@ use crate::invitation::InvitationId;
 use crate::invitee::InviteeAccepted;
 use core_base::fingerprint::Purpose;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::{ActBody, ActId, SignedAct, VaultId};
 use serde::{Deserialize, Serialize};

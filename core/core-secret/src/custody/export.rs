@@ -21,7 +21,7 @@ use crate::keystore::file_keys::PURPOSE_ARCHIVE_SEAL;
 use crate::{Keystore, SecretId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;

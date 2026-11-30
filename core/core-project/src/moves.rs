@@ -21,8 +21,8 @@ use core_grant::{Holder, Reach, RoleTable};
 use core_memory::{DeleteCause, EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -125,7 +125,7 @@ pub fn card(view: &dyn View, card: CardId) -> Option<Card> {
     view.get(&card_key(card))?.read()
 }
 
-fn read_card(view: &dyn View, card: CardId) -> Result<(core_store::Row, Card), Refusal> {
+fn read_card(view: &dyn View, card: CardId) -> Result<(core_rows::store::Row, Card), Refusal> {
     let row = view.get(&card_key(card)).ok_or_else(|| Refusal::new(words::CARD_MISSING, "no such card"))?;
     let body = row.read::<Card>().ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "the card does not read"))?;
     Ok((row, body))

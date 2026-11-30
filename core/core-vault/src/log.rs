@@ -11,9 +11,9 @@ use crate::part::{FirstAct, KIND_FIRST_ACT};
 use crate::{ActId, SignedAct, VaultId, vault_id_of, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::PublicKey;
-use core_store::{Batch, Draft, Expected, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

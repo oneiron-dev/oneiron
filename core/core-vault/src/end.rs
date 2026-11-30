@@ -10,8 +10,8 @@ use crate::log::log_place;
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

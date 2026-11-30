@@ -19,8 +19,8 @@ use crate::person::{PERSON_LIFE, PersonMove, PersonRow, PersonState, person_draf
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 

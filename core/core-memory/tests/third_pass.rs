@@ -11,8 +11,10 @@ use core_memory::shapes::{
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};
-use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
-use core_store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Snapshot, Stamp, Store, View, Want, WriteHandle};
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View, Want};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.memory.third");
@@ -816,7 +818,7 @@ fn the_third_pass_adds_its_kind_words_and_work_to_the_one_lists() {
     let ks = kinds();
     let swept = ks.iter().find(|k| k.name == core_memory::shapes::KIND_ERASE_SWEPT).expect("the record of a sweep");
     assert_eq!(swept.table, core_memory::shapes::TABLE_ERASE_SWEPT);
-    assert!(matches!(swept.travel, core_store::Travel::StaysOnOneMachine { .. }), "each machine's own sweep");
+    assert!(matches!(swept.travel, core_rows::store::Travel::StaysOnOneMachine { .. }), "each machine's own sweep");
     assert_eq!(ks.iter().map(|k| &k.name).collect::<BTreeSet<_>>().len(), ks.len());
     let ws = core_memory::words();
     assert_eq!((ws.len(), ws.iter().collect::<BTreeSet<_>>().len()), (20, 20));

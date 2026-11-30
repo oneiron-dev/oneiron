@@ -16,7 +16,7 @@ use core_grant::fold::act_kinds as grant_kinds;
 use core_grant::{Holder, Reach};
 use core_people::{ActDraft, PersonKind};
 use core_base::register::Name;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_setting::{
     ActProofs, Actor, CompareRule, Doubt, KeyDecl, KeyTable, PlaceKind, ReadAt, SettingAct, SettingActPayload, SettingPart,
     SlotStanding, SlotWrite, Value, value_in_force,

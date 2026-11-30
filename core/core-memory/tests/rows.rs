@@ -6,8 +6,10 @@ use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
-use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
-use core_store::{Batch, Change, DocumentForm, KindDecl, RowKey, Shape, Snapshot, Stamp, Store, Travel, View, Want, WriteHandle};
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, Change, DocumentForm, KindDecl, RowKey, Shape, Stamp, Travel, View, Want};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.memory");

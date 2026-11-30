@@ -21,10 +21,10 @@ use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::custody::CustodyRecord;
 use core_secret::{KeyHandle, Keystore, PublicKey};
-use core_store::{Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp, View};
+use core_rows::store::{Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp, View};
 use core_vault::log::{Arrival, KIND_SIGNED_ACT, TABLE_ACT};
 use core_machine::{MachineId, MachinePart};
 use core_vault::{ActId, SignedAct, VaultId, vault_id_of};
@@ -197,7 +197,7 @@ fn act_line(act: &SignedAct) -> ActLine {
 pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, signer: &KeyHandle) -> Result<(VaultArchive, Batch), Refusal> {
     ARCHIVE_OUT_LIFE.go(ArchiveOutState::Vault, ArchiveOutMove::Export, ArchiveOutState::Vault)?;
     let made_by = keystore.public(signer).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?;
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let vault = core_vault::log::identity(view).map(|i| i.vault);
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut missing = Vec::new();
@@ -639,7 +639,7 @@ impl Landing<'_> {
 // CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
 pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) -> Result<BroughtIn, Refusal> {
     let v = verify(archive)?;
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let here_vault = core_vault::log::identity(view).map(|i| i.vault);
     // TRIAL[replica-copies-5]: "who made it" has only the manifest's signer to go on; whether that key is the owner's is handed in.
     let own = cx.owner_keys.contains(&v.manifest.made_by) && (here_vault.is_none() || here_vault == v.vault);

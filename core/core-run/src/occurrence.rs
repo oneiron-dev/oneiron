@@ -10,8 +10,8 @@ use core_machine::MachinePart;
 use crate::{Here, WorkId, words};
 use core_base::register::Refusal;
 use core_schedule::{DueKey, DueRow};
-use core_scope::Moment;
-use core_store::{Batch, View};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, View};
 
 /// Run's rule for the piece of work of one occurrence of a due row: the row's key and the
 /// occurrence it serves, so the same occurrence fired twice is one piece of work (step 3 1.14,

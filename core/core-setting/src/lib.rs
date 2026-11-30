@@ -50,7 +50,7 @@ pub use slot::{
 };
 
 use core_base::register::{Invariant, Name};
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

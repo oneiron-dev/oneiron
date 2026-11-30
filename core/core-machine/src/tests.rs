@@ -12,10 +12,12 @@ use core_grant::fold::{FirstGrants, Give, act_kinds as grant_kinds};
 use core_grant::{GrantPart, Holder, Reach, Verdict, default_role_table, judge, lapse_due};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Power, Rooting};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, ParentChain, Place};
+use core_rows::scope::{Moment, Place};
+use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{KeyTable, ReadAt, SettingPlace, Value, value_in_force};
-use core_store::{Batch, Change, Stamp, Store, WriteHandle};
+use core_rows::store::{Batch, Change, Stamp};
+use core_store::{Store, WriteHandle};
 use core_vault::checkpoint::{PairingPin, QuorumPolicy};
 use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -358,7 +360,7 @@ fn ma_5_a_pairing_link_works_once_on_the_machine_that_showed_it() {
     let first = redeem(&view, w.home, &reply).unwrap();
     let twin = redeem(&view, w.home, &reply).unwrap();
     apply(&mut w.wh, first.batch).unwrap();
-    assert_eq!(apply(&mut w.wh, twin.batch).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(apply(&mut w.wh, twin.batch).unwrap_err().word, core_rows::store::words::STALE);
     // From a later view the row is gone.
     assert_eq!(word(redeem(&w.store.snapshot(), w.home, &reply)), words::LINK_USED);
     // In the log: a second `machine.paired` on the same link counts for nothing.

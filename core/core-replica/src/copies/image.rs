@@ -16,10 +16,10 @@ use crate::reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, MarkChain, is_ma
 use core_base::fingerprint::Id;
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::custody::{CustodyRecord, TABLE_CUSTODY};
 use core_secret::{FileKey, WrapKeyHandle};
-use core_store::{Batch, Change, Draft, Expected, KindDecl, OverLive, Row, RowKey, Stamp};
+use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, OverLive, Row, RowKey, Stamp};
 use core_vault::checkpoint::{Attestation, CheckpointHeader, PURPOSE_CHECKPOINT_IMAGE, QuorumPolicy};
 use core_vault::log::TABLE_ACT;
 use core_vault::{ActId, SignedAct};
@@ -99,7 +99,7 @@ pub fn seal_image(
     quorum: Option<QuorumPolicy>,
     at: Moment,
 ) -> Result<SavedImage, Refusal> {
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let rows: Vec<(RowKey, Row)> = view
         .every_row()
         .into_iter()
@@ -239,7 +239,7 @@ fn differs(a: Option<&Row>, b: Option<&Row>) -> bool {
 }
 
 fn record(view: &dyn WholeView, image: &SavedImage, facts: &RestoreFacts<'_>, came_back: u64) -> Result<(Id, Stamp, BroughtBack), Refusal> {
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let id = Id::of(PURPOSE_BROUGHT_BACK, &[&image.content.to_stored(), &storage.to_stored(), &facts.now.0.to_le_bytes()]);
     let stamp = Stamp { who: facts.by, when: facts.now, basis: Id::of(PURPOSE_PENDING_STAMP, &[&id.to_stored()]), machine: storage };
     let rec = BroughtBack {
@@ -285,7 +285,7 @@ pub(crate) fn restore_over_live_under(
 ) -> Result<Restored, Refusal> {
     let img = open_image(image, key)?;
     COPY_BACK_LIFE.go(CopyBackState::SavedImageOverLiveVault, CopyBackMove::Restore, CopyBackState::LiveVaultWithImageContent)?;
-    let here = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let here = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let same_install = img.storage == here;
     let live: BTreeMap<RowKey, Row> = view.every_row().into_iter().collect();
     let imaged: BTreeMap<RowKey, Row> = img.rows.iter().cloned().collect();
@@ -443,7 +443,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
     steps.push((RestoreStep::Rows, p.take(b)));
     steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
     steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase(&p, facts.now)?)));
-    let storage = core_store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let state = CopyStateRow { storage, joined: false, image_of: image.storage, brought_back: id, enrolment: None, joined_by: None };
     let (state_key, state_is) = copy_state_expectation(view);
     let draft = brought_back_draft(&rec);

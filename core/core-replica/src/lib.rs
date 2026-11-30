@@ -46,7 +46,7 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 pub mod behind;

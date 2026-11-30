@@ -19,7 +19,7 @@ use crate::acts::{
 };
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::Refusal;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::ActId;
 

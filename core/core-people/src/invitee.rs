@@ -28,9 +28,9 @@ use crate::proof::Challenge;
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{PublicKey, Signature};
-use core_store::{Batch, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use core_vault::{SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
 

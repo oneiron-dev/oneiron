@@ -12,8 +12,8 @@ use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
 use core_base::fingerprint::Id;
 use core_memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
-use core_scope::Place;
-use core_store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
 
 /// The declared kind of a person's entity row.
 pub const KIND_PERSON: Name = Name::new("people.person");
@@ -137,7 +137,7 @@ fn row_key(person: &PersonId) -> RowKey {
 }
 
 /// The draft of a person's row.
-pub fn person_draft(row: &PersonRow, place: Place) -> core_store::Draft {
+pub fn person_draft(row: &PersonRow, place: Place) -> core_rows::store::Draft {
     entity_draft(entity_of(&row.person), place, &row.body())
 }
 

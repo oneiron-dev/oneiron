@@ -2,7 +2,7 @@
 //! (DESIGN.md 4.1 and 4.2 items 1 to 9; step 2, 5.2 handles D1, D2, D3, D5, D10). It is vault data:
 //! installed, pinned by name, version and content hash, held by every machine of the vault.
 //!
-//! The kinds, keys and jobs are the lower notions' own declaration types (`core_store::KindDecl`,
+//! The kinds, keys and jobs are the lower notions' own declaration types (`core_rows::store::KindDecl`,
 //! `core_setting::KeyDecl`, `core_schedule::JobDecl`; step 2, 4.2: "each notion defines the
 //! declaration of its own handle"). Pack defines the form of a verb's declaration, the hooks, the
 //! ports, the words, the Grants asked for, the files, and the bundle that holds them all.
@@ -12,7 +12,7 @@ use core_base::register::{Name, Refusal};
 use core_schedule::JobDecl;
 use core_secret::broker::RequestTable;
 use core_setting::{KeyDecl, Loss, Value};
-use core_store::KindDecl;
+use core_rows::store::KindDecl;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;

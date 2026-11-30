@@ -14,7 +14,7 @@ use crate::acts::{KeyClass, Rooting};
 use crate::{PeoplePart, PersonId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};

@@ -11,8 +11,8 @@ use crate::types::{Holder, Reach};
 use crate::{PASS_LIFE, rows, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -205,14 +205,14 @@ impl Pass {
 // --- On one machine with no root: a pass is a row (step 2, 4.5 start C; step 3, 1.8 "make": "in a
 // vault with no root yet, a row"). Each move reads the row and answers with a batch. --------------
 
-fn read_pass(view: &dyn View, id: PassId) -> Result<(RowKey, core_store::Row, Pass), Refusal> {
+fn read_pass(view: &dyn View, id: PassId) -> Result<(RowKey, core_rows::store::Row, Pass), Refusal> {
     let key = RowKey::by_id(rows::TABLE_PASS, id.0);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::UNKNOWN_PASS, "no such pass"))?;
     let pass: Pass = row.read().ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "the pass's row cannot be read"))?;
     Ok((key, row, pass))
 }
 
-fn rewrite(key: RowKey, old: &core_store::Row, pass: &Pass) -> Batch {
+fn rewrite(key: RowKey, old: &core_rows::store::Row, pass: &Pass) -> Batch {
     Batch::new()
         .expect(key.clone(), Expected::Version(old.version()))
         .put(Draft::of(key, rows::KIND_PASS, old.place, pass))

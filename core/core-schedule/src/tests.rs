@@ -3,8 +3,9 @@
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Change, RowKey, Snapshot, Stamp, Store, View, Want, WriteHandle};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Change, RowKey, Stamp, View, Want};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
 const P: Purpose = Purpose::new("test.schedule");
@@ -541,8 +542,8 @@ fn the_due_row_stays_on_one_machine() {
         assert!(!kind.travels(), "{:?}", kind.name);
         assert!(kind.name.is_under(&NOTION) && kind.table.is_under(&NOTION));
     }
-    assert_eq!(kinds[0].over_live, core_store::OverLive::Live);
-    assert_eq!(kinds[1].over_live, core_store::OverLive::NotImaged);
+    assert_eq!(kinds[0].over_live, core_rows::store::OverLive::Live);
+    assert_eq!(kinds[1].over_live, core_rows::store::OverLive::NotImaged);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use super::words::{Posting, WordDocument, document_key, posting_key, term_freque
 use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_store::{Batch, Draft, Expectation, Expected, Indexed, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expectation, Expected, Indexed, RowKey, View, Want};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

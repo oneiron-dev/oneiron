@@ -9,8 +9,8 @@
 use super::archive::PURPOSE_PENDING_STAMP;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_scope::Moment;
-use core_store::{Batch, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Op, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeMap;
 
 pub(crate) struct Pending<'a> {

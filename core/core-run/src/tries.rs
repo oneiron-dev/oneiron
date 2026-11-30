@@ -23,8 +23,8 @@ use core_base::fingerprint::Id;
 use crate::paid::may_claim_paid;
 use core_line::{HoldId, HoldSummary};
 use core_base::register::Refusal;
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, View};
 
 pub(crate) fn later(now: Moment, ms: u64) -> Moment {
     Moment(now.0.saturating_add(ms))

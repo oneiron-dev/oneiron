@@ -4,7 +4,7 @@ use crate::broker::*;
 use crate::custody::*;
 use crate::scan::{LiftAsk, find, lift};
 use core_base::fingerprint::{Id, Purpose};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use std::collections::BTreeSet;
 
 const A: Purpose = Purpose::new("test.sign.a");

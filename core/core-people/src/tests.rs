@@ -12,9 +12,10 @@ use crate::start::*;
 use crate::*;
 use core_base::fingerprint::{Id, Purpose, check_purposes_distinct};
 use core_base::register::{Refusal, RegisterBuilder, WORD_NO_SUCH_MOVE};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
-use core_store::{Batch, Change, Stamp, Store, WriteHandle, words as store_words};
+use core_rows::store::{Batch, Change, Stamp, words as store_words};
+use core_store::{Store, WriteHandle};
 use core_vault::{SignedAct, VaultId};
 
 const P: Purpose = Purpose::new("test.people");

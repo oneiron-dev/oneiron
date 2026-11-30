@@ -28,7 +28,7 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::{Invariant, Name};
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 mod hold;

@@ -28,8 +28,8 @@ use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_scope::{Place, Window};
-use core_store::{KindDecl, Row, RowKey, View};
+use core_rows::scope::{Place, Window};
+use core_rows::store::{KindDecl, Row, RowKey, View};
 
 /// True when the view gave this row and it is shown here (not archived, deleted, erased or
 /// sealed). Whether the reader may see it is the view's.

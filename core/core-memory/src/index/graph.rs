@@ -5,7 +5,7 @@
 
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
 use core_base::fingerprint::Id;
-use core_store::{RowKey, View};
+use core_rows::store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

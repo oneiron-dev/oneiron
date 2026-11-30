@@ -9,12 +9,10 @@ use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source,
 use crate::model::{self, Model, Token};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
-use core_scope::{Axis, Moment, Place};
+use core_rows::scope::{Axis, Moment, Place};
 use core_secret::{CommitProof, CommitWitness, FileKey, Keystore};
-use core_store::{
-    BlobHash, Carrier, Change, Compacted, Expectation, Expected, FeedEntry, FeedItem, KindDecl, Marker, Op, Row, RowKey, Shape, Snapshot,
-    SnapshotMode, Stamp, Store, View, WriteHandle, words,
-};
+use core_rows::store::{BlobHash, Change, Expectation, Expected, FeedEntry, KindDecl, Marker, Op, Row, RowKey, Shape, Stamp, View, words};
+use core_store::{Carrier, Compacted, FeedItem, Snapshot, SnapshotMode, Store, WriteHandle};
 use proptest_state_machine::StateMachineTest;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

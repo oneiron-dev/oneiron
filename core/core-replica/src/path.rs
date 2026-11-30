@@ -14,7 +14,7 @@ use core_memory::{EntityId, TABLE_ENTITY, parts_of};
 use core_base::register::{Name, Refusal};
 use core_schedule::{Arming, InForce, JobDecl, When, arm_retry};
 use core_scope::ScopeValue;
-use core_store::{Batch, RowKey, View};
+use core_rows::store::{Batch, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The port between machines: send encoded units to a peer, take the units that arrived. A host

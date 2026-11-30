@@ -10,9 +10,9 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::Place;
+use core_rows::scope::Place;
 use core_secret::{PublicKey, Signature};
-use core_store::{BlobHash, Stamp};
+use core_rows::store::{BlobHash, Stamp};
 use serde::{Deserialize, Serialize};
 
 /// The open forms of the kinds this machine can read, handed down like the other tables of

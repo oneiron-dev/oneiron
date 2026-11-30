@@ -19,8 +19,8 @@ use crate::{
 };
 use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
-use core_scope::Moment;
-use core_store::{Batch, Row, View};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Row, View};
 
 /// The state of the first table for a work's row at `now`.
 pub fn executor_state(work: &WorkRow, now: Moment) -> ExecutorState {

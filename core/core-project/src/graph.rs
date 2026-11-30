@@ -9,7 +9,8 @@
 use crate::revision::Slice;
 use crate::{ProjectId, words};
 use core_base::register::{Name, Refusal};
-use core_scope::{Axis, ParentChain, Place};
+use core_rows::scope::{Axis, Place};
+use core_scope::ParentChain;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// One project's link record: where its rows sit, and its parents in force.

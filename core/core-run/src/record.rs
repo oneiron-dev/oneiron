@@ -8,8 +8,8 @@ use crate::rows::{JournalEntry, Loaded, TryRef, journal_key};
 use crate::{KIND_OWNED, KIND_SERVED, SpawnParent, TABLE_JOURNAL, TABLE_OWNED, TABLE_SERVED, TABLE_SPAWN, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_scope::Place;
-use core_store::{Batch, Draft, RowKey, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// One row a try's view served it: the key, the version it had, and its place. The floor of a
@@ -108,7 +108,7 @@ pub struct ServedNeed {
     pub sends_unfrozen: u32,
     /// Exact replays read what the try was given until this moment (#9395); `None`: nothing
     /// replays this try.
-    pub replay_until: Option<core_scope::Moment>,
+    pub replay_until: Option<core_rows::scope::Moment>,
 }
 
 /// Drops the rows of what a try's view served it, once its record is no longer needed for the

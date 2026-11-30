@@ -20,7 +20,7 @@ use crate::executor::fence_stands;
 use crate::{Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 
 /// A claim that lapsed before its start: the claimed try of this machine whose claim's lease is
 /// over by this machine's clock, or whose holder is a worker of an earlier boot than `boot`, and

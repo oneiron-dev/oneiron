@@ -9,8 +9,8 @@ use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_A
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_scope::{Axis, Place};
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::scope::{Axis, Place};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -108,7 +108,7 @@ pub enum DefaultRead {
 
 const PURPOSE_VAULT_PLACE: Purpose = Purpose::new("setting.vault_place");
 
-/// The `core_scope::Place` a Setting row carries in the Store.
+/// The `core_rows::scope::Place` a Setting row carries in the Store.
 // TRIAL[setting-2]: Scope's Place has no axis for the vault, a person or a machine; rows carry a stand-in world.
 pub fn store_place(place: &SettingPlace) -> Place {
     let whole = Place::whole_world(Id::of(PURPOSE_VAULT_PLACE, &[b"vault"]));

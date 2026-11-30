@@ -8,9 +8,9 @@ use crate::copies::life::HomeState;
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::MachineId;
 use core_base::register::Name;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::Signature;
-use core_store::{Draft, Expected, Row, RowKey, Stamp, View};
+use core_rows::store::{Draft, Expected, Row, RowKey, Stamp, View};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
 
@@ -98,7 +98,7 @@ pub(crate) fn copy_state_expectation(view: &dyn View) -> (RowKey, Expected) {
 /// [`TABLE_COPY_STATE`] the copy did not come back from an image or an archive and counts as
 /// joined; a store with no storage id has had no first commit and counts as not joined.
 pub fn copy_state(view: &dyn View) -> CopyState {
-    match (copy_state_row(view), core_store::read_storage_id(view)) {
+    match (copy_state_row(view), core_rows::store::read_storage_id(view)) {
         (Some((_, row)), _) => CopyState { storage: row.storage, joined: row.joined },
         (None, Some(storage)) => CopyState { storage, joined: true },
         (None, None) => CopyState { storage: Id::of(PURPOSE_NO_STORAGE_ID, &[]), joined: false },

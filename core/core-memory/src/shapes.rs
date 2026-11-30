@@ -3,7 +3,7 @@
 //! bitemporal belief over evidence"), the text document of an entity, and the edges between entities.
 //!
 //! Every row carries who wrote it, when, where it sits and what it came from. Who and when are the
-//! Gate's [`core_store::Stamp`]; where is the row's [`Place`], whose four keys are four fields with
+//! Gate's [`core_rows::store::Stamp`]; where is the row's [`Place`], whose four keys are four fields with
 //! no default, so a write that omits one cannot be expressed; what it came from is the row's
 //! [`crate::Lineage`], kept beside the row (ARCH-0099 1.3: "In the side table, not in the row's body").
 
@@ -12,8 +12,8 @@ use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Window};
-use core_store::{KindDecl, Row, RowKey, Shape, View};
+use core_rows::scope::{Moment, Window};
+use core_rows::store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

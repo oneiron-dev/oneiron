@@ -26,8 +26,8 @@ use core_machine::{MachineId, MachinePart};
 use core_base::register::{Refusal, Register};
 use core_replica::CopyState;
 use core_schedule::{DueItem, DueKey, DueRow, JobDecl, RunsOn, Verdict};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, View};
 use std::collections::BTreeSet;
 
 /// The piece of work of one occurrence of a due row: the Schedule's work key, so the same

@@ -30,16 +30,16 @@
 //!
 //! ```compile_fail
 //! let w = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("doc.world"), &[]);
-//! let place = core_scope::Place { world: w, facet: core_scope::Axis::Whole, relationship: core_scope::Axis::Whole };
+//! let place = core_rows::scope::Place { world: w, facet: core_rows::scope::Axis::Whole, relationship: core_rows::scope::Axis::Whole };
 //! ```
 //!
 //! With all four keys written out, it is a place:
 //!
 //! ```
-//! use core_scope::Axis::Whole;
+//! use core_rows::scope::Axis::Whole;
 //! let w = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("doc.world"), &[]);
-//! let place = core_scope::Place { world: w, facet: Whole, relationship: Whole, project: Whole };
-//! assert_eq!(place, core_scope::Place::whole_world(w));
+//! let place = core_rows::scope::Place { world: w, facet: Whole, relationship: Whole, project: Whole };
+//! assert_eq!(place, core_rows::scope::Place::whole_world(w));
 //! ```
 //!
 //! FIXED SURFACE (other crates are built against it; extend, do not break): [`EntityId`],
@@ -50,8 +50,8 @@
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
-use core_scope::Place;
-use core_store::{Draft, Row, RowKey, View};
+use core_rows::scope::Place;
+use core_rows::store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

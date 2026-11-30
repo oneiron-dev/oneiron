@@ -116,7 +116,7 @@ fn rn_1_rn_2_claim_and_start_is_one_batch_that_lands_once_with_started_before_th
     let two = claim_and_start(&view, &a.here(1), t1, other, LEASE, true, None).unwrap();
     let before = a.store.feed_since(0).len();
     a.try_apply(one, 1).unwrap();
-    assert_eq!(a.try_apply(two, 1).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(a.try_apply(two, 1).unwrap_err().word, core_rows::store::words::STALE);
     let tr = a.tr(t1);
     assert_eq!((tr.state(), tr.holder(), tr.started()), (TryState::Running, Some(holder), true));
     assert!(ready(&a.view()).is_empty(), "the ready entry left in the same commit");

@@ -12,8 +12,10 @@ use core_memory::shapes::{
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::Name;
-use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
-use core_store::{Batch, Change, DocumentForm, Indexed, KindDecl, Op, Row, RowKey, Shape, Snapshot, Stamp, Store, View, Want, WriteHandle};
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, Change, DocumentForm, Indexed, KindDecl, Op, Row, RowKey, Shape, Stamp, View, Want};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 

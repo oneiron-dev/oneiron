@@ -14,8 +14,8 @@ use crate::rows::{
 use crate::{HoldId, HoldSummary, LineId, Unit, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Refusal, Row};
-use core_scope::Moment;
-use core_store::{Batch, Expected, View};
+use core_rows::scope::Moment;
+use core_rows::store::{Batch, Expected, View};
 use serde::{Deserialize, Serialize};
 
 /// The states of step 3's table 1.11 for a hold. [`crate::HoldState`] (the fixed summary) has
@@ -268,8 +268,8 @@ pub fn write_off(view: &dyn View, here: &ThisMachine, hold: &HoldId, now: Moment
 
 /// Closes a held hold: the hold row as given, the count of its generation (the amount leaves
 /// held, the charge enters spent), and the work's row. Written by the generation's issuer.
-fn close(view: &dyn View, here: &ThisMachine, seen: &core_store::Row, row: HoldRow, charged: u64) -> Result<Batch, Refusal> {
-    let (count_seen, mut count): (core_store::Row, CountRow) = load_count(view, &row.line, row.generation)?;
+fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row: HoldRow, charged: u64) -> Result<Batch, Refusal> {
+    let (count_seen, mut count): (core_rows::store::Row, CountRow) = load_count(view, &row.line, row.generation)?;
     must_be_here(count.issuer, here)?;
     if !count.out.remove(&row.hold) {
         return Err(unreadable("the count does not list the hold; the count"));

@@ -4,7 +4,7 @@
 
 use crate::words;
 use core_base::register::Refusal;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_setting::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

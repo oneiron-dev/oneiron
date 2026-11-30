@@ -30,7 +30,7 @@
 use core_base::fingerprint::Purpose;
 use core_people::PersonId;
 use core_base::register::Name;
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 pub mod fold;

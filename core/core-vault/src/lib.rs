@@ -42,7 +42,7 @@ pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, fold_act, fold_frame};
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
@@ -182,8 +182,8 @@ pub fn purposes() -> Vec<Purpose> {
 }
 
 /// Vault's kinds of row, with how each travels and what a restore does with it.
-pub fn kinds() -> Vec<core_store::KindDecl> {
-    use core_store::{KindDecl, OverLive, Shape};
+pub fn kinds() -> Vec<core_rows::store::KindDecl> {
+    use core_rows::store::{KindDecl, OverLive, Shape};
     let derived = |kind: Name, table: Name, reason: &str| {
         let mut k = KindDecl::new(kind, table, Shape::Table).stays_on_one_machine(reason);
         k.over_live = OverLive::NotImaged;

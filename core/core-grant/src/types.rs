@@ -4,7 +4,8 @@
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Name;
-use core_scope::{Moment, ParentChain, Place};
+use core_rows::scope::{Moment, Place};
+use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +53,7 @@ impl Holder {
 
 /// Where a Grant reaches: the whole vault, or one place and what lies under it.
 // OPEN[C-07]: world against vault is his; a `Place` names exactly one world, so "the whole vault" is a reach of its own here.
-// TRIAL[grant-2]: `core_scope::Place` cannot name the whole vault, which an Owner's and an Admin's Grant need; built `Reach::Vault` beside `Reach::At(Place)`.
+// TRIAL[grant-2]: `core_rows::scope::Place` cannot name the whole vault, which an Owner's and an Admin's Grant need; built `Reach::Vault` beside `Reach::At(Place)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Reach {
     Vault,

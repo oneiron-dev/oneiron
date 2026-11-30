@@ -31,7 +31,7 @@
 //! What Machine does not do: it does not judge whether a machine may become the home machine (that
 //! is Replica's, at the hand-over, from the pick given here and a proved full copy); it does not
 //! run work (pairing never makes a machine run work, MA-4); it reads no clock and writes nothing
-//! itself: a move answers with a `core_store::Batch` and drafts of signed acts for the Gate.
+//! itself: a move answers with a `core_rows::store::Batch` and drafts of signed acts for the Gate.
 
 pub mod acts;
 pub mod answers;
@@ -63,10 +63,10 @@ use core_base::fingerprint::{Id, Purpose};
 use core_grant::GrantPart;
 use core_people::PersonId;
 use core_base::register::{Invariant, Life, Name, Row};
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::PublicKey;
 use core_setting::{SettingPart, Value};
-use core_store::KindDecl;
+use core_rows::store::KindDecl;
 use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

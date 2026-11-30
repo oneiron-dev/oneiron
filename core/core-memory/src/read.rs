@@ -11,8 +11,9 @@ use crate::moves::{claim_row, document_edits, splice};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::register::Name;
-use core_scope::{Place, ScopeValue, Window};
-use core_store::{KindDecl, Row, RowKey, View};
+use core_rows::scope::{Place, Window};
+use core_scope::ScopeValue;
+use core_rows::store::{KindDecl, Row, RowKey, View};
 
 /// A row the reader may see.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -12,9 +12,11 @@ use core_grant::{GrantPart, RoleTable};
 use core_memory::{EntityId, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Name, Refusal, RegisterBuilder};
-use core_scope::{Axis, Moment, ParentChain, Place};
+use core_rows::scope::{Axis, Moment, Place};
+use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore};
-use core_store::{Batch, Change, Draft, Snapshot, Stamp, Store, WriteHandle};
+use core_rows::store::{Batch, Change, Draft, Stamp};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
 const P: Purpose = Purpose::new("test.project");

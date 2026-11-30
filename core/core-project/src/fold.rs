@@ -27,7 +27,8 @@ use core_base::fingerprint::Id;
 use core_grant::GrantPart;
 use core_people::{PeoplePart, PersonId};
 use core_base::register::{Name, Refusal};
-use core_scope::{ParentChain, Place};
+use core_rows::scope::Place;
+use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

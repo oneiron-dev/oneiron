@@ -11,10 +11,12 @@ use core_people::person::{first_person, part_from_rows as people_from_rows};
 use core_people::start::{first_owner_key_hosted, root_hosted};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Rooting};
 use core_base::register::Refusal;
-use core_scope::{Moment, ParentChain, Place};
+use core_rows::scope::{Moment, Place};
+use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::Value;
-use core_store::{Batch, Change, Stamp, Store, View, WriteHandle};
+use core_rows::store::{Batch, Change, Stamp, View};
+use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, ActId, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -343,9 +345,9 @@ fn the_rewrite_with_deletes_removes_the_grant_rows_the_fold_does_not_hold() {
 fn the_rows_of_grant_grant_stay_on_one_machine_and_passes_travel() {
     let k = kinds();
     let grant = k.iter().find(|d| d.table == rows::TABLE_GRANT).expect("grant.grant");
-    assert_eq!(grant.travel, core_store::Travel::StaysOnOneMachine { reason: GRANT_ROWS_STAY.to_string() });
+    assert_eq!(grant.travel, core_rows::store::Travel::StaysOnOneMachine { reason: GRANT_ROWS_STAY.to_string() });
     assert!(k.iter().filter(|d| d.table != rows::TABLE_GRANT).all(|d| d.travels()));
-    assert!(k.iter().all(|d| d.over_live == core_store::OverLive::Live), "a restore never rolls back live authority");
+    assert!(k.iter().all(|d| d.over_live == core_rows::store::OverLive::Live), "a restore never rolls back live authority");
 }
 
 // --- Item 4: the role table and the powers Grant knows --------------------------------------------

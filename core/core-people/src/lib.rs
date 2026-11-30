@@ -52,7 +52,7 @@ pub use signer::{Signer, SignerWanted, signer_for, signer_of};
 
 use core_base::register::{Invariant, Name};
 use core_secret::PublicKey;
-use core_store::KindDecl;
+use core_rows::store::KindDecl;
 use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

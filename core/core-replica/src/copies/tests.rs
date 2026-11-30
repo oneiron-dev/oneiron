@@ -7,9 +7,10 @@ use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineS
 use core_memory::shapes::{EdgeBody, KIND_EDGE, Writer, WriterClass, edge_key};
 use core_memory::{EntityBody, EntityId, KIND_CONTACT, entity_draft};
 use core_base::register::Name;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey};
-use core_store::{Batch, Change, Draft, FromOwnArchive, KindDecl, OverLive, RowKey, Shape, Stamp, Store, View, Want, WriteHandle};
+use core_rows::store::{Batch, Change, Draft, FromOwnArchive, KindDecl, OverLive, RowKey, Shape, Stamp, View, Want};
+use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +39,7 @@ fn apply(wh: &mut WriteHandle, b: Batch) {
 }
 fn new_store(name: &str) -> (Store, WriteHandle) {
     let (s, mut wh) = Store::open_in_memory();
-    apply(&mut wh, Batch::new().put(core_store::storage_id_draft(id(name), place())));
+    apply(&mut wh, Batch::new().put(core_rows::store::storage_id_draft(id(name), place())));
     (s, wh)
 }
 fn row<T: serde::Serialize>(kind: Name, key: &str, body: &T) -> Draft {
@@ -50,7 +51,7 @@ fn put(wh: &mut WriteHandle, d: Draft) {
 
 fn kinds_here() -> Vec<KindDecl> {
     let mut k = Vec::new();
-    k.extend(core_store::kinds());
+    k.extend(core_rows::store::kinds());
     k.extend(core_vault::kinds());
     k.extend(core_memory::kinds());
     k.extend(core_schedule::kinds());
@@ -150,7 +151,7 @@ fn owner_keys(s: &Source) -> BTreeSet<PublicKey> {
     [s.ks.public(&s.owner).expect("the owner's key")].into_iter().collect()
 }
 
-fn same(a: &core_store::Row, b: &core_store::Row) -> bool {
+fn same(a: &core_rows::store::Row, b: &core_rows::store::Row) -> bool {
     a.kind == b.kind && a.place == b.place && a.body == b.body
 }
 
@@ -204,7 +205,7 @@ fn an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows() {
     apply(&mut twh, brought.batch());
 
     let after = target.snapshot();
-    let there: BTreeMap<RowKey, core_store::Row> = after.every_row().into_iter().collect();
+    let there: BTreeMap<RowKey, core_rows::store::Row> = after.every_row().into_iter().collect();
     let nobody_edge = edge_key(EntityId::of(&[b"ann"]), EntityId::of(&[b"nobody"]), &Name::new("test.knows"));
     let mut compared = 0;
     for (key, r) in s.store.snapshot().every_row() {
@@ -236,7 +237,7 @@ fn an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows() {
 #[test]
 fn a_changed_byte_in_any_file_lands_nothing() {
     let s = source();
-    let archive = take(&s, Fullness::ProvedFull, &[Attached { hash: core_store::BlobHash::of(b"file"), bytes: Some(b"file".to_vec()) }]);
+    let archive = take(&s, Fullness::ProvedFull, &[Attached { hash: core_rows::store::BlobHash::of(b"file"), bytes: Some(b"file".to_vec()) }]);
     let (target, _) = new_store("target");
     let kinds = kinds_here();
     let keys = owner_keys(&s);
@@ -298,7 +299,7 @@ fn an_archive_from_someone_else_is_retained_until_the_owner_approves() {
 #[test]
 fn the_owners_export_names_what_is_missing_and_is_never_held_back() {
     let s = source();
-    let lost = core_store::BlobHash::of(b"lost");
+    let lost = core_rows::store::BlobHash::of(b"lost");
     let archive = take(&s, Fullness::NotProved("the copy holds three months".into()), &[Attached { hash: lost, bytes: None }]);
     let manifest: serde_json::Value = serde_json::from_slice(&archive.files()["manifest.json"]).expect("the manifest is JSON");
     let missing = manifest["missing"].to_string();
@@ -421,7 +422,7 @@ fn rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install() {
     assert!(after.get(&RowKey::new(INSTALL_CHOICE, b"c".to_vec())).is_none(), "a choice of one install does not come back");
     assert!(after.get(&RowKey::new(NOTE, b"a".to_vec())).is_some());
     assert!(after.get(&RowKey::new(GONE, b"y".to_vec())).is_some(), "an unknown kind lands untouched");
-    assert_eq!(core_store::read_storage_id(&after), Some(id("copy")), "without this machine's old id");
+    assert_eq!(core_rows::store::read_storage_id(&after), Some(id("copy")), "without this machine's old id");
     assert_eq!(core_vault::log::identity(&after).map(|i| i.vault), Some(s.vault), "the log came in through the frame");
     assert!(!copy_state(&after).joined, "until it has joined, every row is a bound");
     let custody = KeyCustody::default();

@@ -17,9 +17,11 @@ use core_memory::{
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_scope::log::History;
 use core_scope::thread::PrivateThread;
-use core_scope::{Actor, ActorKind, Moment, Place, ScopeValue, Sight, TABLE_THREAD, Window};
+use core_rows::scope::{Moment, Place, Window};
+use core_scope::{Actor, ActorKind, ScopeValue, Sight, TABLE_THREAD};
 use core_secret::Keystore;
-use core_store::{Batch, Change, Draft, KindDecl, Row, RowKey, Shape, Snapshot, Stamp, Store, View, WriteHandle};
+use core_rows::store::{Batch, Change, Draft, KindDecl, Row, RowKey, Shape, Stamp, View};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const P: Purpose = Purpose::new("test.replica");
@@ -52,7 +54,7 @@ pub(crate) fn memo_kind() -> KindDecl {
 pub(crate) const PAGE: Name = Name::new("notes.page");
 
 pub(crate) fn page_kind() -> KindDecl {
-    let mut k = KindDecl::new(PAGE, core_memory::TABLE_ENTITY, Shape::Entity { document: Some(core_store::DocumentForm::Text) });
+    let mut k = KindDecl::new(PAGE, core_memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
     k.indexed.words = true;
     k
 }
@@ -72,7 +74,7 @@ pub(crate) fn pack_kinds() -> Vec<KindDecl> {
 pub(crate) fn register(knows_pack: bool, has_index: bool) -> Register<KindDecl> {
     let mut b = RegisterBuilder::new("kind");
     let mut lists = vec![
-        ("store", core_store::kinds()),
+        ("store", core_rows::store::kinds()),
         // Memory's `kinds()` holds its index kinds since Memory's second pass; a machine that keeps
         // no index knows only the others.
         (
@@ -163,7 +165,7 @@ impl Copy {
         let mut copy = Copy { me: mid(name), store, handle, kinds, clock: 0 };
         // The first commit names this copy: a machine of the vault, so `copy_state` says joined
         // (second pass: a store with no first commit sends nothing and confirms nothing).
-        copy.write(0, Batch::new().put(core_store::storage_id_draft(id(&format!("storage of {name}")), world("w1"))));
+        copy.write(0, Batch::new().put(core_rows::store::storage_id_draft(id(&format!("storage of {name}")), world("w1"))));
         copy
     }
     pub(crate) fn view(&self) -> Snapshot {
@@ -222,7 +224,7 @@ impl Copy {
             }
             let mut change = Change::from_batch(step.batch, &self.stamp(at));
             if step.done {
-                change.ops.push(core_store::Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
+                change.ops.push(core_rows::store::Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
             }
             self.handle.apply(change).expect("the sweep lands");
             if step.confirm_here {
@@ -718,7 +720,7 @@ fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {
     wants.level = Level::Thin;
     assert!(units_for_peer(&a.view(), &v.machines, &wants, None).is_empty(), "a thin machine keeps no copy");
     // A mark sits at the whole world: a machine that carries one facet of it still gets it.
-    let facet = Place { facet: core_scope::Axis::One(id("work")), ..world("w1") };
+    let facet = Place { facet: core_rows::scope::Axis::One(id("work")), ..world("w1") };
     let note_in_facet = RowKey::new(NOTE, b"in-facet".to_vec());
     a.write(30, Batch::new().put(Draft::of(note_in_facet.clone(), NOTE, facet, &"f".to_string())));
     let deleted = mark_delete(&a.view(), &note_in_facet, Moment(31)).unwrap();

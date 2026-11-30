@@ -32,8 +32,8 @@ use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place, Window};
-use core_store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
+use core_rows::scope::{Moment, Place, Window};
+use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 use PresenceMove as PM;

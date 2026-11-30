@@ -45,7 +45,7 @@ pub const STATES_NO_BELIEF: Name = Name::new("memory.states_no_belief");
 /// (third pass; `crate::erase_arrived`, `crate::delete_arrived`).
 pub const NOT_A_MARK: Name = Name::new("memory.not_a_mark");
 
-/// Work owed: the purge of an erase that has begun. Its key is the encoded [`core_store::RowKey`] of
+/// Work owed: the purge of an erase that has begun. Its key is the encoded [`core_rows::store::RowKey`] of
 /// the row the erase was asked for (`crate::keys::erase_marker_key`). Written in the first commit,
 /// so a purge owed is never lost (ME-12). Drained by `crate::purge_step`.
 pub const WORK_ERASE_PURGE: Name = Name::new("memory.erase.purge");

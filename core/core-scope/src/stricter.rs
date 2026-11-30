@@ -61,23 +61,6 @@ impl Meet for Place {
     }
 }
 
-impl Window {
-    /// True when every moment of `self` is a moment of `outer`.
-    pub fn is_inside(&self, outer: &Window) -> bool {
-        let from_ok = match (self.from, outer.from) {
-            (_, None) => true,
-            (None, Some(_)) => false,
-            (Some(a), Some(b)) => a >= b,
-        };
-        let until_ok = match (self.until, outer.until) {
-            (_, None) => true,
-            (None, Some(_)) => false,
-            (Some(a), Some(b)) => a <= b,
-        };
-        from_ok && until_ok
-    }
-}
-
 impl Meet for Window {
     /// The moments in both. `None` when no moment is in both.
     fn meet(&self, other: &Window) -> Option<Window> {

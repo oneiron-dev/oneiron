@@ -7,7 +7,8 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
-use core_store::{BlobHash, Change, Cursor, Expected, FeedEntry, FeedItem, Op, Row, RowKey, words};
+use core_rows::store::{BlobHash, Change, Expected, FeedEntry, Op, Row, RowKey, words};
+use core_store::{Cursor, FeedItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A marker's token in the model: one number per write of a marker. The pilot binds each one to

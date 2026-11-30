@@ -7,10 +7,9 @@ use core_line::{HoldId, HoldState, HoldSummary, LineId};
 use core_machine::MachinePart;
 use core_base::register::{Refusal, Register, RegisterBuilder};
 use core_schedule::{Arming, JobDecl, When};
-use core_scope::{Moment, Place};
-use core_store::{
-    Batch, Change, Committed, Draft, FeedEntry, Row, RowKey, Snapshot, Stamp, Store, View, Want, WriteHandle,
-};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Change, Committed, Draft, FeedEntry, Row, RowKey, Stamp, View, Want};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -185,7 +184,7 @@ fn rn_1_a_try_starts_at_most_once_and_a_closed_try_stays_closed() {
     let second = start(&view, &a.here(1), at, &holder, true, None).unwrap();
     let (Started::Running(first), Started::Running(second)) = (first, second) else { panic!("both start") };
     a.try_apply(first, 1).unwrap();
-    assert_eq!(a.try_apply(second, 1).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(a.try_apply(second, 1).unwrap_err().word, core_rows::store::words::STALE);
     assert_eq!(word(start(&a.view(), &a.here(2), at, &holder, true, None)), core_base::register::WORD_NO_SUCH_MOVE);
     a.apply(end(&a.view(), &a.here(3), at, &holder, EndHow::Done), 3);
     for refused in [
@@ -206,7 +205,7 @@ fn rn_2_of_two_claims_built_from_one_view_exactly_one_lands() {
     let one = claim(&view, &a.here(1), try_id, Holder::worker(ma(), id("worker 1"), id("boot")), LEASE, None).unwrap();
     let two = claim(&view, &a.here(1), try_id, Holder::worker(ma(), id("worker 2"), id("boot")), LEASE, None).unwrap();
     a.try_apply(one, 1).unwrap();
-    assert_eq!(a.try_apply(two, 1).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(a.try_apply(two, 1).unwrap_err().word, core_rows::store::words::STALE);
     assert_eq!(a.tr(try_id).holder().map(|h| h.worker), Some(id("worker 1")));
     assert!(ready(&a.view()).is_empty(), "the ready entry left with the claim");
 }
@@ -221,7 +220,7 @@ fn rn_2_try_n_plus_1_is_made_only_after_try_n_is_closed() {
     let (t1_again, b2) = enqueue(&view, &a.here(0), new_work("w", retaken()), LEASE).unwrap();
     assert_eq!(t1, t1_again);
     a.try_apply(b1, 0).unwrap();
-    assert_eq!(a.try_apply(b2, 0).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(a.try_apply(b2, 0).unwrap_err().word, core_rows::store::words::STALE);
     let (again, empty) = enqueue(&a.view(), &a.here(1), new_work("w", retaken()), LEASE).unwrap();
     assert_eq!((again, empty.is_empty()), (t1, true));
     assert_eq!(word(next_try(&a.view(), &a.here(1), work, Asker::Person(id("starter")))), words::OPEN_TRY);
@@ -344,7 +343,7 @@ fn rn_8_a_parked_try_wakes_only_on_its_signal_and_once() {
     let one = wake(&view, &a.here(2), t1, &woken[0].1, LEASE).unwrap();
     let two = wake(&view, &a.here(2), t1, &woken[0].1, LEASE).unwrap();
     a.try_apply(one, 2).unwrap();
-    assert_eq!(a.try_apply(two, 2).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(a.try_apply(two, 2).unwrap_err().word, core_rows::store::words::STALE);
     assert_eq!(a.tr(t1).state(), TryState::Running);
     assert!(waking(&a.view(), &[feed(awaited, kind)], Moment(3)).is_empty(), "a wait wakes once");
     // A person's pause: the feed never wakes it; that person does.

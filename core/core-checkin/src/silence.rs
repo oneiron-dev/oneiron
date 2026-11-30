@@ -6,7 +6,7 @@
 use crate::ask::{AskRow, AskState};
 use crate::decide::{AskTo, Silence};
 use crate::mode::Mode;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
 /// The kinds of ask Check-in opens, as the row shows them.

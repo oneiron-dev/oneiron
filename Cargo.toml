@@ -15,6 +15,7 @@ publish = false
 
 [workspace.dependencies]
 core-base = { path = "core/core-base" }
+core-rows = { path = "core/core-rows" }
 core-scope = { path = "core/core-scope" }
 core-secret = { path = "core/core-secret" }
 core-store = { path = "core/core-store" }

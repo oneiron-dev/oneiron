@@ -225,6 +225,7 @@ dependencies = [
  "core-line",
  "core-people",
  "core-project",
+ "core-rows",
  "core-run",
  "core-schedule",
  "core-scope",
@@ -267,6 +268,7 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-people",
+ "core-rows",
  "core-scope",
  "core-secret",
  "core-setting",
@@ -283,7 +285,7 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-machine",
- "core-scope",
+ "core-rows",
  "core-secret",
  "core-setting",
  "core-store",
@@ -299,6 +301,7 @@ dependencies = [
  "core-base",
  "core-grant",
  "core-people",
+ "core-rows",
  "core-scope",
  "core-secret",
  "core-setting",
@@ -314,6 +317,7 @@ name = "core-memory"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-rows",
  "core-scope",
  "core-store",
  "postcard",
@@ -328,8 +332,8 @@ dependencies = [
  "core-base",
  "core-grant",
  "core-memory",
+ "core-rows",
  "core-schedule",
- "core-scope",
  "core-secret",
  "core-setting",
  "core-store",
@@ -344,7 +348,7 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-memory",
- "core-scope",
+ "core-rows",
  "core-secret",
  "core-store",
  "core-vault",
@@ -361,6 +365,7 @@ dependencies = [
  "core-grant",
  "core-memory",
  "core-people",
+ "core-rows",
  "core-scope",
  "core-secret",
  "core-store",
@@ -377,16 +382,25 @@ dependencies = [
  "core-grant",
  "core-machine",
  "core-memory",
+ "core-rows",
  "core-schedule",
  "core-scope",
  "core-secret",
- "core-setting",
  "core-store",
  "core-vault",
  "postcard",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "core-rows"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
@@ -397,8 +411,8 @@ dependencies = [
  "core-line",
  "core-machine",
  "core-replica",
+ "core-rows",
  "core-schedule",
- "core-scope",
  "core-secret",
  "core-setting",
  "core-store",
@@ -412,7 +426,7 @@ name = "core-schedule"
 version = "0.0.1"
 dependencies = [
  "core-base",
- "core-scope",
+ "core-rows",
  "core-setting",
  "core-store",
  "postcard",
@@ -425,6 +439,7 @@ name = "core-scope"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-rows",
  "postcard",
  "serde",
 ]
@@ -435,7 +450,7 @@ version = "0.0.1"
 dependencies = [
  "chacha20poly1305",
  "core-base",
- "core-scope",
+ "core-rows",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "postcard",
@@ -449,6 +464,7 @@ name = "core-setting"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-rows",
  "core-scope",
  "core-store",
  "postcard",
@@ -461,7 +477,7 @@ name = "core-store"
 version = "0.0.1"
 dependencies = [
  "core-base",
- "core-scope",
+ "core-rows",
  "core-secret",
  "heed",
  "postcard",
@@ -474,7 +490,7 @@ name = "core-vault"
 version = "0.0.1"
 dependencies = [
  "core-base",
- "core-scope",
+ "core-rows",
  "core-secret",
  "core-store",
  "postcard",
@@ -1087,6 +1103,7 @@ name = "proof-store-pilot"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-rows",
  "core-scope",
  "core-secret",
  "core-store",

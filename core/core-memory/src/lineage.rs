@@ -18,8 +18,9 @@ use crate::words;
 use crate::life::ApprovalState;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place, ScopeValue};
-use core_store::{Draft, Row, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_scope::ScopeValue;
+use core_rows::store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

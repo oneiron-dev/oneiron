@@ -5,8 +5,9 @@
 use crate::tests::*;
 use crate::*;
 use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_base::register::Refusal;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::FileKey;
 use std::path::Path;
 use std::sync::Arc;

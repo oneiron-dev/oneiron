@@ -4,8 +4,10 @@
 use super::*;
 use core_base::fingerprint::Purpose;
 use core_base::register::Refusal;
-use core_scope::{Axis, Sight, Window};
-use core_store::{Change, Committed, Op, Row, Snapshot, Stamp, Store, WriteHandle, words as store_words};
+use core_rows::scope::{Axis, Window};
+use core_scope::Sight;
+use core_rows::store::{Change, Committed, Op, Row, Stamp, words as store_words};
+use core_store::{Snapshot, Store, WriteHandle};
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");

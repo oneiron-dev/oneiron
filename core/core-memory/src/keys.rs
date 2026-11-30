@@ -11,7 +11,7 @@ use crate::shapes::{TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TAB
 use crate::EntityId;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_store::RowKey;
+use core_rows::store::RowKey;
 
 pub use crate::lineage::lineage_key;
 pub use crate::marks::{archive_key_of, mark_key_of};

@@ -4,9 +4,10 @@ use super::*;
 use core_base::fingerprint::Purpose;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_setting::{KeyTable, ReadAt, SettingPlace, Value, first_commit, set, value_in_force};
-use core_store::{Batch, Change, Snapshot, Stamp, Store, WriteHandle};
+use core_rows::store::{Batch, Change, Stamp};
+use core_store::{Snapshot, Store, WriteHandle};
 
 use std::collections::BTreeMap;
 
@@ -240,7 +241,7 @@ fn ln_1_two_requests_at_once_on_one_store_one_lands_the_other_is_stale() {
     };
     let a = w.a;
     w.apply(one, a).expect("the first lands");
-    assert_eq!(word(w.apply(two, a)), core_store::words::STALE, "the second is refused as stale, not merged");
+    assert_eq!(word(w.apply(two, a)), core_rows::store::words::STALE, "the second is refused as stale, not merged");
     assert_eq!(w.count(&line), LineCount { held: 60, spent: 0 });
     // Tried again on a fresh view, it is judged against the count the first left.
     assert_eq!(word(w.hold(a, &line, 60, HeldFor::Act(second))), words::OVER_CAP);
@@ -355,7 +356,7 @@ fn ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held() {
     let one = w.with(a, |_, here| settle(&view, here, &third.hold, Some(3))).expect("settles");
     let two = w.with(a, |_, here| give_back(&view, here, &third.hold, NotHappened::RefusedBeforeSent)).expect("gives back");
     w.apply(one, a).expect("the first lands");
-    assert_eq!(word(w.apply(two, a)), core_store::words::STALE);
+    assert_eq!(word(w.apply(two, a)), core_rows::store::words::STALE);
     assert_eq!(read_hold(&w.view(), &third.hold).expect("the hold").state, HoldState::Spent);
 }
 
@@ -464,7 +465,7 @@ fn ln_6_one_act_has_one_hold_and_one_piece_of_work_one_held_hold() {
     };
     let (one, two) = (ask(&line, "try a"), ask(&other, "try b"));
     w.apply(one, a).expect("the first lands");
-    assert_eq!(word(w.apply(two, a)), core_store::words::STALE);
+    assert_eq!(word(w.apply(two, a)), core_rows::store::words::STALE);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -566,7 +567,7 @@ fn a_hold_and_a_hand_on_from_one_view_do_not_both_land() {
     };
     let moved = w.with(a, |_, here| move_issuer(&view, here, &line, b, HandOnBasis::EveryHoldSettled)).expect("nothing is out yet");
     w.apply(moved, a).expect("the hand-on lands");
-    assert_eq!(word(w.apply(held, a)), core_store::words::STALE, "the hold judged on the old issuer does not land");
+    assert_eq!(word(w.apply(held, a)), core_rows::store::words::STALE, "the hold judged on the old issuer does not land");
 }
 
 // ---------------------------------------------------------------------------------------------

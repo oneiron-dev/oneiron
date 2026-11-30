@@ -25,7 +25,7 @@ use crate::shapes::WriteContext;
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_store::{Batch, Expected, Marker, RowKey, View};
+use core_rows::store::{Batch, Expected, Marker, RowKey, View};
 use std::collections::BTreeSet;
 
 /// What must be true on this machine before a step's batch is committed, or why there is nothing

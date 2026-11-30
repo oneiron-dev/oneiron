@@ -4,8 +4,8 @@
 use crate::row::{ArmedBy, DueKey, DueRow, Retry, ThisCopy, parse_index_key};
 use crate::trigger::Trigger;
 use crate::{TABLE_DUE, TABLE_DUE_INDEX};
-use core_scope::{Moment, Place};
-use core_store::View;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::View;
 use std::collections::BTreeSet;
 
 /// What `tick` does with a due row.

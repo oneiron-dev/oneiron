@@ -7,8 +7,10 @@ use core_base::register::Refusal;
 use core_run::{SpawnParent, WorkId};
 use core_schedule::ThisCopy;
 use core_scope::stricter::stricter;
-use core_scope::{Axis, Moment, ParentChain, Place};
-use core_store::{Batch, Change, Snapshot, Stamp, Store, View, WriteHandle};
+use core_rows::scope::{Axis, Moment, Place};
+use core_scope::ParentChain;
+use core_rows::store::{Batch, Change, Stamp, View};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
 const T: Purpose = Purpose::new("test.checkin");
@@ -528,7 +530,7 @@ fn ck_1_two_answers_at_once_one_lands() {
     let by_carol = answer(&moment, &given(ask, "carol", Reply::Deny), &live(), &here(10)).unwrap();
     assert!(by_bob.settlement.is_some() && by_carol.settlement.is_some());
     v.apply(by_bob.batch).unwrap();
-    assert_eq!(v.apply(by_carol.batch).unwrap_err().word, core_store::words::STALE);
+    assert_eq!(v.apply(by_carol.batch).unwrap_err().word, core_rows::store::words::STALE);
     let row = v.ask(ask);
     assert_eq!(row.state, AskState::Answered);
     let s = row.settlement.expect("exactly one settlement");
@@ -729,7 +731,7 @@ fn ck_5_a_go_is_spent_once_by_the_gate() {
     let first = spend(&moment, ask, a.held_act, a.effect, &here(2)).unwrap();
     let second = spend(&moment, ask, a.held_act, a.effect, &here(2)).unwrap();
     v.apply(first).unwrap();
-    assert_eq!(v.apply(second).unwrap_err().word, core_store::words::STALE, "two spends from one moment: one lands");
+    assert_eq!(v.apply(second).unwrap_err().word, core_rows::store::words::STALE, "two spends from one moment: one lands");
     assert_eq!(v.ask(ask).state, AskState::Spent);
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(3))), words::ALREADY_SPENT);
 
@@ -823,7 +825,7 @@ fn ck_6_a_settlement_copied_to_another_machine_is_never_spent_there() {
     // A copy of the settled row on machine B (were it carried there) is data: no move takes it.
     let stored = v.view().get(&ask_key(ask)).unwrap();
     let mut b = Vault::new();
-    b.apply(Batch::new().put(core_store::Draft { key: ask_key(ask), kind: KIND_ASK, place: a.place, body: stored.body })).unwrap();
+    b.apply(Batch::new().put(core_rows::store::Draft { key: ask_key(ask), kind: KIND_ASK, place: a.place, body: stored.body })).unwrap();
     let there = here_on("machine-b", 2);
     assert_eq!(word(spend(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);
     assert_eq!(word(bind(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);

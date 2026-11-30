@@ -6,7 +6,7 @@ use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, WORK_MADE_CURRENT, copy
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
-use core_store::{Batch, Expected, Row, View};
+use core_rows::store::{Batch, Expected, Row, View};
 use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

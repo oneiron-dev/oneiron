@@ -8,9 +8,9 @@ use crate::trigger::Trigger;
 use crate::{InForce, KIND_DUE, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_setting::Value;
-use core_store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Arms `job` about `subject`, or arms it again (the row "arm"). `given` is the trigger an arming

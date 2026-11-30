@@ -13,7 +13,7 @@ use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_schedule::JobDecl;
 use core_secret::broker::RequestTable;
 use core_setting::KeyTable;
-use core_store::KindDecl;
+use core_rows::store::KindDecl;
 use std::collections::BTreeMap;
 
 /// A verb in the table of verbs, with what the Gate reads off it as data.

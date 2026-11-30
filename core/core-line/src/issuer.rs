@@ -16,8 +16,8 @@ use crate::{LineId, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::{Life, Refusal, Row};
-use core_scope::Place;
-use core_store::{Batch, Expected, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Expected, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

@@ -11,7 +11,7 @@ use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
 use crate::Value;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_store::View;
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

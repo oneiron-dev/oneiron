@@ -16,7 +16,7 @@ use crate::{Here, TryId, WorkId, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 /// What the machine that ran a try signs at its end: the work, the try, the fence number it ran

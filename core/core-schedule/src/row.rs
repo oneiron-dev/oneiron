@@ -11,8 +11,8 @@ use crate::trigger::Trigger;
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// The key of a due row: the job and what it is about (ARCH-0086 1.3, "Key: (job code, subject)").

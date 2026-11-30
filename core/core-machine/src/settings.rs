@@ -8,7 +8,8 @@ use crate::{MachineId, MachinePart, MachineState, Residence, powers, words};
 use core_grant::{GrantPart, Holder, Reach, Verdict, judge_with};
 use core_people::{ActDraft, PeoplePart};
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, ParentChain};
+use core_rows::scope::Moment;
+use core_scope::ParentChain;
 use core_setting::{
     ACT_SET, CompareRule, KeyDecl, KeyTable, PlaceKind, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead,
     SlotWrite, Sync, Value,

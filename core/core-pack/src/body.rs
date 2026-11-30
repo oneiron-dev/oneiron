@@ -15,9 +15,9 @@ use crate::words;
 use core_base::fingerprint::Id;
 use core_grant::Holder;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_setting::Value;
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

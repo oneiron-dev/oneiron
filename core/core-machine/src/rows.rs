@@ -10,8 +10,8 @@
 use crate::{MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
 use core_base::register::Name;
-use core_scope::Place;
-use core_store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 /// The machine rows: "Each computer, phone or cloud node is a MACHINE entity" (CROSS-ARCH-0024

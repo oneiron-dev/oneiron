@@ -43,7 +43,7 @@ use crate::broker::{Binding, Placement};
 use crate::envelope::Envelope;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -237,7 +237,7 @@ impl fmt::Debug for RevealedValue {
 /// What a commit gives back, as Secret can check it: whether the commit held a put of a row whose
 /// body has this digest ([`committed_body_digest`] of the body bytes).
 ///
-/// Secret sits below the Store and cannot name `core_store::Committed`. The Store implements this
+/// Secret sits below the Store and cannot name `core_rows::store::Committed`. The Store implements this
 /// trait for its commit answer (NOTES.md, "For the lead"); the bytes of a lend or a reveal are
 /// handed over only against it. TRIAL[secret-5]: the shape forces the order only as far as the implementer cannot be faked (today `Committed { pub seq }` can be).
 ///

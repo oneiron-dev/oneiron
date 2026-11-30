@@ -55,7 +55,7 @@ pub use declaration::{
 pub use validate::{is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 
 /// The notion's own name: the prefix of its tables, kinds, verbs and words.
 pub const NOTION: Name = Name::new("pack");

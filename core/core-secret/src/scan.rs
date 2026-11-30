@@ -12,7 +12,7 @@ use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
 use crate::Keystore;
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 
 /// One declared pattern of the scan.
 #[derive(Clone, Debug, PartialEq, Eq)]

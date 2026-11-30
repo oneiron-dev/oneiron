@@ -19,8 +19,8 @@ use core_base::fingerprint::{Id, Purpose};
 use core_people::{PersonId, PersonKind, Strength};
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_schedule::{Arming, DueKey, DueRow, JobDecl, Trigger, When, state_of};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

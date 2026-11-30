@@ -6,7 +6,7 @@ use crate::rows::{LineRow, UnitClass};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_setting::{Carrier, CompareRule, KeyDecl, KeyTable, Loss, ReadAt, Value, WorkBound, value_in_force};
-use core_store::View;
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

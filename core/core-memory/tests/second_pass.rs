@@ -7,8 +7,10 @@ use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};
-use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
-use core_store::{Batch, Change, DocumentForm, Draft, KindDecl, Op, RowKey, Shape, Snapshot, Stamp, Store, View, WriteHandle, words as store_words};
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, Change, DocumentForm, Draft, KindDecl, Op, RowKey, Shape, Stamp, View, words as store_words};
+use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.memory.second");

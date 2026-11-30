@@ -2,10 +2,11 @@ use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_schedule::{JobDecl, When};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::broker::{RequestClass, RequestShape};
 use core_setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
-use core_store::{Batch, Change, KindDecl, Shape, Stamp, Store, View, WriteHandle};
+use core_rows::store::{Batch, Change, KindDecl, Shape, Stamp, View};
+use core_store::{Store, WriteHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -399,7 +400,7 @@ fn pk_3_install_asks_nothing_and_lands_active_or_as_a_candidate() {
     let (store, mut w) = store_with_core();
     let (row, b) = install(&store.snapshot(), &notes(), place()).expect("installs");
     assert_eq!(row.state, PackState::Active, "no code: active at once");
-    assert!(b.wants.iter().any(|x| matches!(x, core_store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)));
+    assert!(b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)));
     apply(&mut w, b);
     let (row, b) = install(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()).expect("installs");
     assert_eq!(row.state, PackState::Candidate, "code lands as a candidate");
@@ -449,7 +450,7 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
     assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
     assert_eq!(wider.setting_classes.len(), 1);
-    assert!(!b.wants.iter().any(|x| matches!(x, core_store::Want::Owe { .. })), "nothing in force changes");
+    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { .. })), "nothing in force changes");
     apply(&mut w, b);
     let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
     assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
@@ -517,8 +518,8 @@ fn pk_1_a_removed_declaration_stays_while_rows_of_its_kinds_remain() {
     let (store, mut w) = store_with_core();
     let d = notes();
     apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
-    let note = core_store::RowKey::new(n("notes.note"), b"n1".to_vec());
-    apply(&mut w, Batch::new().put(core_store::Draft::of(note.clone(), n("notes.note"), place(), &"hello".to_string())));
+    let note = core_rows::store::RowKey::new(n("notes.note"), b"n1".to_vec());
+    apply(&mut w, Batch::new().put(core_rows::store::Draft::of(note.clone(), n("notes.note"), place(), &"hello".to_string())));
     apply(&mut w, remove(&store.snapshot(), &n("notes"), place()).unwrap());
     let (_, row) = read_row(&store.snapshot(), &n("notes")).unwrap().unwrap();
     assert_eq!(row.state, PackState::Removed);
@@ -652,8 +653,8 @@ impl CompiledBody for MailBody {
         }
         let seen = view.scan(&n("mail.message"), b"").len() as u8;
         let note = core.call_port(&n("notes.render"), input)?;
-        let key = core_store::RowKey::by_id(n("mail.message"), cx.act);
-        let batch = Batch::new().expect(key.clone(), core_store::Expected::Absent).put(core_store::Draft::of(key, n("mail.message"), cx.place, &note));
+        let key = core_rows::store::RowKey::by_id(n("mail.message"), cx.act);
+        let batch = Batch::new().expect(key.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(key, n("mail.message"), cx.place, &note));
         Ok(Answer { output: vec![seen], batch })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

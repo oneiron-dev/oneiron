@@ -10,7 +10,7 @@ use core_base::fingerprint::Id;
 use core_grant::Reach;
 use core_people::{PersonId, PersonKind};
 use core_base::register::Name;
-use core_scope::Place;
+use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

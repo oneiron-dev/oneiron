@@ -11,7 +11,7 @@ use crate::merge::MergeRule;
 use crate::{PURPOSE_UNIT_DIGEST, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_store::{Row, RowKey};
+use core_rows::store::{Row, RowKey};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 

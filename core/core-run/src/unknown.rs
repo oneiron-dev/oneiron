@@ -26,7 +26,7 @@ use crate::tries::{after_close, close_try, holder_moves, lapse, later, new_try, 
 use crate::{EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, TRY_LIFE, TryId, TryMove, TryState, WorkId, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_store::{Batch, View};
+use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 
 /// What a next try after an unknown outcome rests on.

@@ -40,9 +40,9 @@ use core_base::fingerprint::Id;
 use core_machine::MachineId;
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_replica::CopyState;
-use core_scope::Moment;
-use core_store::KindDecl;
-use core_store::kinds::{OverLive, Shape};
+use core_rows::scope::Moment;
+use core_rows::store::KindDecl;
+use core_rows::store::kinds::{OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 mod due;

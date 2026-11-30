@@ -25,11 +25,12 @@ use core_memory::{
     edge_key, entity_key, erase_begin, mark_key_of, mark_of, presence, purge, put_edge, put_entity, put_record, record_key,
 };
 use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, SecretValue, TABLE_CUSTODY};
 use core_secret::{FileKey, Keystore};
-use core_store::{Batch, BlobHash, Change, Draft, KindDecl, Op, RowKey, Stamp, Store, View};
+use core_rows::store::{Batch, BlobHash, Change, Draft, KindDecl, Op, RowKey, Stamp, View};
+use core_store::Store;
 use core_vault::log::log_place;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -310,7 +311,7 @@ fn a_machine_says_only_what_it_follows_itself_and_only_inside_its_grant() {
 
     // On arrival: B's row stands when B wrote it; C cannot write B's word, even relayed by B.
     let row = a.view().get(&RowKey::by_id(crate::TABLE_FOLLOWS, b.0)).expect("B's row");
-    let unit = |row: core_store::Row| Unit::Row(CarriedRow::new(RowKey::by_id(crate::TABLE_FOLLOWS, b.0), row, crate::MergeRule::LaterStamp, Vec::new()));
+    let unit = |row: core_rows::store::Row| Unit::Row(CarriedRow::new(RowKey::by_id(crate::TABLE_FOLLOWS, b.0), row, crate::MergeRule::LaterStamp, Vec::new()));
     let mut d = Copy::new("d", true, true);
     let mut vd = Vault::of(&["a", "b", "c", "d"]);
     vd.carries = v.carries.clone();

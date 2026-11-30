@@ -18,8 +18,8 @@ use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, 
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
-use core_scope::{Moment, Place};
-use core_store::{Batch, Indexed, KindDecl, RowKey, View};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, Indexed, KindDecl, RowKey, View};
 use std::collections::BTreeSet;
 
 /// True when a kind declares anything indexed.

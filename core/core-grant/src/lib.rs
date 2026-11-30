@@ -10,7 +10,7 @@
 //! passes, pacts with another vault) as [`fold_act`] over [`GrantPart`], and the ONE judgement
 //! over the folded state ([`judge`]; with People, [`is_owner`]). It does not hold the log (Vault
 //! frames it, the Gate folds it), reads no clock (time comes in as a `Moment`), reads no other
-//! notion's rows, and writes nothing itself: a move answers with a `core_store::Batch`.
+//! notion's rows, and writes nothing itself: a move answers with a `core_rows::store::Batch`.
 //!
 //! FIXED SURFACE (proposed by this crate's builder; the lead fixes it at the merge): [`Holder`],
 //! [`HolderKind`], [`Reach`], [`Grant`], [`GrantId`], [`GrantKind`], [`Giver`], [`GrantPart`],
@@ -52,7 +52,7 @@ pub use role_table::{KEY_ROLE_TABLE, RoleTable, default_role_table, powers, role
 pub use types::*;
 
 use core_base::register::{Invariant, Life, Name, Row};
-use core_store::{KindDecl, OverLive, Shape};
+use core_rows::store::{KindDecl, OverLive, Shape};
 
 /// The words a refusal of Grant can end in.
 pub mod words {

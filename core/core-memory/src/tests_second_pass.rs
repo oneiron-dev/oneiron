@@ -7,8 +7,10 @@ use crate::shapes::{KIND_RECORD, Source, WriteContext, Writer, WriterClass, reco
 use crate::{NewRecord, kinds, presence, purge, put_record, read_row};
 use crate::life::PresenceState;
 use core_base::fingerprint::{Id, Purpose};
-use core_scope::{Moment, Place, ScopeValue, Sight, Window};
-use core_store::{Batch, Change, RowKey, Stamp, Store, View, WriteHandle};
+use core_rows::scope::{Moment, Place, Window};
+use core_scope::{ScopeValue, Sight};
+use core_rows::store::{Batch, Change, RowKey, Stamp, View};
+use core_store::{Store, WriteHandle};
 
 const P: Purpose = Purpose::new("test.memory.inside");
 

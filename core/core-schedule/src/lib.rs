@@ -43,8 +43,8 @@ pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, retry_after};
 
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_setting::Value;
-use core_store::KindDecl;
-use core_store::kinds::{OverLive, Shape};
+use core_rows::store::KindDecl;
+use core_rows::store::kinds::{OverLive, Shape};
 use std::collections::BTreeMap;
 
 /// The notion's own name: the prefix of its tables, kinds and words.

@@ -2,8 +2,10 @@
 
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
-use core_scope::{Axis, Moment, ParentChain, Place};
-use core_store::{Batch, Change, Draft, Stamp, Store, View, Want, WriteHandle};
+use core_rows::scope::{Axis, Moment, Place};
+use core_scope::ParentChain;
+use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
+use core_store::{Store, WriteHandle};
 
 const P: Purpose = Purpose::new("test.setting");
 fn id(s: &str) -> Id {
@@ -174,7 +176,7 @@ fn the_first_commit_writes_one_row_per_key() {
     assert!(view.scan(&TABLE_VALUE, b"").is_empty(), "no value row: every key reads its default");
     // The first commit lands on an empty store only.
     let again = w.apply(Change::from_batch(first_commit(&keys), &stamp("again"))).unwrap_err();
-    assert_eq!(again.word, core_store::words::STALE);
+    assert_eq!(again.word, core_rows::store::words::STALE);
 }
 
 #[test]
@@ -316,7 +318,7 @@ fn sg_3_an_act_is_judged_on_the_settings_as_read_at_one_moment() {
     // A change judged on a moment is refused when its row moved before it lands.
     let stale = set(&tight, &keys, &CAP, SettingPlace::Vault, Value::Int(2)).unwrap();
     let err = w.apply(Change::from_batch(stale, &stamp("late"))).unwrap_err();
-    assert_eq!(err.word, core_store::words::STALE);
+    assert_eq!(err.word, core_rows::store::words::STALE);
 }
 
 #[test]

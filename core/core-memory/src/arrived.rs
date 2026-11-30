@@ -23,7 +23,7 @@ use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_store::{Batch, Row, RowKey, View};
+use core_rows::store::{Batch, Row, RowKey, View};
 use std::collections::BTreeSet;
 
 /// Who lands the arriving mark row of the marked row.

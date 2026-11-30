@@ -9,8 +9,9 @@ use crate::slot::SlotStanding;
 use crate::Value;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_scope::{Axis, ParentChain};
-use core_store::View;
+use core_rows::scope::Axis;
+use core_scope::ParentChain;
+use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

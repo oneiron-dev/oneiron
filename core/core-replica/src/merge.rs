@@ -27,7 +27,7 @@ use core_base::register::{Name, Refusal};
 use core_scope::room::RoomRoster;
 use core_scope::thread::PrivateThread;
 use core_scope::{TABLE_ROOM, TABLE_THREAD};
-use core_store::{KindDecl, Row, RowKey, Shape};
+use core_rows::store::{KindDecl, Row, RowKey, Shape};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -138,7 +138,7 @@ pub(crate) enum AnyMark {
 /// later arrival (RP-3). It holds the moment only: never the row's content or kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteMark {
-    pub at: core_scope::Moment,
+    pub at: core_rows::scope::Moment,
 }
 
 impl AnyMark {
@@ -219,9 +219,9 @@ fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusa
 /// travels and keeps the row from coming back (RP-3). A row of Memory's tables is deleted by
 /// Memory's own move, which writes Memory's mark. The mark sits at the whole of the row's world.
 // TRIAL[replica-5]: a body's `Want::Delete` writes no mark, so a delete of a row that travels would not travel and a late copy would bring it back; the Gate must use this move (or join its mark) for every such delete.
-pub fn mark_delete(view: &dyn core_store::View, key: &RowKey, at: core_scope::Moment) -> Result<core_store::Batch, Refusal> {
+pub fn mark_delete(view: &dyn core_rows::store::View, key: &RowKey, at: core_rows::scope::Moment) -> Result<core_rows::store::Batch, Refusal> {
     use crate::unit::mark_key_in;
-    use core_store::{Batch, Draft, Expected};
+    use core_rows::store::{Batch, Draft, Expected};
     if is_memory_table(&key.table) {
         return Err(Refusal::new(words::NOT_A_MARK, "a row of Memory's tables is deleted by Memory's own move"));
     }
@@ -231,7 +231,7 @@ pub fn mark_delete(view: &dyn core_store::View, key: &RowKey, at: core_scope::Mo
     };
     let mut batch = Batch::new();
     if view.get(&mark_key).is_none() {
-        let place = core_scope::Place::whole_world(row.place.world);
+        let place = core_rows::scope::Place::whole_world(row.place.world);
         batch = batch.expect(mark_key.clone(), Expected::Absent).put(Draft::of(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }));
     }
     let mut removal = crate::reach::Removal::new(view);

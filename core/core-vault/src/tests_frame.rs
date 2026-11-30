@@ -10,9 +10,10 @@ use crate::start::{self, Chain};
 use crate::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_scope::Moment;
+use core_rows::scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey};
-use core_store::{Batch, Change, Stamp, Store, WriteHandle};
+use core_rows::store::{Batch, Change, Stamp};
+use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.vault");
@@ -45,7 +46,7 @@ impl Machine {
             let Some(m) = markers.first() else { break };
             let id = ActId(Id::from_stored(&m.key).unwrap());
             let r = log::retry(&self.view(), &id).unwrap();
-            let clear = core_store::Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token };
+            let clear = core_rows::store::Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token };
             let mut change = Change::from_batch(r.batch, &Stamp { who: id.0, when: Moment(2), basis: id.0, machine: id.0 });
             change.ops.push(clear);
             self.write.apply(change).unwrap();
@@ -221,7 +222,7 @@ fn va_10_an_act_held_aside_is_not_in_the_log_and_lands_when_what_it_waits_for_ar
     assert!(!log::in_log(&m.view(), &b.id()), "held aside: not applied");
     assert_eq!(log::waiting_for(&m.view(), a.id().0), vec![b.id()]);
     let landed = log::append(&m.view(), &a).unwrap();
-    assert!(landed.batch.wants.iter().any(|w| matches!(w, core_store::Want::Owe { work, .. } if *work == WORK_RETRY_HELD)));
+    assert!(landed.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == WORK_RETRY_HELD)));
     m.apply(landed.batch);
     let retried = log::retry(&m.view(), &b.id()).unwrap();
     assert_eq!(retried.arrival, Arrival::Framed);
@@ -687,7 +688,7 @@ fn va_13_a_deleted_vault_can_be_returned_and_an_erased_one_cannot() {
 
 #[test]
 fn va_8_a_restore_never_rolls_back_the_log() {
-    use core_store::OverLive;
+    use core_rows::store::OverLive;
     for k in kinds() {
         assert_ne!(k.over_live, OverLive::Content, "{} must not be taken from an image over the live vault", k.name);
     }

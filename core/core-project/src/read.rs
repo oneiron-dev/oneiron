@@ -13,8 +13,9 @@ use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles,
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Refusal;
-use core_scope::{Member, ParentChain, Roster, Window};
-use core_store::{RowKey, View};
+use core_rows::scope::Window;
+use core_scope::{Member, ParentChain, Roster};
+use core_rows::store::{RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key of one revision: the project's id, then the revision's, so one project's history is one

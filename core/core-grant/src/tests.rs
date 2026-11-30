@@ -4,10 +4,12 @@ use crate::pass::{bind_pass, end_pass, make_pass, spend_pass, take_back_pass};
 use core_base::fingerprint::{Id, Purpose};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Refusal, RegisterBuilder};
-use core_scope::{Axis, Moment, ParentChain, Place};
+use core_rows::scope::{Axis, Moment, Place};
+use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore};
 use core_setting::Value;
-use core_store::{Change, Stamp, Store, words as store_words};
+use core_rows::store::{Change, Stamp, words as store_words};
+use core_store::Store;
 use core_vault::{ActBody, ActId, SignedAct};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,7 +147,7 @@ fn act_kinds_words_and_kinds_are_declared_once_under_grant() {
     }
     let tables: BTreeSet<Name> = kinds().into_iter().map(|k| k.table).collect();
     assert_eq!(tables.len(), 3);
-    assert!(kinds().iter().all(|k| k.over_live == core_store::OverLive::Live));
+    assert!(kinds().iter().all(|k| k.over_live == core_rows::store::OverLive::Live));
 }
 
 // --- The role table -----------------------------------------------------------------------------
@@ -234,8 +236,8 @@ fn gr_1_standing_is_what_the_fold_says_and_a_row_gives_nothing_by_itself() {
     forged.id = GrantId(id("forged"));
     forged.holder = v.holder("carol");
     let body = rows::GrantRow::Vault { grant: forged.clone(), state: GrantState::Standing };
-    let put = core_store::Batch::new().put(core_store::Draft::of(
-        core_store::RowKey::by_id(rows::TABLE_GRANT, forged.id.0),
+    let put = core_rows::store::Batch::new().put(core_rows::store::Draft::of(
+        core_rows::store::RowKey::by_id(rows::TABLE_GRANT, forged.id.0),
         rows::KIND_GRANT,
         vault_place,
         &body,

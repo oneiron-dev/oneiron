@@ -14,7 +14,7 @@ lmdb = ["dep:heed"]
 
 [dependencies]
 core-base = { workspace = true }
-core-scope = { workspace = true }
+core-rows = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }

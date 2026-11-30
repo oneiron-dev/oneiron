@@ -56,7 +56,8 @@ pub use rows::{copy_state, copy_state_row};
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
-use core_store::{KindDecl, OverLive, Row, RowKey, Shape, Snapshot, View};
+use core_rows::store::{KindDecl, OverLive, Row, RowKey, Shape, View};
+use core_store::Snapshot;
 use serde::{Deserialize, Serialize};
 
 /// The four kinds of copy of step 2, 3.2 item 1.
@@ -264,5 +265,5 @@ pub(crate) fn is_made_again(decl: &KindDecl) -> bool {
 
 /// True when the store holds nothing but its own first row: the place a copy lands into.
 pub(crate) fn is_empty_place(view: &dyn WholeView) -> bool {
-    view.every_row().iter().all(|(k, _)| k.table == core_store::TABLE_COPY)
+    view.every_row().iter().all(|(k, _)| k.table == core_rows::store::TABLE_COPY)
 }
