@@ -1,0 +1,51 @@
+# core-pack-api: notes of builder b02 (wave 0)
+
+Three numbers (nelly, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
+my job folder because `tools/crate_seconds.sh` is not there yet):
+
+- `cargo check -p core-pack-api` after a warm one-line edit: **0.25 s**
+- `cargo test -p core-pack-api` after a one-line edit, build and run: **0.60 s** (9 tests)
+- lines of Rust: **1,726** (source 1,271; tests 455). Budget 40,000 lines and 10 s: far under both.
+
+The whole workspace checks again in 1.09 s after a one-line edit here. `cargo tree -p pack-notes -e normal` still
+shows no crate of the core but this one, `core-base` (with its derive), `core-rows` and `core-decls`.
+
+## What stands for what (lines at fc850abbb26 against lines here)
+
+| old piece (brief 02) | old lines | here | lines here |
+|---|---:|---|---:|
+| the declaration: `oneiron-verb-wire/src/verbs/mod.rs`, `pack_byte_map/types.rs`, `verb_table.rs` | 673 | `src/declaration.rs` | 805 |
+| the declaration, one type: `pack_catalog/manifest.rs`, `verbs/connector_pack.rs`, `pack_catalog/admission_types.rs` | 721 | the same file | (the same 805) |
+| the body: `oneiron-organ-protocol/` (21 files), `oneiron-sandbox-contract/` (5 files) | 6,232 | `src/body.rs` | 432 |
+| the organ behind the body edge: `pack_catalog/organs.rs`, `organ-protocol/src/frame.rs`, `organ-host/src/process.rs` | 2,513 | not ported (not in my list of wave 0) | 0 |
+
+7,626 old lines stand behind 1,288 lines of source here (with the root, 51). The crate started as the trial's 951
+lines; wave 0 added 775 (320 source, 455 tests).
+
+## Where a meter of the engine will hang (none is built)
+
+- `Declaration::encode`, `Declaration::decode`: declarations written and read, their bytes (a decode writes twice to compare).
+- `read_input`: frames read, and frames refused by reason.
+- `CoreCalls::call_verb`, `send_outside`, `stage_blob`, `read_blob`: inner acts by result (done, held, refused), requests, bytes staged and read.
+- `BoundEnvelope::binding`: envelopes bound.
+
+## Marks
+
+`CHOICE[T12]`, `CHOICE[recipients]`, `CHOICE[unsafe-switch]`, `CHOICE[T15]`, `CHOICE[T16]` (`declaration.rs`);
+`CHOICE[T13]`, `CHOICE[inner-call]`, `CHOICE[bound-envelope]`, and the lead's `CHOICE[T14]` kept (`body.rs`). Old
+forms kept beside them: `TRIAL[seam-T12]` on `CoreCalls::call_port`, `TRIAL[seam-recipients]` on
+`Audience::Contact`, `TRIAL[seam-T16]` on `ActInput::encode`.
+
+## Points (id | kind | weight | one line)
+
+P02-1 | CONTRACT-GAP | heavy | The Gate's half of every new call is a refusal: `send_outside`, `stage_blob`, `read_blob`, a batch with `uses`, and a body that answers `waits_on` ends refused with `gate.nested_act_held` as in the trial. Each site is marked for brief 22.
+P02-2 | CONTRACT-GAP | heavy | `OutsideAnswer` is a public value: holding one proves nothing. What keeps a caller from stating a settlement is that `settle` is an entry of its own which only the Gate calls, and that `validate` (brief 19) must refuse a `settled_by` that is also a verb. No check of that is in this crate.
+P02-3 | CONTRACT-GAP | heavy | `Declaration::unresolved` is the build's check of card T15 and nothing calls it yet. The second half of the card (guarded effects read from what a commit does) is the Gate's.
+P02-4 | TYPE-GAP | medium | `ActInput` stays positional (`TRIAL[seam-T16]`): a frame gained a field in this wave and every frame already made by `encode` reads, but a frame kept in a row would not survive the next field.
+P02-5 | CONTRACT-GAP | medium | `core-pack` keeps the contract's words in a list by hand, which lacks `pack.no_settle_entry`. `words::ALL` here is the one list; `core-pack` should take it.
+P02-6 | CONTRACT-GAP | medium | `#[derive(Words)]` writes `::core_base::register::Words`, which a pack that names this crate alone cannot resolve. Of the two mends I would take the attribute that names the crate (`#[words(crate = "core_pack_api::base")]`, default `::core_base`), serde's way; a relative path with a `use` in each deriving module breaks without a word when a module forgets the line.
+P02-7 | DOCS-DIFFER | medium | An older build that reads a declaration with an item it does not know refuses it as not canonical (it would write it again without the item). That is the wanted default: a build must not run a declaration it reads in part.
+P02-8 | CONTRACT-GAP | medium | T13's other two parts (a verb records the verdict of the test of installed code; a receipt has a place for a hook's note) are the Gate's and Pack's. Only the scope in the context is built here.
+P02-9 | CONTRACT-GAP | light | T14, position: kept as the lead built it. The next step is finding 8: the Gate runs Memory's upkeep once per commit, and `MemoryCalls::put_record` then answers the id and the base row only, with no index rows in a body's hands.
+P02-10 | TYPE-GAP | light | T18, position: a form stays a name in version 1. A schema comes as one optional item (`forms`, left out when empty), which the stored form admits without moving a pin.
+P02-11 | CONTRACT-GAP | light | `AnswerOrigin::PortOrHolderOf` lets a declaration name the power under which a person states an outcome by hand. It is the named way past the default, as the rule on guards asks; the Gate's check of it is brief 22's.

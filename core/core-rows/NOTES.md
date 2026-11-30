@@ -1,0 +1,47 @@
+# core-rows: notes of builder b02 (wave 0)
+
+Three numbers (nelly, 8 jobs, load average 3 to 5, median of 3, measured by hand with a script of mine because
+`tools/crate_seconds.sh` is not there yet: `measure_crate_seconds.py` in my job folder):
+
+- `cargo check -p core-rows` after a warm one-line edit: **0.25 s**
+- `cargo test -p core-rows` after a one-line edit, build and run: **0.53 s** (9 tests)
+- lines of Rust: **1,548** (source 1,292; tests 256). Budget 40,000 lines and 10 s: far under both.
+
+The whole workspace checks again in 2.57 s after a one-line edit here (same machine, same load).
+
+## What stands for what
+
+The crate started as the trial's values, cut out by the lead (931 lines: `scope` 145, `store` 520, `memory` 231,
+`replica` 19, the root 16). Brief 02 names no old file for this crate: the old engine has no crate of row values.
+Added in wave 0, 617 lines (361 source, 256 tests):
+
+| piece | lines here | what it stands for |
+|---|---:|---|
+| `src/form.rs` | 224 | the trial's two positional encoders (`Declaration::encode`, `Draft::of`) and the strict read each site would write (core-base note B01-6) |
+| `src/act.rs` | 120 | the six shapes of fold rule in seven notions and Secret's local `ActParts` (card T1) |
+| `scope.rs`: `Sight`, `ScopeValue`, `Location` | 129 added | 22 lines moved from `core-scope`; nine builders' stand-ins for "at the vault" (card T5) |
+| `store/mod.rs`: the stored row, `Batch::uses` | 138 added | the Gate's `UseBlob` step for a pack's bytes (store-10) |
+
+## Where a meter of the engine will hang (none is built)
+
+- `form::encode`, `form::decode`: values written and read, their bytes. `decode` writes the value again to compare: two encodes per read.
+- `Row::to_stored`, `Row::from_stored`, `Row::version_of_stored`: rows written, read and pinned.
+- `Change::from_batch`: batches stamped, their ops.
+- `View::scan_range` (the default body): rows read to answer a range.
+
+## Marks
+
+`CHOICE[T16]` (`form.rs`, `store/mod.rs`), `CHOICE[T16-id]` (`form.rs`), `CHOICE[T13]`, `CHOICE[T5]` (`scope.rs`),
+`CHOICE[T1]` (`act.rs`), `CHOICE[large-bytes]` (`store/mod.rs`). Old forms kept beside them: `TRIAL[seam-T16]` on
+`Row::version`, `Row::read`, `Draft::of`; `TRIAL[seam-T16-reader]` on `form::decode`; `TRIAL[seam-T5]` on `Place`.
+
+## Points (id | kind | weight | one line)
+
+R02-1 | TYPE-GAP | heavy | An id is one binary of 33 bytes in a stored form (CHOICE[T16-id]); built with `form::id33` on every plain `Id` of this crate, because core-base is not mine. A typed id (`typed_id!`) still writes the derive's map of rule and 32 numbers. The one mend is `Id`'s own serde form in core-base; the adapters then go and no golden byte moves.
+R02-2 | CONTRACT-GAP | heavy | `form::decode` is strict by writing the value again and comparing. The strict reader of canonical bytes belongs in core-base beside `canonical_bytes` (its note B01-6); this is its stand-in.
+R02-3 | TYPE-GAP | heavy | Only the new functions use the stored form. `Row::version`, `Row::read` and `Draft::of` stay positional, and about 80 files of the notions write and read row bodies with postcard by hand. Each notion's brief moves its rows; the Store's brief moves the row.
+R02-4 | TYPE-GAP | medium | `Location` is defined and tested and nothing carries it yet: `Row::place` is a `Place`, Setting keeps its stand-in place, the Gate its "log's place". Scope's judgement over a `Location` (a sight at the vault's level) is brief 04's and 20's.
+R02-5 | CROSS-NOTION | medium | `ActParts::signer` is an id, not a key: Secret needs one id rule for a public key, and Vault one function from its `SignedAct` to `ActParts`. No notion's fold rule is moved onto `FoldRule` here.
+R02-6 | SILENT | medium | `Change::from_batch` turns `Batch::uses` into `Op::UseBlobFor` with no check of its own. The Gate's `check_batch` refuses a batch with uses until brief 22 checks that the bytes were staged by that act.
+R02-7 | DOCS-DIFFER | light | An archive's open form (JSON) now writes an id as a list of 33 numbers where it wrote a map of rule and bytes; the adapters read a binary and a list. All archive tests pass; a reader outside the engine would see the change.
+R02-8 | CONTRACT-GAP | light | `Op::UseBlob` and `Op::DropBlob` (a use that names no row) stay for the Gate's own bytes; a pack's bytes always name their row.

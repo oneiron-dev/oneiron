@@ -368,7 +368,7 @@ pub enum Op {
     Resync { reader: Vec<u8>, through: u64, at: Moment },
     /// One more row uses the blob with this hash; it must have been staged
     /// (`core_store::WriteHandle::stage_blob`).
-    // TRIAL[store-10]: a use that names no row; a body's batch now names the row (`Batch::uses`, CHOICE[large-bytes]) and brief 22 retires this step for a pack's bytes.
+    // TRIAL[store-10]: a use that names no row; a body's batch now names the row (`Batch::uses`) and brief 22 retires this step for a pack's bytes.
     UseBlob { hash: BlobHash },
     /// One row fewer uses it. When no row uses it, its file goes after the commit. It takes
     /// away only a use written without a row's key.
