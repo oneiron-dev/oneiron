@@ -154,7 +154,9 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
         tables,
         vec![
             "gate.local",                  // Gate: its local row
-            "gate.receipt",                // Gate: receipt number one
+            "gate.receipt",                // Gate: receipt number one, its head
+            "gate.receipt_line",           // Gate: its lines, one for each row above that travels (card T21)
+            "gate.receipt_line_here",      // Gate: its lines for the rows that stay on this machine
             "grant.grant",                 // Grant: the default Grants (the first person's Owner Grant)
             "memory.entity",               // People: the first person; Project: the root project's entity
             "memory.index.row",            // Memory: the root project's entity, indexed by its own move
@@ -175,6 +177,9 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert_eq!(rows["setting.default"], gate.tables.keys.iter().count());
     assert_eq!(rows["gate.receipt"], 1);
     assert_eq!(rows["gate.local"], 1);
+    // One line for each row of the first commit that the receipt names: every row but the head, its lines and Memory's index entries.
+    let named: usize = rows.iter().filter(|(table, _)| !table.starts_with("gate.receipt") && !table.starts_with("memory.index.")).map(|(_, n)| *n).sum();
+    assert_eq!(rows["gate.receipt_line"] + rows["gate.receipt_line_here"], named);
     assert_eq!(rows["memory.entity"], 2, "the first person and the root project");
     // Schedule: the core's four jobs are deadlines an ask or a retry arms, none repeats by itself,
     // so `arm_jobs_in_force` gives no due row.

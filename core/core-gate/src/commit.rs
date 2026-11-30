@@ -29,8 +29,9 @@
 //! - [`find_call`], [`same_request`], [`request_digest`], [`KeptCall`]: the key of a call (GA-3).
 //! - [`hook_rows`]`(view, tables, batch, now)`: what a changed key's hook owes. The commit joins it
 //!   itself for every change it applies; a maker calls it only to see it, never joins it again.
-//! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as stored; a receipt of an arrival is a row of
-//!   the local kind `gate.receipt_of_arrival` (card T21).
+//! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as the view gives it, the head joined with
+//!   the lines the view gives ([`ReceiptLine`]); a receipt of an arrival is a row of the local kind
+//!   `gate.receipt_of_arrival` (card T21). A head read straight from its table names no changed row.
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
 //!   writes, through the one handle.
 //! - [`Writer::new`], [`Writer::last_proof`] (`pub`): the proof of the last commit (Secret's
@@ -52,7 +53,7 @@ pub(crate) use call_key::{find_call, request_digest, same_request};
 pub(crate) use check::check_batch;
 pub(crate) use check::check_side_rows_over;
 pub(crate) use hook::hook_rows;
-pub use receipt::{every_receipt, read_receipt, receipt_key};
+pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_key};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -90,7 +91,7 @@ pub mod words {
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE]
+    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE]
 }
 
 /// The holder of the Store's one write handle, and the proof of the last commit it applied.
@@ -328,7 +329,9 @@ fn land_with_outcomes(
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
 
-    // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content.
+    // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content. It is
+    // stored as a head and lines (card T21): the head at the act's place, each line at its row's place.
+    let changed = receipt::changed(&before, &ops);
     let receipt = Receipt {
         id: receipt_id,
         call: plan.header.call,
@@ -341,7 +344,7 @@ fn land_with_outcomes(
         under: plan.header.under.clone(),
         end: plan.end,
         word: plan.word.clone(),
-        changed: receipt::changed_keys(&before, &ops),
+        changed: changed.iter().map(|c| c.key.clone()).collect(),
         acts: appended,
         outer: match &plan.header.origin {
             Origin::Nested { outer, .. } => Some(*outer),
@@ -349,9 +352,9 @@ fn land_with_outcomes(
         },
     };
     if with_receipt {
-        let (key, row) = receipt::row(&receipt, &stamp);
-        expects.push(Expectation { key: key.clone(), is: Expected::Absent });
-        ops.push(Op::Put { key, row });
+        let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
+        expects.push(Expectation { key: rows[0].0.clone(), is: Expected::Absent });
+        ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
     }
 
     let change = Change { expects, ops };

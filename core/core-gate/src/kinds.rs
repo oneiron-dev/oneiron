@@ -12,6 +12,15 @@ pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
 /// copies leaves out this kind alone of the receipts, by this declaration.
 pub const TABLE_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
 pub const KIND_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
+/// The lines of a receipt (card T21, "a head and lines"): one row for each row the act's commit put or deleted,
+/// at that row's own place, so a reader and a machine are given the lines of the rows they may hold and no
+/// other. A line travels with a row that travels.
+pub const TABLE_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
+pub const KIND_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
+/// The lines that stay on this machine: every line of a receipt of an arrival, and the line of a row whose
+/// kind stays on one machine.
+pub const TABLE_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
+pub const KIND_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
 /// Held acts: the frozen input, what it will reach, its preview; keyed by `HeldId`.
 pub const TABLE_HELD: Name = Name::new("gate.held");
 pub const KIND_HELD: Name = Name::new("gate.held");
@@ -47,6 +56,9 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
         KindDecl::new(KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT_OF_ARRIVAL, Shape::Table)
             .stays_on_one_machine("a receive's own record of what it took in: sent on, each machine would receipt the other's for ever (card T21)"),
+        KindDecl::new(KIND_RECEIPT_LINE, TABLE_RECEIPT_LINE, Shape::Table),
+        KindDecl::new(KIND_RECEIPT_LINE_HERE, TABLE_RECEIPT_LINE_HERE, Shape::Table)
+            .stays_on_one_machine("a line stays where the row it names stays, and with the receipt of an arrival (card T21)"),
         KindDecl::new(KIND_HELD, TABLE_HELD, Shape::Table)
             .stays_on_one_machine("a held act is resumed by the machine that keeps its ask (CK-11)"),
         KindDecl::new(KIND_WAITING, TABLE_WAITING, Shape::Table)

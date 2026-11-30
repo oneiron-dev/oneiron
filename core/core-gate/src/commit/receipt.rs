@@ -1,10 +1,42 @@
-//! The receipt row (DESIGN.md 3.10: "who, when, on what basis, what changed"; GA-1): its id, its
-//! row, and the list of keys it names.
+//! The receipt (DESIGN.md 3.10: "who, when, on what basis, what changed"; GA-1), stored as a head and lines
+//! (card T21): its id, the head's row at the act's place, and one line for each row the commit changed, each
+//! a row of its own at the place of the row it names.
 
-use crate::kinds::{KIND_RECEIPT, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL};
+use crate::kinds::{
+    KIND_RECEIPT, KIND_RECEIPT_LINE, KIND_RECEIPT_LINE_HERE, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE,
+    TABLE_RECEIPT_OF_ARRIVAL,
+};
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
-use core_rows::store::{Op, Row, RowKey, Stamp, View};
-use std::collections::BTreeSet;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Register};
+use core_rows::scope::Place;
+use core_rows::store::{KindDecl, Op, Row, RowKey, Stamp, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The purpose a line's key is made under.
+pub(super) const PURPOSE_LINE: Purpose = Purpose::new("gate.receipt_line");
+
+/// One line of a receipt (card T21): one row the act's commit put or deleted, named by its key and its kind,
+/// with its read class. Never the row's content, and no hash of it. The line is a row at the place of the row
+/// it names, so whoever is given rows by place is given the lines of the rows they may read and no other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptLine {
+    pub receipt: ReceiptId,
+    pub key: RowKey,
+    pub kind: Name,
+    /// The row's level, when it is a row of Memory's that says one.
+    // TRIAL[gate-t21-read-class]: a row outside Memory carries no read class, and a side row put in the same commit as the row it is about reads none; such a line is narrowed by its place alone.
+    pub read_class: Option<u8>,
+}
+
+/// One row a change puts or deletes: what the receipt's line says of it and the place the line sits at.
+pub(super) struct Changed {
+    pub key: RowKey,
+    place: Place,
+    kind: Name,
+    read_class: Option<u8>,
+}
 
 fn end_tag(end: ReceiptEnd) -> u8 {
     match end {
@@ -48,61 +80,83 @@ fn key_for(id: &ReceiptId, end: ReceiptEnd) -> RowKey {
     }
 }
 
-/// A receipt as stored, when the view holds it: one that travels, or this machine's receipt of an arrival.
+/// The key of one line: the receipt's id, then a fingerprint of the key of the row it names. A scan under the
+/// receipt's id gives its lines; a line's key tells neither how many lines there are nor which one it is.
+fn line_key(receipt: &ReceiptId, of: &RowKey, here: bool) -> RowKey {
+    let row = Id::of(PURPOSE_LINE, &[of.table.as_str().as_bytes(), &of.key]);
+    RowKey::new(if here { TABLE_RECEIPT_LINE_HERE } else { TABLE_RECEIPT_LINE }, [receipt.0.to_stored(), row.to_stored()].concat())
+}
+
+/// The head with the lines the view gives, as the keys they name, in key order. The Store's own view gives
+/// every line; a narrowed view gives the lines of the rows its reader may read, and nothing counts the others.
+fn with_lines(view: &dyn View, mut head: Receipt) -> Receipt {
+    let under = head.id.0.to_stored();
+    let lines = [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].into_iter().flat_map(|table| view.scan(&table, &under));
+    head.changed = lines.filter_map(|(_, row)| row.read::<ReceiptLine>()).map(|line| line.key).collect();
+    head.changed.sort();
+    head
+}
+
+/// A receipt as stored, when the view holds its head: one that travels, or this machine's receipt of an
+/// arrival; with the lines the view gives.
 pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
-    view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()
+    let head = view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()?;
+    Some(with_lines(view, head))
 }
 
-/// Every receipt this machine holds: those that travel, then its own receipts of arrivals.
+/// Every receipt whose head the view gives: those that travel, then this machine's receipts of arrivals.
 pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
-    [TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL].iter().flat_map(|table| view.scan(table, b"")).filter_map(|(_, row)| row.read()).collect()
+    let heads = [TABLE_RECEIPT, TABLE_RECEIPT_OF_ARRIVAL].into_iter().flat_map(|table| view.scan(&table, b""));
+    heads.filter_map(|(_, row)| row.read()).map(|head| with_lines(view, head)).collect()
 }
 
-/// The receipt's row, at the act's place, under the act's own stamp.
-pub(super) fn row(receipt: &Receipt, stamp: &Stamp) -> (RowKey, Row) {
-    let body = postcard::to_allocvec(receipt).expect("a receipt encodes: every field is plain data");
-    let kind = if receipt.end == ReceiptEnd::Received { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
-    (key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body })
+/// The rows of a receipt (card T21): the head first, at the act's place and under the act's own stamp, with no
+/// list of what changed; then one line for each changed row, at that row's place. A line stays on this machine
+/// where its row does (a kind declared to stay, or one no declaration in force names) and with the receipt of
+/// an arrival; every other line travels as its row does.
+pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds: &Register<KindDecl>) -> Vec<(RowKey, Row)> {
+    let arrival = receipt.end == ReceiptEnd::Received;
+    let head = postcard::to_allocvec(&Receipt { changed: Vec::new(), ..receipt.clone() }).expect("a receipt encodes: every field is plain data");
+    let kind = if arrival { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
+    let mut rows = vec![(key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body: head })];
+    for c in changed {
+        let here = arrival || !kinds.get(&c.kind).is_some_and(KindDecl::travels);
+        let line = ReceiptLine { receipt: receipt.id, key: c.key.clone(), kind: c.kind.clone(), read_class: c.read_class };
+        let body = postcard::to_allocvec(&line).expect("a line encodes: every field is plain data");
+        let kind = if here { KIND_RECEIPT_LINE_HERE } else { KIND_RECEIPT_LINE };
+        rows.push((line_key(&receipt.id, &c.key, here), Row { kind, place: c.place, stamp: *stamp, body }));
+    }
+    rows
 }
 
-/// The keys a change puts or deletes, in key order, once each. A delete of a row that is not there
-/// changes nothing and is not named. Entries of Memory's indexes are left out: they are made again
-/// on each machine from the row they index, and a posting's key is the hash of a word of the text.
-// TRIAL[gate-g5-4]: a receipt travels and names keys of rows at other places and of rows that stay on one machine; the fixed Receipt keeps no place per key, so a reader of receipts cannot be narrowed by them.
-pub(super) fn changed_keys(before: &dyn View, ops: &[Op]) -> Vec<RowKey> {
-    let index = core_memory::index::INDEX_PREFIX;
-    let mut present: BTreeSet<RowKey> = BTreeSet::new();
-    let mut gone: BTreeSet<RowKey> = BTreeSet::new();
-    let mut changed = BTreeSet::new();
+/// The rows a change puts or deletes, in key order, once each: a put as the row put says of itself, a delete
+/// as the row that was there did. A delete of a row that is not there changes nothing and is not named.
+/// Entries of Memory's indexes are left out: they are made again on each machine from the row they index, and
+/// a posting's key is the hash of a word of the text. A receipt's own lines are part of it and are not named.
+// TRIAL[gate-t8-move]: a row put again at another place is named by one line at its new place; card T8 asks a removal under the old place too, and no verb moves a row yet.
+pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
+    let unnamed = |key: &RowKey| key.table.is_under(&core_memory::index::INDEX_PREFIX) || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].contains(&key.table);
+    let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
+    let mut changed = BTreeMap::new();
     for op in ops {
-        match op {
-            Op::Put { key, .. } => {
-                present.insert(key.clone());
-                gone.remove(key);
-                if !key.table.is_under(&index) {
-                    changed.insert(key.clone());
-                }
-            }
-            Op::Delete { key } => {
-                let there = present.contains(key) || (!gone.contains(key) && before.get(key).is_some());
-                present.remove(key);
-                gone.insert(key.clone());
-                if there && !key.table.is_under(&index) {
-                    changed.insert(key.clone());
-                }
-            }
-            _ => {}
+        let (key, new) = match op {
+            Op::Put { key, row } => (key, Some(row.clone())),
+            Op::Delete { key } => (key, None),
+            _ => continue,
+        };
+        let old = staged.insert(key.clone(), new.clone()).unwrap_or_else(|| before.get(key));
+        if let Some(row) = new.or(old).filter(|_| !unnamed(key)) {
+            let read_class = core_memory::level_of(before, key, &row);
+            changed.insert(key.clone(), Changed { key: key.clone(), place: row.place, kind: row.kind, read_class });
         }
     }
-    changed.into_iter().collect()
+    changed.into_values().collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::{Id, Purpose};
-    use core_base::register::Name;
-    use core_rows::scope::{Moment, Place};
+    use core_rows::scope::Moment;
 
     /// A view that holds the receipts named and nothing else, at any commit number.
     struct Holding(Vec<ReceiptId>, u64);
@@ -161,10 +215,11 @@ mod tests {
             outer: None,
         };
         let travels = |kind: &Name| crate::kinds::kinds().into_iter().find(|k| &k.name == kind).expect("the Gate declares the kind").travels();
-        let (key, arrival) = row(&receipt(ReceiptEnd::Received), &stamp);
+        let kinds = Register::<KindDecl>::empty("kinds");
+        let (key, arrival) = rows(&receipt(ReceiptEnd::Received), &[], &stamp, &kinds).remove(0);
         assert_eq!((key.table.clone(), arrival.kind.clone()), (TABLE_RECEIPT_OF_ARRIVAL, KIND_RECEIPT_OF_ARRIVAL));
         assert!(!travels(&arrival.kind), "the receipt of an arrival stays on its machine");
-        let (key, applied) = row(&receipt(ReceiptEnd::Applied), &stamp);
+        let (key, applied) = rows(&receipt(ReceiptEnd::Applied), &[], &stamp, &kinds).remove(0);
         assert_eq!((key.table.clone(), applied.kind.clone()), (TABLE_RECEIPT, KIND_RECEIPT));
         assert!(travels(&applied.kind), "a receipt travels");
     }
