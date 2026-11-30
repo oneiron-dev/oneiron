@@ -53,7 +53,7 @@ const PURPOSE_OVERLAY: Purpose = Purpose::new("vault.overlay");
 const IDENTITY_KEY: &[u8] = b"vault";
 
 /// The place of every row of the log.
-// TRIAL[vault-7]: Scope has no place for "the whole vault"; a signed act belongs to no world, so the log sits in a world of its own id.
+// TRIAL[vault-7]: a signed act belongs to no world; `core_rows::scope::Location::Vault` names the vault (card T5), but the Store still wants a Place on every row (seam-T5), so the log sits in a world of its own id.
 pub fn log_place() -> Place {
     Place::whole_world(Id::of(PURPOSE_LOG_PLACE, &[]))
 }
