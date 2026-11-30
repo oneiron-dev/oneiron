@@ -216,7 +216,7 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 }
 
 fn plain(output: Vec<u8>, batch: Batch, shown: Vec<core_scope::audience::Shown>) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), shown, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.

@@ -695,6 +695,10 @@ pub(crate) struct BodyOut {
     /// The outside requests a pack's body collected through `call_port`, or the Gate's step of a
     /// core verb made (a secret's use).
     outside: Vec<crate::effect::OutsideRequest>,
+    /// The expectations that bind a pack's port calls to the catalogue rows they were admitted on
+    /// (`nested::GateCalls::finish`); joined to the act's commit apart from the body's batch, so
+    /// the check of a pack's side rows does not read them as the pack's own.
+    bound: Batch,
     shown: Vec<core_scope::audience::Shown>,
     /// Every row the body's view gave out, with its version and the part served: what Run's record
     /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
@@ -741,7 +745,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 body(&cx, &view, &f.input, &facts)?
             };
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -757,15 +761,15 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 let word = w.inner_dropped.clone()?;
                 Some((w.inner, Refusal::new(word, "the inner act this act waited on was dropped; its receipt says why")))
             });
-            let calls = nested::GateCalls::new(gate, f.call, chain, f.for_whom, f.place, times, dropped);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.for_whom, f.place, times, dropped);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
-            let outside = calls.finish();
+            let (outside, bound) = calls.finish();
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
         }
     }
 }
@@ -845,7 +849,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
     let keeps = !read_only && !judged.verb.answer_not_kept && !matches!(out.after, hands::After::ForHost(_));
-    let mut batch = out.batch.and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
+    let mut batch = out.batch.and(out.bound).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
