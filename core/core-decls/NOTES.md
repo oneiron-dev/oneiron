@@ -1,6 +1,6 @@
 # core-decls: notes of builder b02 (wave 0)
 
-Three numbers (nelly, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
+Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
 my job folder because `tools/crate_seconds.sh` is not there yet):
 
 - `cargo check -p core-decls` after a warm one-line edit: **0.17 s**

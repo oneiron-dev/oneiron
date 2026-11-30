@@ -1,6 +1,6 @@
 # leaf-keystore: notes
 
-Measured by hand with `time` on nelly at 8 jobs (`tools/crate_seconds.sh` is not in NEW yet):
+Measured by hand with `time` on the builders' host at 8 jobs (`tools/crate_seconds.sh` is not in NEW yet):
 - `cargo check -p leaf-keystore` after a warm one-line edit: 0.2 s (from nothing: 4.5 s)
 - `cargo test -p leaf-keystore`: 3.3 s with the build, 0.1 s for the tests alone (37 tests); with `--features test-keystore`: 83 tests and 2 ignored, seconds in HAND-IN.md
 - lines of Rust: 9,981 (source 6,625 in 21 files, tests 3,356 in 5 files)

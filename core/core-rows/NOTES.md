@@ -1,6 +1,6 @@
 # core-rows: notes of builder b02 (wave 0)
 
-Three numbers (nelly, 8 jobs, load average 3 to 5, median of 3, measured by hand with a script of mine because
+Three numbers (the builders' host, 8 jobs, load average 3 to 5, median of 3, measured by hand with a script of mine because
 `tools/crate_seconds.sh` is not there yet: `measure_crate_seconds.py` in my job folder):
 
 - `cargo check -p core-rows` after a warm one-line edit: **0.25 s**

@@ -1,6 +1,6 @@
 # core-base-derive: notes of builder b01 (wave 0)
 
-Three numbers (nelly, 8 jobs, load average 29, median of 3, measured by hand because `tools/crate_seconds.sh`
+Three numbers (the builders' host, 8 jobs, load average 29, median of 3, measured by hand because `tools/crate_seconds.sh`
 is not there yet):
 
 - `cargo check -p core-base-derive` after a warm one-line edit: **0.19 s** (then 0.57 s more for `core-base`, which sees a changed derive)

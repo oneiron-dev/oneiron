@@ -25,7 +25,7 @@ Every figure is a measurement that is switched on by running a command. None nee
 |---|---|---|
 | Seconds to check one crate after a one-line edit; seconds the same edit costs the whole workspace; seconds of the crate's tests; its lines | `tools/crate_seconds.sh <crate>` (or `--all`) | printed, and `target/figures/crate_seconds.tsv` |
 | Lines of Rust per crate, tests apart | `python3 -I tools/check_budget.py` | printed (`--tsv` for a table) |
-| Seconds per real change: the 118 changes of 14 to 28 Nov 2026 that touched the core, replayed as edits on this cut: check per change, the tests a change can reach, the core from nothing, what a pack pays, and after which changes a pack is checked again | `python3 -I tools/price_cut.py . tools/timing/changes_core_sets.tsv <out.json>` on the booked measuring machine (bel; about 25 minutes) | `<out.json>` and `<out.json>.cargo.log`; `python3 -I tools/price_report.py <out.json>` prints the gate's numbers |
+| Seconds per real change: the 118 changes of 14 to 28 Nov 2026 that touched the core, replayed as edits on this cut: check per change, the tests a change can reach, the core from nothing, what a pack pays, and after which changes a pack is checked again | `python3 -I tools/price_cut.py . tools/timing/changes_core_sets.tsv <out.json>` on the booked measuring machine (idle, 16 threads; about 25 minutes) | `<out.json>` and `<out.json>.cargo.log`; `python3 -I tools/price_report.py <out.json>` prints the gate's numbers |
 | Megabytes of the built workspace; peak memory of the test run | `tools/build_size.sh` | printed |
 
 Where the engine's own stopwatch and counters will hang (named now, built when the core's crates are filled; each

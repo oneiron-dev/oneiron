@@ -18,7 +18,7 @@ What it does
 
 Arguments
   --workspace PATH   the workspace root (default: the folder above this tools folder)
-  --choices PATH     the choices file (default: the design's page/CHOICES.tsv)
+  --choices PATH     the choices file of the design (default: CHOICES.tsv in the current folder; not compared when absent)
   --tsv              print one line per mark and per NOTES point instead of the counts:
                      kind, id, crate, file, line, text (kind NOTES_TRIAL for a point of a NOTES file)
   --strict           exit 1 when a CHOICE or OPEN id is unknown or a TRIAL id of the code has no
@@ -49,7 +49,8 @@ sys.dont_write_bytecode = True  # no __pycache__ beside the tools
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_workspace import Workspace, default_workspace_root  # noqa: E402
 
-DEFAULT_CHOICES = Path("/home/lexi/orchestrator-rack/work/core-design-steps-2-3-on-api-credit/page/CHOICES.tsv")
+# The design keeps its list of choices outside this repository: give the file with --choices to compare the ids.
+DEFAULT_CHOICES = Path("CHOICES.tsv")
 
 # The open points a mark may name (ARCHITECTURE.md, "Marks in the code").
 KNOWN_OPEN_IDS = {

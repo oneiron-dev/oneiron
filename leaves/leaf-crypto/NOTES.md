@@ -1,6 +1,6 @@
 # leaf-crypto: notes
 
-Measured by hand with `time` on nelly at 8 jobs (`tools/crate_seconds.sh` is not in NEW yet):
+Measured by hand with `time` on the builders' host at 8 jobs (`tools/crate_seconds.sh` is not in NEW yet):
 - `cargo check -p leaf-crypto` after a warm one-line edit: 0.3 s (from nothing, with its 61 outside crates: 8.2 s)
 - `cargo test -p leaf-crypto`: 104 s to 146 s for the tests alone (44 tests; two runs, the second while other builders used the machine), about 10 s more with the build. With the outside crates optimised as in the old root manifest: 38 s (C-2)
 - lines of Rust: 5,421 (source 3,426 in 17 files, tests 1,995 in 4 files)
