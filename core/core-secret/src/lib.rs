@@ -292,6 +292,8 @@ pub mod words {
     pub const ACT_UNREADABLE: Name = Name::new("secret.act_unreadable");
     /// The signer had not the standing the kind needs, in the state before the act.
     pub const SIGNER_WITHOUT_STANDING: Name = Name::new("secret.signer_without_standing");
+    /// A value the broker cannot watch for in an answer is not placed on a request.
+    pub const VALUE_NOT_WATCHABLE: Name = Name::new("secret.value_not_watchable");
     /// A world key's wrap does not open for this machine, this binding and this pad.
     pub const WORLD_KEY_UNOPENED: Name = Name::new("secret.world_key_unopened");
     /// A wrap names a machine that may not hold the world's key.
@@ -364,6 +366,7 @@ pub fn words() -> Vec<Name> {
         ACT_KIND_UNKNOWN,
         ACT_UNREADABLE,
         SIGNER_WITHOUT_STANDING,
+        VALUE_NOT_WATCHABLE,
         WORLD_KEY_UNOPENED,
         RECIPIENT_MAY_NOT_HOLD,
         ACT_STALE,

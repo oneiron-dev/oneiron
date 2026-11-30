@@ -441,3 +441,121 @@ polices no person for a third party's terms, so neither decides where a login ma
 `detect` with the two rule tables copied; a world's key wrapped for a machine (`seal_for_machine` is its seal; the old
 binding, pad and commitment are not ported); the old revoke's cases walked against `retire_after`; `leaf-keystore` under
 the machine key; the risky Setting (b05-9).
+
+## Core wave, second run (1 Dec 2026): what changed
+
+**The second reader's findings on this crate, each checked in the code.**
+- TAKEN, HIGH `envelope.rs` (parts of two seals of one binding could be mixed): the leaf (`leaf-crypto`) seals one part as one
+  object and offers no seal of many parts, so the cut into parts stays here, the one place of the workspace. Each seal now draws a
+  16-byte seal id, stored after the format byte and authenticated in every part. Test:
+  `envelope::tests::any_mix_of_the_parts_of_two_seals_of_one_binding_does_not_open` (all 16 mixes of two 3-part seals).
+- TAKEN, HIGH `keystore.rs` (an erase left the value's fingerprint in a pending deposit): `forget_values_of`, which every erase
+  path calls, now also drops every pending deposit of the value, its sealed bytes and its wrapping key. Test:
+  `tests::keystore_file::an_erase_leaves_no_fingerprint_and_no_pending_entry_of_the_value_in_the_keystore_file` (opens the
+  keystore's file with the machine key and reads it).
+- TAKEN, MED `keystore.rs` (a dropped deposit removed the masking entry a kept deposit of the same bytes needed): an entry of the
+  index of known values now counts its holders; a dropped deposit gives back its own reference only. Test:
+  `tests::keystore_file::a_dropped_deposit_leaves_the_same_bytes_masked_for_a_deposit_that_was_kept`.
+- TAKEN, MED `custody.rs` (a version opened by its wrapping key alone): a kept value's seal is bound to the value's id and the
+  version's own key. Test: `tests::second_reading::a_version_opens_only_through_the_record_of_its_own_value`. The version
+  number is not bound: it is fixed after the deposit, and one key serves one version only.
+- TAKEN, MED `custody/deposit.rs` (the bodies read a live keystore): `resolve_deposit` reads the deposit before the body;
+  `put_resolved` and `rotate_resolved` take the resolved value and no keystore. `put_deposited` and `rotate_deposited` stay
+  (the Gate's signatures) and call them. Test: `tests::second_reading::a_put_and_a_rotation_take_a_deposit_resolved_before_the_body`.
+- TAKEN, LOW `envelope.rs` (a part too short to be any envelope of the leaf was accepted): `Envelope::from_bytes` parses each
+  part with the leaf's parser; the baseline test `an_envelope_opens_only_with_its_key_purpose_and_binding` holds it.
+- TAKEN, LOW `tests/two_phases.rs:154`: the rotation's stop test now drops and reopens a keystore on disk between the commit and
+  the retire, and once more after it.
+- TAKEN, LOW `tests/two_phases.rs:275`: the envelope is checked as one binary token (bin 8) in the stored form of a row.
+- NOT TAKEN, the four HIGH on bytes written before the change of form (`keystore.rs:43,178`, `keystore.rs:624,630`,
+  `lib.rs:109,154,181`, `lib.rs:181-193`): the brief of this run excludes them; no vault holds a keystore, a sealed file or a
+  signed act of the new format yet.
+- NOT TAKEN, MED `envelope.rs:98` (the seal draws the operating system's randomness): ARCHITECTURE rule 3 makes Secret the one
+  notion that makes keys and draws randomness; a nonce from a host's entropy would change every seal's signature. A seam
+  question for the lead.
+- NOT TAKEN, MED `custody.rs:746` (a lend's id drawn at random): deriving it from the checked act's id needs the act's id in
+  `LendAsk`, a field the Gate builds; a join for the Gate's builder.
+- NOT TAKEN, LOW `custody.rs:285` (`row_body` beside `Draft::in_form`): `row_body` is the one call of `core_rows::form::encode`
+  that the digest and the Gate's write share; the write itself is the Gate's.
+- NOT TAKEN, LOW `codec.rs:86` (the one-binary visitor repeats `core-base`'s): sharing it means an edit of `core-base`, not mine.
+- NOT MINE: the lines on `core-gate`, `core-gate-bodies` and `core-gate-read` (the Gate's builder holds them), and the MED lines
+  on `custody.rs:518,533`, `deposit.rs:170`, `erase_after_commit.rs:128,142` and the archive and hand-over doors: the doors are
+  built in Secret; what is missing is the Gate's call (the list at the top of the hand-in).
+
+**The guards before a secret leaves** (`src/settings.rs`, the owner's ruling of 1 Dec 2026): three keys in Secret's own part of
+the declaration, `setting_keys()`. `secret.reveal_needs_basis` and `secret.lend_needs_basis` (on, risky);
+`secret.archive_carries_values` (on, normal: the Owner's export carries his secrets). An unreadable value reads as the strictest
+(a basis needed; handles only). The Gate reads the values in force (`LeavingGuards::in_force`) and calls `reveal_under`,
+`lend_under` and `write_custody_section_under`; `reveal`, `lend` and `write_custody_section` keep their signatures and read the
+defaults. Each refusal names the Setting that would let it through. With a guard relaxed the receipt's basis reads
+`GuardRelaxed`. `secret.no_sandbox` and `secret.no_recipient` name no Setting: no Setting can give the bytes a place to go.
+
+**The ports.**
+- The scan's recovery phrase (`src/scan/recovery_phrase.rs`, `src/scan/wordlist.rs`): the BIP39 English list copied as it is from
+  `crates/oneiron-store/src/batch/secret_scan/wordlist.rs` (132 lines); the rule of `crates/oneiron/src/batch/secret_scan/shapes.rs`
+  (`mnemonic`, the segments, the runs of one-word segments, the checksum) ported without its stream (a write reaches the scan
+  whole). The checksum is SHA-256 by BIP39: `sha2 =0.11.0` (the leaf's release, already in the lock). The provider table (the
+  first table) was already the old `PROVIDER_RULES`; checked row by row and marked.
+- The key material of world keys (`src/world_key.rs`): a wrap for one machine's receiving key, bound to the world, generation,
+  owner, policy revision and commitment; the key split by an erasable pad; the commitment checked after the open. Not ported,
+  one line each in the file's head.
+- The broker (`broker::use_through`, `broker::OutsideSend`): the send is a port the host fills; the answer and a refusal of the
+  port are stripped of every form of the placed value, then every known value (each version) is masked.
+- The value at rest under an erasable key: the deposit is the port; `src/custody/deposit.rs` names each old fix it holds.
+- No row of the old broker that is a table of a provider's terms is brought, and nothing of `seat_login/siwc/` (the owner's
+  ruling): Oneiron polices no person for a third party's terms.
+
+**Where a stopwatch or a counter hangs** (none built): `envelope::seal_parts` and `open_parts`; `Keystore::save`;
+`Keystore::mask_known_values`; `scan::find` (and `recovery_phrase::recovery_phrases` in it) and `lift`; `broker::use_through`
+around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keystore::open_world_key`.
+
+## The old-fix properties of brief 05, and the test that holds each
+
+| property | held by |
+|---|---|
+| SC1 a write is scanned before it is kept; values only in custody | `a_write_is_never_refused_for_a_secret_the_value_is_lifted_and_a_handle_left` |
+| SC2 inputs stay sealed or become handles | `t27_a_held_put_that_is_refused_leaves_no_row_and_no_key`; `a_put_and_a_rotation_take_a_deposit_resolved_before_the_body` |
+| SC3 the same value in every layout | `a_recovery_phrase_is_found_in_every_layout_and_prose_or_a_wrong_checksum_is_not`; `the_scan_finds_its_declared_patterns_and_leaves_prose_alone` |
+| SC4 masking changes only the value's spans | `se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore` |
+| SC5 streaming finds hits across chunk edges | fell away: a write reaches the scan whole; no stream is ported |
+| SC6 memory reserved before allocation, no whole-input assembly | fell away with the stream; buffers that hold a value are sized once (`envelope::open_parts`) |
+| SC7 secret temporaries wiped | `debug_shows_no_key_bytes`; the wipe is by type (`Secret32`, `PlacedRequest`), not by a test |
+| SC8 a release is a safe copy, a placeholder or a refusal | `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back` |
+| SC9 receipts and views carry no value | `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them` |
+| SC10 each use admitted at dispatch against the live grant and exact binding | `se_3_every_use_is_judged_when_it_happens` |
+| SC11 one receipt per presentation | `se_3_every_use_is_judged_when_it_happens` (one admission, one receipt, one request) |
+| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back` |
+| SC13 a lend and its receipt commit before bytes | `se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller` |
+| SC14 a reveal delivers once | `se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit` (the ticket is consumed) |
+| SC15 lends end; records stay until clean-up | `a_lend_ends_at_its_cutoff_and_its_clean_up_is_owed_until_seen_done` |
+| SC16 rotated or taken back stay masked, no check-out through old records | `t27_a_take_back_retires_its_keys_only_after_its_commit_and_an_older_record_then_opens_nothing`; `t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_step` |
+| SC17 erasure leaves no value or fingerprint | `se_6_an_erased_secret_leaves_no_fingerprint`; `an_erase_leaves_no_fingerprint_and_no_pending_entry_of_the_value_in_the_keystore_file` |
+| SC18 a key retired only after a recheck | `se_6_a_prepared_erase_that_is_never_finished_leaves_the_value_usable`; `a_dropped_deposit_leaves_the_same_bytes_masked_for_a_deposit_that_was_kept` |
+| SC19 custody rows do not travel | `se_2_custody_rows_stay_on_one_machine` |
+| SC20 shipments open only for the admitted recipient | `a_world_key_opens_only_for_its_machine_its_binding_and_its_pad`; `t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore` |
+| SC21 carrier data verifies against the exact request | `the_rules_of_secrets_signed_acts`; `t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody` |
+| SC22 a key is durable before data under it commits | `t27_a_held_put_that_is_refused_leaves_no_row_and_no_key` |
+| SC23 read-only views agree with the writer | fell away here: Secret keeps no view; the Gate's reads are the Store's |
+| SC24 restore applies no unproven evidence | `t27_a_put_cut_after_its_commit_is_kept_at_the_next_open` (a short answer touches no kept key) |
+| SC25 owed work survives failure | `se_6_a_crash_between_the_commit_and_the_finish_is_completed_by_resume_erases`; `t27_a_put_cut_after_its_commit_is_kept_at_the_next_open` |
+| SC26 stored marks match recomputed facts | fell away here: no stored mark of Secret is derived; the custody record is the one fact |
+| SC27 one canonical form | `a_public_key_a_signature_and_an_envelope_write_themselves_as_one_binary`; `any_mix_of_the_parts_of_two_seals_of_one_binding_does_not_open` |
+| SC28 mutations check slot, purpose and state | `the_two_lives_have_no_faults`; `a_version_opens_only_through_the_record_of_its_own_value` |
+| T27 a refused row commit never destroys the only key | `se_6_a_prepared_erase_that_is_never_finished_leaves_the_value_usable` |
+
+## The old broker's rules (`crates/oneiron-broker/src/`, 11,014 lines), row by row
+
+Brought: the send is the host's port (`broker::OutsideSend`, with the old `send.rs` contract in its comment: verified TLS,
+no redirect, no retry, no proxy, no decoding); a refusal carries no value (`error.rs`, held by `use_through` stripping the
+port's refusal); the buffered strip of the raw value, `Bearer`, JSON escapes, percent forms and both base64 alphabets
+(`strip.rs`, FIX 6103: `strip_value`, already the trial's); the watchable rule (`strip.rs`: a value under 8 bytes, with `%`,
+the redaction mark or bytes outside visible ASCII is never placed: `secret.value_not_watchable`); the credential headers the
+broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each a later piece: the nested decodings to depth
+3 and base64 wrapped across whitespace (`strip.rs`, FIX 8560 and 11564); the method, path and exact `https` origin checks
+of a request shape (`call.rs`, FIX 8558) beyond `Destination::admits` and the pack's table; the request digest bound at
+admission and recomputed before the send (`digest.rs`); the one-hop download redirect (`send.rs`, `shape.rs`); streamed
+replies stripped by a watch as chunks pass (`reply_forms.rs`, FIX 6103) and the Git and LFS exchanges (`git_http.rs`,
+`lfs_http.rs`, OSH-3). Not brought, by the owner's ruling: none of the old broker's rows is a table of a provider's terms
+(its `Shape` rows are wire protocol, not where a login may live), so nothing is left out for that reason; nothing of
+`seat_login/siwc/` is brought. The old crate holds no renewal of a login and no receipt per presentation: renewal is the
+base host's (brief 26), and the receipt per use is Secret's `CustodyReceipt::Used` from `admit_use`.

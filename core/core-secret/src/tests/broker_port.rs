@@ -39,4 +39,9 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
     let mut port = Echo { old: v1.clone(), fail: true, sent: 0 };
     let refused = use_through(&ks, &rotated, admit_use(&rotated, ask(), &table).unwrap(), &mut port).unwrap_err();
     assert!(!refused.why.contains(&v2) && !refused.why.contains(&v1), "a refusal of the port carries no value");
+
+    // A value whose stripping could not be sure is never placed (the old broker's watchable rule).
+    let short = keep(&mut ks, "abc1234", false);
+    let refused = use_through(&ks, &short, admit_use(&short, ask(), &table).unwrap(), &mut port).unwrap_err();
+    assert_eq!(refused.word, words::VALUE_NOT_WATCHABLE);
 }

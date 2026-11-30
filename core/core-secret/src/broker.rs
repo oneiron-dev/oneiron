@@ -265,7 +265,11 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
     }
     must_be_kept(record)?;
-    let value = open_version(keystore, record, admitted.version)?;
+    let mut value = open_version(keystore, record, admitted.version)?;
+    if !watchable(&value) {
+        wipe_vec(&mut value);
+        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the value is too short, holds `%` or the redaction mark, or is not visible ASCII: its stripping from an answer could not be sure, so it is not placed"));
+    }
     let (header_name, header_value) = match &record.placement {
         Placement::BearerHeader => {
             // Sized once: a buffer that grows leaves an unwiped copy behind.
@@ -283,6 +287,10 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
 /// The host's door to the outside world: it sends one placed request and gives back the answer's
 /// bytes. The core holds no network (the move's rule: no network below the host); the host fills
 /// this port, and only [`use_through`] hands it a placed request.
+///
+/// The port's contract, from the old broker (`send.rs`): verified TLS to the request's host only,
+/// no redirect, no retry, no proxy, no decoding of the answer (an answer under a content coding is
+/// refused, not stripped), so the answer stripped here is the answer the caller reads.
 pub trait OutsideSend {
     fn send(&mut self, request: &PlacedRequest) -> Result<Vec<u8>, Refusal>;
 }
@@ -314,6 +322,15 @@ pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: Admitt
 
 /// The replacement for a stripped value.
 pub const STRIPPED: &[u8] = b"[redacted]";
+
+/// The fewest bytes a value the broker places may have: a shorter one is found by chance in answers.
+pub const MIN_PLACED_LEN: usize = 8;
+
+/// True when every form of `value` can be found again in an answer, so a placed value can be stripped.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (the watchable rule): a key outside the URL-byte alphabet, holding `%`, shorter than 8 or holding the redaction mark is refused, never injected.
+fn watchable(value: &[u8]) -> bool {
+    value.len() >= MIN_PLACED_LEN && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%') && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
+}
 
 /// Removes every form of `value` from `answer`: the raw bytes (so also `Bearer <value>`), its JSON
 /// escapes, its base64 (standard and URL-safe, with and without padding) and its percent-encoded
