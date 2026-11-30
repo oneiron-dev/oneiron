@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,235 (code 1,283, tests 952)
+check after a warm one-line edit: 0.21 s | tests: 0.63 s | lines of Rust: 2,298 (code 1,288, tests 1,010)
 
 ## The core wave, run b14-line-4 (1 Dec 2026)
 
@@ -270,5 +270,5 @@ charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiro
 
 ## Size
 
-Code 1,283 lines (`src/*.rs` without `tests.rs`); tests 952 lines (31 tests). `tools/crate_seconds.sh core-line` (4 jobs,
-run b14-line-3): check after a warm one-line edit 0.23 s, the workspace check after it 2.39 s, `cargo test -p core-line` 0.77 s.
+Code 1,288 lines (`src/*.rs` without `tests.rs` and `tests/`); tests 1,010 lines (34 tests). `tools/crate_seconds.sh core-line`
+(4 jobs, run b14-line-4): check after a warm one-line edit 0.21 s, the workspace check after it 1.81 s, `cargo test -p core-line` 0.63 s.
