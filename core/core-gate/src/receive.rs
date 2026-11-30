@@ -106,7 +106,7 @@ impl Gate {
             report.refused.push(refusal);
             return report;
         }
-        let cx = Receiving { from, call: receive_call(from, self.seq()), times };
+        let cx = Receiving { from, call: receive_call(from, times), times };
         let home_before = self.folded.machine.home();
         let mut decoded = Vec::with_capacity(units.len());
         for bytes in &units {
@@ -189,10 +189,11 @@ pub(crate) struct Receiving {
     pub(crate) times: Times,
 }
 
-fn receive_call(from: MachineId, seq: u64) -> CallId {
-    // The Gate is the one writer behind `&mut Gate`, so the commit number at the start names this
-    // receive; each receipt's id adds the number of its own commit (gate-g5-3).
-    CallId(Id::of(PURPOSE_RECEIVE, &[&from.0.to_stored(), &seq.to_le_bytes()]))
+/// The call a receive is: the sending machine and the moment handed in. No commit number is in it (card T21): a
+/// receipt's id is made from its call, and a row's stamp carries that id. Two receives from one machine at one
+/// moment are one call, and their receipts are told apart as a call's second receipt is (`commit/receipt.rs`).
+fn receive_call(from: MachineId, times: Times) -> CallId {
+    CallId(Id::of(PURPOSE_RECEIVE, &[&from.0.to_stored(), &times.recording.0.to_le_bytes()]))
 }
 
 /// A signed act sent as a plain row of the log takes the path of a signed act (Replica does the
