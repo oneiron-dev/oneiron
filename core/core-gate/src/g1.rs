@@ -535,7 +535,8 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(wire.sends(), 1, "sent once, after the act's commit");
     assert_eq!(receipts(&gate).iter().filter(|r| r.end == ReceiptEnd::OutcomeRecorded).count(), 1, "the outcome is recorded");
-    assert_eq!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).len(), 1, "and its delivery is owed by the same commit");
+    // Card T12: the mark that an outcome is owed to the pack is work in Run.
+    assert_eq!(core_run::outcomes_owed(&gate.store.snapshot()).len(), 1, "and its delivery is owed by the same commit");
     assert!(gate.store.snapshot().get(&mark_key("outcome")).is_none(), "the pack has not heard it yet");
     drop(gate);
 
@@ -550,7 +551,7 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     let told: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == OUTCOME).collect();
     assert_eq!(told.len(), 1, "told once, across the reopen: {told:?}");
     assert_eq!((told[0].end, told[0].actor), (ReceiptEnd::Applied, judge::pack_holder(&PACK)), "an act of the pack's own");
-    assert!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the mark is cleared");
+    assert!(core_run::outcomes_owed(&gate.store.snapshot()).is_empty(), "the owed work is ended");
 
     let _ = call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(3_400));
     let _ = gate.tick(at(3_500), TickBudget::default());
@@ -579,7 +580,7 @@ fn g1_3_the_pack_hears_a_failed_outcome_once_and_the_mark_leaves_with_the_entrys
     let told: Vec<&Receipt> = all.iter().filter(|r| r.verb == OUTCOME).collect();
     assert_eq!(told.len(), 1, "told once: {told:?}");
     assert_eq!(told[0].end, ReceiptEnd::Applied);
-    assert!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the mark is cleared");
+    assert!(core_run::outcomes_owed(&gate.store.snapshot()).is_empty(), "the owed work is ended");
     assert!(!all.iter().any(|r| r.verb == crate::kinds::WORK_OUTCOME_OWED), "by the entry's own commit: the tick made none of its own to clear it");
 }
 
