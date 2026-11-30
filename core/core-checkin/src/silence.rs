@@ -6,6 +6,7 @@
 
 use crate::ask::{AskRow, AskState};
 use crate::decide::{AskTo, Silence};
+use crate::ladder::RungKind;
 use crate::mode::Mode;
 use core_rows::scope::Moment;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub enum AskKind {
     /// The Owner's one confirm on his own proof (his erase), with the veto window when there are
     /// two or more Owners.
     OwnProof,
+    /// The payer of a line alone (`AskTo::Payer`).
+    Payer,
 }
 
 /// What happens when the last wait silence can reach runs out.
@@ -65,6 +68,9 @@ pub enum WhyNoEnd {
     /// "An objection holds it": only the objector, or the live Owners, end an objection.
     // TRIAL[checkin-25]: an objection that is never taken back, by an objector who stays an Owner, holds the act for good.
     HeldByObjection,
+    /// The ask stands on the payer's own rung: Line wants the payer's own answer, and no wait climbs
+    /// past the payer. The asker's cutoff, a deny or a withdrawal ends it.
+    ThePayersOwnAnswer,
 }
 
 impl WhyNoEnd {
@@ -99,13 +105,14 @@ pub struct SilenceEnd {
 
 pub fn kind_of(ask: &AskRow) -> AskKind {
     match ask.to {
-        AskTo::Ladder if ask.rungs.iter().any(|r| r.waits_ms.is_none()) => AskKind::LadderWithoutWait,
+        AskTo::Ladder if ask.rungs.iter().any(|r| r.waits_ms.is_none() && r.kind != RungKind::Payer) => AskKind::LadderWithoutWait,
         AskTo::Ladder if ask.proof.window_ms.is_some() => AskKind::LadderAndWindow,
         AskTo::Ladder => AskKind::Ladder,
         AskTo::OtherOwners => AskKind::WindowOnly,
         AskTo::OwnData(_) => AskKind::OwnData,
         AskTo::Affected => AskKind::Affected,
         AskTo::OwnProof(_) => AskKind::OwnProof,
+        AskTo::Payer(_) => AskKind::Payer,
     }
 }
 
@@ -150,6 +157,8 @@ pub fn end_of_silence(ask: &AskRow) -> SilenceEnd {
         End::LetGoAt(cutoff)
     } else if ask.state == AskState::HeldByObjection {
         End::Never(WhyNoEnd::HeldByObjection)
+    } else if ask.on_the_payers_rung() {
+        End::Never(WhyNoEnd::ThePayersOwnAnswer)
     } else {
         match (kind, at_top) {
             (_, AtTop::GoesAheadWithUndo) | (AskKind::WindowOnly, _) => End::SettlesBySilence,
@@ -157,7 +166,7 @@ pub fn end_of_silence(ask: &AskRow) -> SilenceEnd {
             (AskKind::LadderWithoutWait, _) => End::Never(WhyNoEnd::AskedOnce),
             (AskKind::Affected, _) => End::Never(WhyNoEnd::AffectedWithoutWait),
             (AskKind::OwnProof, _) => End::Never(WhyNoEnd::OwnProofWaits),
-            (AskKind::Ladder | AskKind::LadderAndWindow, _) => End::Never(WhyNoEnd::HeldAfterTheLadder),
+            (AskKind::Ladder | AskKind::LadderAndWindow | AskKind::Payer, _) => End::Never(WhyNoEnd::HeldAfterTheLadder),
         }
     };
     SilenceEnd { kind, climbs, at_top, end }

@@ -29,6 +29,7 @@ pub mod decide;
 pub mod ladder;
 pub mod mode;
 pub mod port;
+pub mod room_add;
 pub mod silence;
 
 #[cfg(test)]
@@ -40,17 +41,20 @@ pub use act::{
 };
 pub use ask::{
     ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskReceipt, AskRow, AskState, Asker, GateWithdrawReason, Here,
-    JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Reply, SettledBy, SettledGo,
+    JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Opened, Reply, SettledBy, SettledGo,
     Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
-    ask_of_due, ask_key, bind, end_objection, erase_person, erased, give_more_time, receipt_of, jobs, notice, object, on_due, open,
+    ask_of_due, ask_key, bind, end_objection, erase_person, erased_stand_in, give_more_time, receipt_of, jobs, notice, object, on_due, open,
     open_asks, owed_markers,
     pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
 };
-pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, decide, decide_with_guards, own_proofs};
+pub use decide::{
+    AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, ask_the_payer, decide, decide_with_guards, own_proofs,
+};
 pub use ladder::{
     Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder, ladder_with_waits, may_answer,
     payer_to_ask,
 };
+pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
@@ -83,6 +87,8 @@ pub mod words {
     /// CK-2: nobody settles their own ask.
     pub const OWN_ASK: Name = Name::new("checkin.own_ask");
     pub const NOT_ON_RUNG: Name = Name::new("checkin.not_on_rung");
+    /// On the payer's own rung the answer is for the one pending request; a standing yes is Line's.
+    pub const PAYER_PERMITS_ON_THE_LINE: Name = Name::new("checkin.payer_permits_on_the_line");
     /// "a holder may answer only what it could do itself without asking".
     pub const ANSWERER_WOULD_ASK: Name = Name::new("checkin.answerer_would_ask");
     pub const MODEL_IS_NO_PROOF: Name = Name::new("checkin.model_is_no_proof");
@@ -130,7 +136,7 @@ pub fn words() -> Vec<Name> {
         NOTHING_TO_WITHDRAW, NOT_A_GO, ALREADY_SPENT, NO_WINDOW, NOT_AN_OWNER, FLOOR_NOT_LOOSENED, NEVER_THE_VAULT,
         WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
         LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
-        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED,
+        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, PAYER_PERMITS_ON_THE_LINE,
     ]
 }
 
@@ -192,12 +198,19 @@ pub mod keys {
 pub const DAY_MS: i64 = core_decls::schedule::DAY_MS as i64;
 
 /// The guards the Owner switched off, from the values in force of their switches (card T10): a guard
-/// is off when its key reads `false`; an absent or unreadable value reads as the default, on.
+/// is off when its key reads `false`; an absent or unreadable value reads as the default, on. The
+/// Gate hands the values it read to [`guards_off_in`]; this form reads key by key.
 pub fn guards_off(in_force: &dyn Fn(&Name) -> Option<Value>) -> std::collections::BTreeSet<GuardedEffect> {
     GuardedEffect::ALL
         .into_iter()
         .filter(|g| g.switch_key().is_some_and(|key| in_force(&key).and_then(|v| v.as_bool()) == Some(false)))
         .collect()
+}
+
+/// [`guards_off`] from the values in force of the switches, as the Gate read them: values in, and
+/// nothing is called back.
+pub fn guards_off_in(in_force: &std::collections::BTreeMap<Name, Value>) -> std::collections::BTreeSet<GuardedEffect> {
+    guards_off(&|key| in_force.get(key).cloned())
 }
 
 /// The quorum a value of `checkin.quorum_holders` asks for, for [`ProofWanted::quorum`]: `None`

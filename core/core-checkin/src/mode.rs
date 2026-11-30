@@ -368,19 +368,21 @@ pub enum RowChange {
 }
 
 /// The guarded effects one change of a mode row reaches: Check-in's side of the Gate's `reaches(input,
-/// state)` (card T15), bound to what the change does and not to the verb that carries it. An Owner's
-/// row that loosens a guarded effect switches a security control off for its project or thread; a
-/// row that narrows, any clear (it only tightens or returns to the default) and a row about a class
-/// reach nothing.
-pub fn row_change_reaches(change: &RowChange) -> BTreeSet<Name> {
-    match change {
-        RowChange::Put(row) => match (&row.about, row.author, row.mode) {
-            (Subject::Effect(e), Author::OwnerLoosening(_), mode) if mode != Mode::AlwaysAsk && GuardedEffect::of_name(e).is_some() => {
-                [effects::SECURITY_CONTROL_OFF].into_iter().collect()
-            }
-            _ => BTreeSet::new(),
-        },
-        RowChange::Clear(_) => BTreeSet::new(),
+/// state)` (card T15), bound to what the change does and not to the verb that carries it. `before`
+/// is the row as it stood (the Gate's body reads it for the replacement anyway); with no row the
+/// guarded effect stood at its floor, always ask. An Owner's row that makes a guarded effect looser
+/// than it stood switches a security control off for its project or thread. The same row moved back
+/// towards asking ("never ask" to "ask when unsure"), a row left as it was, a row that narrows, any
+/// clear (it returns to the floor) and a row about a class reach nothing.
+pub fn row_change_reaches(change: &RowChange, before: Option<&ModeRow>) -> BTreeSet<Name> {
+    let RowChange::Put(row) = change else { return BTreeSet::new() };
+    let owners_row_of_a_guard =
+        matches!((&row.about, row.author), (Subject::Effect(e), Author::OwnerLoosening(_)) if GuardedEffect::of_name(e).is_some());
+    let stood_at = before.filter(|old| old.id == row.id).map_or(Mode::AlwaysAsk, |old| old.mode);
+    if owners_row_of_a_guard && row.mode < stood_at {
+        [effects::SECURITY_CONTROL_OFF].into_iter().collect()
+    } else {
+        BTreeSet::new()
     }
 }
 

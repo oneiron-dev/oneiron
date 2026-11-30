@@ -30,7 +30,9 @@ pub enum RungKind {
     /// Rung 2: the parent of a spawned child, the person behind a companion, the binder of an
     /// org's companion.
     Grantor,
-    /// For an ask about money: whoever pays, read from the line (step 3, 1.15 row "open").
+    /// For an ask about money: the payer Line says must be asked (step 3, 1.15 row "open"). The
+    /// payer's own answer is a rung of its own, the first: only the payer answers it, no wait runs
+    /// out on it, and it is never left out because the payer lacks the act's power.
     Payer,
     /// The project's lead, then its board (step 2, 4.3: Check-in reads "Project (lead, board)").
     // TRIAL[checkin-4]: the page's ladder names no project seat; built as two rungs after the grantor, before the holders of the power.
@@ -83,7 +85,8 @@ pub struct LadderValues<'a> {
     pub seats: Option<&'a Seats>,
     /// For an act that spends from another payer's line: the payer Line names to ask
     /// (`core_line::PayerVerdict::AskPayer`, from the proved caller and the payers' permission), before
-    /// any hold exists. The answer is for the exact pending hold, which the act's effect binds (CK-4).
+    /// any hold exists. The payer's own answer is the first rung and nobody else answers it; the
+    /// answer is for the exact pending hold, which the act's effect binds (CK-4).
     pub pays: Option<PersonId>,
     /// The holders of the act's power ([`holders_of_power`]).
     pub holders: Vec<PersonId>,
@@ -114,8 +117,10 @@ pub fn may_answer(candidate: &Candidate, act: &Act, rows: &ModeRows, defaults: &
 }
 
 /// Builds the ladder for an ask going `to`, every rung waiting `rung_wait_ms`. Nobody in `never`
-/// (the asker, its lineage and its forks, CK-2) is ever on it, and nobody is on two rungs; the one
-/// exception is the actor of an [`AskTo::OwnProof`], whose own confirm is the proof.
+/// (the asker, its lineage and its forks, CK-2) is ever on it, and nobody is on two rungs; the
+/// exceptions are the actor of an [`AskTo::OwnProof`], whose own confirm is the proof, and the payer
+/// Line names, whose rung is always there (a payer in `never` is refused at the answer, so such an
+/// ask waits and nobody else answers for the payer).
 #[allow(clippy::too_many_arguments)]
 pub fn ladder(
     to: AskTo,
@@ -185,17 +190,22 @@ pub fn ladder_with_waits(
             out.rungs.push(Rung { kind: RungKind::OtherOwners, people, waits_ms: None });
             return out;
         }
+        AskTo::Payer(payer) => {
+            out.rungs.push(payers_rung(payer));
+            return out;
+        }
         AskTo::Ladder => {}
     }
+    // The payer's own answer comes first and is asked of the payer alone: neither the payer's mode
+    // nor the act's power is looked at (the consent is about the payer's line, not about the act),
+    // so the rung is never skipped. The payer may stand on a later rung as well, in another role.
+    out.rungs.extend(values.pays.map(payers_rung));
     let grantor: Vec<PersonId> =
         values.spawn_parent.map(|s| PersonId(s.parent)).into_iter().chain(values.companion_of).collect();
-    // TRIAL[checkin-5]: a hold's payer is a plain Id (a person, an org, another vault?); read here as a person of this vault.
-    let payer: Vec<PersonId> = values.pays.into_iter().collect();
     let lead: Vec<PersonId> = values.seats.and_then(|s| s.lead).into_iter().collect();
     let board: Vec<PersonId> = values.seats.map(|s| s.board.clone()).unwrap_or_default();
-    let plan: [(RungKind, Vec<PersonId>); 6] = [
+    let plan: [(RungKind, Vec<PersonId>); 5] = [
         (RungKind::Grantor, grantor),
-        (RungKind::Payer, payer),
         (RungKind::Lead, lead),
         (RungKind::Board, board),
         (RungKind::Holders, values.holders.clone()),
@@ -222,6 +232,12 @@ pub fn ladder_with_waits(
         out.rungs.push(Rung { kind, people, waits_ms: Some(wait) });
     }
     out
+}
+
+/// The payer's own rung: the payer alone, and no wait that runs out (silence never climbs past it).
+// TRIAL[checkin-5]: a hold's payer is a plain Id (a person, an org, another vault?); read here as a person of this vault.
+fn payers_rung(payer: PersonId) -> Rung {
+    Rung { kind: RungKind::Payer, people: vec![payer], waits_ms: None }
 }
 
 fn dedup(people: impl IntoIterator<Item = PersonId>) -> Vec<PersonId> {

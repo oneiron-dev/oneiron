@@ -11,7 +11,7 @@
 use crate::act::{Act, ProofKind};
 use crate::decide::{AskPlan, AskTo, ProofWanted, Silence};
 use crate::ladder::{Ladder, Rung, RungKind};
-use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, mode_row_id, mode_row_key};
+use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, mode_row_id, mode_row_key, read_mode_rows};
 use crate::port::Notice;
 use crate::silence::{AtTop, End, end_of_silence};
 use crate::words;
@@ -251,6 +251,19 @@ impl AskRow {
     fn current(&self) -> Option<&Rung> {
         self.rungs.get(self.rung as usize)
     }
+    /// The ask waits on the payer's own rung: only the payer answers now, and silence moves nothing.
+    pub fn on_the_payers_rung(&self) -> bool {
+        self.state == AskState::Open && self.current().is_some_and(|r| r.kind == RungKind::Payer)
+    }
+    /// What [`open`] did with the ask at once, for the caller that keeps the held act.
+    pub fn opened(&self) -> Opened {
+        match self.state {
+            AskState::LetGo => Opened::LetGo,
+            AskState::Held => Opened::Held,
+            AskState::GoneAhead => Opened::GoesAhead,
+            _ => Opened::Waits,
+        }
+    }
     fn go_state(&self) -> bool {
         match self.state {
             AskState::Answered => self.settlement.as_ref().is_some_and(|s| s.reply.is_go()),
@@ -258,6 +271,22 @@ impl AskRow {
             _ => false,
         }
     }
+}
+
+/// What [`open`] answers with, read from the row it returns ([`AskRow::opened`]): the Gate reports
+/// the held act by it, in the commit of the open itself and not at a later tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The ask waits for an answer, a wait or a window: the act is held.
+    Waits,
+    /// Nobody could be asked and silence holds: the act is held, and a card explains the hold.
+    Held,
+    /// The asker's cutoff had come at admission (CK17): the ask is closed, nobody was asked, nothing
+    /// is armed. The act is let go now; the batch already owes [`WORK_SETTLED`] for the drop.
+    LetGo,
+    /// Nobody could be asked and the act can be undone: it goes ahead with a receipt and its undo
+    /// ([`WORK_SETTLED`] is owed; the go is spent like any other).
+    GoesAhead,
 }
 
 /// Where and when a move is made, as the Gate hands it in.
@@ -417,27 +446,50 @@ pub fn receipt_of(ask: &AskRow) -> AskReceipt {
 
 pub(crate) const PURPOSE_ERASED: Purpose = Purpose::new("checkin.erased");
 
-/// The one id that stands in an ask where an erased person stood: the same for every erased person,
-/// so that nothing links two erases.
-pub fn erased() -> PersonId {
-    PersonId(Id::of(PURPOSE_ERASED, &[]))
+/// The stand-in that takes an erased person's place in one ask: made from the ask and a count, never
+/// from the person. So it says nothing about who stood there, two erased people of one ask stay two
+/// (two votes stay two votes), and nothing links the stand-ins of two asks.
+pub fn erased_stand_in(ask: AskId, n: u32) -> PersonId {
+    PersonId(Id::of(PURPOSE_ERASED, &[&ask.0.to_stored(), &n.to_le_bytes()]))
 }
 
-/// CK23: what an erase of a person changes in the asks of this machine, for the erase's batch. Every
-/// place the person's id stood (the asker, who never answers, the rungs, the votes, the objections,
-/// the settlement's answerers, the person whose data it is, the actor of an own-proof ask) takes
-/// [`erased`]; the decisions, the times, the rungs' kinds and waits and the states stay as they were.
-pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
-    let gone = erased();
-    let swap = |p: &mut PersonId| {
-        if *p == person {
-            *p = gone;
-        }
+/// Every id that stands for a person in an ask.
+fn people_in(ask: &AskRow) -> BTreeSet<Id> {
+    let mut ids: BTreeSet<Id> = ask.never_answers.clone();
+    ids.insert(ask.asker.0);
+    ids.extend(ask.rungs.iter().flat_map(|r| r.people.iter().map(|p| p.0)));
+    ids.extend(ask.objections.iter().map(|p| p.0));
+    ids.extend(ask.votes.keys().map(|p| p.0));
+    ids.extend(ask.settlement.iter().flat_map(|s| s.by.iter().map(|p| p.0)));
+    ids.extend(ask.act.own_data.map(|own| own.about.0));
+    match ask.to {
+        AskTo::OwnData(p) | AskTo::OwnProof(p) | AskTo::Payer(p) => ids.insert(p.0),
+        AskTo::Ladder | AskTo::Affected | AskTo::OtherOwners => false,
     };
+    ids
+}
+
+/// CK23: everything an erase of a person changes in Check-in's rows on this machine, as the ONE batch
+/// the erase's own batch is joined with. In every ask, each place the person's id stood (the asker,
+/// who never answers, the rungs, the votes, the objections, the settlement's answerers, the person
+/// whose data it is, the one person an ask goes to) takes that ask's next free [`erased_stand_in`]:
+/// the decisions, the votes and their count, the times, the rungs' kinds and waits and the states
+/// stay as they were. An answer the person gave on another machine and that was not judged yet is
+/// deleted, and so is a mode row written for that person alone: both speak for nobody now.
+pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
     let mut batch = Batch::new();
     for (_, stored) in view.scan(&TABLE_ASK, &[]) {
         let Some(mut ask) = stored.read::<AskRow>() else { continue };
-        let before = ask.clone();
+        let named = people_in(&ask);
+        if !named.contains(&person.0) {
+            continue;
+        }
+        let gone = (0u32..).map(|n| erased_stand_in(ask.id, n)).find(|s| !named.contains(&s.0)).expect("a free stand-in exists");
+        let swap = |p: &mut PersonId| {
+            if *p == person {
+                *p = gone;
+            }
+        };
         swap(&mut ask.asker);
         if ask.never_answers.remove(&person.0) {
             ask.never_answers.insert(gone.0);
@@ -456,11 +508,22 @@ pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
             swap(&mut own.about);
         }
         match &mut ask.to {
-            AskTo::OwnData(p) | AskTo::OwnProof(p) => swap(p),
+            AskTo::OwnData(p) | AskTo::OwnProof(p) | AskTo::Payer(p) => swap(p),
             AskTo::Ladder | AskTo::Affected | AskTo::OtherOwners => {}
         }
-        if ask != before {
-            batch = batch.and(put_ask(&ask, Some(&stored)));
+        batch = batch.and(put_ask(&ask, Some(&stored)));
+    }
+    for (key, given) in answers_passed_on(view) {
+        if given.by == person {
+            batch = batch.delete(key);
+        }
+    }
+    for row in read_mode_rows(view).rows {
+        let key = mode_row_key(row.id);
+        if let (Whom::Person(p), Some(found)) = (&row.whom, view.get(&key)) {
+            if *p == person {
+                batch = batch.expect(key.clone(), Expected::Version(found.version())).delete(key);
+            }
         }
     }
     batch
@@ -765,7 +828,11 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
             return Err(Refusal::new(words::NOT_ON_RUNG, "this person is not on a rung of the ask that has been reached"));
         }
     }
-    if !now_values.may_answer {
+    // The payer's own rung: the consent is about the payer's line, so the payer answers it whether or
+    // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
+    // Grantor answers before the payer.
+    let payers_rung = ask.on_the_payers_rung();
+    if !now_values.may_answer && !payers_rung {
         return Err(Refusal::new(words::ANSWERER_WOULD_ASK, "a holder may answer only what it could do itself without asking"));
     }
     if given.proof == ProofKind::ModelJudgement {
@@ -783,8 +850,33 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
     if given.reply == Reply::StopAsking && !ask.act.guarded(ask.asker_kind).is_empty() {
         return Err(Refusal::new(words::FLOOR_NOT_LOOSENED, "no stop-asking reaches a guarded act"));
     }
+    if payers_rung && given.reply == Reply::StopAsking {
+        return Err(Refusal::new(
+            words::PAYER_PERMITS_ON_THE_LINE,
+            "a payer's standing yes is the payer's permission on the line; the payer's answer here is for this one request",
+        ));
+    }
 
     let now = here.now;
+    if payers_rung && given.reply.is_go() && !payers_go_settles(&ask, given.by, now_values) {
+        // The payer said yes to the exact pending request, and the act still asks the rest of its
+        // ladder: the ask climbs past the payer's rung now, as it never does by silence.
+        ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Open)?;
+        ask.rung += 1;
+        let batch = match ask.current().map(|r| r.waits_ms) {
+            Some(wait) => {
+                ask.rung_ends = wait.map(|w| Moment(now.0.saturating_add(w)));
+                let armed = match ask.rung_ends {
+                    Some(at) => arm_at(view, &rung_due(ask.id, ask.rung), at, ask.act.place, here)?,
+                    None => Batch::new(),
+                };
+                armed.owe(WORK_NOTICE, marker_key(ask.id))
+            }
+            // Nobody else can be asked: the ladder is used up, and silence does what it does.
+            None => used_up(&mut ask, now)?,
+        };
+        return Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement: ask.settlement.clone() });
+    }
     let settle = |ask: &mut AskRow, by: Vec<PersonId>, proof: ProofKind| -> Result<Settlement, Refusal> {
         ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Answered)?;
         let s = Settlement { reply: given.reply, by, proof: Some(proof), how: SettledBy::Answer, effect: ask.act.effect, at: now };
@@ -834,6 +926,18 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
         }
     }
     Ok(AnswerOutcome { batch: batch.and(put_ask(&ask, Some(&prior))), settlement })
+}
+
+/// Whether the payer's yes on the payer's own rung settles the whole ask: when the payer alone was
+/// asked ([`AskTo::Payer`]), or when the payer also stands on a later rung and could do the act
+/// itself without asking (one answer of one person for the one exact effect). A quorum and a delay
+/// window still want the ladder's own answer.
+fn payers_go_settles(ask: &AskRow, payer: PersonId, now_values: &AnswererNow) -> bool {
+    if matches!(ask.to, AskTo::Payer(_)) {
+        return true;
+    }
+    let on_a_later_rung = ask.rungs.iter().skip(ask.rung as usize + 1).any(|r| r.people.contains(&payer));
+    on_a_later_rung && now_values.may_answer && ask.proof.quorum.is_none() && ask.proof.window_ms.is_none()
 }
 
 // TRIAL[checkin-9]: step 3 says "approve and stop asking" is also a give of Grant (1.8); built as a standing mode row (rung 0), since a Grant gives powers, not modes.

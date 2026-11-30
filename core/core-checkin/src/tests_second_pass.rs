@@ -432,11 +432,7 @@ fn a_setting_that_loosens_a_security_control_reaches_the_guarded_effect() {
 // ---------------------------------------------------------------------------------------------
 
 fn decide_guarded(act: &Act, actor: &Actor, owners: usize, guards: &Guards) -> Decision {
-    let classes = act_classes();
-    let class = classes.iter().find(|c| c.class == act.class);
-    let (m, yes) = (mode_in(Mode::NeverAsk), yes());
-    let input = DecideIn { act, actor, power: &yes, mode: &m, class, standing: None, model: None, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 };
-    decide_with_guards(&input, guards)
+    decide_under(act, actor, &yes(), &mode_in(Mode::NeverAsk), None, owners, guards)
 }
 
 /// T10's door: a guard the Owner switched off lets his own act go with a receipt; the veto window of
@@ -496,9 +492,9 @@ fn a_mode_row_reaches_the_guard_only_when_it_loosens_a_guarded_effect() {
         ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode, author }
     };
     let off: BTreeSet<Name> = [effects::SECURITY_CONTROL_OFF].into_iter().collect();
-    assert_eq!(row_change_reaches(&RowChange::Put(row(Author::OwnerLoosening(olga), Mode::NeverAsk))), off);
-    assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(olga), Mode::AlwaysAsk))).is_empty(), "a tightening is free");
-    assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(olga), Mode::NeverAsk).id)).is_empty());
+    assert_eq!(row_change_reaches(&RowChange::Put(row(Author::OwnerLoosening(olga), Mode::NeverAsk)), None), off);
+    assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(olga), Mode::AlwaysAsk)), None).is_empty(), "a tightening is free");
+    assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(olga), Mode::NeverAsk).id), None).is_empty());
 }
 
 /// The payer join (Line's `line.payer_must_be_asked`): the payer's rung takes the payer Line proved
@@ -533,7 +529,7 @@ fn an_erase_removes_the_persons_id_from_asks_and_keeps_the_decisions_and_times()
     let after = v.ask(ask);
     assert!(!format!("{after:?}").contains(&name), "the erased person's id is nowhere in the ask");
     let (s0, s1) = (before.settlement.unwrap(), after.settlement.clone().unwrap());
-    assert_eq!((s1.reply, s1.proof, s1.how, s1.at, s1.by), (s0.reply, s0.proof, s0.how, s0.at, vec![erased()]));
+    assert_eq!((s1.reply, s1.proof, s1.how, s1.at, s1.by), (s0.reply, s0.proof, s0.how, s0.at, vec![erased_stand_in(ask, 0)]));
     assert_eq!((after.state, after.opened_at, after.rung, after.rungs.len()), (before.state, before.opened_at, before.rung, before.rungs.len()));
     assert_eq!(after.rungs.iter().map(|r| (r.kind, r.waits_ms)).collect::<Vec<_>>(), before.rungs.iter().map(|r| (r.kind, r.waits_ms)).collect::<Vec<_>>());
     // Nothing else moves, and a second erase writes nothing.

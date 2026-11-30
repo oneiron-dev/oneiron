@@ -104,6 +104,18 @@ impl GuardedEffect {
     }
 }
 
+#[cfg(test)]
+mod names {
+    use super::{GuardedEffect, effects};
+
+    /// The seam keeps the effects' names as one list and this crate keeps the effects as one enum:
+    /// the two agree, name by name and in order, so a tenth effect cannot enter one without the other.
+    #[test]
+    fn the_guarded_effects_are_the_seams_names_in_the_seams_order() {
+        assert_eq!(GuardedEffect::ALL.map(GuardedEffect::name).as_slice(), effects::ALL);
+    }
+}
+
 /// The guarded effects in `reached` that `declared` does not name: what the Gate checks at the
 /// commit, when the effects an act really reached are known, so that a verb that did not declare
 /// a guarded effect cannot reach it unasked. The core can see this only for effects inside the
