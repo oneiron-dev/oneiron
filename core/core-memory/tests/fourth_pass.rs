@@ -384,8 +384,8 @@ fn gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_e
         record(&mut v, &human(10), project("p"), "an old letter about the river", vec![], "act-10/1");
         record(&mut v, &human(60), project("p"), "a later letter about the mill", vec![], "act-60/1");
         let snap = v.view();
-        let (ana, ana_sees) = writer("ana", 50);
-        let (ben, ben_sees) = writer("ben", 80);
+        let (ana, ana_sees) = writer("writer-a", 50);
+        let (ben, ben_sees) = writer("writer-b", 80);
         let ana_view = Narrowed { inner: &snap, scope: ana_sees.clone() };
         let ben_view = Narrowed { inner: &snap, scope: ben_sees.clone() };
         let ana_put = put_for(&ana_view, &ana, "ana writes of the river", "act-100/ana");
@@ -541,7 +541,7 @@ fn a_sealed_row_is_opened_by_the_owner_alone_and_a_lineage_that_cannot_be_read_a
 #[test]
 fn g1_two_records_in_one_batch_and_two_writes_one_after_the_other_at_one_place_are_found_and_counted() {
     let texts = [("the river rose", "act-100/1"), ("the river fell", "act-100/2"), ("the river froze", "act-101/1"), ("the river thawed again", "act-102/1")];
-    let (ana, _) = writer("ana", 0);
+    let (ana, _) = writer("writer-a", 0);
     let mut v = Vault::new();
     let snap = v.view();
     v.apply(100, put_for(&snap, &ana, texts[0].0, texts[0].1).and(put_for(&snap, &ana, texts[1].0, texts[1].1)));

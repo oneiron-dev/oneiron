@@ -25,8 +25,11 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
-    if !matches!(presence(view, key), Some(PresenceState::Shown | PresenceState::Sealed)) {
-        return false;
+    match presence(view, key) {
+        Some(PresenceState::Shown) => {}
+        // A seal does not lift an archive mark: a sealed row that is archived stays out of every read.
+        Some(PresenceState::Sealed) if !crate::marks::is_archived(view, key) => {}
+        _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
     admits(scope, row, level, &lineage_held(view, key))

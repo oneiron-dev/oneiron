@@ -17,7 +17,7 @@ pub fn bytes<T: Serialize>(body: &T) -> Vec<u8> {
 
 /// A draft of a row of Memory (public for a test outside this crate that makes one by hand).
 pub fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, body: &T) -> Draft {
-    Draft { key, kind, place, body: bytes(body) }
+    Draft::of(key, kind, place, body)
 }
 
 /// The reader of a row's body.
