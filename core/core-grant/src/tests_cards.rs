@@ -199,3 +199,16 @@ fn gr16_only_the_waking_holder_rebinds_its_deferred_work_to_a_grant_of_its_own_a
     assert_eq!(rebound.current(), grant_of(&next));
     assert_eq!(rebound.rebind(&bob, grant_of(&next), &v.part).unwrap(), rebound, "the same rebinding twice writes nothing new");
 }
+
+#[test]
+fn gr2_the_first_grants_of_a_build_carry_the_digest_of_their_own_default_lines() {
+    let line = |power: Name| DefaultLine { holder: Holder::machine(id("the machine")), role: None, powers: set(&[power]), reach: Reach::Vault };
+    let first = PersonId::of(&[b"alice"]);
+    let made = FirstGrants::of_build(first, vec![line(powers::READ)]);
+    assert!(made.proves_its_defaults());
+    assert_eq!(made.build_table, default_grants_digest(&[line(powers::READ)]), "one digest for one table");
+    assert_ne!(made.build_table, default_grants_digest(&[line(powers::WORK)]));
+    assert_ne!(made.build_table, default_grants_digest(&[]));
+    let forged = FirstGrants { defaults: vec![line(powers::WORK)], ..made };
+    assert!(!forged.proves_its_defaults(), "a line changed under the digest is no build default");
+}

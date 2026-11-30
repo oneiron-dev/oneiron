@@ -18,7 +18,8 @@ Check after a warm one-line edit: 0.46 s. Tests (`cargo test -p core-grant`): 2.
 - cw11-12 | CONTRACT-GAP | light | GR15: `judge_under(admitted, ..)` judges deferred work under exactly the Grant it was admitted under; `admitted_grant(own, parent)` gives a child its parent's when it has none. GR16: `WorkBinding` keeps the work's bindings oldest first; `rebind` is its holder's alone, to a Grant of its own that stands now (`grant.not_the_works_holder`).
 - cw11-13 | SILENT | light | Positional reads that remain: `fold::decode` reads act payloads (signed bytes, not a stored form) and `rows::read_body` falls back to `Row::read`; two places.
 - cw11-15 | CONTRACT-GAP | light | GR27 held by the trial's fold: a take-back leaves an approved one-time pass live and spendable, and passes its reach to no descendant (test `gr27_...`).
-- cw11-14 | CONTRACT-GAP | heavy | Not started (brief 11, PORT): the policy manifest as the one source of defaults (DEC-0005), replay windows for pass requests (GR11, GR28), outbound grants (scope dial), brief shares. Of "task authority facts", GR15 and GR16 are built as values; the facts' rows are Run's.
+- cw11-16 | CONTRACT-GAP | medium | The default Grants as one entity (DEC-0005, Grant's share of the policy manifest): `default_grants_digest` (the id of the lines' stored form), `FirstGrants::of_build` and `proves_its_defaults`. The fold does not refuse a digest that is not its lines' yet: callers outside pass made-up digests (the Gate's own `default_grants_digest` in its first commit is the second copy of this mechanism).
+- cw11-14 | CONTRACT-GAP | heavy | Not started (brief 11, PORT): the rest of the policy manifest (the defaults of other notions, DEC-0005), replay windows for pass requests (GR11, GR28), outbound grants (scope dial), brief shares. Of "task authority facts", GR15 and GR16 are built as values; the facts' rows are Run's.
 
 
 Job core-trial-build, wave w1, Sun 29 Nov 2026. Builder: Claude Opus 5.5.

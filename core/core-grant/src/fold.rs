@@ -77,6 +77,31 @@ pub struct DefaultLine {
     pub reach: Reach,
 }
 
+/// The purpose under which the build's table of default Grants is digested.
+pub const PURPOSE_DEFAULT_GRANTS: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("grant.default_grants");
+
+/// The digest of the build's table of default Grants: the id of the table's stored form (DEC-0005:
+/// one entity holds the defaults; GR29: one canonical encoding). A reader proves the defaults of
+/// the first commit by it (GR2, GR-10).
+// PORTED FROM crates/oneiron/src/gate/default_manifest.rs (the defaults as one entity proved by its digest; the old manifest's lines of other notions are theirs).
+pub fn default_grants_digest(lines: &[DefaultLine]) -> [u8; 32] {
+    let stored = core_rows::form::encode(lines).expect("default lines hold holders, names, sets and reaches, which have a stored form");
+    *Id::of(PURPOSE_DEFAULT_GRANTS, &[&stored]).as_bytes()
+}
+
+impl FirstGrants {
+    /// The first Grants of a build: the first person, Owner, and the build's default lines with
+    /// the digest made from those lines, so the two never differ.
+    pub fn of_build(first_person: PersonId, defaults: Vec<DefaultLine>) -> FirstGrants {
+        let build_table = default_grants_digest(&defaults);
+        FirstGrants { first_person, defaults, build_table }
+    }
+    /// True when the digest is the digest of these default lines: the defaults are the build's.
+    pub fn proves_its_defaults(&self) -> bool {
+        self.build_table == default_grants_digest(&self.defaults)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirstGrants {
     /// The first person, who is Owner of the vault.
