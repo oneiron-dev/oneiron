@@ -20,8 +20,8 @@
 //!    travel (`core_setting::rooting_payload`), with this
 //!    machine's residence level: a full copy (it is the home, and the only copy);
 //!
-//! then, in the same commit, the views the fold step gives for them, an Owner's seal of every
-//! project whose history was unsigned (start A; Project's notes), and the Gate's local row with
+//! then, in the same commit, the views the fold step gives for them, the root's seal of every
+//! project whose history was unsigned (both starts; Project's notes), and the Gate's local row with
 //! this machine's id. The acts go through the commit door (`CommitPlan::acts`), which folds them
 //! as one run; the rooting folds them once before, for the seals, which are made on the views.
 
@@ -41,7 +41,7 @@ use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{SettingPlace, SlotWrite};
 use core_rows::store::{Batch, View};
 use core_vault::{ActBody, SignedAct};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Who roots the vault.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,16 +207,12 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
 
     // Project's share (Project's notes, TRIAL[project-2]): from the rooting on, an unsigned
     // revision counts for nothing, so the fold's views leave the root project with no state in
-    // force; an Owner seals every project whose history was unsigned, in the same commit. A seal
-    // is signed by a person's key: in start B no key speaks for the first person yet.
-    // TRIAL[gate-g6-16]: in start B nobody can seal at the rooting (our host's key speaks for no person, Project's seal needs a person's), so a hosted vault's projects hold no state in force until the owner's first key seals them.
-    if root == Root::OwnersKey {
-        let handed = core_project::Handed {
-            people: &after.people,
-            owners: after.owners().iter().copied().collect(),
-            rooted: true,
-            through_parent: BTreeMap::new(),
-        };
+    // force; the key that roots the vault seals every project whose history was unsigned, in the
+    // same commit, for the first Owner. In start A that key is the Owner's own. In start B it is
+    // our host's, which speaks for no person: Project counts its seal by People's first admission
+    // (the act of this same chain that admitted the first person, and the key that signed it).
+    {
+        let handed = core_project::Handed::new(&after.people, after.owners().iter().copied(), true).with_rooting(after.rooting(), after.people.first_admission());
         let mut projects: BTreeSet<ProjectId> = core_project::read::links(&laid).into_keys().collect();
         projects.extend(core_project::read::root_project(&laid));
         for project in projects {
