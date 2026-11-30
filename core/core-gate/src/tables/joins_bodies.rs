@@ -1,7 +1,8 @@
 //! The joins the Gate's bodies and its read side owe to Setting and Scope, each through the real Gate (`Gate::open` and
 //! `Gate::call`) on a vault of start A in a temporary folder: the mark of a Setting (design chapter 2, "Unsafe switches
 //! and the list of changes", where a switch reads "a risky Setting"), the sealed band ("a sealed row is sealed from
-//! everyone else, and the Owner opens it"), the undo-send window's key, and a private thread's people (design chapter 6).
+//! everyone else, and the Owner opens it"), the undo-send window's key, the role table's stored default, and a private
+//! thread's people (design chapter 6).
 
 use crate::Gate;
 use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
@@ -20,7 +21,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind, Presented};
 use core_rows::scope::{Axis, Moment, Place, level};
-use core_rows::store::{Batch, View};
+use core_rows::store::{Batch, Draft, View};
 use core_scope::log::History;
 use core_secret::{KeyHandle, Keystore};
 use core_setting::{MarkRow, SettingPlace};
@@ -149,6 +150,11 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_his_grant_that_names_it_and_
     let row = b.gate.store.snapshot().get(&core_setting::mark_row_key(&key)).expect("the move is a row in the list of changes");
     assert_eq!(row.read_in_form::<MarkRow>().expect("the mark's row"), MarkRow { key: key.clone(), set_by: SetBy::Risky });
 
+    // The same move again changes nothing: one entry stays.
+    let version = row.version();
+    done(b.call(me, "the same move again", MOVE_MARK, &MarkMove { key: key.clone(), to: SetBy::Risky }, vault(), 2_310));
+    assert_eq!(b.gate.store.snapshot().get(&core_setting::mark_row_key(&key)).map(|r| r.version()), Some(version));
+
     let back = MarkMove { key: key.clone(), to: SetBy::Normal };
     assert_eq!(word(b.call(bob_key, "bob moves the mark", MOVE_MARK, &back, vault(), 2_400)), core_setting::words::MARK_NEEDS_OWNER);
     assert_eq!(word(b.call(bob_key, "bob sets a risky key", SET, &set, vault(), 2_410)), core_setting::words::RISKY_NEEDS_OWNER);
@@ -181,6 +187,25 @@ fn the_undo_send_window_is_a_setting_of_the_vault_and_off_by_default() {
     let mut b = open_with(Vec::new(), Vec::new());
     let window: ValueInForce = done_as(b.call(b.owner, "read the window", READ, &core_setting::KEY_UNDO_SEND_WINDOW_MS, vault(), 2_000));
     assert_eq!(window.value, Value::Int(0));
+}
+
+/// THE ROLE TABLE'S DEFAULT. A stored default that names a power twice does not fit the key, and Setting reads it as
+/// unreadable. The folded role table is then the strictest (no role holds a power), not the stored value mended in silence.
+#[test]
+fn a_stored_default_of_the_role_table_that_does_not_fit_the_key_folds_as_the_strictest() {
+    let mut b = open_with(Vec::new(), Vec::new());
+    assert_eq!(b.gate.folded.role_value(), &core_grant::default_role_table(), "the accepted default is in force");
+    let Value::Map(mut rows) = core_grant::default_role_table() else { panic!("the role table is a map") };
+    let Some(Value::List(powers)) = rows.values_mut().next() else { panic!("a role's powers are a list") };
+    powers.push(powers[0].clone());
+    let key = core_grant::KEY_ROLE_TABLE;
+    let row = core_setting::DefaultRow { key: key.clone(), value: Value::Map(rows) };
+    let draft = Draft::of(core_setting::default_row_key(&key), core_setting::KIND_DEFAULT, core_setting::store_place(&SettingPlace::Vault), &row);
+    commit_rows(&mut b.gate, Batch::new().put(draft), at(1_100));
+    // The fold reads the role table again after a Setting act.
+    let window = SlotValue { key: core_setting::KEY_UNDO_SEND_WINDOW_MS, place: SettingPlace::Vault, value: Value::Int(10_000) };
+    done(b.call(b.owner, "a setting act", SET, &window, vault(), 2_000));
+    assert_eq!(b.gate.folded.role_value(), &Value::Map(BTreeMap::new()), "no role holds a power");
 }
 
 const NOTES: Name = Name::new("joinnotes");
