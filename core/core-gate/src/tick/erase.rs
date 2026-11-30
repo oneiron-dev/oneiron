@@ -83,6 +83,8 @@ fn carry_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bo
     if !record.is_empty() {
         let c = CoreCommit::new(gate, core_memory::words::WORK_ERASE_CARRY, &marker.key).batch(record);
         pass.landed(land(gate, c, pass.times)?);
+        // The record is work this pass did: a tick that only carries an erase on is not quiet.
+        pass.drained(1);
     }
     send_marks(gate, pass, &asked, this, units);
     // 2. Memory's case, one confirmation per commit, once this machine has swept (Memory refuses a
@@ -172,7 +174,11 @@ pub(super) fn arm_sweeps(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         let c = CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(armed);
         match land(gate, c, pass.times) {
-            Ok(done) => pass.landed(done),
+            Ok(done) => {
+                pass.landed(done);
+                // Arming the sweep is work this pass did: the sweep itself runs at the next step.
+                pass.drained(1);
+            }
             Err(r) => pass.refuse(r),
         }
     }

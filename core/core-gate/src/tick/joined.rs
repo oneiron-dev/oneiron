@@ -598,7 +598,7 @@ fn an_erase_asked_through_memory_erase_is_complete_in_the_vault_after_the_ticks_
 /// machine that held the bytes has confirmed), its markers are all drained, and a search finds
 /// nothing.
 fn after_the_first_commit_of_the_erase(g: &mut Gate, key: &RowKey) {
-    assert_eq!(g.store.markers(&core_memory::words::WORK_ERASE_PURGE).len(), 1, "the first commit owes the purge");
+    assert!(g.store.markers(&core_memory::words::WORK_ERASE_PURGE).is_empty(), "the erase's own commit purged the row: no purge is owed (card T11)");
     let before = g.seq();
     let reports = tick_until_quiet(g, 2_000, 8);
     let snap = g.store.snapshot();
