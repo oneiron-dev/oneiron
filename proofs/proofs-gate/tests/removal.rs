@@ -2,14 +2,14 @@
 //! of sight look alike to the reader.
 
 use core_gate::CallAnswer;
-use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SearchQuery, TableSelection, TimeSelection};
+use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SearchQuery, SeenRow, TableSelection, TimeSelection};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::scope::{Axis, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::ListArgs;
 use proofs_gate::scene::{ReaderOf, Scene, record};
-use proofs_gate::{GateTwins, Who, encode, id};
+use proofs_gate::{GateTwins, Who, decode, encode, id};
 
 /// Twins with one record in the garden that the reader of one place may read, and no hidden act yet.
 fn twins_with_one_readable_row() -> (GateTwins, Place, Place, RowKey) {
@@ -44,6 +44,10 @@ fn the_reader_sees_the_same(twins: &GateTwins, garden: Place, key: &RowKey) {
         assert!(asked.plain.applied, "{verb} answers the reader: {}", String::from_utf8_lossy(&asked.plain.answer));
         assert_eq!(asked.not_made_twice(), None, "{verb}: two vaults with the same acts answer alike");
         assert_eq!(asked.leak().map(|l| l.to_string()), None, "{verb} tells the reader how the row left");
+        if verb == memory_verbs::READ_ROW {
+            let seen: Option<SeenRow> = decode(&asked.plain.answer[b"applied:".len()..]);
+            assert_eq!(seen, None, "the row is out of the reader's sight after its removal");
+        }
     }
 }
 

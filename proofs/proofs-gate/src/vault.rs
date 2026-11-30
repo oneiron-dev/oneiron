@@ -249,8 +249,7 @@ impl Vault {
     /// Gives the Owner's own id.
     pub fn let_the_packs_job_run(&mut self) -> PersonId {
         let no_device = Keystore::in_memory();
-        // No notion says how a pack's name becomes a holder's id; the Gate's own purpose makes it.
-        let pack = Holder::pack(Id::of(core_gate::judge::PURPOSE_PACK_HOLDER, &[pack_notes::PACK.as_str().as_bytes()]));
+        let pack = core_gate::judge::pack_holder(&pack_notes::PACK);
         let owner = self.give_to(pack, pack_notes::declaration().grant_asked.powers, Reach::Vault).actor.as_person().expect("the Owner is a person");
         self.never_asks(owner, pack.id);
         let seen: Vec<machine_verbs::MachineSeen> = done_as(self.act(&no_device, Who::Owner, &machine_verbs::READ, Vec::new(), vault_place()));

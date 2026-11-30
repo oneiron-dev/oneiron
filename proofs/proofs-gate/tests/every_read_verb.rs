@@ -157,6 +157,11 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     let scene = Scene::weave(reader_of);
     let (plain, woven) = scene.twins.commit_numbers();
     assert!(woven > plain, "the hidden acts are commits of the woven twin only: {plain} against {woven}");
+    // Every hidden act the bench means to make landed: a refused or held one would leave the twins alike and
+    // the comparison empty. Only the two acts no verb can make yet stay unmade (a band, a window).
+    assert_eq!(scene.not_woven.len(), 2, "hidden acts that did not land: {:?}", scene.not_woven);
+    let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some());
+    assert_eq!(hidden, if reader_of == ReaderOf::OnePlace { (3, 2, true) } else { (1, 0, false) }, "the hidden rows, notes and line of {reader_of:?}");
     let mut lines = BTreeMap::new();
     for (owner, decl) in read_verbs() {
         let mut line = Line { owner: owner.to_string(), ..Line::default() };
