@@ -199,26 +199,6 @@ impl CompiledBody for MailBody {
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
-    fn settle(&self, entry: &Name, _cx: &ActContext, _view: &dyn View, answer: &OutsideAnswer, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        assert_eq!((entry, &answer.kind), (&SETTLE, &SENT));
-        let key = RowKey::by_id(MESSAGE, answer.act);
-        Ok(Answer { batch: Batch::new().put(Draft::of(key, MESSAGE, world(), &answer.answer)), ..Answer::default() })
-    }
-}
-
-/// A body that declared nothing outside: it keeps the contract's own `settle`.
-struct QuietBody;
-
-impl CompiledBody for QuietBody {
-    fn pin(&self) -> Pin {
-        Declaration::new(n("quiet"), Version::new(1, 0, 0)).pin()
-    }
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Ok(Answer::default())
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
 }
 
 struct NoRows;
@@ -317,15 +297,10 @@ fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_cal
     let cx = nobody();
     let sent = MailBody.call(&SEND, &cx, &NoRows, b"to: bob", &core).unwrap();
     assert_eq!(sent.output, 0u32.to_le_bytes(), "the request has a number of its own within the act");
-    // A caller who names the settling entry, with an answer of its own making as input, reaches no settlement.
+    // A caller who names an entry that is no verb, with an answer of its own making as input, reaches nothing:
+    // the outcome is told only by the core, at the entry the verb names in `on_outcome`.
     let forged = MailBody.call(&outside.settled_by, &cx, &NoRows, b"it arrived, trust me", &core);
     assert_eq!(forged.unwrap_err().word, NOT_A_VERB);
-    // The Gate hands the far side's answer to the entry, under the act and the request it answers.
-    let answer = OutsideAnswer { act: cx.act, request: 0, port: WIRE, kind: SENT, from: AnswerSource::Port, answer: b"250 ok".to_vec() };
-    let settled = MailBody.settle(&outside.settled_by, &cx, &NoRows, &answer, &core).unwrap();
-    assert_eq!(settled.batch.wants.len(), 1, "the body proposes the row that settles its send; the Gate commits it with the outcome");
-    // A body that declared no effect outside settles nothing.
-    assert_eq!(QuietBody.settle(&SETTLE, &cx, &NoRows, &answer, &core).unwrap_err().word, words::NO_SETTLE_ENTRY);
     // A verb that leaves nothing says nothing of it.
     assert_eq!(VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits")).leaves_store, None);
 }
