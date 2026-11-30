@@ -15,7 +15,7 @@ pub use crate::merge::{Answer, AnswerProof};
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
 use crate::settings::grant_reaches_vault;
 use crate::{
-    Admission, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
+    Admission, DeviceClass, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
     MachineState, Residence, settings::ResidenceLevel, words,
 };
 use core_grant::GrantPart;
@@ -99,6 +99,8 @@ pub struct FirstMachine {
     pub possession: Signature,
     pub owner: PersonId,
     pub class: MachineClass,
+    /// The device class the machine's host declared; the root's signature on this act approves it.
+    pub device: DeviceClass,
 }
 
 /// `machine.paired`: what the owner's yes admits. Every machine that folds it checks the joining
@@ -114,6 +116,8 @@ pub struct Paired {
     /// The machine that showed the link and admitted it (MA-5).
     pub admitted_on: MachineId,
     pub temporary: Option<TemporaryUse>,
+    /// The device class the joining machine's host declared; the Owner's yes approves it.
+    pub device: DeviceClass,
 }
 
 /// `machine.profile`: "the machine, its owner, its keys, its role" (table 1.9). The machine's key
@@ -454,7 +458,7 @@ fn first_machine(p: &mut MachinePart, act: &Seen<'_>, x: FirstMachine, h: &Hande
         dropped_by: None,
         saw: BTreeSet::new(),
     };
-    let facts = Facts::admitted(Admission::FirstMachine, act.id, vec![answer], None);
+    let facts = Facts { device: x.device, ..Facts::admitted(Admission::FirstMachine, act.id, vec![answer], None) };
     admit_new(p, id, x.key, x.class, facts);
     p.first_done = true;
     Ok(())
@@ -483,7 +487,7 @@ fn paired(p: &mut MachinePart, act: &Seen<'_>, x: Paired, h: &Handed<'_>) -> Res
     }
     let id = require_new_key(p, &x.key, h)?;
     MACHINE_LIFE.go(MachineState::New, MachineMove::Pair, MachineState::Paired)?;
-    let facts = Facts::admitted(Admission::Paired { link: x.link, admitted_on: x.admitted_on }, act.id, Vec::new(), x.temporary);
+    let facts = Facts { device: x.device, ..Facts::admitted(Admission::Paired { link: x.link, admitted_on: x.admitted_on }, act.id, Vec::new(), x.temporary) };
     // TRIAL[machine-10]: the fixed record needs a class before any answer; the least trusted owned class stands in, and `class_in_force` says None.
     admit_new(p, id, x.key, MachineClass::Rented, facts);
     p.used_links.insert(x.link);

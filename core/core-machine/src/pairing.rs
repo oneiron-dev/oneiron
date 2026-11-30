@@ -19,7 +19,7 @@
 
 use crate::acts::{KIND_PAIRED, KIND_PROFILE, KIND_REMOVED, KIND_RESTORED_COPY_JOINED, Paired, ProfileAnswer, Removal, RemovalReason, RestoredCopyJoined};
 use crate::rows::{KIND_LINK, TABLE_LINK};
-use crate::{MachineClass, MachineId, MachinePart, powers, words};
+use crate::{DeviceClass, MachineClass, MachineId, MachinePart, powers, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_decls::grant::{Holder, HolderKind};
@@ -159,6 +159,9 @@ pub struct PairingAnswer {
     pub link: PairingLinkId,
     pub key: PublicKey,
     pub possession: Signature,
+    /// The device class the joining machine's host declares: a computer from [`answer_pin`]; a
+    /// phone's host sets it. The Owner's signature on `machine.paired` approves it.
+    pub device: DeviceClass,
 }
 
 /// What [`redeem`] gives the Gate: the batch that removes the link's row (expecting it exactly as
@@ -226,7 +229,7 @@ pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPi
     let public = keystore.public(key)?;
     let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public);
     let (_, possession) = crate::signature::sign_statement(keystore, key, PURPOSE_PAIRING_POSSESSION, &message)?;
-    Some(PairingAnswer { link: offer.link, key: public, possession })
+    Some(PairingAnswer { link: offer.link, key: public, possession, device: DeviceClass::Computer })
 }
 
 /// On the machine that showed the link: checks the joining machine's answer and gives the batch and
@@ -256,6 +259,7 @@ pub fn redeem(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer) 
         possession: answer.possession.clone(),
         admitted_on: this_machine,
         temporary: link.temporary,
+        device: answer.device,
     };
     let mut acts = vec![
         ActDraft::of(KIND_PAIRED, &paired),
@@ -328,9 +332,14 @@ pub fn check_own_pairing(offer: &ChallengeBoundPin, my_key: &PublicKey, act: &Si
 /// The draft of `machine.first_machine` for the rooting commit: this machine signs its own identity
 /// for the vault the rooting names.
 pub fn first_machine_draft(keystore: &Keystore, key: &KeyHandle, vault: VaultId, owner: PersonId, class: MachineClass) -> Option<ActDraft> {
+    first_machine_draft_on(keystore, key, vault, owner, class, DeviceClass::Computer)
+}
+
+/// The same draft for a first machine whose host declared its device class ([`DeviceClass::of_label`]).
+pub fn first_machine_draft_on(keystore: &Keystore, key: &KeyHandle, vault: VaultId, owner: PersonId, class: MachineClass, device: DeviceClass) -> Option<ActDraft> {
     let public = keystore.public(key)?;
     let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &first_machine_message(Some(vault), &public))?;
-    Some(ActDraft::of(crate::acts::KIND_FIRST_MACHINE, &crate::acts::FirstMachine { key: public, possession, owner, class }))
+    Some(ActDraft::of(crate::acts::KIND_FIRST_MACHINE, &crate::acts::FirstMachine { key: public, possession, owner, class, device }))
 }
 
 /// The draft of `machine.restored_copy_joined`: a restored install proves its new key.

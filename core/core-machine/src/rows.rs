@@ -7,7 +7,7 @@
 //! The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
 //! machine that showed it (MA-5).
 
-use crate::{MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
+use crate::{DeviceClass, MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
 use core_base::register::Name;
 use core_rows::scope::Place;
@@ -32,6 +32,9 @@ pub struct MachineRow {
     pub class_in_force: Option<MachineClass>,
     pub owner: Option<PersonId>,
     pub home_pick: bool,
+    /// The device class the profile records; a computer is not written.
+    #[serde(default, skip_serializing_if = "DeviceClass::is_computer")]
+    pub device: DeviceClass,
 }
 
 impl MachineRow {
@@ -71,6 +74,7 @@ pub fn machine_row(part: &MachinePart, machine: &MachineId) -> Option<MachineRow
         class_in_force: part.class_in_force(machine),
         owner: part.owner_of(machine),
         home_pick: part.home_pick().is_some_and(|(h, _)| h == *machine),
+        device: part.device_class(machine).unwrap_or_default(),
         record,
     })
 }

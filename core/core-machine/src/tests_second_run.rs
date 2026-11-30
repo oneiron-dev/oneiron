@@ -135,3 +135,37 @@ fn a_row_of_another_kind_is_not_read_as_a_machines_or_a_links() {
     std::mem::swap(&mut machine_row.kind, &mut link_row.kind);
     assert!(MachineRow::from_row(&machine_row).is_err() && PairingLink::from_row(&link_row).is_err());
 }
+
+/// Property MA3 of the old engine's fixes: the profile records the device class its host declared,
+/// a computer when none is given, and a label other than computer or phone is refused.
+#[test]
+fn ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phone_and_no_other_label_reads() {
+    assert_eq!(DeviceClass::of_label(None).ok(), Some(DeviceClass::Computer));
+    assert_eq!(DeviceClass::of_label(Some("computer")).ok(), Some(DeviceClass::Computer));
+    assert_eq!(DeviceClass::of_label(Some("phone")).ok(), Some(DeviceClass::Phone));
+    assert_eq!(word(DeviceClass::of_label(Some("tablet"))), words::DEVICE_CLASS_UNKNOWN);
+
+    let mut w = World::start_a();
+    assert_eq!(w.part.device_class(&w.home), Some(DeviceClass::Computer), "omitted: a computer");
+    let link = w.show(1, Reach::Vault, None, None);
+    let key = w.ks.generate();
+    let mut reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
+    assert_eq!(reply.device, DeviceClass::Computer);
+    reply.device = DeviceClass::Phone;
+    let redeemed = redeem(&w.store.snapshot(), w.home, &reply).unwrap();
+    let owner_key = w.owner_key.clone();
+    let paired = w.sign_next(&owner_key, redeemed.acts[0].clone());
+    w.fold(&paired, PLAIN).unwrap();
+    assert_eq!(w.part.device_class(&redeemed.machine), Some(DeviceClass::Phone));
+    assert_eq!(machine_row(&w.part, &redeemed.machine).map(|r| r.device), Some(DeviceClass::Phone), "the row shows it");
+    // The row is in the stored form with the class, and a computer's row reads back as a computer.
+    apply(&mut w.wh, rewrite_rows(&w.store.snapshot(), &w.part, &place())).unwrap();
+    assert_eq!(read_machine_row(&w.store.snapshot(), &redeemed.machine).map(|r| r.device), Some(DeviceClass::Phone));
+    assert_eq!(read_machine_row(&w.store.snapshot(), &w.home).map(|r| r.device), Some(DeviceClass::Computer));
+    // A signed payload whose device class is neither of the two does not read: the act counts for nothing.
+    let mut payload = redeemed.acts[0].payload.clone();
+    *payload.last_mut().unwrap() = 2;
+    let other_label = w.sign_next(&owner_key, ActDraft { kind: KIND_PAIRED, payload });
+    assert_eq!(word(w.fold(&other_label, PLAIN)), words::PAYLOAD_UNREADABLE);
+    assert_eq!(w.part.device_class(&MachineId::of(&[b"nobody"])), None);
+}

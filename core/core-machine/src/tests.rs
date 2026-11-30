@@ -386,6 +386,7 @@ fn ma_5_a_pairing_link_works_once_on_the_machine_that_showed_it() {
         possession: other_reply.possession,
         admitted_on: w.home,
         temporary: None,
+        device: DeviceClass::Computer,
     };
     let b = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &replay));
     assert_eq!(word(w.fold(&b, PLAIN)), words::LINK_USED);

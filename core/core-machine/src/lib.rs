@@ -71,7 +71,7 @@ pub use settings::{
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::GrantPart;
 use core_people::PersonId;
-use core_base::register::{Invariant, Life, Name, Row};
+use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, ReceivingKey};
 use core_decls::setting::Value;
@@ -104,6 +104,31 @@ pub enum MachineClass {
     Rented,
     Hosted,
     ExecutionNode,
+}
+
+/// What kind of device a machine is, as its host declared it before the vault opened: the profile
+/// records it from the machine's first act (`machine.first_machine`, `machine.paired`), and the
+/// signature of the root or of the Owner on that act is the approval. A computer unless the host
+/// says phone; a signed payload with any other value does not read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceClass {
+    #[default]
+    Computer,
+    Phone,
+}
+
+impl DeviceClass {
+    /// Reads a host's label: no label is a computer, and a label other than these two is refused.
+    pub fn of_label(label: Option<&str>) -> Result<DeviceClass, Refusal> {
+        match label {
+            None | Some("computer") => Ok(DeviceClass::Computer),
+            Some("phone") => Ok(DeviceClass::Phone),
+            Some(other) => Err(Refusal::new(words::DEVICE_CLASS_UNKNOWN, format!("a device class is computer or phone, not {other}"))),
+        }
+    }
+    pub(crate) fn is_computer(&self) -> bool {
+        *self == DeviceClass::Computer
+    }
 }
 
 /// How much of the vault a machine keeps: the number of one of the six residence levels, in the
@@ -237,14 +262,17 @@ pub(crate) struct Facts {
     /// The key the machine receives sealed things with, as the machine itself stated it.
     #[serde(default)]
     pub(crate) receives: Option<ReceivingKey>,
+    /// The device class its first act recorded.
+    #[serde(default)]
+    pub(crate) device: DeviceClass,
 }
 
 impl Facts {
     pub(crate) fn admitted(admission: Admission, started_by: ActId, answers: Vec<Answer>, temporary: Option<TemporaryUse>) -> Facts {
-        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None }
+        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None, device: DeviceClass::Computer }
     }
     pub(crate) fn by_hand() -> Facts {
-        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None }
+        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None, device: DeviceClass::Computer }
     }
 }
 
@@ -365,6 +393,11 @@ impl MachinePart {
     /// sealed nothing. The fixed [`MachineRecord`] has no field for it; this is the profile's reader.
     pub fn receiving_key(&self, machine: &MachineId) -> Option<&ReceivingKey> {
         self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref())
+    }
+
+    /// The device class in a machine's profile, in or removed: what its first act recorded.
+    pub fn device_class(&self, machine: &MachineId) -> Option<DeviceClass> {
+        self.facts.get(machine).filter(|_| self.machines.contains_key(machine)).map(|f| f.device)
     }
 
     /// The end of a temporary machine's job, as the log says it (`machine.job_ended`).
@@ -595,6 +628,8 @@ pub mod words {
     pub const LAST_FULL_COPY: Name = Name::new("machine.last_full_copy");
     /// The machine has stated no receiving key, so nothing can be sealed for it.
     pub const NO_RECEIVING_KEY: Name = Name::new("machine.no_receiving_key");
+    /// A device class is computer or phone.
+    pub const DEVICE_CLASS_UNKNOWN: Name = Name::new("machine.device_class_unknown");
     /// The next home's profile is not the one the hand-over was sealed for (card T26).
     pub const PROFILE_CHANGED: Name = Name::new("machine.profile_changed");
 
@@ -605,7 +640,7 @@ pub mod words {
         GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
         SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
         NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
-        BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED,
+        BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
     ];
 }
 

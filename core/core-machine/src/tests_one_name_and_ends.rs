@@ -247,6 +247,7 @@ fn a_pairing_proof_holds_for_one_redemption_only() {
         possession: reply.possession.clone(),
         admitted_on: w.home,
         temporary: None,
+        device: DeviceClass::Computer,
     };
     let act = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &paired));
     assert_eq!(word(w.fold(&act, PLAIN)), words::BAD_POSSESSION);
