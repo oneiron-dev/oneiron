@@ -183,8 +183,7 @@ mod tests {
         assert_eq!((list_word_index("abandon"), list_word_index("zoo"), list_word_index("Zoo")), (Some(0), Some(2047), Some(2047)));
         // The SHA-256 of the list as BIP39 publishes it (english.txt, one word a line).
         let digest = Sha256::digest(WORDS.iter().flat_map(|w| [w.as_bytes(), b"\n"]).flatten().copied().collect::<Vec<u8>>());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda");
+        assert_eq!(core_base::hex::encode(&digest), "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda");
     }
 
     /// SC3: the same phrase in every layout the old rule read; SC1: its span, to be lifted.

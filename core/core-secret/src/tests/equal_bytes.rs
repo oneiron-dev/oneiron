@@ -1,7 +1,8 @@
 //! The second reader's HIGH on the index of known values: equal bytes kept by two values hold one
 //! share per id. Over every order of two deposits of equal bytes, each kept or dropped, and an erase
-//! of a kept or pending value, the bytes are masked as an id that still holds them, and they leave
-//! the index when the last id goes (SE-4 over SE-6).
+//! of a kept or pending value, the bytes are masked as the least id that a settled version backs, a
+//! pending deposit never in its place (the second reader's MED on the least-id rule), and they
+//! leave the index when the last id goes (SE-4 over SE-6).
 
 use super::*;
 use std::collections::BTreeMap;
@@ -43,6 +44,7 @@ fn equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order
                 let mut next = [0usize; 2];
                 let mut pending = [None, None];
                 let mut holds: BTreeMap<SecretId, u32> = BTreeMap::new();
+                let mut committed: BTreeSet<SecretId> = BTreeSet::new();
                 for first in order {
                     let who = usize::from(!first);
                     let step = [a, b][who][next[who]];
@@ -56,7 +58,10 @@ fn equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order
                             pending[who] = Some(wrap);
                             *holds.entry(secret).or_default() += 1;
                         }
-                        Step::Keep => ks.settle_deposit(&pending[who].take().unwrap(), true),
+                        Step::Keep => {
+                            ks.settle_deposit(&pending[who].take().unwrap(), true);
+                            committed.insert(secret);
+                        }
                         Step::Drop => {
                             ks.settle_deposit(&pending[who].take().unwrap(), false);
                             holds.remove(&secret);
@@ -67,7 +72,12 @@ fn equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order
                             holds.remove(&secret);
                         }
                     }
-                    let expected = holds.keys().next().map_or(value.clone(), |s| Handle(*s).text());
+                    if !holds.contains_key(&secret) {
+                        committed.remove(&secret);
+                    }
+                    // Masked as the least id a settled version backs; a deposit still pending
+                    // never takes its place. Only pending deposits: the least of their ids.
+                    let expected = holds.keys().find(|s| committed.contains(*s)).or_else(|| holds.keys().next()).map_or(value.clone(), |s| Handle(*s).text());
                     assert_eq!(ks.mask_known_values(&value), expected, "after {step:?} of value {who} in {a:?} / {b:?}");
                     for s in values {
                         assert_eq!(ks.known_value_count(&s), usize::from(holds.contains_key(&s)), "the index names {s:?} only while it holds the bytes");
