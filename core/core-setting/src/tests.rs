@@ -904,7 +904,7 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let rule = SettingFold;
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true };
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[] };
     let other = SettingHanded { signer_is_owner: false, ..owner };
     let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }.encode());
     let mut part = SettingPart::new();
@@ -934,6 +934,24 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let write = act("a write", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
     rule.fold_act(&mut part, &parts("a write", write.kind, write.payload), &owner).unwrap();
     assert_eq!(part.heads(&vault_slot(&CAP)), vec![id("a write")]);
+    // A key's power, key by key: the guard is risky again in a fresh part; a holder of the ordinary power who is not
+    // the Owner writes a proposal, under the Owner's Grant that names it a full write; a normal key counts by the proofs.
+    let names_guard = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
+    let holder = SettingHanded { signer_is_owner: false, ..owner };
+    let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
+    let guard_off = |name: &str| act(name, vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
+    let mut fresh = SettingPart::new();
+    let off = guard_off("off by a holder");
+    rule.fold_act(&mut fresh, &parts("off by a holder", off.kind, off.payload), &holder).unwrap();
+    let empty = SlotRead::Value(Value::Bool(true));
+    assert_eq!(fresh.read(&vault_slot(&GUARD), &keys, &empty).map(|r| r.1), Some(SlotStanding::Pending), "a proposal");
+    let mut fresh = SettingPart::new();
+    let off = guard_off("off under the grant");
+    rule.fold_act(&mut fresh, &parts("off under the grant", off.kind, off.payload), &under_grant).unwrap();
+    assert_eq!(fresh.read(&vault_slot(&GUARD), &keys, &empty), Some((SlotRead::Value(Value::Bool(false)), SlotStanding::Settled)));
+    let cap = act("cap by a holder", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(2), vec![])]);
+    rule.fold_act(&mut fresh, &parts("cap by a holder", cap.kind, cap.payload), &holder).unwrap();
+    assert_eq!(fresh.read(&vault_slot(&CAP), &keys, &SlotRead::NoRow).map(|r| r.1), Some(SlotStanding::Settled), "normal: the proofs decide");
     // With no root the rows are the state: the moved mark reads back from its row, and the rooting signs one move for it.
     let (store, mut w, keys) = marked();
     apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &self::owner()).unwrap(), "relax");

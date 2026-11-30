@@ -15,7 +15,7 @@ use crate::compare::direction;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
-use crate::slot::{ActProofs, SettingAct, SettingPart, fold_act};
+use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key};
 use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -209,13 +209,15 @@ pub(crate) fn mark_projection(view: &dyn View, part: &SettingPart, keys: &KeyTab
     batch
 }
 
-/// What the Gate hands Setting's fold rule for one act: the table of keys, what the authority fold proved of the act
-/// (for a write of a value), and whether its signer is an Owner of the vault at the act's basis (for a move of a mark).
+/// What the Gate hands Setting's fold rule for one act: the table of keys, what the authority fold proved of the act,
+/// whether its signer is an Owner of the vault at the act's basis, and the Grants of the Owner's the signer held then
+/// that name keys. The last two decide a move of a mark, and a write of a risky key, key by key.
 #[derive(Clone, Copy, Debug)]
 pub struct SettingHanded<'a> {
     pub keys: &'a KeyTable,
     pub proofs: &'a ActProofs,
     pub signer_is_owner: bool,
+    pub owner_grants: &'a [OwnerGrant],
 }
 
 /// Setting's one fold rule, in the one form of every notion's (`core_rows::act::FoldRule`, card T1): the Gate makes one
@@ -233,7 +235,20 @@ impl FoldRule for SettingFold {
         if act.kind == ACT_MOVE_MARK {
             return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner);
         }
-        fold_act(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.proofs, h.keys)
+        // A key's power is its mark in force at the act (the Owner's signed moves, else the declared mark): a normal
+        // key counts by the act's proofs; a risky key counts in full for the Owner or under a Grant of his that names
+        // it, and is a proposal for anyone else, its own row included.
+        let marks = part.clone();
+        let caller = Caller { is_owner: h.signer_is_owner, owner_grants: h.owner_grants };
+        let by_key = |key: &Name| {
+            let mark = marks.mark(key).or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
+            match may_change(key, mark, &caller) {
+                Ok(MayChange::Ordinary) => CountsBy::Proofs,
+                Ok(_) => CountsBy::Full,
+                Err(_) => CountsBy::Proposal,
+            }
+        };
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs)
     }
 }
 
