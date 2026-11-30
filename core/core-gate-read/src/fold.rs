@@ -1889,6 +1889,42 @@ mod tests {
         }
     }
 
+    /// The owner's ruling of 1 Dec 2026: "Two Owners removing each other never leave a vault without
+    /// an Owner: the holder of the root always stays." The first Owner makes the second person an
+    /// Owner; at one moment each puts the other out. In both arrival orders the put-out signed by
+    /// the root's holder is proved, the other counts for nothing, and the vault has its Owner.
+    #[test]
+    fn t2_two_owners_who_put_each_other_out_at_the_same_moment_leave_the_holder_of_the_root() {
+        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+        let first = first_person();
+        let make_owner = Give {
+            holder: Holder::person(p2),
+            role: Some(core_grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
+        assert_eq!(m.take(&give), FoldOutcome::Counted);
+        assert_eq!(m.folded.owners().len(), 2, "two Owners");
+        acts.push(give);
+        let heads = log::heads(&m.view());
+        let second_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Remove }), heads.clone());
+        let first_out = a.s.sign(&k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Remove }), heads);
+        // Alone, the second Owner's put-out of the first is still refused: the first holds the root.
+        let mut alone = TestMachine::new(&tables(), false);
+        alone.take_all(&acts);
+        assert_eq!(alone.take(&first_out), FoldOutcome::Refused);
+        assert_eq!(log::verdict(&alone.view(), &first_out.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
+        let m = every_arrival_order(&acts, &[second_out.clone(), first_out.clone()]);
+        assert_eq!(log::verdict(&m.view(), &second_out.id()), Some(Verdict::Proved));
+        assert_eq!(log::verdict(&m.view(), &first_out.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
+        assert!(m.folded.people.is_in(&first) && !m.folded.people.is_in(&p2));
+        assert_eq!(m.folded.owners(), &[first]);
+    }
+
     /// The owner's ruling of 1 Dec 2026 with card T2: the holder of the root always stays. A member
     /// removes the root holder's key at the same moment at which the Owner puts that member out: in
     /// both arrival orders the Owner's end is proved, the member's counts for nothing, and the vault
