@@ -28,7 +28,7 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
 /// anyone adds to an open room. The ask has one rung with no wait, so an unanswered ask holds.
 #[test]
 fn an_add_to_a_closed_room_asks_its_owners_whoever_adds() {
-    let owners = [person("room-owner")];
+    let owners = [person("room-owner"), person("second-owner")];
     assert_eq!(closed_room_ask(&add("member", PersonKind::Human, false, None), None), None, "an open room");
     assert_eq!(closed_room_ask(&add("room-owner", PersonKind::Human, false, Some(&owners)), None), None);
     let a = act(classes::MEMBER_ADD, &[], Undo::Undoable);
@@ -37,9 +37,11 @@ fn an_add_to_a_closed_room_asks_its_owners_whoever_adds() {
         let plan = closed_room_ask(&add(adder, kind, false, Some(&owners)), None).expect("the room's owners are asked");
         assert_eq!((plan.to, plan.mode, plan.silence, plan.proof.window_ms), (AskTo::Affected, Mode::AlwaysAsk, Silence::Hold, None));
         let values = LadderValues { spawn_parent: None, companion_of: None, seats: None, pays: None, holders: Vec::new(), owners: Vec::new(), affected: owners.to_vec(), candidates: &facts };
-        let by = Asker { person: person("adder"), ..asker("adder") };
+        // The asker is the adder itself: an agent that owns the room never answers its own add.
+        let by = Asker { kind, ..asker(adder) };
         let l = ladder(plan.to, &values, &a, &by.never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
-        assert_eq!(l.rungs, vec![Rung { kind: RungKind::Affected, people: owners.to_vec(), waits_ms: None }]);
+        let asked: Vec<PersonId> = owners.iter().copied().filter(|o| *o != person(adder)).collect();
+        assert_eq!(l.rungs, vec![Rung { kind: RungKind::Affected, people: asked, waits_ms: None }], "{adder}");
     }
 }
 
@@ -52,6 +54,12 @@ fn an_add_that_was_not_asked_about_spends_no_ask() {
     let a = act(classes::MEMBER_ADD, &[], Undo::Undoable);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), two_rungs(), 0);
     v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+    // A person's add to an open room goes at once: its decision names no ask, so there is nothing of
+    // the named ask for it to spend (passing that ask by is the Gate's door).
+    let person_adds = actor("member", PersonKind::Human, roles::MEMBER);
+    let at_once = decide_for(&a, &person_adds, &yes(), &mode_in(Mode::NeverAsk), None, 1);
+    assert!(matches!(at_once, Decision::Go(GoBasis::NeverAsk { .. })), "{at_once:?}");
+    assert_eq!(v.ask(ask).state, AskState::Answered);
     assert_eq!(word(spend(&v.view(), ask, id("another-add"), a.effect, &here(2))), words::OTHER_ACT);
     assert_eq!(word(spend(&v.view(), ask, a.held_act, id("with-the-earlier-history"), &here(2))), words::OTHER_EFFECT);
     assert_eq!(v.ask(ask).state, AskState::Answered, "the go is still there for its own add");

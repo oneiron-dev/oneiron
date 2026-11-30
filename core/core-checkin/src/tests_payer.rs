@@ -66,6 +66,38 @@ fn the_payers_own_answer_is_a_rung_that_only_the_payer_answers() {
     }
 }
 
+/// A payer who also stands on a later rung of the ladder: the payer's one yes settles the whole ask
+/// when, live, the payer could do the act itself; otherwise it only moves the ask past the payer's
+/// rung, and the rest of the ladder is still asked.
+#[test]
+fn a_payer_on_a_later_rung_settles_with_one_yes_only_when_it_could_do_the_act_itself() {
+    let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::OneWay);
+    let l = Ladder {
+        rungs: vec![
+            Rung { kind: RungKind::Payer, people: vec![person("payer")], waits_ms: None },
+            Rung { kind: RungKind::Holders, people: vec![person("payer"), person("holder")], waits_ms: Some(1_000) },
+        ],
+        skipped: Vec::new(),
+    };
+    for could_do_it_itself in [true, false] {
+        let mut v = Vault::new();
+        let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), l.clone(), 0);
+        let now_values = AnswererNow { may_answer: could_do_it_itself, live_holders: BTreeSet::new() };
+        let yes = answer(&v.view(), &given(ask, "payer", Reply::ApproveOnce), &now_values, &here(1)).unwrap();
+        v.apply(yes.batch).unwrap();
+        let row = v.ask(ask);
+        if could_do_it_itself {
+            assert_eq!(row.settlement.map(|s| (s.reply, s.by)), Some((Reply::ApproveOnce, vec![person("payer")])));
+            assert_eq!(v.settled_markers(), 1);
+        } else {
+            assert_eq!((row.state, row.rung, row.settlement), (AskState::Open, 1, None));
+            assert_eq!(v.settled_markers(), 0);
+            let done = answer(&v.view(), &given(ask, "holder", Reply::ApproveOnce), &live(), &here(2)).unwrap();
+            assert_eq!(done.settlement.map(|s| s.by), Some(vec![person("holder")]));
+        }
+    }
+}
+
 /// The payer's no ends the ask, and the payer alone is asked when the act itself would go
 /// ([`ask_the_payer`]): then the payer's yes settles it, whether or not the payer could do the act.
 #[test]

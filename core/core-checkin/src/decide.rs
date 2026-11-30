@@ -219,13 +219,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         if own.standing_yes {
             return Decision::Go(GoBasis::OwnDataYes);
         }
-        return Decision::Ask(AskPlan {
-            to: AskTo::OwnData(own.about),
-            proof: ProofWanted { answer: Some(proofs_of(input.class, false)), quorum: None, window_ms: None },
-            silence: Silence::Hold,
-            mode: Mode::AlwaysAsk,
-            bypassed_by: Vec::new(),
-        });
+        return Decision::Ask(always_ask(AskTo::OwnData(own.about), input.class));
     }
 
     // "for widening, yeah, it can really fuck up someone so we always ask" (his, 19 Oct 2026):
