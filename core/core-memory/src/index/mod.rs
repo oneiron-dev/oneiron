@@ -36,6 +36,7 @@
 mod graph;
 mod upkeep;
 mod vector;
+pub mod vector_graph;
 mod words;
 
 #[cfg(test)]
