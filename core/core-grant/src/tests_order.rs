@@ -157,3 +157,19 @@ fn t2_a_lowered_maximum_reaches_only_the_acts_it_had_not_seen_before_and_after_i
     v.fold(&narrow).expect("the narrowing folds");
     assert_eq!((cap(&v, &use_), cap(&v, &after)), (100, 10), "folded: the same caps");
 }
+
+#[test]
+fn t2_a_narrowing_and_a_take_back_of_one_grant_at_one_moment_fold_to_one_state_in_both_orders() {
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let give = v.give("alice", bob, None, &[powers::INVITE, powers::READ], vec![v.root]);
+    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&give) }), vec![give.id()]);
+    let lower = Narrow { grant: grant_of(&give), at: Reach::Vault, removes: set(&[powers::INVITE]), lower_maxima: BTreeMap::new() };
+    let narrow = v.sign("alice", act_kinds::NARROW, payload(&lower), vec![give.id()]);
+    v.ancestry.add(&take);
+    v.ancestry.add(&narrow);
+    let (end_said, end_first) = fold_in(&v, [&take, &narrow]);
+    let (narrow_said, narrow_first) = fold_in(&v, [&narrow, &take]);
+    assert_eq!((end_said[1].clone(), narrow_said[0].clone()), (Ok(()), Ok(())), "the narrowing counts in both orders");
+    assert_eq!(end_first, narrow_first, "one state whichever the fold met first");
+}

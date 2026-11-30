@@ -983,7 +983,13 @@ fn narrow(
     }
     may_restrict(&e.grant, by, &auth, people, table, chain, d.at)?;
     let mut grant = e.grant.clone();
-    let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
+    // Card T2: a narrowing is an end proved on its own branch. An end of the Grant it had not seen
+    // does not refuse it: it is recorded on the ended Grant, as it is when the fold meets it first.
+    let state = if e.state == GrantState::Ended && e.ended_by.is_some_and(|end| !d.history.knows(&end)) {
+        GrantState::Ended
+    } else {
+        GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?
+    };
     let by_owner = owner_grant_of(by, &auth, people).is_some();
     let mut before = BTreeMap::new();
     for (line, most) in p.lower_maxima {
