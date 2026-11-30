@@ -249,6 +249,21 @@ pub trait View {
     }
 }
 
+/// One moment of the vault with every row it holds, of every kind and every table, and the kinds this machine
+/// knows. For trusted readers below the Gate (Replica's exchange, the image, the archive, the legal copy): the
+/// fixed [`View`] reads a row by key or a table by prefix and cannot name the tables it holds. The Store's raw
+/// snapshot implements it; a pack's body never receives one.
+pub trait WholeView: View {
+    /// Every row of this moment, whatever its kind, in key order, bytes untouched.
+    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a>;
+    /// The declaration of a kind, as handed to the Store. Its travel class is data the Store only keeps.
+    fn kind(&self, kind: &Name) -> Option<&KindDecl>;
+    /// Every row of this moment as owned values.
+    fn every_row(&self) -> Vec<(RowKey, Row)> {
+        self.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
+    }
+}
+
 /// A marker of work owed, as stored. It leaves only when the work it names is done, and only
 /// by the worker that took exactly this marker (ST-3): the token changes whenever it is rewritten.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

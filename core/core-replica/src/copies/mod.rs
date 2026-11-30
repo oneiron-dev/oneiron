@@ -56,8 +56,7 @@ pub use rows::{copy_state, copy_state_row};
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
-use core_rows::store::{KindDecl, OverLive, Row, RowKey, Shape, View};
-use core_store::Snapshot;
+use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
 /// The four kinds of copy of step 2, 3.2 item 1.
@@ -97,20 +96,9 @@ impl KindOfCopy {
     }
 }
 
-/// A view that can also list every row it holds, of every kind and every table. The image, the
-/// archive, the full-copy mark and the legal copy need every row; the fixed [`View`] reads a row by
-/// key or a table by prefix and cannot name the tables it holds.
-// TRIAL[replica-copies-1]: the fixed View cannot list its tables; this trait adds "every row", implemented for the Store's raw Snapshot.
-pub trait WholeView: View {
-    /// Every row of this moment, of any kind, in key order, bytes untouched.
-    fn every_row(&self) -> Vec<(RowKey, Row)>;
-}
-
-impl WholeView for Snapshot {
-    fn every_row(&self) -> Vec<(RowKey, Row)> {
-        self.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
-    }
-}
+// A view that can also list every row it holds (the image, the archive, the full-copy mark and the legal copy need
+// every row): the Store's values name it, the Store's raw snapshot implements it.
+pub use core_rows::store::WholeView;
 
 /// The words a refusal of this part can end in.
 pub mod words {

@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[package.metadata.order]
+layer = "values"
+row = 1
+
 [dependencies]
 blake3 = { workspace = true }
 serde = { workspace = true }

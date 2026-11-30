@@ -6,7 +6,7 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::state::{Cursor, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
-use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, words};
+use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, WholeView, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
@@ -153,6 +153,15 @@ impl Snapshot {
             SnapshotMode::Raw => true,
             SnapshotMode::Shown => self.is_known(&row.kind),
         }
+    }
+}
+
+impl WholeView for Snapshot {
+    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+        Box::new(self.rows.iter())
+    }
+    fn kind(&self, kind: &Name) -> Option<&KindDecl> {
+        Snapshot::kind(self, kind)
     }
 }
 

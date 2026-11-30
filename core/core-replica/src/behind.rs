@@ -22,7 +22,7 @@ use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, View};
-use core_store::Snapshot;
+use core_rows::store::WholeView;
 use core_vault::SignedAct;
 use core_vault::log::{TABLE_ACT, log_place};
 use serde::{Deserialize, Serialize};
@@ -100,7 +100,7 @@ struct Wants {
     predicted: BTreeSet<RowKey>,
 }
 
-fn wants_of(snapshot: &Snapshot, peer: &PeerWants) -> Wants {
+fn wants_of(snapshot: &dyn WholeView, peer: &PeerWants) -> Wants {
     let said = follows_of(snapshot, peer.machine);
     let mut opened = BTreeSet::new();
     for key in said.iter().flat_map(|f| f.opened.iter()) {
@@ -136,7 +136,7 @@ fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
 }
 
 /// True when a mark here keeps the row out: the row is in an erase, or deleted.
-fn kept_out(snapshot: &Snapshot, key: &RowKey) -> bool {
+fn kept_out(snapshot: &dyn WholeView, key: &RowKey) -> bool {
     [TABLE_MARK, TABLE_DELETE_MARK].into_iter().any(|t| {
         snapshot.get(&mark_key_in(t.clone(), key)).and_then(|m| AnyMark::read(&m, &t)).is_some_and(|m| m.keeps_out())
     })
@@ -160,7 +160,7 @@ fn kept_out(snapshot: &Snapshot, key: &RowKey) -> bool {
 // CHOICE[C61]: the declaration alone (or none, for a kind not yet known) is enough to carry a pack's rows; no body is asked.
 // CHOICE[C46]: on a copy that has not joined no send leaves; here, sync's own sends wait too.
 // TRIAL[replica-22]: seam 11 names the sends of `call` and the claims of `tick`; sync's own sends are read as sends too, so the join needs none of them (pairing carries the enrolment); if a join needs an exchange, the design must say which units may leave first.
-pub fn units_for_peer(snapshot: &Snapshot, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> Vec<Unit> {
+pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> Vec<Unit> {
     if !copy_state(snapshot).joined || !machines.is_in(&peer.machine) || peer.carriage.is_nothing() || peer.level == Level::Thin {
         return Vec::new();
     }
@@ -314,7 +314,7 @@ pub fn caught_up(view: &dyn View, peer: MachineId) -> Result<(), Refusal> {
 /// is what the peer may be sent now: the rows as they stand, the marks, no history. What was
 /// erased is not among the rows, so it is never sent (RP-4).
 pub fn fresh_state_for(
-    snapshot: &Snapshot,
+    snapshot: &dyn WholeView,
     this: MachineId,
     machines: &MachinePart,
     peer: &PeerWants,
@@ -382,7 +382,7 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
 /// index entries by marker (`replica.index_arrival`), since one commit lands many rows.
 // CHOICE[C57]: writes displaced by a replacement are kept and shown to their writers.
 pub fn take_replacement(
-    snapshot: &Snapshot,
+    snapshot: &dyn WholeView,
     peer: MachineId,
     carriage: &Carriage,
     units: &[Unit],

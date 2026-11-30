@@ -8,6 +8,10 @@ publish.workspace = true
 # A pack names `core-pack-api` and nothing else of the core: the declaration, the body's contract and the values
 # they are made of. No crate that holds rules is below it, so a change of logic in the core does not check the
 # pack again (`tools/check_order.py` holds this). The Gate is reached only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
 [dependencies]
 core-pack-api = { workspace = true }
 serde = { workspace = true }

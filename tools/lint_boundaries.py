@@ -163,7 +163,7 @@ class Linter:
         self.findings: list[Finding] = []
         self.files = workspace.rust_files()
         store = workspace.member("core-store")
-        self.store_folder = store.folder if store else workspace.root / "crates" / "store"
+        self.store_folder = store.folder if store else workspace.root / "core" / "core-store"
         self.store_access_files = set()
         for crate, inside in STORE_ACCESS_ALLOWED_FILES:
             member = workspace.member(crate)
@@ -321,7 +321,7 @@ class Linter:
                 self.add("e", "HARD", f, f.line_of(m.start()), f"{m.group(1)}! in code")
 
     def rule_f(self) -> None:
-        tops = [self.ws.root / name for name in ("crates", "packs", "proofs", "tools")]
+        tops = [self.ws.root / name for name in ("core", "leaves", "packs", "proofs", "hosts", "import", "tools")]
         paths = []
         for top in tops:
             paths += list(self.ws.walk(top))

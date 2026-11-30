@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[package.metadata.order]
+layer = "notion"
+row = 17
+
 [dependencies]
 core-base = { workspace = true }
 core-decls = { workspace = true }
@@ -15,11 +19,11 @@ core-rows = { workspace = true }
 core-schedule = { workspace = true }
 core-scope = { workspace = true }
 core-secret = { workspace = true }
-core-store = { workspace = true }
 core-vault = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = "1.0"
 
 [dev-dependencies]
+core-store = { workspace = true }
 tempfile = { workspace = true }
