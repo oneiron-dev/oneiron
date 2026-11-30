@@ -1,7 +1,14 @@
+// PORTED FROM crates/oneiron-server/src/gpu_execution_node/jobs/journal.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-server/src/gpu_execution_node/jobs/journal_file.rs @ fc850abbb26
 //! The run's record (step 2, seam 6; the pack contract's R7), the parts that are lists: what the
 //! view served a try, the renewals of its claim (its journal), the proved parent of a spawned
 //! agent, and the rows that end with a try (RN-17). The act, the Grant and the hold are fields of
 //! the try ([`RunRecord`](crate::RunRecord)).
+//!
+//! Kept from the old job journal: a start is recorded before its effect (entry 0, expected
+//! absent); an entry's number only goes up (its number is its key, and a key is written once); a
+//! closed try takes no further entry. Not brought: the journal's own file, its framing and its
+//! sync, which are the Store's log here, and the twelve event types of the old job node.
 
 use crate::executor::fence_stands;
 use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, in_form, journal_key, read_row};

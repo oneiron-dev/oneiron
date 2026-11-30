@@ -16,7 +16,6 @@ use core_rows::store::{Batch, View};
 /// Run's rule for the piece of work of one occurrence of a due row: the row's key and the
 /// occurrence it serves, so the same occurrence fired twice is one piece of work (step 3 1.14,
 /// "enqueue"; schedule-10). [`work_of_due`](crate::work_of_due) is this rule for a `DueItem`.
-// TRIAL[run-16]: the name `work_of_due` is taken by the first pass with a `DueItem`; the rule on a key and an occurrence is `work_of_occurrence`.
 pub fn work_of_occurrence(key: &DueKey, occurrence: Moment) -> WorkId {
     let mut work_key = key.bytes();
     work_key.extend_from_slice(&occurrence.0.to_be_bytes());

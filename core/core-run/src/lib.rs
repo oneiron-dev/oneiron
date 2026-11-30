@@ -34,6 +34,11 @@
 //! [`may_claim_paid`]); the signed end (`signed.rs`: [`check_signed_end`], [`end_signed`]); the two
 //! crash cases by the table (`recovery.rs`); dropping what a try was served ([`drop_served`]).
 //!
+//! Core wave: read coverage (`read_coverage.rs`); what the Gate hands in at a close
+//! (`closing.rs`: [`close_read`], [`close_timed`]); the index of open tries ([`open_tries`]); the
+//! run tree (`tree.rs`: [`run_tree`], [`children_of`]). Every row is written in the stored form
+//! (`rows.rs`: one writer, one reader).
+//!
 //! Not here (packs): what a job is (workloads, work orders), agents' turns, budget.
 
 use core_base::fingerprint::Id;
