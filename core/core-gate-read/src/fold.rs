@@ -805,10 +805,16 @@ fn recovery_wait_at(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Option
     if act.body.kind != people_acts::KIND_WAY_BACK_HELD {
         return None;
     }
-    // TRIAL[join-t24-wait]: the fold keeps Setting's part as folded so far, not as it stood at each act's parents; the value is read from the part at the hold's turn in Vault's order. A change of the wait of the same moment as the hold that sorts first is then read, against the card.
+    // TRIAL[join-t24-wait]: two halves are owed. (1) No catalogue declares `people.recovery_wait_ms` yet, so today this answers `None` and People takes the hold's own end; the value is handed from the day the key is declared. (2) The fold keeps Setting's part as folded so far, not as it stood at each act's parents: a change of the wait of the same moment as the hold that sorts first is read, against the card.
+    let decl = cx.tables.keys.get(&people_acts::RECOVERY_WAIT)?;
     let slot = core_setting::SlotId { key: people_acts::RECOVERY_WAIT, place: core_setting::SettingPlace::Vault };
-    match f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Unreadable) {
-        Some((core_setting::SlotRead::Value(core_decls::setting::Value::Int(ms)), _)) => u64::try_from(ms).ok(),
+    // The value set at the vault, over the key's declared default; one that does not read is the strictest.
+    let value = match f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::Value(decl.default.clone())) {
+        Some((core_setting::SlotRead::Value(v), _)) => v,
+        _ => decl.strictest.clone(),
+    };
+    match value {
+        core_decls::setting::Value::Int(ms) => u64::try_from(ms).ok(),
         _ => None,
     }
 }
