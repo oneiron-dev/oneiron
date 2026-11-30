@@ -1,4 +1,4 @@
-// PORTED FROM crates/oneiron/src/consent/bypass.rs @ fc850abbb26 (and consent/bypass_lifecycle.rs): the cases, as properties
+// PORTED FROM the old engine's bypass.rs and bypass_lifecycle.rs (crates/oneiron/src, the folder of the standing yes) @ fc850abbb26: the cases, as properties
 //! The standing yes (card T10): a Grant of the Owner's that names a guard. Check-in keeps no row and
 //! no lifetime for it: the Gate hands the guards such a Grant names in `Guards.granted`, call by call.
 

@@ -197,7 +197,7 @@ pub fn ladder_with_waits(
         AskTo::Ladder => {}
     }
     // The payer's own answer comes first and is asked of the payer alone: neither the payer's mode
-    // nor the act's power is looked at (the consent is about the payer's line, not about the act),
+    // nor the act's power is looked at (the answer is about the payer's line, not about the act),
     // so the rung is never skipped. The payer may stand on a later rung as well, in another role.
     out.rungs.extend(values.pays.map(payers_rung));
     let grantor: Vec<PersonId> =

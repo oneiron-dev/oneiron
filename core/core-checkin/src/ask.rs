@@ -831,7 +831,7 @@ pub fn answer(view: &dyn View, given: &AnswerGiven, now_values: &AnswererNow, he
             return Err(Refusal::new(words::NOT_ON_RUNG, "this person is not on a rung of the ask that has been reached"));
         }
     }
-    // The payer's own rung: the consent is about the payer's line, so the payer answers it whether or
+    // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
     // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
     // Grantor answers before the payer.
     let payers_rung = ask.on_the_payers_rung();
