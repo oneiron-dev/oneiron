@@ -269,7 +269,9 @@ fn gr_3_a_take_back_is_never_undone_by_a_give_made_without_knowing_of_it() {
     let mut first = v.part.clone();
     let fold_first = |part: &mut GrantPart, act: &SignedAct| fold_act(part, act, &v.people, &v.table, &no_chain(), &base);
     fold_first(&mut first, &take).unwrap();
-    assert_eq!(fold_first(&mut first, &use_of_taken).unwrap_err().word, words::GIVER_LACKS_POWER);
+    // Bob held his Admin at the use's own parents (its authority is judged there), and the take-back
+    // he had not seen reaches the use as a whole: it counts for nothing, as in order two.
+    assert_eq!(fold_first(&mut first, &use_of_taken).unwrap_err().word, words::CONCURRENT_TAKE_BACK);
     assert_eq!(fold_first(&mut first, &regive).unwrap_err().word, words::CONCURRENT_TAKE_BACK);
 
     // Order two: the gives are folded first; when the take-back meets them it ends them.

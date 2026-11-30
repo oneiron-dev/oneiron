@@ -26,10 +26,11 @@ impl Log {
 fn t23_an_act_counts_for_the_person_people_says_the_signer_proves_and_for_nobody_else() {
     let mut v = Log::new(&["alice", "bob", "carol"]);
     let (bob, carol) = (v.holder("bob"), v.holder("carol"));
-    v.give("alice", bob, Some(roles::ADMIN), &[], vec![v.root]);
+    let admin = v.give("alice", bob, Some(roles::ADMIN), &[], vec![v.root]);
     // Signed by a key that is not bob's (a machine that signs people in); People says it proves bob.
+    // The act is written after bob's Admin: Grant's own acts are judged at their own parents.
     let g = Give { holder: carol, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
-    let act = v.sign("carol", act_kinds::GIVE, payload(&g), vec![v.root]);
+    let act = v.sign("carol", act_kinds::GIVE, payload(&g), vec![admin.id()]);
     let bob_person = v.person("bob");
     let before = v.part.clone();
     let nobody = SignerProves::Nobody(Refusal::new(words::SIGNER_UNKNOWN, "a rented node's sign-in proves nobody"));

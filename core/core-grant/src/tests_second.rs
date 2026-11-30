@@ -143,6 +143,8 @@ struct HostedVault {
     table: Value,
     first: PersonId,
     seq: u64,
+    /// The acts folded so far, one chain on one machine: the history each next act was written after.
+    folded: BTreeSet<ActId>,
 }
 
 impl HostedVault {
@@ -155,7 +157,7 @@ impl HostedVault {
         apply(&mut write, first_person(first, PersonKind::Human, "the owner", vault_place()));
         let rows = people_from_rows(&store.snapshot());
         let rooting = Rooting::Hosted { host: host_key };
-        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0 };
+        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0, folded: BTreeSet::new() };
         for d in root_hosted(&rows).expect("start B's admissions") {
             let act = v.sign_draft(&host, d);
             let h = v.people_handed();
@@ -178,11 +180,12 @@ impl HostedVault {
         Handed { people: &self.people, role_table: &self.table, chain, history, rooting: self.rooting }
     }
     fn fold_handed(&mut self, act: &SignedAct) -> Result<(), Refusal> {
-        let (history, chain) = (BTreeSet::new(), no_chain());
+        let (history, chain) = (self.folded.clone(), no_chain());
         let mut part = self.part.clone();
         let handed = Handed { people: &self.people, role_table: &self.table, chain: &chain, history: &history, rooting: self.rooting };
         fold_act_handed(&mut part, act, &handed)?;
         self.part = part;
+        self.folded.insert(act.id());
         Ok(())
     }
     fn give_act(&mut self, by: &KeyHandle, to: Holder, powers: &[Name]) -> SignedAct {
@@ -576,3 +579,6 @@ mod ends;
 
 #[path = "tests_cards.rs"]
 mod cards;
+#[cfg(test)]
+#[path = "tests_order.rs"]
+mod tests_order;

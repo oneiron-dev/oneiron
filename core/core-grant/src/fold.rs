@@ -570,6 +570,15 @@ fn signer(d: &Decided) -> Result<PersonId, Refusal> {
     d.signer.ok_or_else(|| d.unsigned.clone().unwrap_or_else(signer_unknown))
 }
 
+/// The part on which the signer's authority for this act is judged: as the act's own ancestors
+/// knew it ([`GrantPart::as_known`]), never as folded so far; on one machine, the part itself.
+fn authority<'a>(part: &'a GrantPart, d: &Decided) -> std::borrow::Cow<'a, GrantPart> {
+    match d.history {
+        History::Ancestors(known) => std::borrow::Cow::Owned(part.as_known(known)),
+        History::Linear => std::borrow::Cow::Borrowed(part),
+    }
+}
+
 pub(crate) fn apply(
     part: &mut GrantPart,
     kind: &Name,
@@ -725,19 +734,23 @@ fn give(
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
     let giver = Holder::person(by);
+    // Which Grant the give stands on, and whether the giver may give, are decided at the give's
+    // own parents: two machines that meet the give and an end of its moment in either order pick
+    // the same parent.
+    let auth = authority(part, d);
     if p.holder == giver {
         return Err(refuse(words::OWN_WIDENING, "nobody gives to themselves: nobody widens their own Grant"));
     }
     if p.role.is_none() && p.powers.is_empty() {
         return Err(refuse(words::EMPTY_GIVE, "a Grant names a role or at least one power"));
     }
-    check_kind(&p.kind, d.at, by, part, people)?;
+    check_kind(&p.kind, d.at, by, &auth, people)?;
 
     let role_powers: BTreeSet<Name> = match &p.role {
         None => BTreeSet::new(),
         Some(r) if *r == roles::OWNER => {
             // TRIAL[grant-7]: ARCH-0082 gives the Deputy "ownership transfer: ask", but giving needs someone who holds what is given and only an Owner holds every power; built: only an Owner makes an Owner, and the Deputy's cell is a proposal.
-            if owner_grant_of(by, part, people).is_none() {
+            if owner_grant_of(by, &auth, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner makes another Owner"));
             }
             if p.reach != Reach::Vault || p.kind != GrantKind::Ordinary || p.holder.kind != HolderKind::Person {
@@ -756,19 +769,19 @@ fn give(
     let mut parent = None;
     let mut giver_maxima = BTreeMap::new();
     if p.role.is_some() {
-        let (basis, m) = holds(&giver, &powers::ASSIGN_ROLE, &p.reach, part, table, people, chain, d.at, true)
+        let (basis, m) = holds(&giver, &powers::ASSIGN_ROLE, &p.reach, &auth, table, people, chain, d.at, true)
             .map_err(lacks(&powers::ASSIGN_ROLE))?;
         parent = basis.grant();
         merge_min(&mut giver_maxima, m);
     }
     if !p.powers.is_empty() {
         let (basis, m) =
-            holds(&giver, &powers::GIVE, &p.reach, part, table, people, chain, d.at, true).map_err(lacks(&powers::GIVE))?;
+            holds(&giver, &powers::GIVE, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(&powers::GIVE))?;
         parent = parent.or(basis.grant());
         merge_min(&mut giver_maxima, m);
     }
     for power in role_powers.iter().chain(p.powers.iter()) {
-        let (_, m) = holds(&giver, power, &p.reach, part, table, people, chain, d.at, true).map_err(lacks(power))?;
+        let (_, m) = holds(&giver, power, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(power))?;
         merge_min(&mut giver_maxima, m);
     }
     for (line, most) in &giver_maxima {
@@ -778,8 +791,21 @@ fn give(
     }
     // The payer's permission is a value of its own (Line): a giver who is no Owner names only the
     // lines its own Grants name, so every line on a Grant traces to its payer or one above it.
-    if owner_grant_of(by, part, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
+    if owner_grant_of(by, &auth, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
         return Err(refuse(words::LINE_NOT_THE_GIVERS, "a giver who is no Owner names only a line its own Grant names"));
+    }
+    drop(auth);
+
+    // Card T2, the order where the end came first: the parent chosen at the give's parents was
+    // ended, taken back or reached as a whole, by an end the give had not seen. The give is under
+    // a Grant that end reaches, so it counts for nothing, as `take_back` decides in the other order.
+    // A lapse is no take-back: it reaches no give made under the Grant.
+    if let Some(e) = parent.and_then(|id| part.grants.get(&id))
+        && e.state == GrantState::Ended
+        && e.cause != Some(EndCause::RanOut)
+        && e.ended_by.is_some_and(|end| !d.history.knows(&end))
+    {
+        return Err(refuse(words::CONCURRENT_TAKE_BACK, "this give stands on a Grant taken back by an end it did not know of"));
     }
 
     // GR-3, card T2: a give made without knowing of a take-back on the same holder does not undo
@@ -883,14 +909,15 @@ fn narrow(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
+    let auth = authority(part, d);
     let e = part.grants.get(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     if is_owner_grant(&e.grant) {
         return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner holds every power by structure; to hold less, take another role"));
     }
-    may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
+    may_restrict(&e.grant, by, &auth, people, table, chain, d.at)?;
     let mut grant = e.grant.clone();
     let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
-    let by_owner = owner_grant_of(by, part, people).is_some();
+    let by_owner = owner_grant_of(by, &auth, people).is_some();
     for (line, most) in p.lower_maxima {
         match grant.line_maxima.get(&line) {
             Some(old) if most > *old => {
@@ -900,13 +927,14 @@ fn narrow(
             // A new line on a Grant: only an Owner, or the Grant's giver whose own Grants name it.
             None if by_owner => {}
             None if grant.giver == Giver::Person(by)
-                && part.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
+                && auth.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
             None => {
                 return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
             }
         }
         grant.line_maxima.insert(line, most);
     }
+    drop(auth);
     let removes = !p.removes.is_empty();
     if removes {
         grant.narrowings.push(Narrowing { at: p.at, removes: p.removes });
@@ -947,7 +975,7 @@ fn take_back(
         return Ok(()); // GR-6: taking back twice is the same as once, and writes nothing.
     }
     let by = signer(d)?;
-    may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
+    may_restrict(&e.grant, by, &authority(part, d), people, table, chain, d.at)?;
     let had_owner = !owners(part, people).is_empty();
     let holder = e.grant.holder;
     let cause = if holder == Holder::person(by) { EndCause::GivenUp } else { EndCause::TakenBack };
@@ -1044,7 +1072,7 @@ fn pass_make(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
-    holds(&Holder::person(by), &p.power, &p.reach, part, table, people, chain, d.at, false)?;
+    holds(&Holder::person(by), &p.power, &p.reach, &authority(part, d), table, people, chain, d.at, false)?;
     if part.passes.contains_key(&id) {
         return Err(refuse(words::PASS_EXISTS, "this pass was made before"));
     }
@@ -1064,7 +1092,7 @@ fn pass_move(part: &mut GrantPart, id: PassId, step: impl FnOnce(&Pass) -> Resul
 fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
     let pass = part.passes.get(&p.pass).ok_or_else(|| refuse(words::UNKNOWN_PASS, "no such pass"))?;
-    if pass.holder != Holder::person(by) && owner_grant_of(by, part, people).is_none() {
+    if pass.holder != Holder::person(by) && owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "only the holder or an Owner takes this pass back"));
     }
     pass_move(part, p.pass, Pass::take_back)
@@ -1075,7 +1103,7 @@ fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &P
 // PORTED FROM crates/oneiron-authority/src/authority/federation_pact.rs and crates/oneiron-authority/src/federation/pact_scope.rs (guest powers closed to read and propose, inside the pact's namespace, GR10).
 fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    if owner_grant_of(by, part, people).is_none() {
+    if owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::OWNER_ONLY, "only an Owner makes a pact with another vault"));
     }
     let id = PactId::of(&[&d.seed.to_stored()]);
@@ -1085,7 +1113,7 @@ fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart
 
 fn guest_give(part: &mut GrantPart, p: GuestGive, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    if owner_grant_of(by, part, people).is_none() {
+    if owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::OWNER_ONLY, "only an Owner gives a guest Grant"));
     }
     if p.powers.is_empty() {
@@ -1103,7 +1131,7 @@ fn guest_give(part: &mut GrantPart, p: GuestGive, d: &Decided, people: &PeoplePa
 
 fn guest_take_back(part: &mut GrantPart, p: GuestTakeBack, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    let is_owner = owner_grant_of(by, part, people).is_some();
+    let is_owner = owner_grant_of(by, &authority(part, d), people).is_some();
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
     let g = pact.guests.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such guest Grant"))?;
     if g.state == GrantState::Ended {
@@ -1118,7 +1146,7 @@ fn guest_take_back(part: &mut GrantPart, p: GuestTakeBack, d: &Decided, people: 
 
 fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    let is_owner = owner_grant_of(by, part, people).is_some();
+    let is_owner = owner_grant_of(by, &authority(part, d), people).is_some();
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
     if !is_owner && pact.made_by != by {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "an Owner of the host vault ends a pact"));
