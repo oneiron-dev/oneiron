@@ -14,44 +14,10 @@ use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The core's act classes, one per row of ARCH-0082 `#act-table`. A pack declares its own classes
-/// under its own prefix in the same form ([`ActClassDecl`]).
-pub mod classes {
-    use core_base::register::Name;
-    pub const REVERSIBLE_WORK: Name = Name::new("checkin.class.reversible_work");
-    pub const SPEND_ABOVE_CAP: Name = Name::new("checkin.class.spend_above_cap");
-    /// An outbound send under a delegated identity (a send from one's own identity is go).
-    pub const OUTBOUND_SEND: Name = Name::new("checkin.class.outbound_send");
-    pub const MEMBER_ADD: Name = Name::new("checkin.class.member_add");
-    pub const MEMBER_REMOVE: Name = Name::new("checkin.class.member_remove");
-    pub const LEGAL_SEND: Name = Name::new("checkin.class.legal_send");
-    pub const SIGN_AS_VAULT: Name = Name::new("checkin.class.sign_as_vault");
-    pub const BILLING: Name = Name::new("checkin.class.billing");
-    pub const DELETE_ITEMS: Name = Name::new("checkin.class.delete_items");
-    pub const VAULT_DELETE: Name = Name::new("checkin.class.vault_delete");
-    pub const ERASE: Name = Name::new("checkin.class.erase");
-    pub const OWNERSHIP_TRANSFER: Name = Name::new("checkin.class.ownership_transfer");
-    pub const WIDEN_OTHERS_GRANT: Name = Name::new("checkin.class.widen_others_grant");
-
-    pub const ALL: &[Name] = &[
-        REVERSIBLE_WORK, SPEND_ABOVE_CAP, OUTBOUND_SEND, MEMBER_ADD, MEMBER_REMOVE, LEGAL_SEND, SIGN_AS_VAULT,
-        BILLING, DELETE_ITEMS, VAULT_DELETE, ERASE, OWNERSHIP_TRANSFER, WIDEN_OTHERS_GRANT,
-    ];
-}
-
-/// The declared names of the nine guarded effects (the floor's C rows).
-pub mod effects {
-    use core_base::register::Name;
-    pub const SIGN_AS_VAULT: Name = Name::new("checkin.effect.sign_as_vault");
-    pub const VAULT_DELETE: Name = Name::new("checkin.effect.vault_delete");
-    pub const ERASE: Name = Name::new("checkin.effect.erase");
-    pub const OWNERSHIP_TRANSFER: Name = Name::new("checkin.effect.ownership_transfer");
-    pub const KEYS_OR_RECOVERY_CHANGE: Name = Name::new("checkin.effect.keys_or_recovery_change");
-    pub const SECURITY_CONTROL_OFF: Name = Name::new("checkin.effect.security_control_off");
-    pub const SECRETS_OUT_IN_BULK: Name = Name::new("checkin.effect.secrets_out_in_bulk");
-    pub const PROTECTED_REF_MOVE_OR_DELETE: Name = Name::new("checkin.effect.protected_ref_move_or_delete");
-    pub const WORLD_WIDENING: Name = Name::new("checkin.effect.world_widening");
-}
+// PORTED FROM crates/oneiron-records/src/check_in/act_class.rs @ fc850abbb26
+/// The core's act classes and the names of the nine guarded effects. The names are constants of the seam crate
+/// (`core_decls::checkin`, card T15), so that no crate spells them as strings; this table gives each its row.
+pub use core_decls::checkin::{classes, effects};
 
 /// The version of the floor's list: "The floor ships as policy data, a default policy row with a
 /// versioned list, not an engine constant" (ARCH-0082 `#catastrophe-floor`). A new member is a new
