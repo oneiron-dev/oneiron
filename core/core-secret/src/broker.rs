@@ -887,6 +887,32 @@ mod tests {
         assert_eq!(strip_value(&[&b"a="[..], &once, b"&b=2 done"].concat(), value), [&b"a="[..], STRIPPED, b"&b=2 done"].concat());
     }
 
+    /// The tests' own layer of decoding, written apart from the strip's so a fault in the strip's
+    /// decoder is not also the oracle's: JSON string escapes (`\"`, `\\`, `\/`, `\u00XX`), then
+    /// percent escapes in either case of hex.
+    fn layer_decoded_apart(bytes: &[u8]) -> Vec<u8> {
+        let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|d| d as u8);
+        let mut json = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let unicode = (bytes[i..].starts_with(b"\\u00")).then(|| Some(hex(bytes.get(i + 4))? << 4 | hex(bytes.get(i + 5))?)).flatten();
+            match (bytes[i], bytes.get(i + 1), unicode) {
+                (_, _, Some(b)) => (json.push(b), i += 6),
+                (b'\\', Some(&c @ (b'"' | b'\\' | b'/')), _) => (json.push(c), i += 2),
+                (b, _, _) => (json.push(b), i += 1),
+            };
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < json.len() {
+            match (json[i], hex(json.get(i + 1)), hex(json.get(i + 2))) {
+                (b'%', Some(h), Some(l)) => (out.push(h << 4 | l), i += 3),
+                (b, _, _) => (out.push(b), i += 1),
+            };
+        }
+        out
+    }
+
     /// The second reader's HIGH: no decoding of a stripped answer holds the value, however the
     /// plain forms and the escaped occurrences overlap or repeat. Random values over the whole
     /// watchable alphabet, random nestings of every escape the strip reads (percent in either case
@@ -942,7 +968,7 @@ mod tests {
                 for form in &promised {
                     assert!(!layer.windows(form.len()).any(|w| w == form.as_slice()), "case {case}, depth {depth}, form {}: {} -> {}", String::from_utf8_lossy(form), String::from_utf8_lossy(&answer), String::from_utf8_lossy(&out));
                 }
-                layer = decoded_layer(&layer);
+                layer = layer_decoded_apart(&layer);
             }
             assert!(out.starts_with(b"KEEP ") && out.ends_with(b" KEEP"), "case {case}: over-stripped {}", String::from_utf8_lossy(&out));
         }
@@ -963,7 +989,7 @@ mod tests {
             let mut layer = out.clone();
             for _ in 0..=NESTED_DEPTH {
                 assert!(!layer.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{}", String::from_utf8_lossy(&out));
-                layer = decoded_layer(&layer);
+                layer = layer_decoded_apart(&layer);
             }
             // The run goes as a mark; a padding left beside it (`%3d`) holds nothing of the value.
             assert!(out.starts_with(&[&b"{\"note\": \"before\", \"blob\": \""[..], STRIPPED].concat()) && out.ends_with(b"\", \"after\": 1}"), "{}", String::from_utf8_lossy(&out));
