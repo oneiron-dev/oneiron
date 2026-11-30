@@ -2,6 +2,7 @@
 //! state, with the values the Gate hands down: the role table, People's part, the chain of
 //! parents, and the moment. "A missing power is a missing verb" (ARCH-0082 `#powers-title`).
 
+use crate::ends::{ActAt, narrowings_for, stands_for};
 use crate::fold::{GrantPart, saw};
 use crate::role_table::{RoleTable, roles};
 use crate::types::*;
@@ -22,6 +23,23 @@ use std::collections::BTreeMap;
 pub(crate) struct AtParents<'a> {
     pub(crate) parents: &'a [ActId],
     pub(crate) ancestry: &'a Ancestry,
+    /// With the act itself and the proved ends: the judgement of card T2 ([`stands_for`]).
+    pub(crate) act: Option<ActAt<'a>>,
+}
+
+impl<'a> AtParents<'a> {
+    fn of_act(act: &ActAt<'a>) -> AtParents<'a> {
+        AtParents { parents: act.parents, ancestry: act.ancestry, act: Some(*act) }
+    }
+}
+
+/// The Grants of a holder the judgement looks at: the standing ones; for an act judged with the
+/// proved ends (card T2), also an ended one, which still counts for the acts its end had seen.
+fn candidates<'p>(part: &'p GrantPart, holder: &Holder, at: Option<AtParents<'_>>) -> Vec<&'p Grant> {
+    match at.and_then(|a| a.act) {
+        Some(_) => part.all_of(holder),
+        None => part.standing_of(holder),
+    }
 }
 
 /// On what a yes stands.
@@ -99,9 +117,15 @@ fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: O
     if !people.is_in(&person) {
         return None;
     }
-    part.standing_of(&Holder::person(person))
+    candidates(part, &Holder::person(person), at)
         .into_iter()
-        .find(|g| is_owner_grant(g) && at.is_none_or(|a| part.stood_at(&g.id, a.parents, a.ancestry)))
+        .find(|g| {
+            is_owner_grant(g)
+                && at.is_none_or(|a| match &a.act {
+                    Some(act) => stands_for(part, &g.id, act),
+                    None => part.stood_at(&g.id, a.parents, a.ancestry),
+                })
+        })
         .map(|g| g.id)
 }
 
@@ -112,6 +136,19 @@ fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: O
 /// ("revocations project onto concurrent history", the same anchor; GR-3).
 fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
     let e = part.grants.get(id)?;
+    if let Some(act) = at.and_then(|a| a.act) {
+        // Card T2: the Grant as it stood for this act, with every narrowing that had not seen it.
+        if !stands_for(part, id, &act) {
+            return None;
+        }
+        let (narrowings, lower) = narrowings_for(part, id, &act)?;
+        let mut known = version_of_widenings(e, act.parents, act.ancestry).into_owned();
+        known.narrowings = narrowings;
+        for (line, most) in lower {
+            known.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+        }
+        return Some(Cow::Owned(known));
+    }
     if e.state != GrantState::Standing {
         return None;
     }
@@ -119,9 +156,15 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
     if !e.stood_at(a.parents, a.ancestry) {
         return None;
     }
+    Some(version_of_widenings(e, a.parents, a.ancestry))
+}
+
+/// The Grant as an act with these parents knew it: a widening it had not seen does not count.
+fn version_of_widenings<'p>(e: &'p crate::fold::Entry, parents: &[ActId], ancestry: &Ancestry) -> Cow<'p, Grant> {
+    let a = AtParents { parents, ancestry, act: None };
     let unknown = e.widenings.iter().rev().take_while(|(act, _)| !saw(a.parents, a.ancestry, act)).count();
     if unknown == 0 {
-        return Some(Cow::Borrowed(&e.grant));
+        return Cow::Borrowed(&e.grant);
     }
     let first = e.widenings.len() - unknown;
     let mut known = e.widenings[first].1.clone();
@@ -131,7 +174,7 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
             known.line_maxima.entry(*line).and_modify(|m| *m = (*m).min(*most)).or_insert(*most);
         }
     }
-    Some(Cow::Owned(known))
+    Cow::Owned(known)
 }
 
 /// "Is this an owner's proof" (step 2, choice 17), answered by Grant with People: the person is in
@@ -254,7 +297,7 @@ fn holds_at(
         }
     }
     let mut unreadable = None;
-    for g in part.standing_of(actor) {
+    for g in candidates(part, actor, at_parents) {
         match grant_gives(part, g.id, power, at, table, people, chain, now, passing_on, 0, at_parents) {
             Ok(Some(maxima)) => return Ok((Basis::Grant(g.id), maxima)),
             Ok(None) => {}
@@ -327,8 +370,32 @@ pub fn judge_at(
     parents: &[ActId],
     ancestry: &Ancestry,
 ) -> Verdict {
-    let at_parents = Some(AtParents { parents, ancestry });
+    let at_parents = Some(AtParents { parents, ancestry, act: None });
     match holds_at(actor, power, at, part, table, people, chain, now, false, at_parents) {
+        Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
+        Err(r) => Verdict::No(r),
+    }
+}
+
+/// The judgement of one act with every end the Gate's first pass proved (card T2): the Grants as
+/// they stood for this act, read by [`stands_for`]. A Grant counts only when the act that started
+/// it is among the act's ancestors and every proved end of it held here has the act among its own
+/// ancestors; a narrowing reaches the acts it had not seen. It gives the same answer whichever of
+/// the act and an end of its moment the fold met first.
+// PORTED FROM crates/oneiron/src/authority/act_standing.rs (an act judged on the standing it had, at its parents; now with the ends held).
+#[allow(clippy::too_many_arguments)]
+pub fn judge_act(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    act: &ActAt<'_>,
+) -> Verdict {
+    match holds_at(actor, power, at, part, table, people, chain, now, false, Some(AtParents::of_act(act))) {
         Ok((basis, line_maxima)) => Verdict::Yes(Allowed { under: vec![Under { holder: *actor, basis }], line_maxima }),
         Err(r) => Verdict::No(r),
     }

@@ -3,6 +3,7 @@
 //! before, the act, and the values handed down (step 2, 4.1 rule 2). The same rules run on one
 //! machine with no root, where the rows are the state ([`crate::rows::apply_on_one_machine`]).
 
+use crate::ends::{EndCause, Ended, reached_by, reaches_whole};
 use crate::judge::{holds, is_owner_grant, owner_grant_of, owners};
 use crate::pass::{Pass, PassEndReason, PassId, pass_of_ask};
 use crate::role_table::{RoleTable, powers, roles};
@@ -212,6 +213,13 @@ pub(crate) struct Entry {
     pub(crate) started_by: Option<ActId>,
     /// The act that ended it: a take-back (also one that voided it, GR-3) or a lapse.
     pub(crate) ended_by: Option<ActId>,
+    /// How it ended (taken back, given up, ran out, reached by another end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<EndCause>,
+    /// The act of each narrowing, in the order of `grant.narrowings` (`None` on one machine): a
+    /// narrowing reaches the acts it had not seen (card T2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) narrowed_by: Vec<Option<ActId>>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
@@ -227,7 +235,7 @@ impl Entry {
     /// Machine's rule (`MachinePart::stood_at`), for a Grant: standing, no end of it held here,
     /// and the act that started it is among the act's ancestors. A Grant with no start act (rows
     /// of one machine) stood.
-    // TRIAL[grant-15]: as Machine's (machine-8, gate-g4-13), only the ends folded before the act are seen; an end concurrent with the act that is folded after it does not stop the act.
+    // TRIAL[join-t2-gate]: this is the one-pass reading (only the ends folded before the act); card T2's judgement is `ends::stands_for` with the proved ends, and the Gate's fold moves to `judge_act` when it makes its two passes.
     pub(crate) fn stood_at(&self, parents: &[ActId], ancestry: &Ancestry) -> bool {
         self.state == GrantState::Standing
             && self.ended_by.is_none()
@@ -256,15 +264,39 @@ impl GrantPart {
         self.grants.get(id).map(|e| (&e.grant, e.state))
     }
     /// The standing Grants of a holder, in id order.
+    ///
+    /// A Delegate's Grant whose parent Grant has ended has no standing: it is met with its parent
+    /// at each use, so the stored state says what the judgement on use says.
     pub fn standing_of(&self, holder: &Holder) -> Vec<&Grant> {
         self.by_holder
             .get(holder)
             .into_iter()
             .flatten()
+            .filter(|id| self.stands_with_parents(id, 0))
             .filter_map(|id| self.grants.get(id))
-            .filter(|e| e.state == GrantState::Standing)
             .map(|e| &e.grant)
             .collect()
+    }
+    /// Every Grant of a holder, standing or ended, in id order.
+    pub(crate) fn all_of(&self, holder: &Holder) -> Vec<&Grant> {
+        self.by_holder.get(holder).into_iter().flatten().filter_map(|id| self.grants.get(id)).map(|e| &e.grant).collect()
+    }
+    /// Standing, and for a Delegate's Grant, its chain of parents standing too.
+    fn stands_with_parents(&self, id: &GrantId, depth: u8) -> bool {
+        let Some(e) = self.grants.get(id) else { return false };
+        if e.state != GrantState::Standing {
+            return false;
+        }
+        match (e.grant.kind, e.grant.parent) {
+            (GrantKind::Delegate { .. }, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
+            (GrantKind::Delegate { .. }, None) => false,
+            _ => true,
+        }
+    }
+    /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
+    pub fn end_of(&self, id: &GrantId) -> Option<Ended> {
+        let e = self.grants.get(id)?;
+        (e.state == GrantState::Ended).then(|| Ended { by: e.ended_by, cause: e.cause.unwrap_or(EndCause::TakenBack) })
     }
     /// Every Grant with its standing, in id order.
     pub fn all(&self) -> impl Iterator<Item = (&Grant, GrantState)> {
@@ -296,7 +328,16 @@ impl GrantPart {
     /// A new Grant: its give is the act that starts it.
     pub(crate) fn insert(&mut self, grant: Grant, state: GrantState, given_by: Option<ActId>) {
         self.by_holder.entry(grant.holder).or_default().insert(grant.id);
-        let entry = Entry { grant, state, given_by, started_by: given_by, ended_by: None, widenings: Vec::new() };
+        let entry = Entry {
+            grant,
+            state,
+            given_by,
+            started_by: given_by,
+            ended_by: None,
+            cause: None,
+            narrowed_by: Vec::new(),
+            widenings: Vec::new(),
+        };
         self.grants.insert(entry.grant.id, entry);
     }
 }
@@ -461,7 +502,7 @@ pub fn place_of_act(kind: &Name, payload: &[u8]) -> Option<Reach> {
     }
 }
 
-fn decode<T: for<'a> Deserialize<'a>>(payload: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn decode<T: for<'a> Deserialize<'a>>(payload: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(payload).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, "the act's payload is not in its kind's form"))
 }
 
@@ -610,7 +651,7 @@ fn lacks(power: &Name) -> impl Fn(Refusal) -> Refusal + '_ {
     move |_| refuse(words::GIVER_LACKS_POWER, format!("the giver does not hold {power} there to pass on"))
 }
 
-fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Name>) -> bool {
+pub(crate) fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Name>) -> bool {
     (grant.role.is_some() && grant.role == *role) || !grant.powers.is_disjoint(powers)
 }
 
@@ -678,11 +719,25 @@ fn give(
         }
     }
 
-    // GR-3: a give made without knowing of a take-back on the same holder does not undo it.
+    // GR-3, card T2: a give made without knowing of a take-back on the same holder does not undo
+    // it; the one rule of `ends::reaches_whole`, met here in the order where the end came first
+    // (so the end had not seen this give).
     if let Some(taken) = part.take_backs.get(&p.holder) {
+        let this = Grant {
+            id: GrantId::of(&[&d.seed.to_stored()]),
+            holder: p.holder,
+            role: p.role.clone(),
+            powers: p.powers.clone(),
+            reach: p.reach,
+            giver: Giver::Person(by),
+            parent,
+            kind: p.kind,
+            line_maxima: BTreeMap::new(),
+            narrowings: Vec::new(),
+        };
         for (act, gid) in taken {
-            let overlapping = part.grants.get(gid).is_some_and(|e| overlaps(&e.grant, &p.role, &p.powers));
-            if overlapping && !d.history.knows(act) {
+            let Some(ended) = part.grants.get(gid) else { continue };
+            if reaches_whole(&ended.grant, &[*gid].into(), &this, false, d.history.knows(act)) {
                 return Err(refuse(words::CONCURRENT_TAKE_BACK, "this give did not know of a take-back of the same powers"));
             }
         }
@@ -715,6 +770,7 @@ fn give(
                 entry.widenings.push((act, entry.grant.clone()));
             }
             entry.grant = fresh(old);
+            entry.narrowed_by.clear();
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
@@ -776,10 +832,16 @@ fn narrow(
         }
         grant.line_maxima.insert(line, most);
     }
-    if !p.removes.is_empty() {
+    let removes = !p.removes.is_empty();
+    if removes {
         grant.narrowings.push(Narrowing { at: p.at, removes: p.removes });
     }
     let entry = part.grants.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
+    if removes {
+        // Keep one act per narrowing, aligned with `grant.narrowings`.
+        entry.narrowed_by.resize(entry.grant.narrowings.len(), None);
+        entry.narrowed_by.push(d.act_id);
+    }
     entry.grant = grant;
     entry.state = state;
     Ok(())
@@ -813,32 +875,20 @@ fn take_back(
     may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
     let had_owner = !owners(part, people).is_empty();
     let holder = e.grant.holder;
-    let taken = e.grant.clone();
-    end_grant(part, p.grant, d.act_id)?;
-
-    // GR-3: the take-back projects onto concurrent history. Gives under the taken Grant, and gives
-    // of the same powers to the same holder, made without knowing of this take-back, do not count.
-    if let History::Ancestors(known) = d.history {
-        let mut voided: BTreeSet<GrantId> = [p.grant].into();
-        loop {
-            let more: Vec<GrantId> = part
-                .grants
-                .values()
-                .filter(|e| e.state == GrantState::Standing)
-                .filter(|e| e.given_by.is_some_and(|a| !known.contains(&a)))
-                .filter(|e| {
-                    e.grant.parent.is_some_and(|parent| voided.contains(&parent))
-                        || (e.grant.holder == holder && overlaps(&e.grant, &taken.role, &taken.powers))
-                })
-                .map(|e| e.grant.id)
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            for id in more {
-                end_grant(part, id, d.act_id)?;
-                voided.insert(id);
-            }
+    let cause = if holder == Holder::person(by) { EndCause::GivenUp } else { EndCause::TakenBack };
+    // GR-3, card T2: the take-back projects onto concurrent history. Gives under the taken Grant,
+    // and gives of the same powers to the same holder, made without knowing of this take-back, do
+    // not count: the one rule of `ends::reaches_whole`, met here in the order where the gives came
+    // first (so no give had the end among its ancestors).
+    // PORTED FROM crates/oneiron/src/authority/withdrawn_grant.rs (the durable withdrawal marker is `Entry::ended_by` with its cause).
+    let reached = match d.history {
+        History::Ancestors(known) => reached_by(part, p.grant, |y| known.contains(y), |_| false),
+        History::Linear => [p.grant].into(),
+    };
+    for id in reached {
+        let standing = part.grants.get(&id).is_some_and(|e| e.state == GrantState::Standing);
+        if standing {
+            end_grant(part, id, d.act_id, if id == p.grant { cause } else { EndCause::ReachedByEnd })?;
         }
     }
     if let Some(act) = d.act_id {
@@ -851,10 +901,11 @@ fn take_back(
     Ok(())
 }
 
-fn end_grant(part: &mut GrantPart, id: GrantId, by: Option<ActId>) -> Result<(), Refusal> {
+fn end_grant(part: &mut GrantPart, id: GrantId, by: Option<ActId>, cause: EndCause) -> Result<(), Refusal> {
     let e = part.grants.get_mut(&id).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     e.state = GRANT_LIFE.go(e.state, GrantMove::TakeBack, GrantState::Ended)?;
     e.ended_by = e.ended_by.or(by);
+    e.cause = e.cause.or(Some(cause));
     Ok(())
 }
 
@@ -875,6 +926,7 @@ fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
     }
     e.state = GRANT_LIFE.go(e.state, GrantMove::RunOut, GrantState::Ended)?;
     e.ended_by = e.ended_by.or(d.act_id);
+    e.cause = e.cause.or(Some(EndCause::RanOut));
     Ok(())
 }
 

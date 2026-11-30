@@ -570,3 +570,6 @@ fn the_second_pass_words_and_act_kinds_are_declared_once_under_grant() {
         assert!(words().contains(&w));
     }
 }
+
+#[path = "tests_ends.rs"]
+mod ends;

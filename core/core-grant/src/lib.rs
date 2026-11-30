@@ -27,6 +27,7 @@
 //! [`GrantPart::standing_acts`], [`judge_at`], [`judge_on_machine`] with [`AgentReach`],
 //! [`pass::pass_of_ask`] and the pass moves of an ask, [`fold::PassMakeForAsk`].
 
+pub mod ends;
 pub mod fold;
 pub mod judge;
 pub mod pass;
@@ -43,8 +44,9 @@ pub use fold::{
     ACT_KINDS, GrantPart, Handed, act_kinds, chain_to_owner, fold_act, fold_act_handed, grants_of_holder, lapse_due, pack_give,
     pack_give_draft, person_signing, place_of_act, take_back_drafts, would_leave_no_owner,
 };
+pub use ends::{ActAt, EndCause, Ended, Ends, ProvedEnd, ends_of, stands_for};
 pub use judge::{
-    Allowed, Basis, Under, Verdict, is_owner, judge, judge_all, judge_at, judge_guest, judge_on_machine, judge_own_data, judge_with,
+    Allowed, Basis, Under, Verdict, is_owner, judge, judge_act, judge_all, judge_at, judge_guest, judge_on_machine, judge_own_data, judge_with,
     owners,
 };
 pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
