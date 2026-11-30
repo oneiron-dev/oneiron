@@ -66,6 +66,8 @@ machine-27 | CROSS-NOTION | medium | "keeps everything" in the guard before a re
 machine-28 | TABLE-GAP | light | a machine's device class is fixed at its first act; the old engine's class-only revision of a standing profile is not built.
 machine-29 | CONTRACT-GAP | medium | `MachinePart::home()` still gives only the pick; card T26's "at first the machine that made the vault" is `first_machine()`, read by the removal guard alone.
 machine-30 | TYPE-GAP | light | the seam's act parts carry the signer by key id; Machine's rules need the key, handed in as `Handed::signer_key`.
+machine-31 | CONTRADICTION | medium | `home()` passes over a pick that is out, not one that is held or in conflict: a picked home whose answers later conflict stays the home, against MA-3 ("no role until settled") and the old election; passing over it needs a fallback (machine-29), and card T26 says the home moves only by a hand-over.
+machine-32 | DOCS-DIFFER | light | the old engine recorded a pick of a machine that was not eligible and its election passed over it until it was; here such a pick is refused at the fold and the Owner picks again.
 machine-21 | CONTRADICTION | medium | UNCHANGED: the receiving key rides an act of its own; a paired machine states it after it adopts its pairing.
 join-people-answer | CROSS-NOTION | medium | UNCHANGED: People's one answer is not in this tree; the stand-in stays under its mark.
 join-one-name, join-ends | CROSS-NOTION | heavy | UNCHANGED: the Gate's calls (below).
@@ -105,7 +107,7 @@ join-one-name, join-ends | CROSS-NOTION | heavy | UNCHANGED: the Gate's calls (b
 | MA5 | `merge::tests::answers_made_apart_that_say_otherwise_leave_no_role_until_one_saw_both_whatever_their_revisions`; `tests::ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both`. |
 | MA6 | `tests::a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answer_over_an_owner`; `tests_second_pass::a_machine_paired_with_no_answer_is_answered_later_by_the_owner`; `tests_second_run::a_machine_whose_sign_in_proves_the_owner_cannot_confirm_what_it_said_of_itself`. |
 | MA7 | `tests_one_name_and_ends::a_vault_used_before_its_rooting_keeps_one_machine_name` (a machine is its own only by its key). |
-| MA8 | `tests_second_run::ma8_the_home_is_picked_by_an_owner_among_machines_in_and_answered_and_our_hosts_key_picks_none`; `tests::the_home_pick_needs_a_class_and_the_later_of_two_picks_stands`. The fallback order when no pick stands is not Machine's (card T26: started at tick, judged by Replica). |
+| MA8 | IN PART. Held at the pick: `tests_second_run::ma8_the_home_is_picked_by_an_owner_among_machines_in_and_answered_and_our_hosts_key_picks_none`; `tests::the_home_pick_needs_a_class_and_the_later_of_two_picks_stands`. NOT held after the pick: a picked home whose answers later conflict stays the home (machine-31). The fallback order when no pick stands is not Machine's (card T26: started at tick, judged by Replica). |
 | MA9 | Fell away: what an enrolment displays is the host's, and pairing issues no credential (it gives a Grant). |
 | MA10 | By construction, no test of its own: an answer acknowledges the answers among its act's ancestors (`saw`, read from the frame; exercised by the merge test of MA5). "An unanswered root request" has no counterpart here. |
 | MA11 | Fell away: the core holds no credential to renew; a link's renewal is the host's. |
