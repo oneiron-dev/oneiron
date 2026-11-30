@@ -62,6 +62,7 @@ fn core_declaration() -> Declaration {
         core_decls::setting::KeyDecl::new(CADENCE, every(60_000), every(60_000), core_decls::setting::CompareRule::NotComparable)
             .on_change(hook),
     ];
+    d.keys.extend(core_store::setting_keys());
     d.jobs = vec![core_decls::schedule::JobDecl::new(JOB, core_decls::schedule::When::Setting(CADENCE))];
     d
 }
@@ -366,6 +367,32 @@ fn st_3_a_wrong_marker_token_refuses_the_whole_commit() {
     let mut worker = plan("c14", ReceiptEnd::Applied, Batch::new().put(note("done", "work")));
     worker.clear = vec![current];
     commit_at(&mut g, worker, times(43)).expect("the right token clears");
+    assert!(g.store.markers(&WORK_NOTES).is_empty());
+}
+
+/// The door by which a constraint of the Store takes effect: the risky Setting that refuses a marker cleared with a
+/// token used before is read by the Gate and handed to the Store after the commit that changes it. Switched off,
+/// the clear the Store refused goes through; nothing is relaxed before the Setting says so.
+#[test]
+fn a_constraint_of_the_store_switched_off_by_its_setting_lets_the_write_through_from_the_next_commit_on() {
+    let mut g = gate();
+    let owe = |g: &mut Gate, call: &str, at: u64| commit_at(g, plan(call, ReceiptEnd::Applied, Batch::new().owe(WORK_NOTES, b"k".to_vec())), times(at)).expect("the marker is written");
+    owe(&mut g, "c16", 40);
+    let taken = g.store.markers(&WORK_NOTES).pop().expect("one marker");
+    owe(&mut g, "c17", 41);
+    let clear_with_the_old_token = |g: &mut Gate, call: &str, at: u64| {
+        let mut p = plan(call, ReceiptEnd::Applied, Batch::new());
+        p.clear = vec![taken.clone()];
+        commit_at(g, p, times(at))
+    };
+    assert!(g.writer.handle.relaxed().is_none(), "every constraint is in force by default");
+    assert_eq!(clear_with_the_old_token(&mut g, "c18", 42).expect_err("refused").word, core_rows::store::words::MARKER_NOT_YOURS);
+
+    let key = core_store::KEY_REFUSE_A_TOKEN_USED_TWICE;
+    let off = core_setting::set(&g.store.snapshot(), &g.tables.keys, &key, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(false)).expect("a set");
+    commit_at(&mut g, plan("c19", ReceiptEnd::Applied, off), times(43)).expect("the Setting is changed");
+    assert_eq!(g.writer.handle.relaxed().keys(), vec![key], "the Store holds the one constraint relaxed, for the taint line");
+    clear_with_the_old_token(&mut g, "c20", 44).expect("the clear goes through");
     assert!(g.store.markers(&WORK_NOTES).is_empty());
 }
 

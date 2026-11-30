@@ -580,6 +580,8 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     gate.folded = folded;
     gate.copy = copy;
     gate.machine = machine;
+    // The Store's constraints of a write, as the Settings in force say (its writer opened with every one on).
+    commit::relax_store(gate);
     Ok(())
 }
 

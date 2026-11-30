@@ -32,6 +32,8 @@
 //! - [`read_receipt`], [`receipt_key`], [`every_receipt`]: a receipt as the view gives it, the head joined with
 //!   the lines the view gives ([`ReceiptLine`]); a receipt of an arrival is a row of the local kind
 //!   `gate.receipt_of_arrival` (card T21). A head read straight from its table names no changed row.
+//! - [`relax_store`]`(gate)`: the Store's two constraints of a write, from the Settings in force (`open` calls it;
+//!   the door calls it itself after a commit that changed a row of Setting's).
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
 //!   writes, through the one handle.
 //! - [`Writer::new`], [`Writer::last_proof`] (`pub`): the proof of the last commit (Secret's
@@ -365,6 +367,9 @@ fn land_with_outcomes(
             gate.folded = folded;
             let committed = proof.committed();
             gate.writer.last = Some(proof);
+            if receipt.changed.iter().any(|key| key.table.is_under(&SETTING)) {
+                relax_store(gate);
+            }
             Ok((CommitDone { committed, receipt }, outcomes))
         }
         Err(refusal) if refusal.word == core_rows::store::words::STALE => {
@@ -376,6 +381,30 @@ fn land_with_outcomes(
         }
         Err(refusal) => Err(refusal),
     }
+}
+
+/// Setting's tables: a commit that changes a row of one may have changed a constraint of the Store.
+const SETTING: Name = Name::new("setting");
+
+/// Hands the Store the Gate's word on its two constraints of a write, the risky Settings
+/// `core_store::KEY_REFUSE_A_STALE_CHANGE` and `core_store::KEY_REFUSE_A_TOKEN_USED_TWICE`, as they are in force at
+/// the vault in the store as it stands: at `open`, and after every commit that changed a row of Setting's. A key
+/// the tables do not declare and a value that cannot be read leave the constraint in force. Whether a second open
+/// is refused is the policy of the open itself and is not read here.
+// TRIAL[gate-store-second-open]: the third constraint is read before the Store is open, when no Setting can be read; `open` asks the strict open until a read-only start exists.
+pub(crate) fn relax_store(gate: &mut Gate) {
+    let view = gate.store.snapshot();
+    let keys = &gate.tables.keys;
+    let off = |key: &Name| {
+        let in_force = keys.get(key).map(|_| core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault()));
+        matches!(in_force, Some(Ok(f)) if f.value == core_decls::setting::Value::Bool(false))
+    };
+    let relaxed = core_store::Relaxed {
+        second_reader: false,
+        stale_change: off(&core_store::KEY_REFUSE_A_STALE_CHANGE),
+        token_used_twice: off(&core_store::KEY_REFUSE_A_TOKEN_USED_TWICE),
+    };
+    gate.writer.handle.relax(relaxed);
 }
 
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A
