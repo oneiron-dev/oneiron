@@ -54,6 +54,13 @@ pub trait FoldRule {
     fn kinds(&self) -> &[Name];
     /// Folds one act into the part. A refusal leaves the part as it was.
     fn fold_act(&self, part: &mut Self::Part, act: &ActParts, handed: &Self::Handed<'_>) -> Result<(), Refusal>;
+    /// Card T2: the standing an act of `kind` ends (a key, a membership, a machine, a Grant), or `None` when all it
+    /// does is not to take standing away. The Gate proves an end on its own branch and judges every other act
+    /// against the proved ends.
+    fn ends(&self, kind: &Name) -> Option<Name> {
+        let _ = kind;
+        None
+    }
 }
 
 #[cfg(test)]
@@ -82,6 +89,34 @@ mod tests {
             *part += u64::from(by);
             Ok(())
         }
+    }
+
+    const KIND_RESET: Name = Name::new("counter.reset");
+    const STANDING_COUNTED: Name = Name::new("counter.counted");
+    static RESET_KINDS: [Name; 1] = [KIND_RESET];
+
+    /// A rule with one kind that ends a standing.
+    struct Resetter;
+    impl FoldRule for Resetter {
+        type Part = u64;
+        type Handed<'a> = ();
+        fn kinds(&self) -> &[Name] {
+            &RESET_KINDS
+        }
+        fn fold_act(&self, part: &mut u64, _: &ActParts, _: &()) -> Result<(), Refusal> {
+            *part = 0;
+            Ok(())
+        }
+        fn ends(&self, kind: &Name) -> Option<Name> {
+            (*kind == KIND_RESET).then_some(STANDING_COUNTED)
+        }
+    }
+
+    #[test]
+    fn t2_a_kind_of_act_says_which_standing_it_ends() {
+        assert_eq!(Counter.ends(&KIND_COUNT), None, "a rule that names no end ends nothing");
+        assert_eq!(Resetter.ends(&KIND_RESET), Some(STANDING_COUNTED));
+        assert_eq!(Resetter.ends(&KIND_COUNT), None, "a kind the rule does not end");
     }
 
     fn act(n: u8, payload: &[u8], parents: &[Id]) -> ActParts {
