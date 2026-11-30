@@ -504,20 +504,25 @@ fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
 
 /// The files of a store that refuse their n-th write, as a proof hands them in (wave 0's boundary):
 /// a refused append writes half its bytes first (a torn write).
-struct RefusingFiles {
+pub(crate) struct RefusingFiles {
     inner: FolderFiles,
     writes: std::sync::atomic::AtomicU64,
     refuse_at: std::sync::atomic::AtomicU64,
 }
 
 impl RefusingFiles {
-    fn new(folder: &Path) -> RefusingFiles {
+    pub(crate) fn new(folder: &Path) -> RefusingFiles {
         RefusingFiles { inner: FolderFiles::new(folder), writes: 0.into(), refuse_at: u64::MAX.into() }
     }
     /// Refuses the `n`-th write from now.
-    fn refuse_in(&self, n: u64) {
+    pub(crate) fn refuse_in(&self, n: u64) {
         use std::sync::atomic::Ordering::SeqCst;
         self.refuse_at.store(self.writes.load(SeqCst) + n, SeqCst);
+    }
+    /// True once the write to refuse was reached.
+    pub(crate) fn refused(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.writes.load(SeqCst) >= self.refuse_at.load(SeqCst)
     }
     fn write(&self) -> std::io::Result<()> {
         use std::sync::atomic::Ordering::SeqCst;
@@ -603,7 +608,13 @@ fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whol
             } else {
                 w.compact().map(|_| ())
             };
-            let Err(refused) = got else { break };
+            // The loop ends only when the call made fewer than `n` writes: every write it makes
+            // is refused once, and each refusal must fail the call (none is swallowed).
+            if !files.refused() {
+                got.unwrap_or_else(|e| panic!("{kind} with no write refused: {e:?}"));
+                break;
+            }
+            let refused = got.expect_err("a refused write fails the call");
             assert_eq!(refused.word, words::IO, "{kind} at write {n}");
             assert_eq!(w.apply(Change::from_batch(put("c", "1"), &stamp())).unwrap_err().word, words::STOPPED);
             drop((store, w));
@@ -651,8 +662,15 @@ fn a_kind_declaration_in_the_journal_reads_back_after_the_declaration_gains_a_fi
         Kinds { seq: u64, table: Vec<KindDeclLater> },
         Prune { through: u64 },
     }
-    let written = crate::state::Record::Kinds { seq: 3, table: vec![KindDecl::new(K, T, Shape::Table)] };
-    let stored = core_rows::form::encode(&written).unwrap();
-    let RecordLater::Kinds { seq, table } = core_rows::form::decode::<RecordLater>(&stored).unwrap() else { panic!("a table") };
-    assert_eq!((seq, table.len(), table[0].name.clone(), table[0].protected), (3, 1, K, false));
+    // The record as the journal engine wrote it: a real `set_kinds`, read back from the journal's file.
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    commit(&mut w, put("a", "1"));
+    w.set_kinds(&table_of(vec![KindDecl::new(K, T, Shape::Table)])).unwrap();
+    drop((store, w));
+    let records = crate::journal::plain_records(&FolderFiles::new(dir.path()), &fk).unwrap();
+    let stored = records.last().expect("the journal holds the table's record");
+    let RecordLater::Kinds { seq, table } = core_rows::form::decode::<RecordLater>(stored).unwrap() else { panic!("a table") };
+    assert_eq!((seq, table.len(), table[0].name.clone(), table[0].protected), (1, 1, K, false));
 }

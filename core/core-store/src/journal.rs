@@ -173,6 +173,13 @@ fn write_first_head(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, u
     Ok((LogHead::first(), frame.len(), Vec::new(), frame.len() as u64))
 }
 
+/// The plain records of a closed journal, in order: a test reads a record's stored form from the
+/// bytes the engine wrote.
+#[cfg(test)]
+pub(crate) fn plain_records(files: &dyn StoreFiles, key: &FileKey) -> Result<Vec<Vec<u8>>, Refusal> {
+    read_journal(files, key).map(|(_, _, records, _)| records)
+}
+
 /// Reads the head and every record back; writes the head of a new journal; cuts a torn tail
 /// away. Gives the head, where it ends, the plain records and the length the journal keeps.
 fn read_journal(files: &dyn StoreFiles, key: &FileKey) -> Result<(LogHead, usize, Vec<Vec<u8>>, u64), Refusal> {
@@ -293,9 +300,10 @@ impl Engine for JournalEngine {
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         self.seam.reached(CompactionStep::LogInPlace)?;
         if old.generation > 0 {
-            // An image left here is removed by the next open.
-            let _ = self.files.remove(&image_file(old.generation));
-            let _ = self.files.flush_folder("");
+            // A removal that fails stops the store like any failed step (the old image may still
+            // hold a row the moment no longer has); the next open removes an image no head names.
+            self.wrote("remove the old image", self.files.remove(&image_file(old.generation)))?;
+            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         }
         self.seam.reached(CompactionStep::OldImageRemoved)
     }
@@ -306,7 +314,9 @@ impl Engine for JournalEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        self.blobs.stage(hash, plain)
+        // A write of large bytes that failed may be on the disk in part, or there and not durable:
+        // the store stops, and the next open sweeps what no row uses.
+        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {

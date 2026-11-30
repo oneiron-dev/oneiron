@@ -382,8 +382,7 @@ impl Store {
                 out.push(Carrier::Image { generation: facts.image_generation });
             }
         }
-        // LMDB counts its two meta pages beside the free ones: a file with no more than those holds no free page.
-        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 2 * LMDB_META_PAGE_BYTES) {
+        if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 0) {
             out.push(Carrier::FreePages { bytes });
         }
         let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
@@ -396,9 +395,6 @@ impl Store {
         Ok(out)
     }
 }
-
-/// The size of one of LMDB's two meta pages (its page size on the machines this runs on).
-const LMDB_META_PAGE_BYTES: u64 = 4096;
 
 impl WriteHandle {
     /// Applies a change whole, or not at all (ST-2). Refused with [`words::STALE`] when an
@@ -421,6 +417,7 @@ impl WriteHandle {
     /// The time the writer is held is from the read of the newest moment here to the publication
     /// in `commit` (ST29); the meter of the hold hangs on this function.
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
+        let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
         self.apply(change)
     }
@@ -429,11 +426,15 @@ impl WriteHandle {
     /// [`WriteHandle::apply_proved`] (cards T20 and T27): a move of custody prepares before this
     /// call and finishes after it, against the proof, with the writer free.
     pub fn apply_judged_proved(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<ProofOfCommit, Refusal> {
+        let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
         self.apply_proved(change)
     }
 
+    /// The judged door is one call from here: its caller holds the call's guard, so a judgement
+    /// that refuses ends the call for the store's files too, and a stopped store judges nothing.
     fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
+        self.inner.engine.seam().alive()?;
         let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
         judge(&newest)
     }

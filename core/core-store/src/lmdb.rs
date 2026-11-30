@@ -329,7 +329,8 @@ impl Engine for LmdbEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        self.blobs.stage(hash, plain)
+        // As in the journal: a failed write of large bytes stops the store.
+        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {
@@ -357,13 +358,17 @@ impl Engine for LmdbEngine {
     }
 
     fn facts(&self) -> EngineFacts {
-        // The file's length less the pages LMDB's trees use: its free pages (and the two meta
-        // pages), which keep the sealed records and images they held until they are reused.
+        // The file's length less the pages LMDB's trees use and less its two meta pages: its free
+        // pages, which keep the sealed records and images they held until they are reused. Counted
+        // here once, so the list of carriers and the scrub decide on the same number.
         let file = hold(&self.file);
-        let free = match file.as_ref().map(|f| (f.env.real_disk_size(), f.env.non_free_pages_size())) {
-            Some((Ok(file), Ok(used))) => file.saturating_sub(used),
-            _ => 0,
-        };
+        let free = file.as_ref().and_then(|f| {
+            let length = f.env.real_disk_size().ok()?;
+            let used = f.env.non_free_pages_size().ok()?;
+            let page = u64::from(f.records.stat(&f.env.read_txn().ok()?).ok()?.page_size);
+            Some(length.saturating_sub(used).saturating_sub(2 * page))
+        });
+        let free = free.unwrap_or(0);
         EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, free_page_bytes: Some(free) }
     }
 }
