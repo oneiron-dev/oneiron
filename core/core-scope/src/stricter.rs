@@ -62,7 +62,7 @@ impl Meet for Place {
 }
 
 impl Meet for Window {
-    /// The moments in both. `None` when no moment is in both.
+    /// The moments in both. `None` when no moment is in both; no moment is before the first one.
     fn meet(&self, other: &Window) -> Option<Window> {
         let from = match (self.from, other.from) {
             (None, x) | (x, None) => x,
@@ -74,6 +74,7 @@ impl Meet for Window {
         };
         match (from, until) {
             (Some(f), Some(u)) if f >= u => None,
+            (_, Some(crate::Moment(0))) => None,
             _ => Some(Window { from, until }),
         }
     }

@@ -10,7 +10,7 @@
 
 use crate::log::{Change, ChangeLog, ChangeWhat, History, MemberFold};
 use crate::roles::{Power, RoomRoles};
-use crate::{Actor, ActorKind, Member, Place, Roster, Sight, level, words};
+use crate::{Actor, ActorKind, Member, Place, Roster, Sight, VaultStanding, level, words};
 use crate::{Moment, decode, encode};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row};
@@ -47,6 +47,11 @@ pub static ROOM_LIFE: Life<RoomState, RoomMove> = Life {
         Row { from: RoomState::Out, by: RoomMove::Add, to: RoomState::In, keeps: &["SP-2", "SP-4"] },
     ],
 };
+
+/// The Setting that lets an agent join a room by itself (design chapter 8, the roster's table: "By
+/// default an agent joins only by a mention or a task; a Setting lets it join by itself"). The
+/// Gate declares it in Setting's catalogue and hands its value in; Scope reads no Setting.
+pub const SETTING_AGENT_JOINS_BY_ITSELF: Name = Name::new("scope.room.agent_joins_by_itself");
 
 /// An erased person is added to no roster again.
 pub(crate) fn refuse_erased(log: &ChangeLog, who: &Id) -> Result<(), Refusal> {
@@ -123,7 +128,12 @@ impl RoomRoster {
         self.fold().get(who).filter(|f| f.is_in).and_then(|f| f.role.clone())
     }
 
-    fn require_power(&self, fold: &BTreeMap<Id, MemberFold>, actor: &Actor, power: Power) -> Result<(), Refusal> {
+    /// The vault's Owner is the implicit owner of every room: in it or not, an Owner of the vault
+    /// holds every power there. Anyone else moves by the role they hold in the room.
+    fn require_power(&self, fold: &BTreeMap<Id, MemberFold>, actor: &Actor, standing: VaultStanding, power: Power) -> Result<(), Refusal> {
+        if standing == VaultStanding::Owner {
+            return Ok(());
+        }
         let Some(f) = fold.get(&actor.who).filter(|f| f.is_in) else {
             return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {}", actor.who, self.room)));
         };
@@ -140,27 +150,59 @@ impl RoomRoster {
     /// given to it there; it never joins on its own (ARCH-0006a `#rooms-threads`, item 6). Naming a
     /// role other than the one given on add needs the power to set roles.
     pub fn add(&self, actor: &Actor, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.add_by(actor, VaultStanding::Other, who, history, role, at)
+    }
+
+    /// [`Self::add`] by a mover whose standing in the vault the Gate proved.
+    pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         if actor.who == who && actor.kind == ActorKind::Agent {
-            return Err(Refusal::new(words::AGENT_NEVER_JOINS_ALONE, format!("the agent {who} may not add itself to the room {}", self.room)));
+            return Err(self.joins_only_when_added(&who));
         }
         let fold = self.fold();
-        self.require_power(&fold, actor, Power::Add)?;
+        self.require_power(&fold, actor, standing, Power::Add)?;
         refuse_erased(&self.log, &who)?;
         let role = role.unwrap_or_else(|| self.roles.on_add().clone());
         if self.roles.get(&role).is_none() {
             return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
         }
         if &role != self.roles.on_add() {
-            self.require_power(&fold, actor, Power::SetRole)?;
+            self.require_power(&fold, actor, standing, Power::SetRole)?;
         }
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)?;
         Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: Some(role) }))
     }
 
+    fn joins_only_when_added(&self, agent: &Id) -> Refusal {
+        Refusal::new(
+            words::AGENT_NEVER_JOINS_ALONE,
+            format!("the agent {agent} joins the room {} only by a mention or a task; the Setting {SETTING_AGENT_JOINS_BY_ITSELF} lets an agent join by itself", self.room),
+        )
+    }
+
+    /// An agent joins by itself: only while [`SETTING_AGENT_JOINS_BY_ITSELF`] is on (`setting_is_on`
+    /// is its value, handed in). It needs no role to do so, joins from now and gets the role given
+    /// on add; the rest of an add holds (an erased person stays out, the table decides the move).
+    pub fn join_by_itself(&self, agent: &Actor, setting_is_on: bool, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        if agent.kind != ActorKind::Agent {
+            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {}; a person is in a room when someone there adds them", agent.who, self.room)));
+        }
+        if !setting_is_on {
+            return Err(self.joins_only_when_added(&agent.who));
+        }
+        refuse_erased(&self.log, &agent.who)?;
+        ROOM_LIFE.go(self.state_of(&agent.who), RoomMove::Add, RoomState::In)?;
+        Ok(self.with(at, agent.who, ChangeWhat::Add { who: agent.who, history: History::FromNow, role: Some(self.roles.on_add().clone()) }))
+    }
+
     /// Sets the role of a member, by a member whose role allows it.
     pub fn set_role(&self, actor: &Actor, who: Id, role: Name, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.set_role_by(actor, VaultStanding::Other, who, role, at)
+    }
+
+    /// [`Self::set_role`] by a mover whose standing in the vault the Gate proved.
+    pub fn set_role_by(&self, actor: &Actor, standing: VaultStanding, who: Id, role: Name, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         let fold = self.fold();
-        self.require_power(&fold, actor, Power::SetRole)?;
+        self.require_power(&fold, actor, standing, Power::SetRole)?;
         if self.roles.get(&role).is_none() {
             return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
         }
@@ -177,8 +219,13 @@ impl RoomRoster {
     /// Removes a member, by a member whose role allows it. From `at` on the removed member is
     /// shown nothing written there (SP-3).
     pub fn remove(&self, actor: &Actor, who: Id, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.remove_by(actor, VaultStanding::Other, who, at)
+    }
+
+    /// [`Self::remove`] by a mover whose standing in the vault the Gate proved.
+    pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         let fold = self.fold();
-        self.require_power(&fold, actor, Power::Remove)?;
+        self.require_power(&fold, actor, standing, Power::Remove)?;
         ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)?;
         Ok(self.with(at, actor.who, ChangeWhat::Remove { who }))
     }
@@ -189,6 +236,30 @@ impl RoomRoster {
     // TRIAL[scope-11]: step 3's table 1.1 has no row for a person erased from the vault; written as a line of the log that passes no row of the table and that no later move undoes.
     pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<RoomRoster> {
         self.with(at, by, ChangeWhat::Erase { who })
+    }
+
+    /// Takes a line another machine wrote, judged again as that machine judged it: the move is
+    /// made anew on the roster as the line knew it, by the mover as the Gate proved them, and must
+    /// give the very line that came. An erasure is People's judgement: it is taken for the person
+    /// the Gate hands in as erased, and for nobody else.
+    pub fn take_line(&self, line: &Change, mover: &crate::acts::Mover) -> Result<RoomRoster, Refusal> {
+        let mut log = self.log.clone();
+        log.take(line.clone())?;
+        let known = RoomRoster { log: self.log.as_known_by(line.knew()), ..self.clone() };
+        let actor = Actor { who: mover.who, kind: mover.kind };
+        let again = match line.what() {
+            ChangeWhat::Add { who, .. } if *who == mover.who && mover.kind == ActorKind::Agent => known.join_by_itself(&actor, mover.agent_joins_by_itself, line.at())?,
+            ChangeWhat::Add { who, history, role } => known.add_by(&actor, mover.standing, *who, *history, role.clone(), line.at())?,
+            ChangeWhat::SetRole { who, role } => known.set_role_by(&actor, mover.standing, *who, role.clone(), line.at())?,
+            ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
+            ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,
+            ChangeWhat::Erase { who } => {
+                crate::acts::erasure_proved(mover, who)?;
+                known.erase(*who, mover.who, line.at())
+            }
+        };
+        crate::acts::same_line(&again.line, line)?;
+        Ok(RoomRoster { log, ..self.clone() })
     }
 
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<RoomRoster> {
@@ -304,6 +375,52 @@ mod tests {
         assert!(names.contains(&id("ann")) && names.contains(&id("bob")) && !names.contains(&id("cat")));
         assert_eq!(RoomRoster::from_bytes(&r.to_bytes()).unwrap(), r);
         assert_eq!(RoomRoster::from_bytes(b"not a roster").unwrap_err().word, words::ROW_UNREADABLE);
+    }
+
+    /// "The vault's Owner is the implicit owner of every room": from outside the room the Owner
+    /// adds, gives a role and removes; an Admin of the vault, and anyone else, moves by their role
+    /// in the room only.
+    #[test]
+    fn the_owner_of_the_vault_holds_every_power_in_a_room_they_are_not_in() {
+        use VaultStanding::{Admin, Other, Owner};
+        let r = room();
+        let outside = human("the owner of the vault");
+        assert_eq!(r.state_of(&outside.who), RoomState::NotIn);
+        for standing in [Admin, Other] {
+            assert_eq!(r.add_by(&outside, standing, id("guest"), History::Full, None, Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
+            assert_eq!(r.remove_by(&outside, standing, id("ann"), Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
+        }
+        let r = r.add_by(&outside, Owner, id("guest"), History::Full, Some(ADMIN), Moment(2)).unwrap().roster;
+        let r = r.set_role_by(&outside, Owner, id("guest"), MEMBER, Moment(3)).unwrap().roster;
+        assert_eq!(r.role_of(&id("guest")), Some(MEMBER));
+        // A member's own standing as an Owner of the vault lifts the limit of their role in the room.
+        assert_eq!(r.remove_by(&human("guest"), Other, id("ann"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        let r = r.remove_by(&outside, Owner, id("ann"), Moment(4)).unwrap().roster;
+        assert_eq!((r.state_of(&id("ann")), r.state_of(&outside.who)), (RoomState::Out, RoomState::NotIn), "the Owner moved the room and is still not in it");
+        // The table still holds: nobody removes someone who is not in.
+        assert_eq!(r.remove_by(&outside, Owner, id("ann"), Moment(5)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        // And an agent that is no person's Owner standing still never joins on its own.
+        assert_eq!(r.add_by(&agent("helper"), Other, id("helper"), History::FromNow, None, Moment(6)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
+    }
+
+    /// Design chapter 8, the roster's table: "By default an agent joins only by a mention or a
+    /// task; a Setting lets it join by itself." The refusal names that Setting.
+    #[test]
+    fn an_agent_joins_by_itself_only_while_the_setting_lets_it() {
+        let r = room();
+        for refused in [r.join_by_itself(&agent("helper"), false, Moment(2)), r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2))] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.word, words::AGENT_NEVER_JOINS_ALONE);
+            assert!(refused.why.contains(SETTING_AGENT_JOINS_BY_ITSELF.as_str()), "the refusal names the Setting that lets it through");
+        }
+        let joined = r.join_by_itself(&agent("helper"), true, Moment(3)).unwrap().roster;
+        assert_eq!((joined.state_of(&id("helper")), joined.role_of(&id("helper"))), (RoomState::In, Some(MEMBER)));
+        assert_eq!(joined.sights_of(&id("helper"))[0].window, Window { from: Some(Moment(3)), until: None }, "from now, never the history");
+        // The Setting is about agents: a person is in a room when someone there adds them.
+        assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
+        // An erased agent stays out, and joining twice is no move of the table.
+        assert_eq!(r.erase(id("helper"), id("ann"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
     }
 
     #[test]

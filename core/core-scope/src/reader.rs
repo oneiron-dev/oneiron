@@ -16,17 +16,12 @@ use crate::stricter::{Meet, SightRules};
 use crate::{Moment, Place, ScopeValue, ScopeValueRules, Sight, Window, level};
 use core_base::fingerprint::Id;
 
-/// The band of a sealed row: above every band a Grant, a seat, a room or a given scope can clear.
-/// "A sealed row is sealed from everyone else, and the Owner opens it": only [`Proved::Owner`]
-/// gives a sight that reaches it.
-// TRIAL[seam-sealed-band]: a band is a row's value and belongs beside `core_rows::scope::level::RESTRICTED`; asked of the lead, kept here until the seam has it.
-pub const SEALED: u8 = u8::MAX;
-
 /// What the Gate proved of one reader.
 #[derive(Clone, Copy, Debug)]
 pub enum Proved<'a> {
     /// An Owner of the vault, and the worlds the answer's rows sit in. An Owner adds no term: every
-    /// place of those worlds, every moment, every band, the sealed one included.
+    /// place of those worlds, every moment, every band, the sealed one ([`level::SEALED`]) included:
+    /// "a sealed row is sealed from everyone else, and the Owner opens it".
     Owner { worlds: &'a [Id] },
     /// Anyone else (a member, an agent, a machine, a pack, a contact): one sight per proved fact:
     /// a Grant in force that gives the read power, a seat in a project, a window of a room or a
@@ -42,7 +37,7 @@ pub enum Proved<'a> {
 /// sight of no moment or inside another is left out, the rest are sorted.
 pub fn reader_scope(reader: Id, at: Moment, proved: Proved<'_>) -> ScopeValue {
     let sights = match proved {
-        Proved::Owner { worlds } => worlds.iter().map(|w| Sight { place: Place::whole_world(*w), window: Window::ALWAYS, floor: SEALED }).collect(),
+        Proved::Owner { worlds } => worlds.iter().map(|w| Sight { place: Place::whole_world(*w), window: Window::ALWAYS, floor: level::SEALED }).collect(),
         Proved::Sights(sights) => sights.iter().map(|s| Sight { floor: s.floor.min(level::RESTRICTED), ..*s }).collect(),
     };
     ScopeValue { reader, at, sights: canonical(sights) }
@@ -99,14 +94,24 @@ fn canonical(mut sights: Vec<Sight>) -> Vec<Sight> {
     sights
 }
 
-/// One row a read would give: the row, every source its words came from (Memory hands them in
-/// flat, nested ones included; a link to a location is no source), and what would be given. A row
-/// whose sources cannot all be proved is handed in at the band [`SEALED`]: no proof is no
-/// authority to show it (SC26). `body` may be a key: then a body is loaded only for a [`Readable`].
+/// The sources of one row's words, as the notion that owns the row proved them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sources {
+    /// Every source, nested ones included, flat (a link to a location is no source). Empty for a
+    /// row that was written and not made from others.
+    Proved(Vec<Shown>),
+    /// Some source is unknown, unreadable, or its lookup failed. This is a value of its own and no
+    /// band: no proof is no authority to show the row to anyone, the Owner included (SC26). A
+    /// sealed row is another thing: its sources are proved and its band is [`level::SEALED`].
+    Unproved,
+}
+
+/// One row a read would give: the row, the sources of its words, and what would be given. `body`
+/// may be a key: then a body is loaded only for a [`Readable`] (SC30).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked<T> {
     pub row: Shown,
-    pub sources: Vec<Shown>,
+    pub sources: Sources,
     pub body: T,
 }
 
@@ -124,14 +129,20 @@ impl<T> Readable<T> {
 }
 
 /// The reader rule: of `asked`, the rows `reader` may read, in the order asked. A row is given
-/// when the reader's scope admits it and every one of its sources; else it is absent, exactly as
-/// a row that never existed. A scope of no sight asks for no row at all (SC20).
+/// when its sources are proved and the reader's scope admits it and every one of them; else it is
+/// absent, exactly as a row that never existed. Unproved sources are refused before any band or
+/// place is compared, so no scope, the Owner's included, reaches such a row. A scope of no sight
+/// asks for no row at all (SC20).
 pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>) -> Vec<Readable<T>> {
     if reader.sights.is_empty() {
         return Vec::new();
     }
     let admits = |s: &Shown| reader.admits(&s.place, s.written, s.level);
-    asked.into_iter().filter(|a| admits(&a.row) && a.sources.iter().all(admits)).map(|a| Readable(a.body)).collect()
+    let may_read = |a: &Asked<T>| match &a.sources {
+        Sources::Unproved => false,
+        Sources::Proved(sources) => admits(&a.row) && sources.iter().all(admits),
+    };
+    asked.into_iter().filter(may_read).map(|a| Readable(a.body)).collect()
 }
 
 #[cfg(test)]
@@ -151,24 +162,33 @@ mod tests {
         #[test]
         fn ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets(
             sights in vec(sight(), 0..4),
+            seen in shown(),
             first in vec(asked(), 0..8),
             woven in vec((asked(), 0..9usize), 0..8),
         ) {
+            // One sight more that holds `seen`, so the reader may read at least that row: an answer
+            // that gave nothing at all would fail here.
+            let mut sights = sights;
+            sights.push(Sight { place: seen.place, window: Window::ALWAYS, floor: seen.level.min(level::RESTRICTED) });
+            let mut first = first;
+            first.insert(first.len() / 2, (Shown { level: seen.level.min(level::RESTRICTED), ..seen }, vec![]));
             let reader = value("reader", &sights);
             let may_read = |(row, sources): &(Shown, Vec<Shown>)| std::iter::once(row).chain(sources).all(|s| reader.admits(&s.place, s.written, s.level));
             let numbered = |rows: Vec<(Shown, Vec<Shown>)>, from: usize| -> Vec<Asked<usize>> {
-                rows.into_iter().enumerate().map(|(n, (row, sources))| Asked { row, sources, body: from + n }).collect()
+                rows.into_iter().enumerate().map(|(n, (row, sources))| Asked { row, sources: Sources::Proved(sources), body: from + n }).collect()
             };
-            let hidden_in_first: Vec<usize> = first.iter().enumerate().filter(|(_, a)| !may_read(a)).map(|(n, _)| n).collect();
+            // What the reader must get: the rows of the first vault it may read, in their order.
+            let expected: Vec<usize> = first.iter().enumerate().filter(|(_, a)| may_read(a)).map(|(n, _)| n).collect();
             let first = numbered(first, 0);
             let mut second = first.clone();
             for (n, (hidden, at)) in woven.into_iter().filter(|(a, _)| !may_read(a)).enumerate() {
                 let hidden = numbered(vec![hidden], 1000 + n).remove(0);
                 second.insert(at.min(second.len()), hidden);
             }
-            let given = readable(&reader, first);
-            prop_assert!(given.iter().all(|r| !hidden_in_first.contains(r.get())), "a row the reader may not read reached it");
-            prop_assert_eq!(given, readable(&reader, second), "rows the reader may not read changed what it got");
+            let given: Vec<usize> = readable(&reader, first).into_iter().map(Readable::into_body).collect();
+            prop_assert_eq!(&given, &expected, "the reader got a row it may not read, or lost one it may");
+            let from_second: Vec<usize> = readable(&reader, second).into_iter().map(Readable::into_body).collect();
+            prop_assert_eq!(given, from_second, "rows the reader may not read changed what it got");
         }
 
         /// SC6 and SC7: an answer that reaches several readers shows what every one of them may
@@ -183,7 +203,7 @@ mod tests {
             prop_assert_eq!(admits(&met), admits(&caller) && admits(&machine) && admits(&audience));
             prop_assert_eq!(met.reader, caller.reader);
             let raw = ScopeValue { reader: caller.reader, at: caller.at, sights: a.clone() };
-            prop_assert_eq!(admits(&caller), row.level != SEALED && admits(&raw), "the value admits what the proved sights admit, below the sealed band");
+            prop_assert_eq!(admits(&caller), row.level != level::SEALED && admits(&raw), "the value admits what the proved sights admit, below the sealed band");
             // SC8: a resumed read stays inside the saved lane and inside what the reader may read now.
             let later = value("caller", &c);
             prop_assert_eq!(admits(&resumed(&caller, &later)), admits(&caller) && admits(&later));
@@ -199,11 +219,14 @@ mod tests {
     proptest! {
         /// SP-1, SC1 and SC6: the scope of a room's audience, and what the audience rule lets be
         /// shown there, are one rule: a member without a value or with a narrower one narrows both,
-        /// and one who left counts in neither.
+        /// one who left counts in neither, and nobody the act names (a contact, someone present who
+        /// is not on the roster) is dropped from the check. What must come out is worked out here
+        /// from that sentence, apart from the selector the two functions share.
         #[test]
         fn sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown(
             caller in vec(sight(), 0..4),
             members in vec((vec(sight(), 0..3), any::<bool>(), any::<bool>()), 0..4),
+            named in vec((vec(sight(), 0..3), any::<bool>()), 0..3),
             row in shown(),
         ) {
             use crate::audience::{audience_scope, judge_audience};
@@ -214,10 +237,16 @@ mod tests {
                 of: id("room"),
                 members: members.iter().enumerate().map(|(n, (_, _, is_in))| crate::Member { who: id(&format!("member{n}")), window: if *is_in { Window::ALWAYS } else { left }, role: None }).collect(),
             };
-            let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights)).collect();
-            let may_be_shown = judge_audience(&[row], &roster, &[], &values, at).is_ok();
-            let scope = audience_scope(&caller, &roster, &[], &values, at);
-            prop_assert_eq!(scope.admits(&row.place, row.written, row.level), caller.admits(&row.place, row.written, row.level) && may_be_shown);
+            let named_ids: Vec<Id> = (0..named.len()).map(|n| id(&format!("named{n}"))).collect();
+            let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights))
+                .chain(named.iter().enumerate().filter(|(_, (_, has_value))| *has_value).map(|(n, (sights, _))| value(&format!("named{n}"), sights)))
+                .collect();
+            let admits = |v: &ScopeValue| v.admits(&row.place, row.written, row.level);
+            let every_reader_admits = members.iter().enumerate().filter(|(_, (_, _, is_in))| *is_in).all(|(n, (sights, has_value, _))| *has_value && admits(&value(&format!("member{n}"), sights)))
+                && named.iter().enumerate().all(|(n, (sights, has_value))| *has_value && admits(&value(&format!("named{n}"), sights)));
+            prop_assert_eq!(judge_audience(&[row], &roster, &named_ids, &values, at).is_ok(), every_reader_admits);
+            let scope = audience_scope(&caller, &roster, &named_ids, &values, at);
+            prop_assert_eq!(admits(&scope), admits(&caller) && every_reader_admits);
         }
     }
 
@@ -227,8 +256,8 @@ mod tests {
     fn a_sealed_row_is_sealed_from_everyone_else_and_the_owner_opens_it() {
         let world = id("w1");
         let whole = Place::whole_world(world);
-        let row = |name: &'static str, level: u8, sources: Vec<Shown>| Asked { row: Shown { row: id(name), place: whole, written: Moment(5), level }, sources, body: name };
-        let sealed = row("sealed", SEALED, vec![]);
+        let row = |name: &'static str, level: u8, sources: Vec<Shown>| Asked { row: Shown { row: id(name), place: whole, written: Moment(5), level }, sources: Sources::Proved(sources), body: name };
+        let sealed = row("sealed", level::SEALED, vec![]);
         let from_sealed = row("made from the sealed row", level::PRIVATE, vec![sealed.row]);
         let restricted = row("restricted", level::RESTRICTED, vec![]);
         let vault = || vec![sealed.clone(), from_sealed.clone(), restricted.clone()];
@@ -238,15 +267,60 @@ mod tests {
         assert_eq!(bodies(&admin, vault()), ["restricted"]);
         assert_eq!(bodies(&admin, vault()), bodies(&admin, vec![restricted.clone()]), "the same as a vault that never held the sealed row");
         for band in [level::PUBLIC, level::PRIVATE, level::SENSITIVE, level::UNSTAMPED, level::RESTRICTED] {
-            assert!(band < SEALED && admin.admits(&whole, Moment(5), band), "band {band} is below the sealed one");
+            assert!(band < level::SEALED && admin.admits(&whole, Moment(5), band), "band {band} is below the sealed one");
         }
         // The Owner opens it, and what was made from it.
         let owner = reader_scope(id("owner"), Moment(9), Proved::Owner { worlds: &[world] });
         assert_eq!(bodies(&owner, vault()), ["sealed", "made from the sealed row", "restricted"]);
         // An answer of the Owner's that also reaches someone else is sealed from that someone.
         assert_eq!(bodies(&met_into_one(&owner, &[admin]), vault()), ["restricted"]);
-        // SC20: a scope of no sight asks for no row.
-        let nobody = ScopeValue::nothing(id("nobody"), Moment(9));
-        assert!(readable(&nobody, std::iter::from_fn(|| -> Option<Asked<()>> { panic!("a row was looked up for a reader that may see nothing") })).is_empty());
+        // SC20: a scope of no sight asks for no row; a sight of no moment (it ends before the first) is no sight.
+        let no_moment = Sight { place: whole, window: Window { from: None, until: Some(Moment(0)) }, floor: level::RESTRICTED };
+        for nobody in [ScopeValue::nothing(id("nobody"), Moment(9)), reader_scope(id("nobody"), Moment(9), Proved::Sights(&[no_moment]))] {
+            assert!(readable(&nobody, std::iter::from_fn(|| -> Option<Asked<()>> { panic!("a row was looked up for a reader that may see nothing") })).is_empty());
+        }
+    }
+
+    /// SC17: a result kept from an earlier read is served again only through the reader rule, under
+    /// what the reader may read now: its own row and every source recorded with it, exactly.
+    #[test]
+    fn sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable() {
+        let whole = Place::whole_world(id("w1"));
+        let room = Place { relationship: crate::Axis::One(id("room")), ..whole };
+        let project = Place { project: crate::Axis::One(id("project")), ..whole };
+        let see = |place| Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED };
+        let at = |name: &'static str, place| Shown { row: id(name), place, written: Moment(5), level: level::PRIVATE };
+        let kept = || vec![
+            Asked { row: at("summary", project), sources: Sources::Proved(vec![at("a line in the room", room)]), body: "summary" },
+            Asked { row: at("note", project), sources: Sources::Proved(vec![]), body: "note" },
+            Asked { row: at("record lost", project), sources: Sources::Unproved, body: "its sources were not recorded" },
+        ];
+        let bodies = |v: &ScopeValue| readable(v, kept()).into_iter().map(Readable::into_body).collect::<Vec<_>>();
+        let then = reader_scope(id("reader"), Moment(9), Proved::Sights(&[see(room), see(project)]));
+        assert_eq!(bodies(&then), ["summary", "note"]);
+        // The reader's sight of the room is gone. The summary sits where they may still read, and
+        // one of its recorded sources does not: it is not served again, and nothing stands in for it.
+        let now = reader_scope(id("reader"), Moment(30), Proved::Sights(&[see(project)]));
+        assert_eq!(bodies(&resumed(&then, &now)), ["note"]);
+        assert_eq!(bodies(&now), ["note"]);
+    }
+
+    /// SC26: a row whose sources could not be proved is a case of its own, refused before any band
+    /// is compared. It is not the sealed band: the Owner opens a sealed row, and nobody is shown a
+    /// row of unproved sources.
+    #[test]
+    fn a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception() {
+        let world = id("w1");
+        let at = |name: &'static str, level: u8| Shown { row: id(name), place: Place::whole_world(world), written: Moment(5), level };
+        let unproved = Asked { row: at("unproved", level::PUBLIC), sources: Sources::Unproved, body: "unproved" };
+        let sealed = Asked { row: at("sealed", level::SEALED), sources: Sources::Proved(vec![]), body: "sealed" };
+        let plain = Asked { row: at("plain", level::PRIVATE), sources: Sources::Proved(vec![at("its source", level::PRIVATE)]), body: "plain" };
+        let vault = || vec![unproved.clone(), sealed.clone(), plain.clone()];
+        let bodies = |v: &ScopeValue| readable(v, vault()).into_iter().map(Readable::into_body).collect::<Vec<_>>();
+        let owner = reader_scope(id("owner"), Moment(9), Proved::Owner { worlds: &[world] });
+        assert!(owner.admits(&unproved.row.place, unproved.row.written, unproved.row.level), "the Owner's scope holds the row's place and band");
+        assert_eq!(bodies(&owner), ["sealed", "plain"], "and the row is still absent: its sources are not proved");
+        let member = reader_scope(id("member"), Moment(9), Proved::Sights(&[Sight { place: Place::whole_world(world), window: Window::ALWAYS, floor: level::RESTRICTED }]));
+        assert_eq!(bodies(&member), ["plain"]);
     }
 }

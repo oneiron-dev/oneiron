@@ -2,7 +2,7 @@
 //! rows at every band, the sealed one included.
 
 use crate::audience::Shown;
-use crate::reader::{Proved, SEALED, reader_scope};
+use crate::reader::{Proved, reader_scope};
 use crate::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
 use core_base::fingerprint::{Id, Purpose};
 use proptest::prelude::*;
@@ -23,7 +23,7 @@ pub fn place() -> impl Strategy<Value = Place> {
     })
 }
 pub fn band() -> impl Strategy<Value = u8> {
-    prop_oneof![0..=level::RESTRICTED, Just(SEALED)]
+    prop_oneof![0..=level::RESTRICTED, Just(level::SEALED)]
 }
 pub fn sight() -> impl Strategy<Value = Sight> {
     (place(), proptest::option::of(0..40u64), proptest::option::of(0..40u64), band())

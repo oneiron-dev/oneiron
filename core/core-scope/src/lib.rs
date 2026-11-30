@@ -12,10 +12,14 @@
 //! [`ParentChain`].
 //!
 //! Built beside it:
+//! - Scope's signed acts and their fold rule, card T1 ([`acts`]);
 //! - the rosters Scope keeps (step 3, 1.1): a room's ([`room`], with its roles as data in
 //!   [`roles`]) and a private thread's ([`thread`]), each the fold of a change log ([`log`]) whose
 //!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
-//! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4);
+//! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
+//!   spelling of the address a contact is found by ([`address`]);
+//! - the relationship key of a row as a set, and its meet ([`relationship`]);
+//! - where a new row is born and what a later write may not do to its stamp ([`placement`]);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
 //! - the stricter of two, once, for Setting and Grant ([`stricter`]);
 //! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
@@ -27,12 +31,16 @@
 //! Scope reads no clock and starts nothing; moments are handed in.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
+pub mod acts;
+pub mod address;
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
 pub mod disclosure;
 pub mod log;
+pub mod placement;
 pub mod reader;
+pub mod relationship;
 pub mod roles;
 pub mod room;
 pub mod route;
@@ -161,7 +169,8 @@ pub mod words {
     pub const ROLE_LACKS_POWER: Name = Name::new("scope.role_lacks_power");
     pub const UNKNOWN_ROLE: Name = Name::new("scope.unknown_role");
     pub const ROLE_DECLARED_TWICE: Name = Name::new("scope.role_declared_twice");
-    /// An agent "never joins on its own" (ARCH-0006a `#rooms-threads`, item 6).
+    /// By default an agent joins only by a mention or a task (ARCH-0006a `#rooms-threads`, item 6);
+    /// the Setting [`crate::room::SETTING_AGENT_JOINS_BY_ITSELF`] lets it join by itself.
     pub const AGENT_NEVER_JOINS_ALONE: Name = Name::new("scope.agent_never_joins_alone");
     pub const NOT_THE_STARTER: Name = Name::new("scope.not_the_starter");
     /// A line of a change log knew a line the log lacks.
@@ -185,6 +194,16 @@ pub mod words {
     pub const FULL_HISTORY_FROM_OUTSIDE: Name = Name::new("scope.full_history_from_outside");
     /// The person named was erased from the vault and is added to no roster again.
     pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
+    /// A line carried by a signed act names a mover the act's signer does not write for.
+    pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
+    /// A line says a person was erased from the vault, and no erasure of them came with the act.
+    pub const ERASURE_UNPROVED: Name = Name::new("scope.erasure_unproved");
+    /// A text handed in as a mail address is none.
+    pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
+    /// Neither the producing act nor the kind's declaration says where a new row sits.
+    pub const PLACEMENT_UNPROVED: Name = Name::new("scope.placement.unproved");
+    /// A later write of a row would move it or lower its band without the act that does so.
+    pub const PLACEMENT_CHANGED_IN_PASSING: Name = Name::new("scope.placement.changed_in_passing");
 }
 
 /// Every word of [`words`].
@@ -212,6 +231,11 @@ pub fn words() -> Vec<Name> {
         NOT_NARROWER,
         FULL_HISTORY_FROM_OUTSIDE,
         PERSON_ERASED,
+        LINE_BY_ANOTHER,
+        ERASURE_UNPROVED,
+        ADDRESS_NOT_MAIL,
+        PLACEMENT_UNPROVED,
+        PLACEMENT_CHANGED_IN_PASSING,
     ]
 }
 
@@ -390,18 +414,44 @@ mod tests {
         let cat = xy.sights_of(&id("cat"));
         assert_eq!(cat.len(), 1);
         assert_eq!(cat[0].window, Window { from: Some(Moment(13)), until: Some(Moment(14)) });
-        // Dan's add met no remove of dan: it stands, though cat, who added dan, lost her add
-        // (TRIAL[scope-9] in `log.rs`).
-        assert_eq!(xy.state_of(&id("dan")), RoomState::In);
+        // Dan's add met no remove of dan, and still counts for nothing: cat, who added dan, did so
+        // without knowing of her own removal (GR-3's second half, carried in `log.rs`).
+        assert_eq!(xy.state_of(&id("dan")), RoomState::NotIn);
         // An add made after the remove, knowing of it, counts.
         let again = xy.add(&human("ann"), id("bob"), History::FromNow, None, Moment(20)).unwrap().roster;
         assert_eq!(again.state_of(&id("bob")), RoomState::In);
         assert_eq!(again.merge(&x).unwrap(), again, "an older copy merged in changes nothing");
         // Roles set at once on two machines: the stricter stands.
-        let r1 = again.set_role(&human("ann"), id("dan"), roles::ADMIN, Moment(21)).unwrap().roster;
-        let r2 = again.set_role(&human("ann"), id("dan"), roles::OWNER, Moment(21)).unwrap().roster;
-        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
-        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
+        let r1 = again.set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(21)).unwrap().roster;
+        let r2 = again.set_role(&human("ann"), id("bob"), roles::OWNER, Moment(21)).unwrap().roster;
+        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
+        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
+    }
+
+    /// GR-3's second half for a roster: what someone did without knowing they had been removed
+    /// counts for nothing once the two machines meet, and neither does what was built on it;
+    /// what they did before the removal, and what others did, stands.
+    #[test]
+    fn sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it() {
+        let base = a_room().set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(3)).unwrap().roster;
+        let base = base.add(&human("bob"), id("early"), History::Full, None, Moment(4)).unwrap().roster;
+        // Machine X: the room's owner removes the admin. Machine Y, not knowing of it: the admin
+        // adds a guest, and the guest adds a friend. Nobody removes either of the two.
+        let x = base.remove(&human("ann"), id("bob"), Moment(10)).unwrap().roster;
+        let x = x.add(&human("ann"), id("by the owner"), History::Full, None, Moment(11)).unwrap().roster;
+        let y = base.add(&human("bob"), id("guest"), History::Full, None, Moment(12)).unwrap().roster;
+        let y = y.add(&human("guest"), id("friend"), History::Full, None, Moment(14)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
+        for (who, state) in [("bob", RoomState::Out), ("guest", RoomState::NotIn), ("friend", RoomState::NotIn), ("early", RoomState::In), ("by the owner", RoomState::In), ("ann", RoomState::In)] {
+            assert_eq!(xy.state_of(&id(who)), state, "{who}");
+        }
+        assert!(xy.sights_of(&id("guest")).is_empty() && xy.sights_of(&id("friend")).is_empty(), "no window was ever given");
+        // On machine Y alone, before the two meet, the moves counted: nothing was known of the removal.
+        assert_eq!((y.state_of(&id("guest")), y.state_of(&id("friend"))), (RoomState::In, RoomState::In));
+        // Someone the vault's Owner adds from outside the room has no add of their own to lean on, and stands.
+        let z = xy.add_by(&human("the owner of the vault"), VaultStanding::Owner, id("friend"), History::FromNow, None, Moment(20)).unwrap().roster;
+        assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
     #[test]

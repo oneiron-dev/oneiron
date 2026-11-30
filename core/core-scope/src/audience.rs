@@ -118,7 +118,8 @@ fn why_not(value: &ScopeValue, row: &Shown) -> Option<Unseeable> {
 
 /// Judges whether `rows` (the rows to show and every source of their words) may be shown at the
 /// destination whose roster is `destination`, at `at`. The readers are the roster's members whose
-/// membership is open at `at`, and the `contacts` the act's input names. `values` holds the scope
+/// membership is open at `at`, and the `contacts` the act's input names (with them anyone present
+/// who is not on the roster: nobody the answer reaches is left out of the check, SC6). `values` holds the scope
 /// value of each reader; a value for anyone who is not a reader is not read, so it can neither
 /// widen nor narrow the answer. A reader without a value is shown nothing.
 pub fn judge_audience(
@@ -265,6 +266,27 @@ mod tests {
         // The same question after the guest is removed: the answer follows the roster, nothing was kept.
         let room = room.remove(&human("owner"), id("guest"), Moment(11)).unwrap().roster;
         assert!(judge_audience(&[elsewhere], &room.roster(), &[], &values, Moment(12)).is_ok());
+    }
+
+    /// The cases of the old room ceiling that are not a member's: the vault's Owner reading a
+    /// private thread from outside it is bounded by its own scope and by every member's, and by its
+    /// own alone when nobody is in the thread now; the room's members are never brought in.
+    #[test]
+    fn an_owner_reading_a_private_thread_from_outside_meets_its_members_and_stands_alone_when_it_is_empty() {
+        use crate::reader::{Proved, reader_scope};
+        let at = Moment(20);
+        let owner = reader_scope(id("owner of the vault"), at, Proved::Owner { worlds: &[id("world")] });
+        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human("starter"), Moment(4)).unwrap().roster;
+        let starter = reader_scope(id("starter"), at, Proved::Sights(&thread.sights_of(&id("starter"))));
+        let in_thread = (thread_place(), Moment(10), level::SENSITIVE);
+        let in_room = (room_place(), Moment(10), level::SENSITIVE);
+        let admits = |v: &ScopeValue, (place, written, band): (Place, Moment, u8)| v.admits(&place, written, band);
+        let with_members = audience_scope(&owner, &thread.roster(), &[], std::slice::from_ref(&starter), at);
+        assert!(admits(&with_members, in_thread) && !admits(&with_members, in_room), "what the thread's member may not read is not read into the thread");
+        assert!(!admits(&audience_scope(&owner, &thread.roster(), &[], &[], at), in_thread), "a member the Gate handed no value for is not dropped from the check");
+        let empty = thread.leave(&human("starter"), Moment(15)).unwrap().roster;
+        let alone = audience_scope(&owner, &empty.roster(), &[], &[], at);
+        assert!(admits(&alone, in_thread) && admits(&alone, in_room), "nobody is in it: the Owner's own scope bounds the read");
     }
 
     #[test]
