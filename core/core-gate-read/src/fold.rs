@@ -692,6 +692,19 @@ fn act_at<'a>(f: &'a Folded, id: ActId, act: &'a SignedAct) -> ActAt<'a> {
     ActAt { act: id, parents: &act.body.parents, ancestry: &f.values.ancestry, ends: &f.values.ends.grant }
 }
 
+/// Whether `person` was an Owner as the act knew the Grants: an Owner by Grant's answer, whose
+/// Grant of the Owner's role stood for the act (its give among the act's ancestors, no proved end
+/// of it that had not seen the act). A give of the same moment that the fold met first does not
+/// make the signer an Owner for this act.
+// TRIAL[join-owner-at]: Grant keeps this question private (`owner_grant_at`); until it gives `is_owner_at(person, part, people, &ActAt)`, the Gate asks `is_owner` and then `stands_for` of the person's Grants of the Owner's role.
+fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
+    let at = act_at(f, act.id(), act);
+    core_grant::is_owner(person, &f.grant, &f.people)
+        && f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
+            g.role == Some(core_grant::roles::OWNER) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at)
+        })
+}
+
 /// Grant's judgement of `person` for `power` over the whole vault, as the act knew the Grants.
 // Grant's `judge_act` (card T2): a Grant counts only when its start is among the act's ancestors and
 // every proved end of it held here has the act among its own ancestors. The time is the act's own
@@ -879,7 +892,7 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
         return Err(Refusal::new(SEEN_NOT_ANCESTOR, "a write names as seen an act it was not written after"));
     }
     let (decider, holder, signer_is_owner) = if let Some(p) = signer_person(f, act) {
-        (Some(Actor::Person(p.0)), Some(Holder::person(p)), core_grant::is_owner(p, &f.grant, &f.people))
+        (Some(Actor::Person(p.0)), Some(Holder::person(p)), owner_at(f, act, p))
     } else if let Some(m) = signer_machine(f, act) {
         (Some(Actor::Machine(m.0)), Some(Holder::machine(m.0)), false)
     } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
@@ -894,6 +907,16 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let mut owner_grants: Vec<OwnerGrant> = Vec::new();
     if let (Some(holder), false, Some(p)) = (&holder, signer_is_owner, &payload) {
         let keys: BTreeSet<&Name> = p.writes.iter().map(|w| &w.key).collect();
+        // Grant's answer: every Grant an Owner gave the signer that names a key (`setting.key.<key>`), kept when it
+        // stood for this act and names a key the act writes. The time is the act's own moment.
+        let at = act_at(f, id, act);
+        for (grant, named) in core_grant::judge::owner_grants_naming_keys(holder, &Reach::Vault, &f.grant, &f.people, &ParentChain::default(), act.body.at) {
+            let named: Vec<Name> = named.into_iter().filter(|k| keys.contains(k)).collect();
+            if !named.is_empty() && core_grant::stands_for(&f.grant, &grant, &at) {
+                owner_grants.push(OwnerGrant { grant: grant.0, keys: named });
+            }
+        }
+        // TRIAL[join-setting-key-power]: the body still gives and reads a Grant whose power is the bare key (`core_body/setting.rs`, `owner_grant_naming`); that reading stays beside Grant's own until the body names `core_grant::setting_key_power`.
         for key in keys {
             let verdict = core_grant::judge_act(
                 holder,
@@ -954,7 +977,7 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// line of its audience. People, Grant and Setting sit above Scope, so the Gate hands what it
 /// proved of the mover at this act as values: whom the signer proves (People's one answer), their
 /// standing in the vault (Grant's), and the counted acts of Scope the act was written after.
-// TRIAL[join-scope-fold]: three values are not yet as the act knew them: the Owner's standing is read from Grant's part as folded so far; `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place); `erased` is never handed, since People's part does not say which act erased a person. Scope gives no rows from `Rosters`, so the fold writes no roster row: the body's rows stay the view.
+// TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place); `erased` is never handed, since People's part does not say which act erased a person. Scope gives no rows from `Rosters`, so the fold writes no roster row: the body's rows stay the view.
 fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_scope::acts::Mover;
     use core_scope::{ActorKind, VaultStanding};
@@ -970,7 +993,7 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
             g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at)
         })
     };
-    let standing = if core_grant::is_owner(person, &f.grant, &f.people) {
+    let standing = if owner_at(f, act, person) {
         VaultStanding::Owner
     } else if admin() {
         VaultStanding::Admin
@@ -1566,6 +1589,20 @@ mod tests {
         let refused = Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).err().map(|r| r.word);
         assert_eq!(refused, Some(crate::folded::ROOTED_STORE));
         assert_same(&Folded::at_open(&read.snapshot, &FoldContext::of(&read)).expect("open"), &m.folded);
+    }
+
+    /// Card T26 (MA-6): with no root the one machine is named by its signing key, the name its
+    /// profile carries after the rooting; the storage id names a copy.
+    #[test]
+    fn t26_with_no_root_the_one_machine_is_named_by_its_signing_key() {
+        let m = TestMachine::new(&tables(), true);
+        let (_, key) = Signers { ks: Keystore::in_memory(), seq: BTreeMap::new() }.key();
+        let read = m.read();
+        let f = Folded::at_open_of_key(&read.snapshot, &FoldContext::of(&read), &key).expect("open");
+        assert_eq!(f.machine.everyone_in(), vec![MachineId::of_key(&key)]);
+        assert_eq!(f.machine.home(), Some(MachineId::of_key(&key)));
+        assert_eq!(f.machine.machine_of_key(&key), Some(MachineId::of_key(&key)));
+        assert_ne!(MachineId::of_key(&key), MachineId(id("copy")), "not the storage id");
     }
 
     #[test]

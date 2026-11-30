@@ -225,11 +225,28 @@ impl Folded {
         // Rows of Grant that do not read give nothing (GR-1); Grant names them, the fold drops them.
         f.grant = core_grant::rows::part_from_rows(view).0;
         f.setting = SettingPart::from_rows(view);
+        // TRIAL[join-t26-one-name]: this form names the one machine by the copy's storage id, as the trial did; it stays only until `open` and `bring_in` call `at_open_of_key` with the signing key the keystore holds.
         f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
         f.store_seq = view.seq();
         f.refresh_role_table(view, &cx.tables.keys);
         f.refresh_owners();
         Ok(f)
+    }
+
+    /// Card T26 (MA-6): start C with the one machine named by its signing key (the public half of the
+    /// key the keystore holds before the first commit), the name its profile carries after the rooting.
+    pub fn from_rows_of_key(view: &dyn View, cx: &FoldContext<'_>, machine_key: &PublicKey) -> Result<Folded, Refusal> {
+        let mut f = Folded::from_rows(view, cx)?;
+        f.machine = core_machine::MachinePart::one_machine_of_key(machine_key);
+        Ok(f)
+    }
+
+    /// [`Folded::at_open`] with the machine's signing key: the call for `open` (card T26).
+    pub fn at_open_of_key(view: &dyn View, cx: &FoldContext<'_>, machine_key: &PublicKey) -> Result<Folded, Refusal> {
+        match core_vault::log::identity(view) {
+            Some(_) => Folded::from_log(view, cx),
+            None => Folded::from_rows_of_key(view, cx, machine_key),
+        }
     }
 
     /// At `open`: from the log when the store holds a vault id (a rooted vault, or a machine that
