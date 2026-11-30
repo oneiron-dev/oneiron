@@ -106,15 +106,12 @@ impl RowKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     /// The proved person, machine or pack that acted.
-    #[serde(with = "crate::form::id33")]
     pub who: Id,
     /// The recording clock, read inside the write.
     pub when: Moment,
     /// The act this row was written by (the id of its receipt).
-    #[serde(with = "crate::form::id33")]
     pub basis: Id,
     /// The machine the act was applied on.
-    #[serde(with = "crate::form::id33")]
     pub machine: Id,
 }
 
@@ -201,7 +198,7 @@ pub enum Expected {
     Absent,
     Present,
     /// The row is there with exactly this [`Row::version`].
-    Version(#[serde(with = "crate::form::id33")] Id),
+    Version(Id),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +324,6 @@ pub trait WholeView: View {
 pub struct Marker {
     pub work: Name,
     pub key: Vec<u8>,
-    #[serde(with = "crate::form::id33")]
     pub token: Id,
 }
 

@@ -2,12 +2,15 @@
 //! `#[derive(Words)]` for `core_base::register::Words`: a closed list of names is
 //! declared once, as a plain enum, and its name table follows from that declaration.
 //!
+//! Every row is a `Name`: the derive writes one `Name::new` per row, so a spelling outside a name's alphabet
+//! (serde's default `PendingReview`) fails the build, and the alphabet stays in `core-base` alone.
 //! A row's name is the one serde writes for the same enum: a variant's `#[serde(rename = "..")]`,
 //! else the enum's `#[serde(rename_all = "..")]` applied to the variant, else the variant itself.
 //! An enum whose names differ from serde's (or that has no serde derive) states its own spelling:
 //! `#[register("x.y", rename_all = "..")]` replaces serde's spelling for every row, and
 //! `#[register(name = "..")]` on a variant names that one row. The code written here names
-//! `::core_base::register`, which holds the trait and re-exports this derive.
+//! `::core_base::register`, which holds the trait and re-exports this derive; an enum in a crate that
+//! reaches `core-base` through another crate gives the path: `#[words(crate = "core_pack_api::base")]`.
 
 use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
 use quote::quote;
@@ -45,6 +48,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "a Register takes no generic parameters",
         ));
     }
+    let core_base = words_crate(input)?;
     let register = register_attr(input)?;
     check_register_name(&register.name)?;
     let rule = match register.rename_all {
@@ -82,17 +86,50 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     #( Self::#variants => #names, )*
                 }
             }
+
+            /// The row as a `Name`: the same token, in the one alphabet of names.
+            #vis const fn as_name(self) -> #core_base::register::Name {
+                match self {
+                    #( Self::#variants => #core_base::register::Name::new(#names), )*
+                }
+            }
         }
 
-        impl ::core_base::register::Words for #ident {
+        // Every row is made once while the crate is built: a spelling that is no `Name` fails the build.
+        const _: () = { #( ::core::mem::forget(#ident::as_name(#ident::#variants)); )* };
+
+        impl #core_base::register::Words for #ident {
             const NAME: &'static str = #register_name;
             const ROWS: &'static [Self] = &[ #( Self::#variants ),* ];
 
             fn name(self) -> &'static str {
                 Self::as_str(self)
             }
+
+            fn as_name(self) -> #core_base::register::Name {
+                Self::as_name(self)
+            }
         }
     })
+}
+
+/// The enum-level `#[words(crate = "..")]`: the path under which the deriving crate names `core-base`.
+/// Without the line it is `::core_base`.
+fn words_crate(input: &DeriveInput) -> syn::Result<syn::Path> {
+    let mut path: Option<syn::Path> = None;
+    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("words")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("crate") {
+                return Err(meta.error("#[words(..)] takes only `crate = \"path::of::core_base\"`"));
+            }
+            if path.is_some() {
+                return Err(meta.error("the crate's path is given twice"));
+            }
+            path = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+            Ok(())
+        })?;
+    }
+    Ok(path.unwrap_or_else(|| syn::parse_quote!(::core_base)))
 }
 
 /// Reads the one enum-level `#[register("lower.dotted", rename_all = "..")]`.

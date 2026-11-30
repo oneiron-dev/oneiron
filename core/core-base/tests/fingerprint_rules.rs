@@ -6,8 +6,8 @@
 //! its central list of purposes (each notion and pack declares its own).
 
 use core_base::fingerprint::{
-    CanonicalBytesError, FileHasher, Fingerprinter, Id, Purpose, RULE_VERSION, canonical_bytes, canonical_value_bytes,
-    file_hash,
+    CanonicalBytesError, CanonicalReadError, FileHasher, Fingerprinter, Id, Purpose, RULE_VERSION, canonical_bytes,
+    canonical_value_bytes, file_hash, read_canonical,
 };
 use serde::ser::{SerializeMap, Serializer};
 use std::collections::BTreeMap;
@@ -446,4 +446,118 @@ fn a_new_field_that_is_written_when_unset_changes_the_old_bytes() {
     assert_ne!(Id::of(ALPHA, &[&old_bytes]), Id::of_record(ALPHA, &written).expect("encodes"));
     // The stored bytes still read as the new type, and their pin is the pin of those bytes.
     assert_eq!(rmp_serde::from_slice::<DeclaredV2>(&written_bytes).expect("reads").note, None);
+}
+
+// The id's stored form: one binary of 33 bytes; its hex text where people read.
+
+core_base::typed_id!(
+    /// A typed id for the rules of the stored form.
+    ThingId, "testing.thing.v1"
+);
+
+/// A value written in a form people read: MessagePack that says so, the one such form this crate can name.
+fn bytes_for_people<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    let mut out = Vec::new();
+    value.serialize(&mut rmp_serde::Serializer::new(&mut out).with_human_readable()).expect("encodes");
+    out
+}
+
+/// An id read from MessagePack bytes, by a reader of a binary form or of a form people read.
+fn read_id(bytes: &[u8], for_people: bool) -> Option<Id> {
+    use serde::Deserialize as _;
+    if for_people {
+        Id::deserialize(&mut rmp_serde::Deserializer::new(bytes).with_human_readable()).ok()
+    } else {
+        rmp_serde::from_slice(bytes).ok()
+    }
+}
+
+#[test]
+fn an_id_is_one_binary_of_33_bytes_and_its_hex_text_where_people_read() {
+    let id = Id::of(ALPHA, &[b"stored"]);
+    let typed = ThingId(id);
+    let binary = [&[0xc4, 33][..], &id.to_stored()].concat();
+    assert_eq!(canonical_bytes(&id).expect("encodes"), binary);
+    assert_eq!(canonical_bytes(&typed).expect("encodes"), binary, "a typed id is stored as its id");
+    assert_eq!(rmp_serde::to_vec(&typed).expect("encodes"), binary, "by position or by name, the same binary");
+    assert_eq!(read_canonical::<Id>(&binary), Ok(id));
+    assert_eq!(read_canonical::<ThingId>(&binary), Ok(typed));
+    let text = [&[0xd9, 66][..], id.to_hex().as_bytes()].concat();
+    assert_eq!(bytes_for_people(&id), text);
+    assert_eq!(bytes_for_people(&typed), text);
+    assert_eq!(id.to_hex(), id.to_hex().to_lowercase());
+}
+
+#[derive(serde::Serialize)]
+struct IdAsTheDeriveWroteIt {
+    rule: u8,
+    bytes: [u8; 32],
+}
+
+#[test]
+fn the_id_reader_takes_the_binary_the_hex_text_and_33_numbers_and_nothing_else() {
+    let id = Id::of(ALPHA, &[b"read"]);
+    let stored = id.to_stored();
+    let binary = |bytes: &[u8]| [&[0xc4, bytes.len() as u8][..], bytes].concat();
+    let text = |hex: &str| rmp_serde::to_vec(hex).expect("encodes");
+    let numbers = |bytes: &[u8]| rmp_serde::to_vec(&bytes.to_vec()).expect("encodes");
+    let derived = IdAsTheDeriveWroteIt { rule: 1, bytes: *id.as_bytes() };
+    let mut rule_0 = stored;
+    rule_0[0] = 0;
+    let mut rule_unknown = stored;
+    rule_unknown[0] = RULE_VERSION + 1;
+    for for_people in [false, true] {
+        assert_eq!(read_id(&binary(&stored), for_people), Some(id));
+        assert_eq!(read_id(&text(&id.to_hex()), for_people), Some(id));
+        assert_eq!(read_id(&numbers(&stored), for_people), Some(id), "bytes written before the id had its own form");
+        // Nothing else: the derive's map and its list, a wrong length, an unknown rule, another case.
+        assert_eq!(read_id(&rmp_serde::to_vec_named(&derived).expect("encodes"), for_people), None);
+        assert_eq!(read_id(&rmp_serde::to_vec(&derived).expect("encodes"), for_people), None);
+        assert_eq!(read_id(&binary(&stored[..32]), for_people), None);
+        assert_eq!(read_id(&numbers(&[&stored[..], &[7]].concat()), for_people), None);
+        assert_eq!(read_id(&numbers(&stored[..32]), for_people), None);
+        assert_eq!(read_id(&binary(&rule_0), for_people), None);
+        assert_eq!(read_id(&binary(&rule_unknown), for_people), None);
+        assert_eq!(read_id(&text(&id.to_hex().to_uppercase().replace('X', "x")), for_people), None);
+        assert_eq!(read_id(&text(&id.to_hex()[2..]), for_people), None);
+    }
+    // The strict reader takes one of the three: the binary, which is what is written.
+    assert_eq!(read_canonical::<Id>(&numbers(&stored)), Err(CanonicalReadError::NotCanonical));
+    assert_eq!(read_canonical::<Id>(&text(&id.to_hex())), Err(CanonicalReadError::NotCanonical));
+}
+
+// The strict reader: only the one way a value is written is read.
+
+#[test]
+fn the_strict_reader_takes_only_the_canonical_bytes() {
+    let record = DeclaredV2 { name: "tea".to_owned(), size: 3, note: None };
+    let bytes = canonical_bytes(&record).expect("encodes");
+    assert_eq!(bytes, [&[0x82, 0xa4][..], b"name", &[0xa3], b"tea", &[0xa4], b"size", &[0x03]].concat());
+    assert_eq!(read_canonical::<DeclaredV2>(&bytes), Ok(record));
+    let refused = |bytes: &[u8]| read_canonical::<DeclaredV2>(bytes).expect_err("not the canonical bytes");
+    // A trailing byte.
+    assert_eq!(refused(&[&bytes[..], &[0xc0]].concat()), CanonicalReadError::NotCanonical);
+    // The keys in the other order.
+    let other_order = [&[0x82, 0xa4][..], b"size", &[0x03, 0xa4], b"name", &[0xa3], b"tea"].concat();
+    assert_eq!(refused(&other_order), CanonicalReadError::NotCanonical);
+    // A key twice, in a record and in a map.
+    let twice = [&[0x83, 0xa4][..], b"name", &[0xa3], b"tea", &[0xa4], b"size", &[0x03, 0xa4], b"size", &[0x03]].concat();
+    assert!(matches!(refused(&twice), CanonicalReadError::Unreadable(_)));
+    let map_twice = [0x82, 0x01, 0x05, 0x01, 0x05];
+    assert_eq!(read_canonical::<BTreeMap<u8, u8>>(&map_twice), Err(CanonicalReadError::NotCanonical));
+    assert_eq!(read_canonical::<BTreeMap<u8, u8>>(&[0x81, 0x01, 0x05]), Ok(BTreeMap::from([(1, 5)])));
+    // A longer spelling of the same number, and of the same length.
+    let wide_number = [&[0x82, 0xa4][..], b"name", &[0xa3], b"tea", &[0xa4], b"size", &[0xcd, 0x00, 0x03]].concat();
+    assert_eq!(refused(&wide_number), CanonicalReadError::NotCanonical);
+    let wide_length = [&[0x82, 0xa4][..], b"name", &[0xd9, 0x03], b"tea", &[0xa4], b"size", &[0x03]].concat();
+    assert_eq!(refused(&wide_length), CanonicalReadError::NotCanonical);
+    // An unset field spelled out, and a field the type does not know: each would be a second run of bytes for one value.
+    let unset_spelled = [&[0x83, 0xa4][..], b"name", &[0xa3], b"tea", &[0xa4], b"note", &[0xc0, 0xa4], b"size", &[0x03]].concat();
+    assert_eq!(refused(&unset_spelled), CanonicalReadError::NotCanonical);
+    let unknown_field = [&[0x83, 0xa4][..], b"name", &[0xa3], b"tea", &[0xa4], b"size", &[0x03, 0xa4], b"zeta", &[0xc0]].concat();
+    assert_eq!(refused(&unknown_field), CanonicalReadError::NotCanonical);
+    // By position instead of by name, and bytes that are no value at all.
+    assert_eq!(refused(&rmp_serde::to_vec(&DeclaredV1 { name: "tea".to_owned(), size: 3 }).expect("encodes")), CanonicalReadError::NotCanonical);
+    assert!(matches!(refused(&[0x01]), CanonicalReadError::Unreadable(_)));
+    assert!(matches!(refused(&[]), CanonicalReadError::Unreadable(_)));
 }

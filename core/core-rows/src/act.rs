@@ -16,14 +16,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActParts {
     /// The act's own id: the fingerprint of what was signed.
-    #[serde(with = "crate::form::id33")]
     pub id: Id,
     /// The vault the act belongs to. `None` only in the first signed act, whose id is the vault's.
     pub vault: Option<VaultRef>,
     /// The kind of act: a declared name. The notion that declared it reads the payload; no other does.
     pub kind: Name,
     /// The signer, by the id of its key. The key's bytes stay with Secret.
-    #[serde(with = "crate::form::id33")]
     pub signer: Id,
     /// This signer's count of acts: 1 for its first, then one more each time.
     pub seq: u64,
@@ -38,11 +36,11 @@ pub struct ActParts {
 
 /// The id of the vault an act belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct VaultRef(#[serde(with = "crate::form::id33")] pub Id);
+pub struct VaultRef(pub Id);
 
 /// The id of an act another act was written after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ParentRef(#[serde(with = "crate::form::id33")] pub Id);
+pub struct ParentRef(pub Id);
 
 /// The one form of a notion's fold rule: the notion's folded part and the next act of one of its kinds go in with
 /// the values the Gate hands down, and the part is moved on or the act is refused. The rule reads no Store, signs

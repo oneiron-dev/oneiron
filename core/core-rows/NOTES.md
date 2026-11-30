@@ -33,12 +33,12 @@ Added in wave 0, 617 lines (361 source, 256 tests):
 
 `CHOICE[T16]` (`form.rs`, `store/mod.rs`), `CHOICE[T16-id]` (`form.rs`), `CHOICE[T13]`, `CHOICE[T5]` (`scope.rs`),
 `CHOICE[T1]` (`act.rs`), `CHOICE[large-bytes]` (`store/mod.rs`). Old forms kept beside them: `TRIAL[seam-T16]` on
-`Row::version`, `Row::read`, `Draft::of`; `TRIAL[seam-T16-reader]` on `form::decode`; `TRIAL[seam-T5]` on `Place`.
+`Row::version`, `Row::read`, `Draft::of`; `TRIAL[seam-T5]` on `Place`. (`TRIAL[seam-T16-reader]` went in the core wave.)
 
 ## Points (id | kind | weight | one line)
 
-R02-1 | TYPE-GAP | heavy | An id is one binary of 33 bytes in a stored form (CHOICE[T16-id]); built with `form::id33` on every plain `Id` of this crate, because core-base is not mine. A typed id (`typed_id!`) still writes the derive's map of rule and 32 numbers. The one mend is `Id`'s own serde form in core-base; the adapters then go and no golden byte moves.
-R02-2 | CONTRACT-GAP | heavy | `form::decode` is strict by writing the value again and comparing. The strict reader of canonical bytes belongs in core-base beside `canonical_bytes` (its note B01-6); this is its stand-in.
+R02-1 | TYPE-GAP | heavy | RESOLVED in the core wave: an id is one binary of 33 bytes in a stored form (CHOICE[T16-id]) because `Id` writes itself so in core-base, a typed id with it. The adapter `form::id33` is deleted and no golden byte moved.
+R02-2 | CONTRACT-GAP | heavy | RESOLVED in the core wave: `form::decode` calls the strict reader of core-base (`fingerprint::read_canonical`), which is strict by writing the value again and comparing.
 R02-3 | TYPE-GAP | heavy | Only the new functions use the stored form. `Row::version`, `Row::read` and `Draft::of` stay positional, and about 80 files of the notions write and read row bodies with postcard by hand. Each notion's brief moves its rows; the Store's brief moves the row.
 R02-4 | TYPE-GAP | medium | `Location` is defined and tested and nothing carries it yet: `Row::place` is a `Place`, Setting keeps its stand-in place, the Gate its "log's place". Scope's judgement over a `Location` (a sight at the vault's level) is brief 04's and 20's.
 R02-5 | CROSS-NOTION | medium | `ActParts::signer` is an id, not a key: Secret needs one id rule for a public key, and Vault one function from its `SignedAct` to `ActParts`. No notion's fold rule is moved onto `FoldRule` here.

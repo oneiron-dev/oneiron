@@ -12,10 +12,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+mod reader;
 mod record;
 mod running;
-pub use record::{CanonicalBytesError, canonical_bytes, canonical_value_bytes};
-pub use running::{FileHasher, Fingerprinter};
+pub use {reader::{CanonicalReadError, read_canonical}, record::{CanonicalBytesError, canonical_bytes, canonical_value_bytes}, running::{FileHasher, Fingerprinter}};
 
 /// The version of the framing rule below. A new rule is added beside the old one, never in its place.
 pub const RULE_VERSION: u8 = 1;
@@ -56,7 +56,7 @@ impl fmt::Debug for Purpose {
 ///
 /// A notion wraps it for its own things with [`typed_id!`](crate::typed_id). A value that only *names* a thing of a
 /// notion further down the order holds the plain `Id` ("an id is not a lean", step 2, 4.1).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id {
     rule: u8,
     bytes: [u8; 32],
@@ -193,6 +193,47 @@ macro_rules! typed_id {
         }
         impl From<$name> for $crate::Id { fn from(v: $name) -> $crate::Id { v.0 } }
     };
+}
+
+/// The stored form of an id, and so of every typed id, which is a newtype over it: ONE binary of 33 bytes (the
+/// rule byte, then the hash) in a binary form, the lowercase hex text of 66 characters in a form people read.
+impl Serialize for Id {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() { to.serialize_str(&self.to_hex()) } else { to.serialize_bytes(&self.to_stored()) }
+    }
+}
+
+/// Reads the binary, the hex text and, for bytes written before the id had a form of its own, a list of 33
+/// numbers. Nothing else is an id, and 33 bytes of a rule this build does not know are none either.
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Id, D::Error> {
+        struct StoredId;
+        impl<'de> serde::de::Visitor<'de> for StoredId {
+            type Value = Id;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an id: one binary of 33 bytes of a known rule, or its lowercase hex text of 66 characters")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Id, E> {
+                Id::from_stored(bytes).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self))
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Id, E> {
+                let stored = crate::hex::decode::<33>(text);
+                stored.and_then(|bytes| Id::from_stored(&bytes)).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(text), &self))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<Id, A::Error> {
+                let mut bytes = Vec::with_capacity(33);
+                while let Some(byte) = list.next_element::<u8>()? {
+                    if bytes.len() == 33 {
+                        return Err(serde::de::Error::invalid_length(34, &self));
+                    }
+                    bytes.push(byte);
+                }
+                self.visit_bytes(&bytes)
+            }
+        }
+        // A form people read describes itself (text or a list); a binary form is asked for the binary.
+        if from.is_human_readable() { from.deserialize_any(StoredId) } else { from.deserialize_bytes(StoredId) }
+    }
 }
 
 impl Id {

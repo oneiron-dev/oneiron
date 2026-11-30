@@ -10,7 +10,8 @@
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
-//!   Setting, Schedule, Secret and Grant.
+//!   Setting, Schedule, Secret and Grant. A pack's closed list of words derives `base::register::Words` and
+//!   says where the derive finds it: `#[words(crate = "core_pack_api::base")]`.
 //!
 //! No crate that holds rules is below this one: a change of logic in a notion or in the Gate does not check a
 //! pack again. A body never writes, never checks a permission and never asks on its own.

@@ -6,7 +6,7 @@
 
 use core_base::fingerprint::{
     CanonicalBytesError, FileHasher, Fingerprinter, Id, Purpose, RULE_VERSION, canonical_bytes, canonical_value_bytes,
-    check_purposes_distinct, file_hash,
+    check_purposes_distinct, file_hash, read_canonical,
 };
 use core_base::register::{Life, Name, Refusal, Register, RegisterBuilder, Row, WORD_NO_SUCH_MOVE, Words};
 use proptest::prelude::*;
@@ -61,6 +61,33 @@ fn any_value() -> impl Strategy<Value = rmpv::Value> {
                 }),
         ]
     })
+}
+
+core_base::typed_id!(
+    /// A typed id held in a record of the strict reader's properties.
+    HeldId, "testing.held"
+);
+
+/// A record with every kind of field the stored forms use: text, a number, a set, an unset field left out, an
+/// id, a typed id, and ids as the keys of a map.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+struct Held {
+    name: String,
+    size: u64,
+    tags: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    id: Id,
+    thing: HeldId,
+    by_id: BTreeMap<Id, u64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+struct Small {
+    name: String,
+    size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 /// The same value with the entries of every map turned round.
@@ -240,6 +267,62 @@ proptest! {
         prop_assert_eq!(&canonical_value_bytes(&read).unwrap(), &bytes, "the form is its own canonical form");
         let twice = rmpv::Value::Map(vec![(rmpv::Value::from("k"), value.clone()), (rmpv::Value::from("k"), value)]);
         prop_assert_eq!(canonical_value_bytes(&twice), Err(CanonicalBytesError::DuplicateKey));
+    }
+
+    /// The strict reader's first property: what `canonical_bytes` wrote reads back equal, an id and a typed id
+    /// among the fields.
+    #[test]
+    fn what_was_written_reads_back_equal(name in "[a-z.]{0,12}", size in any::<u64>(), tags in prop::collection::btree_set("[a-z]{1,4}", 0..4), note in prop::option::of("[a-z]{0,4}"), parts in any_parts(), purpose in any_purpose()) {
+        let record = Held { name, size, tags, note, id: id_of(purpose, &parts), thing: HeldId::of(&as_slices(&parts)), by_id: BTreeMap::from([(id_of(purpose, &[]), size)]) };
+        let bytes = canonical_bytes(&record).unwrap();
+        prop_assert_eq!(read_canonical::<Held>(&bytes), Ok(record));
+    }
+
+    /// The strict reader's second property: whatever reads writes back to the same bytes. Drawn: a record's
+    /// fields as a map in any order, with an unset field spelled out, a field the type does not know or a
+    /// trailing byte; and plain bytes read as plain types.
+    #[test]
+    fn whatever_reads_writes_back_to_the_same_bytes(
+        name in "[a-z.]{0,12}", size in any::<u64>(), note in prop::option::of("[a-z]{0,4}"),
+        turn in 0_usize..4, unset_spelled in any::<bool>(), unknown in any::<bool>(), trailing in prop::option::of(any::<u8>()),
+        noise in prop::collection::vec(any::<u8>(), 0..12),
+    ) {
+        let record = Small { name: name.clone(), size, note: note.clone() };
+        let canonical = canonical_bytes(&record).unwrap();
+        let mut entries = vec![(rmpv::Value::from("name"), rmpv::Value::from(name)), (rmpv::Value::from("size"), rmpv::Value::from(size))];
+        // Between the two, where the canonical order has it: with no turn and nothing added, the bytes are canonical.
+        match note {
+            Some(note) => entries.insert(1, (rmpv::Value::from("note"), rmpv::Value::from(note))),
+            None if unset_spelled => entries.insert(1, (rmpv::Value::from("note"), rmpv::Value::Nil)),
+            None => {}
+        }
+        if unknown {
+            entries.push((rmpv::Value::from("zeta"), rmpv::Value::Nil));
+        }
+        let turn = turn % entries.len();
+        entries.rotate_left(turn);
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &rmpv::Value::Map(entries)).unwrap();
+        bytes.extend(trailing);
+        match read_canonical::<Small>(&bytes) {
+            Ok(read) => {
+                prop_assert_eq!(&canonical_bytes(&read).unwrap(), &bytes);
+                prop_assert_eq!(&bytes, &canonical);
+                prop_assert_eq!(&read, &record);
+            }
+            Err(_) => prop_assert_ne!(&bytes, &canonical, "the canonical bytes always read"),
+        }
+        let untouched = turn == 0 && !unknown && trailing.is_none() && !(unset_spelled && record.note.is_none());
+        prop_assert_eq!(bytes == canonical, untouched, "only the map as it is written is canonical");
+        if let Ok(read) = read_canonical::<u64>(&noise) {
+            prop_assert_eq!(&canonical_bytes(&read).unwrap(), &noise);
+        }
+        if let Ok(read) = read_canonical::<Vec<Option<bool>>>(&noise) {
+            prop_assert_eq!(&canonical_bytes(&read).unwrap(), &noise);
+        }
+        if let Ok(read) = read_canonical::<BTreeMap<u8, u8>>(&noise) {
+            prop_assert_eq!(&canonical_bytes(&read).unwrap(), &noise);
+        }
     }
 
     /// T16: the canonical bytes of a typed record name its fields, so they read back as the record
