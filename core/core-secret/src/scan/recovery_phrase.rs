@@ -151,9 +151,26 @@ pub(super) fn recovery_phrases(text: &str) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
-    /// BIP39 public reference vectors (bitcoin/bips, trezor/python-mnemonic): test data, no wallet.
-    const VECTOR_12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const VECTOR_24: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote";
+    /// The phrase of `entropy` by BIP39: the entropy, then the first bits of its SHA-256, read
+    /// eleven bits a word.
+    fn phrase_of(entropy: &[u8]) -> String {
+        let check = Sha256::digest(entropy);
+        let bits = entropy.len() * 8 + entropy.len() / 4;
+        let bit = |i: usize| {
+            let byte = if i < entropy.len() * 8 { entropy[i / 8] } else { check[(i - entropy.len() * 8) / 8] };
+            usize::from(byte >> (7 - i % 8) & 1)
+        };
+        (0..bits / 11).map(|w| WORDS[(0..11).fold(0, |n, b| n << 1 | bit(w * 11 + b))]).collect::<Vec<_>>().join(" ")
+    }
+
+    /// BIP39's public reference vectors (entropy all zero bits, all one bits), made here from their
+    /// entropy: test data, no wallet.
+    fn vector_12() -> String {
+        phrase_of(&[0; 16])
+    }
+    fn vector_24() -> String {
+        phrase_of(&[0xff; 32])
+    }
 
     fn found(text: &str) -> Vec<&str> {
         recovery_phrases(text).into_iter().map(|(s, e)| &text[s..e]).collect()
@@ -164,22 +181,27 @@ mod tests {
         assert_eq!(WORDS.len(), 2048);
         assert!(WORDS.windows(2).all(|w| w[0] < w[1]), "sorted, so a position is an index");
         assert_eq!((list_word_index("abandon"), list_word_index("zoo"), list_word_index("Zoo")), (Some(0), Some(2047), Some(2047)));
+        // The SHA-256 of the list as BIP39 publishes it (english.txt, one word a line).
+        let digest = Sha256::digest(WORDS.iter().flat_map(|w| [w.as_bytes(), b"\n"]).flatten().copied().collect::<Vec<u8>>());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda");
     }
 
     /// SC3: the same phrase in every layout the old rule read; SC1: its span, to be lifted.
     #[test]
     fn a_recovery_phrase_is_found_in_every_layout_and_prose_or_a_wrong_checksum_is_not() {
-        assert_eq!(found(VECTOR_12), [VECTOR_12]);
-        assert_eq!(found(&format!("seed: {VECTOR_24}\n")), [VECTOR_24]);
-        let words: Vec<&str> = VECTOR_12.split(' ').collect();
+        let (v12, v24) = (vector_12(), vector_24());
+        assert_eq!(found(&v12), [v12.as_str()]);
+        assert_eq!(found(&format!("seed: {v24}\n")), [v24.as_str()]);
+        let words: Vec<&str> = v12.split(' ').collect();
         let json = format!("[\"{}\"]", words.join("\", \""));
         assert_eq!(found(&json), [&json[2..json.len() - 2]], "a JSON array");
         let numbered: String = words.iter().enumerate().map(|(i, w)| format!("{}. {w}\n", i + 1)).collect();
         assert_eq!(found(&numbered).len(), 1, "a numbered list");
         assert_eq!(found(&format!("seed, {}", words.join(", "))), [words.join(", ")], "a list word as a label on the edge of a run");
         // Prose, a wrong checksum, a phrase too short: nothing.
-        assert!(found(&format!("I said {VECTOR_12} to them")).is_empty(), "a run inside a sentence is prose");
-        assert!(found(&VECTOR_12.replace("about", "abandon")).is_empty(), "a wrong checksum is no wallet");
+        assert!(found(&format!("I said {v12} to them")).is_empty(), "a run inside a sentence is prose");
+        assert!(found(&v12.replace("about", "abandon")).is_empty(), "a wrong checksum is no wallet");
         assert!(found(&words[..11].join(" ")).is_empty());
     }
 }

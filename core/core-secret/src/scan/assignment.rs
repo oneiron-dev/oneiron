@@ -150,6 +150,7 @@ mod tests {
     /// a stand-in, a variable, a template, a dotted name or prose is not.
     #[test]
     fn a_value_assigned_to_a_credentials_name_is_found_and_a_stand_in_is_not() {
+        // Every value below is made up for this test: none is or was a credential of anyone.
         assert_eq!(found("DB_PASSWORD=Zq81kd0vLm\n"), ["Zq81kd0vLm"]);
         assert_eq!(found("export GITHUB_TOKEN='abc123def456'"), ["abc123def456"]);
         assert_eq!(found(r#"{"client_secret": "s3cr3tValue99"}"#), ["s3cr3tValue99"]);
