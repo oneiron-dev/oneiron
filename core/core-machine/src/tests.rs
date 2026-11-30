@@ -287,8 +287,13 @@ fn ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both()
     let mut parents = vec![a.id(), b.id()];
     parents.sort();
     let settle = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Yours, 3), parents, 40);
+    // `settle` and `saw_one` were made apart and say otherwise: the higher number does not win
+    // them (the old engine's fix behind MA5). An answer that saw every one of them settles it.
+    let mut parents = vec![saw_one.id(), settle.id()];
+    parents.sort();
+    let saw_all = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Yours, 4), parents, 50);
     let (people, grants, part, acts) = (w.people.clone(), w.grants.clone(), w.part.clone(), w.acts.clone());
-    let all = Ancestry::of(acts.iter().chain([&a, &b, &saw_one, &settle]));
+    let all = Ancestry::of(acts.iter().chain([&a, &b, &saw_one, &settle, &saw_all]));
     let h = Handed::new(w.rooting, &people, &grants, &all);
     // Two topological orders of the same acts.
     for order in [[&a, &b, &saw_one, &settle], [&b, &a, &saw_one, &settle], [&a, &saw_one, &b, &settle]] {
@@ -299,6 +304,9 @@ fn ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both()
         assert_eq!(p.state(&laptop), MachineState::Conflict, "no class while two profiles stand at one revision");
         assert_eq!(p.class_in_force(&laptop), None);
         fold_act(&mut p, order[3], &h).unwrap();
+        assert_eq!(p.state(&laptop), MachineState::Conflict, "an answer that saw both, and one made apart from it that says otherwise");
+        assert_eq!(p.class_in_force(&laptop), None);
+        fold_act(&mut p, &saw_all, &h).unwrap();
         assert_eq!(p.state(&laptop), MachineState::Answered);
         assert_eq!(p.class_in_force(&laptop), Some(MachineClass::Yours));
     }
@@ -650,10 +658,12 @@ fn a_machine_stands_for_an_act_only_when_its_pairing_is_among_the_acts_ancestors
     let mut w = World::start_a();
     let (laptop, laptop_key, signed) = w.pair(1, Reach::Vault, None, None);
     let paired = signed[0].id();
-    assert!(w.part.stood_at(&laptop, &[w.head.unwrap()], &w.ancestry_with(&signed[0])));
+    let sees = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![w.head.unwrap()], 20);
+    assert!(w.part.stood_for(&laptop, &sees.id(), &sees.body.parents, &w.ancestry_with(&sees)));
     // An act that did not see the pairing: the laptop's key speaks for no machine there.
     let first = w.acts[0].id();
     let blind = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![first], 20);
+    assert!(!w.part.stood_for(&laptop, &blind.id(), &[first], &w.ancestry_with(&blind)));
     assert!(!w.part.stood_at(&laptop, &[first], &w.ancestry_with(&blind)));
     assert_eq!(word(w.fold(&blind, PLAIN)), words::SIGNER_NOT_ALLOWED);
     assert_eq!(w.part.standing_acts(&laptop), (Some(paired), None));

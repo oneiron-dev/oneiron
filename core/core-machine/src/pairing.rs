@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/authority/slip_pairing/ @ fc850abbb26
 //! Pairing: how a computer joins (table 1.9, row "pair"; step 2, 4.5 "A machine that joins later").
 //!
 //! 1. On the owner's yes, a machine that is in shows a link: [`show_link`] writes the waiting row on
@@ -27,7 +28,8 @@ use core_people::{ActDraft, PersonId};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::form::FormError;
+use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_vault::checkpoint::PairingPin;
 use core_vault::{SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,7 @@ pub struct PairingLink {
     pub id: PairingLinkId,
     // CHOICE[C53]: a pairing link names its only machine, the one that showed it; another machine refuses it.
     pub shown_on: MachineId,
+    #[serde(with = "core_rows::form::bytes32")]
     pub challenge: [u8; 32],
     pub pin: PairingPin,
     /// Where the machine's Grant reaches: the whole vault, or one world and what lies under it.
@@ -109,6 +112,11 @@ pub struct PairingLink {
 }
 
 impl PairingLink {
+    /// The one reader of a link's waiting row. Its body is the stored form (`core_rows::form`,
+    /// fields by name).
+    pub fn from_row(row: &Row) -> Result<PairingLink, FormError> {
+        row.read_in_form()
+    }
     /// What the joining machine receives: the link's QR payload.
     pub fn offer(&self) -> ChallengeBoundPin {
         ChallengeBoundPin { link: self.id, challenge: self.challenge, pin: self.pin.clone(), shown_on: self.shown_on }
@@ -131,6 +139,21 @@ impl ChallengeBoundPin {
     pub fn print(&self) -> Id {
         pin_print(&self.pin)
     }
+}
+
+/// The public half of the key a machine receives sealed things with (card T26: "two keys from its
+/// first commit, one to sign and one to receive what is sealed for it"). The old home seals what
+/// the next home lacks under a fresh key wrapped for this key, read from the next home's signed
+/// profile ([`MachinePart::receiving_key`]); a file key never travels (SE-10).
+// TRIAL[join-seal-key]: the key-agreement suite is Secret's and is not in this tree: these are the public key's bytes as Secret will write them, and Machine reads none of them. Secret's seal takes this value for `to`; its type replaces this one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivingKey(#[serde(with = "core_rows::form::bytes")] pub Vec<u8>);
+
+/// The draft of `machine.receiving_key`: the machine states its receiving key. The Gate signs it
+/// with the machine's own signing key, which is the proof; the keystore holds both keys before
+/// the first commit.
+pub fn receiving_key_draft(machine: MachineId, key: ReceivingKey) -> ActDraft {
+    ActDraft::of(crate::acts::KIND_RECEIVING_KEY, &crate::acts::ReceivingKeyStated { machine, key })
 }
 
 /// The joining machine's answer: its own key, and its signature over the link, the challenge, the
@@ -197,7 +220,8 @@ pub fn show_link(
     if view.get(&key).is_some() {
         return Err(Refusal::new(words::LINK_USED, "a link with this challenge was shown before"));
     }
-    let batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_LINK, place, &link));
+    let draft = Draft::in_form(key.clone(), KIND_LINK, place, &link).map_err(|e| Refusal::new(words::PAYLOAD_UNREADABLE, e.to_string()))?;
+    let batch = Batch::new().expect(key, Expected::Absent).put(draft);
     Ok((link, batch))
 }
 
@@ -205,7 +229,7 @@ pub fn show_link(
 pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPin) -> Option<PairingAnswer> {
     let public = keystore.public(key)?;
     let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public);
-    let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &message)?;
+    let (_, possession) = crate::signature::sign_statement(keystore, key, PURPOSE_PAIRING_POSSESSION, &message)?;
     Some(PairingAnswer { link: offer.link, key: public, possession })
 }
 
@@ -217,7 +241,7 @@ pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPi
 pub fn redeem(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer) -> Result<Redeemed, Refusal> {
     let key = RowKey::by_id(TABLE_LINK, answer.link.0);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::LINK_USED, "no such waiting link here: it was used, or shown elsewhere"))?;
-    let link: PairingLink = row.read().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, "the link's row does not read"))?;
+    let link = PairingLink::from_row(&row).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, "the link's row does not read"))?;
     if link.shown_on != this_machine {
         return Err(Refusal::new(words::LINK_NOT_HERE, "a pairing link is admitted only by the machine that showed it"));
     }

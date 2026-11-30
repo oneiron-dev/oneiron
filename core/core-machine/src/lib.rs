@@ -35,25 +35,30 @@
 
 pub mod acts;
 pub mod answers;
+pub mod merge;
 pub mod naming;
 pub mod pairing;
 pub mod removal;
 pub mod rows;
 pub mod settings;
+pub mod signature;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_one_name_and_ends;
+#[cfg(test)]
 mod tests_second_pass;
 
-pub use acts::{ACT_KINDS, Answer, AnswerProof, Handed, JobEnded, fold_act};
+pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, SignerProves, ends, fold_act};
 pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
 pub use pairing::{
     ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
-    PairingLinkId, Redeemed, TemporaryUse,
+    PairingLinkId, ReceivingKey, Redeemed, TemporaryUse, receiving_key_draft,
 };
 pub use removal::{grants_ended_by_removal, job_end_drafts, removal_plan};
+pub use signature::{check_statement, sign_statement};
 pub use settings::{
     HomeCandidate, KEY_HOME_PICK, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, home_candidate,
     residence_draft, residence_from_setting, residence_within_grant,
@@ -175,6 +180,7 @@ pub static MACHINE_LIFE: Life<MachineState, MachineMove> = Life {
         Row { from: MachineState::Answered, by: MachineMove::ChangeClass, to: MachineState::Answered, keeps: &["MA-1"] },
         Row { from: MachineState::Conflict, by: MachineMove::Settle, to: MachineState::Answered, keeps: &["MA-3"] },
         Row { from: MachineState::Answered, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+        // CHOICE[T7]: the rows the table lacks are added here, each marked, until the table's second pass.
         // TRIAL[machine-1]: rows the table lacks: the rooting commit's machine, a restored copy's join, an answer over a held one, a second held answer dropped, the moves INTO "two profiles at one revision", and a removal of a machine that has no class.
         Row { from: MachineState::New, by: MachineMove::FirstMachine, to: MachineState::Answered, keeps: &["MA-1"] },
         Row { from: MachineState::New, by: MachineMove::JoinRestoredCopy, to: MachineState::Paired, keeps: &["MA-1", "MA-4"] },
@@ -224,14 +230,17 @@ pub(crate) struct Facts {
     pub(crate) temporary: Option<TemporaryUse>,
     /// The end of a temporary machine's job, when `machine.job_ended` removed it.
     pub(crate) job_ended: Option<JobEnded>,
+    /// The key the machine receives sealed things with, as the machine itself stated it.
+    #[serde(default)]
+    pub(crate) receives: Option<pairing::ReceivingKey>,
 }
 
 impl Facts {
     pub(crate) fn admitted(admission: Admission, started_by: ActId, answers: Vec<Answer>, temporary: Option<TemporaryUse>) -> Facts {
-        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None }
+        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None }
     }
     pub(crate) fn by_hand() -> Facts {
-        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None }
+        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None }
     }
 }
 
@@ -251,8 +260,16 @@ pub struct MachinePart {
     /// The namings of a machine for an agent (GR-8), with the act that made each.
     named: BTreeMap<(PersonId, MachineId), ActId>,
     first_done: bool,
-    /// The one machine of a vault with no root, named by its storage id (second pass, item 5).
+    /// The one machine of a vault with no root (design chapter 1, Machine; card T26).
     one: Option<MachineId>,
+    /// True when `one` is the name of the machine's signing key ([`MachinePart::one_machine_of_key`]):
+    /// the rooting then signs the profile of that name and of no other.
+    #[serde(default)]
+    one_named_by_key: bool,
+    /// Card T2: the proved ends of each machine's standing held here (a removal, the end of a
+    /// temporary machine's job), whether or not the fold has reached them in Vault's order.
+    #[serde(default)]
+    proved_ends: BTreeMap<MachineId, BTreeSet<ActId>>,
 }
 
 impl MachinePart {
@@ -289,12 +306,22 @@ impl MachinePart {
 
     // --- Added beside the fixed surface ------------------------------------------------------
 
-    /// The part of a vault with no root: "This copy is the one machine: it has no profile, and its
-    /// storage id names it for a Run's claim" (step 2, 4.5 start C). The one machine is in and is
-    /// the home, so Line can hold money and Run can claim work on it; it has no record, no class
-    /// and no state of table 1.9 (`state` gives `New` for it). The first signed act Machine folds
-    /// ends it: from the rooting on, the part is the log's (VA-12).
-    // TRIAL[machine-17]: the one machine is named by its storage id before the rooting and by its key (`MachineId::of_key`) after it, so a row written before (a line's issuer, a try's machine) names a machine that is not in afterwards; the design gives no link between the two names.
+    /// The part of a vault with no root: this copy is the one machine. Card T26 (MA-6): "A machine
+    /// has one name, the fingerprint of its signing key, from its first commit. A storage id names a
+    /// copy." So the one machine is named by the signing key its keystore holds
+    /// ([`MachineId::of_key`]), the name its profile carries after the rooting: a line's issuer or a
+    /// try's machine written before the rooting names a machine that is still in after it. The one
+    /// machine is in and is the home, so Line can hold money and Run can claim work on it; it has no
+    /// record, no class and no state of table 1.9 (`state` gives `New` for it). The first signed act
+    /// Machine folds ends it: from the rooting on, the part is the log's (VA-12), and the rooting's
+    /// `machine.first_machine` must carry this same key ([`words::NOT_THE_ONE_MACHINE`]).
+    // CHOICE[T26]: a machine is named by its signing key from its first commit, with a root or without; the storage id names a copy and nothing else.
+    pub fn one_machine_of_key(key: &PublicKey) -> MachinePart {
+        MachinePart { one: Some(MachineId::of_key(key)), one_named_by_key: true, ..MachinePart::default() }
+    }
+
+    /// The same part named by the copy's storage id, as the trial built it.
+    // TRIAL[join-one-name]: kept only until the Gate's `Folded::from_rows` hands the signing key its keystore holds to `one_machine_of_key` (card T26: both keys are made before the first commit); a part made here keeps the trial's two names, and the rooting is not checked against it.
     pub fn one_machine(storage_id: Id) -> MachinePart {
         MachinePart { one: Some(MachineId(storage_id)), ..MachinePart::default() }
     }
@@ -329,6 +356,12 @@ impl MachinePart {
         settings::residence_in_force(&Value::Int(i64::from(record.residence.0)), grants, machine, now)
     }
 
+    /// The key to seal for a machine: the receiving key in its signed profile, while it is in (card
+    /// T26). A removed machine is sealed nothing.
+    pub fn receiving_key(&self, machine: &MachineId) -> Option<&pairing::ReceivingKey> {
+        self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref())
+    }
+
     /// The end of a temporary machine's job, as the log says it (`machine.job_ended`).
     pub fn job_ended(&self, machine: &MachineId) -> Option<&JobEnded> {
         self.facts.get(machine).and_then(|f| f.job_ended.as_ref())
@@ -344,7 +377,7 @@ impl MachinePart {
         }
         match self.facts.get(machine) {
             None => MachineState::Paired,
-            Some(f) => acts::derive(&f.answers).0,
+            Some(f) => merge::derive(&f.answers).0,
         }
     }
 
@@ -353,7 +386,7 @@ impl MachinePart {
         if self.state(machine) != MachineState::Answered {
             return None;
         }
-        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.class)
+        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.class)
     }
 
     /// Whose machine it is, by the answer in force.
@@ -361,13 +394,14 @@ impl MachinePart {
         if self.state(machine) != MachineState::Answered {
             return None;
         }
-        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.owner)
+        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.owner)
     }
 
-    /// The machine a key belongs to, in or removed.
+    /// The machine a key belongs to, in or removed: one key names one machine, with a root or
+    /// without (card T26).
     pub fn machine_of_key(&self, key: &PublicKey) -> Option<MachineId> {
         let id = MachineId::of_key(key);
-        self.machines.contains_key(&id).then_some(id)
+        (self.machines.contains_key(&id) || (self.one_named_by_key && self.one == Some(id))).then_some(id)
     }
 
     /// The act that started the machine's standing, and the act that ended it.
@@ -375,19 +409,57 @@ impl MachinePart {
         self.facts.get(machine).map(|f| (f.started_by, f.ended_by)).unwrap_or((None, None))
     }
 
-    /// Whether a machine stood when an act with these parents was written (VA-11): the act that
-    /// started its standing is among the act's ancestors, and no end of it is held here. The Gate
-    /// fills People's `Handed::signer_is_machine` with this.
-    // TRIAL[machine-8]: only the ends folded before the act are seen; a removal later in the fold's order and concurrent with the act needs the set of every end in the whole log, and `Ancestry` names an act's kind and signer, not which machine a removal ends.
-    pub fn stood_at(&self, machine: &MachineId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+    /// Whether a machine stood for `act`, written after `parents` (VA-11 as card T2 amends it): the
+    /// act that started its standing is among the act's ancestors, and every proved end of it held
+    /// here has the act among its own ancestors. An end reaches every act it had not seen, in
+    /// whichever order the two are folded: the removal "is proved on its own branch and then holds
+    /// whichever branch wins". An act the end had seen keeps its standing when the log is folded
+    /// again. The Gate fills People's `Handed::signer_is_machine` with this.
+    // CHOICE[T2]: an end of a machine's standing reaches every act that the end had not seen; the Gate proves each end on its own branch and hands it to `hold_end` before it judges the other acts.
+    pub fn stood_for(&self, machine: &MachineId, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let Some(f) = self.facts.get(machine) else { return false };
-        if f.ended_by.is_some() || !self.is_in(machine) {
+        if self.ends_held(machine).any(|end| ancestry.reaches(end, act)) {
             return false;
         }
         match f.started_by {
             Some(start) => acts::saw(parents, ancestry, &start),
             None => true,
         }
+    }
+
+    /// The trial's form of the same question, asked without the act's id: no end of the machine's
+    /// standing is held here at all, and its start is among these parents' ancestors.
+    // TRIAL[join-ends]: kept only for the Gate's two callers in `core-gate-read` (the fold's `signer_is_machine` and its machine signer); they hand the act's id to `stood_for`, and this goes. Without the id it cannot spare an act that a held end had seen, so a fold made again after a late end would drop that act.
+    pub fn stood_at(&self, machine: &MachineId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let Some(f) = self.facts.get(machine) else { return false };
+        if self.ends_held(machine).next().is_some() || !self.is_in(machine) {
+            return false;
+        }
+        match f.started_by {
+            Some(start) => acts::saw(parents, ancestry, &start),
+            None => true,
+        }
+    }
+
+    /// Card T2: holds an end of a machine's standing that was proved on its own branch (its
+    /// signature, and its signer's standing in the fold of the end's own ancestors alone). The Gate
+    /// calls it for every proved end of [`acts::ends`] before it judges the other acts in Vault's
+    /// order; the fold of the end itself then takes it without judging its signer again.
+    pub fn hold_end(&mut self, machine: MachineId, end: ActId) {
+        self.proved_ends.entry(machine).or_default().insert(end);
+    }
+
+    /// The proved ends of a machine's standing held here, in id order.
+    pub fn ends_held(&self, machine: &MachineId) -> impl Iterator<Item = &ActId> {
+        self.proved_ends.get(machine).into_iter().flatten()
+    }
+
+    /// RP-14 as card T2 amends it: "a write of a removed machine that its remover had not seen is
+    /// not taken in". `seen_by` answers, for one proved end of the machine's standing, whether that
+    /// end's signer had the write when it signed (Replica's fact: the point of the machine's rows
+    /// the remover held). A machine with no end held: every write is taken in.
+    pub fn takes_write_of(&self, machine: &MachineId, seen_by: impl Fn(&ActId) -> bool) -> bool {
+        self.ends_held(machine).all(seen_by)
     }
 
     /// The pick of the home machine, with the act that made it, whether or not that machine is still in.
@@ -424,15 +496,17 @@ impl MachinePart {
         self.facts.get(machine)
     }
 
-    /// From the rooting on, the vault is no longer one machine by definition.
-    pub(crate) fn end_one_machine(&mut self) {
-        self.one = None;
+    /// From the rooting on, the vault is no longer one machine by definition. Gives the name the
+    /// one machine had when its signing key named it (card T26).
+    pub(crate) fn end_one_machine(&mut self) -> Option<MachineId> {
+        let named_by_key = std::mem::take(&mut self.one_named_by_key);
+        self.one.take().filter(|_| named_by_key)
     }
 }
 
 /// "Is this machine the vault's one machine": true only on the part of a vault with no root
-/// ([`MachinePart::one_machine`]) and for the machine its storage id names. Line and Run ask it
-/// where a vault with no root has no profile to read (line-8).
+/// ([`MachinePart::one_machine_of_key`]) and for the machine its signing key names. Line and Run
+/// ask it where a vault with no root has no profile to read.
 pub fn this_one_machine(part: &MachinePart, machine: &MachineId) -> bool {
     part.one == Some(*machine)
 }
@@ -504,6 +578,12 @@ pub mod words {
     pub const NOT_TEMPORARY: Name = Name::new("machine.not_temporary");
     /// The job named is not the job the temporary machine was paired for.
     pub const NOT_ITS_JOB: Name = Name::new("machine.not_its_job");
+    /// The rooting signs the profile of the name the one machine already has (card T26, MA-6).
+    pub const NOT_THE_ONE_MACHINE: Name = Name::new("machine.not_the_one_machine");
+    /// A statement's signature is not the named machine's.
+    pub const BAD_SIGNATURE: Name = Name::new("machine.bad_signature");
+    /// The home machine keeps everything: its level is the full copy until the home is moved.
+    pub const HOME_KEEPS_EVERYTHING: Name = Name::new("machine.home_keeps_everything");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -511,7 +591,8 @@ pub mod words {
         BAD_POSSESSION, CARRIED_OVER_ANSWER, REVISION_NOT_HIGHER, NOT_HELD, OWNER_NOT_IN, NO_CLASS,
         GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
         SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
-        NOT_TEMPORARY, NOT_ITS_JOB,
+        NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
+        BAD_SIGNATURE,
     ];
 }
 

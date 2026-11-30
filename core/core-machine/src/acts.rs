@@ -11,6 +11,7 @@
 // CHOICE[C7]: Machine keeps the rule of its own kinds of signed act; the Gate folds; the rule takes values.
 // CHOICE[C38]: pairing and how far a machine is trusted stay in Machine; what a copy holds and the hand-over of the home are Replica's.
 
+pub use crate::merge::{Answer, AnswerProof};
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
 use crate::settings::grant_reaches_vault;
 use crate::{
@@ -23,7 +24,7 @@ use core_base::register::{Name, Refusal};
 use core_secret::{PublicKey, Signature};
 use core_vault::{ActId, Ancestry, SignedAct};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The machine of the rooting commit (step 2, 4.5, start A or B, item 3: "this machine's profile").
 pub const KIND_FIRST_MACHINE: Name = Name::new("machine.first_machine");
@@ -48,6 +49,9 @@ pub const KIND_AGENT_NAMED: Name = Name::new("machine.agent_named");
 /// Machine whose Grant ends with its job"): table 1.9 "remove", with the job and the try named.
 pub const KIND_JOB_ENDED: Name = Name::new("machine.job_ended");
 
+/// A machine states the key it receives sealed things with (card T26).
+pub const KIND_RECEIVING_KEY: Name = Name::new("machine.receiving_key");
+
 /// Machine's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
     KIND_FIRST_MACHINE,
@@ -60,7 +64,26 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_RESTORED_COPY_JOINED,
     KIND_AGENT_NAMED,
     KIND_JOB_ENDED,
+    KIND_RECEIVING_KEY,
 ];
+
+/// Card T2: Machine's kinds that are an END: all each does is take a machine's standing away.
+pub const END_KINDS: &[Name] = &[KIND_REMOVED, KIND_JOB_ENDED];
+
+/// Card T2: the standing an act of Machine's ends: the machine a removal or the end of a temporary
+/// machine's job names, or none. The Gate proves such an act on its own branch (the fold of
+/// `Ancestry::branch_of(end)`, then [`fold_act`]) and hands it to [`MachinePart::hold_end`]. The
+/// Grants of that machine end with it ([`crate::removal::grants_ended_by_removal`]).
+// TRIAL[seam-ends]: the Register field "the standing a kind ends" (`FoldRule::ends` in `core-rows`) is not in this tree; this function is the answer Machine gives it.
+pub fn ends(act: &SignedAct) -> Option<MachineId> {
+    if act.body.kind == KIND_REMOVED {
+        act.read::<Removal>().map(|x| x.machine)
+    } else if act.body.kind == KIND_JOB_ENDED {
+        act.read::<JobEnded>().map(|x| x.machine)
+    } else {
+        None
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Payloads
@@ -148,6 +171,15 @@ pub struct AgentNamed {
     pub moved_from: Option<MachineId>,
 }
 
+/// `machine.receiving_key`: signed by the machine's own signing key, which is the proof that the
+/// two keys are one machine's ("a key signs its own binding").
+// TRIAL[machine-21]: the receiving key rides an act of its own, so no payload that is signed today changes its bytes; once the signed payloads have a form with named fields it belongs in `machine.first_machine` and `machine.paired` (card T26, step 3 1.4: the first commit writes "this machine's two keys and its name"), and this kind goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivingKeyStated {
+    pub machine: MachineId,
+    pub key: pairing::ReceivingKey,
+}
+
 /// `machine.job_ended`: the end of a temporary machine's job is a fact of the log, not an end
 /// date. Signed by the machine itself, or by an Owner.
 // CHOICE[C41]: a sandbox or rented box that joins for one job is a Machine whose standing ends with the job; the provider is a pack.
@@ -158,85 +190,6 @@ pub struct JobEnded {
     pub job: core_base::fingerprint::Id,
     /// The try whose close ended the job: Run's id, a plain value (Run sits above Machine).
     pub closed_try: core_base::fingerprint::Id,
-}
-
-// ---------------------------------------------------------------------------------------------
-// Answers and the derived state
-// ---------------------------------------------------------------------------------------------
-
-/// What proves an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AnswerProof {
-    /// Signed by a key that speaks for an Owner.
-    Owner,
-    /// Signed by the root key in the rooting commit.
-    Root,
-    /// Carried: signed by the machine itself or by our host's key. "A carried answer that marks a
-    /// machine yours stands only when a key the vault already trusts as the owner's also signed it.
-    /// Unproven, the machine stays held until an owner device confirms it" (identity hub
-    /// `#machine-profile-built`, CARRIER-SELF-ANSWER).
-    Carried,
-}
-
-/// One answer about a machine, as the part keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answer {
-    pub act: ActId,
-    pub revision: u64,
-    pub owner: PersonId,
-    pub class: MachineClass,
-    pub proof: AnswerProof,
-    pub confirmed_by: Option<ActId>,
-    pub dropped_by: Option<ActId>,
-    /// The answers about the same machine this act was written after. Its ancestors are folded
-    /// before it, so this set is complete when it is folded.
-    pub saw: BTreeSet<ActId>,
-}
-
-impl Answer {
-    fn proved(&self) -> bool {
-        self.proof != AnswerProof::Carried || self.confirmed_by.is_some()
-    }
-}
-
-fn differ(answers: &[&Answer]) -> bool {
-    answers.windows(2).any(|w| (w[0].owner, w[0].class) != (w[1].owner, w[1].class))
-}
-
-/// The state the answers give, and the answer in force. A function of the set of answers and of
-/// what each saw, so the same in every order of folding (MA-3).
-///
-/// Two different answers at one revision are a conflict. An answer at a higher revision counts only
-/// when it saw every answer of each conflict below it ("a later act that saw both settles it").
-pub(crate) fn derive(answers: &[Answer]) -> (MachineState, Option<&Answer>) {
-    let live: Vec<&Answer> = answers.iter().filter(|a| a.dropped_by.is_none()).collect();
-    if live.is_empty() {
-        return (MachineState::Paired, None);
-    }
-    let mut by_revision: BTreeMap<u64, Vec<&Answer>> = BTreeMap::new();
-    for a in &live {
-        by_revision.entry(a.revision).or_default().push(a);
-    }
-    let conflicts: Vec<(u64, Vec<ActId>)> = by_revision
-        .iter()
-        .filter(|(_, v)| differ(v))
-        .map(|(r, v)| (*r, v.iter().map(|a| a.act).collect()))
-        .collect();
-    let counts = |a: &&Answer| {
-        conflicts.iter().filter(|(r, _)| *r < a.revision).all(|(_, acts)| acts.iter().all(|x| a.saw.contains(x)))
-    };
-    let valid: Vec<&Answer> = live.into_iter().filter(counts).collect();
-    let Some(top) = valid.iter().map(|a| a.revision).max() else {
-        return (MachineState::Paired, None);
-    };
-    let tops: Vec<&Answer> = valid.into_iter().filter(|a| a.revision == top).collect();
-    if differ(&tops) {
-        return (MachineState::Conflict, None);
-    }
-    match tops.iter().find(|a| a.proved()) {
-        Some(a) => (MachineState::Answered, Some(a)),
-        None => (MachineState::Held, tops.first().copied()),
-    }
 }
 
 /// True when `x` is among the ancestors of an act with these parents (strictly).
@@ -265,12 +218,30 @@ pub struct Handed<'a> {
     /// Replica's: the signing machine's own copy has joined (RP-15: a copy that has not joined
     /// vouches for no other). Read only by `machine.restored_copy_joined`.
     pub signer_joined: bool,
+    /// People's ONE answer for this act (card T23: "whom does this signer prove, at these
+    /// parents"). Machine keeps no rule of its own of who a key speaks for.
+    pub signer_proves: SignerProves,
+}
+
+/// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
+/// value the Gate hands in: a key bound to that person, or a machine that may sign people in at
+/// which the person's record binds an account.
+// CHOICE[T23]: whom a signer proves is People's one answer, handed in; Machine's own rule is only that a machine's word is never possession.
+// TRIAL[join-people-answer]: People's one answer is not in this tree; until the Gate fills it, `NotAsked` reads People's part for the signer's key and keeps the trial's rule for our host's pairing (machine-3), which goes with this variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignerProves {
+    /// The Gate has not asked People.
+    NotAsked,
+    /// The signer proves this person.
+    Person(PersonId),
+    /// The signer proves nobody.
+    Nobody,
 }
 
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked }
     }
 }
 
@@ -286,11 +257,16 @@ enum Signer {
 
 fn signer_of(p: &MachinePart, act: &SignedAct, h: &Handed<'_>) -> Signer {
     let key = &act.body.signer;
-    if let Some(person) = h.people.person_of_key(key) {
+    let proved = match h.signer_proves {
+        SignerProves::Person(person) => Some(person),
+        SignerProves::Nobody => None,
+        SignerProves::NotAsked => h.people.person_of_key(key),
+    };
+    if let Some(person) = proved {
         return if core_grant::is_owner(person, h.grants, h.people) { Signer::Owner(person) } else { Signer::Person(person) };
     }
     if let Some(m) = p.machine_of_key(key)
-        && p.stood_at(&m, &act.body.parents, h.ancestry)
+        && p.stood_for(&m, &act.id(), &act.body.parents, h.ancestry)
     {
         return Signer::Machine(m);
     }
@@ -325,10 +301,10 @@ fn fold_into(p: &mut MachinePart, act: &SignedAct, h: &Handed<'_>) -> Result<(),
     if h.rooting == Rooting::None {
         return refuse(words::NO_ROOT, "a vault with no root is one machine: it has no profile and folds no signed act");
     }
-    p.end_one_machine();
+    let one = p.end_one_machine();
     let k = &act.body.kind;
     if *k == KIND_FIRST_MACHINE {
-        first_machine(p, act, read(act)?, h)
+        first_machine(p, act, read(act)?, h, one)
     } else if *k == KIND_PAIRED {
         paired(p, act, read(act)?, h)
     } else if *k == KIND_PROFILE {
@@ -347,6 +323,8 @@ fn fold_into(p: &mut MachinePart, act: &SignedAct, h: &Handed<'_>) -> Result<(),
         agent_named(p, act, read(act)?, h)
     } else if *k == KIND_JOB_ENDED {
         job_ended(p, act, read(act)?, h)
+    } else if *k == KIND_RECEIVING_KEY {
+        receiving_key(p, act, read(act)?, h)
     } else {
         refuse(words::NOT_MACHINE_KIND, "this kind of signed act is not Machine's")
     }
@@ -385,9 +363,12 @@ fn admit_new(p: &mut MachinePart, id: MachineId, key: PublicKey, class: MachineC
 }
 
 // CHOICE[C49]: the first machine's profile is one act of the rooting commit, on the chain of the first act (start A or B, item 3).
-fn first_machine(p: &mut MachinePart, act: &SignedAct, x: FirstMachine, h: &Handed<'_>) -> Result<(), Refusal> {
+fn first_machine(p: &mut MachinePart, act: &SignedAct, x: FirstMachine, h: &Handed<'_>, one: Option<MachineId>) -> Result<(), Refusal> {
     if p.first_done || !p.machines.is_empty() {
         return refuse(words::FIRST_MACHINE_TWICE, "the vault's first machine is written once, in the rooting commit");
+    }
+    if one.is_some_and(|m| m != MachineId::of_key(&x.key)) {
+        return refuse(words::NOT_THE_ONE_MACHINE, "the rooting signs the profile of the name this machine already has: its signing key's");
     }
     if h.rooting.root_key() != Some(act.body.signer) {
         return refuse(words::NOT_THE_ROOT, "the first machine is signed by the key that roots the vault");
@@ -426,8 +407,8 @@ fn first_machine(p: &mut MachinePart, act: &SignedAct, x: FirstMachine, h: &Hand
 fn paired(p: &mut MachinePart, act: &SignedAct, x: Paired, h: &Handed<'_>) -> Result<(), Refusal> {
     match signer_of(p, act, h) {
         Signer::Owner(_) => {}
-        // TRIAL[machine-3]: the frame does not say for whom our host signed (people-11); a pairing our host signs is taken as the owner's yes only while the vault never held an owner key.
-        Signer::OurHost if !h.people.owner_key_required() => {}
+        // TRIAL[machine-3]: only while the Gate does not hand People's answer (`SignerProves::NotAsked`): a pairing our host signs is taken as the owner's yes while the vault never held an owner key. With the answer handed in, our host's word arrives as the Owner it proves (card T23) and this arm is never read.
+        Signer::OurHost if h.signer_proves == SignerProves::NotAsked && !h.people.owner_key_required() => {}
         _ => return refuse(words::NOT_AN_OWNER, "a machine pairs only on the owner's yes, signed by an Owner's key"),
     }
     if p.used_links.contains(&x.link) {
@@ -462,7 +443,11 @@ fn profile(p: &mut MachinePart, act: &SignedAct, x: ProfileAnswer, h: &Handed<'_
     if !h.people.is_in(&x.owner) {
         return refuse(words::OWNER_NOT_IN, "the machine's owner is not a person who is in");
     }
+    // A machine's word is never possession (card T23, PE-13): signed by the key of the machine the
+    // answer is about, the answer is carried, whoever that key's sign-in proves.
+    let own = p.machine_of_key(&act.body.signer) == Some(x.machine);
     let proof = match signer_of(p, act, h) {
+        Signer::Owner(_) if own => AnswerProof::Carried,
         Signer::Owner(_) => AnswerProof::Owner,
         Signer::Machine(m) if m == x.machine => AnswerProof::Carried,
         Signer::OurHost => AnswerProof::Carried,
@@ -538,6 +523,7 @@ fn confirm_or_drop(p: &mut MachinePart, act: &SignedAct, x: AnswerRef, h: &Hande
 /// machine may also sign its own (TRIAL[machine-4]: table 1.9 names only an Owner).
 fn removed(p: &mut MachinePart, act: &SignedAct, x: Removal, h: &Handed<'_>) -> Result<(), Refusal> {
     match (signer_of(p, act, h), x.reason) {
+        _ if proved_end(p, &x.machine, act) => {}
         (Signer::Owner(_), _) => {}
         (Signer::Machine(m), RemovalReason::GaveUp) if m == x.machine => {}
         _ => return refuse(words::NOT_AN_OWNER, "a machine is removed by an Owner, or gives itself up"),
@@ -545,16 +531,35 @@ fn removed(p: &mut MachinePart, act: &SignedAct, x: Removal, h: &Handed<'_>) -> 
     let Some(record) = p.record(&x.machine) else {
         return refuse(words::UNKNOWN_MACHINE, "no such machine in the vault");
     };
-    if record.standing == MachineStanding::Removed {
-        return Ok(());
+    if record.standing != MachineStanding::Removed {
+        MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
     }
-    let from = p.state(&x.machine);
-    MACHINE_LIFE.go(from, MachineMove::Remove, MachineState::Removed)?;
-    p.remove(&x.machine);
-    if let Some(f) = p.facts.get_mut(&x.machine) {
-        f.ended_by = Some(act.id());
-    }
+    end_standing(p, &x.machine, act, h);
     Ok(())
+}
+
+/// Card T2: true when the Gate proved this end on its own branch and handed it in
+/// ([`MachinePart::hold_end`]): "a proved end holds whatever arrives later", so the fold in Vault's
+/// order does not judge its signer a second time against ends of the same moment.
+fn proved_end(p: &MachinePart, machine: &MachineId, act: &SignedAct) -> bool {
+    p.ends_held(machine).any(|end| *end == act.id())
+}
+
+/// The machine is removed for good (MA-2) and the act is held as a proved end of its standing. The
+/// end the part names is the least id of the ends held, so two ends of the same moment give one
+/// part in either order. An end written after an end already held changes nothing (it reaches no
+/// act that the earlier one spares): false then.
+fn end_standing(p: &mut MachinePart, machine: &MachineId, act: &SignedAct, h: &Handed<'_>) -> bool {
+    if p.ends_held(machine).any(|end| saw(&act.body.parents, h.ancestry, end)) {
+        return false;
+    }
+    p.remove(machine);
+    p.hold_end(*machine, act.id());
+    let least = p.ends_held(machine).next().copied();
+    if let Some(f) = p.facts.get_mut(machine) {
+        f.ended_by = least;
+    }
+    true
 }
 
 /// A temporary machine's job has ended: the machine is removed for good (MA-2), and the act names
@@ -564,6 +569,7 @@ fn removed(p: &mut MachinePart, act: &SignedAct, x: Removal, h: &Handed<'_>) -> 
 // TRIAL[machine-18]: no kind of Grant ends with an event, so "a Machine whose Grant ends with its job" is built as the machine's own end at the job's end, and its Grant ends because a removed machine's standing ends (step 2, 4.4), not by a rule of Grant's.
 fn job_ended(p: &mut MachinePart, act: &SignedAct, x: JobEnded, h: &Handed<'_>) -> Result<(), Refusal> {
     match signer_of(p, act, h) {
+        _ if proved_end(p, &x.machine, act) => {}
         Signer::Owner(_) => {}
         Signer::Machine(m) if m == x.machine => {}
         _ => return refuse(words::NOT_AN_OWNER, "a temporary machine's end is signed by the machine itself or by an Owner"),
@@ -577,16 +583,32 @@ fn job_ended(p: &mut MachinePart, act: &SignedAct, x: JobEnded, h: &Handed<'_>) 
     if temporary.job != x.job {
         return refuse(words::NOT_ITS_JOB, "the job named is not the job the machine was paired for");
     }
-    if record.standing == MachineStanding::Removed {
-        return Ok(());
+    if record.standing != MachineStanding::Removed {
+        MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
     }
-    let from = p.state(&x.machine);
-    MACHINE_LIFE.go(from, MachineMove::Remove, MachineState::Removed)?;
-    p.remove(&x.machine);
-    if let Some(f) = p.facts.get_mut(&x.machine) {
-        f.ended_by = Some(act.id());
+    if end_standing(p, &x.machine, act, h)
+        && let Some(f) = p.facts.get_mut(&x.machine)
+        && f.job_ended.as_ref().is_none_or(|held| x.closed_try < held.closed_try)
+    {
         f.job_ended = Some(x);
     }
+    Ok(())
+}
+
+/// The machine's own statement of its receiving key. Only its signing key binds it, while the
+/// machine stands; "enrolment never replaces an enrolled machine's key", so a second, different
+/// key is refused.
+fn receiving_key(p: &mut MachinePart, act: &SignedAct, x: ReceivingKeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
+    live_machine(p, &x.machine)?;
+    let own = p.machine_of_key(&act.body.signer) == Some(x.machine);
+    if !own || !p.stood_for(&x.machine, &act.id(), &act.body.parents, h.ancestry) {
+        return refuse(words::SIGNER_NOT_ALLOWED, "a machine states its own receiving key, signed by its signing key");
+    }
+    let f = p.facts.get_mut(&x.machine).ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no facts for this machine"))?;
+    if f.receives.as_ref().is_some_and(|held| *held != x.key) {
+        return refuse(words::KNOWN_KEY, "a machine joins once: its receiving key is not replaced");
+    }
+    f.receives = Some(x.key);
     Ok(())
 }
 

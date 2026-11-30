@@ -23,6 +23,7 @@ use core_base::register::Refusal;
 /// Grant's part still lists them as standing until take-backs count. Every reader of a machine's
 /// Grants leaves these out (the Gate's judgement through `holder_stands`, and what a machine is
 /// sent). The Gate's `removed_machine_grants` is this list.
+// CHOICE[T3]: "a removed machine's Grants end with it" spans Machine and Grant; Machine gives the list and the Gate's fold holds the rule.
 // TRIAL[machine-15]: Grant cannot see Machine (grant-1), so Grant's part keeps a removed machine's Grants standing until an Owner signs their take-backs; a machine that gives itself up cannot sign them, so every reader of a machine's Grants must leave this list out.
 pub fn grants_ended_by_removal(part: &MachinePart, grants: &GrantPart) -> Vec<GrantId> {
     grants

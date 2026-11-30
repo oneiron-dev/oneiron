@@ -4,7 +4,7 @@
 //! `machine.profile`. Each move here gives the draft the Gate signs with an Owner's key; the fold
 //! ([`crate::fold_act`]) judges the signer again.
 
-use crate::acts::{self, AnswerRef, KIND_ANSWER_CONFIRMED, KIND_ANSWER_DROPPED, KIND_PROFILE, ProfileAnswer, live_machine};
+use crate::acts::{AnswerRef, KIND_ANSWER_CONFIRMED, KIND_ANSWER_DROPPED, KIND_PROFILE, ProfileAnswer, live_machine};
 use crate::{MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineState, words};
 use core_people::{ActDraft, PersonId};
 use core_base::register::Refusal;
@@ -29,7 +29,7 @@ pub fn answer_later(part: &MachinePart, machine: MachineId, owner: PersonId, cla
 /// The act of the carried answer that holds the machine.
 fn held_answer(part: &MachinePart, machine: &MachineId) -> Result<ActId, Refusal> {
     live_machine(part, machine)?;
-    match acts::derive(part.answers(machine)) {
+    match crate::merge::derive(part.answers(machine)) {
         (MachineState::Held, Some(a)) => Ok(a.act),
         _ => Err(Refusal::new(words::NOT_HELD, "the machine is not held on a carried answer")),
     }
@@ -51,6 +51,6 @@ pub fn let_drop(part: &MachinePart, machine: MachineId) -> Result<ActDraft, Refu
     for a in after.iter_mut().filter(|a| a.act == answer) {
         a.dropped_by = Some(answer);
     }
-    MACHINE_LIFE.go(MachineState::Held, MachineMove::LetDrop, acts::derive(&after).0)?;
+    MACHINE_LIFE.go(MachineState::Held, MachineMove::LetDrop, crate::merge::derive(&after).0)?;
     Ok(ActDraft::of(KIND_ANSWER_DROPPED, &AnswerRef { machine, answer }))
 }

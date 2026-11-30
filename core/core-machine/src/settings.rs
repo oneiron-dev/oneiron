@@ -151,11 +151,17 @@ pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
 /// holder's, and two different values made apart conflict until a later act settles them. The cap
 /// by the Grant is Machine's check ([`residence_within_grant`], [`residence_in_force`]): Setting
 /// sits below Grant and cannot see it. NOTES.md, "Second pass", item 2.
+// CHOICE[T25]: the trial's reading is kept: both keys are declared with no order, so a machine's own row is read as it is and every change is its holder's; what each of the six levels holds and whether the dial has an order is not decided.
 // TRIAL[machine-13]: "the home pick is a Setting" and "the pick is a signed act of Machine's kind" (step 3 1.13) cannot both carry it: a Setting has no rule that one machine only is true, so the pick is carried by `machine.home_picked` and this key is its read side, written on each machine from its own fold (`sync: install`).
 pub fn setting_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(KEY_RESIDENCE, ResidenceLevel::DEFAULT.value(), ResidenceLevel::Thin.value(), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine]),
+        // The one of the two that guards a loss that cannot be undone: the home is the machine that
+        // keeps everything, and a pick of a copy that is not full (RP-8 is a default) leaves rows
+        // behind on a machine that may never come back. So it is the risky one; the level is normal:
+        // a lower level drops copies of rows that the home still holds.
+        // TRIAL[join-risky-home-pick]: the mark `.risky()` belongs on this key and is not set: the Gate's test of the risky mark (`core-gate`, `tables::joins_bodies`) takes this key as one that starts normal and must take another first.
         KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine])
             .sync(Sync::Install),
@@ -206,6 +212,14 @@ pub fn residence_draft(
 ) -> Result<ActDraft, Refusal> {
     crate::acts::live_machine(part, &machine)?;
     residence_within_grant(level, grants, &machine, now)?;
+    // The picked home keeps everything (RP-8): a lower level there would drop rows no other machine
+    // is known to hold. The Setting that lets it through is the risky `machine.home_pick`.
+    if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == machine) {
+        return Err(Refusal::new(
+            words::HOME_KEEPS_EVERYTHING,
+            "this machine is the picked home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
+        ));
+    }
     let slot = residence_slot(&machine);
     let write = SlotWrite::set(KEY_RESIDENCE, slot.place, &level.value(), setting.heads(&slot));
     Ok(ActDraft { kind: ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() })
