@@ -223,3 +223,76 @@ fn t23_a_rented_nodes_sign_in_proves_nobody() {
     assert_eq!(proves(&b, other_key), None);
     assert_eq!(word(prove(&b.part, &b.rooting, &ch, &b.w.sign_in(&other, b.first, &ch))), words::BAD_PROOF);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Card T2: ends, and the joins with Vault, Project and Scope
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn t2_each_end_says_what_it_took_and_the_holder_of_the_root_is_always_among_the_taken() {
+    assert_eq!(ends(&KIND_KEY_REMOVED), Some(STANDING_KEY));
+    assert_eq!(ends(&KIND_PERSON_PUT_OUT), Some(STANDING_PERSON_IN));
+    assert_eq!(ends(&KIND_HUMAN_BINDING), Some(STANDING_HOST_WORD_FOR_OWNING));
+    assert!(ACT_KINDS.iter().filter(|k| ends(k).is_some()).count() == 3, "no other kind of People's is an end");
+    // Two Owners on a vault the first one's key roots: whichever of them an end names, and
+    // however many keys they hold, every key of theirs is handed to Vault's `end_spares_root`,
+    // so the root's holder is always seen.
+    for extra_keys in 0..4 {
+        let (mut v, oh, _) = start_a();
+        let root = v.rooting.root_key().unwrap();
+        let power = Handed { power: Power::Holds, ..v.as_owner() };
+        for _ in 0..extra_keys {
+            v.enrol(&oh, v.first, KeyClass::Device, &power).unwrap();
+        }
+        let second = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+        let (sh, sk) = v.enrol(&oh, second, KeyClass::Device, &power).unwrap();
+        let out = |who| ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: who, how: PutOutHow::Remove });
+        let removes_first = v.w.sign(&sh, out(v.first), 0);
+        let removes_second = v.w.sign(&oh, out(second), 0);
+        let taken = standing_taken(&v.part, &removes_first);
+        assert!(taken.contains(&root) && taken.len() == extra_keys + 2, "every key of the root's holder, the kit's too");
+        assert_eq!(standing_taken(&v.part, &removes_second), vec![sk]);
+        let removal = v.w.sign(&sh, remove_key(&v.part, v.first, root).unwrap(), 0);
+        assert_eq!(standing_taken(&v.part, &removal), vec![root]);
+        // An end that counted says what it ended.
+        let before = v.part.clone();
+        fold_act(&mut v.part, &removes_second, &power).unwrap();
+        let mut ended = v.part.ended_since(&before);
+        ended.sort();
+        assert_eq!(ended, vec![Ended::Key(sk), Ended::Person(second)]);
+    }
+}
+
+#[test]
+fn t23_the_first_owner_keys_binding_ends_our_hosts_word_and_the_first_admission_never_changes() {
+    let (mut v, hh) = start_b();
+    let host = v.w.ks.public(&hh).unwrap();
+    let first = v.part.first_admission().expect("the rooting admitted the first person");
+    assert_eq!((first.root, first.person), (host, v.first));
+    let before = v.part.clone();
+    first_owner_key_on_host(&mut v, &hh);
+    assert!(v.part.ended_since(&before).contains(&Ended::HostWordForOwning));
+    // Keys come and go; the proof of the first seal is the act and the root of the rooting, as written.
+    assert_eq!(v.part.first_admission(), Some(first));
+    assert_eq!(Vault::first_commit().part.first_admission(), None, "with no root there is no signed admission");
+}
+
+#[test]
+fn an_erasure_of_a_person_reaches_their_row_their_invitation_and_every_key_they_held() {
+    let (mut v, oh, _) = start_a();
+    let power = v.with_power();
+    let member = v.invite_and_accept(&oh, v.first, PersonKind::Human);
+    let (h1, k1) = v.enrol(&oh, member, KeyClass::Device, &power).unwrap();
+    let h = v.handed();
+    let (_, k2) = v.enrol(&h1, member, KeyClass::Device, &h).unwrap();
+    v.fold(&h1, remove_key(&v.part, member, k1).unwrap(), &h).unwrap();
+    let reach = erasure_reach(&v.store.snapshot(), &v.part, &member);
+    assert_eq!(reach.person, member);
+    assert_eq!(reach.rows.len(), 2, "the person's row and the invitation that named them");
+    let mut keys = reach.keys.clone();
+    keys.sort();
+    let mut want = vec![k1, k2];
+    want.sort();
+    assert_eq!(keys, want, "a removed key is reached too");
+    assert_eq!(erasure_reach(&v.store.snapshot(), &v.part, &v.first).rows.len(), 1);
+}

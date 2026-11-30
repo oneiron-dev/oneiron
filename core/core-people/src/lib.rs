@@ -42,8 +42,8 @@ pub mod whom;
 mod tests;
 
 pub use acts::{
-    ACT_KINDS, ActDraft, Handed, HoldRecord, KeyClass, KeyRecord, KeyState, OWNER_KEY_LIFE, Power,
-    Rooting, WAY_BACK_LIFE, WayBackState, fold_act, fold_act_at, person_about, power_judged_for,
+    ACT_KINDS, ActDraft, Ended, FirstAdmission, Handed, HoldRecord, KeyClass, KeyRecord, KeyState, OWNER_KEY_LIFE, Power,
+    Rooting, WAY_BACK_LIFE, WayBackState, ends, fold_act, fold_act_at, person_about, power_judged_for, standing_taken,
 };
 pub use invitation::{Invitation, InvitationId, InvitationState};
 pub use invitee::{PresentedInvitee, ProvedInvitee, prove_invitee};
@@ -109,6 +109,8 @@ pub struct PeoplePart {
     accepted: BTreeSet<InvitationId>,
     /// The second public key of each person's recovery root: the kit's, never the box's (card T24).
     anchors: BTreeMap<PersonId, PublicKey>,
+    /// The rooting's admission of the first person: written once ([`acts::FirstAdmission`]).
+    first_admission: Option<acts::FirstAdmission>,
 }
 
 impl PeoplePart {
@@ -158,6 +160,20 @@ impl PeoplePart {
     /// The first person of the vault, if the first commit wrote one.
     pub fn first_person(&self) -> Option<PersonId> {
         self.first
+    }
+    /// The immutable proof of the first seal: who the rooting admitted first, by which act, signed
+    /// by which root. `None` with no root.
+    pub fn first_admission(&self) -> Option<acts::FirstAdmission> {
+        self.first_admission
+    }
+    /// Card T2: what this part no longer holds that `before` held, for an act that counted: the
+    /// keys that stood and no longer stand, the persons no longer in, our host's word for owning.
+    pub fn ended_since(&self, before: &PeoplePart) -> Vec<acts::Ended> {
+        use acts::Ended;
+        let keys = before.roster.keys().filter(|k| before.key_stands(k) && !self.key_stands(k)).map(|k| Ended::Key(*k));
+        let persons = before.everyone_in().into_iter().filter(|p| !self.is_in(p)).map(Ended::Person);
+        let host = (!before.owner_key_required() && self.owner_key_required()).then_some(Ended::HostWordForOwning);
+        keys.chain(persons).chain(host).collect()
     }
     /// What the roster remembers of a key, live or removed.
     pub fn key_record(&self, key: &PublicKey) -> Option<&KeyRecord> {

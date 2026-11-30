@@ -60,6 +60,65 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_INVITEE_ACCEPTED,
 ];
 
+// CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
+/// The standing of a key of a person: ended by its removal.
+pub const STANDING_KEY: Name = Name::new("people.key_standing");
+/// A person's standing "in": ended when they leave or are removed, and with it every key of theirs.
+pub const STANDING_PERSON_IN: Name = Name::new("people.person_in");
+/// Our host's word for owning, on a vault we host: ended for good by the first owner key's own
+/// binding (card T23; PE-7). An act of our host's that had not seen it is kept as a proposal.
+pub const STANDING_HOST_WORD_FOR_OWNING: Name = Name::new("people.host_word_for_owning");
+
+/// Card T2, the Register's field for People's kinds (the answer of `core_rows::act::FoldRule::ends`):
+/// the standing an act of `kind` ends, or `None`. A cancel of a way back in is no end: the wait is
+/// the time given to object (card T24).
+pub fn ends(kind: &Name) -> Option<Name> {
+    if *kind == KIND_KEY_REMOVED {
+        Some(STANDING_KEY)
+    } else if *kind == KIND_PERSON_PUT_OUT {
+        Some(STANDING_PERSON_IN)
+    } else if *kind == KIND_HUMAN_BINDING {
+        Some(STANDING_HOST_WORD_FOR_OWNING)
+    } else {
+        None
+    }
+}
+
+/// What one act that counted took standing from, as values for the Gate's second pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ended {
+    /// This key no longer stands: removed, replaced as a recovery root, or its person is out.
+    Key(PublicKey),
+    /// This person is no longer in.
+    Person(PersonId),
+    /// Our host's word no longer stands for owning: the vault holds an owner key now.
+    HostWordForOwning,
+}
+
+/// The keys an end of this act would take standing from, read from its payload before it is
+/// proved: the key a removal names; every key of the person a put-out names. The Gate hands them
+/// to `core_vault::end_spares_root`, so that the holder of the root always stays.
+pub fn standing_taken(part: &PeoplePart, act: &SignedAct) -> Vec<PublicKey> {
+    if act.body.kind == KIND_KEY_REMOVED {
+        act.read::<KeyRemoval>().map(|r| vec![r.key]).unwrap_or_default()
+    } else if act.body.kind == KIND_PERSON_PUT_OUT {
+        act.read::<PutOut>().map(|x| part.keys_of(&x.person)).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The immutable proof of the first seal (card T23, Project's rooting): the act by which the
+/// rooting admitted the first person, and the key that signed it, the root AT the rooting. It is
+/// written once, from the log, and a hand-over of the home never changes it (the custody key the
+/// Vault holds now is not it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstAdmission {
+    pub act: ActId,
+    pub root: PublicKey,
+    pub person: PersonId,
+}
+
 /// The purpose under which a new key signs that its holder holds it.
 pub const PURPOSE_KEY_POSSESSION: Purpose = Purpose::new("people.key_possession");
 /// The purpose under which the kit's seed signs an act beside the recovery root's authority key.
@@ -608,6 +667,7 @@ fn admitted(p: &mut PeoplePart, act: &SignedAct, a: Admitted, h: &Handed) -> Res
     p.admit(a.person, a.kind);
     if a.first {
         p.first = Some(a.person);
+        p.first_admission.get_or_insert(FirstAdmission { act: act.id(), root: act.body.signer, person: a.person });
     }
     Ok(())
 }

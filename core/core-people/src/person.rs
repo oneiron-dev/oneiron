@@ -177,6 +177,30 @@ pub fn part_from_rows(view: &dyn View) -> PeoplePart {
     part
 }
 
+/// What an erasure of a person must reach, as a value: the Gate writes all of it in the commit of
+/// the erasure. People's own rows that hold what the person is called (`rows`, to delete); the
+/// person, whose lines Scope's rosters erase in that commit (`RoomRoster::erase`,
+/// `PrivateThread::erase`); and every key the roster ever held for them, by which Secret finds
+/// the wraps made for them. The log keeps its acts: they name ids and keys, never free text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonErasure {
+    pub person: PersonId,
+    pub rows: Vec<RowKey>,
+    pub keys: Vec<core_secret::PublicKey>,
+}
+
+/// The reach of an erasure of `person`, read from this machine's rows and People's part.
+pub fn erasure_reach(view: &dyn View, part: &PeoplePart, person: &PersonId) -> PersonErasure {
+    use crate::invitation::{Invitation, TABLE_INVITATION};
+    let invitations = view.scan(&TABLE_INVITATION, b"").into_iter().filter_map(|(key, row)| {
+        let named = row.read_in_form::<Invitation>().is_ok_and(|i| i.person == *person);
+        Id::from_stored(&key).filter(|_| named).map(|id| RowKey::by_id(TABLE_INVITATION, id))
+    });
+    let rows = std::iter::once(row_key(person)).chain(invitations).collect();
+    let keys = part.roster.iter().filter(|(_, r)| r.person == *person).map(|(k, _)| *k).collect();
+    PersonErasure { person: *person, rows, keys }
+}
+
 /// What a move that puts a person out gives: the person's row rewritten with the standing
 /// "out", and in a rooted vault the act to sign. The Gate picks the signer: for a leave the
 /// person's own key (or our host for their sign-in), for a removal the remover's.

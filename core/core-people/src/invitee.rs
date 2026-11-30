@@ -89,9 +89,20 @@ impl InviterAdmission {
     }
 }
 
+/// The proof an invitation asks its invitee for (card T23): the proof they will act with.
+// OPEN[T23-hosted-sign-in]: the account form ("their account at the machine that admits it") is not here; it is added with `whom::ProvedBy::HostedSignIn`, if the owner allows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProofAsked {
+    /// A key the invitee's device makes: it signs the Gate's challenge with the invitation, then
+    /// the accept. An invitation to be an Owner always asks for this.
+    Key,
+}
+
 /// What an invitation made by [`invite_by_link`] holds for its invitee's proof.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationProof {
+    /// The proof the invitation asks for.
+    pub asks: ProofAsked,
     /// [`secret_commitment`] of the link's secret. The secret itself is never stored.
     pub secret: Id,
     /// The key the invitee will hold, when known at the invite.
@@ -171,7 +182,7 @@ pub fn invite_by_link(part: &PeoplePart, args: LinkInvite) -> Result<LinkInviteD
         secret,
         invitee_key: args.invitee_key,
     };
-    let invitation = Invitation { proof: Some(InvitationProof { secret, invitee_key: args.invitee_key, admission: None }), ..inv };
+    let invitation = Invitation { proof: Some(InvitationProof { asks: ProofAsked::Key, secret, invitee_key: args.invitee_key, admission: None }), ..inv };
     Ok(LinkInviteDraft { invitation, terms: args.vault.map(|_| terms) })
 }
 
