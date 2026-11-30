@@ -27,7 +27,7 @@ use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::{Lineage, Mark, SealCause};
-use core_memory::{WayIn, index, index_arrived, seal_arrival};
+use core_memory::{Body, WayIn, index, index_arrived, seal_arrival};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View};
@@ -340,13 +340,14 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     let rule = rule_for(kind, &c.key.table, c.merge);
     let mut taken = Taken::unchanged();
     let mut landed = false;
-    match view.get(&c.key) {
+    let held = view.get(&c.key);
+    match &held {
         None => {
             taken.batch = taken.batch.expect(c.key.clone(), Expected::Absent);
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
             landed = true;
         }
-        Some(held) => match merge_arrival(rule, &c.key, &held, &c.row) {
+        Some(held) => match merge_arrival(rule, &c.key, held, &c.row) {
             Ok(Merged::Keep) => {}
             Ok(Merged::Take(row)) => {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
@@ -357,11 +358,12 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
                 ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
                 taken.outcome = Outcome::SetAside;
                 taken.batch = put_aside(view, taken.batch, &c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY);
-                if stands != held {
+                if stands != *held {
                     taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
                     landed = true;
                 }
+                let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed, h));
             }
             // Two copies that do not merge by their own rule (a roster whose roles differ):
@@ -395,7 +397,21 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
     taken.outcome = if to == AS::Applied { Outcome::Applied } else { Outcome::Unchanged };
+    let taken = with_vector_node(taken, &c.key, held.as_ref(), landed, h);
     Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h))
+}
+
+/// A vector entry that lands takes the node of the vector held before it out of the graph of that
+/// vector's space, and owes the fill that links the node of the one that arrived (Memory's move for
+/// an arrived vector, `index::vector_arrived_over`, on values: `held` is the row held before the
+/// landing). Without it an arrived vector of another space leaves its old node in the graph and its
+/// new one unlinked. A machine that keeps no index has no graph.
+fn with_vector_node(mut taken: Taken, key: &RowKey, held: Option<&Row>, landed: bool, h: &Handed<'_>) -> Taken {
+    if landed && key.table == index::TABLE_VECTOR && keeps_index(h.kinds) {
+        let held_space = held.and_then(|r| r.body::<index::VectorEntry>()).map(|v| v.space);
+        taken.batch = taken.batch.and(index::vector_arrived_over(&key.key, held_space));
+    }
+    taken
 }
 
 /// The one door every path that lands an arriving row passes (a row, a row that travels with it, a
