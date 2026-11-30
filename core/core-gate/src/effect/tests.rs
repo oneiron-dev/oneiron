@@ -836,3 +836,17 @@ fn t12_a_recorded_outcome_is_owed_as_work_in_run_and_ends_when_its_pack_is_remov
     assert!(core_run::outcomes_owed(&g.store.snapshot()).is_empty());
     assert_eq!(cancelled(&g, &let_go), Some(core_run::WorkOutcome::Cancelled));
 }
+
+/// Run's index of tries done with a hold (what the tick's late settlement reads): the commit that
+/// records the outcome and settles the hold writes no entry for the try it closes, so a settled
+/// hold is never scanned again.
+#[test]
+fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done_with_a_hold() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
+    assert!(core_run::tries_with_a_hold(&g.store.snapshot()).is_empty());
+}

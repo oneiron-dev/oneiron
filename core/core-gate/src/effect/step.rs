@@ -672,7 +672,12 @@ pub(super) fn record(
             .collect();
         if let Some(hold) = &row.hold {
             match hold_move(gate, &view, hold, &outcomes) {
-                Ok(b) => batch = batch.and(b),
+                // Line settled the hold or gave it back: the hold is over, so every try that
+                // carries it leaves Run's index of tries done with a hold in this same commit
+                // (Run's `settled_in`: the entry this batch's close would write is not written).
+                // A hold left held (an outcome not confirmed) keeps its entries for the late settlement.
+                Ok(b) if !b.is_empty() => batch = core_run::settled_in(&view, *hold, batch.and(b)),
+                Ok(_) => {}
                 // Not the line's issuer, or the issuer is gone: the hold stays held here; the
                 // issuer settles it when the intent's row reaches it (step 3, 1.11).
                 Err(refusal) => report.refused.push(refusal),

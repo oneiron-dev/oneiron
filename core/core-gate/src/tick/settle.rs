@@ -34,9 +34,11 @@ pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
         if !pass.take() {
             return;
         }
+        // The settlement takes the hold's tries out of Run's index in its own commit (`settled_in`).
         let batch = {
+            let view = gate.store.snapshot();
             let here = core_line::ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine };
-            core_line::settle_late(&gate.store.snapshot(), &here, &hold, None)
+            core_line::settle_late(&view, &here, &hold, None).map(|batch| core_run::settled_in(&view, hold, batch))
         };
         let batch = match batch {
             Ok(batch) => batch,
