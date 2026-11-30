@@ -302,6 +302,7 @@ fn setting_part() -> NotionPart {
     p.part.kinds = core_setting::kinds();
     p.part.effects = vec![effect(effects::SETTING)];
     p.part.words.error_words = core_setting::words();
+    p.part.words.purposes = purpose_names(&core_setting::purposes());
     p
 }
 
@@ -668,6 +669,7 @@ pub fn core_purposes() -> Vec<(&'static str, Purpose)> {
     add("machine", pairs_only(core_machine::purposes()));
     add("project", core_project::purposes());
     add("line", line_purposes());
+    add("setting", core_setting::purposes());
     add("replica", replica_purposes());
     add("run", run_purposes());
     add("checkin", pairs_only(core_checkin::purposes()));
