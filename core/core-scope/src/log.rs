@@ -11,7 +11,11 @@
 //!   no window at all (SP-4);
 //! - an add that counts gives a window from its moment ("from now") or from the start ("full
 //!   history"), until the earliest end that knew of it (SP-3);
-//! - the person is in when some counted add has no end.
+//! - the person is in when some counted add has no end;
+//! - a use made without knowing of a take-back does not count once the two meet (GR-3's second
+//!   half, carried for a roster): an add or a role set by a mover whose own removal or erasure
+//!   neither knew of the line nor was known to it counts for nothing, and neither does a move by
+//!   someone whose every add known to that move counts for nothing.
 
 use crate::{Moment, Window, words};
 use core_base::fingerprint::Id;
@@ -242,10 +246,30 @@ impl ChangeLog {
     pub fn fold(&self, stricter_role: &dyn Fn(&Name, &Name) -> Name) -> BTreeMap<Id, MemberFold> {
         let anc = self.ancestors();
         let before = |a: &ChangeId, b: &ChangeId| anc.get(b).is_some_and(|s| s.contains(a));
+        let apart = |a: &ChangeId, b: &ChangeId| a != b && !before(a, b) && !before(b, a);
         let mut by_person: BTreeMap<Id, Vec<&Change>> = BTreeMap::new();
         for c in self.lines.values() {
             by_person.entry(c.what.who()).or_default().push(c);
         }
+        // Which adds count and which movers' lines count, worked out from the earliest line on (a
+        // line has more lines before it than any line it knew). A mover with no add before the
+        // line moved on a standing the Gate proved outside this roster (its maker, the vault's Owner).
+        let mut in_order: Vec<&Change> = self.lines.values().collect();
+        in_order.sort_by_key(|c| (anc.get(&c.id).map_or(0, BTreeSet::len), c.id));
+        let (mut add_counts, mut mover_counts): (BTreeMap<ChangeId, bool>, BTreeMap<ChangeId, bool>) = Default::default();
+        for line in in_order {
+            let of = |who: &Id| by_person.get(who).map(Vec::as_slice).unwrap_or_default();
+            let taken_back = of(&line.by).iter().any(|e| matches!(e.what, ChangeWhat::Remove { .. } | ChangeWhat::Erase { .. }) && apart(&e.id, &line.id));
+            let mut own_adds = of(&line.by).iter().filter(|a| matches!(a.what, ChangeWhat::Add { .. }) && before(&a.id, &line.id)).peekable();
+            let stands = own_adds.peek().is_none() || own_adds.any(|a| add_counts.get(&a.id).copied().unwrap_or(false));
+            mover_counts.insert(line.id, !taken_back && stands);
+            if matches!(line.what, ChangeWhat::Add { .. }) {
+                // SP-4: an end made without knowing of this add, and not known to it, wins.
+                let met_an_end = of(&line.what.who()).iter().any(|e| e.what.is_end() && apart(&e.id, &line.id));
+                add_counts.insert(line.id, !taken_back && stands && !met_an_end);
+            }
+        }
+        let counts = |of: &BTreeMap<ChangeId, bool>, line: &Change| of.get(&line.id).copied().unwrap_or(false);
         let mut out = BTreeMap::new();
         for (who, lines) in by_person {
             if lines.iter().any(|c| matches!(c.what, ChangeWhat::Erase { .. })) {
@@ -255,9 +279,7 @@ impl ChangeLog {
             let mut counted: Vec<(&Change, Window)> = Vec::new();
             for a in lines.iter().copied() {
                 let ChangeWhat::Add { history, .. } = &a.what else { continue };
-                // TRIAL[scope-9]: only one person's own adds and ends meet; a move made by someone whose own membership a concurrent remove took back still counts (GR-3's second half is not carried).
-                // SP-4: an end made without knowing of this add, and not known to it, wins.
-                if ends.iter().any(|e| !before(&a.id, &e.id) && !before(&e.id, &a.id)) {
+                if !counts(&add_counts, a) {
                     continue;
                 }
                 // SP-3: the window ends at the earliest end that knew of the add.
@@ -280,7 +302,7 @@ impl ChangeLog {
                 let sets: Vec<&Change> = lines
                     .iter()
                     .copied()
-                    .filter(|c| matches!(c.what, ChangeWhat::SetRole { .. }))
+                    .filter(|c| matches!(c.what, ChangeWhat::SetRole { .. }) && counts(&mover_counts, c))
                     .filter(|c| live.iter().any(|(a, _)| before(&a.id, &c.id)))
                     .collect();
                 let newest: Vec<Name> = sets

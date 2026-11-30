@@ -408,18 +408,44 @@ mod tests {
         let cat = xy.sights_of(&id("cat"));
         assert_eq!(cat.len(), 1);
         assert_eq!(cat[0].window, Window { from: Some(Moment(13)), until: Some(Moment(14)) });
-        // Dan's add met no remove of dan: it stands, though cat, who added dan, lost her add
-        // (TRIAL[scope-9] in `log.rs`).
-        assert_eq!(xy.state_of(&id("dan")), RoomState::In);
+        // Dan's add met no remove of dan, and still counts for nothing: cat, who added dan, did so
+        // without knowing of her own removal (GR-3's second half, carried in `log.rs`).
+        assert_eq!(xy.state_of(&id("dan")), RoomState::NotIn);
         // An add made after the remove, knowing of it, counts.
         let again = xy.add(&human("ann"), id("bob"), History::FromNow, None, Moment(20)).unwrap().roster;
         assert_eq!(again.state_of(&id("bob")), RoomState::In);
         assert_eq!(again.merge(&x).unwrap(), again, "an older copy merged in changes nothing");
         // Roles set at once on two machines: the stricter stands.
-        let r1 = again.set_role(&human("ann"), id("dan"), roles::ADMIN, Moment(21)).unwrap().roster;
-        let r2 = again.set_role(&human("ann"), id("dan"), roles::OWNER, Moment(21)).unwrap().roster;
-        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
-        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
+        let r1 = again.set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(21)).unwrap().roster;
+        let r2 = again.set_role(&human("ann"), id("bob"), roles::OWNER, Moment(21)).unwrap().roster;
+        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
+        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
+    }
+
+    /// GR-3's second half for a roster: what someone did without knowing they had been removed
+    /// counts for nothing once the two machines meet, and neither does what was built on it;
+    /// what they did before the removal, and what others did, stands.
+    #[test]
+    fn sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it() {
+        let base = a_room().set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(3)).unwrap().roster;
+        let base = base.add(&human("bob"), id("early"), History::Full, None, Moment(4)).unwrap().roster;
+        // Machine X: the room's owner removes the admin. Machine Y, not knowing of it: the admin
+        // adds a guest, and the guest adds a friend. Nobody removes either of the two.
+        let x = base.remove(&human("ann"), id("bob"), Moment(10)).unwrap().roster;
+        let x = x.add(&human("ann"), id("by the owner"), History::Full, None, Moment(11)).unwrap().roster;
+        let y = base.add(&human("bob"), id("guest"), History::Full, None, Moment(12)).unwrap().roster;
+        let y = y.add(&human("guest"), id("friend"), History::Full, None, Moment(14)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
+        for (who, state) in [("bob", RoomState::Out), ("guest", RoomState::NotIn), ("friend", RoomState::NotIn), ("early", RoomState::In), ("by the owner", RoomState::In), ("ann", RoomState::In)] {
+            assert_eq!(xy.state_of(&id(who)), state, "{who}");
+        }
+        assert!(xy.sights_of(&id("guest")).is_empty() && xy.sights_of(&id("friend")).is_empty(), "no window was ever given");
+        // On machine Y alone, before the two meet, the moves counted: nothing was known of the removal.
+        assert_eq!((y.state_of(&id("guest")), y.state_of(&id("friend"))), (RoomState::In, RoomState::In));
+        // Someone the vault's Owner adds from outside the room has no add of their own to lean on, and stands.
+        let z = xy.add_by(&human("the owner of the vault"), VaultStanding::Owner, id("friend"), History::FromNow, None, Moment(20)).unwrap().roster;
+        assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
     #[test]
