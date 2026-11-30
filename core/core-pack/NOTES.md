@@ -1,7 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the core wave's first run (1 Dec 2026): `cargo check -p core-pack` after a warm one-line edit: 0.20 s;
-`cargo test -p core-pack`: 1.08 s (workspace check after the edit 1.27 s); lines of Rust: 2,891 (1,958 code, 933 tests; 2,227 before the run).
+Numbers of the core wave's first run (1 Dec 2026, a shared build machine, one run): `cargo check -p core-pack` after a warm one-line
+edit: 0.62 s; `cargo test -p core-pack`: 1.94 s (workspace check after the edit 3.04 s); lines of Rust: 3,122 (2,113 code,
+1,009 tests; 2,227 before the run).
 
 ## Built
 
@@ -263,9 +264,16 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw1-11 | SILENT | light | The joins of brief 19: the words are the contract's list and the runtime's (`words()`); an upgrade's `Widening` counts new risky asks, new port operations and changed callers; a value of the right type that does not fit its key says so.
 - cw1-12 | CONTRACT-GAP | medium | The organ (old `pack_catalog/organs.rs`, `oneiron-organ-protocol/src/frame.rs`): the recipe and the frame are values (`organ.rs`); the runner is the host's port (`OrganRunner`), and no runner is `OrganStart::NotStarted`, never a success. The old upper bound on an organ's memory is not brought (a number is a Setting). Socket, descriptors and deadlines stay the host's.
 
+- cw1-13 | FAULT | medium | Fixed: a reinstall after removal of the same pin was taken as a replay of the first install and left the pack removed; it is an install now, and it honours a passed verdict only for the hash that verdict judged (PK2, PK9).
+- cw1-14 | SILENT | medium | Secret's broker classes a request by the first shape that matches, in the canonical order (no order of meaning): `validate` now refuses two shapes one request can match with two classes (`pack.request_ambiguous`).
+- cw1-15 | CONTRACT-GAP | medium | PACK-FILES: `file_in_force` names a file by pack and declared path at the pin in force (the reader learns the pin), and `serve` hands only the pinned bytes; bytes not here are `pack.file_bytes_missing`, not an empty file (PK12, PK14). The reader's Grant and the fetch by hash are the Gate's.
+- cw1-16 | CONTRACT-GAP | light | The pack's own list of changes (`pack_list`, from its values and risky asks) and the one comparison with the vault's list (`compare`); the vault's list is brief 22's (PK13).
+- cw1-17 | TYPE-GAP | light | Catalogue rows are still written and read positionally (`Draft::of` and `Row::read`, 3 places in catalogue.rs), left as the lead's rule 3 says; a field added to `CatalogueRow` or `Verdict` (T13: who made a verdict) needs the stored form of T16 first.
+
 ## Where a stopwatch or a counter of the engine will hang (Pack)
 
 - `put_together`, `open_tables`: seconds per build put together; names resolved, names waiting, core powers without a verb.
 - `check_install`: seconds per install check; refusals by word.
 - `organ::frames`, `organ::read_message`: bytes and frames per message.
 - `start_organ`: starts and non-starts, by word.
+- `file_in_force`, `serve`: files served, bytes served, absences and refusals by word.
