@@ -336,7 +336,7 @@ pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentC
 /// The role table in force along the chain (Setting's value of `grant.role_scope`).
 // TRIAL[gate-g3-8]: Grant's judgement needs this Setting (and Project's chain) before step 2's step "Setting (the values in force)"; it is read here, from the same snapshot, so SG-3 still holds.
 pub(crate) fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None };
+    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None };
     value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| f.value)
 }
 
@@ -390,7 +390,7 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
 /// person the act is for and this machine, from one snapshot (SG-3).
 pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, person: Option<Id>) -> Result<SettingsInForce, Refusal> {
     let keys = &read.tables.keys;
-    let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine) };
+    let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine), item: None };
     let mut out = SettingsInForce::new();
     for decl in keys.iter().filter(|d| keys.owner_of(&d.name) == Some(owner)) {
         out.insert(decl.name.clone(), value_in_force(&read.snapshot, keys, &decl.name, &at)?.value);
@@ -666,7 +666,7 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None };
+    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None };
     Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?.value.as_int())
 }
 

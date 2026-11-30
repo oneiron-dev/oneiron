@@ -86,7 +86,7 @@ fn chain(links: &[(u32, &str)]) -> ParentChain {
 }
 
 fn at(links: &[(u32, &str)]) -> ReadAt {
-    ReadAt { chain: chain(links), person: None, machine: None }
+    ReadAt { chain: chain(links), ..ReadAt::vault() }
 }
 
 fn read(store: &Store, keys: &KeyTable, key: &Name, at: &ReadAt) -> InForce {
@@ -343,11 +343,43 @@ fn a_person_and_a_machine_row_narrow_too() {
     let (store, mut w, keys) = opened();
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
     set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")) };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None };
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
     assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
     assert_eq!(read(&store, &keys, &RESIDENCE, &ReadAt::vault()).value, text("full"), "another machine reads the default");
+}
+
+/// Cards T28 and T30: a family of keys holds one value per item (a line); an item's row meets the vault's as a
+/// machine's does, a key with no order reads the item's own row, another item reads the vault's, and the slot of an
+/// item's row reads back from a feed entry's key.
+#[test]
+fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
+    use PlaceKind::*;
+    const PER_LINE: Name = Name::new("test.line.cap_per_day");
+    const LINE_MODEL: Name = Name::new("test.line.model");
+    let mut all = decls();
+    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault, Item])));
+    all.push((CORE, KeyDecl::new(LINE_MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[Vault, Item])));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let (a, b) = (id("line a"), id("line b"));
+    let after = store.snapshot().seq();
+    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Item(a), Value::Int(4));
+    let entry = store.feed_since(after).pop().unwrap();
+    assert_eq!(slot_of_row_key(&entry.key), Some(SlotId { key: PER_LINE, place: SettingPlace::Item(a) }));
+    assert_eq!(SettingPlace::Item(a).location(id("world")), core_rows::scope::Location::Vault);
+    let in_a = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!((in_a.value, in_a.source), (Value::Int(4), Source::Row(SettingPlace::Item(a))));
+    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value, Value::Int(10), "another item reads the vault's");
+    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Vault, Value::Int(2));
+    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value, Value::Int(2), "the vault's tighter row binds every item");
+    set_now(&store, &mut w, &keys, &LINE_MODEL, SettingPlace::Item(b), text("remote"));
+    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(b)).value, text("remote"), "no order: the item's own row decides");
+    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value, text("local"));
+    let not_admitted = set(&store.snapshot(), &keys, &CAP, SettingPlace::Item(a), Value::Int(1)).unwrap_err();
+    assert_eq!(not_admitted.word, words::PLACE_NOT_ADMITTED, "a key that declares no item holds no value per item");
 }
 
 #[test]
@@ -661,7 +693,7 @@ fn with_no_root_the_rows_are_the_state_and_the_rooting_signs_one_batch_for_them(
     let batch = projection(&view, &part, &keys);
     assert_eq!(batch.wants.len(), 1, "every other row already is what the fold gives");
     apply(&mut w, batch, "projection");
-    let reader = ReadAt { chain: chain(&[(0, "a")]), person: Some(id("p")), machine: None };
+    let reader = ReadAt { chain: chain(&[(0, "a")]), person: Some(id("p")), ..ReadAt::vault() };
     assert_eq!(read(&store, &keys, &SWITCH, &reader).value, Value::Bool(false), "the rooting loosened nothing");
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(3));
 }

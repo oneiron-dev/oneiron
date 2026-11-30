@@ -17,18 +17,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Where a value is read: the chain of the project's parents (handed in by the Gate, made from
-/// Project's links), and the person and the machine the act is for.
+/// Project's links), the person and the machine the act is for, and the item of a family of keys (a line) it is about.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ReadAt {
     pub chain: ParentChain,
     pub person: Option<Id>,
     pub machine: Option<Id>,
+    /// The item of a family of keys the read is for (cards T28, T30): one value per item.
+    pub item: Option<Id>,
 }
 
 impl ReadAt {
     /// A read at the vault alone.
     pub fn vault() -> ReadAt {
         ReadAt::default()
+    }
+    /// A read for one item of a family of keys (a line), at the vault.
+    pub fn item(item: Id) -> ReadAt {
+        ReadAt { item: Some(item), ..ReadAt::default() }
     }
 }
 
@@ -57,14 +63,17 @@ pub struct InForce {
 /// same distance (a project with two parents).
 type Rank = u32;
 
-// TRIAL[setting-3]: the design gives no order between a machine, a person and a project; built narrowest first: machine, person, projects by distance, vault.
+// TRIAL[setting-3]: the design gives no order between an item, a machine, a person and a project; built narrowest first: item, machine, person, projects by distance, vault.
 fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
     let mut out = Vec::new();
+    if let (true, Some(i)) = (decl.admits(PlaceKind::Item), at.item) {
+        out.push((0, SettingPlace::Item(i)));
+    }
     if let (true, Some(m)) = (decl.admits(PlaceKind::Machine), at.machine) {
-        out.push((0, SettingPlace::Machine(m)));
+        out.push((1, SettingPlace::Machine(m)));
     }
     if let (true, Some(p)) = (decl.admits(PlaceKind::Person), at.person) {
-        out.push((1, SettingPlace::Person(p)));
+        out.push((2, SettingPlace::Person(p)));
     }
     if decl.admits(PlaceKind::Project) {
         // TRIAL[setting-4]: a ParentChain holds four-axis Places; a Setting reads only the project axis of each ancestor.
@@ -76,7 +85,7 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
             }
         }
         let mut projects: Vec<(Rank, SettingPlace)> =
-            nearest.into_iter().map(|(p, d)| (2u32.saturating_add(d), SettingPlace::Project(p))).collect();
+            nearest.into_iter().map(|(p, d)| (3u32.saturating_add(d), SettingPlace::Project(p))).collect();
         projects.sort();
         out.extend(projects);
     }

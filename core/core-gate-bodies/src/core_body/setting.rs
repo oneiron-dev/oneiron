@@ -111,7 +111,7 @@ fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Re
         Axis::One(project) => core_project::parent_chain(view, ProjectId(project))?,
         Axis::Whole => ParentChain::alone(cx.place),
     };
-    Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine) })
+    Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None })
 }
 
 /// The slot a change writes must be the act's own: the vault's slot at a whole world, a project's
@@ -124,6 +124,8 @@ fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Re
         SettingPlace::Project(id) => p.project == Axis::One(*id),
         SettingPlace::Person(id) => *id == cx.actor.id || *id == cx.for_whom.id,
         SettingPlace::Machine(id) => *id == facts.machine,
+        // TRIAL[join-setting-item]: an item's row (a line's) sits at the level of the whole vault; until the family's own verbs judge whose item it is, it is the vault's slot.
+        SettingPlace::Item(_) => p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole,
     };
     if fits {
         Ok(())
