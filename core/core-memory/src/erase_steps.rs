@@ -19,7 +19,7 @@
 use crate::keys::row_of_erase_marker;
 use crate::life::PresenceState;
 use crate::life::PresenceState as PS;
-use crate::marks::{erase_case, mark_row, presence, swept_draft, swept_here, swept_key};
+use crate::marks::{erase_case, mark_row, presence, swept_draft, swept_here, swept_key, swept_record};
 use crate::moves::{close_erase_case, confirm_erase, purge, sweep_done};
 use crate::shapes::WriteContext;
 use crate::words;
@@ -34,11 +34,11 @@ use std::collections::BTreeSet;
 pub enum Needs {
     /// Nothing: commit the batch now.
     Nothing,
-    /// The Store must hold an image through this commit number (`WriteHandle::compact`, whose
-    /// `Compacted::seq` is at least it), so that no record of its journal from before the purge is
-    /// kept: the old carrier of the erased bytes on this machine. Compact when the last image is
-    /// older, then commit the batch.
-    // TRIAL[memory-19]: the one old carrier Memory can name on a machine is the Store's journal; an image or an archive Replica keeps, and LMDB's free pages, are not swept by this.
+    /// The Store must have scrubbed its old carriers through this commit number (card T11: the
+    /// journal compacted, unused blob files removed, the second engine's file copied anew), so
+    /// that nothing it wrote before the purge is kept on this machine. The Gate scrubs, then asks
+    /// [`sweep_step_scrubbed`] with what the scrub left, and commits that batch.
+    // TRIAL[memory-19]: Memory names no carrier itself; which carriers there are and what a scrub reaches is the Store's (`old_carriers`, `scrub`), handed in as names.
     StoreImageThrough(u64),
     /// Nothing to commit yet: the purge comes first (its own marker drains it).
     Purge,
@@ -124,7 +124,16 @@ pub fn purge_step(view: &dyn View, cx: &WriteContext, marker: &Marker) -> Result
 /// holds an image through this view's last commit, which holds the purge or the arrival; then this
 /// machine confirms. A sweep already recorded here is done.
 // TRIAL[memory-20]: the stage "complete on this machine" sits on the asked row's mark, which travels and merges by the further stage; so it moves only by the sweep of the machine that purged, and each machine's own sweep is a local row.
+// TRIAL[join-T11]: stays until the Gate's sweep calls the Store's scrub and `sweep_step_scrubbed`; a sweep recorded through here says nothing of what the scrub left.
 pub fn sweep_step(view: &dyn View, cx: &WriteContext, marker: &Marker) -> Result<EraseStep, Refusal> {
+    sweep_step_scrubbed(view, cx, marker, &[])
+}
+
+/// [`sweep_step`] after the Store's scrub: `left` names what the scrub could not reach on this
+/// machine, and is written into the record of the sweep, from which the erase's report reads it
+/// ([`EraseProgress::left`]). With this commit the erase is ERASED HERE (card T11's second state);
+/// this machine confirms after it, never in the commit in which the erase arrived (ME-6).
+pub fn sweep_step_scrubbed(view: &dyn View, cx: &WriteContext, marker: &Marker, left: &[String]) -> Result<EraseStep, Refusal> {
     let asked = asked_of(marker, &[words::WORK_ERASE_SWEEP, words::WORK_ERASE_SWEEP_ARRIVED])?;
     if swept_here(view, &asked) {
         return Ok(EraseStep::now(Batch::new(), true));
@@ -135,7 +144,7 @@ pub fn sweep_step(view: &dyn View, cx: &WriteContext, marker: &Marker) -> Result
     if !presence(view, &asked).is_some_and(PS::is_erase) {
         return Err(no_erase());
     }
-    let mut batch = Batch::new().expect(swept_key(&asked), Expected::Absent).put(swept_draft(&asked, mark.place.world, cx.at));
+    let mut batch = Batch::new().expect(swept_key(&asked), Expected::Absent).put(swept_draft(&asked, mark.place.world, cx.at, left));
     if marker.work == words::WORK_ERASE_SWEEP {
         match erase_case(view, &asked).map(|(stage, _)| stage) {
             Some(PS::EraseBegun) => return Ok(EraseStep::waits(Needs::Purge)),
@@ -185,6 +194,18 @@ pub fn carry_step(view: &dyn View, cx: &WriteContext, marker: &Marker, facts: &H
     Ok(EraseStep::waits(Needs::Confirmations))
 }
 
+/// The three states of an erase (card T11; design chapter 8, Memory's line), in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Erased {
+    /// Taken: gone from every read on this machine, in one commit.
+    Taken,
+    /// Erased here: this machine scrubbed its own store; the keys of its kept copies are retired.
+    Here,
+    /// Erased in the vault, which is "complete": every holder frozen at the start says erased
+    /// here, or was removed.
+    InVault,
+}
+
 /// How far the erase asked of one row has come, as this machine knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EraseProgress {
@@ -194,6 +215,11 @@ pub struct EraseProgress {
     pub stage: PresenceState,
     /// Every row the erase reached where it was asked (the case's reach).
     pub reach: Vec<RowKey>,
+    /// Which of the three states the erase has reached, as this machine knows; `None` while an
+    /// erase begun in two commits waits for its purge.
+    pub state: Option<Erased>,
+    /// What this machine's scrub could not reach, by name (no content): the report says it.
+    pub left: Vec<String>,
     /// The bytes are gone from the live vault where the erase was asked (the purge landed).
     pub purged: bool,
     /// This machine swept its own old carriers ([`sweep_step`]).
@@ -211,14 +237,25 @@ pub struct EraseProgress {
 /// for this row (no mark of it with its case stands here); `Some` means the erase was taken.
 pub fn erase_progress(view: &dyn View, asked: &RowKey) -> Option<EraseProgress> {
     let (stage, case) = erase_case(view, asked)?;
+    let swept = swept_record(view, asked);
+    let complete = matches!(stage, PS::ErasedCompleteInVault | PS::ErasedClosedWithRemovedMachine);
+    let state = if complete {
+        Some(Erased::InVault)
+    } else if swept.is_some() {
+        Some(Erased::Here)
+    } else {
+        (stage != PS::EraseBegun).then_some(Erased::Taken)
+    };
     Some(EraseProgress {
         asked: asked.clone(),
         stage,
+        state,
+        left: swept.map(|s| s.left).unwrap_or_default(),
         reach: case.reach,
         purged: stage != PS::EraseBegun,
         swept_here: swept_here(view, asked),
         confirmed: case.confirmed,
         never_confirmed: case.never_confirmed,
-        complete: matches!(stage, PS::ErasedCompleteInVault | PS::ErasedClosedWithRemovedMachine),
+        complete,
     })
 }

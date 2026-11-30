@@ -179,7 +179,7 @@ pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
 pub const CONTENT_IN_ORIGIN_MIN: usize = 8;
 
 /// True when rows of a kind can be erased, so that the rule of ids binds them.
-// TRIAL[memory-15]: KindDecl has no field that declares a kind erasable; every kind of Memory's three shapes is taken as erasable (table 1.5: erase from any state).
+// TRIAL[seam-2]: KindDecl has no field "can be erased" yet (card T11); until the Pack's builder adds it, every kind of Memory's three shapes is taken as erasable (table 1.5: erase from any state).
 pub(crate) fn erasable(kind: &KindDecl) -> bool {
     matches!(kind.shape, Shape::Record | Shape::Claim | Shape::Entity { .. })
 }

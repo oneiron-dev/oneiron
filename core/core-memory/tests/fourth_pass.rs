@@ -594,6 +594,17 @@ fn t11_an_erase_is_taken_in_its_first_commit_and_no_read_gives_a_reached_row_aft
     }
     let progress = erase_progress(&view, &memo).expect("the erase was taken here");
     assert!(progress.purged && !progress.swept_here && !progress.complete);
+    assert_eq!(progress.state, Some(Erased::Taken));
+    // ERASED HERE: only after this machine's scrub, and the report names what the scrub left.
+    let sweep = core_rows::store::Marker { work: w::WORK_ERASE_SWEEP, key: erase_marker_key(&memo), token: id("token") };
+    let left = ["freed blocks of the file system".to_string()];
+    let step = sweep_step_scrubbed(&view, &human(30), &sweep, &left).expect("the sweep's step");
+    assert!(matches!(step.needs, Needs::StoreImageThrough(_)) && step.confirm_here && step.done, "it is committed after the scrub, and this machine confirms after it");
+    let mut swept = Vault::new();
+    swept.land(1, Batch::new(), every_row(&view).into_iter().collect());
+    swept.apply(30, step.batch);
+    let progress = erase_progress(&swept.view(), &memo).expect("the erase");
+    assert_eq!((progress.state, progress.left, progress.complete), (Some(Erased::Here), left.to_vec(), false), "erased here is not yet erased in the vault");
     assert!(erase_taken(&view, &human(21), &memo).is_err(), "an erase is taken once");
     // The same rows as the two commits it replaces (the erase begun, then its purge).
     let (mut two, memo, _, _) = filled();

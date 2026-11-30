@@ -205,6 +205,10 @@ pub(crate) fn archive_draft(row: &RowKey, place: Place, at: Moment) -> Draft {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweptHere {
     pub at: Moment,
+    /// What the Store's scrub could not reach on this machine (freed blocks, snapshots of the file
+    /// system, the Owner's own backups of the folder), as the Store names them: the erase's report
+    /// says it plainly (card T11). Names of carriers, never content.
+    pub left: Vec<String>,
 }
 
 /// The key of the record of an erase's sweep on this machine, by the row the erase was asked for.
@@ -212,8 +216,13 @@ pub(crate) fn swept_key(asked: &RowKey) -> RowKey {
     RowKey::new(TABLE_ERASE_SWEPT, key_bytes(asked))
 }
 
-pub(crate) fn swept_draft(asked: &RowKey, world: Id, at: Moment) -> Draft {
-    Draft::of(swept_key(asked), KIND_ERASE_SWEPT, Place::whole_world(world), &SweptHere { at })
+pub(crate) fn swept_draft(asked: &RowKey, world: Id, at: Moment, left: &[String]) -> Draft {
+    Draft::of(swept_key(asked), KIND_ERASE_SWEPT, Place::whole_world(world), &SweptHere { at, left: left.to_vec() })
+}
+
+/// The record of this machine's sweep for the erase asked of `asked`, when it has swept.
+pub fn swept_record(view: &dyn View, asked: &RowKey) -> Option<SweptHere> {
+    view.get(&swept_key(asked))?.read::<SweptHere>()
 }
 
 /// True when this machine swept its old carriers for the erase asked of `asked`.

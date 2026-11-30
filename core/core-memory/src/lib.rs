@@ -75,7 +75,7 @@ mod tests_second_pass;
 pub use arrived::{Arrived, MarkLanding, delete_arrived, erase_arrived, redaction_arrived};
 pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
-pub use erase_steps::{EraseProgress, EraseStep, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step};
+pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
 pub use indexing::{index_arrived, index_arrived_many};
 pub use keys::{
     document_key_parts, entities_of_part, entity_of_document_key, erase_marker_key, row_of_archive_key, row_of_erase_marker,
@@ -90,7 +90,7 @@ pub use lineage::{
     DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits, derived_from,
     erase_statement, lineage_for, lineage_held, lineage_key, lineage_of, parts_of, seal_arrival, sources_admit,
 };
-pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here};
+pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
 pub use narrowed::ReaderScope;
 pub use moves::{
     DeleteCause, DocumentChange, NewClaim, NewEdge, NewRecord, WayIn, accept_claim, admit_way_in, archive,
