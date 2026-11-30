@@ -4,13 +4,16 @@
 //! however three values are grouped, because the read and the fold combine rows in no fixed order.
 
 use crate::Value;
-use core_decls::setting::{CompareRule, KeyDecl, ValueType};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// True when `value` is of the key's type and of the shape its rule compares. A list read as a set holds no entry
 /// twice; how many entries it holds is never a reason to refuse it (SG12).
 pub fn value_fits(decl: &KeyDecl, value: &Value) -> bool {
+    if *value == Value::Absent {
+        return decl.absent.is_some();
+    }
     if ValueType::of(value) != decl.value_type {
         return false;
     }
@@ -104,13 +107,44 @@ pub fn direction(rule: CompareRule, from: &Value, to: &Value) -> Direction {
     }
 }
 
-/// The meet of many values (none: `None`). Used by the read and by the fold.
-pub(crate) fn meet_many(rule: CompareRule, values: impl IntoIterator<Item = Value>, fail_closed: &Value) -> Option<Value> {
+/// The stricter of two values of a key: by its rule, and its absent value (card T30) at the end of the order the key
+/// declares: on `Loosest` the other value, on `Strictest` the absent one. Lawful as `meet` is: the absent value is the
+/// top or the bottom of the order.
+pub fn meet_of(decl: &KeyDecl, a: &Value, b: &Value) -> Option<Value> {
+    match (decl.absent, a, b) {
+        (Some(AbsentEnd::Loosest), Value::Absent, x) | (Some(AbsentEnd::Loosest), x, Value::Absent) => Some(x.clone()),
+        (Some(AbsentEnd::Strictest), Value::Absent, _) | (Some(AbsentEnd::Strictest), _, Value::Absent) => Some(Value::Absent),
+        _ => meet(decl.rule, a, b),
+    }
+}
+
+/// `a` is no wider than `b` among the values of a key, its absent value included.
+pub fn no_wider_of(decl: &KeyDecl, a: &Value, b: &Value) -> bool {
+    match (decl.absent, a == &Value::Absent, b == &Value::Absent) {
+        (Some(_), true, true) => true,
+        (Some(AbsentEnd::Loosest), a_absent, b_absent) if a_absent || b_absent => b_absent,
+        (Some(AbsentEnd::Strictest), a_absent, b_absent) if a_absent || b_absent => a_absent,
+        _ => no_wider(decl.rule, a, b),
+    }
+}
+
+/// The direction of a change of a key's value, its absent value included.
+pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
+    match (no_wider_of(decl, to, from), no_wider_of(decl, from, to)) {
+        (true, true) => Direction::Same,
+        (true, false) => Direction::Tightens,
+        (false, true) => Direction::Loosens,
+        (false, false) => Direction::CannotCompare,
+    }
+}
+
+/// The meet of many values of a key (none: `None`). Used by the read and by the fold.
+pub(crate) fn meet_many(decl: &KeyDecl, values: impl IntoIterator<Item = Value>, fail_closed: &Value) -> Option<Value> {
     values.into_iter().fold(None, |acc, v| {
         Some(match acc {
             None => v,
             // Both values fit the key, so the meet exists; if it did not, fail closed (SG-2).
-            Some(a) => meet(rule, &a, &v).unwrap_or_else(|| fail_closed.clone()),
+            Some(a) => meet_of(decl, &a, &v).unwrap_or_else(|| fail_closed.clone()),
         })
     })
 }

@@ -11,7 +11,7 @@
 //! the row is a view of the fold, written by [`crate::projection`].
 
 use crate::change::{ChangeOf, record_change};
-use crate::compare::direction;
+use crate::compare::direction_of;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
@@ -24,7 +24,7 @@ use core_rows::act::{ActParts, FoldRule};
 use core_rows::form::{decode, encode};
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of signed act by which the Owner moves a key's mark in a rooted vault.
 pub const ACT_MOVE_MARK: Name = Name::new("setting.move_mark");
@@ -121,7 +121,7 @@ fn mark_draft(row: &MarkRow) -> Result<Draft, Refusal> {
 
 /// The payload of an act of kind [`ACT_MOVE_MARK`]: the key and the mark it moves to. In the stored form
 /// (`core_rows::form`). Which earlier moves it saw is not the payload's to say: it is the act's ancestry, which the Gate
-/// proves from the log's parents ([`SettingHanded::ancestor`]).
+/// proves from the log's parents ([`SettingHanded::ancestors`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkMove {
     pub key: Name,
@@ -150,7 +150,7 @@ pub(crate) fn fold_mark_act(
     id: Id,
     payload: &[u8],
     signer_is_owner: bool,
-    ancestor: &dyn Fn(&Id) -> bool,
+    ancestors: &BTreeSet<Id>,
 ) -> Result<(), Refusal> {
     let mv: MarkMove = decode(payload).map_err(|_| Refusal::new(words::ACT_UNREADABLE, "the move of a mark does not decode"))?;
     if !signer_is_owner {
@@ -160,7 +160,7 @@ pub(crate) fn fold_mark_act(
         ));
     }
     let moves = part.marks.entry(mv.key).or_default();
-    let seen = moves.keys().filter(|m| ancestor(m)).copied().collect();
+    let seen = moves.keys().filter(|m| ancestors.contains(m)).copied().collect();
     moves.entry(id).or_insert(MarkAct { seen, to: mv.to });
     Ok(())
 }
@@ -170,12 +170,16 @@ impl SettingPart {
     /// saw: when they agree, theirs; when two Owners' moves that did not see each other differ, the stricter, risky
     /// (SG-1: whatever the order of arrival).
     pub fn mark(&self, key: &Name) -> Option<SetBy> {
-        self.mark_among(key, &|_: &Id| true)
+        self.mark_where(key, &|_: &Id| true)
     }
 
     /// The mark the moves among an act's ancestors give a key (card T2): a move made at the same moment on another
     /// machine changes no write that did not see it, whatever the order of the fold. `None`: no such move.
-    pub fn mark_among(&self, key: &Name, ancestor: &dyn Fn(&Id) -> bool) -> Option<SetBy> {
+    pub fn mark_among(&self, key: &Name, ancestors: &BTreeSet<Id>) -> Option<SetBy> {
+        self.mark_where(key, &|id: &Id| ancestors.contains(id))
+    }
+
+    fn mark_where(&self, key: &Name, ancestor: &dyn Fn(&Id) -> bool) -> Option<SetBy> {
         let acts: BTreeMap<&Id, &MarkAct> = self.marks.get(key)?.iter().filter(|(id, _)| ancestor(id)).collect();
         let mut heads = heads_of(acts.iter().map(|(id, a)| (**id, a.seen.as_slice()))).into_iter().map(|h| acts[&h].to);
         let first = heads.next()?;
@@ -232,9 +236,9 @@ pub struct SettingHanded<'a> {
     pub proofs: &'a ActProofs,
     pub signer_is_owner: bool,
     pub owner_grants: &'a [OwnerGrant],
-    /// Whether an act is among this act's ancestors, as the Gate proved it from the log's parents (Vault folds parents
-    /// first, so every ancestor is already held).
-    pub ancestor: &'a dyn Fn(&Id) -> bool,
+    /// The acts among this act's ancestors, as the Gate proved them from the log's parents (Vault folds parents first,
+    /// so every ancestor is already held). A value: at least every held move of a mark that is one; more ids do no harm.
+    pub ancestors: &'a BTreeSet<Id>,
 }
 
 impl std::fmt::Debug for SettingHanded<'_> {
@@ -243,6 +247,7 @@ impl std::fmt::Debug for SettingHanded<'_> {
             .field("proofs", self.proofs)
             .field("signer_is_owner", &self.signer_is_owner)
             .field("owner_grants", &self.owner_grants)
+            .field("ancestors", self.ancestors)
             .finish_non_exhaustive()
     }
 }
@@ -260,14 +265,14 @@ impl FoldRule for SettingFold {
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
-            return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestor);
+            return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestors);
         }
         // A key's power is its mark at the act's own parents (the Owner's signed moves among its ancestors, else the
         // declared mark; card T2): a normal key counts by the act's proofs; a risky key counts in full for the Owner or
         // under a Grant of his that names it, and is a proposal for anyone else, its own row included.
         let caller = Caller { is_owner: h.signer_is_owner, owner_grants: h.owner_grants };
         let marks: BTreeMap<Name, SetBy> =
-            part.marks.keys().filter_map(|k| Some((k.clone(), part.mark_among(k, h.ancestor)?))).collect();
+            part.marks.keys().filter_map(|k| Some((k.clone(), part.mark_among(k, h.ancestors)?))).collect();
         let by_key = |key: &Name| {
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {
@@ -303,7 +308,7 @@ pub fn relaxation(decl: &KeyDecl, mark: SetBy, in_force: &Value) -> Option<Relax
         return None;
     }
     let mark_now_normal = mark == SetBy::Normal;
-    let value_looser = decl.rule.has_meet() && direction(decl.rule, &decl.default, in_force).is_loose();
+    let value_looser = decl.rule.has_meet() && direction_of(decl, &decl.default, in_force).is_loose();
     (mark_now_normal || value_looser).then(|| RelaxedRisky {
         key: decl.name.clone(),
         mark_now_normal,

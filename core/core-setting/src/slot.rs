@@ -41,6 +41,15 @@ pub enum SlotStanding {
     Unreadable,
 }
 
+impl SlotStanding {
+    /// The worse of two standings, for a read that several rows take part in: a row in conflict or that cannot be read
+    /// is never hidden by a healthy one (SG-2).
+    pub fn worse(self, other: SlotStanding) -> SlotStanding {
+        let rank = |s: SlotStanding| s as u8;
+        if rank(other) > rank(self) { other } else { self }
+    }
+}
+
 /// The moves of a signed slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotMove {
@@ -387,7 +396,7 @@ impl<'a> Reading<'a> {
             }
         }
         let strictest = &self.decl.strictest;
-        SlotRead::Value(meet_many(self.decl.rule, values, strictest).unwrap_or_else(|| strictest.clone()))
+        SlotRead::Value(meet_many(self.decl, values, strictest).unwrap_or_else(|| strictest.clone()))
     }
 
     /// Step 2 of the read: the contributions combined.
@@ -434,9 +443,11 @@ impl<'a> Reading<'a> {
             .filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c)))
             .copied()
             .collect();
-        // No value that every one of them descends from: `apart` (at the vault the key's strictest, so that the
-        // conflict is a row the reader sees, "in conflict", and never a fall back to the default).
-        if latest.is_empty() { self.apart.clone() } else { self.combine(&latest, depth + 1) }
+        // No value that every one of them descends from, or a common one that is "nothing" (a clear): `apart` (at the
+        // vault the key's strictest, so that the conflict is a row the reader sees, "in conflict", and never a fall
+        // back to the default).
+        let common = if latest.is_empty() { SlotRead::NoRow } else { self.combine(&latest, depth + 1) };
+        if common == SlotRead::NoRow { self.apart.clone() } else { common }
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {
@@ -491,7 +502,7 @@ pub(crate) fn fold_act_per_key(
 ) -> Result<(), Refusal> {
     if *act.kind == crate::mark::ACT_MOVE_MARK {
         // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
-        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &|_: &Id| false);
+        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &BTreeSet::new());
     }
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));

@@ -7,7 +7,7 @@
 //! agent tightens at once and its loosening needs a signed yes; a free tightening is only on a row
 //! that is the actor's own, its child's or its own layer.
 
-use crate::compare::{Direction, direction};
+use crate::compare::{Direction, direction_of};
 use core_decls::setting::KeyDecl;
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
@@ -110,14 +110,14 @@ pub fn classify_move(
     if *place == SettingPlace::Vault {
         let from = before_value(before).unwrap_or_else(default_value);
         let to = after.cloned().unwrap_or_else(default_value);
-        return direction(rule, &from, &to);
+        return direction_of(decl, &from, &to);
     }
     match (before_value(before), after) {
         (None, None) => Direction::Same,
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
         (None, Some(_)) | (Some(_), None) => Direction::CannotCompare,
-        (Some(from), Some(to)) => direction(rule, &from, to),
+        (Some(from), Some(to)) => direction_of(decl, &from, to),
     }
 }
 
@@ -128,7 +128,7 @@ pub fn classify_default_change(decl: &KeyDecl, before: &DefaultRead, after: &Val
         DefaultRead::Accepted(d) => d.clone(),
         DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
     };
-    direction(decl.rule, &from, after)
+    direction_of(decl, &from, after)
 }
 
 /// Classifies a set or a clear of a value row against the rows of one view: the Gate's one call

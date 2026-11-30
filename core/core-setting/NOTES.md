@@ -1,6 +1,16 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.50 s. Tests (`cargo test -p core-setting`): 1.54 s. Lines of Rust: 3,866 (code 2,596 outside `tests.rs`, tests 1,270). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 4.47 s.
+Check after a warm one-line edit: 0.41 s. Tests (`cargo test -p core-setting`): 0.93 s. Lines of Rust: 4,015 (code 2,670 outside `tests.rs`, tests 1,345). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.14 s.
+
+## The core wave, run 4 (brief 10; fixed form `id | kind | weight | one line`)
+
+B10s4-1 | FAULT | heavy | Two writes of a key with no order at the vault that both replaced a clear lost their conflict row: the heads' last common value was "nothing", so the read gave no row and fell to the default. `agreed` now reads a common "nothing" as it reads no common value: at the vault the key's strictest, standing `Conflict`. A conflict is kept whatever its heads last agreed on.
+B10s4-2 | FAULT | medium | The ordered read (`resolve`) took the standing of the deciding row only, so a row in conflict, or a stored value whose standing says it cannot be read, was hidden by a healthy row elsewhere in the chain. The read's standing is now the worst of the rows that take part (`SlotStanding::worse`): every row for a key with an order, the deciding rank for a key with none; a stored value marked unreadable reads as unreadable (`read_slot`), so the key's strictest is in force.
+B10s4-3 | CONTRACT-GAP | medium | Card T30, "absent": `Value::Absent` and `KeyDecl.absent: Option<AbsentEnd>` (core-decls, the seam handed by name; added last, no older byte moves). The absent value stands at the end of the order its key declares (`meet_of`, `no_wider_of`, `direction_of`; every read, fold, rule and change of a key goes through them); a key that declares none refuses it (`value_fits`). Line's "no cap" is a key whose absent end is `Loosest`.
+B10s4-4 | CONTRACT-GAP | light | `read_default` is public: the Gate's role table can read the accepted default through it in place of its own `value_fits` check (`TRIAL[join-setting-default]` in core-gate-read).
+B10s4-5 | FAULT | medium | A repair across keys that moved nothing more returned as if every rule held; two sources whose strictest is "on" stayed both on. The rules are now checked again at the end, and a rule its keys' strictest values still break refuses the read, naming the rule (`setting.declaration_invalid`).
+B10s4-6 | CONTRACT-GAP | light | The Gate hands an act's ancestry to `SettingFold` as a value, `SettingHanded.ancestors: &BTreeSet<Id>` (at least every held move of a mark among the act's ancestors), not a callback; `SettingPart::mark_among` takes the set.
+B10s4-7 | OPEN | medium | A slot BELOW the vault (a person's, a machine's) whose heads conflict and share no earlier value, or share only a clear, reads the empty slot: no row of its own, so the read walks on to the value above, the one both heads replaced. The design names no reading for this case (draft.md, chapter "Every notion's states", Setting: "Settled, pending, held, conflict ... Unreadable reads as the strictest"; ARCH-0086 1.6 names the last common value only), so what is built stays; the question for the design: does such a conflict read the key's strictest at its own place, as the vault's does, or the value above?
 
 ## The core wave, run 3 (brief 10; fixed form `id | kind | weight | one line`)
 
@@ -187,8 +197,8 @@ B10-14 | SILENT | light | Meter places (named, not built): `value_in_force` (rea
   key, sign `setting.set` or `setting.batch`, `fold_act`, and apply `projection` in the same commit; with no root, hand
   `SettingPart::from_rows`; at the rooting, sign `rooting_payload` as `setting.batch`. The Gate also checks that each
   write's `seen` names the slot's live acts at the act's parents (the frame's ancestry); Setting trusts the signed `seen`.
-- Fixed item `Value`: it has no absent value. ARCH-0086 1.5: "An absent optional value is an end of the order, and the key
-  says which" ("no cap" is the loosest cap). With `Value` as fixed, a cap with no end needs `i64::MAX` or a Bool beside it.
+- `Value::Absent` (run 4): ARCH-0086 1.5, "An absent optional value is an end of the order, and the key says which" ("no
+  cap" is the loosest cap); the key says which with `KeyDecl.absent`.
 - Fixed item `Value`, its comment on `grant.role_scope`: the accepted page holds a six-axis scope per role, not a list of
   powers. Grant should declare the key with `CompareRule::SubsetPerEntryIsStricter`, its presets as the default, and
   `Map{}` as the strictest.

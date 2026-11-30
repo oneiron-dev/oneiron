@@ -6,6 +6,7 @@ use core_rows::scope::{Axis, Moment, Place};
 use core_scope::ParentChain;
 use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
+use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.setting");
 fn id(s: &str) -> Id {
@@ -904,8 +905,8 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let rule = SettingFold;
     assert_eq!(rule.kinds(), ACT_KINDS);
     let proofs = owner_proofs();
-    let none_before = |_: &Id| false;
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
+    let none_before = BTreeSet::new();
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
     let other = SettingHanded { signer_is_owner: false, ..owner };
     let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let mut part = SettingPart::new();
@@ -925,8 +926,8 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
     let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky }.encode());
     let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal }.encode());
-    let both_before = |a: &Id| *a == id("back") || *a == id("apart");
-    let after_both = SettingHanded { ancestor: &both_before, ..owner };
+    let both_before = BTreeSet::from([id("back"), id("apart")]);
+    let after_both = SettingHanded { ancestors: &both_before, ..owner };
     for order in [[&back, &apart], [&apart, &back]] {
         let mut p = SettingPart::new();
         order.iter().for_each(|a| rule.fold_act(&mut p, a, &owner).unwrap());
@@ -1074,7 +1075,7 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
     let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
-    assert_eq!(broken, vec![one_source.name, within.name]);
+    assert_eq!(broken, vec![one_source.name.clone(), within.name]);
     assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
     assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
@@ -1098,6 +1099,18 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     let read: Vec<Value> = [&a, &b, &c].iter().map(|k| values[*k].value.clone()).collect();
     assert_eq!(read, vec![Value::Int(5), Value::Int(5), Value::Int(5)], "every rule holds on the values read");
     assert_eq!(broken.len(), 2);
+    // Two sources whose strictest is "on": the repair moves nothing, the rule still breaks, and the read is refused.
+    let mut all = decls();
+    for k in [SOURCE_A, SOURCE_B] {
+        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)));
+    }
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    set_now(&store, &mut w, &keys, &SOURCE_A, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
+    let refused = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &[one_source]).unwrap_err();
+    assert_eq!(refused.word, words::DECLARATION_INVALID);
 }
 
 /// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
@@ -1218,6 +1231,68 @@ fn a_conflict_with_no_common_value_keeps_its_row_and_reads_the_strictest() {
     assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
 }
 
+/// SG-2: two writes of a key with no order that both replaced a clear conflict; the conflict keeps its row, "in
+/// conflict", at the key's strictest, never the default the clear fell back to.
+#[test]
+fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
+    let (store, mut w, keys) = opened();
+    let acts = [
+        act("set", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("x"), vec![])]),
+        act("clear", vec![SlotWrite::clear(MODEL, SettingPlace::Vault, vec![id("set")])]),
+        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![id("clear")])]),
+        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![id("clear")])]),
+    ];
+    let mut part = SettingPart::new();
+    for a in &acts {
+        fold(&mut part, a, &owner_proofs(), &keys).unwrap();
+    }
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
+    assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
+}
+
+/// SG-2: a row in conflict, or one whose standing says it cannot be read, is not hidden by a healthy row elsewhere in
+/// the chain: the read's standing is the worst of the rows that take part, and a row that cannot be read puts the
+/// key's strictest in force.
+#[test]
+fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
+    let (store, mut w, keys) = opened();
+    let decl = keys.get(&CAP).unwrap().clone();
+    let stored = |w: &mut WriteHandle, standing: SlotStanding| {
+        let body = ValueRow { key: CAP, place: SettingPlace::Vault, value: RowValue::Set(Value::Int(10)), standing };
+        apply(w, Batch::new().put(crate::row::value_draft(&decl, &body)), "a stored vault row");
+    };
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    stored(&mut w, SlotStanding::Conflict);
+    let cap = read(&store, &keys, &CAP, &reader);
+    assert_eq!((cap.value, cap.standing), (Value::Int(4), SlotStanding::Conflict), "the conflict shows");
+    stored(&mut w, SlotStanding::Unreadable);
+    let cap = read(&store, &keys, &CAP, &reader);
+    assert_eq!((cap.value, cap.standing), (Value::Int(0), SlotStanding::Unreadable), "the strictest is in force");
+}
+
+/// Card T30: a key whose absent value ("no cap") is the loosest end of its order. "No cap" is in force only where no
+/// place sets a cap; any cap is stricter than it, a change to it is a loosening, and the absent value at the strictest
+/// end is stricter than every value.
+#[test]
+fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
+    let no_cap = KeyDecl::new(CAP, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
+        .at(&[PlaceKind::Vault, PlaceKind::Person])
+        .absent(AbsentEnd::Loosest, ValueType::Int);
+    let keys = KeyTable::build(vec![(CORE, no_cap.clone())]).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None };
+    assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Absent, "no place sets a cap");
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(5));
+    assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(5), "a cap below meets no cap above");
+    assert_eq!(direction_of(&no_cap, &Value::Int(5), &Value::Absent), Direction::Loosens);
+    let nothing = KeyDecl { absent: Some(AbsentEnd::Strictest), ..no_cap.clone() };
+    assert_eq!(meet_of(&nothing, &Value::Int(5), &Value::Absent), Some(Value::Absent));
+    assert!(!value_fits(&KeyDecl { absent: None, ..no_cap }, &Value::Absent), "a key that declares no absent value refuses it");
+}
+
 /// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
 /// stands relaxed only when the Owner moves its mark to normal.
 #[test]
@@ -1245,11 +1320,11 @@ fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_t
     use core_rows::act::FoldRule;
     let (_, _, keys) = marked();
     let proofs = owner_proofs();
-    let none_before = |_: &Id| false;
-    let saw_move = |a: &Id| *a == id("guard to normal");
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestor: &none_before };
+    let none_before = BTreeSet::new();
+    let saw_move = BTreeSet::from([id("guard to normal")]);
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before };
     let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
-    let holder_after = SettingHanded { signer_is_owner: false, ancestor: &saw_move, ..owner };
+    let holder_after = SettingHanded { signer_is_owner: false, ancestors: &saw_move, ..owner };
     let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
     let off = act("guard off", vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
     let off = parts("guard off", off.kind, off.payload);

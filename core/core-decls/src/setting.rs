@@ -20,6 +20,9 @@ pub enum Value {
     Name(Name),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    /// The absent value of a key that declares one (`KeyDecl::absent`, card T30): "no cap", "no limit". It stands at one
+    /// end of the key's order. Added last, so the bytes of every older value stay as they were.
+    Absent,
 }
 
 impl Value {
@@ -52,6 +55,8 @@ pub enum ValueType {
     Name,
     List,
     Map,
+    /// The type of `Value::Absent` alone. It fits a key of any type that declares an absent end. Added last.
+    Absent,
 }
 
 impl ValueType {
@@ -63,6 +68,7 @@ impl ValueType {
             Value::Name(_) => ValueType::Name,
             Value::List(_) => ValueType::List,
             Value::Map(_) => ValueType::Map,
+            Value::Absent => ValueType::Absent,
         }
     }
 }
@@ -246,6 +252,20 @@ pub struct KeyDecl {
     /// its bytes and its pin.
     #[serde(default, skip_serializing_if = "SetBy::is_normal")]
     pub set_by: SetBy,
+    /// Where the key's absent value (`Value::Absent`) stands in its order; `None`, the key has none. Added last and left
+    /// out of the bytes when none, so a declaration written before it keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent: Option<AbsentEnd>,
+}
+
+/// The end of a key's order where its absent value stands (card T30; old
+/// `crates/oneiron-setting-contract/src/order.rs`, `AbsentEnd`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AbsentEnd {
+    /// The absent value is looser than every value ("no cap": any cap is stricter).
+    Loosest,
+    /// The absent value is stricter than every value ("nothing allowed").
+    Strictest,
 }
 
 impl KeyDecl {
@@ -264,6 +284,7 @@ impl KeyDecl {
             on_change: ChangeHook::default(),
             refuses_work: None,
             set_by: SetBy::Normal,
+            absent: None,
         }
     }
     pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
@@ -290,6 +311,14 @@ impl KeyDecl {
     /// The key starts risky: changed only by the Owner or under a Grant of the Owner's that names it.
     pub fn risky(mut self) -> KeyDecl {
         self.set_by = SetBy::Risky;
+        self
+    }
+
+    /// The key has an absent value at `end` of its order; `of` is the type of its other values (the default may be the
+    /// absent value itself).
+    pub fn absent(mut self, end: AbsentEnd, of: ValueType) -> KeyDecl {
+        self.absent = Some(end);
+        self.value_type = of;
         self
     }
 
@@ -359,6 +388,20 @@ mod tests {
         assert!(bytes.windows(4).any(|w| w == b"Item"));
         assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), family);
         assert!(family.admits(PlaceKind::Item) && !family.admits(PlaceKind::Machine));
+    }
+
+    /// The door (card T30): a key's absent value and its end travel in a declaration's stored form, and a key with no
+    /// absent value keeps the bytes it had before the field existed.
+    #[test]
+    fn a_keys_absent_value_travels_in_its_stored_form_and_older_keys_keep_their_bytes() {
+        let cap = KeyDecl::new(Name::new("line.cap_per_day"), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
+        let bytes = encode(&cap).unwrap();
+        assert!(!bytes.windows(6).any(|w| w == b"absent"), "a key with no absent value does not name it");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), cap);
+        let no_cap = KeyDecl::new(cap.name.clone(), Value::Absent, Value::Int(0), cap.rule).absent(AbsentEnd::Loosest, ValueType::Int);
+        let back = decode::<KeyDecl>(&encode(&no_cap).unwrap()).unwrap();
+        assert_eq!((back.absent, back.value_type, &back.default), (Some(AbsentEnd::Loosest), ValueType::Int, &Value::Absent));
+        assert_eq!(back, no_cap);
     }
 
     /// The door: a rule across keys has a stored form of its own; it reads back as written and names its keys. No
