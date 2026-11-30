@@ -615,3 +615,24 @@ fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_
     let change = SignedRevision::sign(next, ann, &v.keys, &host).expect("signed");
     assert_eq!(crate::fold::signer_of(&change, &handed).expect_err("the root seals, nothing more").word, words::KEY_NOT_SIGNERS);
 }
+
+/// Property PJ4 (H2): a record cannot remain live once the person it depends on is out; it stays
+/// as history. A board member's revision counts while they are in; once they are put out the fold
+/// drops it and what it changed, and its row is still held.
+#[test]
+fn pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history() {
+    let mut v = Vault::new();
+    let mut a = Machine::new("a");
+    let root = rooted(&v, &mut [&mut a]);
+    let x = start(&v, &mut [&mut a], plan("x", &[root], Some("lou"), &["bob", "cat"], &["mia"]));
+    let add_eve = change(&v, &a, x, "bob", |r| r.seats.members.push(person("eve")));
+    a.apply(revise(&a.view(), &add_eve, &v.handed()).expect("the board adds a member"));
+    assert!(read_seats(&a.view(), &x).expect("in force").members.contains(&person("eve")));
+
+    v.people.put_out(&person("bob"));
+    a.apply(refresh(&a.view(), x, &v.handed()).expect("folded again"));
+    let f = read_in_force(&a.view(), x).expect("in force");
+    assert!(!f.seats.members.contains(&person("eve")), "what the put-out signer changed falls with them");
+    assert!(f.quarantined.iter().any(|(id, _)| *id == add_eve.id()), "the revision is listed with its word");
+    assert!(history(&a.view(), x).iter().any(|r| r.id() == add_eve.id()), "the row stays as history");
+}
