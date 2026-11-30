@@ -29,6 +29,8 @@ pub fn reaches(
         part_b::checkin::mode_change_reaches(view, input)
     } else if *verb == part_a::setting::SET || *verb == part_a::setting::CLEAR {
         part_a::setting::change_reaches(verb, cx, view, input, facts)
+    } else if part_a::pack::BRING_INTO_FORCE.contains(verb) {
+        part_a::pack::reaches(verb, cx, view, input, facts)
     } else {
         Ok(Default::default())
     }
