@@ -1,5 +1,6 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Three numbers now (run of gate G1's four cases, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.29 s** | `cargo test -p core-gate-read` **2.18 s** | **4,363** lines of Rust.
 Three numbers now (second run of the joins with Setting and Scope, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.34 s** | `cargo test -p core-gate-read` **1.95 s** | **4,314** lines of Rust. The line below is the cut's own measurement.
 Three numbers: `cargo check -p core-gate-read` after a warm one-line edit **0.24 s** | `cargo test -p core-gate-read` **2.02 s** after an edit (1.56 s with nothing to build) | **4,141** lines of Rust (2,846 without tests).
 Measured by hand (`tools/crate_seconds.sh` is not there yet): nelly, 8 jobs, load 12 to 22 from other builders, median of 3, a private const appended to `src/judge.rs` before each run (the edit `price_cut.py` makes). `cargo check --workspace` after the same edit: 1.05 s (this crate, then `core-gate-bodies` and `core-gate`). The uncut Gate, same machine, same way, same hour: check 0.99 to 1.04 s, `cargo check --workspace` 0.96 s, `cargo test -p core-gate` 8.84 to 10.22 s (6.5 s with nothing to build).
@@ -29,3 +30,11 @@ bj2-r4 | CONTRACT-GAP | heavy | `fold::fold_setting` makes ONE call of Setting's
 bj2-r5 | CROSS-NOTION | medium | The fold asks Grant for a key-naming Grant over the whole vault (`Reach::Vault`): a signed act carries no place, so a Grant of the Owner's that names a key only at a project is not seen by the fold, and that holder's signed change of the risky key is a proposal. The body judges at the act's place.
 bj2-r6 | CONTRACT-GAP | medium | `TRIAL[join-unproved]` (`view.rs`): `NarrowedView::sources()` gives Scope's `Sources`, `Unproved` when a served row or a source of its words cannot be found, and `Audience::bind_sources` binds such an answer for nobody (`gate.source_unproved`). The older `shown()` and `bind()` stay for the call door's sites, which still bind an unfound source at the sealed band.
 bj2-r7 | SILENT | light | The undo-send window is read where an act's undo is handed to Check-in (`judge::undo_of`): off, a verb undone within the window is one-way from the start. No verb of the core declares such an undo, and nothing holds a send back for the window yet.
+
+## Gate G1, the four cases (Tue 1 Dec 2026)
+
+g1-r1 | CROSS-NOTION | heavy | Case 4: `judge.rs` `money()` judges the payer with Line's `judge_payer` for the proved caller alone (`payer_caller`: the caller's own id, the merged maxima, which only tighten) and refuses a line of another payer with `line.payer_must_be_asked` before anything is written. `Money::Hold` carries the proved caller; `GrantMaximum` and `capped` are gone from it (`TRIAL[gate-g3-21]` resolved).
+g1-r2 | CONTRACT-GAP | medium | `TRIAL[join-payer-permission]`: the permission is empty (only the line's own payer holds on it) until Grant says who gave the Grant that names a line. `TRIAL[join-payer-rung]`: the refusal names the payer and opens no ask until Check-in's ladder takes the payer to ask.
+g1-r3 | CROSS-NOTION | heavy | Case 1: `firing_power` and `judge_power_under`; `Power` carries its `reach` (the act's place, or the vault's own level), read by `judge_again` and by Check-in's act. `Origin::Outcome { pack }` (`types.rs`) is the core telling a pack an outcome; it is proved as the pack, like a job.
+
+Where a meter would hang (not built): the payer's judgement in `judge::money` (count of refusals by word).

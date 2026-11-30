@@ -41,7 +41,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::grant::powers;
 use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
-use core_line::{Cap, Charged, GrantMaximum, HoldNeed, LineId, LineRow, NoHoldBecause, cap_in_force, needs_hold, read_line};
+use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, PayerVerdict, cap_in_force, judge_payer, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
@@ -203,7 +203,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
         // holder, and their key signed the challenge with the invitation (People's own message).
         Origin::Host if INVITEE_VERBS.contains(&req.verb) && speaks_for_nobody(read, &req.presented) => prove_invitee(read, req, challenge),
         Origin::Host => prove_presented(read, &req.presented, challenge),
-        Origin::Job { pack, .. } => {
+        Origin::Job { pack, .. } | Origin::Outcome { pack } => {
             if !read.tables.pins.iter().any(|p| &p.name == pack) {
                 return refuse(words::PACK_NOT_INSTALLED, format!("no pack {pack} is installed here"));
             }
@@ -303,6 +303,9 @@ pub struct Power {
     /// Every holder the act runs under: the actor, who it is for, every holder on the way.
     pub holders: Vec<Holder>,
     pub place: Place,
+    /// Where the power must reach: the act's place, or the vault's own level for a firing of a job
+    /// about nothing (the two are disjoint: a Grant at one place does not cover the vault's level).
+    pub reach: Reach,
     pub chain: ParentChain,
     /// The value of `grant.role_scope` in force at the place.
     pub role_table: Value,
@@ -359,6 +362,30 @@ fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
 /// counts only while it is in (Machine's `holder_stands`; grant-1).
 // OPEN[C-07]: the act is judged at `Reach::At(place)`; an act on the whole vault would need `Reach::Vault`, which no verb declaration can say.
 pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+    judge_power_under(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place)
+}
+
+/// What a pack's firing is judged under (card T17): the power its JOB declares, from the pack's own
+/// Grant, in place of the power of the verb of the same name; and the level its job is declared at:
+/// the vault's own for a job about nothing, the act's place for a subject's job.
+pub struct FiringPower {
+    pub power: Name,
+    pub reach: Reach,
+    /// The job declares the power itself; a job that declares none keeps its verb's.
+    pub of_the_job: bool,
+}
+
+/// `None`: not a pack's firing.
+pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &Place) -> Option<FiringPower> {
+    let Origin::Job { pack, job, .. } = origin else { return None };
+    let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
+    let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
+    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach, of_the_job: decl.power.is_some() })
+}
+
+/// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
+/// other check of the verb's judgement is the same.
+pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
     let holders = holders_of(actor, for_whom);
     if let Some(h) = holders.iter().find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
         return refuse(words::MACHINE_NOT_STANDING, format!("the machine {} on the way is not in the vault", h.id));
@@ -367,13 +394,13 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     let role_table = role_table_in_force(read, &chain)?;
     if let ProvedActor::Invitee { invitation, .. } = actor {
         let allowed = invitation_power(read, verb, invitation, actor.holder())?;
-        return Ok(Power { power: verb.power.clone(), holders, place: *place, chain, role_table, allowed, agent: AgentReach::Acts });
+        return Ok(Power { power: verb.power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
     let allowed = judge_all(
         &holders,
-        &verb.power,
-        &Reach::At(*place),
+        power,
+        &reach,
         &read.folded.grant,
         &role_table,
         &read.folded.people,
@@ -382,7 +409,7 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     )
     .into_result()?;
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: verb.power.clone(), holders, place: *place, chain, role_table, allowed, agent })
+    Ok(Power { power: power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -676,7 +703,7 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
         class,
         reaches: verb.effects.iter().cloned().collect(),
         undo,
-        reach: Reach::At(power.place),
+        reach: power.reach.clone(),
         place: power.place,
         reads_only,
         // An invitee's answer is about their own invitation: "A person's own data: that person
@@ -800,14 +827,34 @@ pub enum Money {
     None,
     /// Line says the quoted effect needs no hold.
     NoHold(NoHoldBecause),
-    /// A hold before the effect, by the line's issuer, with the cap in force and the Grant's maximum.
-    Hold { line: LineRow, amount: u64, unit: Name, capped: bool, cap: Cap, maximum: Option<GrantMaximum> },
+    /// A hold before the effect, by the line's issuer, with the cap in force, for the proved caller
+    /// `person` (Line judges the payer and the caller's maximum from it, [`payer_caller`]).
+    Hold { line: LineRow, amount: u64, unit: Name, cap: Cap, person: Id },
+}
+
+/// The payers' permission the Gate proved for one caller.
+// TRIAL[join-payer-permission]: Grant's `Allowed` does not say who gave the Grant that names a line, so no permission of another payer can be proved: the permission is "the caller is the line's payer" (Line's own first rule) and nothing else.
+pub fn payer_permission(_power: &Power) -> PayerPermission {
+    PayerPermission::new()
+}
+
+/// Line's caller for the hold of one act: the proved caller alone (an agent is its own person, a
+/// nested call's first caller), with the merged maxima of every holder on the way, which only tighten.
+pub fn payer_caller<'a>(person: Id, permission: &'a PayerPermission, power: &'a Power) -> Caller<'a> {
+    Caller { person, permission, maxima: &power.allowed.line_maxima }
+}
+
+/// The refusal of a hold on another payer's line: it names the payer to ask; nothing is held.
+// TRIAL[join-payer-rung]: Check-in's ladder takes the payer to ask (`LadderValues.pays`, `core_checkin::payer_to_ask`) once its second run is in this tree; until then the act ends refused with the payer named, and no ask is opened.
+pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
+    Refusal::new(core_line::words::PAYER_MUST_BE_ASKED, format!("the line {} is paid by {payer}: ask that payer; nothing is held", line.0))
 }
 
 /// Whether the quoted effect needs a hold at all (Line's `needs_hold`), and the values the hold
-/// needs: the cap in force (Line's `cap_in_force`) and the Grant's maximum on the line.
+/// needs: the cap in force (Line's `cap_in_force`) and the proved caller. A line of another payer
+/// whose permission does not stand is refused here, before anything is written (Line's `judge_payer`).
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
-pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power) -> Result<Money, Refusal> {
+pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Money, Refusal> {
     let Some(m) = &input.money else { return Ok(Money::None) };
     let line_id = match m.line {
         LineRead::Line(id) => LineId(id),
@@ -829,15 +876,14 @@ pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power
     };
     match needs_hold(line.unit.class, Charged::Payer(line.payer), verb.can_make_money_leave()) {
         HoldNeed::NoHold(why) => Ok(Money::NoHold(why)),
-        HoldNeed::Hold { capped } => {
+        HoldNeed::Hold { .. } => {
+            let person = actor.holder().id;
+            let permission = payer_permission(power);
+            if let PayerVerdict::AskPayer { payer } = judge_payer(&payer_caller(person, &permission, power), &line) {
+                return Err(payer_must_be_asked(&payer, &line.line));
+            }
             let cap = cap_in_force(&read.snapshot, &read.tables.keys, &line)?;
-            // TRIAL[gate-g3-21]: Grant's `Allowed` keeps the lowest maximum per line but not which Grant set it; the receipt names the first Grant the act ran under.
-            let under = power.allowed.under.iter().find_map(|u| u.basis.grant());
-            let maximum = match (under, power.allowed.line_maxima.get(&line.line.0)) {
-                (Some(grant), Some(max)) => Some(GrantMaximum { grant: grant.0, line: line.line, maximum: *max }),
-                _ => None,
-            };
-            Ok(Money::Hold { line, amount, unit: m.unit.clone(), capped, cap, maximum })
+            Ok(Money::Hold { line, amount, unit: m.unit.clone(), cap, person })
         }
     }
 }
@@ -938,7 +984,7 @@ pub(crate) fn judge_call(
         _ => None,
     };
     let wait = does_it_wait(read, &facts, &power, answer.as_ref())?;
-    let money = money(read, &verb, &input, &power)?;
+    let money = money(read, &verb, &input, &actor, &power)?;
     Ok(Judged {
         call: req.call,
         verb,
@@ -996,7 +1042,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     let verdict = judge_all(
         &judged.power.holders,
         &judged.power.power,
-        &Reach::At(judged.power.place),
+        &judged.power.reach,
         &read.folded.grant,
         &role_table,
         people,

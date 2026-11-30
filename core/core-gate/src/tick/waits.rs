@@ -230,15 +230,12 @@ pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId, now: core_rows
         || tr.record().grant.is_some_and(|grant| !grant_stands(&gate.folded.grant, &GrantId(grant), now))
 }
 
-/// False once the Grant was taken back. A Grant that still stands, one that ended at its own end
-/// by time, and one this machine's fold does not hold all count as standing here: only a take-back
-/// stops work that is open.
-fn grant_stands(part: &core_grant::GrantPart, grant: &GrantId, now: core_rows::scope::Moment) -> bool {
-    let found = part
-        .grant(grant)
-        .map(|(g, state)| (state, g.kind.ends()))
-        .or_else(|| part.own_data_grant(grant).map(|(_, state)| (state, None)));
-    !matches!(found, Some((GrantState::Ended, ends)) if !ends.is_some_and(|end| now >= end))
+/// False once the Grant ended. A Grant that still stands and one this machine's fold does not hold
+/// count as standing here.
+// TRIAL[join-grant-end-cause]: Grant's fold says only that a Grant ended, not whether it was taken back or ran out by time, so a Grant taken back before its end by time cannot be told from one that ran out once that end has passed; built: the strict reading, an ended Grant whose cause is not known ends the open work.
+fn grant_stands(part: &core_grant::GrantPart, grant: &GrantId, _now: core_rows::scope::Moment) -> bool {
+    let state = part.grant(grant).map(|(_, state)| state).or_else(|| part.own_data_grant(grant).map(|(_, state)| state));
+    state != Some(GrantState::Ended)
 }
 
 /// RN-9 at the first tick after an `open`: every claimed or running try of this machine held by

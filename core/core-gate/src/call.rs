@@ -66,7 +66,7 @@ use core_checkin::{GoBasis, Here};
 use core_base::fingerprint::Id;
 use core_decls::grant::{Holder, HolderKind};
 use core_grant::Allowed;
-use core_line::{HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
+use core_line::{CallerHoldAnswer, HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
 use core_machine::MachineId;
 use core_people::Challenge;
 use core_base::register::{Name, Refusal};
@@ -294,6 +294,13 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
     if let Origin::Job { pack, job, .. } = &origin {
         job_is_the_packs(&read, &row, pack, job).map_err(unstored)?;
     }
+    // Card T12: an entry that hears the outcome of an effect outside is called by the core alone; to
+    // every caller it is no verb, whatever power the caller holds.
+    // The core's own delivery (`tick`, the mark `gate.outcome_owed`) is the one origin that reaches it.
+    let told = matches!(&origin, Origin::Outcome { pack } if *pack == row.owner);
+    if matches!(row.entry.decl.callers, core_pack_api::Callers::CoreOnly) != told {
+        return Err(unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("{} is an entry only the core calls", req.verb))));
+    }
     let challenge = gate.challenge_for(req.call, times);
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
@@ -364,7 +371,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let verb = f.row.entry.decl.clone();
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
-    let power = judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?;
+    let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
+    let power = match &firing {
+        Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
+        None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
+    };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
@@ -376,14 +387,23 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         Waits::Go(GoBasis::Read)
     } else if decide_wait {
         let facts = judge::wait_facts(read, f.call, &verb, &f.input, &f.actor, &power);
-        let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        judge::does_it_wait(read, &facts, &power, answer.as_ref())?
+        let own_grant = firing.is_some_and(|fp| fp.of_the_job) || matches!(f.origin, Origin::Outcome { .. });
+        if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
+            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
+            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
+            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
+            // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
+            Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
+        } else {
+            let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
+            let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+            judge::does_it_wait(read, &facts, &power, answer.as_ref())?
+        }
     } else {
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
     };
-    let money = judge::money(read, &verb, &input, &power)?;
+    let money = judge::money(read, &verb, &input, &f.actor, &power)?;
     Ok(Judged {
         call: f.call,
         verb,
@@ -464,7 +484,7 @@ fn here(gate: &Gate, times: Times) -> Here {
 /// commit, by the line's issuer (Line's notes, C37).
 // CHOICE[C37]: one hold per act, written before the act.
 fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<(), Refusal> {
-    let Money::Hold { line, amount, unit, cap, maximum, .. } = &judged.money else { return Ok(()) };
+    let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(()) };
     let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
     let request = HoldRequest {
         line: line.line,
@@ -472,7 +492,13 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
         unit: Unit::new(line.unit.class, unit.clone()),
         held_for: HeldFor::Act(f.call.0),
     };
-    match core_line::hold(&read.snapshot, &here, &request, cap.clone(), maximum.as_ref())? {
+    let permission = judge::payer_permission(&judged.power);
+    let answer = match core_line::hold_as(&read.snapshot, &here, &judge::payer_caller(*person, &permission, &judged.power), &request, cap.clone())? {
+        // The payer changed between the judgement and the hold: nothing is held.
+        CallerHoldAnswer::AskPayer(r) => return Err(judge::payer_must_be_asked(&r.payer, &line.line)),
+        CallerHoldAnswer::Answer(a) => a,
+    };
+    match answer {
         HoldAnswer::Exists(h) => {
             f.hold = Some(h.hold);
             Ok(())
@@ -584,19 +610,20 @@ fn pins(read: &ReadState, allowed: &Allowed) -> Batch {
 /// (`core_run::record_served`), in the step's own commit. Only an act that is a due job's firing
 /// (`Origin::Job`) whose work has an open try here is a step of a try; a host's call is a step of
 /// none. The tick drops the rows after the try's close (`tick::due::drop_served_of`).
-// TRIAL[join-rc-fence]: Run refuses the record for a try under a fence that no longer stands (RN-3: such a try may write nothing); built: the act still lands and only the record is left out, because refusing the act here would be a new check no brief names.
-fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Batch {
-    let Origin::Job { work, .. } = &f.origin else { return Batch::new() };
+// A refusal of Run (a fence that no longer stands, a closed try: RN-3, such a try may write nothing) refuses
+// the act's commit: the act does not land beside a try it no longer runs under.
+fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Result<Batch, Refusal> {
+    let Origin::Job { work, .. } = &f.origin else { return Ok(Batch::new()) };
     if served.is_empty() {
-        return Batch::new();
+        return Ok(Batch::new());
     }
     let view = &read.snapshot;
     let open = core_run::read_work(view, core_run::WorkId(*work)).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
-    let Some(tr) = open else { return Batch::new() };
+    let Some(tr) = open else { return Ok(Batch::new()) };
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let rows: Vec<core_run::Served> =
         served.iter().map(|s| core_run::Served { key: s.key.clone(), version: s.version, place: s.place, part: s.part }).collect();
-    core_run::record_served(view, &here, tr.reference(), &rows).unwrap_or_default()
+    core_run::record_served(view, &here, tr.reference(), &rows)
 }
 
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
@@ -631,7 +658,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
-    let mut batch = out.batch.and(pins(&read, &allowed)).and(served_to_the_try(gate, &read, f, &out.served, times));
+    let served = match served_to_the_try(gate, &read, f, &out.served, times) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
+    let mut batch = out.batch.and(pins(&read, &allowed)).and(served);
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);

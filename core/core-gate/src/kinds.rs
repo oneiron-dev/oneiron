@@ -24,6 +24,9 @@ pub const KIND_LOCAL: Name = Name::new("gate.local");
 /// (`checkin.settled`). The Gate's own markers:
 /// an intent whose outcome is not recorded yet.
 pub const WORK_INTENT_OPEN: Name = Name::new("gate.intent_open");
+/// The outcome of an effect outside is recorded and owed to the pack that sent it (card T12): the
+/// marker's key is the intent's key; `tick` tells the pack once and clears it.
+pub const WORK_OUTCOME_OWED: Name = Name::new("gate.outcome_owed");
 
 pub fn kinds() -> Vec<KindDecl> {
     vec![
