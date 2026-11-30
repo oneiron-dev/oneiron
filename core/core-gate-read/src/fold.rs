@@ -446,28 +446,66 @@ pub(crate) fn fold_log(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded,
     let acts = log::acts(view);
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
     // The WHOLE log's ancestry: VA-11 and VA-6 count every act this machine holds.
-    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new())
+    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), true)
+}
+
+/// [`fold_log`] by the reference alone, with no shorter way: what every shorter way must equal.
+#[cfg(test)]
+fn fold_log_by_the_reference(view: &dyn View, cx: &FoldContext<'_>) -> Result<(Folded, Vec<(ActId, Judged)>), Refusal> {
+    let acts = log::acts(view);
+    let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
+    fold_acts(view, cx, &by_id, Ancestry::of(acts.iter()), &mut BTreeMap::new(), false)
 }
 
 /// The two passes over the acts of `acts`: the whole log, or the branch of one end. A proof is made
 /// once for each end (its branch never changes) and kept in `proofs` for every fold that holds it.
+///
+/// `chain_first`: the one shorter way of the first pass, for the whole log. While the acts in
+/// Vault's order are ONE CHAIN (each was written after the act before it, so after all before it),
+/// the state folded so far is the fold of the next act's own ancestors alone, exactly as at the tip
+/// of a step: an end is proved on it with no fold of its branch. From the first act that leaves the
+/// chain on, every end is proved by the reference. The second pass is always the reference's.
 fn fold_acts(
     view: &dyn View,
     cx: &FoldContext<'_>,
     by_id: &BTreeMap<ActId, &SignedAct>,
     acts: Ancestry,
     proofs: &mut BTreeMap<ActId, Proof>,
+    chain_first: bool,
 ) -> Result<(Folded, Vec<(ActId, Judged)>), Refusal> {
     let order = acts.order(&BTreeSet::new()).acts;
     let act_of = |id: &ActId| by_id.get(id).copied().ok_or_else(|| Refusal::new(crate::words::CANNOT_OPEN, "an act of the order is not in the log"));
     // The first pass. Vault's order has parents first, so every end among an end's own ancestors
     // is proved before it and the fold of its branch asks for no further proof.
+    let mut chain = chain_first.then(|| Folded::base(view, &cx.tables.keys));
+    let mut last: Option<ActId> = None;
     for id in &order {
         let act = act_of(id)?;
-        if kind_ends(&act.body.kind).is_none() || proofs.contains_key(id) {
+        let end = kind_ends(&act.body.kind).is_some();
+        if last.is_some_and(|l| !act.body.parents.contains(&l)) {
+            chain = None;
+        }
+        if let Some(run) = chain.as_mut() {
+            run.values.ancestry.add(act);
+            if end {
+                let at = run.clone();
+                let took = judge(run, None, view, cx, act).map(|()| took(&at, run, act)).map_err(|r| r.word);
+                if let Ok(t) = &took {
+                    run.hold_end(*id, t.clone());
+                }
+                proofs.insert(*id, Proof { at, took });
+            } else {
+                // A refusal moves only Vault's frame, as in a step.
+                let _ = judge(run, None, view, cx, act);
+            }
+            run.values.order.push(*id);
+            last = Some(*id);
             continue;
         }
-        let (mut at, _) = fold_acts(view, cx, by_id, acts.branch_of(id), proofs)?;
+        if !end || proofs.contains_key(id) {
+            continue;
+        }
+        let (mut at, _) = fold_acts(view, cx, by_id, acts.branch_of(id), proofs, false)?;
         at.values.ancestry.add(act);
         let mut after = at.clone();
         let took = judge(&mut after, None, view, cx, act).map(|()| took(&at, &after, act)).map_err(|r| r.word);
@@ -1393,9 +1431,18 @@ mod tests {
         assert_eq!(x.owners(), y.owners());
     }
 
+    /// The log folded again, as at `open`. "Anything faster must equal it": the fold with the
+    /// chain's shorter way is compared here, on every log a test opens, with the reference alone,
+    /// by the state and by the word on every act.
     fn opened(m: &TestMachine) -> Folded {
         let read = m.read();
-        Folded::from_log(&read.snapshot, &FoldContext::of(&read)).expect("the log folds at open")
+        let cx = FoldContext::of(&read);
+        let (f, words) = fold_log(&read.snapshot, &cx).expect("the log folds at open");
+        let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
+        assert_same(&reference, &f);
+        let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
+        assert_eq!(plain(reference_words), plain(words), "the words on the acts");
+        f
     }
 
     #[test]
