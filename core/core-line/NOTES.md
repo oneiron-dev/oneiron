@@ -2,6 +2,22 @@
 
 check after a warm one-line edit: 0.21 s | tests: 0.63 s | lines of Rust: 2,298 (code 1,288, tests 1,010)
 
+## The core wave, run b14-line-5 (1 Dec 2026)
+
+- **Gate G1, case 4, for any order of steps**: two payers, each with a line of its own, hold, settle and let go in any
+  order; a model of both counts runs beside the Store. A hold naming the other payer's line without that payer's
+  permission asks that payer and writes nothing; an admitted hold never passes the maximum the caller's own Grants carry
+  on the line it names; each count moves only by the holds the model admits on that line. In its own file
+  `src/tests/two_payers.rs`:
+  `naming_another_payers_line_neither_spends_nor_slips_the_callers_maximum_in_any_order_of_two_payers`. With the
+  maximum dropped in `hold_as` it fails at once.
+- **The over-cap refusal** no longer promises that raising the stricter cap lets the hold through (with caps 10 and 20 and
+  a hold of 30, raising 10 still leaves 20): it says a hold must fit every cap in force and names the Setting at the
+  line's item and at the vault.
+- **Old-fix ids named where they are held**: LN18 and LN19 had no line of their own; LN6, LN7, LN8, LN11, LN15 and LN20
+  were named only here. Each is now in the doc comment of a test, or below with why it fell away. New tests for LN15 and
+  LN20 in `src/tests/count_rows.rs`.
+
 ## The core wave, run b14-line-4 (1 Dec 2026)
 
 - **No cap is Setting's absent value** (card T30): `cap_key()` is `KeyDecl::new(line.cap, Value::Absent, Int(0),
@@ -67,7 +83,7 @@ check after a warm one-line edit: 0.21 s | tests: 0.63 s | lines of Rust: 2,298 
   stand-in (`TRIAL[seam-family]`, `cap_value_in_force`) with the three answers the family's item will give: no entry,
   a value, cannot say.
 - `PORTED FROM` marks on every PORT and REWRITE piece, each checked against the old file's FIX comments (the table
-  "Old fixes, test by test" below).
+  "Old-fix properties" below).
 
 ## The core wave, run b14-line-1 (1 Dec 2026)
 
@@ -149,11 +165,11 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
   tries of one work racing from one view), `ln_7_*`; and the hand-on, a removed issuer, a hold racing a hand-on, the Grant's
   maximum, the default issuer, the reads, the tables' faults, words and kinds.
 
-## Old fixes, test by test (brief 14's properties; FIX comments of the old files)
+## Old-fix properties (brief 14's ids, test by test; FIX comments of the old files)
 
 | property | held by | old FIX |
 |---|---|---|
-| LN13 payer only from verified funding | `ln13_no_content_of_the_maxima_makes_another_payers_line_spendable`, `the_payer_is_judged_from_the_caller_and_the_line_as_values` (the Gate's half: B14-1, B14-2) | wallet.rs FIX 7766 |
+| LN13 payer only from verified funding | `naming_another_payers_line_neither_spends_nor_slips_the_callers_maximum_in_any_order_of_two_payers` (gate G1, case 4), `ln13_no_content_of_the_maxima_makes_another_payers_line_spendable`, `the_payer_is_judged_from_the_caller_and_the_line_as_values` (the Gate's half: B14-1, B14-2) | wallet.rs FIX 7766 |
 | LN14 one bound line, no switch of payer | `ln13_naming_another_payers_line_neither_spends_from_it_nor_slips_the_callers_maximum` (a hold is on the line named; a refusal holds nothing elsewhere) | spend_record.rs FIX 7766, host.rs FIX 7766 |
 | LN2 fits every current cap | `ln_2_a_hold_is_admitted_only_within_the_cap_and_held_is_neither_spent_nor_free`, `a_cap_switched_on_at_zero_refuses_every_hold`, `a_lost_default_reads_zero_never_no_cap`, `an_unreadable_row_reads_zero_never_no_cap`, `two_caps_switched_on_at_once_read_the_stricter_never_no_cap`, `the_rule_may_change_lets_only_the_owner_or_his_naming_grant_raise_or_clear_a_cap`, `a_cap_row_in_conflict_at_any_place_of_the_chain_reads_zero`, `a_cap_row_that_cannot_be_read_at_any_place_of_the_chain_reads_zero`, `the_largest_number_is_a_finite_cap_and_no_cap_is_the_absent_value`; "caps shared with sibling calls" fell away with the tree of lines (pools: DROP) | none |
 | LN7, LN11 settle a held hold, at most what was held, usage kept | `ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held`, `a_cap_switched_on_below_what_is_held_keeps_held_money_held` | none |
@@ -164,10 +180,13 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
 | LN16 free routes declared | `ln_4_an_effect_that_can_make_money_leave_needs_a_hold` | none (doors_caller.rs) |
 | LN21 the refusal names the cap | `ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely` | none |
 | LN5, LN12 the effect after a committed hold; settle with the outcome | the Gate's: walk `ga_7_money_held_before_an_effect_is_settled_once_after_it` | none |
-| LN15 usage in the line's own partition | rows carry the line's place; no test (one partition in this bench) | none |
+| LN15 usage in the line's own partition | `the_rows_of_a_lines_usage_sit_at_the_lines_place_whoever_pays` | none |
 | LN22 erase removes party references | not built: the design names nothing a line without a payer does, and no erase seam calls Line (B14-6) | spend_record.rs FIX 11777 |
 | LN3, LN4 child holds, nearest open ancestor | fall away: the core keeps no tree of lines | none |
-| LN17 to LN20 quotes, prices, usage-only work, totals | DROP, pack policy; LN20's "unreadable is never guessed" is `read_line_count` refusing | host.rs FIX 7767 (walletless allocations, resident shares), FIX 11768 (route ids: Model's) |
+| LN17 usage-only work | falls away: work that records quantities only is a pack's (budget presets and billing); the core takes a hold only where the verb's declaration says money can leave (`needs_hold`, LN16's test) | host.rs FIX 7767 (walletless allocations, resident shares) |
+| LN18 quotes of valid terms only | falls away in part: terms, offers, routes and prices are quoted by a pack (the old quoting code is a DROP); the part the core keeps, a hold quoted in the line's exact unit or refused, is `a_quote_in_another_unit_or_of_nothing_is_refused` | FIX 11768 (route ids: Model's) |
+| LN19 measured usage and pricing evidence kept, money unknown when it cannot be priced | falls away in part: pricing and currency are a pack's; the part the core keeps, a reported cost above the hold kept as evidence and a reply with no usage paying its whole hold (never zero), is `ln_3_a_hold_is_settled_once_and_never_for_more_than_was_held`; an overflowing count refuses (`line.count_overflow`) | none |
+| LN20 totals match the entries, incomplete when one cannot be read | `a_count_row_that_cannot_be_read_makes_the_total_refuse_never_a_guess` (the total refuses, never a sum without the row); the totals and room a pack shows are the pack's | none |
 
 ## Not built as designed
 
