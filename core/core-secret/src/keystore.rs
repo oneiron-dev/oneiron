@@ -52,8 +52,15 @@ const LOCK_FILE: &str = "keystore.lock";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KnownValue {
     pub(crate) secret: SecretId,
-    pub(crate) version: u32,
     pub(crate) len: u32,
+}
+
+/// A pending deposit: the kept value it is for, its sealed bytes, and the entry of the known-value
+/// index it added (none when the value was already known).
+struct Deposited {
+    secret: SecretId,
+    sealed: Vec<u8>,
+    known: Option<Id>,
 }
 
 struct Disk {
@@ -74,6 +81,9 @@ pub struct Keystore {
     wrapping: BTreeMap<WrapKeyHandle, Secret32>,
     index_key: Option<Secret32>,
     known: BTreeMap<Id, KnownValue>,
+    /// What was deposited and is not yet seen named by a committed record (card T27), by the
+    /// handle of its wrapping key.
+    deposits: BTreeMap<WrapKeyHandle, Deposited>,
     /// The one witness key this keystore gave, in this process only (never saved): store-15.
     witness: Option<witness::WitnessHeld>,
     disk: Option<Disk>,
@@ -106,6 +116,7 @@ impl Keystore {
             wrapping: BTreeMap::new(),
             index_key: None,
             known: BTreeMap::new(),
+            deposits: BTreeMap::new(),
             witness: None,
             disk: None,
             unsaved: false,
@@ -318,15 +329,47 @@ impl Keystore {
         self.index_key.as_ref().map(|k| Id::of(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
     }
 
-    /// Adds a version's value to the index of known values (for masking, SE-4).
-    pub(crate) fn remember_value(&mut self, secret: SecretId, version: u32, value: &[u8]) {
+    /// Adds a value to the index of known values (for masking, SE-4), unless it is known already.
+    /// Gives the entry's fingerprint when this call added it.
+    pub(crate) fn remember_value(&mut self, secret: SecretId, value: &[u8]) -> Option<Id> {
         if self.index_key.is_none() {
             self.index_key = Some(Secret32::fresh());
         }
         let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
-        if let Some(fp) = self.fingerprint(value) {
-            self.known.insert(fp, KnownValue { secret, version, len });
-            self.unsaved = true;
+        let fp = self.fingerprint(value)?;
+        if self.known.contains_key(&fp) {
+            return None;
+        }
+        self.known.insert(fp, KnownValue { secret, len });
+        self.unsaved = true;
+        Some(fp)
+    }
+
+    /// Every pending deposit: what [`crate::custody::sweep_deposits`] settles.
+    pub fn pending_deposits(&self) -> Vec<crate::custody::PendingDeposit> {
+        self.deposits.iter().map(|(wrap, d)| crate::custody::PendingDeposit { handle: crate::custody::PendingHandle(*wrap), secret: d.secret }).collect()
+    }
+
+    pub(crate) fn add_deposit(&mut self, wrap: WrapKeyHandle, secret: SecretId, sealed: Vec<u8>, known: Option<Id>) {
+        self.deposits.insert(wrap, Deposited { secret, sealed, known });
+        self.unsaved = true;
+    }
+
+    /// The kept value a pending deposit is for, and its sealed bytes.
+    pub(crate) fn deposit_of(&self, wrap: &WrapKeyHandle) -> Option<(SecretId, &[u8])> {
+        self.deposits.get(wrap).map(|d| (d.secret, &d.sealed[..]))
+    }
+
+    /// Ends a deposit's pending state. Kept: only the mark goes. Not kept: its wrapping key is
+    /// retired and the index entry it added is dropped too. The caller saves.
+    pub(crate) fn settle_deposit(&mut self, wrap: &WrapKeyHandle, kept: bool) {
+        let Some(d) = self.deposits.remove(wrap) else { return };
+        self.unsaved = true;
+        if !kept {
+            self.retire(wrap);
+            if let Some(fp) = d.known {
+                self.known.remove(&fp);
+            }
         }
     }
 
@@ -389,8 +432,9 @@ impl Keystore {
             + 4 + self.file_keys.len() * (33 + 32)
             + 4 + self.wrapping.len() * (33 + 32)
             + 1 + 32
-            + 4 + self.known.len() * (33 + 33 + 4 + 4)
-            + 1 + 32;
+            + 4 + self.known.len() * (33 + 33 + 4)
+            + 1 + 32
+            + 4 + self.deposits.values().map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33).sum::<usize>();
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
         w.count(self.keys.len());
@@ -419,7 +463,6 @@ impl Keystore {
         for (fp, k) in &self.known {
             w.id(fp);
             w.id(&k.secret.0);
-            w.u32(k.version);
             w.u32(k.len);
         }
         match &self.receiving {
@@ -428,6 +471,19 @@ impl Keystore {
                 w.bytes32(&k.0);
             }
             None => w.u8(0),
+        }
+        w.count(self.deposits.len());
+        for (wrap, d) in &self.deposits {
+            w.id(&wrap.0);
+            w.id(&d.secret.0);
+            w.bytes(&d.sealed);
+            match &d.known {
+                Some(fp) => {
+                    w.u8(1);
+                    w.id(fp);
+                }
+                None => w.u8(0),
+            }
         }
         w
     }
@@ -459,15 +515,25 @@ impl Keystore {
         for _ in 0..r.u32()? {
             let fp = r.id()?;
             let secret = SecretId(r.id()?);
-            let version = r.u32()?;
             let len = r.u32()?;
-            self.known.insert(fp, KnownValue { secret, version, len });
+            self.known.insert(fp, KnownValue { secret, len });
         }
         self.receiving = match r.u8()? {
             0 => None,
             1 => Some(Secret32(r.bytes32()?)),
             _ => return None,
         };
+        for _ in 0..r.u32()? {
+            let wrap = WrapKeyHandle(r.id()?);
+            let secret = SecretId(r.id()?);
+            let sealed = r.bytes()?.to_vec();
+            let known = match r.u8()? {
+                0 => None,
+                1 => Some(r.id()?),
+                _ => return None,
+            };
+            self.deposits.insert(wrap, Deposited { secret, sealed, known });
+        }
         r.is_done().then_some(())
     }
 }

@@ -12,8 +12,15 @@
 //!
 //! [`import_values`] opens a bundle with its archive key and puts each value back into custody
 //! under the id it had, so the handles in the archive's rows name it again.
+//!
+//! The DEFAULT form of the Owner's own archive is not that sealed bundle (card T27): the archive
+//! "is plaintext and in open formats", and it carries his kept values unless he unticked the box.
+//! [`write_custody_section`] is that door, beside `reveal`: after the commit, against its witness,
+//! Secret itself writes each kept value with its handle, bindings and placement to the archive's
+//! port ([`CustodySection`]); with the box unticked [`write_custody_handles`] writes the handles
+//! alone. [`import_kept_value`] puts one entry back. The sealed bundle stays as an option.
 
-use super::{CommitProof, CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, Kept, PutAsk, PutBy, RevealBasis, SecretValue, ValueMove, ValueState, body_digest, must_be_kept, open_version, put_as};
+use super::{CommitProof, CustodyReceipt, CustodyRecord, Handle, KEPT_VALUE_LIFE, Kept, PutAsk, PutBy, RevealBasis, SecretValue, ValueMove, ValueState, body_digest, must_be_kept, open_version, put_as};
 use crate::broker::{Binding, Placement};
 use crate::codec::{Reader, Writer};
 use crate::envelope::{Envelope, Secret32, open_with, seal_with, wipe_vec};
@@ -134,12 +141,77 @@ pub fn prepare_export(records: &[CustodyRecord], ask: ExportAsk) -> Result<Expor
 }
 
 /// What a value carries into the archive besides its bytes: what custody needs to keep it again.
-#[derive(Serialize, Deserialize)]
-struct CarriedCustody {
-    place: Place,
-    bindings: Vec<Binding>,
-    placement: Placement,
-    paid: bool,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedCustody {
+    pub place: Place,
+    pub bindings: Vec<Binding>,
+    pub placement: Placement,
+    pub paid: bool,
+}
+
+impl CarriedCustody {
+    fn of(record: &CustodyRecord) -> CarriedCustody {
+        CarriedCustody { place: record.place, bindings: record.bindings.clone(), placement: record.placement.clone(), paid: record.paid }
+    }
+}
+
+/// The port of the archive's custody section: the host's writer of the archive. Bytes handed here
+/// leave custody (the fourth receipted way out; the manifest and the receipt say that the file
+/// holds keys). `value` is `None` when the Owner left his secrets out: the handle alone.
+pub trait CustodySection {
+    fn take_kept_value(&mut self, handle: Handle, custody: &CarriedCustody, value: Option<&[u8]>) -> Result<(), Refusal>;
+}
+
+/// The custody section with the box ticked (the default): each carried value's newest version,
+/// with its handle, bindings and placement, written to the port only against the WITNESSED proof
+/// of the commit that holds every counted record. Gives the number of values written.
+pub fn write_custody_section(section: &mut dyn CustodySection, keystore: &Keystore, records: &[CustodyRecord], pending: PendingExport, proof: &dyn CommitProof) -> Result<u32, Refusal> {
+    let carried = carried_records(keystore, records, &pending, proof)?;
+    for (record, version) in &carried {
+        let mut value = open_version(keystore, record, *version)?;
+        let taken = section.take_kept_value(record.handle(), &CarriedCustody::of(record), Some(&value));
+        wipe_vec(&mut value);
+        taken?;
+    }
+    Ok(u32::try_from(carried.len()).expect("fewer than 2^32 values"))
+}
+
+/// The custody section with the box unticked: every kept value's handle, bindings and placement,
+/// and no value. Nothing leaves custody, so it needs no commit and counts no reveal.
+pub fn write_custody_handles(section: &mut dyn CustodySection, records: &[CustodyRecord]) -> Result<u32, Refusal> {
+    let mut written = 0;
+    for record in records.iter().filter(|r| r.state == ValueState::Kept) {
+        section.take_kept_value(record.handle(), &CarriedCustody::of(record), None)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// The way back in for one entry of a custody section: the value kept again under the id its
+/// handle names (version 1 here), with the bindings, placement and paid mark it had. The caller
+/// saves the keystore (`Keystore::save`) before a row names the key.
+pub fn import_kept_value(keystore: &mut Keystore, handle: Handle, custody: CarriedCustody, value: SecretValue, by: Id, now: Moment) -> Result<Kept, Refusal> {
+    let ask = PutAsk { place: custody.place, bindings: custody.bindings, placement: custody.placement, paid: custody.paid, by: PutBy::Owner(by), now };
+    put_as(keystore, handle.0, value, ask)
+}
+
+/// Every check of an export's second step, before any value is opened: each carried value's
+/// record is the counted one the ticket was made for, the witnessed commit holds it, it is kept.
+fn carried_records<'r>(keystore: &Keystore, records: &'r [CustodyRecord], pending: &PendingExport, proof: &dyn CommitProof) -> Result<Vec<(&'r CustodyRecord, u32)>, Refusal> {
+    let mut carried = Vec::with_capacity(pending.entries.len());
+    for (secret, version, digest) in &pending.entries {
+        let record = records
+            .iter()
+            .find(|r| r.id == *secret)
+            .ok_or_else(|| Refusal::new(words::WRONG_SECRET, "the record of a carried value was not given"))?;
+        if body_digest(record) != *digest {
+            return Err(Refusal::new(words::NOT_COMMITTED, "the record given is not the counted record the ticket was made for"));
+        }
+        keystore.verify_commit(proof, digest)?;
+        must_be_kept(record)?;
+        carried.push((record, *version));
+    }
+    Ok(carried)
 }
 
 /// The values of an archive, sealed under its [`ArchiveKey`] for [`crate::SealPurpose::Archive`]
@@ -185,21 +257,11 @@ pub fn export_values(keystore: &Keystore, records: &[CustodyRecord], pending: Pe
     // buffer leaves an unwiped copy behind).
     let mut carried = Vec::with_capacity(pending.entries.len());
     let mut size = 1 + 4;
-    for (secret, version, digest) in &pending.entries {
-        let record = records
-            .iter()
-            .find(|r| r.id == *secret)
-            .ok_or_else(|| Refusal::new(words::WRONG_SECRET, "the record of a carried value was not given"))?;
-        if body_digest(record) != *digest {
-            return Err(Refusal::new(words::NOT_COMMITTED, "the record given is not the counted record the ticket was made for"));
-        }
-        keystore.verify_commit(proof, digest)?;
-        must_be_kept(record)?;
-        let custody = CarriedCustody { place: record.place, bindings: record.bindings.clone(), placement: record.placement.clone(), paid: record.paid };
-        let custody = postcard::to_allocvec(&custody).expect("a custody's public part encodes");
-        let sealed_len = record.version_entry(*version).and_then(|v| v.sealed.as_ref()).map_or(0, |s| s.as_bytes().len());
+    for (record, version) in carried_records(keystore, records, &pending, proof)? {
+        let custody = postcard::to_allocvec(&CarriedCustody::of(record)).expect("a custody's public part encodes");
+        let sealed_len = record.version_entry(version).and_then(|v| v.sealed.as_ref()).map_or(0, |s| s.as_bytes().len());
         size += 33 + 4 + 4 + custody.len() + 4 + sealed_len;
-        carried.push((record, *version, custody));
+        carried.push((record, version, custody));
     }
     let mut w = Writer::with_capacity(size);
     w.u8(BUNDLE_VERSION);
@@ -255,8 +317,7 @@ pub fn import_values(keystore: &mut Keystore, values: &SealedValues, key: &Archi
             .and_then(|b| postcard::from_bytes(b).ok())
             .ok_or_else(|| unreadable("a value's custody does not read"))?;
         let value = r.bytes().ok_or_else(|| unreadable("a value's bytes do not read"))?;
-        let ask = PutAsk { place: custody.place, bindings: custody.bindings, placement: custody.placement, paid: custody.paid, by: PutBy::Owner(ask.by), now: ask.now };
-        kept.push(put_as(keystore, secret, SecretValue::new(value.to_vec()), ask, false)?);
+        kept.push(import_kept_value(keystore, Handle(secret), custody, SecretValue::new(value.to_vec()), ask.by, ask.now)?);
     }
     if !r.is_done() {
         return Err(unreadable("the values hold bytes after their last value"));

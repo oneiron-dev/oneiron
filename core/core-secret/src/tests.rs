@@ -66,6 +66,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 /// The second pass's tests (NOTES.md, "Second pass").
 mod second_pass;
+/// Card T27: the two phases of every move, called apart.
+mod two_phases;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

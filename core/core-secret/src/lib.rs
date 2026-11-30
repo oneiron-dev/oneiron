@@ -305,6 +305,10 @@ pub mod words {
     pub const FILE_KEY_NAME_UNREADABLE: Name = Name::new("secret.file_key_name_unreadable");
     /// An archive's sealed values do not open under the key and the archive given, or are not of a known form.
     pub const ARCHIVE_UNREADABLE: Name = Name::new("secret.archive_unreadable");
+    /// No pending deposit of that handle is kept on this machine: it was swept, or made elsewhere.
+    pub const NO_DEPOSIT: Name = Name::new("secret.no_deposit");
+    /// The deposit is already a version of the value it rotates.
+    pub const DEPOSIT_ALREADY_NAMED: Name = Name::new("secret.deposit_already_named");
     /// The bytes given as a machine's receiving key are not a whole key of the suite (card T26).
     pub const RECEIVING_KEY_UNREADABLE: Name = Name::new("secret.receiving_key_unreadable");
     /// The envelope was not sealed for this machine's receiving key, or for another purpose or thing.
@@ -354,6 +358,8 @@ pub fn words() -> Vec<Name> {
         FILE_KEY_NAME_MISSING,
         FILE_KEY_NAME_UNREADABLE,
         ARCHIVE_UNREADABLE,
+        NO_DEPOSIT,
+        DEPOSIT_ALREADY_NAMED,
         RECEIVING_KEY_UNREADABLE,
         NOT_SEALED_FOR_THIS_MACHINE,
         NO_DECLARED_PURPOSE,
