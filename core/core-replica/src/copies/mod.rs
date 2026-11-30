@@ -33,7 +33,7 @@ mod tests;
 
 pub use archive::{
     Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, TakeOut, VaultArchive, approve_retained,
-    attached_files, bring_in, drop_retained, export_fullness, take_out, verify_archive,
+    attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, verify_archive,
 };
 pub use home::{
     CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, OpenSealedHere, SealForMachine,

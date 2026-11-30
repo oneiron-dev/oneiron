@@ -106,7 +106,7 @@ fn landed_from(of: &Copy, name: &str, knows_pack: bool) -> Copy {
     let mut x = Copy::new(name, knows_pack, true);
     let custody = KeyCustody::default();
     let here = kinds_of(&x);
-    let facts = RestoreFacts { kinds: &here, custody: &custody, now: Moment(600), by: id("owner") };
+    let facts = RestoreFacts { kinds: &here, custody: &custody, now: Moment(600), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = land_into_empty(&x.view(), &image, &key, &facts).expect("the image lands");
     let stamp = x.stamp(600);
     x.handle.apply(restored.into_change(&stamp)).expect("the restore applies");
@@ -553,7 +553,7 @@ fn rp_3_a_delete_here_outranks_an_image_restored_over_the_live_vault_and_the_ima
     let batch = delete(&b.view(), &b.cx(21), &m, DeleteCause::Asked).expect("deleted");
     b.write(21, batch);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live(&b.view(), &image, &key, &facts).expect("restores");
     assert_eq!(restored.report.deleted_since.values().sum::<u64>(), 2, "both stay out: {:?}", restored.report);
     let stamp = b.stamp(30);
@@ -572,7 +572,7 @@ fn rp_3_a_delete_here_outranks_an_image_restored_over_the_live_vault_and_the_ima
     assert!(y.view().get(&r).is_some(), "the older image holds the row");
     let newer = seal_image(&s.view(), ImageForm::Backup, &kinds_of(&s), &key, None, Moment(60)).expect("the newer image");
     let ykinds = kinds_of(&y);
-    let facts = RestoreFacts { kinds: &ykinds, custody: &custody, now: Moment(70), by: id("owner") };
+    let facts = RestoreFacts { kinds: &ykinds, custody: &custody, now: Moment(70), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live(&y.view(), &newer, &key, &facts).expect("restores");
     assert!(restored.report.marks_joined >= 1);
     let stamp = y.stamp(70);

@@ -327,7 +327,7 @@ fn a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing() 
     let image = image_of(&store, &key);
     put(&mut wh, row(RULE, "r", &2u32));
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let seq = store.snapshot().seq();
     let refused = restore_over_live(&store.snapshot(), &image, &key, &facts).unwrap_err();
     assert_eq!(refused.word, words::RESTORE_REFUSED);
@@ -352,7 +352,7 @@ fn a_restore_over_a_live_vault_takes_content_keeps_live_and_never_brings_back_an
     let (_, erase) = core_memory::erase_begin(&store.snapshot(), &cx, &core_memory::shapes::entity_key(ann)).expect("erase begins");
     apply(&mut wh, erase);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live(&store.snapshot(), &image, &key, &facts).expect("restore");
     apply(&mut wh, restored.batch());
     let after = store.snapshot();
@@ -392,7 +392,7 @@ fn a_restore_fails_closed_when_the_custody_of_a_key_is_missing() {
     let wrap = kept.record.versions[0].wrap;
     let kinds = kinds_here();
     let missing = KeyCustody::default();
-    let facts = |c| RestoreFacts { kinds: &kinds, custody: c, now: Moment(9), by: id("owner") };
+    let facts = |c| RestoreFacts { kinds: &kinds, custody: c, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     assert_eq!(restore_over_live(&store.snapshot(), &image, &key, &facts(&missing)).unwrap_err().word, words::CUSTODY_MISSING);
     let retired = KeyCustody { held: BTreeSet::new(), retired: [wrap].into_iter().collect() };
     let r = restore_over_live(&store.snapshot(), &image, &key, &facts(&retired)).expect("a retired key's row stays out");
@@ -406,7 +406,7 @@ fn a_restore_fails_closed_when_the_custody_of_a_key_is_missing() {
 fn landed_copy(name: &str, image: &SavedImage, key: &FileKey) -> (Store, WriteHandle) {
     let (store, mut wh) = new_store(name);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let landed = land_into_empty(&store.snapshot(), image, key, &facts).expect("lands");
     apply(&mut wh, landed.batch());
     (store, wh)
@@ -428,7 +428,7 @@ fn rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install() {
     assert_eq!(core_vault::log::identity(&after).map(|i| i.vault), Some(s.vault), "the log came in through the frame");
     assert!(!copy_state(&after).joined, "until it has joined, every row is a bound");
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     assert_eq!(land_into_empty(&after, &image, &key, &facts).unwrap_err().word, words::NOT_AN_EMPTY_PLACE);
 }
 
@@ -672,7 +672,7 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     apply(&mut t.bwh, handed.batch.clone());
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb), "b waits until it has adopted");
     let custody = KeyCustody::default();
-    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner") };
+    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let adopt_b = |view: &Store, record: &rows::HandOverRecord, opener: &dyn OpenSealedHere| {
         adopt(&view.snapshot(), record, &handed.image, opener, &rf, &t.machines, t.mb, &t.ks, &t.kb)
     };
@@ -746,7 +746,7 @@ fn the_home_goes_from_a_to_b_and_back() {
         apply(&mut t.awh, handed.batch.clone());
         apply(&mut t.bwh, handed.batch.clone());
         let (home, copy) = if from == t.ma { (&t.a, &t.b) } else { (&t.b, &t.a) };
-        let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(at + 2), by: id("owner") };
+        let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(at + 2), by: id("owner"), zones: &core_schedule::NO_ZONE };
         let opener = OpenHere(if to == t.ma { &t.ea } else { &t.eb });
         let (adopted, restored) = adopt(&copy.snapshot(), &handed.record, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
         assert_eq!(adopted.state, HomeState::HomeIsB);
@@ -779,7 +779,7 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     apply(&mut t.bwh, cancel);
     let cancelled = rows::handovers(&t.b.snapshot()).pop().expect("b holds the cancelled record");
     let custody = KeyCustody::default();
-    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner") };
+    let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
     assert_eq!(
         adopt(&t.b.snapshot(), &cancelled, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
         words::HANDOVER_STATE

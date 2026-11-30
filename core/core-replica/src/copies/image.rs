@@ -18,6 +18,7 @@ use core_base::fingerprint::Id;
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
+use core_schedule::KnownZones;
 use core_rows::scope::Moment;
 use core_secret::custody::{CustodyRecord, TABLE_CUSTODY};
 use core_secret::{FileKey, WrapKeyHandle};
@@ -195,6 +196,9 @@ pub struct RestoreFacts<'a> {
     pub now: Moment,
     /// The owner, or disaster recovery, who restores.
     pub by: Id,
+    /// The zone rules this machine knows, for Schedule's rebase: a stored wall time whose zone is
+    /// not among them refuses the whole restore with Schedule's word (`schedule.zone_not_known`).
+    pub zones: &'a KnownZones,
 }
 
 /// The steps of a restore, in their order.
@@ -434,7 +438,7 @@ pub(crate) fn restore_opened(
     }
     steps.push((RestoreStep::Rows, p.take(b.and(chain.finish(|_| {})))));
     steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
-    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase(&p, facts.now)?)));
+    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, facts.now, facts.zones)?)));
     let draft = brought_back_draft(&rec);
     steps.push((RestoreStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
     Ok(Restored { report, steps, first_stamps })
@@ -496,7 +500,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
     }
     steps.push((RestoreStep::Rows, p.take(b)));
     steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));
-    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase(&p, facts.now)?)));
+    steps.push((RestoreStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, facts.now, facts.zones)?)));
     let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let state = CopyStateRow { storage, joined: false, image_of: image.storage, brought_back: id, enrolment: None, joined_by: None };
     let (state_key, state_is) = copy_state_expectation(view);

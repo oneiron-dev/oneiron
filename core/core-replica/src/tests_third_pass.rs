@@ -401,7 +401,7 @@ fn deleted_since_the_image() -> (Copy, crate::copies::SavedImage, FileKey, RowKe
 fn restore_under(b: &mut Copy, image: &crate::copies::SavedImage, key: &FileKey, reading: DeletedSinceTheCopy) -> u64 {
     let kinds = kinds_of(b);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live_under(&b.view(), image, key, &facts, reading).expect("restores");
     let stood_out = restored.report.deleted_since.values().sum();
     let stamp = b.stamp(30);
@@ -434,7 +434,7 @@ fn replica_19_the_restore_over_a_live_vault_follows_the_one_switch() {
     let (b, image, key, _) = deleted_since_the_image();
     let kinds = kinds_of(&b);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let public = restore_over_live(&b.view(), &image, &key, &facts).expect("restores");
     let switched = restore_over_live_under(&b.view(), &image, &key, &facts, DELETED_SINCE_THE_COPY).expect("restores");
     assert_eq!(public.report, switched.report);

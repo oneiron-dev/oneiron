@@ -643,7 +643,15 @@ impl Landing<'_> {
 /// lands only into an empty place, and the copy is then "restored, not joined". An archive from
 /// someone else is retained whole until the owner approves ([`approve_retained`]) or drops it.
 // CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
+// TRIAL[join-civil]: the Gate's three callers build `BringIn` and call this; it hands Schedule no zone rules, so an archive holding a wall-time job refuses as a whole with `schedule.zone_not_known` until the callers move to [`bring_in_with_zones`].
 pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) -> Result<BroughtIn, Refusal> {
+    bring_in_with_zones(view, archive, cx, &core_schedule::NO_ZONE)
+}
+
+/// [`bring_in`] with the zone rules this machine knows, handed to Schedule's rebase: a stored wall
+/// time whose zone is not among them refuses the whole bringing in with Schedule's word
+/// (`schedule.zone_not_known`), and nothing is written.
+pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>, zones: &core_schedule::KnownZones) -> Result<BroughtIn, Refusal> {
     let v = verify(archive)?;
     let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let here_vault = core_vault::log::identity(view).map(|i| i.vault);
@@ -754,7 +762,7 @@ pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) 
     steps.push((BringInStep::IndexMarkers, p.take(index_markers(&l.landed, cx.kinds, &v.catalogue))));
 
     // 6. Schedules counted on from now (SC-4).
-    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase(&p, cx.now)?)));
+    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, cx.now, zones)?)));
 
     // 7. The record, and the copy's state: restored, not joined (RP-12).
     let record = record_of(&l, &v, cx);
