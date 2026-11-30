@@ -700,6 +700,9 @@ pub(crate) struct BodyOut {
     /// the check of a pack's side rows does not read them as the pack's own.
     bound: Batch,
     shown: Vec<core_scope::audience::Shown>,
+    /// What the view proved of the rows it served and of every source of their words (SC26): the
+    /// audience is bound over this, and an unproved source binds the answer for nobody.
+    sources: core_scope::reader::Sources,
     /// Every row the body's view gave out, with its version and the part served: what Run's record
     /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
     /// summed from.
@@ -745,7 +748,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 body(&cx, &view, &f.input, &facts)?
             };
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -769,7 +772,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: view.sources(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
         }
     }
 }
@@ -817,9 +820,7 @@ fn spent_proof(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, place
 // the act's commit: the act does not land beside a try it no longer runs under.
 fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate::types::ServedRow], times: Times) -> Result<Batch, Refusal> {
     let Origin::Job { work, .. } = &f.origin else { return Ok(Batch::new()) };
-    if served.is_empty() {
-        return Ok(Batch::new());
-    }
+    // Run checks the try and its fence whatever the step read: a step that read nothing lands beside no closed try either.
     let view = &read.snapshot;
     let open = core_run::read_work(view, core_run::WorkId(*work)).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
     let Some(tr) = open else { return Ok(Batch::new()) };
@@ -843,7 +844,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
-    if let Err(r) = judged.audience.bind(&out.shown, times.authority) {
+    // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
+    if let Err(r) = judged.audience.bind_sources(&out.sources, times.authority) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.

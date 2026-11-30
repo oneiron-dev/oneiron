@@ -216,7 +216,8 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 }
 
 fn plain(output: Vec<u8>, batch: Batch, shown: Vec<core_scope::audience::Shown>) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
+    let sources = core_scope::reader::Sources::unaddressed(shown.clone());
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown, sources, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -425,7 +426,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), view.shown()))
         }
     })()?;
-    Ok(BodyOut { served: view.served(), ..out })
+    Ok(BodyOut { served: view.served(), sources: view.sources(), ..out })
 }
 
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's
