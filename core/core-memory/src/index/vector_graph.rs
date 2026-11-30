@@ -154,7 +154,8 @@ pub fn search(read: &dyn GraphRead, query: &[f32], beam_width: usize, accept: &m
 /// Puts `node` with `vector` into the graph: its list is the `sizes.neighbours_max` nearest nodes a
 /// beam of `sizes.beam_insert` finds, and each of them links back. A neighbour whose list grows over
 /// the most keeps its nearest (a node whose only link it is stays first) and the dropped links are
-/// taken out on both sides. A node already there is taken out and put again.
+/// taken out on both sides. A node already there is taken out and put again. The port already gives
+/// `node`'s vector when this is called (the vector is stored before its node is linked).
 pub fn insert(read: &dyn GraphRead, sizes: Sizes, node: &[u8], vector: &[f32]) -> GraphChange {
     let mut working = Working { read, change: GraphChange::default() };
     if read.neighbours(node).is_some() {

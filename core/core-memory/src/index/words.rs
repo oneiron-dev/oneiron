@@ -297,6 +297,9 @@ pub(super) fn score(
             let weighed: f64 = (0..4)
                 .map(|c| {
                     let norm = match CHANNELS[c].b {
+                        // A channel with a length rule and no length counted for the row adds nothing: taken at
+                        // its formula it would weigh the row several times over (the old score refused such a row).
+                        Some(_) if p.length[c] == 0 => return 0.0,
                         Some(b) if mean[c] > 0.0 => 1.0 - b + b * f64::from(p.length[c]) / mean[c],
                         _ => 1.0,
                     };
