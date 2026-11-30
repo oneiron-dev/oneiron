@@ -311,14 +311,10 @@ fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
 /// Whether a view that narrows a body's reads may give one index row to a reader (third pass,
 /// item 6; gate-g3-27, notes-2): an entry of one row only where the reader may see that row, by
 /// the marks the entry carries (the row's place, moment and level, and its sources'), the rule of
-/// the scoped read; a shared count only where the reader may see every row of its partition, so a
-/// count handed out never counts a row the reader may not see. A view that gives index rows by
-/// this rule, for every reader, lets [`search_narrowed`] narrow before any count, exactly.
+/// the scoped read. A row of [`TABLE_COUNT`] is given to no one: Memory has written none since the
+/// fourth pass, and no search reads one.
 pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::Row) -> bool {
-    if key.table == TABLE_COUNT {
-        return row.read::<WordCount>().is_some_and(|c| matches!(words::admission(scope, &c), words::Admission::Whole));
-    }
-    entry_of(key, row).is_some_and(|of| of.admitted(scope))
+    key.table != TABLE_COUNT && entry_of(key, row).is_some_and(|of| of.admitted(scope))
 }
 
 /// The level an index row carries: the indexed row's, or a shared count's partition's.

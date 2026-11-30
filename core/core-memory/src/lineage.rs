@@ -68,7 +68,7 @@ impl Lineage {
         self.sealed = self.sealed.max(Some(cause));
     }
     /// The marks of every source, each once, in order: what an index entry of the row carries so
-    /// that the index narrows by the same rule as the read ([`sources_admit`]).
+    /// that the index narrows by the same rule as the read ([`reader_admits`]).
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
     }
@@ -221,23 +221,11 @@ pub(crate) fn reader_admits(scope: &ScopeValue, place: Place, written: Moment, l
     !readable(scope, [Asked { row: shown(place, written, level), sources, body: () }]).is_empty()
 }
 
-/// Whether every source admits the reader, by the place, written moment and level it had when
-/// the row was written. An unknown source admits no one.
-pub fn sources_admit<'a>(scope: &ScopeValue, marks: impl IntoIterator<Item = &'a SourceMark>) -> bool {
-    match proved(marks) {
-        Sources::Unproved => false,
-        Sources::Proved(sources) => {
-            let asked = sources.len();
-            readable(scope, sources.into_iter().map(|row| Asked { row, sources: Sources::Proved(Vec::new()), body: () })).len() == asked
-        }
-    }
-}
-
 /// The rule of seam 7: a row is shown to a reader only where the row itself and every source of
 /// its lineage admit the reader. A sealed row is handed in at the sealed band, which the Owner's
 /// scope alone reaches ("a sealed row is sealed from everyone else, and the Owner opens it"); a
 /// lineage that cannot be read is unproved, and admits no one.
-// CHOICE[C11]: who may read a derived row is Memory's alone; Scope gives only the comparison.
+// CHOICE[C11]: what a derived row's band and sources are is Memory's alone; the rule that judges them is Scope's `readable`, asked here and nowhere else in Memory.
 pub fn admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held) -> bool {
     let (level, sources) = match lineage {
         Held::Ground => (level, Sources::Proved(Vec::new())),

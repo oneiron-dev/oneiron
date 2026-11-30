@@ -10,10 +10,10 @@
 //! expect a row that the rows of other writers share.
 
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
-use crate::lineage::{SourceMark, sources_admit};
+use crate::lineage::SourceMark;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::scope::{Place, Window};
+use core_rows::scope::Place;
 use core_scope::ScopeValue;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -144,29 +144,6 @@ pub fn document_key(of: &IndexedRow, row: &[u8]) -> RowKey {
     let mut key = partition_key_of(of);
     key.extend_from_slice(row);
     RowKey::new(super::TABLE_DOCUMENT, key)
-}
-
-/// How a reader's sights meet one partition.
-pub(super) enum Admission {
-    /// A sight holds the place and the level for all time: every document of it is admitted.
-    Whole,
-    /// A sight holds the place and the level, but only for a window: count document by document.
-    InPart,
-    Nothing,
-}
-
-pub(super) fn admission(scope: &ScopeValue, count: &WordCount) -> Admission {
-    // Every source's place, moment and level is the same for every row of the partition, so the
-    // sources admit the whole partition or none of it.
-    if !sources_admit(scope, &count.sources) {
-        return Admission::Nothing;
-    }
-    let (place, level) = (&count.place, count.level);
-    let mut holding = scope.sights.iter().filter(|s| place.is_inside(&s.place) && level <= s.floor).peekable();
-    if holding.peek().is_none() {
-        return Admission::Nothing;
-    }
-    if holding.any(|s| s.window == Window::ALWAYS) { Admission::Whole } else { Admission::InPart }
 }
 
 /// The rows of `table` under `prefix`, for every table of `tables` (empty: every table) whose
