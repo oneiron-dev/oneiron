@@ -59,7 +59,7 @@ pub use mark::{
     may_change, move_mark, relaxation, rooting_mark_moves,
 };
 pub use pack_default::{
-    Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, power_to_accept_default,
+    Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, may_accept_default, power_to_accept_default,
     propose_default, proposed_row_key,
 };
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};

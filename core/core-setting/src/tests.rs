@@ -992,6 +992,12 @@ fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_cl
     let risky = [POWER_ACCEPT_DEFAULT_RISKY];
     let moved = accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &Acceptor::PackTrust { grant: id("trust"), powers: &risky });
     assert_eq!(moved.unwrap_err().word, words::PROPOSAL_MOVED);
+    // An acceptance judged while the key was normal does not land after the Owner moved its mark to risky.
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &WAIT, Value::Int(30)).unwrap(), "proposed for a normal key");
+    let judged = accept_proposed(&store.snapshot(), &keys, &mail, &WAIT, &trust).unwrap();
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &WAIT, SetBy::Risky, &owner()).unwrap(), "the mark moves to risky");
+    assert!(w.apply(Change::from_batch(judged, &stamp("late acceptance"))).is_err(), "the mark it was judged on moved");
+    assert_eq!(may_accept_default(&WAIT, SetBy::Risky, &trust).unwrap_err().word, words::DEFAULT_NEEDS_OWNER);
 }
 
 /// A value fitted from runs (old FIX 6038): a project's fit is its own and never the vault's; a fit with no runs is no
