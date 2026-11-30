@@ -2184,6 +2184,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofs-gate"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-secret",
+ "core-vault",
+ "pack-notes",
+ "postcard",
+ "proofs-harness",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "proofs-harness"
 version = "0.0.1"
 dependencies = [

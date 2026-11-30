@@ -1,0 +1,225 @@
+//! One vault in a temporary folder, driven as a host drives it: `open`, `call` and `tick` of the Gate and nothing
+//! below them. Its build is the core and the notes pack. A second vault with the same bytes is a copy of the two
+//! folders (the Store's and the keystore's), opened again.
+
+use core_gate::core_body::part_b::grant as grant_verbs;
+use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
+use core_gate::tick::{TickBudget, TickReport};
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, Times};
+use core_grant::fold::Give;
+use core_grant::{GrantKind, Reach};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::{ActInput, CompiledBody, PlaceFrom, VerbDecl};
+use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_people::{PersonId, PersonKind, Presented};
+use core_secret::{KeyHandle, Keystore};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+const BENCH: Purpose = Purpose::new("proofs.gate.twin_vaults");
+
+/// Milliseconds between two acts that every twin makes. A hidden act takes a moment of its own between two of
+/// them, so the acts after it keep their moments.
+const STEP_MS: u64 = 1_000;
+
+/// An id of the bench: a world, a project, a key no row ever had.
+pub fn id(name: &str) -> Id {
+    Id::of(BENCH, &[name.as_bytes()])
+}
+
+/// The two clocks at one moment.
+pub fn at(ms: u64) -> Times {
+    Times { recording: Moment(ms), authority: Moment(ms) }
+}
+
+/// The place of the vault's own rows, where the core's people, Grant, pack and check-in verbs are called.
+pub fn vault_place() -> Place {
+    core_vault::log::log_place()
+}
+
+pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of the bench encodes")
+}
+
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    postcard::from_bytes(bytes).unwrap_or_else(|e| panic!("the output reads as its form: {e}"))
+}
+
+/// The output and the receipt of an act that was applied.
+pub fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+    match answer {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("the act was not applied: {other:?}"),
+    }
+}
+
+pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
+    decode(&done(answer).0)
+}
+
+/// Every verb this build declares, by name, with the pack that declares it: the core's own declaration and the
+/// notes pack's. Nothing here is a list kept by hand.
+pub fn declared_verbs() -> BTreeMap<Name, (Name, VerbDecl)> {
+    let core = core_gate::tables::core_decl().unwrap_or_else(|r| panic!("the core's own declaration: {r}"));
+    let notes = pack_notes::declaration();
+    let of = |owner: &Name, verbs: Vec<VerbDecl>| verbs.into_iter().map(|v| (v.name.clone(), (owner.clone(), v))).collect::<Vec<_>>();
+    of(&core_pack::CORE, core.verbs).into_iter().chain(of(&pack_notes::PACK, notes.verbs)).collect()
+}
+
+/// The numbers a vault draws at `open`, the same in every copy and every run (the bench hands randomness in, as a
+/// host does).
+struct SameDraws;
+
+impl FreshSource for SameDraws {
+    fn draw(&self, usage: &[u8]) -> [u8; 32] {
+        *Id::of(BENCH, &[b"drawn at open", usage]).as_bytes()
+    }
+}
+
+/// Who calls. The Owner's key is in the vault's own keystore (start A); everyone else signs with a key of a
+/// device outside the vault.
+#[derive(Clone, Copy, Debug)]
+pub enum Who {
+    Owner,
+    Device(KeyHandle),
+}
+
+/// One vault on one machine.
+pub struct Vault {
+    dir: tempfile::TempDir,
+    gate: Option<Gate>,
+    verbs: BTreeMap<Name, (Name, VerbDecl)>,
+    /// The moment of the last act that every twin made.
+    now: u64,
+    /// The acts made since then that only this vault got.
+    since: u64,
+    shared_calls: u64,
+    own_calls: u64,
+}
+
+impl Vault {
+    /// A new vault of start A with the notes pack installed and active.
+    pub fn make() -> Vault {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let gate = open_in(dir.path(), at(1_000));
+        let mut vault = Vault { dir, gate: Some(gate), verbs: declared_verbs(), now: 1_000, since: 0, shared_calls: 0, own_calls: 0 };
+        let no_device = Keystore::in_memory();
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, pack_notes::declaration().encode(), vault_place()));
+        // A pack that carries code lands as a candidate; the Owner lifts its hold.
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&pack_notes::PACK), vault_place()));
+        vault
+    }
+
+    /// A second vault with the same bytes: this one is closed, its two folders are copied, both are opened again.
+    pub fn copy(&mut self) -> Vault {
+        drop(self.gate.take());
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        copy_folder(self.dir.path(), dir.path());
+        self.gate = Some(open_in(self.dir.path(), at(self.now)));
+        let gate = open_in(dir.path(), at(self.now));
+        Vault { dir, gate: Some(gate), verbs: self.verbs.clone(), now: self.now, since: self.since, shared_calls: self.shared_calls, own_calls: self.own_calls }
+    }
+
+    pub fn gate(&self) -> &Gate {
+        self.gate.as_ref().expect("the vault is open")
+    }
+
+    /// One act that every twin makes, at the next shared moment.
+    pub fn act(&mut self, devices: &Keystore, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
+        self.now += STEP_MS;
+        self.since = 0;
+        self.shared_calls += 1;
+        let call = CallId::of(&[b"twin vaults: an act of every twin", &self.shared_calls.to_le_bytes()]);
+        self.call(devices, who, call, verb, args, place, at(self.now))
+    }
+
+    /// One act that only this vault gets, at a moment of its own between two shared ones.
+    pub fn act_of_its_own(&mut self, devices: &Keystore, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
+        self.since += 1;
+        assert!(self.since < STEP_MS, "more hidden acts between two shared acts than moments between them");
+        self.own_calls += 1;
+        let call = CallId::of(&[b"twin vaults: an act of this vault only", &self.own_calls.to_le_bytes()]);
+        self.call(devices, who, call, verb, args, place, at(self.now + self.since))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call(&mut self, devices: &Keystore, who: Who, call: CallId, verb: &Name, args: Vec<u8>, place: Place, t: Times) -> CallAnswer {
+        // The place goes into the frame only for a verb whose declaration reads it from the input.
+        let from_input = self.verbs.get(verb).is_some_and(|(_, decl)| decl.place == PlaceFrom::Input);
+        let input = ActInput { place: from_input.then_some(place), args, ..ActInput::default() }.encode();
+        let gate = self.gate.as_mut().expect("the vault is open");
+        let presented = match who {
+            Who::Owner => gate.present_signing_key(call, t).expect("start A keeps the Owner's key on this machine"),
+            Who::Device(key) => Presented::Key {
+                key: devices.public(&key).expect("a key of the device"),
+                signature: devices
+                    .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message())
+                    .expect("the device's key signs"),
+            },
+        };
+        gate.call(CallReq { call, verb: verb.clone(), input, presented, for_whom: None, place }, t)
+    }
+
+    /// One tick at the next shared moment.
+    pub fn tick(&mut self) -> TickReport {
+        self.now += STEP_MS;
+        self.since = 0;
+        let t = at(self.now);
+        self.gate.as_mut().expect("the vault is open").tick(t, TickBudget::default())
+    }
+
+    /// A person let in by the Owner, with a key on a device of their own and no Grant yet.
+    pub fn let_in(&mut self, devices: &mut Keystore, label: &str) -> (PersonId, KeyHandle) {
+        let invite = InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false };
+        let invited: Invited = done_as(self.act(devices, Who::Owner, &people_verbs::INVITE, encode(&invite), vault_place()));
+        done(self.act(devices, Who::Owner, &people_verbs::ACCEPT, encode(&InvitationArgs { invitation: invited.invitation }), vault_place()));
+        let key = devices.generate();
+        let public = devices.public(&key).expect("the device keeps the key it made");
+        let vault = self.gate().open_report().expect("the vault reports how it stands").vault;
+        let possession = devices
+            .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device))
+            .expect("the device's key signs");
+        let enrol = EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
+        done(self.act(devices, Who::Owner, &people_verbs::ENROL_KEY, encode(&enrol), vault_place()));
+        (invited.person, key)
+    }
+
+    /// A Grant of the Owner's to one person: these powers, at this reach.
+    pub fn give(&mut self, person: PersonId, powers: BTreeSet<Name>, reach: Reach) -> Receipt {
+        let give = Give { holder: Holder::person(person), role: None, powers, reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+        done(self.act(&Keystore::in_memory(), Who::Owner, &grant_verbs::GIVE, encode(&give), vault_place())).1
+    }
+}
+
+fn open_in(dir: &Path, t: Times) -> Gate {
+    let keystore = Keystore::open(&dir.join("keys")).expect("the machine's keystore");
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(pack_notes::body());
+    OpenArgs::new(StoreAt::Folder(dir.join("vault")), keystore, t)
+        .compiled(vec![pack_notes::declaration()])
+        .bodies(vec![body])
+        .start(Start::OwnersKey)
+        .first_person("Ann")
+        .fresh(Arc::new(SameDraws))
+        .open()
+        .unwrap_or_else(|r| panic!("the vault opens: {r}"))
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the copy's folder");
+    for entry in std::fs::read_dir(from).expect("a folder of the vault") {
+        let entry = entry.expect("an entry of the folder");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("the entry's type").is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("a file of the vault is copied");
+        }
+    }
+}

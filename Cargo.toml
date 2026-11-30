@@ -40,6 +40,7 @@ core-gate-read = { path = "core/core-gate-read" }
 core-gate-bodies = { path = "core/core-gate-bodies" }
 core-gate = { path = "core/core-gate" }
 proofs-harness = { path = "proofs/proofs-harness" }
+proofs-gate = { path = "proofs/proofs-gate" }
 host-node = { path = "hosts/node" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
