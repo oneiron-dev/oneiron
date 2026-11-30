@@ -51,6 +51,8 @@ fn hand_made(
         record: RunRecord { act: id("act"), grant: Some(id("grant")), parent: None, hold: None },
         again: None,
         end_act: None,
+        took: None,
+        waited: None,
     };
     let row = WorkRow {
         work,
@@ -69,11 +71,12 @@ fn hand_made(
         signed_end: None,
     };
     let mut batch = Batch::new()
-        .put(Draft::of(work_key(work), KIND_WORK, place(), &row))
-        .put(Draft::of(try_key(try_id), KIND_TRY, place(), &tr));
+        .put(crate::rows::work_draft(place(), &row))
+        .put(crate::rows::try_draft(place(), &tr))
+        .put(crate::rows::open_draft(place(), try_id));
     if started {
         let entry = JournalEntry::Started { at: Moment(now), machine: b.machine, boot: id(boot) };
-        batch = batch.put(Draft::of(journal_key(try_id, 0), KIND_JOURNAL, place(), &entry));
+        batch = batch.put(crate::rows::in_form(journal_key(try_id, 0), KIND_JOURNAL, place(), &entry));
     }
     b.try_apply(batch, now).expect("the hand-made rows land");
     HandMade { work, try_id }

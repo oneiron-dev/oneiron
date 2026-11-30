@@ -13,11 +13,11 @@
 //!    without a person.
 
 use crate::record::journal_says_started;
-use crate::rows::{ClosedAs, Loaded, TryRow, WorkKind, try_draft, work_draft};
-use crate::tries::{after_close, close_try, lapse, new_try, put_new_try};
+use crate::rows::{ClosedAs, Loaded, WorkKind, try_draft, work_draft};
+use crate::tries::{after_close, close_try, lapse, new_try, of_an_earlier_boot, put_new_try};
 use crate::unknown::executor_for_next;
 use crate::executor::fence_stands;
-use crate::{Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, words};
+use crate::{Here, TRY_LIFE, TryId, TryMove, TryState, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_rows::store::{Batch, View};
@@ -114,12 +114,7 @@ pub fn take_again_unconfirmed(
 /// goes back to ready through [`reclaim_unstarted`] instead of lapsing with no next try (run-2).
 /// A try that started and has no end is handled as `after_restart` handles it (RN-9).
 pub fn recover_after_restart(view: &dyn View, here: &Here, boot: Id) -> Vec<(TryId, Result<(Option<TryId>, Batch), Refusal>)> {
-    view.scan(&TABLE_TRY, &[])
-        .into_iter()
-        .filter_map(|(_, row)| row.read::<TryRow>())
-        .filter(|tr| tr.machine == here.machine)
-        .filter(|tr| matches!(tr.state, TryState::Claimed | TryState::Running | TryState::Stopping))
-        .filter(|tr| tr.holder.is_some_and(|h| !h.person && h.boot != boot))
+    of_an_earlier_boot(view, here, boot)
         .map(|tr| {
             let answer = if tr.state == TryState::Claimed && !tr.started && !journal_says_started(view, tr.id) {
                 reclaim_unstarted(view, here, tr.id, boot)

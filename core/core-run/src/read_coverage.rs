@@ -10,11 +10,12 @@
 //! what it was served. A missing row means "not known", never "complete".
 
 use crate::record::{Served, served};
-use crate::rows::{TryRow, try_key};
-use crate::{KIND_READ_COVERAGE, TABLE_READ_COVERAGE, TryId, words};
+use crate::closing::closed_by;
+use crate::rows::{in_form, read_row};
+use crate::{KIND_READ_COVERAGE, TABLE_READ_COVERAGE, TryId};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View, Want};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// Parts of one source: ranges `(from, up to)` in the source's unit, in order, none touching the
@@ -96,7 +97,7 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
         .into_iter()
         .filter_map(|(key, row)| {
             let try_id = Id::from_stored(key.get(key.len().checked_sub(33)?..)?)?;
-            Some((TryId(try_id), row.read_in_form().ok()?))
+            Some((TryId(try_id), read_row(&row)?))
         })
         .collect()
 }
@@ -104,20 +105,12 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
 /// Joins the try's read coverage to `closing`, a batch that closes it: one row per source in
 /// `asked`, with what the view served the try of that source. Each row must not exist: it is
 /// written once. Nothing asked: the try reads no named source and the batch is given back as it
-/// was. Refused for a batch that does not leave the try closed.
+/// was. Refused for a batch that does not leave the try closed: the last change the batch makes
+/// to the try's row decides.
 pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batch) -> Result<Batch, Refusal> {
-    let place = closing
-        .wants
-        .iter()
-        .find_map(|want| match want {
-            Want::Put(draft) if draft.key == try_key(try_id) => Some(draft),
-            _ => None,
-        })
-        .filter(|draft| postcard::from_bytes::<TryRow>(&draft.body).is_ok_and(|tr| !tr.state().is_open()))
-        .map(|draft| draft.place)
-        .ok_or_else(|| Refusal::new(words::NOT_A_CLOSE, "read coverage is written in the commit that closes its try"))?;
+    let (_, _, place) = closed_by(&closing, try_id)?;
     let served = served(view, try_id);
-    asked.iter().try_fold(closing, |batch, asked| {
+    Ok(asked.iter().fold(closing, |batch, asked| {
         let row = ReadCoverage {
             source: asked.source.clone(),
             version: asked.version,
@@ -126,8 +119,6 @@ pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batc
             read: read_of(&served, &asked.source, asked.version),
         };
         let key = read_coverage_key(&asked.source, asked.version, try_id);
-        let draft = Draft::in_form(key.clone(), KIND_READ_COVERAGE, place, &row)
-            .map_err(|e| Refusal::new(words::UNREADABLE_ROW, e.to_string()))?;
-        Ok(batch.expect(key, Expected::Absent).put(draft))
-    })
+        batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_READ_COVERAGE, place, &row))
+    }))
 }

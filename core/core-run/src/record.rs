@@ -4,12 +4,12 @@
 //! the try ([`RunRecord`](crate::RunRecord)).
 
 use crate::executor::fence_stands;
-use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, journal_key};
+use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, in_form, journal_key, read_row};
 use crate::{KIND_OWNED, KIND_SERVED, SpawnParent, TABLE_JOURNAL, TABLE_OWNED, TABLE_SERVED, TABLE_SPAWN, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Draft, RowKey, View};
+use core_rows::store::{Batch, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// One row a try's view served it: the key, the version it had, its place, and which part of it.
@@ -27,15 +27,23 @@ pub struct Served {
 }
 
 /// The key of a served entry: the whole row under the list's own key; a part under 0x01 and its
-/// two ends before the row's key, so that the parts of one row are entries of their own.
+/// two ends before the row's key, so that the parts of one row are entries of their own. The
+/// version served ends the key: the same row, or the same part, served at two versions is two
+/// entries, and neither witness writes over the other.
 fn served_key(try_id: TryId, served: &Served) -> RowKey {
-    let Some((from, up_to)) = served.part else { return listed_key(TABLE_SERVED, try_id, &served.key) };
-    let mut key = try_id.0.to_stored().to_vec();
-    key.extend_from_slice(served.key.table.as_str().as_bytes());
-    key.push(1);
-    key.extend_from_slice(&from.to_be_bytes());
-    key.extend_from_slice(&up_to.to_be_bytes());
-    key.extend_from_slice(&served.key.key);
+    let mut key = match served.part {
+        None => listed_key(TABLE_SERVED, try_id, &served.key).key,
+        Some((from, up_to)) => {
+            let mut key = try_id.0.to_stored().to_vec();
+            key.extend_from_slice(served.key.table.as_str().as_bytes());
+            key.push(1);
+            key.extend_from_slice(&from.to_be_bytes());
+            key.extend_from_slice(&up_to.to_be_bytes());
+            key.extend_from_slice(&served.key.key);
+            key
+        }
+    };
+    key.extend_from_slice(&served.version.to_stored());
     RowKey::new(TABLE_SERVED, key)
 }
 
@@ -56,30 +64,27 @@ fn open_here(loaded: &Loaded, at: TryRef, here: core_machine::MachineId) -> Resu
 }
 
 /// Records what the view served the try, in the commit of the step that read it. A row, or one
-/// part of a row, served twice is one entry, with the version of its last serving. Refused for a
-/// try that is closed or under a fence that no longer stands (RN-3). The entries are written in
-/// the stored form, where a field added later leaves the older bytes readable.
+/// part of a row, served twice at one version is one entry. Refused for a try that is closed or
+/// under a fence that no longer stands (RN-3).
 pub fn record_served(view: &dyn View, here: &crate::Here, at: TryRef, rows: &[Served]) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let place = loaded.tr.place();
-    rows.iter().try_fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
-        Draft::in_form(served_key(at.try_id, served), KIND_SERVED, place, served)
-            .map(|draft| batch.put(draft))
-            .map_err(|e| Refusal::new(words::UNREADABLE_ROW, e.to_string()))
-    })
+    Ok(rows.iter().fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
+        batch.put(in_form(served_key(at.try_id, served), KIND_SERVED, place, served))
+    }))
 }
 
 /// What the view served the try, in key order.
 pub fn served(view: &dyn View, try_id: TryId) -> Vec<Served> {
-    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
+    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
 }
 
 /// The renewals of the try's claim, as journalled (#10501), in order.
 pub fn renewals(view: &dyn View, try_id: TryId) -> Vec<JournalEntry> {
     view.scan(&TABLE_JOURNAL, &try_id.0.to_stored())
         .into_iter()
-        .filter_map(|(_, row)| row.read::<JournalEntry>())
+        .filter_map(|(_, row)| read_row::<JournalEntry>(&row))
         .filter(|entry| matches!(entry, JournalEntry::Renewed { .. }))
         .collect()
 }
@@ -112,7 +117,7 @@ pub(crate) fn spawn_key(agent: Id) -> RowKey {
 
 /// The proved parent of a spawned agent, for Check-in's second rung (#8792).
 pub fn read_spawn_parent(view: &dyn View, agent: Id) -> Option<SpawnParent> {
-    view.get(&spawn_key(agent))?.read()
+    read_row(&view.get(&spawn_key(agent))?)
 }
 
 /// Lists a row that a pack declared as ending with this try (RN-17; #7699, a wake's pad).
@@ -120,12 +125,12 @@ pub fn own_row(view: &dyn View, here: &crate::Here, at: TryRef, row: RowKey) -> 
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let key = listed_key(TABLE_OWNED, at.try_id, &row);
-    Ok(loaded.expect_unchanged(Batch::new()).put(Draft::of(key, KIND_OWNED, loaded.tr.place(), &row)))
+    Ok(loaded.expect_unchanged(Batch::new()).put(in_form(key, KIND_OWNED, loaded.tr.place(), &row)))
 }
 
 /// The rows that end with the try, in key order.
 pub fn owned_rows(view: &dyn View, try_id: TryId) -> Vec<RowKey> {
-    view.scan(&TABLE_OWNED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read()).collect()
+    view.scan(&TABLE_OWNED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
 }
 
 /// The try's list of owned rows removed, in the batch that closes the try.

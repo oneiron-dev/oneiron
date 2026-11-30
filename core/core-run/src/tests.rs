@@ -123,14 +123,16 @@ fn carry(from: &Bench, to: &mut Bench, work: WorkId, now: u64) {
     let arriving = from.view().get(&work_key(work)).expect("the sender holds the row");
     let row: WorkRow = match to.view().get(&work_key(work)) {
         Some(local) => settle(&local, &arriving, Moment(now)).expect("two copies of one work settle"),
-        None => arriving.read().expect("the row reads"),
+        None => arriving.read_in_form().expect("the row reads"),
     };
-    let batch = Batch::new().put(Draft::of(work_key(work), KIND_WORK, arriving.place, &row));
+    let batch = Batch::new().put(Draft::in_form(work_key(work), KIND_WORK, arriving.place, &row).unwrap());
     to.try_apply(batch, now).expect("the carried row lands");
 }
 
+/// A change of a row in a commit later than any these tests make before it: a wait wakes only on
+/// a change after its park.
 fn feed(key: RowKey, kind: Name) -> FeedEntry {
-    FeedEntry { seq: 1, key, kind, deleted: false }
+    FeedEntry { seq: 1_000_000, key, kind, deleted: false }
 }
 
 fn hold(state: HoldState, held_for: Id) -> HoldSummary {
@@ -497,7 +499,7 @@ fn work_row_at(row: &WorkRow, executor: Executor, when: u64, machine: MachineId)
     let mut row = row.clone();
     row.executor = Some(executor);
     let stamp = Stamp { who: id("gate"), when: Moment(when), basis: id("act"), machine: machine.0 };
-    Row { kind: KIND_WORK, place: place(), stamp, body: postcard::to_allocvec(&row).unwrap() }
+    Row { kind: KIND_WORK, place: place(), stamp, body: core_rows::form::encode(&row).unwrap() }
 }
 
 #[test]

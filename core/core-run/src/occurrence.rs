@@ -37,7 +37,7 @@ pub struct StartedOccurrence {
 
 /// The started occurrence of one due row, or `None` when it is not started (or not here).
 pub fn started_occurrence(view: &dyn View, key: &DueKey) -> Option<StartedOccurrence> {
-    let row = view.get(&key.row_key())?.read::<DueRow>()?;
+    let row = DueRow::from_row(&view.get(&key.row_key())?)?;
     let started_at = row.started_at()?;
     // TRIAL[run-16]: a row armed again while started keeps its marker and moves `next_due` (schedule-5); its work is then not found. The Schedule's marker should keep the occurrence it started.
     let occurrence = row.next_due();

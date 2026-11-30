@@ -9,13 +9,12 @@
 //! point 2).
 
 use crate::rows::{
-    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, state_of, try_draft, work_draft,
+    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, read_row, state_of, try_draft, work_draft,
 };
-use crate::tries::{after_close, close_try, new_try, put_new_try};
+use crate::tries::{after_close, close_try, new_try, open_tries, put_new_try};
 use crate::wait::read_wait;
 use crate::{
-    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, WORK_ASK_STOP,
-    WorkId, words,
+    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, TRY_LIFE, TryId, TryMove, TryState, WORK_ASK_STOP, WorkId, words,
 };
 use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
@@ -265,8 +264,8 @@ fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
 // TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
 pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refusal> {
     let unreadable = || Refusal::new(words::UNREADABLE_ROW, "a work row to settle could not be read");
-    let a: WorkRow = local.read().ok_or_else(unreadable)?;
-    let b: WorkRow = arriving.read().ok_or_else(unreadable)?;
+    let a: WorkRow = read_row(local).ok_or_else(unreadable)?;
+    let b: WorkRow = read_row(arriving).ok_or_else(unreadable)?;
     if a.work != b.work {
         return Err(Refusal::new(words::UNREADABLE_ROW, "two rows of different work cannot be settled"));
     }
@@ -293,11 +292,11 @@ pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refus
 }
 
 /// The tries of this machine that lost (RN-12): open, not unconfirmed, and under a fence number
-/// that no longer stands for their work here. `tick` closes each with [`stand_down`].
+/// that no longer stands for their work here. `tick` closes each with [`stand_down`]. Only the
+/// open tries are read.
 pub fn stood_down(view: &dyn View, here: MachineId) -> Vec<TryId> {
-    view.scan(&TABLE_TRY, &[])
+    open_tries(view)
         .into_iter()
-        .filter_map(|(_, row)| row.read::<TryRow>())
         .filter(|tr| tr.machine == here && tr.state.is_open() && tr.state != TryState::Unconfirmed)
         .filter(|tr| {
             Loaded::read(view, tr.id).is_ok_and(|l| {

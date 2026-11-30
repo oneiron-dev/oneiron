@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron/src/run_tree/ask_wait.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/run_tree/signal.rs @ fc850abbb26
 //! The wait that wakes on the matching signal (DESIGN.md 3.15; system map `#pillars`: "waits that
 //! wake on the matching signal"; RN-8).
 //!
@@ -7,13 +9,17 @@
 //! longer key never matches a shorter one. The Gate's `tick` hands [`waking`] the feed entries it
 //! read since its cursor: each entry is two look-ups by prefix. Nothing here polls or keeps a timer;
 //! a due time is compared with the moment `tick` hands in.
+//!
+//! Kept from the old wait: a parked try records exactly what it waits for, wakes once on that
+//! and on nothing else, and only that wait is retired. Not brought: the ask and its masked
+//! answer, which are the Gate's and Check-in's rows here.
 
-use crate::rows::Stored;
+use crate::rows::{Stored, in_form, read_row};
 use crate::{KIND_WAIT, KIND_WAIT_INDEX, TABLE_WAIT, TABLE_WAIT_INDEX, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, FeedEntry, RowKey, View};
+use core_rows::store::{Batch, FeedEntry, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -73,6 +79,9 @@ pub struct WaitRow {
     pub waits_for: WaitFor,
     /// Marked when it woke its try: a wait wakes once (RN-8).
     pub used: bool,
+    /// The number of the last commit the park was judged on (its view's). A change at or before
+    /// it is not this wait's release: the try parked knowing it.
+    pub parked_after: u64,
 }
 
 pub(crate) fn wait_key(try_id: TryId) -> RowKey {
@@ -80,24 +89,23 @@ pub(crate) fn wait_key(try_id: TryId) -> RowKey {
 }
 
 pub fn read_wait(view: &dyn View, try_id: TryId) -> Option<WaitRow> {
-    view.get(&wait_key(try_id))?.read()
+    read_row(&view.get(&wait_key(try_id))?)
 }
 
 pub(crate) fn load_wait(view: &dyn View, try_id: TryId) -> Result<Option<Stored<WaitRow>>, Refusal> {
     let key = wait_key(try_id);
     let Some(row) = view.get(&key) else { return Ok(None) };
-    let value = row
-        .read()
-        .ok_or_else(|| Refusal::new(words::UNREADABLE_ROW, "the stored wait could not be read"))?;
+    let value = read_row(&row).ok_or_else(|| Refusal::new(words::UNREADABLE_ROW, "the stored wait could not be read"))?;
     Ok(Some(Stored { key, row, value }))
 }
 
-/// The wait row and its index entry, put in one batch.
-pub(crate) fn put_wait(batch: Batch, place: Place, try_id: TryId, waits_for: &WaitFor) -> Batch {
-    let row = WaitRow { try_id, waits_for: waits_for.clone(), used: false };
+/// The wait row and its index entry, put in one batch. `parked_after`: the number of the last
+/// commit of the view the park is judged on.
+pub(crate) fn put_wait(batch: Batch, place: Place, try_id: TryId, waits_for: &WaitFor, parked_after: u64) -> Batch {
+    let row = WaitRow { try_id, waits_for: waits_for.clone(), used: false, parked_after };
     batch
-        .put(Draft::of(wait_key(try_id), KIND_WAIT, place, &row))
-        .put(Draft::of(waits_for.index_key(try_id), KIND_WAIT_INDEX, place, &try_id))
+        .put(in_form(wait_key(try_id), KIND_WAIT, place, &row))
+        .put(in_form(waits_for.index_key(try_id), KIND_WAIT_INDEX, place, &try_id))
 }
 
 /// The wait marked used and its index entry removed, in one batch.
@@ -105,7 +113,7 @@ pub(crate) fn use_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
     let mut used = wait.value.clone();
     used.used = true;
     wait.expect_unchanged(batch)
-        .put(Draft::of(wait.key.clone(), KIND_WAIT, wait.place(), &used))
+        .put(in_form(wait.key.clone(), KIND_WAIT, wait.place(), &used))
         .delete(wait.value.waits_for.index_key(wait.value.try_id))
 }
 
@@ -116,23 +124,26 @@ pub(crate) fn drop_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
 }
 
 /// The waits that the new feed entries and the moment `now` wake, each once, in try order, with
-/// the signal that wakes it (to hand to [`wake`](crate::wake)). A wait for a person is never in
-/// the answer (RN-8: "A restart alone wakes nothing that waits for a person").
+/// the signal that wakes it (to hand to [`wake_held_by`](crate::wake_held_by)). A wait for a
+/// person is never in the answer (RN-8: "A restart alone wakes nothing that waits for a person").
 ///
-/// A change wakes a wait only when it landed after the commit that wrote the wait (the park): a
-/// row written before the try parked on it is not its release. A wait that these entries do not
-/// hold was written before them, so every entry is after it.
+/// A change wakes a wait only when it landed after the park: after the commit the park was judged
+/// on, which the wait row keeps (so the rule also holds for a park that these entries do not
+/// reach: the Gate pairs a page of the feed with a later view), and after the commit that wrote
+/// the wait where these entries hold it. A row written before the try parked on it is not its
+/// release.
 pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
-    let parked_at = |try_id: TryId| {
+    let written_at = |try_id: TryId| {
         let wait = wait_key(try_id);
         entries.iter().filter(|e| e.key == wait).map(|e| e.seq).max()
     };
+    let unused = |row: &core_rows::store::Row| read_row::<TryId>(row).and_then(|t| read_wait(view, t)).filter(|w| !w.used);
     let mut found: BTreeMap<TryId, WaitFor> = BTreeMap::new();
     let mut look = |signal: WaitFor, seq: u64| {
-        let prefix = signal.signal();
-        for (_, row) in view.scan(&TABLE_WAIT_INDEX, &prefix) {
-            if let Some(try_id) = row.read::<TryId>().filter(|t| parked_at(*t).is_none_or(|parked| seq > parked)) {
-                found.entry(try_id).or_insert_with(|| signal.clone());
+        for (_, row) in view.scan(&TABLE_WAIT_INDEX, &signal.signal()) {
+            let Some(wait) = unused(&row) else { continue };
+            if seq > wait.parked_after && written_at(wait.try_id).is_none_or(|parked| seq > parked) {
+                found.entry(wait.try_id).or_insert_with(|| signal.clone());
             }
         }
     };
@@ -146,12 +157,9 @@ pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId
         if Moment(at) > now {
             break;
         }
-        if let Some(try_id) = row.read::<TryId>() {
-            found.entry(try_id).or_insert(WaitFor::DueTime(Moment(at)));
+        if let Some(wait) = unused(&row) {
+            found.entry(wait.try_id).or_insert(WaitFor::DueTime(Moment(at)));
         }
     }
-    found
-        .into_iter()
-        .filter(|(try_id, _)| read_wait(view, *try_id).is_some_and(|w| !w.used))
-        .collect()
+    found.into_iter().collect()
 }
