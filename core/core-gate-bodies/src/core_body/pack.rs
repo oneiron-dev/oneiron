@@ -105,9 +105,9 @@ pub struct PackGrantArgs {
     pub reach: core_grant::Reach,
 }
 
-fn record_verdict(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn record_verdict(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: VerdictArgs = args(&record_verdict_decl(), cx, input)?;
-    let batch = core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?;
+    let batch = with_first_due_rows(view, facts, &a.pack, core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?)?;
     Ok(answer(&CatalogueAnswer { row: row_after(&batch, &a.pack), widening: None }, batch))
 }
 
@@ -252,11 +252,58 @@ fn declaration(name: &Name, cx: &ActContext, input: &[u8]) -> Result<Declaration
     Declaration::decode(&frame_args(&pack_verb(name), cx, input)?)
 }
 
+/// Card T17: the commit that brings a pack's declaration into force for the first time (an install
+/// with no code, a candidate's hold lifted, a passing verdict) also holds the first due rows of the
+/// jobs it declares (Schedule's `first_due_rows`), so the first tick after it runs them with no
+/// reopen. A candidate arms nothing; a job armed already (a pack removed and installed again) is
+/// left as it is; a pack switched on again keeps its rows.
+// TRIAL[join-T17-upgrade]: an accepted upgrade that declares a new job arms it at the rebuild of the tables (the tick's marker), one commit later.
+fn with_first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, batch: Batch) -> Result<Batch, Refusal> {
+    let Some(after) = row_after(&batch, pack) else { return Ok(batch) };
+    let was_in_force = core_pack::read_catalogue(view).0.iter().any(|r| r.name() == pack && matches!(r.state, PackState::Active | PackState::Off));
+    let Some(pin) = after.pin_in_force().filter(|_| after.state == PackState::Active && !was_in_force) else { return Ok(batch) };
+    let decl = after.declaration(&pin.hash)?;
+    let jobs: Vec<_> = decl.jobs.iter().filter(|j| view.get(&core_schedule::DueKey::new(j.name.clone(), None).row_key()).is_none()).cloned().collect();
+    // The cadence a job reads from a Setting: the value in force at the vault, or the default the
+    // same declaration gives a key of its own (its row is written when the tables are built again).
+    let mut in_force = core_schedule::InForce::new();
+    for key in jobs.iter().flat_map(|j| j.keys()) {
+        if facts.tables.keys.get(&key).is_some() {
+            in_force.insert(key.clone(), core_setting::value_in_force(view, &facts.tables.keys, &key, &core_setting::ReadAt::vault())?.value);
+        } else if let Some(own) = decl.keys.iter().find(|k| k.name == key) {
+            in_force.insert(key, own.default.clone());
+        }
+    }
+    let arming = core_schedule::Arming { now: facts.times.recording, place: crate::core_body::part_b::vault_place(), this_copy: facts.copy.storage, armed_by: None };
+    let home = facts.folded.machine.home().is_none_or(|h| h.0 == facts.machine);
+    Ok(batch.and(core_schedule::first_due_rows(&jobs, &in_force, &arming, home)?))
+}
+
+/// Card T13: the install's own commit gives the pack the part of the Grant it asks for itself that
+/// the installer's own Grant covers at the vault, signed by the installer (DESIGN.md 4.3 item 13:
+/// "given at install or later"). A power the installer does not hold is not given; a power the pack
+/// holds already is not given again. It is an ordinary Grant: shown, and taken back as any other.
+// TRIAL[join-T13-candidate]: the Grant is given in the install's commit, so a candidate that is later refused or dropped keeps it until somebody takes it back; nothing of a candidate runs under it.
+fn give_at_install(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) -> Result<CoreAnswer, Refusal> {
+    let reach = core_grant::Reach::Vault;
+    let (grant, people, table, chain) = (&facts.folded.grant, &facts.folded.people, crate::core_body::part_b::grant::role_table(cx), crate::core_body::part_b::chain_of(&reach));
+    let holds = |holder: &core_decls::grant::Holder, power: &Name| core_grant::judge(holder, power, &reach, grant, &table, people, &chain, facts.times.authority).is_yes();
+    let pack = crate::judge::pack_holder(&decl.name);
+    let powers: std::collections::BTreeSet<Name> = decl.grant_asked.powers.iter().filter(|p| holds(&cx.actor, p) && !holds(&pack, p)).cloned().collect();
+    if powers.is_empty() {
+        return Ok(CoreAnswer::default());
+    }
+    let give = core_grant::fold::Give { holder: pack, role: None, powers, reach: reach.clone(), kind: core_grant::GrantKind::Ordinary, line_maxima: Default::default(), widens: None };
+    crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give), &reach)
+}
+
 fn install(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let decl = declaration(&pv::INSTALL, cx, input)?;
     core_pack::check_install(facts.tables, &decl)?;
     let (row, batch) = core_pack::install(view, &decl, cx.place)?;
-    Ok(answer(&CatalogueAnswer { row: Some(row), widening: None }, batch))
+    let batch = with_first_due_rows(view, facts, &decl.name, batch)?;
+    let given = give_at_install(cx, view, facts, &decl)?;
+    Ok(CoreAnswer { acts: given.acts, ..answer(&CatalogueAnswer { row: Some(row), widening: None }, batch.and(given.batch)) })
 }
 
 fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -279,24 +326,25 @@ fn by_name(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
+    facts: &CoreFacts<'_>,
     step: fn(&dyn View, &Name, core_rows::scope::Place) -> Result<Batch, Refusal>,
 ) -> Result<CoreAnswer, Refusal> {
     let pack: Name = args(&pack_verb(name), cx, input)?;
-    let batch = step(view, &pack, cx.place)?;
+    let batch = with_first_due_rows(view, facts, &pack, step(view, &pack, cx.place)?)?;
     Ok(answer(&CatalogueAnswer { row: row_after(&batch, &pack), widening: None }, batch))
 }
 
-fn lift_hold(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    by_name(&pv::LIFT_HOLD, cx, view, input, core_pack::lift_hold)
+fn lift_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    by_name(&pv::LIFT_HOLD, cx, view, input, facts, core_pack::lift_hold)
 }
-fn switch_off(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    by_name(&pv::SWITCH_OFF, cx, view, input, core_pack::switch_off)
+fn switch_off(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    by_name(&pv::SWITCH_OFF, cx, view, input, facts, core_pack::switch_off)
 }
-fn switch_on(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    by_name(&pv::SWITCH_ON, cx, view, input, core_pack::switch_on)
+fn switch_on(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    by_name(&pv::SWITCH_ON, cx, view, input, facts, core_pack::switch_on)
 }
-fn remove(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    by_name(&pv::REMOVE, cx, view, input, core_pack::remove)
+fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    by_name(&pv::REMOVE, cx, view, input, facts, core_pack::remove)
 }
 
 /// The catalogue as an agent is told it on this machine: each pack says what it is here, by the

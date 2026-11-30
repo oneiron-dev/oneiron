@@ -169,3 +169,7 @@ pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint
 /// the GA invariants across entries). Tests only.
 #[cfg(test)]
 mod walk;
+
+/// Gate G1: the four cases of the joins, through the four entries on a vault in a folder.
+#[cfg(test)]
+mod g1;

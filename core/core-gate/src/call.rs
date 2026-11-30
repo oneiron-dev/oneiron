@@ -364,7 +364,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let verb = f.row.entry.decl.clone();
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
-    let power = judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?;
+    let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
+    let power = match &firing {
+        Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
+        None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
+    };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
@@ -376,9 +380,17 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         Waits::Go(GoBasis::Read)
     } else if decide_wait {
         let facts = judge::wait_facts(read, f.call, &verb, &f.input, &f.actor, &power);
-        let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        judge::does_it_wait(read, &facts, &power, answer.as_ref())?
+        if firing.is_some_and(|fp| fp.of_the_job) && facts.act.guarded(facts.actor.kind).is_empty() {
+            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
+            // power the job declares, from the Grant its pack was given at the install, asks nobody; an act
+            // that reaches a guarded effect still goes to Check-in.
+            // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
+            Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
+        } else {
+            let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
+            let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+            judge::does_it_wait(read, &facts, &power, answer.as_ref())?
+        }
     } else {
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })

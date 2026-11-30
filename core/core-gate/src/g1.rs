@@ -1,0 +1,312 @@
+//! Gate G1: the four cases the joins of the notions are measured by, each through a real vault in a
+//! temporary folder and the four entries only (`open`, `call`, `tick`, `receive`), with the door a
+//! host uses to prove the Owner (`Gate::present_signing_key`). Nothing here writes a row by hand;
+//! a test reads what landed to check it.
+//!
+//! The pack is this module's own, `gatecase`: two verbs that put records through Memory's calls,
+//! one read that finds and counts them, one job with a power of its own, and one paid verb.
+
+use crate::core_body::part_b::grant::Shown;
+use crate::core_body::part_b::line::LineSeen;
+use crate::open::{OpenArgs, Start, StoreAt};
+use crate::tick::TickBudget;
+use crate::types::{CallAnswer, CallId, CallReq, Ports, Receipt, Times};
+use crate::{Gate, judge};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_decls::grant::powers;
+use core_decls::schedule::{JobDecl, When};
+use core_grant::GrantState;
+use core_line::{LineId, LineSpec, Unit, UnitClass};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_rows::memory::{Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewRecord, Query, Source, TABLE_RECORD, WriteContext, Writer, WriterClass};
+use core_rows::scope::{Moment, Place, Window, level};
+use core_rows::store::{Batch, Draft, Indexed, KindDecl, RowKey, Shape, View};
+use core_secret::Keystore;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------------------------------------
+// The pack
+// ---------------------------------------------------------------------------------------------
+
+const PACK: Name = Name::new("gatecase");
+const NOTE: Name = Name::new("gatecase.note");
+const MARK: Name = Name::new("gatecase.mark");
+const PAIR: Name = Name::new("gatecase.pair");
+const WRITE: Name = Name::new("gatecase.write");
+const COUNT: Name = Name::new("gatecase.count");
+const SWEEP: Name = Name::new("gatecase.sweep");
+const BUY: Name = Name::new("gatecase.buy");
+const UNIT: Name = Name::new("gatecase.credit");
+const KEEP: Name = Name::new("gatecase.keep");
+const FORM: Name = Name::new("gatecase.form");
+
+fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let mut note = KindDecl::new(NOTE, TABLE_RECORD, Shape::Record);
+    note.indexed = Indexed { words: true, vector: false, graph: false };
+    note.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    d.kinds = vec![note, KindDecl::new(MARK, MARK, Shape::Table)];
+    d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
+    let write = |name: Name, undo: Undo| VerbDecl::write(name, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, undo, &[KEEP]);
+    let mut buy = write(BUY, Undo::OneWay);
+    buy.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    buy.money = Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: UNIT }, payer: core_pack_api::PayerLine::Input });
+    d.verbs = vec![
+        write(PAIR, Undo::ByVerb { verb: PAIR }),
+        write(WRITE, Undo::ByVerb { verb: WRITE }),
+        VerbDecl::read(COUNT, FORM, FORM),
+        write(SWEEP, Undo::ByVerb { verb: SWEEP }),
+        buy,
+    ];
+    // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
+    let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
+    sweep.power = Some(powers::WORK);
+    d.jobs = vec![sweep];
+    d.grant_asked.powers.insert(powers::WORK);
+    d
+}
+
+fn mark_key(what: &str) -> RowKey {
+    RowKey::new(MARK, what.as_bytes().to_vec())
+}
+
+fn read<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
+    let bad = |what: &str| Refusal::new(Name::new("gatecase.bad_input"), what.to_string());
+    let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad("no frame"))?;
+    postcard::from_bytes(&frame.args).map_err(|_| bad("no arguments"))
+}
+
+struct Body;
+
+impl Body {
+    /// One record of Memory's shape at the act's place, by Memory's own move.
+    /// Its origin is the act and the record's number within it, never its content.
+    fn record(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, text: String, number: u8) -> Result<Batch, Refusal> {
+        let kind = declaration().kinds.remove(0);
+        let origin = [cx.act.to_stored().as_slice(), &[number]].concat();
+        let new = NewRecord { place: cx.place, origin, text, fields: BTreeMap::new(), source: Source::Generated, level: level::PRIVATE, written_from: Vec::new() };
+        let cx = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at };
+        core.memory().put_record(view, &kind, &cx, new).map(|(_, batch)| batch)
+    }
+}
+
+impl CompiledBody for Body {
+    fn pin(&self) -> Pin {
+        declaration().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let wrote = |batch: Batch| Ok(Answer { batch, ..Answer::default() });
+        match name.as_str() {
+            "gatecase.pair" => {
+                let (one, two): (String, String) = read(input)?;
+                wrote(Self::record(cx, view, core, one, 1)?.and(Self::record(cx, view, core, two, 2)?))
+            }
+            "gatecase.write" => wrote(Self::record(cx, view, core, read(input)?, 1)?),
+            "gatecase.count" => {
+                let word: String = read(input)?;
+                let found = core.memory().plain_search(view, &Query { words: Some(word), vector: None, tables: vec![TABLE_RECORD], limit: 0 }).len();
+                let all = Filter { kinds: vec![NOTE], inside: Some(cx.place), written: Window { from: None, until: None } };
+                let counted = core.memory().read_rows(view, &TABLE_RECORD, &all, 0).len();
+                Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
+            }
+            "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
+            "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
+            _ => Err(Refusal::new(Name::new("gatecase.no_such_verb"), "not a verb of gatecase")),
+        }
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The host: a folder, `open`, and a call the Owner's key proves
+// ---------------------------------------------------------------------------------------------
+
+fn at(ms: u64) -> Times {
+    Times { recording: Moment(ms), authority: Moment(ms) }
+}
+
+/// A world of the vault for content.
+fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("test.gate.g1"), &[b"home world"]))
+}
+
+/// `open` on the folder, as a host does it: the vault is made by the first open (start A, the
+/// Owner's key) and found by a later one. The build carries the pack; it is inert until installed.
+fn open(dir: &tempfile::TempDir, t: Times, ports: Ports) -> Gate {
+    let keystore = Keystore::open(&dir.path().join("keys")).expect("the keystore opens");
+    let args = OpenArgs {
+        store: StoreAt::Folder(dir.path().join("vault")),
+        keystore,
+        compiled: vec![declaration()],
+        bodies: vec![Arc::new(Body)],
+        ports,
+        start: Start::OwnersKey,
+        first_person: "Ann".to_string(),
+        times: t,
+    };
+    Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
+}
+
+/// One call by the Owner: the Gate's challenge signed through the door a host has.
+fn call_framed(gate: &mut Gate, name: &str, verb: &Name, mut frame: ActInput, place: Place, t: Times) -> CallAnswer {
+    let call = CallId::of(&[name.as_bytes()]);
+    if gate.tables.verbs.get(verb).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input) {
+        frame.place = Some(place);
+    }
+    let presented = gate.present_signing_key(call, t).expect("this machine keeps the key that signs for the Owner");
+    gate.call(CallReq { call, verb: verb.clone(), input: frame.encode(), presented, for_whom: None, place }, t)
+}
+
+fn call<T: Serialize>(gate: &mut Gate, name: &str, verb: &str, form: &T, place: Place, t: Times) -> CallAnswer {
+    let args = postcard::to_allocvec(form).expect("a test value encodes");
+    call_framed(gate, name, &Name::parse(verb).expect("a verb name"), ActInput { args, ..ActInput::default() }, place, t)
+}
+
+fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+    match answer {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("the act was not applied: {other:?}"),
+    }
+}
+
+fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
+    postcard::from_bytes(&done(answer).0).unwrap_or_else(|e| panic!("the output decodes: {e}"))
+}
+
+fn refused(answer: CallAnswer) -> Refusal {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("the act was not refused: {other:?}"),
+    }
+}
+
+/// The pack installed by the Owner and its candidate's hold lifted: two calls, nothing else.
+fn installed(dir: &tempfile::TempDir) -> Gate {
+    let mut gate = open(dir, at(1_000), Ports::default());
+    let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
+    done(call_framed(&mut gate, "install", &Name::new("pack.install"), frame, crate::open::vault_place(), at(1_100)));
+    done(call(&mut gate, "lift", "pack.lift_hold", &PACK, crate::open::vault_place(), at(1_110)));
+    gate
+}
+
+fn receipts(gate: &Gate) -> Vec<Receipt> {
+    gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Case 1: the install
+// ---------------------------------------------------------------------------------------------
+
+/// G1 case 1: a pack is installed and its job runs at the first tick, with no Grant given by hand
+/// and no reopen, under the pack's power alone. The install's own commit gives the pack the part
+/// of the Grant it asks that the installer holds; the commit that puts its declaration in force
+/// holds the first due row of its job; the firing is judged under the job's declared power from
+/// the pack's own Grant (the pack holds no power of the verb's name).
+#[test]
+fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let pack = judge::pack_holder(&PACK);
+    let shown: Shown = done_as(call(&mut gate, "show", "grant.show", &(), crate::open::vault_place(), at(1_200)));
+    let own: Vec<_> = shown.grants.iter().filter(|(g, s)| g.holder == pack && *s == GrantState::Standing).collect();
+    assert_eq!(own.len(), 1, "the install gave the pack one Grant of its own: {:?}", shown.grants);
+    assert_eq!(own[0].0.powers, declaration().grant_asked.powers, "exactly what it asked, which the Owner holds");
+    let due = core_schedule::DueKey::new(SWEEP, None);
+    assert!(gate.store.snapshot().get(&due.row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
+
+    let report = gate.tick(at(2_000), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(gate.store.snapshot().get(&mark_key("swept")).is_some(), "the job ran at the first tick");
+    let fired: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SWEEP && r.actor == pack).collect();
+    assert!(!fired.is_empty(), "the firing is the pack's own act");
+    assert!(fired.iter().all(|r| r.under.contains(&own[0].0.id.0)), "under the pack's own Grant: {fired:?}");
+}
+
+/// G1 case 1, the other side: the pack's Grant is live. Taken back by the Owner before the tick,
+/// the job does not run.
+#[test]
+fn g1_1_a_pack_whose_grant_was_taken_back_does_not_run_its_job() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let pack = judge::pack_holder(&PACK);
+    let shown: Shown = done_as(call(&mut gate, "show", "grant.show", &(), crate::open::vault_place(), at(1_200)));
+    let (grant, _) = shown.grants.into_iter().find(|(g, _)| g.holder == pack).expect("the pack's own Grant");
+    let back = core_grant::fold::TakeBack { grant: grant.id };
+    done(call(&mut gate, "take back", "grant.take_back", &back, crate::open::vault_place(), at(1_300)));
+    let _ = gate.tick(at(2_000), TickBudget::default());
+    assert!(gate.store.snapshot().get(&mark_key("swept")).is_none(), "no power, no run");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Case 2: two records
+// ---------------------------------------------------------------------------------------------
+
+fn found_and_counted(gate: &mut Gate, name: &str, t: Times) -> (u32, u32) {
+    done_as(call(gate, name, COUNT.as_str(), &"harbor".to_string(), home(), t))
+}
+
+/// G1 case 2: two records in one batch are both found (the one plain search) and counted (the
+/// read by kind and place); two writes one after the other at one place are both found and counted.
+#[test]
+fn g1_2_two_records_in_one_batch_and_two_writes_at_one_place_are_found_and_counted() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    done(call(&mut gate, "pair", PAIR.as_str(), &("north harbor".to_string(), "south harbor".to_string()), home(), at(2_000)));
+    assert_eq!(found_and_counted(&mut gate, "after the pair", at(2_100)), (2, 2), "two records of one batch");
+    done(call(&mut gate, "third", WRITE.as_str(), &"east harbor".to_string(), home(), at(2_200)));
+    done(call(&mut gate, "fourth", WRITE.as_str(), &"west harbor".to_string(), home(), at(2_300)));
+    assert_eq!(found_and_counted(&mut gate, "after two writes", at(2_400)), (4, 4), "two writes one after the other at one place");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Case 4: the payer
+// ---------------------------------------------------------------------------------------------
+
+fn open_line(gate: &mut Gate, name: &str, payer: Id, t: Times) -> LineId {
+    let issuer = Some(core_machine::MachineId(gate.machine));
+    let spec = LineSpec { payer, unit: Unit::new(UnitClass::Credit, UNIT), place: home(), issuer };
+    done_as(call(gate, name, "line.open", &spec, crate::open::vault_place(), t))
+}
+
+fn buy(gate: &mut Gate, name: &str, line: LineId, amount: u64, t: Times) -> CallAnswer {
+    let args = postcard::to_allocvec(&name.to_string()).expect("a test value encodes");
+    call_framed(gate, name, &BUY, ActInput { payer: Some(line.0), amount: Some(amount), args, ..ActInput::default() }, home(), t)
+}
+
+fn line_seen(gate: &mut Gate, name: &str, line: LineId, t: Times) -> LineSeen {
+    done_as(call(gate, name, "line.read", &line, crate::open::vault_place(), t))
+}
+
+/// G1 case 4: naming another payer's Line neither spends from it nor slips the caller's own line.
+/// The caller is refused with the payer to ask, no hold is written (no commit at all), and the
+/// caller's own line still holds and spends as before.
+#[test]
+fn g1_4_another_payers_line_is_refused_with_the_payer_to_ask_and_nothing_is_held() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let ann = gate.folded.people.first_person().expect("the first person").0;
+    let other = Id::of(Purpose::new("test.gate.g1"), &[b"another payer"]);
+    let own = open_line(&mut gate, "own line", ann, at(1_200));
+    let theirs = open_line(&mut gate, "their line", other, at(1_210));
+    let seq = gate.seq();
+    let refusal = refused(buy(&mut gate, "from their line", theirs, 5, at(1_300)));
+    assert_eq!(refusal.word, core_line::words::PAYER_MUST_BE_ASKED);
+    assert!(refusal.why.contains(&other.to_string()), "the refusal names the payer to ask: {}", refusal.why);
+    assert!(gate.store.snapshot().get(&mark_key("from their line")).is_none(), "the effect did not happen");
+    assert!(gate.store.snapshot().scan(&Name::new("line.hold"), b"").is_empty(), "no hold is written");
+    assert!(gate.seq() <= seq + 1, "at most the refusal's own receipt lands");
+    let seen = line_seen(&mut gate, "their line after", theirs, at(1_310));
+    assert_eq!((seen.held, seen.spent), (0, 0), "nothing held on the other payer's line, nothing spent");
+    done(buy(&mut gate, "from my line", own, 5, at(1_400)));
+    let seen = line_seen(&mut gate, "own line after", own, at(1_410));
+    assert_eq!((seen.held, seen.spent), (0, 5), "the caller's own line holds and spends as before");
+    let seen = line_seen(&mut gate, "their line at the end", theirs, at(1_420));
+    assert_eq!((seen.held, seen.spent), (0, 0));
+}

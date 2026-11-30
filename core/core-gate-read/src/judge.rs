@@ -303,6 +303,9 @@ pub struct Power {
     /// Every holder the act runs under: the actor, who it is for, every holder on the way.
     pub holders: Vec<Holder>,
     pub place: Place,
+    /// Where the power must reach: the act's place, or the vault's own level for a firing of a job
+    /// about nothing (the two are disjoint: a Grant at one place does not cover the vault's level).
+    pub reach: Reach,
     pub chain: ParentChain,
     /// The value of `grant.role_scope` in force at the place.
     pub role_table: Value,
@@ -359,6 +362,30 @@ fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
 /// counts only while it is in (Machine's `holder_stands`; grant-1).
 // OPEN[C-07]: the act is judged at `Reach::At(place)`; an act on the whole vault would need `Reach::Vault`, which no verb declaration can say.
 pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+    judge_power_under(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place)
+}
+
+/// What a pack's firing is judged under (card T17): the power its JOB declares, from the pack's own
+/// Grant, in place of the power of the verb of the same name; and the level its job is declared at:
+/// the vault's own for a job about nothing, the act's place for a subject's job.
+pub struct FiringPower {
+    pub power: Name,
+    pub reach: Reach,
+    /// The job declares the power itself; a job that declares none keeps its verb's.
+    pub of_the_job: bool,
+}
+
+/// `None`: not a pack's firing.
+pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &Place) -> Option<FiringPower> {
+    let Origin::Job { pack, job, .. } = origin else { return None };
+    let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
+    let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
+    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach, of_the_job: decl.power.is_some() })
+}
+
+/// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
+/// other check of the verb's judgement is the same.
+pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
     let holders = holders_of(actor, for_whom);
     if let Some(h) = holders.iter().find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
         return refuse(words::MACHINE_NOT_STANDING, format!("the machine {} on the way is not in the vault", h.id));
@@ -367,13 +394,13 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     let role_table = role_table_in_force(read, &chain)?;
     if let ProvedActor::Invitee { invitation, .. } = actor {
         let allowed = invitation_power(read, verb, invitation, actor.holder())?;
-        return Ok(Power { power: verb.power.clone(), holders, place: *place, chain, role_table, allowed, agent: AgentReach::Acts });
+        return Ok(Power { power: verb.power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
     let allowed = judge_all(
         &holders,
-        &verb.power,
-        &Reach::At(*place),
+        power,
+        &reach,
         &read.folded.grant,
         &role_table,
         &read.folded.people,
@@ -382,7 +409,7 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     )
     .into_result()?;
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: verb.power.clone(), holders, place: *place, chain, role_table, allowed, agent })
+    Ok(Power { power: power.clone(), holders, place: *place, reach, chain, role_table, allowed, agent })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -673,7 +700,7 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
         class,
         reaches: verb.effects.iter().cloned().collect(),
         undo,
-        reach: Reach::At(power.place),
+        reach: power.reach.clone(),
         place: power.place,
         reads_only,
         // An invitee's answer is about their own invitation: "A person's own data: that person
@@ -1012,7 +1039,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     let verdict = judge_all(
         &judged.power.holders,
         &judged.power.power,
-        &Reach::At(judged.power.place),
+        &judged.power.reach,
         &read.folded.grant,
         &role_table,
         people,

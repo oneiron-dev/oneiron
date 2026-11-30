@@ -310,7 +310,9 @@ fn give(gate: &mut Gate, call: &str, holder: Holder, powers: &[Name]) -> GrantId
         holder,
         role: None,
         powers: powers.iter().cloned().collect(),
-        reach: Reach::At(world()),
+        // A pack's job about nothing is judged at the vault's own level (card T5), so a pack's own
+        // Grant reaches the vault; a person's reaches the world.
+        reach: if holder.kind == core_decls::grant::HolderKind::Pack { Reach::Vault } else { Reach::At(world()) },
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
         widens: None,

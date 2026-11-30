@@ -387,11 +387,16 @@ fn install_trial(g: &mut Gate, t: u64) {
     install_pack(g, trial_pack(), t);
 }
 
+/// The first occurrence of the trial pack's job when the pack is installed at 1,200: the job's first
+/// due row is in the commit that puts the pack in force (card T17), the verdict's at 1,200, and no
+/// longer in the rebuild of the tables at the next tick. Its grid is 1,200, 1,300, 1,400.
+const FIRST_OCCURRENCE: Moment = Moment(1_200);
+
 fn install_pack(g: &mut Gate, decl: Declaration, t: u64) {
     done(g.call(owner_req(&format!("install {}", decl.name), core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
     // The verdict of the test run made outside the core, recorded by the Owner (gate-j2-12 mended).
     let verdict = crate::core_body::part_a::pack::VerdictArgs { pack: decl.name.clone(), hash: decl.content_hash(), passed: true };
-    done(g.call(owner_req(&format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t + 1)));
+    done(g.call(owner_req(&format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t)));
 }
 
 #[test]
@@ -413,8 +418,8 @@ fn a_pack_installed_through_pack_install_is_in_the_table_of_verbs_after_the_tick
     // `grant_asked` is given by nobody): the firing is refused with Grant's word (TRIAL[gate-j2-13]).
     let words: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
     assert_eq!(words, [&core_grant::words::MISSING_POWER], "{:?}", report.refused);
-    let row = g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("armed at the rebuild");
-    assert_eq!(row.next_due(), Moment(1_400), "fired at 1,300 and refused; a job not taken again counts on along its grid");
+    let row = g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("armed in the commit that put the pack in force");
+    assert_eq!(row.next_due(), Moment(1_400), "due since 1,200, fired at 1,300 and refused; a job not taken again counts on along its grid");
     assert_eq!(ran(&g), 0);
 }
 
@@ -433,7 +438,8 @@ fn give_pack(g: &mut Gate, pack: &Name, power: Name, t: u64) {
         holder: pack_holder(pack),
         role: None,
         powers: [power].into_iter().collect(),
-        reach: Reach::At(place()),
+        // A job about nothing is judged at the vault's own level (card T5): a Grant at one place does not cover it.
+        reach: Reach::Vault,
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
         widens: None,
@@ -477,7 +483,7 @@ fn a_due_pack_job_is_armed_at_install_claimed_started_fired_through_call_closed_
     let row = trial_row(&g);
     assert_eq!((row.started_at(), row.finished_at(), row.next_due()), (None, Some(Moment(1_300)), Moment(1_400)), "closed, next due on its grid");
     let key = DueKey::new(TRIAL_SWEEP, None);
-    let work = core_run::read_work(&g.store.snapshot(), core_run::work_of_occurrence(&key, Moment(1_300))).expect("the firing was claimed as a Run");
+    let work = core_run::read_work(&g.store.snapshot(), core_run::work_of_occurrence(&key, FIRST_OCCURRENCE)).expect("the firing was claimed as a Run");
     assert_eq!(work.outcome(), Some(&core_run::WorkOutcome::Done));
     let firing: Vec<String> = report.receipts.iter().filter(|r| r.verb == TRIAL_SWEEP).map(|r| format!("{:?}", r.end)).collect();
     println!("J2 COMMITS one due job's firing: {} receipts under its name ({firing:?}); the tick wrote {} commits", firing.len(), g.seq() - before);
@@ -511,7 +517,7 @@ fn a_due_jobs_act_that_must_ask_is_held_resumed_by_the_go_and_its_try_ended_so_t
     let held_id = crate::judge::held_of(held_receipt.call);
     let (row, _) = crate::call::read_held(&g.store.snapshot(), &held_id).expect("the held act");
     let key = DueKey::new(TRIAL_SWEEP, None);
-    let work_id = core_run::work_of_occurrence(&key, Moment(1_300));
+    let work_id = core_run::work_of_occurrence(&key, FIRST_OCCURRENCE);
     let try_state = |g: &Gate| {
         let work = core_run::read_work(&g.store.snapshot(), work_id).expect("the work");
         let latest = work.latest().expect("a try").id;
@@ -958,7 +964,7 @@ fn a_held_firing_parked_before_a_reopen_goes_on_after_it_and_the_same_act_ends_o
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let held_receipt = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Held).expect("the firing's act is held");
     let (row, _) = crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(held_receipt.call)).expect("the held act");
-    let work = core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300));
+    let work = core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), FIRST_OCCURRENCE);
     let parked = latest_try(&g, work);
     assert_eq!(parked.state(), core_run::TryState::Parked);
     drop(g);
@@ -1314,7 +1320,7 @@ fn a_firing_that_reads_its_source_leaves_one_row_of_read_coverage_at_its_close_a
     install_trial(&mut g, 1_200);
     let report = g.tick(at(1_300), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300)));
+    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), FIRST_OCCURRENCE));
     assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
     let view = g.store.snapshot();
     let row = core_run::ReadCoverage { source: trial_source(), version, unit: core_run::ReadUnit::BytesOfOneRow, asked: None, read: None };
@@ -1374,7 +1380,7 @@ fn a_held_firing_that_reads_its_source_at_the_resume_leaves_its_row_of_read_cove
     done(g.call(owner_req("the owner approves the sweep", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
     let report = g.tick(at(1_320), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300)));
+    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), FIRST_OCCURRENCE));
     assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
     let view = g.store.snapshot();
     let read = core_run::ReadCoverage { source: trial_source(), version, unit: core_run::ReadUnit::BytesOfOneRow, asked: None, read: None };
