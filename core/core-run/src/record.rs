@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Served {
     pub key: RowKey,
-    #[serde(with = "core_rows::form::id33")]
     pub version: Id,
     pub place: Place,
     /// The part of the row's bytes that was served, from and up to; `None`: the whole row. Only

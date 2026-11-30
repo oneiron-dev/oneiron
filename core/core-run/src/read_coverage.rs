@@ -43,7 +43,6 @@ pub struct Asked {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadCoverage {
     pub source: RowKey,
-    #[serde(with = "core_rows::form::id33")]
     pub version: Id,
     pub unit: ReadUnit,
     pub asked: Parts,

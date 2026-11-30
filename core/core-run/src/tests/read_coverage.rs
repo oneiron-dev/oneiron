@@ -88,7 +88,6 @@ fn a_served_entry_written_before_the_part_existed_still_reads_and_a_whole_row_is
     #[derive(serde::Serialize, serde::Deserialize)]
     struct ServedBefore {
         key: RowKey,
-        #[serde(with = "core_rows::form::id33")]
         version: Id,
         place: Place,
     }
