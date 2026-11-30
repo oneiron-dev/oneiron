@@ -7,9 +7,12 @@
 //! longer has a vector changes or deletes it). Either one alone refuses a vector made from text
 //! the row no longer holds.
 //!
-//! The search is an exact scan of every vector of the queried tables (TRIAL[memory-index-3]).
+//! The search asks the graph of the query's embedding space when the space has one, and scans
+//! every vector of a small space ([`score`]).
 
 use crate::stored::Body;
+use super::vector_graph::BEAM_SEARCH;
+use super::vector_rows::{SpaceGraph, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -77,6 +80,23 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
         .count()
 }
 
+/// What the landing of a vector row that arrived from another machine owes, to be joined onto the
+/// batch that lands it (`row` is the vector row's key, the encoded key of the row it is of): the
+/// node of the vector this machine held for the row leaves its graph, since the arriving vector
+/// may be of another space, and the vector work is owed, so that the fill links the node of the
+/// vector that arrived ([`vector_fill`]).
+pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
+    let batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
+    match view.get(&vector_key(row)).and_then(|r| r.body::<VectorEntry>()) {
+        Some(held) => {
+            let mut graph = SpaceGraph::new(view, held.space);
+            graph.unlink(row);
+            graph.onto(batch)
+        }
+        None => batch,
+    }
+}
+
 /// The key of a row's text entry.
 pub fn text_key(row: &[u8]) -> RowKey {
     RowKey::new(TABLE_TEXT, row)
@@ -91,10 +111,11 @@ pub fn vector_key(row: &[u8]) -> RowKey {
 // TRIAL[memory-index-6]: the fixed fill_vector's None means both "clear the marker" and "keep it"; this says which.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VectorFill {
-    /// The batch that writes the vector entry. The Gate joins its clear of the marker.
+    /// The batch that writes the vector entry and links its node in the graph of its space (or
+    /// only links the node of a vector that is already there). The Gate joins its clear of the marker.
     Filled(Batch),
     /// Nothing is owed: the row is gone, its kind no longer has a vector, the marker's key is not
-    /// a row's, or the vector of this text is already there. The Gate clears the marker.
+    /// a row's, or the vector of this text is already there with its node. The Gate clears the marker.
     NothingOwed,
     /// The embedder gave no usable vector (empty, or not all finite). The Gate keeps the marker
     /// for a later `tick`; the word index and the graph walk answer meanwhile.
@@ -116,43 +137,102 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
         && have.of == text.of
         && have.space == space
     {
-        return VectorFill::NothingOwed;
+        // The vector is there. Its node may not be: a vector that arrived from another machine has
+        // none here, and neither has one whose graph is being made again. Then the node is owed.
+        if view.get(&node_key(&space, &encoded)).is_some() {
+            return VectorFill::NothingOwed;
+        }
+        let mut graph = SpaceGraph::new(view, space);
+        graph.link(&encoded, have.vector, have.of.place);
+        return VectorFill::Filled(graph.onto(Batch::new().expect(key, Expected::Version(text_row.version()))));
     }
     let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
         return VectorFill::NoAnswer;
     }
     let entry = VectorEntry { of: text.of.clone(), vector, text: text.fingerprint, space };
-    let batch = Batch::new()
+    let mut batch = Batch::new()
         .expect(key, Expected::Version(text_row.version()))
         .put(crate::stored::draft(vector_key(&encoded), TABLE_VECTOR, text.of.place, &entry));
-    VectorFill::Filled(batch)
+    // The node of the vector is linked by the commit that writes the vector; a vector this fill
+    // replaces in another space leaves that space's graph in the same commit.
+    if let Some(old) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()).filter(|old| old.space != space) {
+        let mut theirs = SpaceGraph::new(view, old.space);
+        theirs.unlink(&encoded);
+        batch = theirs.onto(batch);
+    }
+    let mut graph = SpaceGraph::new(view, space);
+    graph.link(&encoded, entry.vector.clone(), text.of.place);
+    VectorFill::Filled(graph.onto(batch))
 }
 
-// TRIAL[memory-index-3]: an exact scan by cosine, not the old graph kernel (`crates/oneiron/src/hnsw/`), which is one graph for every reader and so cannot give the hits as if a hidden row did not exist.
-/// Adds the cosine similarity to `wanted` of every admitted vector of `tables` that was made in
-/// `space`, where it is above zero, to `scores`. Each row's similarity depends on its own vector
-/// alone; a vector of another embedding space is never compared (two models' numbers share no
-/// meaning, whatever their length).
-pub(super) fn score(
-    view: &dyn View,
-    narrowing: Narrowing<'_>,
-    tables: &BTreeSet<Name>,
-    wanted: &[f32],
-    space: Id,
-    scores: &mut BTreeMap<RowKey, f64>,
-) {
-    // The one cosine of the workspace, prepared once for the query (`leaf_analyzer::distance`); a
-    // vector of another length is as far as can be, and a similarity that is no number is above nothing.
-    let prepared = leaf_analyzer::distance::PreparedCosine::new(wanted);
+/// From how many nodes on a space's graph is asked. Under it the scan answers: it is exact, and
+/// for so few vectors it is as fast.
+pub const GRAPH_FROM: usize = 1024;
+
+/// The vector leg of the one search. It asks the graph of `space` when the space has one of
+/// [`GRAPH_FROM`] nodes or more and the query asks for no more hits than a beam gives; otherwise
+/// it scans every vector of the space. Nobody chooses the path but this rule.
+///
+/// Either way a row's similarity is its own vector's cosine to `wanted`, where that is above zero,
+/// and a vector of another embedding space is never compared (two models' numbers share no meaning,
+/// whatever their length). The graph gives the nearest admitted vectors its beam reaches
+/// ([`BEAM_SEARCH`](super::vector_graph::BEAM_SEARCH) of them at most); a row the words already
+/// scored gets its own vector's similarity by a read of that one vector, so a row found by both
+/// paths has the same score in both. What the graph may lose against the scan is a row found by
+/// its vector alone that the beam did not reach (its stated recall; `NOTES.md`, cw3-1).
+// CHOICE[T31]: under a beam a hidden row moves no score and no count, but the walk passes over it, so it can move which rows are reached.
+pub(super) fn score(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, limit: usize, scores: &mut BTreeMap<RowKey, f64>) {
+    let graph = SpaceGraph::new(view, space);
+    if limit <= BEAM_SEARCH && graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM {
+        score_by_graph(view, narrowing, tables, wanted, space, scores);
+    } else {
+        score_by_scan(view, narrowing, tables, wanted, space, scores);
+    }
+}
+
+/// The similarity of one admitted vector entry of `space` and `tables` to `wanted`; `None` when it
+/// is not of them, not admitted, or not above zero. The one cosine of the workspace
+/// (`leaf_analyzer::distance`): a vector of another length is as far as can be.
+fn similarity(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, entry: &VectorEntry) -> Option<f64> {
+    if entry.space != space || !(tables.is_empty() || tables.contains(&entry.of.row.table)) || !super::admitted_now(view, narrowing, &entry.of) {
+        return None;
+    }
+    Some(f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector))).filter(|s| *s > 0.0)
+}
+
+/// The exact path: every vector of the queried tables.
+pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
     for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
         let Some(entry) = row.body::<VectorEntry>() else { continue };
-        if entry.space != space || !narrowing.admits(view, &entry.of) {
-            continue;
-        }
-        let similarity = f64::from(1.0 - prepared.distance(&entry.vector));
-        if similarity > 0.0 {
+        if let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry) {
             *scores.entry(entry.of.row).or_default() += similarity;
         }
+    }
+}
+
+/// The graph's path: the nearest admitted vectors the beam reaches, and the own vector of every row
+/// the words scored.
+pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
+    let entry_of = |node: &[u8]| view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>());
+    let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
+    let graph = SpaceGraph::new(view, space);
+    super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
+        let Some(entry) = entry_of(node) else { return false };
+        match similarity(view, narrowing, tables, wanted, space, &entry) {
+            Some(similarity) => near.insert(entry.of.row, similarity).is_none(),
+            None => false,
+        }
+    });
+    for row in scores.keys() {
+        if !near.contains_key(row)
+            && let Some(entry) = entry_of(&encode_row_key(row))
+            && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
+        {
+            near.insert(row.clone(), similarity);
+        }
+    }
+    for (row, similarity) in near {
+        *scores.entry(row).or_default() += similarity;
     }
 }

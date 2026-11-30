@@ -12,6 +12,8 @@ use core_store::{Snapshot, Store, WriteHandle};
 
 /// The kernels' rules ported from the old engine: the word score over channels, the space of a vector.
 mod kernel;
+/// The two paths of the vector leg of the one search, compared over random small spaces.
+mod vector_served;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
@@ -127,6 +129,11 @@ fn names(table: &Name, row: &Row) -> Option<RowKey> {
         row.body::<TextEntry>().map(|e| e.of.row)
     } else if table == &TABLE_VECTOR {
         row.body::<VectorEntry>().map(|e| e.of.row)
+    } else if table == &TABLE_VECTOR_NODE {
+        // A node of the vector graph names its row by its key and other rows in its list: the
+        // tests that ask "what names this row" look at both themselves.
+        assert!(row.body::<NodeEntry>().is_some(), "a node reads as a list of neighbours");
+        None
     } else {
         assert!(row.body::<WordCount>().is_some(), "every index table is named here");
         None
@@ -254,6 +261,8 @@ fn entries_for_twice_for_a_changed_row_leaves_one_set_of_entries() {
     let postings: Vec<Posting> = view.scan(&TABLE_POSTING, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
     assert_eq!(postings.len(), 1);
     assert_eq!((postings[0].frequency[0], postings[0].length[0], postings[0].of.place), (1, 1, room("b")), "counted in the surface channel");
+    let (terms, length) = channel_terms("gamma");
+    assert_eq!((postings[0].frequency, postings[0].length), (terms["gamma"], length), "every channel's count and length is the new text's, none of the old one's");
     assert_eq!(view.scan(&TABLE_DOCUMENT, &[]).len(), 1);
     assert!(view.scan(&TABLE_COUNT, &[]).is_empty(), "no shared count row is written (fourth pass)");
     let counts = counts_in(&view, &BTreeSet::new());
@@ -376,6 +385,10 @@ fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let weight = |n: &str| one_round.iter().find(|(x, _)| *x == id(n)).map(|(_, m)| *m).unwrap();
     assert!((weight("n4") - 0.85 * 0.75).abs() < 1e-6 && (weight("n2") - 0.85 * 0.25).abs() < 1e-6, "one round sends 1 - RESTART along the edges, by weight");
     assert!((weight("n1") - 1.15).abs() < 1e-6, "and RESTART of the round's mass back to the seed, on top of its start");
+    // The total in place of the old "the weights sum to 1": the mass of the ported rounds grows, and by how
+    // much is pinned here for one round (the seed's 1.15, and 0.85 along its edges) and for two.
+    let total = |steps: u32| graph_walk(&view, &sees_all(), &[id("n1")], steps).iter().map(|(_, m)| f64::from(*m)).sum::<f64>();
+    assert!((total(1) - 2.0).abs() < 1e-5 && (total(2) - 3.7225).abs() < 1e-4, "the totals of one and of two rounds: {} and {}", total(1), total(2));
     assert!(graph_walk(&view, &sees_all(), &[], 5).is_empty());
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 0), [(id("n1"), 1.0)]);
     assert!(graph_walk(&view, &reader(vec![]), &[id("n1")], 4).iter().all(|(n, _)| *n == id("n1")), "no edge is seen");
@@ -413,6 +426,8 @@ fn st_3_a_vector_made_for_an_older_version_is_not_written() {
     assert!(store.markers(&WORK_VECTOR).is_empty());
 }
 
+/// ME30 (with `me30_a_row_the_embedder_cannot_answer_keeps_its_marker_and_holds_up_no_other_row`): work the
+/// embedder cannot answer stays owed and nothing waits on it.
 #[test]
 fn with_no_embedder_answer_the_marker_stays_and_the_words_and_the_walk_still_answer() {
     let (store, mut w) = Store::open_in_memory();
@@ -519,6 +534,9 @@ fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
     assert!(tokenise(" ,.; ").is_empty());
     let f = channel_terms("a b a").0;
     assert_eq!((f["a"][0], f["b"][0]), (2, 1), "how often a term stands in the surface channel");
+    assert_eq!(channel_terms("a b a"), (BTreeMap::from([("a".to_string(), [2, 0, 0, 0]), ("b".to_string(), [1, 0, 0, 0])]), [3, 0, 0, 0]), "and in no other channel");
+    let (cjk, length) = channel_terms("\u{6771}\u{4eac}\u{90fd} \u{6771}\u{4eac}\u{90fd}");
+    assert_eq!((cjk["\u{6771}"], cjk["\u{6771}\u{4eac}"], length), ([2, 0, 0, 0], [0, 0, 0, 2], [6, 0, 0, 4]), "a character counts in the surface channel and a pair in the n-gram channel, each apart");
 }
 
 #[test]

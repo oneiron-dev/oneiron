@@ -60,7 +60,7 @@ fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> [Vec<(Id,
     let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
         let Some(edge) = row.body::<EdgeEntry>() else { continue };
-        if narrowing.admits(view, &edge.of) {
+        if super::admitted_now(view, narrowing, &edge.of) {
             *groups[usize::from(edge.outward)].entry(edge.other).or_default() += f64::from(edge.weight);
         }
     }

@@ -53,14 +53,9 @@ pub const CHANNELS: [ChannelRule; 4] = [
 /// A count for each channel of [`CHANNELS`].
 pub type ByChannel = [u32; 4];
 
+/// The slot of an analyzer channel in [`CHANNELS`]: the analyzer's own field number, for the channels scored here.
 fn channel_of(channel: AnalyzerChannel) -> Option<usize> {
-    match channel {
-        AnalyzerChannel::Surface => Some(0),
-        AnalyzerChannel::Stem => Some(1),
-        AnalyzerChannel::NormalizedOverlay => Some(2),
-        AnalyzerChannel::CjkNgram => Some(3),
-        _ => None,
-    }
+    Some(usize::from(channel.field_id())).filter(|slot| *slot < CHANNELS.len())
 }
 
 /// One posting: a term in one row. Carries the row's lengths, so scoring reads no other entry.
@@ -222,7 +217,7 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
     let mut corpus = Corpus::default();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
         let Some(doc) = row.body::<WordDocument>() else { continue };
-        if !narrowing.admits(view, &doc.of) {
+        if !super::admitted_now(view, narrowing, &doc.of) {
             continue;
         }
         corpus.documents = corpus.documents.saturating_add(1);
@@ -283,7 +278,7 @@ pub(super) fn score(
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
             .filter_map(|row| row.body::<Posting>())
-            .filter(|p| narrowing.admits(view, &p.of))
+            .filter(|p| super::admitted_now(view, narrowing, &p.of))
             .collect();
         if postings.is_empty() {
             continue;
