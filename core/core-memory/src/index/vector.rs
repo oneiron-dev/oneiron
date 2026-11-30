@@ -12,7 +12,7 @@
 
 use crate::stored::Body;
 use super::vector_graph::BEAM_SEARCH;
-use super::vector_rows::{SpaceGraph, node_key};
+use super::vector_rows::{SpaceGraph, node_gone, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -84,17 +84,22 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
 /// batch that lands it (`row` is the vector row's key, the encoded key of the row it is of): the
 /// node of the vector this machine held for the row leaves its graph, since the arriving vector
 /// may be of another space, and the vector work is owed, so that the fill links the node of the
-/// vector that arrived ([`vector_fill`]).
+/// vector that arrived ([`vector_fill`]). Reads the held vector through `view` (the moment before
+/// the landing) and gives [`vector_arrived_over`].
 pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
-    let batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
-    match view.get(&vector_key(row)).and_then(|r| r.body::<VectorEntry>()) {
-        Some(held) => {
-            let mut graph = SpaceGraph::new(view, held.space);
-            graph.unlink(row);
-            graph.onto(batch)
-        }
-        None => batch,
+    let held = view.get(&vector_key(row)).and_then(|r| r.body::<VectorEntry>());
+    vector_arrived_over(row, held.map(|held| held.space))
+}
+
+/// [`vector_arrived`] on values: `held_space` is the space of the vector this machine held for the
+/// row before the landing (`None`: it held none). Reads nothing and expects nothing, so the landing
+/// is refused by no other change of the graph.
+pub fn vector_arrived_over(row: &[u8], held_space: Option<Id>) -> Batch {
+    let mut batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
+    if let Some(space) = held_space {
+        batch.wants.push(node_gone(&space, row));
     }
+    batch
 }
 
 /// The key of a row's text entry.
@@ -157,9 +162,7 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     // The node of the vector is linked by the commit that writes the vector; a vector this fill
     // replaces in another space leaves that space's graph in the same commit.
     if let Some(old) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()).filter(|old| old.space != space) {
-        let mut theirs = SpaceGraph::new(view, old.space);
-        theirs.unlink(&encoded);
-        batch = theirs.onto(batch);
+        batch.wants.push(node_gone(&old.space, &encoded));
     }
     let mut graph = SpaceGraph::new(view, space);
     graph.link(&encoded, entry.vector.clone(), text.of.place);
@@ -184,7 +187,7 @@ pub const GRAPH_FROM: usize = 1024;
 // CHOICE[T31]: under a beam a hidden row moves no score and no count, but the walk passes over it, so it can move which rows are reached.
 pub(super) fn score(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, limit: usize, scores: &mut BTreeMap<RowKey, f64>) {
     let graph = SpaceGraph::new(view, space);
-    if limit <= BEAM_SEARCH && graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM {
+    if limit <= BEAM_SEARCH && graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some() {
         score_by_graph(view, narrowing, tables, wanted, space, scores);
     } else {
         score_by_scan(view, narrowing, tables, wanted, space, scores);
@@ -215,15 +218,20 @@ pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &
 /// the words scored.
 pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
     let entry_of = |node: &[u8]| view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>());
-    let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
     let graph = SpaceGraph::new(view, space);
-    super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
-        let Some(entry) = entry_of(node) else { return false };
-        match similarity(view, narrowing, tables, wanted, space, &entry) {
-            Some(similarity) => near.insert(entry.of.row, similarity).is_none(),
-            None => false,
-        }
+    // The admission only says yes or no; the scores are taken from the nodes the beam gives, so a
+    // node the beam let go of scores nothing.
+    let given = super::vector_graph::search(&graph, wanted, BEAM_SEARCH, &mut |node| {
+        entry_of(node).is_some_and(|entry| similarity(view, narrowing, tables, wanted, space, &entry).is_some())
     });
+    let mut near: BTreeMap<RowKey, f64> = BTreeMap::new();
+    for (node, _) in given {
+        if let Some(entry) = entry_of(&node)
+            && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
+        {
+            near.insert(entry.of.row, similarity);
+        }
+    }
     for row in scores.keys() {
         if !near.contains_key(row)
             && let Some(entry) = entry_of(&encode_row_key(row))

@@ -14,6 +14,8 @@ use core_store::{Snapshot, Store, WriteHandle};
 mod kernel;
 /// The two paths of the vector leg of the one search, compared over random small spaces.
 mod vector_served;
+mod vector_lazy;
+mod graph_recall;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
@@ -169,7 +171,19 @@ fn me_8_after_removal_no_index_row_names_the_row_and_the_counts_are_as_before() 
     apply(&mut w, upkeep.finish()).unwrap();
 
     let view = store.snapshot();
-    assert_eq!(index_rows(&view), before, "every index row, counts included, is as before r3 and r4");
+    // The lists of the vector graph are mended lazily (the notes, cw4-1): a node's list may still
+    // name r3 or r4 until a fill rewrites it. Every other index row is as before, and so is the
+    // set of nodes.
+    let (now, then) = (index_rows(&view), before);
+    let lists_left_out = |rows: &BTreeMap<RowKey, Vec<u8>>| rows.iter().filter(|(k, _)| k.table != TABLE_VECTOR_NODE).map(|(k, b)| (k.clone(), b.clone())).collect::<Vec<_>>();
+    let nodes = |rows: &BTreeMap<RowKey, Vec<u8>>| rows.keys().filter(|k| k.table == TABLE_VECTOR_NODE).cloned().collect::<Vec<_>>();
+    assert_eq!(lists_left_out(&now), lists_left_out(&then), "every index row, counts included, is as before r3 and r4");
+    assert_eq!(nodes(&now), nodes(&then), "the nodes are the nodes before r3 and r4");
+    let removed = [encode_row_key(&r3), encode_row_key(&r4)];
+    for (_, node) in view.scan(&TABLE_VECTOR_NODE, &[]) {
+        let list = node.body::<NodeEntry>().expect("a node reads").neighbours;
+        assert!(list.iter().all(|n| removed.contains(n) || nodes(&now).contains(&node_key(&unnamed_space(), n))), "a list names a node or a removed row");
+    }
     assert!(count_of(&view, &NOTE, room("b"), 1).is_none(), "the partition r4 alone made is gone");
     for table in INDEX_TABLES {
         for (k, row) in view.scan(table, &[]) {

@@ -26,7 +26,8 @@ proptest! {
     /// The ruling "retrieval has one executor", for a query with a vector: over a random small
     /// space, with rows the reader may not see and rows removed after they were linked, the graph
     /// gives the rows the scan gives, in the same order, with the same scores; and the graph holds
-    /// one node for each vector and none for a removed row (ME25, ME26).
+    /// one node for each vector and none for a removed row (ME25, ME26); a list names a node or a
+    /// removed row (the lazy mend, cw4-1).
     #[test]
     fn the_graph_of_a_space_and_the_scan_of_its_vectors_give_the_same_rows_in_the_same_order(
         vectors in prop::collection::vec(prop::collection::vec(-8i8..8, 3), 2..36),
@@ -58,7 +59,10 @@ proptest! {
         prop_assert_eq!(&nodes, &of_vectors);
         for (_, node) in view.scan(&TABLE_VECTOR_NODE, &[]) {
             let list = node.body::<NodeEntry>().expect("a node reads").neighbours;
-            prop_assert!(list.iter().all(|n| nodes.contains(&node_key(&unnamed_space(), n).key)), "no list names a row that has no node");
+            prop_assert!(
+                list.iter().all(|n| nodes.contains(&node_key(&unnamed_space(), n).key) || (0..vectors.len()).any(|i| removed[i] == 0 && encode_row_key(&row(i)) == *n)),
+                "a list names a node or a removed row"
+            );
         }
     }
 }
@@ -84,7 +88,7 @@ fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
     let view = store.snapshot();
     assert!(view.get(&node).is_none() && store.markers(&WORK_VECTOR).len() == 1, "the held vector's node is out and the work is owed");
     let other: NodeEntry = view.get(&node_key(&unnamed_space(), &encode_row_key(&rows[0]))).expect("the other node").body().expect("a node reads");
-    assert!(other.neighbours.is_empty(), "no list names the node that went");
+    assert!(other.neighbours.iter().all(|n| *n == encoded), "the other list names at most the node that went (mended lazily, cw4-1)");
     drain_vectors(&store, &mut w, &Silent);
     let view = store.snapshot();
     assert!(view.get(&node).is_some(), "the node is linked again, with no embedder asked");
@@ -95,11 +99,11 @@ fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
     assert_eq!(first.neighbours, [encoded], "and its neighbour links back");
 }
 
-/// What the graph costs two changes built on one moment: of two removals of rows whose nodes are
-/// linked, the first applies and the second is refused as stale, since it would write lists that
-/// still name the first's node; built again it applies, and no list names a removed row.
+/// Two changes built on one moment that touch different rows do not refuse each other (cw4-1):
+/// of two removals of rows whose nodes are linked, both apply, one node is left, and neither path
+/// of the vector leg answers a removed row.
 #[test]
-fn of_two_removals_built_on_one_moment_the_second_is_refused_as_stale_and_no_list_names_a_removed_row() {
+fn of_two_removals_built_on_one_moment_both_apply_and_no_search_answers_a_removed_row() {
     let (store, mut w) = Store::open_in_memory();
     let rows = [key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3")];
     for (row, text) in rows.iter().zip(["1 0 0", "0 1 0", "0 0 1"]) {
@@ -109,9 +113,15 @@ fn of_two_removals_built_on_one_moment_the_second_is_refused_as_stale_and_no_lis
     let moment = store.snapshot();
     let (first, second) = (remove_entries(&moment, &rows[0]), remove_entries(&moment, &rows[1]));
     apply(&mut w, first).expect("the first removal applies");
-    assert_eq!(apply(&mut w, second).unwrap_err().word, store_words::STALE);
-    remove(&store, &mut w, &rows[1]);
-    let nodes = store.snapshot().scan(&TABLE_VECTOR_NODE, &[]);
+    apply(&mut w, second).expect("the second removal, built on the same moment, applies");
+    let view = store.snapshot();
+    let nodes = view.scan(&TABLE_VECTOR_NODE, &[]);
     assert_eq!(nodes.len(), 1, "one node is left, of the row that stayed");
-    assert!(nodes[0].1.body::<NodeEntry>().expect("a node reads").neighbours.is_empty());
+    for query in [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]] {
+        let (mut by_scan, mut by_graph) = (BTreeMap::new(), BTreeMap::new());
+        score_by_scan(&view, Narrowing::Scope(&sees_all()), &BTreeSet::new(), &query, unnamed_space(), &mut by_scan);
+        score_by_graph(&view, Narrowing::Scope(&sees_all()), &BTreeSet::new(), &query, unnamed_space(), &mut by_graph);
+        assert!(by_graph.keys().chain(by_scan.keys()).all(|k| *k == rows[2]), "no path answers a removed row");
+        assert_eq!(ranked(by_graph), ranked(by_scan));
+    }
 }
