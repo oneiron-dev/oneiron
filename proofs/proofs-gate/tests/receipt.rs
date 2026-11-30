@@ -13,6 +13,7 @@ fn receipts_of_the_write_after(scene: &Scene) -> (Receipt, Receipt) {
     (receipt(&scene.write_after.plain), receipt(&scene.write_after.woven))
 }
 
+// CHOICE[T21]: the card's decision (b) is the test: a receipt's id is made from no commit number, and a reader reads the lines it may read.
 /// The lines of the receipt of one write, with hidden writes woven in before it: who, where, when, on what basis
 /// and what changed are the same; only the id may differ while it is made from the commit number.
 #[test]

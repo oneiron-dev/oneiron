@@ -133,6 +133,7 @@ impl Asked {
     }
 }
 
+// TRIAL[seam-h4-door]: the Gate has no public door to the view a reader's read is handed (its read state and the narrowed view are made inside `call`), so this view is rebuilt from the reader's own calls and its `seq` is the host's `Gate::seq`.
 /// One twin as one reader reads it. As a `View`, every `get` and `scan` is a call of the core's own read verbs
 /// through the Gate, proved by the reader's key: what a body of the reader's would be shown, seen from outside.
 pub struct ReadersDoor {
@@ -186,6 +187,7 @@ pub struct GateTwins {
 
 impl GateTwins {
     /// The twins of `base` for the reader who signs with `reader` and reads at `place`.
+    // CHOICE[twins-by-copy]: the twins are copies of one vault's folders, not vaults opened apart: a vault's keys, its storage id and its first person's id are drawn at open, so two vaults opened apart never answer with the same bytes.
     pub fn of(mut base: Vault, devices: Keystore, reader: KeyHandle, place: Place) -> GateTwins {
         let devices = Rc::new(devices);
         let (control, woven) = (base.copy(), base.copy());

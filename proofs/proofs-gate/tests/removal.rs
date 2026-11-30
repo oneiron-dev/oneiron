@@ -47,6 +47,7 @@ fn the_reader_sees_the_same(twins: &GateTwins, garden: Place, key: &RowKey) {
     }
 }
 
+// CHOICE[T8]: the card's decision (c) is the test: the reader is told a removal and no reason, whatever took the row out of sight.
 /// What the Gate builds today: the two ways a verb takes a row out of every read are a delete and an archive.
 #[test]
 fn t8_a_delete_and_an_archive_give_the_reader_the_same_bytes() {
