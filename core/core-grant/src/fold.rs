@@ -271,10 +271,28 @@ pub(crate) struct Entry {
     /// The maxima the Grant carried before its first lowering; read only while `lowered_by` holds one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) maxima_given: BTreeMap<Id, u64>,
+    /// The lowerings and the given maxima of the Grant before each widening, in the order of
+    /// `widenings`: an act that had not seen a widening is judged under the Grant before it, and a
+    /// lowering of that Grant still reaches only the acts it had not seen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) lowered_before: Vec<(Lowerings, BTreeMap<Id, u64>)>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
     pub(crate) widenings: Vec<(ActId, Grant)>,
+}
+
+/// Each lowering's act and the maximum it set on each line, in the order of the acts' ids.
+pub(crate) type Lowerings = Vec<(Option<ActId>, BTreeMap<Id, u64>)>;
+
+/// The maxima a Grant was `given`, and on each line the least that a lowering for which `applies`
+/// says yes set. The minimum does not depend on the order the lowerings were folded in.
+pub(crate) fn maxima_of(given: &BTreeMap<Id, u64>, lowered: &Lowerings, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
+    let mut out = given.clone();
+    for (_, set) in lowered.iter().filter(|(by, _)| applies(by)) {
+        merge_min(&mut out, set.clone());
+    }
+    out
 }
 
 /// True when `x` is one of `parents` or among their ancestors.
@@ -284,17 +302,12 @@ pub(crate) fn saw(parents: &[ActId], ancestry: &Ancestry, x: &ActId) -> bool {
 
 impl Entry {
     /// The Grant's maxima on lines with only the lowerings for which `applies` says yes (by the
-    /// lowering's act): what the Grant was given, and on each line the least that an applying
-    /// lowering set. The minimum does not depend on the order the lowerings were folded in.
+    /// lowering's act).
     pub(crate) fn maxima_with(&self, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
         if self.lowered_by.is_empty() {
             return self.grant.line_maxima.clone();
         }
-        let mut out = self.maxima_given.clone();
-        for (_, set) in self.lowered_by.iter().filter(|(by, _)| applies(by)) {
-            merge_min(&mut out, set.clone());
-        }
-        out
+        maxima_of(&self.maxima_given, &self.lowered_by, applies)
     }
 
     /// Machine's rule (`MachinePart::stood_at`), for a Grant: standing, no end of it held here,
@@ -403,6 +416,7 @@ impl GrantPart {
             narrowed_by: Vec::new(),
             lowered_by: Vec::new(),
             maxima_given: BTreeMap::new(),
+            lowered_before: Vec::new(),
             widenings: Vec::new(),
         };
         self.grants.insert(entry.grant.id, entry);
@@ -765,7 +779,7 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
     }
 }
 
-fn merge_min(into: &mut BTreeMap<Id, u64>, from: BTreeMap<Id, u64>) {
+pub(crate) fn merge_min(into: &mut BTreeMap<Id, u64>, from: BTreeMap<Id, u64>) {
     for (line, most) in from {
         into.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
     }
@@ -914,7 +928,9 @@ fn give(
             let state = GRANT_LIFE.go(e.state, GrantMove::Widen, GrantState::Standing)?;
             let mut entry = e.clone();
             if let Some(act) = d.act_id {
+                entry.lowered_before.resize(entry.widenings.len(), Default::default());
                 entry.widenings.push((act, entry.grant.clone()));
+                entry.lowered_before.push((std::mem::take(&mut entry.lowered_by), std::mem::take(&mut entry.maxima_given)));
             }
             entry.grant = fresh(old);
             entry.narrowed_by.clear();
