@@ -291,11 +291,22 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
         origin => match admit(gate, req, origin, times) {
-            Ok(flight) => go_on(gate, flight, times, &mut asked),
+            Ok(flight) => through_the_door(gate, flight, times, &mut asked),
             Err(answer) => answer,
         },
     };
     (answer, asked)
+}
+
+/// A proved act that is no repeat passes the door of a secret's value (card T27) before it is
+/// judged: from here on its input names a deposit and holds no byte of the value.
+fn through_the_door(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
+    if let VerbBody::Core(_) = &f.row.body
+        && let Err(r) = hands::deposit_at_the_door(gate, &f.row.entry.decl.name, &mut f.input)
+    {
+        return refuse(gate, &f, None, r, Stage::Judging, times);
+    }
+    go_on(gate, f, times, asked)
 }
 
 /// [`run`] for an act the tick starts from a marker (an outcome told to its pack, card T12): the commit
@@ -305,7 +316,7 @@ pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear:
     match admit(gate, req, origin, times) {
         Ok(mut flight) => {
             flight.clear = clear;
-            go_on(gate, flight, times, &mut Vec::new())
+            through_the_door(gate, flight, times, &mut Vec::new())
         }
         Err(answer) => answer,
     }
@@ -613,7 +624,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
-            let answer = body(&cx, &view, &f.input, &facts)?;
+            // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
+            // T10): a holder's key counts only when the caller proved a key. The declared body is the
+            // same call with the weakest strength.
+            let answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
+                crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+            } else {
+                body(&cx, &view, &f.input, &facts)?
+            };
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
         }
