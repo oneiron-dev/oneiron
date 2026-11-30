@@ -24,7 +24,7 @@ pub use core_decls as decls;
 pub use core_rows as rows;
 
 pub use body::{
-    ActContext, ActInput, Amount, Answer, AnswerSource, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
+    ActContext, ActInput, Amount, Answer, AnswerSource, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
     HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutsideAnswer, Recipient,
     RecipientRole, SettingsInForce, check_outcomes, read_input,
 };

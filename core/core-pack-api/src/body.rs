@@ -61,6 +61,28 @@ pub struct Answer {
     /// act is then not done and not refused: the Gate applies nothing of this answer, keeps the act waiting on
     /// that inner act, and calls the body again when it is decided.
     pub waits_on: Option<HeldAct>,
+    /// What the try this act is a step of was asked to read, one entry per source; empty (the
+    /// default): the try reads no named source, and the core writes no read coverage for it. The
+    /// pack tells what was ASKED; what was READ the core's view witnesses, and no body can say it.
+    pub asked: Vec<AskedToRead>,
+}
+
+/// One source a try was asked to read, as its pack tells it with a body's answer (Run's read
+/// coverage, kind `run.read_coverage`): the row, the version of it the plan was made for, and the
+/// parts of it, ranges `(from, up to)` in bytes of the row. No parts: the whole row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedToRead {
+    pub source: RowKey,
+    pub version: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<(u64, u64)>>,
+}
+
+impl AskedToRead {
+    /// The whole row at this version.
+    pub fn whole(source: RowKey, version: Id) -> AskedToRead {
+        AskedToRead { source, version, parts: None }
+    }
 }
 
 impl Answer {

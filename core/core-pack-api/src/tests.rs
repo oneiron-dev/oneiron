@@ -436,3 +436,20 @@ fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
     assert_ne!(decl.content_hash(), golden_declaration().content_hash(), "asking for one more switch is another declaration: the owner is asked again");
     assert!(decl.names_used().contains(&NameUsed { table: NameTable::SettingKey, name: n("gate.allow_code_outside_the_sandbox"), by: n("mail") }));
 }
+
+/// The seam of read coverage: a body's answer says what its try was asked to read, and by default
+/// it says nothing. An entry for a whole row is stored without `parts`, and bytes written without
+/// that field read as the whole row.
+#[test]
+fn a_bodys_answer_names_nothing_asked_by_default_and_a_whole_source_is_stored_without_its_parts() {
+    assert!(Answer::default().asked.is_empty(), "nothing asked unless the body says so");
+    let source = RowKey::new(n("notes.note"), b"a note".to_vec());
+    let whole = AskedToRead::whole(source.clone(), id("version"));
+    let part = AskedToRead { parts: Some(vec![(0, 10), (20, 30)]), ..whole.clone() };
+    let (stored_whole, stored_part) = (core_rows::form::encode(&whole).unwrap(), core_rows::form::encode(&part).unwrap());
+    assert!(stored_whole.len() < stored_part.len(), "no parts: the field is not written");
+    assert_eq!(core_rows::form::decode::<AskedToRead>(&stored_whole).unwrap(), whole);
+    assert_eq!(core_rows::form::decode::<AskedToRead>(&stored_part).unwrap(), part);
+    let answer = Answer { asked: vec![whole.clone()], ..Answer::default() };
+    assert_eq!(answer.asked, [whole]);
+}
