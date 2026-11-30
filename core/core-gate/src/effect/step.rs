@@ -197,6 +197,17 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
     Ok(())
 }
 
+/// The Gate's verdict for Run's claim of a send's try: none of the Grants the act ran under is held
+/// as ended by this machine's fold (the commit door's rule for GA-2; a Grant the fold does not
+/// know is the judgement's to have found).
+fn grants_stand(gate: &Gate, under: &[Id]) -> bool {
+    let part = &gate.folded.grant;
+    under.iter().map(|id| core_grant::GrantId(*id)).all(|grant| {
+        let state = part.grant(&grant).map(|(_, s)| s).or_else(|| part.own_data_grant(&grant).map(|(_, s)| s));
+        state != Some(core_grant::GrantState::Ended)
+    })
+}
+
 /// The act's power ended before its send started: the open try is closed as Run says (a ready
 /// try cancelled, a claimed one revoked at its start) and the intent is refused before the send.
 fn power_ended(gate: &mut Gate, key: IntentKey, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<(), Refusal> {
@@ -294,7 +305,12 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
                 return Ok(Next::Stop);
             }
             let hold = row.hold.and_then(|h| core_line::read_hold(&view, &h));
-            let batch = core_run::claim(&view, &here, open, sender(gate), crate::tick::lease_ms(gate)?, hold.as_ref())?;
+            // Run's claim under the Gate's verdict "the Grant stands" (RN-10: looked up live). A
+            // claim Run refuses for a Grant that is gone leaves the try ready and ends the intent
+            // as a power that ended does (`power_ended`), before anything is sent.
+            let stands = grants_stand(gate, &row.under);
+            let batch = core_run::claim_under_grant(&view, &here, open, sender(gate), crate::tick::lease_ms(gate)?, stands, hold.as_ref())
+                .map_err(|r| if r.word == core_run::words::GRANT_GONE { Refusal::new(crate::words::POWER_ENDED, r.why) } else { r })?;
             report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
             Ok(Next::Again)
         }
