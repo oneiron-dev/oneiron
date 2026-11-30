@@ -1,8 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (core wave, first run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.42 s**; `cargo test -p core-secret` **1.05 s**; lines of Rust **5,460**
-(the test files 1,178 of them). Before this run: 4,568 lines (the test files 915).
+`cargo check -p core-secret` after a warm one-line edit **0.38 s**; `cargo test -p core-secret` **0.93 s**; lines of Rust **5,539**
+(the test files 1,220 of them). Before this run: 4,568 lines (the test files 915).
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
 The second pass (wave w6, same day) is the last part of this file, "Second pass".
@@ -395,6 +395,10 @@ bytes, this section holds.
   `put_deposited` and `rotate_deposited` (pure: they read the keystore and give rows), `sweep_deposits` (one read by key per
   pending deposit; kept, waiting or dropped). A put's id is made from its deposit's handle. When the act must travel,
   `seal_value_for_custody` seals the value for the custody machine and `deposit_travelled` opens and deposits it there.
+- *Card T27, a move that destroys.* Beside the erase (`prepare_erase`, `finish_erase`): `retire_after`, the second phase of a
+  take-back and of a rotation, retires the keys the committed record no longer needs (every version's when it reads taken
+  back, every version's but the newest when it reads kept), only against the witnessed commit; `resume_retires` finishes it
+  at `open`. A custody record of an older image then opens nothing of a taken-back value and no old version of a rotated one.
 - *Card T27, the proof.* `Keystore::verify_commit` takes the witness's word alone; what a `CommitProof` says by itself
   counts for nothing in `finish_erase`, `hand_over_to`, `hand_reveal_to`, `export_values`, `write_custody_section`.
 - *Card T27, the Owner's archive.* `write_custody_section` (each kept value with its handle, bindings and placement, to the
@@ -415,22 +419,24 @@ b05-8 | SILENT | light | A signature is the leaf's record: 159 bytes stored, whe
 b05-9 | CONTRACT-GAP | heavy | The guard before a secret leaving is not a declared risky Setting yet: `secret.reveal_without_basis`, `secret.lend_without_basis`, `secret.no_recipient` and `secret.no_sandbox` name no Setting that would let the move through. It needs the key's name and the Gate handing its value in.
 b05-10 | TABLE-GAP | light | The Owner's archive is the move `Archive` of the kept value's life (kept to kept), as card T27 adds the row; each carried value is still counted in `reveals` and receipted as a reveal to the Owner.
 b05-11 | TYPE-GAP | light | No format for a passkey's P-256 key or signature: `SIGNATURE_FORMAT` 1 is the leaf's Ed25519 record, and the leaf has no P-256 suite.
+b05-13 | TABLE-GAP | heavy | What a take-back and a rotation destroy is read from card T27's list of destroying moves ("the old key of a rotation, a take-back"): the wrapping keys go after the commit, the sealed bytes stay in the record until an erase, the index of known values stays (CHOICE[T27] in `custody/erase_after_commit.rs`). The old engine's revoke erased the value at rest for most causes; step 3's rows "take back" and "rotate" do not say. Nothing calls `retire_after` yet, so no key goes until the Gate owes the step.
+b05-14 | SILENT | medium | Once `retire_after` runs after a rotation, a lend made on the old version whose bytes were not yet handed over opens nothing and must be renewed; an old version cannot be brought back (no door opened one before either).
 b05-12 | ORDER | light | Three places still read a form with `postcard::from_bytes` (`acts.rs` payloads, the sealed bundle of an export and its carried custody); left as found.
 
 **Marks.** Resolved: `secret-4` (the order is the design's now), `secret-5` (the witness alone proves; the boundary check holds
 that only the Store implements `CommitProof`), `secret-17` (the sweep). Reworded: `secret-10` (Secret can seal for a
 machine; a world's wrap is not made here yet), `secret-3` (`try_generate` reports the save). New: `join-b05-1`,
-`join-b05-2`, `join-b05-3`, each one line that says when it goes.
+`join-b05-2`, `join-b05-3`, each one line that says when it goes. New choices marked: `CHOICE[leaf-header]`, `CHOICE[T27]`.
 
 **Where a stopwatch or a counter of the engine will hang** (none is built): `envelope::seal_parts` and `open_parts` (every
 seal and open: seconds, bytes); `Keystore::save` (the whole keystore file is written on every change: seconds, bytes);
 `Keystore::mask_known_values` (keyed hashes per text); `verify` and `sign_with` (signatures); `scan::find` and `lift`;
-`custody::sweep_deposits` and `resume_erases` (pending and owed work at `open`).
+`custody::sweep_deposits` and `resume_retires` (pending and owed work at `open`).
 
 **Not brought.** Nothing of the old sign-in button for a vendor's chat product and no table of a provider's terms: Oneiron
 polices no person for a third party's terms, so neither decides where a login may live.
 
 **Left for the next run, by weight.** The broker's port (requests, renewal of a login under the same handle); the scan's
 `detect` with the two rule tables copied; a world's key wrapped for a machine (`seal_for_machine` is its seal; the old
-binding, pad and commitment are not ported); the terminal pass of a take-back over every lend; `leaf-keystore` under the
-machine key; the risky Setting (b05-9).
+binding, pad and commitment are not ported); the old revoke's cases walked against `retire_after`; `leaf-keystore` under
+the machine key; the risky Setting (b05-9).
