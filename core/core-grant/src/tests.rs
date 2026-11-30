@@ -146,7 +146,7 @@ fn act_kinds_words_and_kinds_are_declared_once_under_grant() {
         b.declare(&owner, n.clone(), ()).expect("declared once");
     }
     let tables: BTreeSet<Name> = kinds().into_iter().map(|k| k.table).collect();
-    assert_eq!(tables.len(), 3);
+    assert_eq!(tables.len(), 4, "grant, pass, guest, and the spent nonces of the replay window");
     assert!(kinds().iter().all(|k| k.over_live == core_rows::store::OverLive::Live));
 }
 

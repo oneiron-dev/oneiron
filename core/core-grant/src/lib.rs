@@ -31,6 +31,7 @@ pub mod ends;
 pub mod fold;
 pub mod judge;
 mod known;
+pub mod replay;
 pub mod rule;
 pub mod pass;
 pub mod role_table;
@@ -124,6 +125,8 @@ pub mod words {
     pub const LINE_NOT_THE_GIVERS: Name = Name::new("grant.line_not_the_givers");
     /// Deferred work is rebound only by its own holder (GR16).
     pub const NOT_THE_WORKS_HOLDER: Name = Name::new("grant.not_the_works_holder");
+    /// The nonce of a presented proof was spent before: the request is a replay (GR11).
+    pub const NONCE_SPENT: Name = Name::new("grant.nonce_spent");
 
     pub const ALL: &[Name] = &[
         MISSING_POWER, NOT_STANDING, ROLE_TABLE_MISSING, ROLE_TABLE_UNREADABLE, UNKNOWN_ROLE, GIVER_LACKS_POWER,
@@ -133,7 +136,7 @@ pub mod words {
         NO_CHAIN_TO_OWNER, UNKNOWN_PASS, PASS_EXISTS, PASS_NOT_LIVE, PASS_BOUND, PASS_BOUND_ELSEWHERE,
         PASS_WRONG_MACHINE, PASS_MOVES_BY_ROWS, UNKNOWN_PACT, PACT_NOT_STANDING, GUEST_NEVER_WIDENS, ROW_UNREADABLE,
         OWNER_KEY_REQUIRED, HOST_STANDS_FOR_NOBODY, MACHINE_NOT_NAMED, PASS_OF_ANOTHER_ASK, LINE_NOT_THE_GIVERS,
-        NOT_THE_WORKS_HOLDER,
+        NOT_THE_WORKS_HOLDER, NONCE_SPENT,
     ];
 }
 
@@ -215,6 +218,7 @@ pub fn kinds() -> Vec<KindDecl> {
         // TRIAL[grant-14]: one travel class per kind; `grant.grant` is a view in a rooted vault and the state with no root, so an image restored into an empty place drops a vault-with-no-root's Grants.
         live(KindDecl::new(rows::KIND_GRANT, rows::TABLE_GRANT, Shape::Table).stays_on_one_machine(GRANT_ROWS_STAY)),
         live(KindDecl::new(rows::KIND_PASS, rows::TABLE_PASS, Shape::Table)),
+        live(KindDecl::new(replay::KIND_NONCE, replay::TABLE_NONCE, Shape::Table).stays_on_one_machine(replay::NONCE_ROWS_STAY)),
         live(KindDecl::new(rows::KIND_GUEST, rows::TABLE_GUEST, Shape::Table)),
     ]
 }

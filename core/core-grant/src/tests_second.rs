@@ -349,7 +349,9 @@ fn the_rows_of_grant_grant_stay_on_one_machine_and_passes_travel() {
     let k = kinds();
     let grant = k.iter().find(|d| d.table == rows::TABLE_GRANT).expect("grant.grant");
     assert_eq!(grant.travel, core_rows::store::Travel::StaysOnOneMachine { reason: GRANT_ROWS_STAY.to_string() });
-    assert!(k.iter().filter(|d| d.table != rows::TABLE_GRANT).all(|d| d.travels()));
+    let nonce = k.iter().find(|d| d.table == crate::replay::TABLE_NONCE).expect("grant.nonce");
+    assert_eq!(nonce.travel, core_rows::store::Travel::StaysOnOneMachine { reason: crate::replay::NONCE_ROWS_STAY.to_string() }, "a nonce is spent on the admitting machine");
+    assert!(k.iter().filter(|d| d.table != rows::TABLE_GRANT && d.table != crate::replay::TABLE_NONCE).all(|d| d.travels()));
     assert!(k.iter().all(|d| d.over_live == core_rows::store::OverLive::Live), "a restore never rolls back live authority");
 }
 
@@ -590,3 +592,7 @@ mod tests_rule;
 #[cfg(test)]
 #[path = "tests_work.rs"]
 mod tests_work;
+
+#[cfg(test)]
+#[path = "tests_replay.rs"]
+mod tests_replay;
