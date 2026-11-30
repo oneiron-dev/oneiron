@@ -15,8 +15,9 @@
 //! - the moves, each answering with a `Batch`: [`open_line`], [`hold`], [`settle`],
 //!   [`settle_late`], [`give_back`], [`write_off`], [`record_charge`], [`move_issuer`]; and
 //!   [`on_unknown_outcome`], which writes nothing;
-//! - the cap as a Setting ([`cap_key`], [`cap_in_force`]), the Grant's maximum as a value
-//!   ([`GrantMaximum`]), and [`needs_hold`];
+//! - the cap as a Setting that nobody has switched on by default ([`cap_key`], [`cap_in_force`]),
+//!   the Grant's maximum as a value ([`GrantMaximum`]), and [`needs_hold`];
+//! - the caller and the payer judged as values ([`Caller`], [`judge_payer`], [`hold_as`]);
 //! - the issuer check from values handed in ([`issuer_is`], [`check_issuer`]) and the request
 //!   to the issuer as data ([`IssuerRequest`]).
 //!
@@ -34,13 +35,14 @@ use serde::{Deserialize, Serialize};
 mod hold;
 mod issuer;
 mod line;
+mod payer;
 mod rows;
 #[cfg(test)]
 mod tests;
 
 pub use hold::{
-    HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, hold, on_unknown_outcome, record_charge, settle,
-    settle_late, write_off,
+    HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, hold, hold_as, on_unknown_outcome, record_charge,
+    settle, settle_late, write_off,
 };
 pub use issuer::{
     HandOnBasis, ISSUER_LIFE, IssuerIs, IssuerMove, IssuerRequest, IssuerStage, LineSpec, ThisMachine, check_issuer,
@@ -49,6 +51,7 @@ pub use issuer::{
 pub use line::{
     Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_entry, cap_in_force, cap_key, needs_hold,
 };
+pub use payer::{Caller, PayerVerdict, judge_payer};
 pub use rows::{
     CountRow, HeldFor, HoldRow, KIND_COUNT, KIND_HOLD, KIND_LINE, KIND_WORK, LineCount, LineRow, NotHappened,
     TABLE_COUNT, TABLE_HOLD, TABLE_LINE, TABLE_WORK, Unit, UnitClass, WorkRow, count_key, hold_key, line_key,
@@ -127,8 +130,8 @@ pub mod words {
     pub const ZERO_AMOUNT: Name = Name::new("line.zero_amount");
     /// Held plus spent plus the amount would pass the cap (LN-2).
     pub const OVER_CAP: Name = Name::new("line.over_cap");
-    /// A capped line was asked to hold with no cap read.
-    pub const CAP_MISSING: Name = Name::new("line.cap_missing");
+    /// The line is another payer's and no Grant of the caller names it: that payer is asked.
+    pub const PAYER_MUST_BE_ASKED: Name = Name::new("line.payer_must_be_asked");
     /// The amount passes the maximum the caller's Grant carries on the line.
     pub const OVER_GRANT_MAXIMUM: Name = Name::new("line.over_grant_maximum");
     /// The act or try already has another hold (LN-6).
@@ -166,7 +169,7 @@ pub fn words() -> Vec<Name> {
         UNIT_MISMATCH,
         ZERO_AMOUNT,
         OVER_CAP,
-        CAP_MISSING,
+        PAYER_MUST_BE_ASKED,
         OVER_GRANT_MAXIMUM,
         ACT_HAS_A_HOLD,
         WORK_HAS_A_HELD_HOLD,

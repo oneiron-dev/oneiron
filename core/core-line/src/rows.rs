@@ -29,7 +29,7 @@ pub const KIND_WORK: Name = Name::new("line.work");
 pub enum UnitClass {
     /// Money, in the minor unit of the currency the unit names (cents of `usd`).
     Cash,
-    /// Credit bought before, spent by use (an API account's credit). "Credit freely": no cap.
+    /// Credit bought before, spent by use (an API account's credit).
     Credit,
     /// Seconds of compute on a machine that bills them.
     ComputeSeconds,
@@ -46,12 +46,6 @@ pub struct Unit {
 impl Unit {
     pub fn new(class: UnitClass, name: Name) -> Unit {
         Unit { class, name }
-    }
-    /// A line of this unit has a cap, and a missing cap is zero. Credit spends freely
-    /// (DESIGN.md part 5: "a cash line starts at zero until he raises it; credit spends freely").
-    // TRIAL[line-9]: seconds of compute do not say who pays them; built capped like cash.
-    pub fn is_capped(&self) -> bool {
-        self.class != UnitClass::Credit
     }
 }
 
