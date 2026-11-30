@@ -29,6 +29,7 @@
 
 pub mod build;
 pub mod catalogue;
+pub mod outside;
 pub mod validate;
 
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub use declaration::{
     PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
+pub use outside::IntentOutcome;
 pub use validate::{is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
