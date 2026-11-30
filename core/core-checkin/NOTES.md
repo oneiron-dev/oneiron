@@ -1,6 +1,6 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
-check_s: 0.58 | test_s: 1.05 | rust_lines: 4,575 (3,007 without tests; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine.
+check_s: 0.40 | test_s: 1.93 | rust_lines: 5,236 (3,279 without the test files; 4,575 and 3,007 after the core wave's first run; 4,217 and 2,847 before the core wave). Seconds from `tools/crate_seconds.sh` on a shared builder machine, 4 jobs, not the measuring machine (the tests measured 1.07 s in an earlier run of the same hour); the workspace's check after a one-line edit here: 1.44 s.
 
 ## Core wave, first run (1 Dec 2026): what changed
 
@@ -15,7 +15,24 @@ check_s: 0.58 | test_s: 1.05 | rust_lines: 4,575 (3,007 without tests; 4,217 and
 - ck19-ck24 | CONTRACT-GAP | medium | `receipt_of(&ask) -> AskReceipt`: what a receipt about an ask records (rungs, skipped rungs, the climb, reply, proof, how, the answerer's rung, the floor's version, times), with no person's id; an ask closed with no answer has no reply. Writing the receipt is the Gate's.
 - room-add | CROSS-NOTION | light | Brief 18's "an agent's room add": rooms are a pack's notion; Check-in's part is the `member_add` class and the ask. The closed room's owners' rung and "from now on" are the rooms pack's.
 - mode-copy | DOCS-DIFFER | light | Brief 18's COPY of the old `check_in/mode.rs` is a PORT: the meet is `core_scope::stricter` (one place), and the old wire tokens belonged to the old fan-out.
-- ck23 | CONTRACT-GAP | medium | `erase_person(view, person)` gives the batch that puts one id for every erased person (`erased()`) where the person stood in an ask, keeping decisions, times and the rungs' facts. Not covered yet: the travelling answer rows (`checkin.answer_given`) and the mode rows that name the person; the erase verb that joins this batch is the Gate's (Memory's erase).
+- ck23 | CONTRACT-GAP | medium | `erase_person(view, person)` gives the batch an erase joins, keeping decisions, times and the rungs' facts (the second run's point "scrub" says what stands where the person stood and which other rows go); the erase verb that joins this batch is the Gate's (Memory's erase).
+
+
+## Core wave, second run (1 Dec 2026): what changed
+
+- payer-rung | CONTRACT-GAP | heavy | The payer's own answer is a rung of its own, the first (`RungKind::Payer`: the payer alone, no wait that runs out, never left out because the payer lacks the act's power). On it only the payer is on a reached rung, so no Grantor answers first; the live "could do it itself" check is not asked of the payer; the answer is for the exact effect (CK-4); a yes climbs to the rest of the ladder and lands once (after it the payer is on no reached rung for the act); a no ends the ask; "stop asking" is refused (`checkin.payer_permits_on_the_line`: a payer's standing yes is Line's permission).
+- payer-alone | CONTRACT-GAP | medium | `ask_the_payer(payer, class)` gives the plan for an act that would go by itself while Line says "ask the payer" (`AskTo::Payer`, one rung): the payer's yes settles it. On a ladder ask the payer's yes also settles when the payer stands on a later rung and could do the act itself (one answer of one person for one exact effect); a quorum and a delay window still want the ladder's own answer.
+- payer-never | SILENT | light | A payer who is in the asker's lineage stays on the payer's rung and is refused at the answer (CK-2, `checkin.own_ask`): the ask waits for the asker's cutoff or a withdrawal, and nobody answers for the payer.
+- row-change | CONTRACT-GAP | medium | `row_change_reaches(change, before)` takes the row as it stood: only an Owner's row of a guarded effect made looser than it stood (no row: the floor, always ask) reaches `security_control_off`; "never ask" to "ask when unsure" reaches nothing.
+- scrub | CONTRACT-GAP | medium | `erase_person(view, person)` is Check-in's ONE batch for an erase. In each ask the person's id takes the ask's next free `erased_stand_in(ask, n)`, made from the ask and a count and never from the person: two erased voters stay two votes, and no two asks are linked. An answer the person passed on and that was not judged yet is deleted, and so is a mode row written for that person alone; a row the person wrote about others stays under a stand-in author (scrub-author).
+- scrub-author | CONTRACT-GAP | medium | checkin-30: no page says what becomes of a mode row whose author is erased (an Owner's loosening, a policy holder's row, a parent's narrowing, a "stop asking"). Built in `mode.rs` `erase_person_from_rows`: the decision stays, written again under a stand-in author made from what the row is about and a count (never from the person; two rows of one erased person are not linked), and the row under the person's id is deleted. An erased Owner's loosening so stays in force until an Owner clears it; the other reading ends it with its author.
+- opened | CONTRACT-GAP | light | `AskRow::opened() -> Opened` (`Waits`, `Held`, `LetGo`, `GoesAhead`) says what `open` did at once, for the caller that keeps the held act: `LetGo` is an ask already closed in the same batch, not one held until the tick.
+- room-add | CROSS-NOTION | medium | The old `check_in/room_add.rs` (522 lines) is ported as `room_add.rs` (50 lines), values in: `room_add_reaches` (an agent's add with the earlier history reaches the widening of a world, so the people it affects are asked under every mode, switch and Grant) and `closed_room_ask` (any add to a closed room asks the room's owners unless a person who owns it adds). Not brought: the door's own digest (the effect is the Gate's fingerprint of the held act), its own pending rows and spend (the one ask), the role cells (the role defaults), the walk-in (a Setting of the pack that keeps rooms). This replaces the first run's point "room-add".
+- standing-yes | CROSS-NOTION | medium | The old engine's `bypass.rs` and `bypass_lifecycle.rs` (663 lines, in the folder of the standing yes) bring no code: by card T10 a standing yes is a Grant of the Owner's that names the guard, handed in call by call as `Guards.granted`. No bypass row, no second lifetime, no warning door of its own. The cases are one property over `decide_with_guards` (`tests_standing_yes.rs`). The old "no bypass covers an erase" is replaced by card T10; "no bypass covers an agent's widening of a world" holds.
+- t10-widening | CONTRADICTION | light | Eight switches, as built: an agent's widening of a world has none (`CHOICE[T10]` in `decide.rs`, which was `TRIAL[checkin-7]`). Card T10 counts nine; the ninth is one arm of `GuardedEffect::switch_key`.
+- guards-values | ORDER | light | `guards_off_in(&BTreeMap<Name, Value>)` stands beside `guards_off` (which takes a getter): the Gate hands the values it read.
+- stored-reads | TYPE-GAP | light | This crate calls no `postcard::from_bytes` and no `rmp_serde::from_slice`: every stored row is read through the Store's `Row::read`. `mode_row_id` encodes a row's parts with `postcard::to_allocvec` for the id only.
+- meters | ORDER | light | Where a stopwatch or a counter will hang: `decide_with_guards` (decisions by outcome and basis), `open` (asks by kind and by `Opened`), `answer` (answers by outcome, refusals by word, the payer's yes that climbs), `on_due` (climbs, holds, let-gos, windows passed), `ladder_with_waits` (rungs skipped), `spend` (goes spent, stale spends), `erase_person` (asks rewritten, rows deleted).
 
 
 Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/checkin/core`. Read: DESIGN.md 3.7, 4.3 item 9, part 5;
@@ -111,7 +128,7 @@ acts); ARCH-0076 `#ask`, `#ask-a-person`; LIFT-MAP 10.
   `HoldSummary.payer` is a plain `Id`: a person, an org or another vault cannot be told apart. Read as a person of this vault.
 - **checkin-6, "backup-only, 90 days" counts as undoable.** The page does not say whether a delete with a 90-day backup may go
   ahead on silence. Built: yes.
-- **checkin-7, an agent Owner widening a world asks too.** The page: "No bypass covers an agent's widen of a world" and "A C row
+- **checkin-7 (resolved in the core wave's second run as `CHOICE[T10]`: eight switches), an agent Owner widening a world asks too.** The page: "No bypass covers an agent's widen of a world" and "A C row
   is AlwaysAsk for every role but Owner". For an AI Owner the two meet. Built from his words "we always ask": the people it affects
   are asked whoever the agent is.
 - **checkin-8, "the next holders up the grant chain".** Built as every person who holds the power at the act's place
@@ -286,6 +303,7 @@ NOTES-VERBS-A (verbs-a-15); DESIGN.md 3.7 and part 5; step 3, 1.14, 1.15 and 1.1
 | `WindowOnly` | erase or vault delete under an Owner's loosening row to NeverAsk, 2+ Owners | the other Owners, to object | the window's end is the proof (a go by delay); a live objection has no end (checkin-25) |
 | `OwnData` | someone else's act on a person's own data, no standing yes | that person | nothing, BY RULE (CK-9); no cutoff is taken |
 | `Affected` | an agent's widening of a world | the people it affects | nothing: no wait is ruled (checkin-23); the asker's cutoff lets it go |
+| `Payer` | the payer of a line, when the act itself would go (`ask_the_payer`); on a ladder ask the payer's own rung comes first | the payer alone | nothing: no wait climbs past the payer; a no, a withdrawal or the asker's cutoff end it |
 | `OwnProof` | an Owner's own erase | the Owner himself; the other Owners are told and may object in the window | nothing: "C rows wait as long as it takes" (checkin-24); his deny, a withdrawal or his cutoff end it |
 
 The kinds with no end that are neither exception (own data; the ask about an unknown send) are marked: checkin-22 to checkin-25.

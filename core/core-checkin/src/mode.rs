@@ -104,6 +104,16 @@ impl Author {
             | Author::StopAsking(p) => *p,
         }
     }
+    /// The same kind of author, another person.
+    pub fn with_person(self, p: PersonId) -> Author {
+        match self {
+            Author::PolicyHolder(_) => Author::PolicyHolder(p),
+            Author::Itself(_) => Author::Itself(p),
+            Author::Parent(_) => Author::Parent(p),
+            Author::OwnerLoosening(_) => Author::OwnerLoosening(p),
+            Author::StopAsking(_) => Author::StopAsking(p),
+        }
+    }
 }
 
 /// One mode row: for a subject, at a place, for whom, which mode holds; and who wrote it.
@@ -162,6 +172,41 @@ pub fn read_mode_rows(view: &dyn View) -> ModeRows {
         }
     }
     out
+}
+
+/// CK23 for the mode rows, a part of [`crate::erase_person`]. A row written for the erased person
+/// alone speaks for nobody now and is deleted. A row the person wrote about others is a decision that
+/// stays: it is written again under a stand-in author, made from what the row is about and a count
+/// and never from the person (so two rows of one erased person are not linked), and the row under the
+/// person's id is deleted.
+// TRIAL[checkin-30]: no page says what becomes of a row whose author is erased; built: the decision stays under a stand-in author, an erased Owner's loosening too (any Owner clears it).
+pub(crate) fn erase_person_from_rows(view: &dyn View, person: PersonId) -> Batch {
+    let stand_in = |parts: &[&[u8]]| PersonId(core_base::fingerprint::Id::of(crate::ask::PURPOSE_ERASED, parts));
+    let mut batch = Batch::new();
+    for (_, stored) in view.scan(&TABLE_MODE_ROW, &[]) {
+        let Some(row) = stored.read::<ModeRow>() else { continue };
+        let for_the_person = row.whom == Whom::Person(person);
+        if !for_the_person && row.author.person() != person {
+            continue;
+        }
+        let key = mode_row_key(row.id);
+        batch = batch.expect(key.clone(), Expected::Version(stored.version())).delete(key);
+        if for_the_person {
+            continue;
+        }
+        let parts = postcard::to_allocvec(&(&row.about, &row.at, &row.whom, row.author.with_person(stand_in(&[]))))
+            .expect("a mode row's parts encode");
+        let again = (0u32..)
+            .map(|n| {
+                let author = row.author.with_person(stand_in(&[&parts, &n.to_le_bytes()]));
+                ModeRow { id: mode_row_id(&row.about, &row.at, &row.whom, &author), author, ..row.clone() }
+            })
+            .find(|r| view.get(&mode_row_key(r.id)).is_none())
+            .expect("a free stand-in exists");
+        let key = mode_row_key(again.id);
+        batch = batch.expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_MODE_ROW, stored.place, &again));
+    }
+    batch
 }
 
 /// The role's shipped default mode per act class (ARCH-0082 `#role-defaults-title`). Cells that
@@ -368,19 +413,21 @@ pub enum RowChange {
 }
 
 /// The guarded effects one change of a mode row reaches: Check-in's side of the Gate's `reaches(input,
-/// state)` (card T15), bound to what the change does and not to the verb that carries it. An Owner's
-/// row that loosens a guarded effect switches a security control off for its project or thread; a
-/// row that narrows, any clear (it only tightens or returns to the default) and a row about a class
-/// reach nothing.
-pub fn row_change_reaches(change: &RowChange) -> BTreeSet<Name> {
-    match change {
-        RowChange::Put(row) => match (&row.about, row.author, row.mode) {
-            (Subject::Effect(e), Author::OwnerLoosening(_), mode) if mode != Mode::AlwaysAsk && GuardedEffect::of_name(e).is_some() => {
-                [effects::SECURITY_CONTROL_OFF].into_iter().collect()
-            }
-            _ => BTreeSet::new(),
-        },
-        RowChange::Clear(_) => BTreeSet::new(),
+/// state)` (card T15), bound to what the change does and not to the verb that carries it. `before`
+/// is the row as it stood (the Gate's body reads it for the replacement anyway); with no row the
+/// guarded effect stood at its floor, always ask. An Owner's row that makes a guarded effect looser
+/// than it stood switches a security control off for its project or thread. The same row moved back
+/// towards asking ("never ask" to "ask when unsure"), a row left as it was, a row that narrows, any
+/// clear (it returns to the floor) and a row about a class reach nothing.
+pub fn row_change_reaches(change: &RowChange, before: Option<&ModeRow>) -> BTreeSet<Name> {
+    let RowChange::Put(row) = change else { return BTreeSet::new() };
+    let owners_row_of_a_guard =
+        matches!((&row.about, row.author), (Subject::Effect(e), Author::OwnerLoosening(_)) if GuardedEffect::of_name(e).is_some());
+    let stood_at = before.filter(|old| old.id == row.id).map_or(Mode::AlwaysAsk, |old| old.mode);
+    if owners_row_of_a_guard && row.mode < stood_at {
+        [effects::SECURITY_CONTROL_OFF].into_iter().collect()
+    } else {
+        BTreeSet::new()
     }
 }
 

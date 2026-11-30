@@ -64,6 +64,30 @@ pub enum AskTo {
     /// it; no ladder, no wait; with two or more Owners the others may object inside the veto window
     /// of a vault delete or an erase.
     OwnProof(PersonId),
+    /// The payer of a line alone: the act itself would go, and Line says the line's payer must be
+    /// asked (`core_line::PayerVerdict::AskPayer`). One rung, the payer; only the payer settles it,
+    /// for the exact pending request ([`ask_the_payer`]).
+    Payer(PersonId),
+}
+
+/// The ask the Gate opens when the act itself would go and Line says the payer of the line must be
+/// asked: the payer alone, for the exact effect (the pending request is part of it, CK-4). Silence
+/// holds it. When the act asks the ladder as well, the Gate keeps the ladder's plan and hands the
+/// payer in `LadderValues.pays`: the payer's own answer is then the first rung.
+pub fn ask_the_payer(payer: PersonId, class: Option<&ActClassDecl>) -> AskPlan {
+    always_ask(AskTo::Payer(payer), class)
+}
+
+/// An ask that no mode, row or wait moves: `to` is asked for one answer with the class's proofs, and
+/// silence holds.
+pub(crate) fn always_ask(to: AskTo, class: Option<&ActClassDecl>) -> AskPlan {
+    AskPlan {
+        to,
+        proof: ProofWanted { answer: Some(proofs_of(class, false)), quorum: None, window_ms: None },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    }
 }
 
 /// The proofs an Owner's one confirm on his own proof may carry: "H, or K when the Owner is an
@@ -206,7 +230,9 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
 
     // "for widening, yeah, it can really fuck up someone so we always ask" (his, 19 Oct 2026):
     // the people it affects, whoever the agent is, under every mode and every row.
-    // TRIAL[checkin-7]: an agent that is itself an Owner asks too; the page says only that no bypass covers it.
+    // CHOICE[T10]: eight switches, not nine. An agent's widening has none: it asks the people it
+    // affects, an agent that is itself an Owner included, and no Owner's switch or Grant speaks for
+    // them. Card T10 counts nine: the ninth is one arm of `GuardedEffect::switch_key`.
     if guarded.contains(&GuardedEffect::WorldWideningByAgent) {
         return Decision::Ask(AskPlan {
             to: AskTo::Affected,

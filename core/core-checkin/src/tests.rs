@@ -106,10 +106,14 @@ fn mode_in(mode: Mode) -> ModeInForce {
     ModeInForce { mode, start: Start::RoleDefault, narrowed_by: Vec::new(), bypassed_by: Vec::new(), floor: false, unreadable: false }
 }
 fn decide_for(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, model: Option<port::Sureness>, owners: usize) -> Decision {
+    // The design's rule (card T10): every guard on, none granted.
+    decide_under(act, actor, power, mode, model, owners, &Guards::default())
+}
+/// The decision for one act of the crate's own classes, under the guards handed in.
+fn decide_under(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, model: Option<port::Sureness>, owners: usize, guards: &Guards) -> Decision {
     let classes = act_classes();
     let class = classes.iter().find(|c| c.class == act.class);
-    // The design's rule (card T10): every guard on, none granted.
-    decide_with_guards(&DecideIn { act, actor, power, mode, class, standing: None, model, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 }, &Guards::default())
+    decide_with_guards(&DecideIn { act, actor, power, mode, class, standing: None, model, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 }, guards)
 }
 fn word(r: Result<impl std::fmt::Debug, Refusal>) -> Name {
     r.expect_err("a refusal was expected").word
@@ -117,6 +121,24 @@ fn word(r: Result<impl std::fmt::Debug, Refusal>) -> Name {
 
 #[path = "tests_second_pass.rs"]
 mod second_pass;
+#[path = "tests_payer.rs"]
+mod payer;
+#[path = "tests_row_change.rs"]
+mod row_change;
+#[path = "tests_erase_scrub.rs"]
+mod erase_scrub;
+#[path = "tests_opened.rs"]
+mod opened;
+#[path = "tests_standing_yes.rs"]
+mod standing_yes;
+#[path = "tests_room_add.rs"]
+mod room_add_cases;
+#[path = "tests_gate_stand_in.rs"]
+mod gate_stand_in;
+#[path = "tests_open_asks.rs"]
+mod open_asks_list;
+#[path = "tests_notice.rs"]
+mod notice_to_whom;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
