@@ -7,7 +7,7 @@
 
 use crate::words;
 use core_base::register::Refusal;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The channel whose addresses are mailboxes.
 pub const MAIL_CHANNEL: &str = "email";
@@ -44,7 +44,8 @@ pub fn mail_address(raw: &str) -> Result<String, Refusal> {
 
 /// The key an address is stored and looked up by: the channel trimmed and in lower case, and the
 /// address in the channel's one spelling. Making it twice gives the same key.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+// No `Deserialize`: a key is made only by [`AddressKey::of`], so none holds a spelling that rule refuses.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct AddressKey {
     channel: String,
     address: String,
