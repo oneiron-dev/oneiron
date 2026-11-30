@@ -93,7 +93,7 @@ pub use rows::{
 };
 pub use tries::{
     Asker, GrantNow, Landing, Started, after_restart, cancel, claim, confirm, end, enqueue, give_back, grant_rechecked,
-    lease_over, next_try, park, ready, renew, result_lands, revoke, start, stop_confirmed, wake, write_off,
+    lease_over, next_try, park, ready, renew, result_lands, revoke, start, stop_confirmed, wake, wake_held_by, write_off,
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
 

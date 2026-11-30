@@ -763,4 +763,5 @@ fn a_job_wanted_once_in_the_vault_is_claimed_only_on_the_home_machine() {
 
 // The second pass: its moves, tested on the same bench.
 mod read_coverage;
+mod reopen;
 mod second_pass;
