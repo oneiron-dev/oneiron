@@ -330,3 +330,31 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
     assert_eq!(one, first_person(agent, PersonKind::Agent, "the assistant", place()));
     assert_ne!(one, first_person(agent, PersonKind::Human, "the assistant", place()));
 }
+
+#[test]
+fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_removes_them() {
+    let (mut v, oh, rh) = start_a();
+    let h = v.as_owner();
+    let (p1h, p1) = v.enrol(&oh, v.first, KeyClass::Passkey, &h).unwrap();
+    let (_, p2) = v.enrol(&oh, v.first, KeyClass::Passkey, &h).unwrap();
+    let reset = reset_passkeys(&v.part, v.first).unwrap();
+    assert_eq!(reset.len(), 2, "one removal for each passkey, and for no other key");
+    // A passkey cannot carry the reset: it removes no key but itself (PE-10).
+    let mut by_passkey = v.part.clone();
+    let words: Vec<_> = reset.iter().map(|d| fold_act(&mut by_passkey, &v.w.sign(&p1h, d.clone(), 0), &h).err().map(|r| r.word)).collect();
+    assert_eq!(words.iter().filter(|w| **w == Some(words::LIMITED_KEY)).count(), 1);
+    // A device key that was removed meanwhile carries nothing: the proof is judged at the reset.
+    let mut after_removal = v.part.clone();
+    let device = v.w.ks.public(&oh).unwrap();
+    let removal = v.w.sign_kit_on(&rh, remove_key(&v.part, v.first, device).unwrap(), vec![], 0);
+    fold_act(&mut after_removal, &removal, &h).unwrap();
+    for d in &reset {
+        assert_eq!(word(fold_act(&mut after_removal, &v.w.sign(&oh, d.clone(), 0), &h)), words::NO_VOUCHER);
+    }
+    // The owner's live device key resets both in one commit.
+    for d in reset {
+        v.fold(&oh, d, &h).unwrap();
+    }
+    assert_eq!((v.part.person_of_key(&p1), v.part.person_of_key(&p2)), (None, None));
+    assert!(reset_passkeys(&v.part, v.first).unwrap().is_empty());
+}

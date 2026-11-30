@@ -68,6 +68,16 @@ pub fn remove_key(part: &PeoplePart, person: PersonId, key: PublicKey) -> Result
     }
 }
 
+/// Reset a person's passkeys: one removal for each passkey they hold, for ONE commit. Each is
+/// signed by a live key of theirs that is no passkey's (PE-10), so the fold judges the signer's
+/// proof again in the commit that removes them; what a removed passkey vouched for by a step-up
+/// ends with it, because the key no longer stands (VA-11).
+pub fn reset_passkeys(part: &PeoplePart, person: PersonId) -> Result<Vec<ActDraft>, Refusal> {
+    person_in(part, &person)?;
+    let live = |r: &crate::acts::KeyRecord| r.person == person && r.class == KeyClass::Passkey && r.state != KeyState::Without;
+    Ok(part.roster.iter().filter(|(_, r)| live(r)).map(|(key, _)| ActDraft::of(KIND_KEY_REMOVED, &KeyRemoval { person, key: *key })).collect())
+}
+
 /// Set the person's recovery root, signed by a key of theirs (the vault's first owner key does it
 /// in the commit that makes it, PE-8), or by the kit when it is issued again. It names both public
 /// keys of the root (card T24): `root`, the authority key, which the recovery box also holds, and
