@@ -15,11 +15,11 @@
 //! answer, which are the Gate's and Check-in's rows here.
 
 use crate::rows::{Stored, in_form};
-use crate::{KIND_WAIT, KIND_WAIT_INDEX, TABLE_WAIT, TABLE_WAIT_INDEX, TryId, words};
+use crate::{KIND_WAIT, KIND_WAIT_INDEX, TABLE_WAIT, TABLE_WAIT_INDEX, TryId};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, FeedEntry, RowKey, View};
+use core_rows::store::{Batch, FeedEntry, RowKey, View, WholeView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -97,7 +97,7 @@ pub(crate) fn load_wait(view: &dyn View, try_id: TryId) -> Result<Option<Stored<
     let Some(row) = view.get(&key) else { return Ok(None) };
     let value = row
         .read_in_form()
-        .map_err(|e| Refusal::new(words::UNREADABLE_ROW, format!("the stored wait could not be read: {e}")))?;
+        .map_err(|e| crate::rows::unreadable("wait", &e))?;
     Ok(Some(Stored { key, row, value }))
 }
 
@@ -131,33 +131,51 @@ pub(crate) fn drop_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
 /// person is never in the answer (RN-8: "A restart alone wakes nothing that waits for a person").
 ///
 /// A change wakes a wait only when it landed after the wait's own commit, the one that parked the
-/// try, wherever the page of the feed ends. `entries` are whole commits in order (the Gate pairs
-/// a page of the feed with a later view), so one of three holds for a wait that stands unused:
-/// the page holds the commit that wrote it, and the changes after that one wake it; or the page
-/// does not hold it and the park was judged on a view at least two commits before the page, so
-/// its commit landed before the page and every change of the page wakes it; or the page does not
-/// hold it and the park was judged on the commit before the page or a later one, so its commit
-/// lies beyond the page and no change of this page wakes it: the page that holds its commit
-/// decides. A row written before the try parked on it is not its release.
-// TRIAL[run-46]: a row does not say the number of the commit that wrote it, so the second case is read from the park's view; a park judged on a view older than a whole capped page and landed beyond that page is taken for one before it. Exact once the stamp or the view gives a row's commit number.
+/// try, wherever the page of the feed ends. This reading has only a plain view, which does not
+/// say which commit wrote a row, so the wait's own commit is found in the page (the first write
+/// of the wait row after the view the park was judged on) or guessed from that view's number:
+/// a park judged on a view older than a whole capped page and landed beyond that page is taken
+/// for one before it. [`waking_by_commit`] reads the commit itself and has no such case; the
+/// Gate's tick holds the Store's snapshot and calls that one. This one stays for a caller with a
+/// narrowed view.
 pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
+    woken(view, entries, now, |wait| own_commit_by_the_page(entries, wait))
+}
+
+/// The wait's own commit as a plain view lets it be read: where the page holds it, the first
+/// write of the wait row after the view the park was judged on; before the page (commit 0 stands
+/// for "earlier than every change") when at least one commit, the park's own, lies between that
+/// view and the page; else beyond the page (`None`).
+fn own_commit_by_the_page(entries: &[FeedEntry], wait: &WaitRow) -> Option<u64> {
+    let key = wait_key(wait.try_id);
     let page_from = entries.iter().map(|e| e.seq).min();
-    // The wait's own commit, where the page holds it: the park expects the wait row as its view
-    // read it, so the first write of that row after the park's view is the park.
-    let woken_by = |wait: &WaitRow, seq: u64| {
-        let key = wait_key(wait.try_id);
-        match entries.iter().find(|e| e.key == key && e.seq > wait.parked_after) {
-            Some(own) => seq > own.seq,
-            // Before the page: at least one commit, the park's own, lies between its view and the page.
-            None => page_from.is_some_and(|first| wait.parked_after + 1 < first),
-        }
-    };
+    match entries.iter().find(|e| e.key == key && e.seq > wait.parked_after) {
+        Some(own) => Some(own.seq),
+        None => page_from.is_some_and(|first| wait.parked_after + 1 < first).then_some(0),
+    }
+}
+
+/// [`waking`] for a trusted reader that holds the whole view: the wait's own commit is the commit
+/// that last put the wait row (`WholeView::written_at`; an unused wait was written once, by its
+/// park), so a change wakes the wait exactly when its commit number is higher, whatever page of
+/// the feed it came in and however old the view the park was judged on. For a view that keeps no
+/// commit numbers the answer is that of [`waking`].
+pub fn waking_by_commit(view: &dyn WholeView, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
+    woken(view, entries, now, |wait| match view.written_at(&wait_key(wait.try_id)) {
+        Some(own) => Some(own),
+        None => own_commit_by_the_page(entries, wait),
+    })
+}
+
+/// The one walk of both readings. `own_commit`: the number of the commit that parked the try of a
+/// wait; `None` when it lies beyond the page, so that no change of the page wakes it.
+fn woken(view: &dyn View, entries: &[FeedEntry], now: Moment, own_commit: impl Fn(&WaitRow) -> Option<u64>) -> Vec<(TryId, WaitFor)> {
     let unused = |row: &core_rows::store::Row| row.read_in_form::<TryId>().ok().and_then(|t| read_wait(view, t)).filter(|w| !w.used);
     let mut found: BTreeMap<TryId, WaitFor> = BTreeMap::new();
     let mut look = |signal: WaitFor, seq: u64| {
         for (_, row) in view.scan(&TABLE_WAIT_INDEX, &signal.signal()) {
             let Some(wait) = unused(&row) else { continue };
-            if woken_by(&wait, seq) {
+            if own_commit(&wait).is_some_and(|own| seq > own) {
                 found.entry(wait.try_id).or_insert_with(|| signal.clone());
             }
         }

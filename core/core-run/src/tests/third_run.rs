@@ -5,7 +5,7 @@ use super::second_run::Counted;
 use super::*;
 
 /// A paid try that runs with its hold, held by a worker of boot 1.
-fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> TryId {
+pub(super) fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> TryId {
     let mut paid = new_work(name, effect());
     paid.paid = true;
     let t = a.enqueue(paid, 0);

@@ -451,8 +451,9 @@ pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
 /// (`run.no_stored_form`) and its move writes nothing.
 // CHOICE[T16]: every row of the Run is one version byte and the fields by name; no row of the Run is positional.
 pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
+    // The encoder's own text can quote the value; the refusal names the kind of row only.
     Draft::in_form(key, kind.clone(), place, value)
-        .map_err(|e| Refusal::new(words::NO_STORED_FORM, format!("a row of the kind {kind} has no stored form: {e}")))
+        .map_err(|_| Refusal::new(words::NO_STORED_FORM, format!("a row of the kind {kind} has no stored form")))
 }
 
 /// The stored bytes of a work's row, for the Gate's `receive`: it writes the row that
@@ -487,21 +488,32 @@ impl<T> Stored<T> {
     }
 }
 
-fn unreadable(what: &str, why: core_rows::form::FormError) -> Refusal {
-    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read: {why}"))
+/// The refusal for a stored row of the Run that does not read: which kind of row, and which way
+/// it did not read. Never the decoder's own text, which can quote what the row holds (a refusal
+/// reaches a report, and a report carries no content of a row).
+pub(crate) fn unreadable(what: &str, why: &core_rows::form::FormError) -> Refusal {
+    use core_rows::form::FormError::*;
+    let how = match why {
+        Empty => "it holds no bytes",
+        OtherVersion(_) => "its form's version is not read by this build",
+        Unreadable(_) => "its bytes do not read as this kind of row",
+        NotCanonical => "its bytes are not the canonical form",
+        NoCanonicalBytes(_) => "its value has no canonical bytes",
+    };
+    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read: {how}"))
 }
 
 pub(crate) fn load_work(view: &dyn View, work: WorkId) -> Result<Stored<WorkRow>, Refusal> {
     let key = work_key(work);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {work}")))?;
-    let value = row.read_in_form().map_err(|e| unreadable("work row", e))?;
+    let value = row.read_in_form().map_err(|e| unreadable("work row", &e))?;
     Ok(Stored { key, row, value })
 }
 
 pub(crate) fn load_try(view: &dyn View, try_id: TryId) -> Result<Stored<TryRow>, Refusal> {
     let key = try_key(try_id);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, format!("no try {try_id} on this machine")))?;
-    let value = row.read_in_form().map_err(|e| unreadable("try", e))?;
+    let value = row.read_in_form().map_err(|e| unreadable("try", &e))?;
     Ok(Stored { key, row, value })
 }
 

@@ -25,7 +25,7 @@ use crate::paid::may_claim_paid;
 use core_line::{HoldId, HoldSummary};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Expected, View};
+use core_rows::store::{Batch, Expected, View, Want};
 
 pub(crate) fn later(now: Moment, ms: u64) -> Moment {
     Moment(now.0.saturating_add(ms))
@@ -203,6 +203,38 @@ pub fn hold_settled(view: &dyn View, try_id: TryId) -> Batch {
         Some(row) => Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key),
         None => Batch::new(),
     }
+}
+
+/// The one call of a settlement: the batch that settles `hold`, handed through Run before it
+/// lands, comes back with every try that carries the hold out of the index that
+/// [`tries_with_a_hold`] reads. Two cases, and the caller need not know which holds: a try that
+/// ended earlier has its entry in the view, and the entry is deleted in this commit; a try that
+/// this same batch closes has its entry among the batch's own puts, and that put is taken out, so
+/// the entry is never written. The Gate calls it wherever it lands Line's settlement: at the
+/// outcome's commit, joined with the close, and at the late settlement of `tick`.
+pub fn settled_in(view: &dyn View, hold: HoldId, mut settling: Batch) -> Batch {
+    let entry_of = |want: &Want| match want {
+        Want::Put(draft) if draft.key.table == TABLE_DONE_WITH_A_HOLD => core_rows::form::decode::<TryId>(&draft.body).ok(),
+        _ => None,
+    };
+    // The try as this batch leaves it, else as the view holds it.
+    let carries = |wants: &[Want], try_id: TryId| {
+        let pending = wants.iter().find_map(|want| match want {
+            Want::Put(draft) if draft.key == try_key(try_id) => core_rows::form::decode::<TryRow>(&draft.body).ok(),
+            _ => None,
+        });
+        pending.or_else(|| read_try(view, try_id)).is_some_and(|tr| tr.record.hold == Some(hold))
+    };
+    let closed_here: Vec<TryId> = settling.wants.iter().filter_map(entry_of).filter(|t| carries(&settling.wants, *t)).collect();
+    settling.wants.retain(|want| entry_of(want).is_none_or(|t| !closed_here.contains(&t)));
+    for (_, row) in view.scan(&TABLE_DONE_WITH_A_HOLD, &[]) {
+        if let Ok(try_id) = row.read_in_form::<TryId>()
+            && carries(&[], try_id)
+        {
+            settling = settling.and(hold_settled(view, try_id));
+        }
+    }
+    settling
 }
 
 /// The step that ends with a try that ended done and carries a hold: its entry in the index of
