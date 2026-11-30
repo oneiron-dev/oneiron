@@ -137,21 +137,22 @@ pub fn check_role_rows<'a>(tables: &Tables, rows: impl IntoIterator<Item = (&'a 
 
 impl Tables {
     /// The names that wait for the pack `newcomer` (card T15) and that its declaration does not declare: with it
-    /// installed they no longer wait, they resolve nowhere. Each is the reference of the declaration that uses it
-    /// (`NameUsed::by`), so the Gate marks that entry unavailable and does not refuse the newcomer for it.
+    /// installed they no longer wait, they resolve nowhere. A port it offers without an operation the waiting verb
+    /// calls on it strands that verb too. Each is the reference of the declaration that uses it (`NameUsed::by`), so
+    /// the Gate marks that entry unavailable and does not refuse the newcomer for it.
     pub fn stranded_by(&self, newcomer: &Declaration) -> Vec<NameUsed> {
         let declares = |table: NameTable, name: &Name| {
-            let named = |n: &Name| n == name;
-            holds_name(
-                table,
-                name,
-                newcomer.effects.iter().map(|e| &e.name).any(named),
-                newcomer.verbs.iter().map(|v| &v.name).any(named),
-                newcomer.ports_offered.iter().map(|p| &p.name).any(named),
-                newcomer.keys.iter().map(|k| &k.name).any(named),
-            )
+            let own = |t: NameTable| newcomer.declares(t, name);
+            let key = newcomer.keys.iter().any(|k| &k.name == name);
+            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key)
         };
-        self.waiting.iter().filter(|w| w.name.is_under(&newcomer.name) && !declares(w.table, &w.name)).cloned().collect()
+        let calls_answered = |w: &NameUsed| {
+            let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
+            let calls = self.verbs.get(&w.by).map(|entry| entry.decl.ports.as_slice()).unwrap_or_default();
+            calls.iter().filter(|c| c.port == w.name).all(|c| port.operation(&c.operation).is_some())
+        };
+        let waits_on = |w: &&NameUsed| w.name.is_under(&newcomer.name);
+        self.waiting.iter().filter(waits_on).filter(|w| !declares(w.table, &w.name) || !calls_answered(w)).cloned().collect()
     }
 
     /// The verbs whose owner is this pack.
@@ -599,5 +600,7 @@ impl TablesBuilder {
     }
 }
 
+#[cfg(test)]
+mod stranded_tests;
 #[cfg(test)]
 mod tests;

@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the core wave's second run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
-`cargo check -p core-pack` after a warm one-line edit: 0.24 s; `cargo test -p core-pack`: 2.18 s (workspace check after the edit
-1.45 s); lines of Rust: 4,021 (2,613 code, 1,408 tests; 3,128 before the run: 2,115 code, 1,013 tests).
+Numbers of the core wave's third run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
+`cargo check -p core-pack` after a warm one-line edit: 0.20 s; `cargo test -p core-pack`: 1.93 s (workspace check after the edit
+1.50 s); lines of Rust: 4,400 (2,687 code, 1,713 tests; 4,021 before the run: 2,613 code, 1,408 tests).
 
 ## Built
 
@@ -276,7 +276,7 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw2-2 | DOCS-DIFFER | medium | The old PACK.md keys `predicates`, `wakes`, `organs`, `lenses`, `facets`, `migrations`, `setup`, `kind`, `adapter` are not keys of a declaration and are refused as unknown: predicates and their migration maps (old `migrations.rs`, `predicate_rewrites.rs`, ARCH-0059 rung 1) have no item in the declaration; a kind's change across versions is the Store's; the body form replaces `kind`/`adapter`. The import of old packs (`import/old/`) maps them.
 - cw2-3 | SILENT | medium | The old reader scanned every decoded string of PACK.md for credentials (`batch::secret_scan`); no scanner is below Pack in NEW, so the scan is not brought: the door that receives a PACK.md (the install's) runs the one scanner where it lives. The old 64 KiB bound on the front matter is not brought either (PK10: a valid list is not refused for its length).
 - cw2-4 | CONTRACT-GAP | heavy | Hooks at one point as values (`hooks::AtPoint::take`, old `runtime_hooks/`): a decision applies only at its declared step and with a declared outcome (PK20); a before-hook's rewrite or skip takes effect before the body; after a stop no later end changes anything; an after-point keeps the body's whole result and reports notes, annotations, redactions and failures apart, a failure content-free (PK21, PK22); proposals and enqueued calls are owed work. The Gate's `call/hooks.rs` still holds its own match: one place, when the Gate's builder calls `take` (LEAD.md HOOKS-STEP).
-- cw2-5 | CONTRACT-GAP | heavy | Removal from values in (`removal::removal(found, row, place)`): the batch part and the ports halted (every port offered or filled by any held declaration, old FIX 11678); `route_open(row, pin)` judges a route on the catalogue row read in the call's own view, so the removal's one write halts the routes (PK7). Holding the Grant keys of those routes is Grant's, joined by the Gate in the same commit.
+- cw2-5 | CONTRACT-GAP | heavy | Removal from values in (`removal::removal(found, row, place)`; since the third run `removal(found, row, live, place)`, cw3-1): the batch part and the ports halted (every port offered or filled by any held declaration, old FIX 11678); `route_open(row, pin)` judges a route on the catalogue row read in the call's own view, so the removal's one write halts the routes (PK7). Holding the Grant keys of those routes is Grant's, joined by the Gate in the same commit.
 - cw2-6 | TABLE-GAP | medium | A class resolves against Check-in's one list (`core_decls::checkin::classes::ALL`); the stand-in by prefix (`TRIAL[seam-classes]`) and `TRIAL[pack-1]` are gone; a pack's own classes are refused (card T15).
 - cw2-7 | FAULT | medium | Fixed: `replace` dropped the replaced declaration's bytes while rows of its kinds remained (they are how those rows are read); it keeps them then (PK1, PK12).
 - cw2-8 | FAULT | medium | Fixed: `CatalogueRow::declaration(hash)` read the bytes filed under a hash without checking they hash to it; it reads through `decode_pinned` now (FP4).
@@ -285,6 +285,26 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw2-11 | CONTRACT-GAP | light | PK8 (an agent-authored pack changes only through its author's admitted write) has no item in Pack: a declaration has no author; the write is admitted by Grant at the Gate's door under the install verb's power. Fell away from Pack; it is Grant's and the Gate's.
 - cw2-13 | DOCS-DIFFER | light | The old registry (`crates/oneiron/src/registry/`, the per-vault byte map of runtime kinds, 1,325 lines) is a mechanism the design drops: a kind is its name, there is no local byte handle to intern, remap or collect. Its rules stand where Pack keeps them: a foreign snapshot installs nothing and grants nothing (`check_proof`, PK9); removal keeps the rows and the declarations they are read by (`removal`, `replace`, PK1, PK12); a declaration is forgotten only when no row of its kinds remains (`forget`, `pack.rows_remain`); two machines' pins meet by `meet` and `pick` (adoption).
 - cw2-12 | SILENT | light | FP6: a pin is the plain hash of the exact canonical bytes, whose first byte is the form version, so the version is in the key; the brief asks to reuse the plain file hash, so there is no purpose tag.
+
+## The core wave, third run (1 Dec 2026): points
+
+- cw3-1 | FAULT | heavy | Fixed: removing a Candidate or a RefusedCandidate deleted the whole catalogue row, also the bytes a reinstall carries from the pins before it and the bytes `replace` keeps for kinds with rows. `removal(found, row, live, place)` now takes `live`, the held declarations with rows of their kinds, read at the door by `live_held(view, row)`: a candidate whose row holds a live declaration leaves a `Removed` row (two new rows of the life table: Candidate and RefusedCandidate, by Remove, to Removed); only a row with nothing live is deleted. `forget` deletes it once no row remains (PK1, PK12).
+- cw3-2 | FAULT | medium | Fixed: an upgrade that went (dropped, superseded by another upgrade, or the pack removed) deleted the bytes under its hash even when a pin the row chose earlier had that same hash (a pack installed again at an older version, then upgraded to a version it had before): rows written under that pin lost their reader. `release_upgrade_bytes` keeps them when the row's choice (or the choice apart) saw that hash (PK1). The property `pk1_pk12_the_bytes_of_a_live_kind_are_never_lost_...` draws install, replace, upgrade, verdicts, acceptance, drop, removal, reinstall, forgetting and rows landing or going in any order; both faults fail it (the second through its own case) when their fix is taken out.
+- cw3-3 | FAULT | medium | Fixed: the PACK.md reader dropped a nested field the type lacks when it was given `false`, `null`, `[]` or `{}` (the values the written form leaves out). Such a field is now probed on the declaration's own type: a fraction and a text put in its place, a field the type has refuses one of them (PK10).
+- cw3-4 | FAULT | medium | Fixed: `file_in_force(pack, read, path)` served a file from a catalogue row of another pack than `pack`; it refuses with `pack.not_installed` (PK15).
+- cw3-5 | CONTRACT-GAP | medium | `Tables::stranded_by` strands a waiting verb when the newcomer offers the port it waits for without the operation the verb calls on it (the waiting fact of the API names only the port; the verb's own call names the operation, read from the verb table). It uses `Declaration::declares` for effects, powers and ports, and keeps only the class, key and core-power checks (`holds_name`).
+- cw3-6 | SILENT | light | `replace` judges on the same observed facts (`live_held`) as the removal; it reads them in the view it is handed, at its own door.
+
+## Old-fix properties
+
+- PK11: held by `pk_2_a_verdict_belongs_to_one_content_hash` (a verdict pins the hash it judged) and `pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens` (no change only when no part remains); their doc comments name it.
+- PK16: falls away from Pack: a hook runs inside the act at the Gate (core-gate, `call/hooks.rs`), on the act's own route and record; Pack holds no runner, no route capture and no receipt.
+- PK18: its second half (a body with the same fingerprint keeps its approval) is held by `pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged`; its first half falls away: there is no journal of hook intents to rerun, a hook is a step of the act that runs it (Pack's `hooks::AtPoint`, run by the Gate).
+- PK19: falls away: the mechanism (a recovery that schedules batches of pending hook intents) no longer exists; a hook's work that outlives the act is owed work (`Batch::owe`), drained by the core's work queue, not by Pack.
+- PK23: falls away from Pack: hook usage is a meter, and a meter is switched on, never built into a crate (the core wave's beacon 4); the place where it hangs is `AtPoint::take` (the list below).
+- PK24: falls away from Pack: delivering the facts of the kinds a pack hears (its feed, its order and its replay) is the Gate's and the Store's (core-gate `tables.rs` gathers `hears`); Pack holds the declaration of what a pack hears and the build's check of those names.
+- FP6 (a note before this run, cw2-12): now held by `fp6_a_pin_is_the_plain_hash_of_the_canonical_bytes_and_the_form_is_their_first_byte`.
+- PK8 stays a note (cw2-11): a declaration has no author; the admitted write is Grant's and the Gate's.
 
 ## Where a stopwatch or a counter of the engine will hang (Pack)
 
@@ -295,4 +315,5 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - `file_in_force`, `serve`: files served, bytes served, absences and refusals by word.
 - `manifest::parse`: PACK.md files read, bytes, refusals by word.
 - `AtPoint::take`: hook ends taken per point, stops by kind, notices by kind.
-- `removal`, `route_open`: ports halted per removal; routes refused by word.
+- `removal`, `route_open`: ports halted per removal, removed rows kept for live declarations; routes refused by word.
+- `live_held`: rows scanned per removal or replace (the scan is per kind of each held declaration).

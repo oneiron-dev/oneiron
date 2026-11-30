@@ -36,6 +36,9 @@ impl PackFile {
 /// row with no pin in force is refused, each with its own word.
 pub fn file_in_force(pack: &Name, read: Option<&(Row, CatalogueRow)>, path: &str) -> Result<PackFile, Refusal> {
     let (found, row) = read.ok_or_else(|| Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not installed in this vault")))?;
+    if row.name() != pack {
+        return Err(Refusal::new(words::NOT_INSTALLED, format!("the catalogue row read is of the pack {}, not of {pack}", row.name())));
+    }
     if row.state != PackState::Active {
         return Err(Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not active here ({:?}), so its files are not served", row.state)));
     }
