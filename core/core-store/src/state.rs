@@ -61,6 +61,8 @@ pub(crate) struct State {
     /// Each such use is also counted in `blob_uses`; a delete of the row drops them (store-10,
     /// replica-28, fourth pass).
     pub blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
+    /// The commit that last put each row (for [`core_rows::store::WholeView::written_at`]).
+    pub commit_of_row: Arc<BTreeMap<RowKey, u64>>,
 }
 
 /// One record of the journal: what the engine on disk keeps, one per commit. Its body is read
@@ -90,6 +92,7 @@ struct ImageOut<'a> {
     kinds: Option<&'a BTreeMap<Name, KindDecl>>,
     blob_uses: &'a BTreeMap<BlobHash, u64>,
     blob_rows: &'a BTreeMap<RowKey, BTreeSet<BlobHash>>,
+    commit_of_row: &'a BTreeMap<RowKey, u64>,
 }
 
 /// The same layout, read back.
@@ -104,6 +107,7 @@ struct ImageIn {
     kinds: Option<BTreeMap<Name, KindDecl>>,
     blob_uses: BTreeMap<BlobHash, u64>,
     blob_rows: BTreeMap<RowKey, BTreeSet<BlobHash>>,
+    commit_of_row: BTreeMap<RowKey, u64>,
 }
 
 /// A change checked and applied to a copy of the moment, not yet made durable.
@@ -190,11 +194,13 @@ impl State {
                         written: row.stamp.when,
                     });
                     Arc::make_mut(&mut next.rows).insert(key.clone(), row.clone());
+                    Arc::make_mut(&mut next.commit_of_row).insert(key.clone(), seq);
                 }
                 Op::Delete { key } => {
                     if next.rows.contains_key(key)
                         && let Some(old) = Arc::make_mut(&mut next.rows).remove(key)
                     {
+                        Arc::make_mut(&mut next.commit_of_row).remove(key);
                         Arc::make_mut(&mut next.feed).push(FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind, deleted: true },
                             place: old.place,
@@ -437,6 +443,7 @@ impl State {
             kinds: self.kinds.as_deref(),
             blob_uses: &self.blob_uses,
             blob_rows: &self.blob_rows,
+            commit_of_row: &self.commit_of_row,
         };
         postcard::to_allocvec(&out).expect("a moment of the store encodes")
     }
@@ -461,6 +468,7 @@ impl State {
             kinds: image.kinds.map(Arc::new),
             blob_uses: Arc::new(image.blob_uses),
             blob_rows: Arc::new(image.blob_rows),
+            commit_of_row: Arc::new(image.commit_of_row),
         })
     }
 

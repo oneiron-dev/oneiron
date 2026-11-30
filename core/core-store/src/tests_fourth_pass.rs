@@ -440,3 +440,32 @@ fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_an
     // What the test shows: either way the scrub said so. It prints the count for the notes.
     eprintln!("lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb (free pages)", holding.len());
 }
+
+/// The seam `WholeView::written_at`: a trusted reader reads the commit that last put a row, the same
+/// after a replay and from a compaction's image; a delete takes it away (Run's wait compares a change
+/// with its own commit).
+#[test]
+fn a_whole_view_gives_the_commit_that_last_put_a_row() {
+    use core_rows::store::WholeView;
+    for d in disks() {
+        let fk = Arc::new(FileKey::generate());
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let (store, mut w) = d.open(dir.path(), &fk);
+            let first = commit(&mut w, put("a", "1"));
+            let second = commit(&mut w, put("b", "1"));
+            commit(&mut w, put("a", "2").delete(key("b")));
+            let s = store.snapshot();
+            assert_eq!(s.written_at(&key("a")), Some(second.seq + 1), "{}", d.name);
+            assert_eq!(s.written_at(&key("b")), None, "{}: deleted", d.name);
+            assert!(first.seq < second.seq);
+        }
+        let (store, mut w) = d.open(dir.path(), &fk);
+        let at = store.snapshot().written_at(&key("a"));
+        assert_eq!(at, Some(3), "{}: replayed", d.name);
+        w.compact().unwrap();
+        drop((store, w));
+        let (store, _w) = d.open(dir.path(), &fk);
+        assert_eq!(store.snapshot().written_at(&key("a")), at, "{}: from the image", d.name);
+    }
+}

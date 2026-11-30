@@ -82,6 +82,7 @@ pub struct Snapshot {
     mode: SnapshotMode,
     blob_uses: Arc<BTreeMap<BlobHash, u64>>,
     blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
+    commit_of_row: Arc<BTreeMap<RowKey, u64>>,
 }
 
 impl Snapshot {
@@ -94,6 +95,7 @@ impl Snapshot {
             mode,
             blob_uses: state.blob_uses.clone(),
             blob_rows: state.blob_rows.clone(),
+            commit_of_row: state.commit_of_row.clone(),
         }
     }
 
@@ -162,6 +164,11 @@ impl WholeView for Snapshot {
     }
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {
         Snapshot::kind(self, kind)
+    }
+    /// Whatever the mode: a raw or a shown snapshot is a trusted reader's (only the Gate's narrowed
+    /// view reaches a body or a reader, and it is a `View`, not a `WholeView`).
+    fn written_at(&self, key: &RowKey) -> Option<u64> {
+        self.commit_of_row.get(key).copied()
     }
 }
 
