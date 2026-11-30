@@ -1,6 +1,19 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.64 s. Tests (`cargo test -p core-setting`): 2.34 s. Lines of Rust: 2,803 (code 1,847, tests 956). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host at load 39, 4 jobs; the same edit across the workspace 5.09 s.
+Check after a warm one-line edit: 0.47 s. Tests (`cargo test -p core-setting`): 1.46 s. Lines of Rust: 3,477 (code 2,371 outside `tests.rs`, tests 1,106). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 3.41 s.
+
+## The core wave, run 2 (brief 10; fixed form `id | kind | weight | one line`)
+
+B10s2-1 | CONTRACT-GAP | medium | Card T28, the family of keys: `PlaceKind::Item` (core-decls), `SettingPlace::Item(Id)` and `ReadAt.item`; an item's row sits at `Location::Vault` and meets the vault's row as a machine's does; on the walk an item is narrowest (TRIAL[setting-3], re-argued).
+B10s2-2 | CONTRACT-GAP | heavy | The Owner's move of a mark in a rooted vault is a signed act, `setting.move_mark` with `MarkMove { key, to, seen }`; Setting's one fold rule `SettingFold` implements `core_rows::act::FoldRule` over `ActParts` for every kind of `ACT_KINDS`; two Owners' moves that did not see each other read risky. The mark's row is a view of the fold (stays on one machine). TRIAL[setting-10] retired.
+B10s2-3 | CONTRACT-GAP | medium | `relaxed_risky` (the read, in `read.rs`) is a read over `relaxation(decl, mark, value)`, a classification from values alone.
+B10s2-4 | CROSS-NOTION | medium | `may_change` names the first Grant by id among those that name the key, whatever order they are handed in (old FIX 8268).
+B10s2-5 | CONTRACT-GAP | medium | The list of changes (draft.md chapter 2, item 4): `ChangeRow { key, of: ChangeOf, under }` in `setting.change`; who and when are the commit's stamp; `record_change` adds it to the change's own batch, keyed by what it changes, from which row and to what. `move_mark` writes its own; the Gate adds it to a `set` or `clear`.
+B10s2-6 | CONTRACT-GAP | medium | A pack's proposed default (`setting.proposed`) waits until the Owner, or a pack-trust Grant with `setting.default.normal` or `setting.default.risky` for the key's mark in force, accepts it; accepting writes the accepted default alone, never the vault's own row; a default that moved since the proposal refuses it. The old pack door, layer read and loosen-every-default door are not brought (DROP).
+B10s2-7 | CONTRACT-GAP | light | A value fitted from runs (`setting.fit`, a cache that stays on one machine) is kept per slot, keyed as the slot's value row, so a project's fit is its own; a fit with no runs is no fit; it never widens the value in force.
+B10s2-8 | TYPE-GAP | medium | Card T30 still open beyond "class" (the mark): a key's power, "absent" (no cap) and a rule across keys need declared forms in core-decls (asked of the lead).
+B10s2-9 | SILENT | light | SG14 (an advisory Setting reports crossings and refuses nothing) has no form to hold it: no key declares itself advisory. Not held by a test.
+B10s2-10 | SILENT | light | Meter places (named, not built): `value_in_force` (reads per act, rows walked); `relaxed_risky` (keys scanned per taint line); `SettingFold::fold_act` (acts folded per slot and per mark); `record_change` (entries per commit); `fitted_value` (fits used against the value in force).
 
 ## The core wave, run 1 (brief 10; fixed form `id | kind | weight | one line`)
 
