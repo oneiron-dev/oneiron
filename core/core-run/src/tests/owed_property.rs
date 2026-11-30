@@ -7,8 +7,11 @@
 //! moment it was judged, and anything may land between the two on the same Store; a process that
 //! stops loses the batch it had built. That margin is what makes one executor of two machines that
 //! have not met: a delivery judged under a live lease has landed before another machine may take
-//! the work. Not in the model: a machine that takes its own work again on a row that another
-//! machine has taken over meanwhile (two executors until they meet; see the notes, run-54).
+//! the work. One machine is the home in force (cards T13 and T26); a take-over is the hand-over's
+//! last step, so it moves the home first. A machine may take its own work again on its own stale
+//! row at any moment: only the home's taking is allowed. Not in the model: a delivery that lands
+//! later than `WAIT` after its judgement on a Store that has not met the next home (the notes,
+//! "What two Stores that have not met still allow").
 
 use super::*;
 use core_rows::store::Expected;
@@ -26,6 +29,7 @@ enum Step {
     Restart(usize),
     Renew(usize),
     TakeOver(usize),
+    TakeAgain(usize),
     Carry,
     Wait(u64),
 }
@@ -38,6 +42,7 @@ fn step() -> impl Strategy<Value = Step> {
         (0usize..2).prop_map(Step::Restart),
         (0usize..2).prop_map(Step::Renew),
         (0usize..2).prop_map(Step::TakeOver),
+        (0usize..2).prop_map(Step::TakeAgain),
         Just(Step::Carry),
         (1u64..2 * LEASE).prop_map(Step::Wait),
     ]
@@ -51,12 +56,14 @@ struct World {
     machines: [Bench; 2],
     boots: [u32; 2],
     built: [Option<(u64, Batch)>; 2],
+    /// The machine that is the home in force.
+    home: usize,
     now: u64,
 }
 
 impl World {
     fn new() -> World {
-        let mut w = World { machines: [Bench::a(), Bench::b()], boots: [1, 1], built: [None, None], now: 0 };
+        let mut w = World { machines: [Bench::a(), Bench::b()], boots: [1, 1], built: [None, None], home: 0, now: 0 };
         let owed = OwedOutcome {
             request_key: KEY,
             place: place(),
@@ -68,6 +75,9 @@ impl World {
         w.carry(0, 1);
         w.now = 1;
         w
+    }
+    fn home(&self, m: usize) -> Home {
+        if m == self.home { Home::ThisMachine } else { Home::NotThisMachine }
     }
     fn holder(&self, m: usize) -> Holder {
         worker(self.machines[m].machine, &format!("boot {}", self.boots[m]))
@@ -111,7 +121,7 @@ impl World {
             }
             Step::Build(m) => {
                 let Some(tr) = self.open_try(m) else { return };
-                let delivery = outcome_delivered(&self.machines[m].view(), &self.machines[m].here(now), KEY, tr.reference(), &self.holder(m));
+                let delivery = deliver_outcome(&self.machines[m].view(), &self.machines[m].here(now), self.home(m), KEY, tr.reference(), &self.holder(m));
                 if let Ok(batch) = delivery {
                     // The entry's own batch: the pack's row, which no delivery has written here yet.
                     let entry = Draft::in_form(told_key(), Name::new("test.told"), place(), &1u8).expect("a number has a form");
@@ -139,9 +149,14 @@ impl World {
                 self.land(m, renewed);
             }
             Step::TakeOver(m) => {
+                self.home = m;
                 self.carry(1 - m, m);
-                let taken = take_over(&self.machines[m].view(), &self.machines[m].here(now), owed_work(KEY), &MachinePart::default(), WAIT, LEASE);
+                let taken = take_over_as(&self.machines[m].view(), &self.machines[m].here(now), self.home(m), owed_work(KEY), &MachinePart::default(), WAIT, LEASE);
                 self.land(m, taken.map(|(_, batch)| batch));
+            }
+            Step::TakeAgain(m) => {
+                let again = take_again_as(&self.machines[m].view(), &self.machines[m].here(now), self.home(m), owed_work(KEY), LEASE);
+                self.land(m, again.map(|(_, batch)| batch));
             }
             Step::Carry => {
                 self.carry(0, 1);
@@ -173,16 +188,12 @@ proptest! {
                 prop_assert!(outcomes_owed(&m.view()).is_empty());
             }
         }
-        // Still owed: the machines meet, every lease runs out, and the executor that stands delivers once.
+        // Still owed: the machines meet, every lease runs out, and the home delivers once.
         w.make(Step::Carry);
         if w.told() == 0 {
             w.make(Step::Wait(2 * LEASE + WAIT));
-            let work = w.machines[0].work(owed_work(KEY));
-            let m = if work.executor().is_some_and(|e| e.machine == mb()) { 1 } else { 0 };
-            w.make(Step::Restart(m));
-            let again = take_again(&w.machines[m].view(), &w.machines[m].here(w.now), owed_work(KEY), LEASE);
-            w.land(m, again.map(|(_, batch)| batch));
-            for step in [Step::Take(m), Step::Build(m), Step::Land(m), Step::Carry] {
+            let m = w.home;
+            for step in [Step::Restart(m), Step::TakeAgain(m), Step::TakeOver(m), Step::Take(m), Step::Build(m), Step::Land(m), Step::Carry] {
                 w.make(step);
             }
             prop_assert_eq!(w.told(), 1, "an outcome that stayed owed is delivered in the end");
