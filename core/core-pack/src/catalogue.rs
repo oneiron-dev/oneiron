@@ -531,8 +531,11 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
     let mut held = old.held.clone();
-    held.remove(&old.choice.pin.hash);
+    if !kinds_have_rows(view, &old.declaration(&old.choice.pin.hash)?) {
+        held.remove(&old.choice.pin.hash);
+    }
     let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
     let batch = owing_test_run(write(Some(&found), &row, place, false), decl);
     Ok((row, batch))
@@ -618,14 +621,16 @@ pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refus
 /// True when a row of a kind any held declaration of this pack declares is still in the vault.
 pub fn rows_remain(view: &dyn View, row: &CatalogueRow) -> Result<bool, Refusal> {
     for hash in row.held.keys() {
-        let decl = row.declaration(hash)?;
-        for kind in &decl.kinds {
-            if view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name) {
-                return Ok(true);
-            }
+        if kinds_have_rows(view, &row.declaration(hash)?) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// True when a row of a kind this declaration declares is in the vault.
+fn kinds_have_rows(view: &dyn View, decl: &Declaration) -> bool {
+    decl.kinds.iter().any(|kind| view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name))
 }
 
 /// A removed pack's declaration goes, once no rows of its kinds remain (PK-1).
@@ -663,3 +668,6 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
         None => not("it holds no declaration for the pin the act names"),
     }
 }
+
+#[cfg(test)]
+mod tests;
