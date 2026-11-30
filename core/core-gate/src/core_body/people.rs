@@ -27,8 +27,9 @@ use serde::{Deserialize, Serialize};
 
 pub const INVITE: Name = Name::new("people.invite");
 pub const ACCEPT: Name = Name::new("people.accept");
-/// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`).
-pub const ACCEPT_INVITE: Name = Name::new("people.accept_invite");
+/// The invitee's own accept, on their own proof (People's second pass: `prove_invitee`). People
+/// holds the name and the input form: the judgement below the bodies proves the invitee by them.
+pub use core_people::invitee::{ACCEPT_INVITE, AcceptInviteArgs};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
 pub const PUT_OUT: Name = Name::new("people.put_out");
@@ -71,19 +72,6 @@ pub struct Invited {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationArgs {
     pub invitation: InvitationId,
-}
-
-/// `people.accept_invite`: what the invitee presents beside their key's proof (`Presented::Key`, a
-/// signature over `core_people::invitee::invitee_message` under `PURPOSE_INVITEE_PROOF`), and in a
-/// rooted vault the accept their own device signed (the land step; `None` in the prepare step and
-/// with no root).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AcceptInviteArgs {
-    pub invitation: InvitationId,
-    /// The link's secret.
-    pub secret: [u8; 32],
-    pub class: KeyClass,
-    pub signed: Option<core_vault::SignedAct>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +209,7 @@ pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, s
 /// The due row of an invitation's end, disarmed in the commit of its answer (an accept, a
 /// decline, a withdrawal): the deadline lives while the invitation waits.
 pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
-    let key = core_schedule::DueKey::new(crate::tables::jobs::INVITATION_END, Some(invitation.0));
+    let key = core_schedule::DueKey::new(core_gate_read::jobs::INVITATION_END, Some(invitation.0));
     if view.get(&key.row_key()).is_none() {
         return Ok(Batch::new());
     }
@@ -230,7 +218,7 @@ pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invi
 
 /// The due row of an invitation's end, armed in the invite's commit.
 pub(crate) fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
-    arm_deadline(view, facts, &crate::tables::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
+    arm_deadline(view, facts, &core_gate_read::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
 }
 
 fn invite(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

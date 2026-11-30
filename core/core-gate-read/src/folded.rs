@@ -232,6 +232,15 @@ impl Folded {
         }
     }
 
+    /// A test builder for the crates of the Gate above this one: the same state with `owners` as Grant's answer, for a
+    /// folded state a fixture makes by hand, with no Grant rows behind it. The fold never calls it (it reads the Owners
+    /// from Grant's and People's parts, `refresh_owners`). It opens no door: every part of a `Folded` is a public field,
+    /// and the Gate's own folded state cannot be replaced from outside `core-gate`.
+    pub fn with_owners(mut self, owners: Vec<PersonId>) -> Folded {
+        self.values.owners = owners;
+        self
+    }
+
     pub(crate) fn refresh_owners(&mut self) {
         self.values.owners = core_grant::owners(&self.grant, &self.people);
     }

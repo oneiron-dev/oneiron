@@ -1,0 +1,20 @@
+//! The Gate's read side, for the two crates of the Gate above it (`core-gate-bodies`, `core-gate`): workspace-internal edges, not a
+//! second host or pack interface.
+//!
+//! Notion 19, **Gate**, cut in three crates (`core-gate-read`, `core-gate-bodies`, `core-gate`). This one makes a judgement or a
+//! fold proposal from ONE read state (a snapshot and the folded state that belongs to it): it proves and judges one call
+//! ([`judge`]), folds one signed act ([`fold`], [`folded`]), narrows what a body is shown ([`view`]) and builds the table of verbs
+//! for the bodies this machine has ([`verbs`]). It takes a read-only snapshot and never a writer: the one write handle of the
+//! Store, the four entries, the ports and the signing are `core-gate`'s. It names neither of the two crates above it.
+
+pub mod jobs;
+pub mod types;
+pub mod words;
+
+pub mod verbs; // G2: the table of verbs for the bodies this machine has
+
+pub mod judge; // G3: fetching values and judging one call
+pub mod view; // G3: the narrowed view and the list of rows served
+
+pub mod fold; // G4: the fold step
+pub mod folded; // G4: the folded state as one value

@@ -164,7 +164,7 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
     };
     g.folded.machine.admit(record);
     g.folded.machine.set_home(MachineId(g.machine));
-    g.folded.values.owners = vec![owner()];
+    g.folded = g.folded.clone().with_owners(vec![owner()]);
     g
 }
 

@@ -212,7 +212,7 @@ pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Re
 
 /// The acts of one commit, in the order given, each folded on the state the ones before it leave.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
+pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     let mut folded = read.folded.clone();
@@ -229,7 +229,7 @@ pub(crate) fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldS
 /// `read.snapshot`, in the markers' order, chained. `tick` clears each of those markers in the
 /// commit that applies the steps. A marker whose act is no longer held gives `Known`.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
+pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     let mut folded = read.folded.clone();
@@ -276,7 +276,7 @@ pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal>
 // TRIAL[gate-g4-3]: "one way to open the vault remains" is Secret's half (the wraps of the data key) and is not built (TRIAL[people-14]); only People's half runs, with Grant's Owners.
 // CHOICE[C25]: the Gate checks in the commit of every change of keys, owners or recovery that a way to own remains.
 #[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
+pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal> {
     let changed = before.people != after.people || before.values.owners != after.values.owners;
     if !changed {
         return Ok(());

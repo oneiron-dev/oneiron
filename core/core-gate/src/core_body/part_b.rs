@@ -30,13 +30,12 @@
 
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
-use core_pack::{Access, ActContext, ActInput, EffectDecl, Undo, VerbDecl};
+use core_pack::{Access, ActContext, EffectDecl, Undo, VerbDecl};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
 use core_scope::{ParentChain, Place};
 use core_setting::Loss;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 // The notions' files sit beside this one in `core_body/`.
 #[path = "checkin.rs"]
@@ -74,7 +73,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 pub(crate) mod words {
     use core_base::register::Name;
     /// The input's frame or its arguments do not decode as the verb's input form.
-    pub const INPUT_UNREADABLE: Name = Name::new("gate.verb_input_unreadable");
+    pub use core_gate_read::judge::words::INPUT_UNREADABLE;
     /// The lower move needs a handle the body form does not hand (the keystore, a key, a file key,
     /// a whole view): the Gate runs it as a step of its own (see the module head).
     pub const BODY_NEEDS_HANDLE: Name = Name::new("gate.body_needs_handle");
@@ -170,12 +169,7 @@ pub(crate) fn write(
 
 /// The verb's arguments: the frame's `args`, in the verb's own input form (postcard). The Gate
 /// read the frame's place, audience and amount before the body ran (`core_pack::read_input`).
-pub(crate) fn args<T: DeserializeOwned>(verb: &Name, input: &[u8]) -> Result<T, Refusal> {
-    let frame: ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {verb} is not a frame")))?;
-    postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode as its input form")))
-}
+pub use core_gate_read::judge::args;
 
 /// The output bytes of a body: its output form, in postcard.
 pub(crate) fn output<T: Serialize>(value: &T) -> Vec<u8> {
@@ -297,7 +291,7 @@ pub(crate) mod testing {
         d.effects.extend(core_checkin::GuardedEffect::ALL.iter().map(|g| EffectDecl { name: g.name(), guarded: true }));
         d.words.error_words = super::words();
         // People's two deadlines, which the core declares for People (`tables::jobs`).
-        d.jobs = [crate::tables::jobs::INVITATION_END, crate::tables::jobs::WAY_BACK_LANDING]
+        d.jobs = [core_gate_read::jobs::INVITATION_END, core_gate_read::jobs::WAY_BACK_LANDING]
             .into_iter()
             .map(|name| core_schedule::JobDecl::new(name, core_schedule::When::Deadline))
             .collect();

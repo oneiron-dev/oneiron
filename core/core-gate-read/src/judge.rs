@@ -74,6 +74,10 @@ pub mod words {
     pub const AMOUNT_UNREADABLE: Name = Name::new("gate.amount_unreadable");
     /// The second judgement was handed a read state older than the first.
     pub const READ_STATE_OLDER: Name = Name::new("gate.read_state_older");
+    /// The input's frame or its arguments do not decode as the verb's input form ([`super::args`]).
+    /// Not in [`words`] below: the list of the bodies of part B declares it, where it stood before
+    /// the decode moved down here, so the order of the core's words is the same.
+    pub const INPUT_UNREADABLE: Name = Name::new("gate.verb_input_unreadable");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -111,7 +115,7 @@ pub(crate) fn leaves_store(verb: &VerbDecl) -> bool {
 
 /// GA-10 (step 2, seam 11): on a copy that has not joined, no send leaves; reads and writes inside
 /// the Store go on ("The owner's live chat on the copy stays open, because it only reads").
-pub(crate) fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
+pub fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
     if read.copy.joined || !leaves_store(verb) {
         return Ok(());
     }
@@ -124,7 +128,7 @@ pub(crate) fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refu
 
 /// Who acts, as proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProvedActor {
+pub enum ProvedActor {
     /// A person of the vault, proved by People.
     Person(Proved),
     /// A machine of the vault: its key signed the challenge and it is in.
@@ -140,7 +144,7 @@ pub(crate) enum ProvedActor {
 }
 
 impl ProvedActor {
-    pub(crate) fn holder(&self) -> Holder {
+    pub fn holder(&self) -> Holder {
         match self {
             ProvedActor::Person(p) => Holder::person(p.person),
             ProvedActor::Machine(m) => Holder::machine(m.0),
@@ -154,10 +158,10 @@ impl ProvedActor {
 /// The verbs a person not in yet may call on their own invitation: its accept on their own proof
 /// (step 3, 1.6, row "accept": "the invited person"). The decline is not among them: its form
 /// carries no link's secret, so People cannot prove its caller (see NOTES-A2).
-pub(crate) const INVITEE_VERBS: &[Name] = &[crate::core_body::part_b::people::ACCEPT_INVITE];
+pub(crate) const INVITEE_VERBS: &[Name] = &[core_people::invitee::ACCEPT_INVITE];
 
 /// People's proved invitee, from the actor the proof step gave (its key is the proof's key).
-pub(crate) fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
+pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
     match actor {
         ProvedActor::Invitee { proved: Proved { person, kind: core_people::ProofKind::Key { key, .. }, .. }, invitation, kind } => {
             Some(core_people::ProvedInvitee { invitation: *invitation, person: *person, kind: *kind, key: *key })
@@ -168,12 +172,12 @@ pub(crate) fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvit
 
 /// A pack as the holder of its own Grant.
 // TRIAL[gate-g3-5]: no notion says how a pack's name becomes the id of a Grant's holder (grant-1 gives a plain Id); built as an id of the name under the purpose `gate.pack_holder`.
-pub(crate) fn pack_holder(pack: &Name) -> Holder {
+pub fn pack_holder(pack: &Name) -> Holder {
     Holder::pack(Id::of(PURPOSE_PACK_HOLDER, &[pack.as_str().as_bytes()]))
 }
 
 /// People's `Rooting`, from Vault's part (an adapter: Vault gives `rooted_by` and the root key).
-pub(crate) fn rooting_of(vault: &VaultPart) -> Rooting {
+pub fn rooting_of(vault: &VaultPart) -> Rooting {
     match (vault.rooted_by(), vault.root()) {
         (Some(RootedBy::OwnerKey), Some(root)) => Rooting::SelfHosted { root: root.key },
         (Some(RootedBy::OurHost), Some(root)) => Rooting::Hosted { host: root.key },
@@ -184,7 +188,7 @@ pub(crate) fn rooting_of(vault: &VaultPart) -> Rooting {
 /// Proves the caller of one call. From a host: People's one proof, or a machine's key; from a job:
 /// the pack under its own Grant (a host can never present itself as a pack); from a body: the
 /// outer act's holders. `challenge` is the one the Gate handed out for this call; the Gate spends it.
-pub(crate) fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
+pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
     match origin {
         // A key that speaks for nobody, on an invitee's verb: the caller may be the invitation's
         // holder, and their key signed the challenge with the invitation (People's own message).
@@ -228,12 +232,22 @@ fn prove_presented(read: &ReadState, presented: &Presented, challenge: &Challeng
     core_people::prove(&read.folded.people, &rooting, challenge, presented).map(ProvedActor::Person)
 }
 
+/// The verb's arguments: the frame's `args`, in the verb's own input form (postcard). The Gate
+/// read the frame's place, audience and amount before the body ran (`core_pack::read_input`).
+/// One decode for the judgement of an invitee and for the bodies of the core's verbs above it.
+pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result<T, Refusal> {
+    let frame: core_pack::ActInput = postcard::from_bytes(input)
+        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {verb} is not a frame")))?;
+    postcard::from_bytes(&frame.args)
+        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode as its input form")))
+}
+
 /// The caller of the invitee's accept, proved by People (`core_people::prove_invitee`) as the
 /// holder of the invitation the call names: the link's secret in the input, and the key that
 /// signed the Gate's challenge with the invitation (`invitee_message`, `PURPOSE_INVITEE_PROOF`).
 /// The key speaks for nobody yet; it is the key the accept binds.
 fn prove_invitee(read: &ReadState, req: &CallReq, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
-    let args: crate::core_body::part_b::people::AcceptInviteArgs = crate::core_body::part_b::args(&req.verb, &req.input)?;
+    let args: core_people::invitee::AcceptInviteArgs = args(&req.verb, &req.input)?;
     let Presented::Key { key, signature } = &req.presented else {
         return refuse(core_people::words::KEY_NOT_BOUND, "an invitee presents the key they made, signed over the challenge and the invitation");
     };
@@ -264,7 +278,7 @@ fn invitation_power(read: &ReadState, verb: &VerbDecl, invitation: &InvitationId
 
 /// The place, the audience and the money of this call, as the verb's declaration reads them.
 // TRIAL[gate-g3-7]: step 2's order has no step for this; the place comes from the input's frame, so it is read before Grant judges the power at it.
-pub(crate) fn read_input(verb: &VerbDecl, req: &CallReq) -> Result<InputRead, Refusal> {
+pub fn read_input(verb: &VerbDecl, req: &CallReq) -> Result<InputRead, Refusal> {
     core_pack::read_input(verb, &req.place, &req.input)
 }
 
@@ -274,7 +288,7 @@ pub(crate) fn read_input(verb: &VerbDecl, req: &CallReq) -> Result<InputRead, Re
 
 /// What the judgement of the power found, kept for the receipt, Check-in, Line and GA-2.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Power {
+pub struct Power {
     /// The power the verb declares.
     pub power: Name,
     /// Every holder the act runs under: the actor, who it is for, every holder on the way.
@@ -335,7 +349,7 @@ fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
 /// `judge_all`: yes only when each holder says yes, the lowest maximum per line). A machine holder
 /// counts only while it is in (Machine's `holder_stands`; grant-1).
 // OPEN[C-07]: the act is judged at `Reach::At(place)`; an act on the whole vault would need `Reach::Vault`, which no verb declaration can say.
-pub(crate) fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
     let holders = holders_of(actor, for_whom);
     if let Some(h) = holders.iter().find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
         return refuse(words::MACHINE_NOT_STANDING, format!("the machine {} on the way is not in the vault", h.id));
@@ -368,7 +382,7 @@ pub(crate) fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor
 
 /// The values of every key the verb's pack declared, at the act's place and its parents, for the
 /// person the act is for and this machine, from one snapshot (SG-3).
-pub(crate) fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, person: Option<Id>) -> Result<SettingsInForce, Refusal> {
+pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, person: Option<Id>) -> Result<SettingsInForce, Refusal> {
     let keys = &read.tables.keys;
     let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine) };
     let mut out = SettingsInForce::new();
@@ -392,7 +406,7 @@ pub(crate) fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentCh
 /// folded; a scan of Project's state in force (twice: once for the links, once per project).
 // TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
 // TRIAL[gate-g3-11]: a narrowing inside a Grant's reach has no form in a ScopeValue (sights only add): the sight at the reach still admits the narrowed place.
-pub(crate) fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
+pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     if let Some(p) = holder.as_person()
@@ -462,7 +476,7 @@ pub(crate) fn contact_reader(read: &ReadState, contact: Id, public: &[Place]) ->
 /// The audience of an act, bound before the body runs: the destination's roster, the contacts the
 /// input names, each reader's scope, and the route of a call that leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Audience {
+pub struct Audience {
     pub destination: Roster,
     pub contacts: Vec<Id>,
     pub readers: Vec<Reader>,
@@ -501,7 +515,7 @@ fn nobody_at(place: &Place) -> Roster {
 /// hands in"). The people the input names are added to the destination's members: a reader more
 /// only narrows, so the caller's list can never widen what is shown.
 // TRIAL[gate-g3-13]: the audience rule judges rows shown, and the rows are known only after the body ran; step 2's order puts Scope before the body, so the readers are bound here and the rows are judged by `Audience::bind` at the commit.
-pub(crate) fn audience_and_route(
+pub fn audience_and_route(
     read: &ReadState,
     verb: &VerbDecl,
     input: &InputRead,
@@ -540,7 +554,7 @@ impl Audience {
     /// After the body: the route check (every row and source may travel), then Scope's audience
     /// rule over what the view served (R5: from what the view served, not from a list the body
     /// hands in). The answer is bound to the write that lands with it (A18).
-    pub(crate) fn bind(&self, shown: &[Shown], at: Moment) -> Result<AudienceBound, Refusal> {
+    pub fn bind(&self, shown: &[Shown], at: Moment) -> Result<AudienceBound, Refusal> {
         if let Some(route) = &self.route {
             route.check_all(shown)?;
         }
@@ -556,7 +570,7 @@ impl Audience {
 
 /// The act and the actor as Check-in takes them, and the id of the held act the Gate would keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WaitFacts {
+pub struct WaitFacts {
     pub act: Act,
     pub actor: core_checkin::Actor,
     pub held: HeldId,
@@ -564,7 +578,7 @@ pub(crate) struct WaitFacts {
 
 /// The answer of Check-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Waits {
+pub enum Waits {
     Go(GoBasis),
     /// The act waits: the plan and the ladder fixed at opening (the held act and the ask are written
     /// in one commit by `call`).
@@ -572,13 +586,13 @@ pub(crate) enum Waits {
 }
 
 /// The fingerprint of the exact effect an act asks about: its verb, its input, its place.
-pub(crate) fn effect_of(call: CallId, verb: &Name, input: &[u8], place: &Place) -> Id {
+pub fn effect_of(call: CallId, verb: &Name, input: &[u8], place: &Place) -> Id {
     let place = postcard::to_allocvec(place).expect("a place encodes: every field is plain data");
     Id::of(PURPOSE_EFFECT, &[&call.0.to_stored(), verb.as_str().as_bytes(), input, &place])
 }
 
 /// The id of the held act of a call (one call holds at most one act).
-pub(crate) fn held_of(call: CallId) -> HeldId {
+pub fn held_of(call: CallId) -> HeldId {
     HeldId::of(&[&call.0.to_stored()])
 }
 
@@ -601,7 +615,7 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 /// What Check-in is handed about this act and its actor.
 // TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, which never goes unasked on a write.
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
-pub(crate) fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
+pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let holder = actor.holder();
     let person = holder.as_person();
@@ -656,7 +670,7 @@ fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Opt
 /// A read never waits (GA-8): its Check-in Settings are not even read. An ask comes with its
 /// ladder, built from the project's seats, the spawn parent, the holders of the power and the
 /// Owners, each named person judged as a `Candidate`.
-pub(crate) fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>) -> Result<Waits, Refusal> {
+pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
     let mut mode = mode_in_force(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
@@ -748,7 +762,7 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
 
 /// What Line says of the money of an act, with the values a hold needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Money {
+pub enum Money {
     /// The verb makes no money leave and quotes nothing.
     None,
     /// Line says the quoted effect needs no hold.
@@ -760,7 +774,7 @@ pub(crate) enum Money {
 /// Whether the quoted effect needs a hold at all (Line's `needs_hold`), and the values the hold
 /// needs: the cap in force (Line's `cap_in_force`) and the Grant's maximum on the line.
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
-pub(crate) fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power) -> Result<Money, Refusal> {
+pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power: &Power) -> Result<Money, Refusal> {
     let Some(m) = &input.money else { return Ok(Money::None) };
     let line_id = match m.line {
         LineRead::Line(id) => LineId(id),
@@ -802,7 +816,7 @@ pub(crate) fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, power:
 /// The facts fetched and judged for one call: who acted, for whom, where, under which Grants, with
 /// which Settings in force, what it may see, whether it waits, and its money.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Judged {
+pub struct Judged {
     pub call: CallId,
     pub verb: VerbDecl,
     /// The pack that declared the verb (`core` for the core's own).
@@ -824,7 +838,7 @@ pub(crate) struct Judged {
 
 impl Judged {
     /// The ids of the Grants the act ran under, for the receipt.
-    pub(crate) fn under(&self) -> Vec<Id> {
+    pub fn under(&self) -> Vec<Id> {
         self.power.allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect()
     }
 
@@ -834,7 +848,7 @@ impl Judged {
 
     /// The narrowed view the body reads through, over `read` (the newest snapshot): narrowed to
     /// every holder on the way, and to the audience when the verb shows to others.
-    pub(crate) fn view(&self, read: &ReadState) -> NarrowedView {
+    pub fn view(&self, read: &ReadState) -> NarrowedView {
         let mut readers = self.readers.iter().cloned();
         let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
         let mut others: Vec<Reader> = readers.collect();
@@ -843,7 +857,7 @@ impl Judged {
     }
 
     /// The one context the body is called with (DESIGN.md 4.3 item 2).
-    pub(crate) fn context(&self) -> ActContext {
+    pub fn context(&self) -> ActContext {
         ActContext {
             actor: self.actor.holder(),
             for_whom: self.for_whom,
@@ -912,7 +926,7 @@ pub(crate) fn judge_call(
 /// live at the moment of the write, not only at the call"): the copy, the actor's standing, every
 /// machine on the way, GR-8, and Grant's judgement with the newer fold, role table and chain, at
 /// the newer authority moment. Its yes is what the commit cites.
-pub(crate) fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal> {
+pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal> {
     let ended = |why: String| Refusal::new(crate::words::POWER_ENDED, why);
     if read.snapshot.seq() < judged.seq {
         return refuse(words::READ_STATE_OLDER, "the read state is older than the one the act was judged on");

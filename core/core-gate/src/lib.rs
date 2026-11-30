@@ -16,17 +16,29 @@
 
 pub mod kinds;
 pub mod life;
-pub mod types;
-pub mod words;
+pub mod host; // the answer of a call, the ports of a host and its clock
 
 pub mod tables; // G2: the core's own declaration; the tables of declarations
-pub mod verbs; // G2: the table of verbs for the bodies this machine has
 
-pub mod judge; // G3: fetching values and judging one call
-pub mod view; // G3: the narrowed view and the list of rows served
+// The read side is the crate `core-gate-read` (judge, view, fold, folded, the table of verbs, the types, the words). Its modules
+// keep the paths they had in this crate, so `crate::judge::...` here and `core_gate::judge::...` in a host read as before the cut.
+// CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.
+pub use core_gate_read::{fold, folded, judge, view, words};
 
-pub mod fold; // G4: the fold step
-pub mod folded; // G4: the folded state as one value
+/// The types that cross the seams between the Gate's modules (`core_gate_read::types`), and what only a host and the entries
+/// share ([`crate::host`]).
+pub mod types {
+    pub use crate::host::{CallAnswer, Clock, Ports};
+    pub use core_gate_read::types::*;
+}
+
+/// G2: the table of verbs for the bodies this machine has (`core_gate_read::verbs`).
+pub mod verbs {
+    pub use core_gate_read::verbs::*;
+
+    #[cfg(test)]
+    mod tests;
+}
 
 pub mod commit; // G5: the only use of the Store's write handle
 
