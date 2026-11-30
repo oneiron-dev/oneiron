@@ -107,19 +107,9 @@ impl IntentState {
     }
 }
 
-/// How an intent ended.
+/// How an intent ended: Pack's type, so that the record and the pack's entry hear one value (card T12).
 // TRIAL[gate-g7-14]: the far side's answer lands on the intent and as the act's kept answer (GA-3); a pack's body can read neither (the core's tables are not in its view), and the contract names no kind of the pack's for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IntentOutcome {
-    /// The far side took it; its answer, stripped of every secret value (DESIGN.md 3.16).
-    Sent { answer: Vec<u8> },
-    /// It did not happen: the far side said it failed, or it was refused before it was sent
-    /// (`before_send`: the route, the secret's binding, the Grant at the start).
-    Failed { word: Name, why: String, before_send: bool },
-    /// The owner, asked about an unknown send, said "leave it": closed as not confirmed. The
-    /// effect may have left (LN-5: its hold stays held).
-    NotConfirmed,
-}
+pub use core_pack::IntentOutcome;
 
 /// An ask the intent is tied to: its id, and the act and the effect it was asked about (Check-in
 /// spends a go only for exactly these: GA-9, CK-4).
