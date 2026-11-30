@@ -143,8 +143,10 @@ struct HostedVault {
     table: Value,
     first: PersonId,
     seq: u64,
-    /// The acts folded so far, one chain on one machine: the history each next act was written after.
-    folded: BTreeSet<ActId>,
+    /// Every act signed so far, one chain on one machine: each act names the one before it as its
+    /// parent, and its history is its ancestors there, as the Gate's fold hands it.
+    ancestry: Ancestry,
+    tip: Vec<ActId>,
 }
 
 impl HostedVault {
@@ -157,7 +159,7 @@ impl HostedVault {
         apply(&mut write, first_person(first, PersonKind::Human, "the owner", vault_place()));
         let rows = people_from_rows(&store.snapshot());
         let rooting = Rooting::Hosted { host: host_key };
-        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0, folded: BTreeSet::new() };
+        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0, ancestry: Ancestry::new(), tip: Vec::new() };
         for d in root_hosted(&rows).expect("start B's admissions") {
             let act = v.sign_draft(&host, d);
             let h = v.people_handed();
@@ -174,18 +176,20 @@ impl HostedVault {
     fn sign_draft(&mut self, h: &KeyHandle, d: ActDraft) -> SignedAct {
         self.seq += 1;
         let signer = self.ks.public(h).expect("a test key");
-        SignedAct::sign(d.body(Some(VaultId::of(&[VAULT])), signer, self.seq, vec![], Moment(10)), &self.ks, h).expect("a test key signs")
+        let act = SignedAct::sign(d.body(Some(VaultId::of(&[VAULT])), signer, self.seq, self.tip.clone(), Moment(10)), &self.ks, h).expect("a test key signs");
+        self.ancestry.add(&act);
+        self.tip = vec![act.id()];
+        act
     }
     fn handed<'a>(&'a self, history: &'a BTreeSet<ActId>, chain: &'a ParentChain) -> Handed<'a> {
         Handed { people: &self.people, role_table: &self.table, chain, history, rooting: self.rooting }
     }
     fn fold_handed(&mut self, act: &SignedAct) -> Result<(), Refusal> {
-        let (history, chain) = (self.folded.clone(), no_chain());
+        let (history, chain) = (self.ancestry.ancestors(&act.id()), no_chain());
         let mut part = self.part.clone();
         let handed = Handed { people: &self.people, role_table: &self.table, chain: &chain, history: &history, rooting: self.rooting };
         fold_act_handed(&mut part, act, &handed)?;
         self.part = part;
-        self.folded.insert(act.id());
         Ok(())
     }
     fn give_act(&mut self, by: &KeyHandle, to: Holder, powers: &[Name]) -> SignedAct {
@@ -263,6 +267,7 @@ fn a_give_signed_by_our_host_is_refused_once_an_owner_key_exists() {
     assert_eq!(v.part.standing_of(&machine_b)[0].giver, Giver::Person(v.first));
 }
 
+/// GR19 (old-fix property of brief 11): our host's key confers no Owner power by itself.
 #[test]
 fn our_host_stands_for_nobody_when_the_first_person_is_no_owner() {
     // Before the first Grants, the first person is no Owner yet: our host's word stands for nobody.
@@ -285,7 +290,7 @@ fn a_packs_own_grant_is_given_from_what_it_asks_and_taken_back_when_it_is_remove
     let mut v = Log::new(&["alice", "bob"]);
     let root = v.root;
     let bob = v.holder("bob");
-    v.give("alice", bob, Some(roles::ADMIN), &[], vec![root]);
+    let admin = v.give("alice", bob, Some(roles::ADMIN), &[], vec![root]);
     let pack_id = id("the mail pack");
     let pack = Holder::pack(pack_id);
     assert!(pack_give(pack_id, &BTreeSet::new(), Reach::Vault).is_none(), "a pack that asks nothing gets no Grant");
@@ -295,7 +300,12 @@ fn a_packs_own_grant_is_given_from_what_it_asks_and_taken_back_when_it_is_remove
     // Judged like any give: an Admin who lacks one of the asked powers gives the pack nothing.
     let asked = set(&[powers::WORK, powers::VAULT_DELETE]);
     let g = pack_give(pack_id, &asked, Reach::Vault).expect("a give");
-    let by_admin = v.sign("bob", act_kinds::GIVE, payload(&g), vec![root]);
+    // The request is written after the Admin's give: at its parents Bob is an Admin, who holds the
+    // one asked power and the power to give, and lacks the other.
+    let by_admin = v.sign("bob", act_kinds::GIVE, payload(&g), vec![admin.id()]);
+    let held = |power: &Name| v.judge_at(&bob, power, &by_admin.body.parents);
+    assert!(held(&powers::WORK).is_yes() && held(&powers::GIVE).is_yes(), "the Admin holds what it could give");
+    assert_eq!(word_of(held(&powers::VAULT_DELETE)), words::MISSING_POWER);
     assert_eq!(v.fold(&by_admin).unwrap_err().word, words::GIVER_LACKS_POWER);
     assert!(grants_of_holder(&v.part, &pack).is_empty());
 
@@ -584,6 +594,15 @@ mod cards;
 #[cfg(test)]
 #[path = "tests_order.rs"]
 mod tests_order;
+#[cfg(test)]
+#[path = "tests_lowering.rs"]
+mod tests_lowering;
+#[cfg(test)]
+#[path = "tests_refold.rs"]
+mod tests_refold;
+#[cfg(test)]
+#[path = "tests_old_fixes.rs"]
+mod tests_old_fixes;
 
 #[cfg(test)]
 #[path = "tests_rule.rs"]

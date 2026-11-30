@@ -119,6 +119,7 @@ fn t2_a_narrowing_reaches_the_acts_it_had_not_seen_and_not_those_it_had() {
     assert!(v.judge_act(&bob, &powers::READ, &blind, &ends).is_yes(), "what it did not remove stands");
 }
 
+/// GR25 (old-fix property of brief 11): a ruling keeps the act that started and the act that ended the Grant it stood on, after the standing changed.
 #[test]
 fn the_end_of_a_grant_says_how_it_ended() {
     let mut v = Log::new(&["alice", "bob", "carol"]);

@@ -1,6 +1,6 @@
-# core-grant: notes of the builder (notion 10, Grant)
+| GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.31 s. Tests (`cargo test -p core-grant`): 0.87 s. Lines of Rust: 5,732 (code 3,646 outside the eleven test files, tests 2,086). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.25 s. Before the second run: 4,964 lines (code 3,251, tests 1,713).
+Check after a warm one-line edit: 0.37 s. Tests (`cargo test -p core-grant`): 0.97 s. Lines of Rust: 6,116 (code 3,717 outside the thirteen test files, tests 2,399). From `tools/crate_seconds.sh core-grant` on a shared host, 4 jobs; the same edit across the workspace 2.51 s. Before the third run: 5,732 lines (code 3,646, tests 2,086); before the second: 4,964 (code 3,251, tests 1,713).
 
 ## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
 
@@ -39,7 +39,20 @@ Check after a warm one-line edit: 0.31 s. Tests (`cargo test -p core-grant`): 0.
 - cw11-2-13 | CONTRACT-GAP | medium | A narrowing of a Grant taken back at its moment counts in both orders and is recorded on the ended Grant: the two orders fold to one equal part.
 - cw11-2-14 | CONTRACT-GAP | heavy | Not started in this run: outbound grants (the old scope dial has seven dials with tool data-class ceilings and endpoint lists; its one spelling onto a Grant bound needs a reading of its own), the rest of the policy manifest (other notions' defaults, DEC-0005). The band (`gate-g3-10`) waits on the literals of cw11-2-7.
 
+## The core wave, run 3 (brief 11; fixed form `id | kind | weight | one line`)
+
+- cw11-3-1 | CONTRACT-GAP | heavy | A narrowing is judged on its target as it stood at the narrowing's own parents (`GrantPart::as_known`): the target itself, the signer's right over it, the Grant's life and every maximum it sets. The merged entry moves only after that. `Entry::lowered_by` keeps what each accepted lowering SET with its act, in the order of the acts' ids, beside `maxima_given` (the maxima before the first lowering); the Grant's maxima are the least of them (`fold::maxima_of`). Narrowings that remove powers are kept in the order of their acts' ids too. Two or three lowerings of one moment (100 to 20, to 10, to 50) all count and fold to one equal part in every order.
+- cw11-3-2 | CONTRACT-GAP | medium | A take-back resolves its target at its own parents as well: a Grant whose give the end had not seen is no Grant to it (`grant.unknown_grant`), whether the give is folded already or not.
+- cw11-3-3 | CONTRACT-GAP | heavy | The one function for a refold of a rooted vault is `rows::rewrite_rows_with_deletes(view, part, vault_place) -> Batch`: the rows to write and a `Want::Delete` for every `grant.grant` row the refolded part does not hold. A give that was projected and that a newly arrived take-back now reaches leaves no standing row (test `gr24_a_refold_that_drops_a_projected_give_names_its_standing_row_among_the_deletes`).
+- cw11-3-4 | CONTRACT-GAP | medium | A lowering reaches the same acts across a widening: each widening keeps the lowerings of the version before it (`Entry::lowered_before`), `as_known` restores them for an act that had not seen the widening, and `judge_act` filters them by reach as it does for the current version. For such an act every narrowing of the versions it is judged under stays (stricter than exact where a narrowing had seen the act).
+- cw11-3-5 | CONTRACT-GAP | medium | A widening made without knowing of a narrowing or a lowering of the Grant does not undo it (GR-3's rule for a give): it stays on the widened Grant in either order.
+- cw11-3-6 | CONTRACT-GAP | light | `Allowed::line_givers_at(part, act)`: a line that a proved narrowing not folded yet added to a Grant under the yes is attributed to that Grant's giver, as it is once the narrowing is folded. `line_givers` stays for a yes judged now.
+- cw11-3-7 | SILENT | light | `share::resolve_share` gives `None` for a Grant that gives no `read` at its own place (it gave an empty list); `fold_parts` and `fold_signed` share `fold_decided`; `ends::ENDING_KINDS` is the one mapping of the ending kinds (the standing each ends, for the seam, and the reader of which one, for `ends_of`).
+- cw11-3-8 | CONTRACT-GAP | medium | Still decided by the order the fold meets two acts of one moment (each is one answer once the Gate folds in Vault's one order; none leaves a power standing that an end reached): a give reached by an end is an ended entry when met first and no entry when met after the end; of two take-backs of one Grant the first met is kept as `ended_by`; of two Owners who remove each other the first met wins (an Owner always stays; the ruling's "the holder of the root stays" needs who holds the root, which Grant's fold is not handed).
+
 ### The old-fix properties of brief 11: what holds each
+
+Run 3: every id whose property Grant holds is named in the name or the doc comment of a test (`GR<n>`); GR5, GR7 and GR12 are held in the Gate's crates and have no test here.
 
 | id | held by (test) or why it fell away |
 |---|---|
