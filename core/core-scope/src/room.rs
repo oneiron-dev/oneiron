@@ -356,7 +356,7 @@ mod tests {
     }
     fn room() -> RoomRoster {
         let place = Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) };
-        RoomRoster::make(id("room"), place, RoomRoles::shipped(), &human("ann"), Moment(1)).unwrap().roster
+        RoomRoster::make(id("room"), place, RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster
     }
 
     #[test]
@@ -369,33 +369,33 @@ mod tests {
     #[test]
     fn members_move_as_their_role_allows() {
         let r = room();
-        assert_eq!(r.role_of(&id("ann")), Some(OWNER));
-        let r = r.add(&human("ann"), id("bob"), History::FromNow, None, Moment(5)).unwrap().roster;
-        assert_eq!(r.role_of(&id("bob")), Some(MEMBER));
+        assert_eq!(r.role_of(&id("first")), Some(OWNER));
+        let r = r.add(&human("first"), id("second"), History::FromNow, None, Moment(5)).unwrap().roster;
+        assert_eq!(r.role_of(&id("second")), Some(MEMBER));
         // A member may add; a member may not remove nor give a role.
-        let r = r.add(&human("bob"), id("cat"), History::Full, None, Moment(6)).unwrap().roster;
-        assert_eq!(r.remove(&human("bob"), id("cat"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        assert_eq!(r.add(&human("bob"), id("dan"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        assert_eq!(r.set_role(&human("bob"), id("cat"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        let r = r.add(&human("second"), id("third"), History::Full, None, Moment(6)).unwrap().roster;
+        assert_eq!(r.remove(&human("second"), id("third"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.add(&human("second"), id("fourth"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.set_role(&human("second"), id("third"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
         // Someone outside the room has no role at all.
-        assert_eq!(r.add(&human("eve"), id("fay"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(r.add(&human("outsider"), id("newcomer"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
         // The owner sets roles; an undeclared role is refused.
-        let r = r.set_role(&human("ann"), id("bob"), ADMIN, Moment(8)).unwrap().roster;
-        assert_eq!(r.role_of(&id("bob")), Some(ADMIN));
-        assert_eq!(r.set_role(&human("ann"), id("bob"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
-        let r = r.remove(&human("bob"), id("cat"), Moment(9)).unwrap().roster;
-        assert_eq!(r.state_of(&id("cat")), RoomState::Out);
+        let r = r.set_role(&human("first"), id("second"), ADMIN, Moment(8)).unwrap().roster;
+        assert_eq!(r.role_of(&id("second")), Some(ADMIN));
+        assert_eq!(r.set_role(&human("first"), id("second"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
+        let r = r.remove(&human("second"), id("third"), Moment(9)).unwrap().roster;
+        assert_eq!(r.state_of(&id("third")), RoomState::Out);
         // A move that is not a row of the table is refused by the table.
-        assert_eq!(r.remove(&human("ann"), id("cat"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        assert_eq!(r.add(&human("ann"), id("bob"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        let r = r.leave(&human("bob"), Moment(11)).unwrap().roster;
-        assert_eq!(r.state_of(&id("bob")), RoomState::Out);
-        assert_eq!(r.leave(&human("bob"), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.remove(&human("first"), id("third"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.add(&human("first"), id("second"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        let r = r.leave(&human("second"), Moment(11)).unwrap().roster;
+        assert_eq!(r.state_of(&id("second")), RoomState::Out);
+        assert_eq!(r.leave(&human("second"), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         // Someone who left may be added again.
-        let r = r.add(&human("ann"), id("bob"), History::FromNow, None, Moment(13)).unwrap().roster;
-        assert_eq!(r.state_of(&id("bob")), RoomState::In);
+        let r = r.add(&human("first"), id("second"), History::FromNow, None, Moment(13)).unwrap().roster;
+        assert_eq!(r.state_of(&id("second")), RoomState::In);
         let names: Vec<Id> = r.roster().members.iter().map(|m| m.who).collect();
-        assert!(names.contains(&id("ann")) && names.contains(&id("bob")) && !names.contains(&id("cat")));
+        assert!(names.contains(&id("first")) && names.contains(&id("second")) && !names.contains(&id("third")));
         assert_eq!(RoomRoster::from_bytes(&r.to_bytes()).unwrap(), r);
         assert_eq!(RoomRoster::from_bytes(b"not a roster").unwrap_err().word, words::ROW_UNREADABLE);
     }
@@ -411,17 +411,17 @@ mod tests {
         assert_eq!(r.state_of(&outside.who), RoomState::NotIn);
         for standing in [Admin, Other] {
             assert_eq!(r.add_by(&outside, standing, id("guest"), History::Full, None, Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
-            assert_eq!(r.remove_by(&outside, standing, id("ann"), Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
+            assert_eq!(r.remove_by(&outside, standing, id("first"), Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
         }
         let r = r.add_by(&outside, Owner, id("guest"), History::Full, Some(ADMIN), Moment(2)).unwrap().roster;
         let r = r.set_role_by(&outside, Owner, id("guest"), MEMBER, Moment(3)).unwrap().roster;
         assert_eq!(r.role_of(&id("guest")), Some(MEMBER));
         // A member's own standing as an Owner of the vault lifts the limit of their role in the room.
-        assert_eq!(r.remove_by(&human("guest"), Other, id("ann"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        let r = r.remove_by(&outside, Owner, id("ann"), Moment(4)).unwrap().roster;
-        assert_eq!((r.state_of(&id("ann")), r.state_of(&outside.who)), (RoomState::Out, RoomState::NotIn), "the Owner moved the room and is still not in it");
+        assert_eq!(r.remove_by(&human("guest"), Other, id("first"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        let r = r.remove_by(&outside, Owner, id("first"), Moment(4)).unwrap().roster;
+        assert_eq!((r.state_of(&id("first")), r.state_of(&outside.who)), (RoomState::Out, RoomState::NotIn), "the Owner moved the room and is still not in it");
         // The table still holds: nobody removes someone who is not in.
-        assert_eq!(r.remove_by(&outside, Owner, id("ann"), Moment(5)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.remove_by(&outside, Owner, id("first"), Moment(5)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         // And an agent that is no person's Owner standing still never joins on its own.
         assert_eq!(r.add_by(&agent("helper"), Other, id("helper"), History::FromNow, None, Moment(6)).unwrap_err().word, words::AGENT_NEVER_JOINS_ALONE);
     }
@@ -442,7 +442,7 @@ mod tests {
         // The Setting is about agents: a person is in a room when someone there adds them.
         assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
         // An erased agent stays out, and joining twice is no move of the table.
-        assert_eq!(r.erase(id("helper"), id("ann"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(r.erase(id("helper"), id("first"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
         assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
     }
 
@@ -452,7 +452,7 @@ mod tests {
         let err = r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2)).unwrap_err();
         assert_eq!(err.word, words::AGENT_NEVER_JOINS_ALONE);
         // A member adds it (by a mention or a task given there).
-        let r = r.add(&human("ann"), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
+        let r = r.add(&human("first"), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
         assert_eq!(r.state_of(&id("helper")), RoomState::In);
         assert_eq!(r.roster().member(&id("helper")).unwrap().window, Window { from: Some(Moment(3)), until: None });
     }

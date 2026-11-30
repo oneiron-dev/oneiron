@@ -206,10 +206,10 @@ mod tests {
 
     #[test]
     fn an_agent_that_reads_a_private_line_cannot_carry_it_into_a_wider_room() {
-        // The room: owner, agent, bob. The private thread: owner and agent.
+        // The room: owner, agent, second. The private thread: owner and agent.
         let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("owner"), Moment(1)).unwrap().roster;
         let room = room.add(&human("owner"), id("agent"), History::Full, None, Moment(2)).unwrap().roster;
-        let room = room.add(&human("owner"), id("bob"), History::Full, None, Moment(3)).unwrap().roster;
+        let room = room.add(&human("owner"), id("second"), History::Full, None, Moment(3)).unwrap().roster;
         let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human("owner"), Moment(4)).unwrap().roster;
         let thread = thread.add(&human("owner"), id("agent"), History::Full, Moment(5)).unwrap().roster;
         let at = Moment(20);
@@ -218,7 +218,7 @@ mod tests {
             s.extend(thread.sights_of(&id(who)));
             value_from(who, at, s)
         };
-        let values = vec![owner_value(at), value("agent"), value("bob")];
+        let values = vec![owner_value(at), value("agent"), value("second")];
         let line = Shown { row: id("private line"), place: thread_place(), written: Moment(10), level: level::UNSTAMPED };
         let reply = Shown { row: id("reply"), place: room_place(), written: at, level: level::UNSTAMPED };
         // Into the thread: every reader there may see it.
@@ -228,12 +228,12 @@ mod tests {
             v.sort();
             v
         });
-        // Into the room: bob is on the room's roster and holds no sight of the thread.
+        // Into the room: second is on the room's roster and holds no sight of the thread.
         let err = judge_audience(&[reply, line], &room.roster(), &[], &values, at).unwrap_err();
-        assert_eq!(err.unseen, vec![Unseen { reader: id("bob"), row: id("private line"), why: Unseeable::Place }]);
+        assert_eq!(err.unseen, vec![Unseen { reader: id("second"), row: id("private line"), why: Unseeable::Place }]);
         let r = err.refusal();
         assert_eq!(r.word, words::AUDIENCE_WIDER);
-        assert!(r.why.contains(&id("bob").to_string()) && !r.why.contains("private line"), "ids only, never content");
+        assert!(r.why.contains(&id("second").to_string()) && !r.why.contains("private line"), "ids only, never content");
         // The reply alone may be shown in the room.
         assert!(judge_audience(&[reply], &room.roster(), &[], &values, at).is_ok());
     }

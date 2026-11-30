@@ -408,10 +408,10 @@ mod tests {
 
     #[test]
     fn a_log_checks_its_lines_and_a_replay_changes_nothing() {
-        let (ann, bob) = (id("ann"), id("bob"));
+        let (first, second) = (id("first"), id("second"));
         let log = ChangeLog::new(id("room"));
-        let (log, line) = log.write(Moment(1), ann, Basis::Outside, add(ann, History::Full));
-        let (log2, _) = log.write(Moment(2), ann, Basis::Roster, add(bob, History::FromNow));
+        let (log, line) = log.write(Moment(1), first, Basis::Outside, add(first, History::Full));
+        let (log2, _) = log.write(Moment(2), first, Basis::Roster, add(second, History::FromNow));
         assert!(log2.check().is_ok());
         assert_eq!(log2.heads().len(), 1);
         assert_eq!(log2.merge(&log2).unwrap(), log2, "a replay of the same lines changes nothing");
@@ -430,16 +430,16 @@ mod tests {
 
     #[test]
     fn the_fold_gives_windows_and_the_current_membership() {
-        let (ann, bob) = (id("ann"), id("bob"));
+        let (first, second) = (id("first"), id("second"));
         let log = ChangeLog::new(id("room"));
-        let (log, _) = log.write(Moment(1), ann, Basis::Outside, add(ann, History::Full));
-        let (log, _) = log.write(Moment(10), ann, Basis::Roster, add(bob, History::FromNow));
-        let (log, _) = log.write(Moment(20), ann, Basis::Roster, ChangeWhat::Remove { who: bob });
-        let (log, _) = log.write(Moment(30), ann, Basis::Roster, add(bob, History::FromNow));
+        let (log, _) = log.write(Moment(1), first, Basis::Outside, add(first, History::Full));
+        let (log, _) = log.write(Moment(10), first, Basis::Roster, add(second, History::FromNow));
+        let (log, _) = log.write(Moment(20), first, Basis::Roster, ChangeWhat::Remove { who: second });
+        let (log, _) = log.write(Moment(30), first, Basis::Roster, add(second, History::FromNow));
         let f = log.fold(&NoRoles);
-        assert!(f[&ann].is_in);
-        assert_eq!(f[&ann].current, Some(Window::ALWAYS));
-        let b = &f[&bob];
+        assert!(f[&first].is_in);
+        assert_eq!(f[&first].current, Some(Window::ALWAYS));
+        let b = &f[&second];
         assert!(b.is_in);
         assert_eq!(
             b.windows,
