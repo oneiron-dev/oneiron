@@ -553,7 +553,7 @@ port's refusal); the buffered strip of the raw value, `Bearer`, JSON escapes, pe
 the redaction mark or bytes outside visible ASCII is never placed: `secret.value_not_watchable`); the plain path
 (`call.rs`, `check_path`: no escape, no dot or empty segment, no fragment, checked before any key is read: `secret.path_not_plain`); the credential headers the
 broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each a later piece: the nested decodings to depth
-3 and base64 wrapped across whitespace (`strip.rs`, FIX 8560 and 11564); the exact `https` origin and the request's own headers (`call.rs`, FIX 8558; NEW's request has no scheme and no headers yet); the request digest (`digest.rs`) is held by the type: `AdmittedUse` keeps the request private and `place` consumes it, so nothing changes it between the admission and the send; the one-hop download redirect (`send.rs`, `shape.rs`); streamed
+3 (`strip.rs`, FIX 8560 and 11564; base64 wrapped across whitespace IS brought, `strip_wrapped`); the exact `https` origin and the request's own headers (`call.rs`, FIX 8558; NEW's request has no scheme and no headers yet); the request digest (`digest.rs`) is held by the type: `AdmittedUse` keeps the request private and `place` consumes it, so nothing changes it between the admission and the send; the one-hop download redirect (`send.rs`, `shape.rs`); streamed
 replies stripped by a watch as chunks pass (`reply_forms.rs`, FIX 6103) and the Git and LFS exchanges (`git_http.rs`,
 `lfs_http.rs`, OSH-3). Not brought, by the owner's ruling: none of the old broker's rows is a table of a provider's terms
 (its `Shape` rows are wire protocol, not where a login may live), so nothing is left out for that reason; nothing of

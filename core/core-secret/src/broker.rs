@@ -355,9 +355,9 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     if value.is_empty() {
         return answer.to_vec();
     }
-    let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
+    let mut b64 = Vec::new();
     for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
-        forms.push(base64(value, alphabet, pad));
+        b64.push(base64(value, alphabet, pad));
     }
     // PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 6103, the offset cores): inside a longer base64 stream the value
     // starts at any byte offset; the characters that encode only its bytes are the same whatever stands around it.
@@ -365,10 +365,16 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
         for skip in 0..3 {
             let whole = (value.len().saturating_sub(skip) / 3) * 3;
             if whole >= 6 {
-                forms.push(base64(&value[skip..skip + whole], alphabet, false));
+                b64.push(base64(&value[skip..skip + whole], alphabet, false));
             }
         }
     }
+    b64.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    b64.dedup();
+    let unwrapped = strip_wrapped(answer, &b64);
+    let answer = unwrapped.as_deref().unwrap_or(answer);
+    let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
+    forms.append(&mut b64);
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
     forms.push(percent_encoded(value, b"0123456789abcdef"));
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
@@ -390,6 +396,49 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
         wipe_vec(f);
     }
     out
+}
+
+/// Strips each base64 form of the value that whitespace cuts (a wrapped line of MIME or PEM), from
+/// the first of its characters through the last. `None` when there is none.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 8560, 11564: base64 matched wrapped across whitespace).
+fn strip_wrapped(answer: &[u8], b64: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let blank = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    if !answer.iter().any(|&b| blank(b)) {
+        return None;
+    }
+    let (mut compact, mut at) = (Vec::with_capacity(answer.len()), Vec::with_capacity(answer.len()));
+    for (i, &b) in answer.iter().enumerate().filter(|(_, b)| !blank(**b)) {
+        compact.push(b);
+        at.push(i);
+    }
+    let mut spans = Vec::new();
+    let mut i = 0;
+    'next: while i < compact.len() {
+        for f in b64 {
+            if compact[i..].starts_with(f) {
+                let (start, end) = (at[i], at[i + f.len() - 1] + 1);
+                if answer[start..end].iter().any(|&b| blank(b)) {
+                    spans.push((start, end));
+                }
+                i += f.len();
+                continue 'next;
+            }
+        }
+        i += 1;
+    }
+    wipe_vec(&mut compact);
+    if spans.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(answer.len());
+    let mut last = 0;
+    for (start, end) in spans {
+        out.extend_from_slice(&answer[last..start]);
+        out.extend_from_slice(STRIPPED);
+        last = end;
+    }
+    out.extend_from_slice(&answer[last..]);
+    Some(out)
 }
 
 fn json_escaped(value: &[u8], escape_slash: bool) -> Vec<u8> {
@@ -467,6 +516,21 @@ mod tests {
         assert!(!exact.admits("eu.api.openai.com"));
         assert!(wide.admits("gmail.googleapis.com"));
         assert!(!wide.admits("evilgoogleapis.com"));
+    }
+
+    #[test]
+    fn the_base64_of_the_value_wrapped_over_lines_is_stripped() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01";
+        let encoded = base64(&[&b"head "[..], value, b" tail"].concat(), B64_STANDARD, true);
+        for width in [4, 16, 76] {
+            let wrapped: Vec<u8> = encoded.chunks(width).collect::<Vec<_>>().join(&b"\r\n"[..]);
+            let stripped = strip_value(&wrapped, value);
+            assert!(stripped.windows(STRIPPED.len()).any(|w| w == STRIPPED), "width {width}");
+            let rest: Vec<u8> = stripped.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+            let core = base64(&value[1..40], B64_STANDARD, false);
+            assert!(!rest.windows(core.len()).any(|w| w == core.as_slice()), "width {width}");
+        }
+        assert_eq!(strip_value(b"no value here\n", value), b"no value here\n");
     }
 
     #[test]
