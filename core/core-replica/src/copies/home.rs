@@ -218,8 +218,10 @@ fn level_may_become_home(level: Option<Residence>) -> Result<(), Refusal> {
     }
 }
 
-fn signed_by(machines: &MachinePart, machine: MachineId, statement: &[u8], signature: &Signature) -> bool {
-    machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, PURPOSE_COMPARE, statement, signature))
+/// Whether `signature` is `machine`'s, by the key Machine's record names, over `statement` for
+/// `purpose`: the one check of every signed word of a compare and of a hand-over.
+fn signed_by(machines: &MachinePart, machine: MachineId, purpose: Purpose, statement: &[u8], signature: &Signature) -> bool {
+    machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, purpose, statement, signature))
 }
 
 /// On the home: checks that the record is of this point (its home, commit, time and listing) and
@@ -229,7 +231,7 @@ pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: 
     if c.home != point.home || c.seq != point.seq || c.at != point.at || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not of this home's point"));
     }
-    if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, &c.statement(), &record.by_copy) {
+    if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, PURPOSE_COMPARE, &c.statement(), &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not signed by a machine in the vault that it names"));
     }
     let by_home = keystore.sign(key, PURPOSE_COMPARE, &c.statement()).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
@@ -245,8 +247,8 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
         return Err(refuse(words::MACHINE_NOT_IN, "the machine is not in the vault"));
     }
     let statement = c.statement();
-    let by_home = record.by_home.as_ref().is_some_and(|s| signed_by(machines, c.home, &statement, s));
-    if !by_home || !signed_by(machines, c.copy, &statement, &record.by_copy) {
+    let by_home = record.by_home.as_ref().is_some_and(|s| signed_by(machines, c.home, PURPOSE_COMPARE, &statement, s));
+    if !by_home || !signed_by(machines, c.copy, PURPOSE_COMPARE, &statement, &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
     }
     level_may_become_home(level_of(view, machines, c.copy))
@@ -545,7 +547,7 @@ fn put_record(view: &dyn View, next: HandOverRecord) -> (HandOverRecord, Batch) 
 }
 
 fn signed_word(machines: &MachinePart, by: MachineId, purpose: Purpose, id: Id, word: &Option<Signature>) -> bool {
-    matches!((machines.record(&by), word), (Some(r), Some(s)) if core_secret::verify(&r.key, purpose, &id.to_stored(), s))
+    word.as_ref().is_some_and(|s| signed_by(machines, by, purpose, &id.to_stored(), s))
 }
 
 /// On the old home, before the Gate gives the sealed image to the host: its signed word that the
@@ -587,14 +589,10 @@ pub fn adopt(
     if !signed_word(machines, record.from, PURPOSE_OFFER_LEFT, record.id, &record.left_by_from) {
         return Err(refuse(words::HANDOVER_STATE, "the offer does not carry the old home's word that it left"));
     }
-    let from_key = machines.record(&record.from).map(|r| r.key);
-    let sealed_ok = match (from_key, &record.sealed_by_from) {
-        (Some(k), Some(sig)) => {
-            record.image == Some(image.content)
-                && core_secret::verify(&k, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, record.compare, image.content), sig)
-        }
-        _ => false,
-    };
+    let sealed_ok = record.image == Some(image.content)
+        && record.sealed_by_from.as_ref().is_some_and(|sig| {
+            signed_by(machines, record.from, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, record.compare, image.content), sig)
+        });
     if !sealed_ok {
         return Err(refuse(words::HANDOVER_STATE, "the image is not the one the old home sealed for this hand-over"));
     }
@@ -616,12 +614,15 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
     if record.state != HomeState::SealedNotYetAdopted {
         return Err(refuse(words::HANDOVER_STATE, "only a hand-over that is not yet adopted can be cancelled"));
     }
-    still_waiting(view, record)?;
-    if held(view, record.id).transpose()?.as_ref().unwrap_or(record).left_by_from.is_some() {
+    // What decides is the sealed record this machine holds, never the caller's copy of it.
+    let Some(here) = held(view, record.id).transpose()?.filter(|h| h.state == HomeState::SealedNotYetAdopted && h.from == record.from) else {
+        return Err(refuse(words::HANDOVER_STATE, "this machine holds no sealed offer of that hand-over"));
+    };
+    if here.left_by_from.is_some() {
         return Err(refuse(words::HANDOVER_STATE, "the offer left this machine: the next home takes the cancel before this one serves again"));
     }
-    HOME_LIFE.go(record.state, HomeMove::Cancel, HomeState::HomeIsA)?;
-    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, ..record.clone() }).1)
+    HOME_LIFE.go(here.state, HomeMove::Cancel, HomeState::HomeIsA)?;
+    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, ..here }).1)
 }
 
 /// On the next home: takes the owner's cancel of an offer it has not adopted, under its signature.
@@ -677,8 +678,8 @@ fn proved_steps(machines: &MachinePart, r: &HandOverRecord) -> Result<Vec<(HomeS
         }
         return Ok(vec![(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)]);
     }
-    let sealed = match (r.image, machines.record(&r.from), &r.sealed_by_from) {
-        (Some(image), Some(m), Some(s)) => core_secret::verify(&m.key, PURPOSE_HANDOVER_SEALED, &sealed_statement(r.id, r.compare, image), s),
+    let sealed = match (r.image, &r.sealed_by_from) {
+        (Some(image), Some(s)) => signed_by(machines, r.from, PURPOSE_HANDOVER_SEALED, &sealed_statement(r.id, r.compare, image), s),
         _ => false,
     };
     if !sealed {

@@ -39,6 +39,18 @@ fn stage() -> Stage {
     Stage { t, kinds, handed }
 }
 
+/// The second reader on card T26: a cancel by the old home's own write stands on the sealed record
+/// that machine holds, never on the caller's copy of it.
+#[test]
+fn a_cancel_on_the_old_home_needs_the_sealed_record_it_holds() {
+    let s = stage();
+    let (empty, _) = new_store("a");
+    assert_eq!(cancel_handover(&empty.snapshot(), &s.handed.record).unwrap_err().word, words::HANDOVER_STATE, "no record held here");
+    let (a, mut awh) = new_store("a");
+    apply(&mut awh, s.handed.batch.clone());
+    cancel_handover(&a.snapshot(), &s.handed.record).expect("the sealed record held here, and the offer never left");
+}
+
 /// What decides every later step: each copy's record of the hand-over, whether the offer left A,
 /// whether it reached B.
 fn shape(store: &Store, id: Id) -> Option<(HomeState, bool, bool)> {
