@@ -110,7 +110,7 @@ fn claim(v: &mut Vault, cx: &WriteContext, new: NewClaim) -> (ClaimId, RowKey) {
 }
 
 fn body_of(v: &Vault, key: &RowKey) -> ClaimBody {
-    v.view().get(key).unwrap().read::<ClaimBody>().unwrap()
+    v.view().get(key).unwrap().body::<ClaimBody>().unwrap()
 }
 
 fn has_owe(b: &Batch, work: &Name) -> bool {
@@ -141,7 +141,7 @@ fn every_row_carries_its_place_and_its_writer() {
     let row = v.view().get(&r).unwrap();
     assert_eq!(row.place, project("a"));
     assert_eq!(row.stamp.when, Moment(10));
-    assert_eq!(row.read::<RecordBody>().unwrap().writer, human(10).writer);
+    assert_eq!(row.body::<RecordBody>().unwrap().writer, human(10).writer);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn me_9_archive_and_delete_are_never_erase() {
     let b = archive(&v.view(), &human(11), &r).unwrap();
     v.apply(&human(11), b);
     assert_eq!(presence(&v.view(), &r), Some(PresenceState::Archived));
-    assert!(v.view().get(&r).unwrap().read::<RecordBody>().is_some(), "the body stays");
+    assert!(v.view().get(&r).unwrap().body::<RecordBody>().is_some(), "the body stays");
     assert!(read_row(&v.view(), &sees(&[whole()]), &r).is_none());
     let b = restore(&v.view(), &r).unwrap();
     v.apply(&human(12), b);
@@ -536,7 +536,7 @@ fn an_edges_weight_is_written_in_place() {
     let key = edge_key(e, f, &Name::new("test.knows"));
     let b = set_edge_weight(&v.view(), &kind(KIND_EDGE), &human(4), &key, 0.9).unwrap();
     v.apply(&human(4), b);
-    assert_eq!(v.view().get(&key).unwrap().read::<EdgeBody>().unwrap().weight, 0.9);
+    assert_eq!(v.view().get(&key).unwrap().body::<EdgeBody>().unwrap().weight, 0.9);
     assert_eq!(set_edge_weight(&v.view(), &kind(KIND_EDGE), &human(5), &key, f32::NAN).unwrap_err().word, w::WEIGHT_NOT_FINITE);
 }
 

@@ -1,6 +1,7 @@
 //! Tests of the index kernels. Each applies batches as the Gate would: `Change::from_batch` on a
 //! store opened in memory, the vector markers drained with the clear of the token taken.
 
+use crate::stored::Body;
 use super::*;
 use core_base::fingerprint::Purpose;
 use core_base::register::Refusal;
@@ -112,19 +113,19 @@ fn index_rows(view: &Snapshot) -> BTreeMap<RowKey, Vec<u8>> {
 /// The indexed row that an index row names, read with its table's body type.
 fn names(table: &Name, row: &Row) -> Option<RowKey> {
     if table == &TABLE_ROW {
-        row.read::<RowEntries>().map(|e| e.of.row)
+        row.body::<RowEntries>().map(|e| e.of.row)
     } else if table == &TABLE_POSTING {
-        row.read::<Posting>().map(|e| e.of.row)
+        row.body::<Posting>().map(|e| e.of.row)
     } else if table == &TABLE_DOCUMENT {
-        row.read::<WordDocument>().map(|e| e.of.row)
+        row.body::<WordDocument>().map(|e| e.of.row)
     } else if table == &TABLE_EDGE {
-        row.read::<EdgeEntry>().map(|e| e.of.row)
+        row.body::<EdgeEntry>().map(|e| e.of.row)
     } else if table == &TABLE_TEXT {
-        row.read::<TextEntry>().map(|e| e.of.row)
+        row.body::<TextEntry>().map(|e| e.of.row)
     } else if table == &TABLE_VECTOR {
-        row.read::<VectorEntry>().map(|e| e.of.row)
+        row.body::<VectorEntry>().map(|e| e.of.row)
     } else {
-        assert!(row.read::<WordCount>().is_some(), "every index table is named here");
+        assert!(row.body::<WordCount>().is_some(), "every index table is named here");
         None
     }
 }

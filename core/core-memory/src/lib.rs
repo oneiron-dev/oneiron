@@ -67,6 +67,7 @@ pub mod moves;
 pub mod narrowed;
 pub mod read;
 pub mod shapes;
+pub mod stored;
 pub mod words;
 
 #[cfg(test)]
@@ -102,6 +103,7 @@ pub use read::{
     Filter, Found, Seen, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_claim, read_document, read_entity_seen, read_record, read_row, read_rows,
 };
+pub use stored::Body;
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext, Writer, WriterClass,
     claim_id, claim_key, document_key, edge_key, entity_id, entity_key, level_of, record_id, record_key,

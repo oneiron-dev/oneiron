@@ -3,6 +3,7 @@
 //! never includes a row the reader may not see, and a withheld row gives no hint that it exists
 //! (it reads exactly as a row that was never written).
 
+use crate::stored::Body;
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::lineage::{admits, lineage_held};
@@ -74,7 +75,7 @@ pub fn read_by_time(view: &dyn View, scope: &ScopeValue, table: &Name, written: 
 /// Reads a record through the reader's scope.
 pub fn read_record(view: &dyn View, scope: &ScopeValue, id: RecordId) -> Option<(Row, RecordBody)> {
     let row = read_row(view, scope, &record_key(id))?;
-    let body = row.read::<RecordBody>()?;
+    let body = row.body::<RecordBody>()?;
     Some((row, body))
 }
 
@@ -82,7 +83,7 @@ pub fn read_record(view: &dyn View, scope: &ScopeValue, id: RecordId) -> Option<
 /// leaves the narrowing to the view the Gate gives).
 pub fn read_entity_seen(view: &dyn View, scope: &ScopeValue, id: EntityId) -> Option<(Row, EntityBody)> {
     let row = read_row(view, scope, &RowKey::by_id(TABLE_ENTITY, id.0))?;
-    let body = row.read::<EntityBody>()?;
+    let body = row.body::<EntityBody>()?;
     Some((row, body))
 }
 
@@ -104,7 +105,7 @@ pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> V
                 return None;
             }
             let id = core_base::fingerprint::Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.read::<ClaimBody>()?))
+            Some((ClaimId(id), row.body::<ClaimBody>()?))
         })
         .collect()
 }

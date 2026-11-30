@@ -9,6 +9,7 @@
 //! every source admit it, by the reader's [`ScopeValue`] alone (step 2, 4.1: "the one value it is
 //! handed is the reader's scope value").
 
+use crate::stored::Body;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
     ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
@@ -104,7 +105,7 @@ pub enum Held {
 pub fn lineage_held(view: &dyn View, row: &RowKey) -> Held {
     match view.get(&lineage_key(row)) {
         None => Held::Ground,
-        Some(stored) => stored.read::<Lineage>().map_or(Held::Unreadable, Held::Lineage),
+        Some(stored) => stored.body::<Lineage>().map_or(Held::Unreadable, Held::Lineage),
     }
 }
 
@@ -129,7 +130,7 @@ pub(crate) fn lineage_carried(view: &dyn View, row: &RowKey) -> Lineage {
 }
 
 pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Draft {
-    Draft::of(lineage_key(row), KIND_LINEAGE, place, lineage)
+    crate::stored::draft(lineage_key(row), KIND_LINEAGE, place, lineage)
 }
 
 /// The lineage of a row about to be written from `written_from`, read through the writer's view.
@@ -165,7 +166,7 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
             continue;
         };
         if key.table == TABLE_CLAIM {
-            let approved = row.read::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
+            let approved = row.body::<ClaimBody>().is_some_and(|c| c.approval == ApprovalState::Approved);
             if !approved {
                 return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
             }
@@ -242,7 +243,7 @@ pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> 
     view.scan(&TABLE_LINEAGE, b"")
         .into_iter()
         .filter_map(|(k, row)| {
-            let l = row.read::<Lineage>()?;
+            let l = row.body::<Lineage>()?;
             l.sources.keys().any(|s| sources.contains(s)).then(|| key_from_bytes(&k)).flatten()
         })
         .collect()

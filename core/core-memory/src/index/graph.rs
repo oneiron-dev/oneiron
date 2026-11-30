@@ -3,6 +3,7 @@
 //! An edge `(from, to, weight)` of a row is kept twice, once under each node, so a walk reads a
 //! node's edges with one prefix scan. The walk treats edges as going both ways.
 
+use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
 use core_base::fingerprint::Id;
 use core_rows::store::{RowKey, View};
@@ -55,7 +56,7 @@ pub(super) fn edges_of(edges: &[(Id, Id, f32)]) -> BTreeMap<(Id, Id), f32> {
 fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> Vec<(Id, f64)> {
     let mut out: BTreeMap<Id, f64> = BTreeMap::new();
     for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
-        let Some(edge) = row.read::<EdgeEntry>() else { continue };
+        let Some(edge) = row.body::<EdgeEntry>() else { continue };
         if narrowing.admits(&edge.of) {
             *out.entry(edge.other).or_default() += f64::from(edge.weight);
         }

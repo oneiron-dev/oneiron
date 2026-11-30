@@ -100,7 +100,7 @@ fn entity(v: &mut Vault, at: u64, label: &str) -> EntityId {
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: whole(), stamp: sender, body: postcard::to_allocvec(mark).unwrap() };
+    let row = Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) };
     (mark_key_of(marked), row)
 }
 fn arriving_erase(marked: &RowKey, case: &RowKey, detail: Option<Vec<&RowKey>>, at: u64) -> (RowKey, Row) {
@@ -234,7 +234,7 @@ fn two_erases_whose_reaches_overlap_end_in_the_same_rows_in_either_order_and_eac
                     (MarkLanding::InBatch, _) => Vec::new(),
                     (MarkLanding::ByCaller, Some(Mark::Erased { case, .. })) => {
                         let marked = row_of_mark_key(mk).unwrap();
-                        let Some(Mark::Erased { case: new, .. }) = mrow.read::<Mark>() else { panic!("an erase mark") };
+                        let Some(Mark::Erased { case: new, .. }) = mrow.body::<Mark>() else { panic!("an erase mark") };
                         if case_kept(&marked, &case, &new) == &new { vec![(mk.clone(), mrow.clone())] } else { Vec::new() }
                     }
                     (MarkLanding::ByCaller, _) => vec![(mk.clone(), mrow.clone())],

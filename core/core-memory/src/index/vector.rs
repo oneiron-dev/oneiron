@@ -9,10 +9,11 @@
 //!
 //! The search is an exact scan of every vector of the queried tables (TRIAL[memory-index-3]).
 
+use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,8 +78,8 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     let encoded = encode_row_key(&row);
     let key = text_key(&encoded);
     let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
-    let Some(text) = text_row.read::<TextEntry>() else { return VectorFill::NothingOwed };
-    if let Some(have) = view.get(&vector_key(&encoded)).and_then(|r| r.read::<VectorEntry>())
+    let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
+    if let Some(have) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>())
         && have.text == text.fingerprint
         && have.of == text.of
     {
@@ -91,7 +92,7 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     let entry = VectorEntry { of: text.of.clone(), vector, text: text.fingerprint };
     let batch = Batch::new()
         .expect(key, Expected::Version(text_row.version()))
-        .put(Draft::of(vector_key(&encoded), TABLE_VECTOR, text.of.place, &entry));
+        .put(crate::stored::draft(vector_key(&encoded), TABLE_VECTOR, text.of.place, &entry));
     VectorFill::Filled(batch)
 }
 
@@ -106,7 +107,7 @@ pub(super) fn score(
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
     for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
-        let Some(entry) = row.read::<VectorEntry>() else { continue };
+        let Some(entry) = row.body::<VectorEntry>() else { continue };
         if !narrowing.admits(&entry.of) {
             continue;
         }

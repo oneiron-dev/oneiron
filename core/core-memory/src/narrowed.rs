@@ -26,6 +26,7 @@
 
 // TRIAL[join-T13]: the view-trusting reads below stay only until `MemoryCalls` takes the sealed scope; then `scoped` is this module and they go (with `index::search_narrowed`, `graph_walk_narrowed` and `Narrowing::View`).
 
+use crate::stored::Body;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
 use crate::marks::presence;
@@ -145,14 +146,14 @@ pub fn read_by_time(view: &dyn View, table: &Name, written: Window, limit: usize
 /// A record.
 pub fn read_record(view: &dyn View, id: RecordId) -> Option<(Row, RecordBody)> {
     let row = read_row(view, &record_key(id))?;
-    let body = row.read::<RecordBody>()?;
+    let body = row.body::<RecordBody>()?;
     Some((row, body))
 }
 
 /// An entity.
 pub fn read_entity_seen(view: &dyn View, id: EntityId) -> Option<(Row, EntityBody)> {
     let row = read_row(view, &RowKey::by_id(TABLE_ENTITY, id.0))?;
-    let body = row.read::<EntityBody>()?;
+    let body = row.body::<EntityBody>()?;
     Some((row, body))
 }
 
@@ -173,7 +174,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
                 return None;
             }
             let id = Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.read::<ClaimBody>()?))
+            Some((ClaimId(id), row.body::<ClaimBody>()?))
         })
         .collect()
 }

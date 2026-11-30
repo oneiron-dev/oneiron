@@ -9,6 +9,7 @@
 //! and the marks of every source of the words indexed. Then `index::search` narrows exactly, and
 //! `crate::plain_search` may hand it the cut.
 
+use crate::stored::Body;
 use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
 use crate::life::{ApprovalState, PresenceState};
 use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_carried};
@@ -116,22 +117,22 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     doc.sources = lineage_marks(&lineage);
     let t = &key.table;
     if *t == TABLE_RECORD {
-        let b = row.read::<RecordBody>()?;
+        let b = row.body::<RecordBody>()?;
         (doc.level, doc.text) = (b.level, Some(b.text));
     } else if *t == TABLE_CLAIM {
-        let b = row.read::<ClaimBody>()?;
+        let b = row.body::<ClaimBody>()?;
         if b.approval != ApprovalState::Approved {
             return None;
         }
         (doc.level, doc.text) = (b.level, Some(b.value));
     } else if *t == TABLE_ENTITY {
-        let b = row.read::<EntityBody>()?;
+        let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
         doc.level = b.level;
         doc.text = Some(entity_text(view, id, &b, None));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {
-        let b = row.read::<EdgeBody>()?;
+        let b = row.body::<EdgeBody>()?;
         doc.level = b.level;
         doc.edges = vec![(b.from.0, b.to.0, b.weight)];
     } else {
@@ -177,7 +178,7 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
 /// entity's; any other row its own. `None` for an edit that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        return view.get(row).and_then(|r| r.read::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
+        return view.get(row).and_then(|r| r.body::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
     }
     Some(row.clone())
 }

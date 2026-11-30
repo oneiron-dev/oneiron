@@ -49,6 +49,7 @@ pub use words::{
     posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
 };
 
+use crate::stored::Body;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
@@ -294,17 +295,17 @@ impl Narrowing<'_> {
 pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
     let t = &key.table;
     if *t == TABLE_ROW {
-        row.read::<RowEntries>().map(|e| e.of)
+        row.body::<RowEntries>().map(|e| e.of)
     } else if *t == TABLE_POSTING {
-        row.read::<Posting>().map(|e| e.of)
+        row.body::<Posting>().map(|e| e.of)
     } else if *t == TABLE_DOCUMENT {
-        row.read::<WordDocument>().map(|e| e.of)
+        row.body::<WordDocument>().map(|e| e.of)
     } else if *t == TABLE_EDGE {
-        row.read::<EdgeEntry>().map(|e| e.of)
+        row.body::<EdgeEntry>().map(|e| e.of)
     } else if *t == TABLE_TEXT {
-        row.read::<TextEntry>().map(|e| e.of)
+        row.body::<TextEntry>().map(|e| e.of)
     } else if *t == TABLE_VECTOR {
-        row.read::<VectorEntry>().map(|e| e.of)
+        row.body::<VectorEntry>().map(|e| e.of)
     } else {
         None
     }
@@ -322,7 +323,7 @@ pub fn entry_admitted(scope: &ScopeValue, key: &RowKey, row: &core_rows::store::
 /// The level an index row carries: the indexed row's, or a shared count's partition's.
 pub(crate) fn level_of_entry(key: &RowKey, row: &core_rows::store::Row) -> Option<u8> {
     if key.table == TABLE_COUNT {
-        return row.read::<WordCount>().map(|c| c.level);
+        return row.body::<WordCount>().map(|c| c.level);
     }
     entry_of(key, row).map(|of| of.level)
 }

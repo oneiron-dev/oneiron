@@ -11,13 +11,14 @@
 //! its reader may see (`words::corpus`). So two writers who see different windows of one place
 //! never expect the same row, and no refusal tells a writer that a row it may not see exists.
 
+use crate::stored::Body;
 use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
 use super::words::{Posting, WordDocument, document_key, posting_key, term_frequencies, term_id};
 use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_rows::store::{Batch, Draft, Expectation, Expected, Indexed, RowKey, View, Want};
+use core_rows::store::{Batch, Expectation, Expected, Indexed, RowKey, View, Want};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +72,7 @@ impl<'v> Upkeep<'v> {
             };
             self.batch.expects.push(Expectation { key: key.clone(), is });
         }
-        row.and_then(|r| r.read::<T>())
+        row.and_then(|r| r.body::<T>())
     }
 
     fn list_now(&mut self, row: &[u8]) -> Option<RowEntries> {
@@ -93,7 +94,7 @@ impl<'v> Upkeep<'v> {
     }
 
     fn put<T: Serialize>(&mut self, key: RowKey, kind: &Name, of: &IndexedRow, body: &T) {
-        self.batch.wants.push(Want::Put(Draft::of(key, kind.clone(), of.place, body)));
+        self.batch.wants.push(Want::Put(crate::stored::draft(key, kind.clone(), of.place, body)));
     }
 
     fn delete(&mut self, key: RowKey) {

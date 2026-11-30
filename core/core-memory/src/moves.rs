@@ -8,6 +8,7 @@
 //! `crate::indexing`): an archive and the first commit of an erase take a row's entries out; a
 //! restore owes them again.
 
+use crate::stored::Body;
 use crate::belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, waits_beside_a_persons_word, writes_content};
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
 use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_in_place};
@@ -154,7 +155,7 @@ pub(crate) fn seal_derived_keys(
         let Some(from @ (PS::Shown | PS::Archived)) = presence(view, &d) else { continue };
         PRESENCE_LIFE.go(from, PM::Seal, PS::Sealed)?;
         let Some(lrow) = view.get(&lineage_key(&d)) else { continue };
-        let Some(mut l) = lrow.read::<Lineage>() else { continue };
+        let Some(mut l) = lrow.body::<Lineage>() else { continue };
         l.seal(cause);
         batch = batch.expect(lineage_key(&d), Expected::Version(lrow.version())).put(lineage_draft(&d, lrow.place, &l));
         ix.remove(&d);
@@ -179,7 +180,7 @@ pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewR
     let lineage = lineage_for(view, &new.written_from)?;
     let state = birth(&lineage)?;
     let body = RecordBody { text: new.text, fields: new.fields, writer: cx.writer, source: new.source, level: new.level };
-    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key.clone(), kind.name.clone(), new.place, &body));
+    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
     batch = with_lineage(batch, &key, new.place, &lineage);
     let mut ix = Upkeep::new(view);
     if state == PS::Shown {
@@ -292,7 +293,7 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     let key = document_key(entity, number, cx.writer.id);
     let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source };
     let lineage = lineage_for(view, &change.written_from)?;
-    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key.clone(), KIND_DOCUMENT_EDIT, row.place, &edit));
+    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, row.place, &edit));
     batch = with_lineage(batch, &key, row.place, &lineage);
     // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit
     // is one more source of the indexed text (a sealed one admits no one).
@@ -310,7 +311,7 @@ pub(crate) fn document_edits(view: &dyn View, entity: EntityId) -> Vec<(RowKey, 
     view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())
         .into_iter()
         .filter_map(|(k, row)| {
-            let edit = row.read::<DocumentEdit>()?;
+            let edit = row.body::<DocumentEdit>()?;
             Some((RowKey::new(TABLE_DOCUMENT, k), row, edit))
         })
         .collect()
@@ -352,14 +353,14 @@ pub struct NewClaim {
 
 pub(crate) fn claim_row(view: &dyn View, key: &RowKey) -> Option<(Row, ClaimBody)> {
     let row = view.get(key)?;
-    let body = row.read::<ClaimBody>()?;
+    let body = row.body::<ClaimBody>()?;
     Some((row, body))
 }
 
 /// The value a person stated, believed now, about this subject and predicate.
 fn persons_word(view: &dyn View, subject: EntityId, predicate: &Name) -> Option<String> {
     view.scan(&TABLE_CLAIM, &subject.0.to_stored()).into_iter().find_map(|(k, row)| {
-        let c = row.read::<ClaimBody>()?;
+        let c = row.body::<ClaimBody>()?;
         let key = RowKey::new(TABLE_CLAIM, k);
         let stands = &c.predicate == predicate
             && c.writer.class == WriterClass::Human
@@ -414,7 +415,7 @@ fn claim_batch(
         supersedes,
         replaced_by: None,
     };
-    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key.clone(), kind.name.clone(), new.place, &body));
+    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
     batch = with_lineage(batch, &key, new.place, &lineage);
     // A proposed claim is read for review and not built on: it is indexed when it is accepted.
     if state == PS::Shown && approval == ApprovalState::Approved {
@@ -460,7 +461,7 @@ fn close_claim(
     body.believed.until = Some(at);
     let lineage = lineage_carried(view, &key);
     reindex_in_place(view, ix, &written_doc(&key, row.place, at, body.level, Some(body.value.clone()), &lineage));
-    Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, row.kind, row.place, &body))
+    Batch::new().expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, row.kind, row.place, &body))
 }
 
 /// Replaces a believed claim with a newer one beside it. The old claim keeps its content and
@@ -514,7 +515,7 @@ pub fn accept_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, subject
     body.believed = Window { from: Some(cx.at), until: None };
     let mut batch = Batch::new()
         .expect(key.clone(), Expected::Version(row.version()))
-        .put(Draft::of(key.clone(), row.kind.clone(), row.place, &body));
+        .put(crate::stored::draft(key.clone(), row.kind.clone(), row.place, &body));
     let mut ix = Upkeep::new(view);
     if let Some(old) = body.supersedes {
         let old_key = claim_key(subject, old);
@@ -537,7 +538,7 @@ pub fn reject_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Result<B
     let key = claim_key(subject, id);
     let (row, mut body) = claim_row(view, &key).ok_or_else(no_such_row)?;
     body.approval = APPROVAL_LIFE.go(body.approval, ApprovalMove::Reject, ApprovalState::Rejected)?;
-    Ok(Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, row.kind, row.place, &body)))
+    Ok(Batch::new().expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, row.kind, row.place, &body)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -571,7 +572,7 @@ pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdg
     let lineage = lineage_for(view, &new.written_from)?;
     let state = birth(&lineage)?;
     let body = EdgeBody { from: new.from, to: new.to, relation: new.relation, weight: new.weight, level: new.level, writer: cx.writer };
-    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key.clone(), kind.name.clone(), new.place, &body));
+    let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
     batch = with_lineage(batch, &key, new.place, &lineage);
     let mut ix = Upkeep::new(view);
     if state == PS::Shown {
@@ -592,12 +593,12 @@ pub fn set_edge_weight(view: &dyn View, kind: &KindDecl, cx: &WriteContext, key:
         return Err(no_such_row());
     }
     let row = view.get(key).ok_or_else(no_such_row)?;
-    let mut body = row.read::<EdgeBody>().ok_or_else(no_such_row)?;
+    let mut body = row.body::<EdgeBody>().ok_or_else(no_such_row)?;
     if presence(view, key) != Some(PS::Shown) {
         return Err(not_shown());
     }
     body.weight = weight;
-    let batch = Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key.clone(), row.kind.clone(), row.place, &body));
+    let batch = Batch::new().expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key.clone(), row.kind.clone(), row.place, &body));
     let mut ix = Upkeep::new(view);
     let mut doc = written_doc(key, row.place, cx.at, body.level, None, &lineage_carried(view, key));
     doc.edges = vec![(body.from.0, body.to.0, weight)];
@@ -688,14 +689,14 @@ pub fn redact(view: &dyn View, kind: &KindDecl, cx: &WriteContext, key: &RowKey,
     }
     let not_redactable = || Refusal::new(words::NOT_REDACTABLE, "only the words of a record or of a claim are redacted here");
     let (draft, level, indexed) = if key.table == TABLE_RECORD {
-        let mut b = row.read::<RecordBody>().ok_or_else(not_redactable)?;
+        let mut b = row.body::<RecordBody>().ok_or_else(not_redactable)?;
         b.text = redacted.clone();
-        (Draft::of(key.clone(), row.kind.clone(), row.place, &b), b.level, true)
+        (crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b), b.level, true)
     } else if key.table == TABLE_CLAIM {
-        let mut b = row.read::<ClaimBody>().ok_or_else(not_redactable)?;
+        let mut b = row.body::<ClaimBody>().ok_or_else(not_redactable)?;
         b.value = redacted.clone();
         let approved = b.approval == ApprovalState::Approved;
-        (Draft::of(key.clone(), row.kind.clone(), row.place, &b), b.level, approved)
+        (crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b), b.level, approved)
     } else {
         return Err(not_redactable());
     };

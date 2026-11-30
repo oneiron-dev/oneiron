@@ -9,6 +9,7 @@
 //! it may see, derived rows included (step 2, 3.7 and 5.2 R4), and no writer has to read and
 //! expect a row that the rows of other writers share.
 
+use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
 use crate::lineage::SourceMark;
 use core_base::fingerprint::{Id, Purpose};
@@ -168,7 +169,7 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
 fn corpus(view: &dyn View, scope: &ScopeValue, tables: &BTreeSet<Name>) -> (u64, u64) {
     let (mut documents, mut length) = (0u64, 0u64);
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         if doc.of.admitted(scope) {
             documents = documents.saturating_add(1);
             length = length.saturating_add(u64::from(doc.length));
@@ -183,7 +184,7 @@ fn corpus(view: &dyn View, scope: &ScopeValue, tables: &BTreeSet<Name>) -> (u64,
 fn corpus_given(view: &dyn View, tables: &BTreeSet<Name>) -> (u64, u64) {
     let (mut documents, mut length) = (0u64, 0u64);
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         documents = documents.saturating_add(1);
         length = length.saturating_add(u64::from(doc.length));
     }
@@ -196,7 +197,7 @@ fn corpus_given(view: &dyn View, tables: &BTreeSet<Name>) -> (u64, u64) {
 pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
     let mut by_partition: BTreeMap<Vec<u8>, WordCount> = BTreeMap::new();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.read::<WordDocument>() else { continue };
+        let Some(doc) = row.body::<WordDocument>() else { continue };
         let of = &doc.of;
         let count = by_partition.entry(partition_key_of(of)).or_insert_with(|| WordCount {
             table: of.row.table.clone(),
@@ -240,7 +241,7 @@ pub(super) fn score(
     for term in &terms {
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
-            .filter_map(|row| row.read::<Posting>())
+            .filter_map(|row| row.body::<Posting>())
             .filter(|p| narrowing.admits(&p.of))
             .collect();
         if postings.is_empty() {
