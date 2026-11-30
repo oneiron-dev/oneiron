@@ -12,6 +12,8 @@ use core_store::{Snapshot, Store, WriteHandle};
 
 /// The kernels' rules ported from the old engine: the word score over channels, the space of a vector.
 mod kernel;
+/// The two paths of the vector leg of the one search, compared over random small spaces.
+mod vector_served;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
@@ -127,6 +129,11 @@ fn names(table: &Name, row: &Row) -> Option<RowKey> {
         row.body::<TextEntry>().map(|e| e.of.row)
     } else if table == &TABLE_VECTOR {
         row.body::<VectorEntry>().map(|e| e.of.row)
+    } else if table == &TABLE_VECTOR_NODE {
+        // A node of the vector graph names its row by its key and other rows in its list: the
+        // tests that ask "what names this row" look at both themselves.
+        assert!(row.body::<NodeEntry>().is_some(), "a node reads as a list of neighbours");
+        None
     } else {
         assert!(row.body::<WordCount>().is_some(), "every index table is named here");
         None

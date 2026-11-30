@@ -378,23 +378,23 @@ fn put_for(view: &dyn View, cx: &WriteContext, text: &str, origin: &str) -> Batc
 #[test]
 fn gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_either_order() {
     let mut ends = Vec::new();
-    for first_is_ana in [true, false] {
+    for first_is_a in [true, false] {
         let mut v = Vault::new();
         // Rows written before either writer's window: their counts were the shared row before.
         record(&mut v, &human(10), project("p"), "an old letter about the river", vec![], "act-10/1");
         record(&mut v, &human(60), project("p"), "a later letter about the mill", vec![], "act-60/1");
         let snap = v.view();
-        let (alder, ana_sees) = writer("writer-a", 50);
-        let (birch, ben_sees) = writer("writer-b", 80);
-        let ana_view = Narrowed { inner: &snap, scope: ana_sees.clone() };
-        let ben_view = Narrowed { inner: &snap, scope: ben_sees.clone() };
-        let ana_put = put_for(&ana_view, &alder, "alder writes of the river", "act-100/alder");
-        let ben_put = put_for(&ben_view, &birch, "birch writes of the mill", "act-100/birch");
+        let (alder, a_sees) = writer("writer-a", 50);
+        let (birch, b_sees) = writer("writer-b", 80);
+        let a_view = Narrowed { inner: &snap, scope: a_sees.clone() };
+        let b_view = Narrowed { inner: &snap, scope: b_sees.clone() };
+        let a_put = put_for(&a_view, &alder, "alder writes of the river", "act-100/alder");
+        let b_put = put_for(&b_view, &birch, "birch writes of the mill", "act-100/birch");
         // Neither expects a row its view hides: no refusal can tell it that a hidden row exists.
-        for (put, view) in [(&ana_put, &ana_view), (&ben_put, &ben_view)] {
+        for (put, view) in [(&a_put, &a_view), (&b_put, &b_view)] {
             assert!(put.expects.iter().all(|e| view.get(&e.key) == snap.get(&e.key)), "an expectation on a hidden row");
         }
-        let (one, two) = if first_is_ana { (ana_put, ben_put) } else { (ben_put, ana_put) };
+        let (one, two) = if first_is_a { (a_put, b_put) } else { (b_put, a_put) };
         v.apply(100, one);
         v.handle.apply(Change::from_batch(two, &stamp(Moment(100)))).expect("the second lands too: no shared count is stale");
         let view = v.view();
@@ -402,7 +402,7 @@ fn gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_e
         let counts = index::counts_in(&view, &BTreeSet::from([TABLE_RECORD]));
         assert_eq!(counts.iter().map(|c| c.documents).sum::<u64>(), 4);
         // Narrow before any count, bit for bit: the scoped search equals the narrowed door's.
-        for scope in [ana_sees, ben_sees, sees_all()] {
+        for scope in [a_sees, b_sees, sees_all()] {
             let narrowed = Narrowed { inner: &view, scope: scope.clone() };
             for q in ["river", "mill", "letter writes"] {
                 assert_eq!(index::search(&view, &scope, &words_query(q)), index::search_narrowed(&narrowed, &words_query(q)), "{q}");

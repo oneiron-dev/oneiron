@@ -556,15 +556,15 @@ fn an_edges_weight_is_written_in_place() {
 #[test]
 fn a_contact_is_a_kind_kept_here_and_not_a_person() {
     let mut v = Vault::new();
-    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"alder|mia@bank.example".to_vec() };
+    let new = NewContact { place: whole(), label: "the desk of the bank".into(), address: "address-of-the-bank".into(), source: Source::UserStated, level: 0, origin: b"alder|address-of-the-bank".to_vec() };
     let (c, b) = add_contact(&v.view(), &kind(KIND_CONTACT), &kind(KIND_CLAIM), &human(10), new).unwrap();
     v.apply(&human(10), b);
-    assert_eq!(contacts_for_address(&v.view(), "mia@bank.example"), vec![c]);
+    assert_eq!(contacts_for_address(&v.view(), "address-of-the-bank"), vec![c]);
     assert_eq!(read_entity(&v.view(), &c).unwrap().1.kind, KIND_CONTACT);
-    assert!(contacts_for_address(&v.view(), "nobody@example").is_empty(), "an unknown contact");
+    assert!(contacts_for_address(&v.view(), "address-of-no-one").is_empty(), "an unknown contact");
     let b = delete(&v.view(), &human(11), &entity_key(c), DeleteCause::Asked).unwrap();
     v.apply(&human(11), b);
-    assert!(contacts_for_address(&v.view(), "mia@bank.example").is_empty());
+    assert!(contacts_for_address(&v.view(), "address-of-the-bank").is_empty());
     assert!(v.view().scan(&TABLE_CLAIM, b"").is_empty(), "its claims went with it");
 }
 
