@@ -293,3 +293,36 @@ home-work-frozen | SILENT | light | The frozen case of a hand-over of the home h
 Where a meter would hang (not built): `markers::tell_outcome` (outcomes owed read per tick; commits per delivery, two before the entry and one after; deliveries refused at the fence check; outcomes that wait after a refused telling); `tick::run_steps` (one read of the end row per tick); `due::home_work_here` (hand-over rows read per arming and per firing of a home-only job); `effect::step::record` (owed work made per outcome; index entries taken out per settlement).
 
 Direct decodes of a stored row in these files, unchanged by this run: 5 places (`tick/deposits.rs` 1, `tick/due.rs` 1, `tick/markers.rs` 1, `effect/rows.rs` 2).
+
+## The fourth round: the way back in, the fold and the tick (Tue 1 Dec 2026)
+
+Files: `core-gate-read/src/fold.rs`; `core-gate/src/tick/{due,markers,settle,waits,joined,tests_round3}.rs`,
+`src/effect/tests.rs`, `src/walk/item_02_people_and_grants.rs`. The numbers are at the end of this part.
+
+Built:
+- Card T24, end to end. The fold hands People the machine at the vault's root as the act knew it (`root_machine_at`: the
+  machine the rooting commit names, while it stood for the act); a hold that names any other machine counts for nothing.
+  A landing is one commit of the settling machine's own key: the end of the hold, then the enrolment and each removal,
+  every one naming that end among its parents (`settle::machine_acts`).
+- The fold hands Grant the holder of the vault's root (`fold_act_proved_rooted`), and Machine the vault's switch for
+  removing the last full copy.
+- A job that waits on a held inner act is checked BEFORE its body runs again (`waits::firing_stopped`): revoked try, the
+  armer's Grant taken back, or a try that is no longer this machine's open one. Its waiting row and the key of its call
+  leave with the marker (`markers::drop_waiting`).
+- ONE answer to "is this machine the home in force" (`due::home_in_force`), for arming a job wanted once, for claiming it
+  and for Run's owed outcomes: with no home picked, the machine that made the vault (card T13).
+- The fold's tests: the reference is compared once for each set of acts, not once for each arrival order.
+
+Notes, in the fixed form:
+- g4w-1 | CROSS-NOTION | heavy | In start A the key of the Owner's first device is the vault's root; Vault refuses its removal (`vault.root_stays`), so a way back in cannot remove a lost ROOT device. The walk loses a second, enrolled device. A hand-over of the root by the kit (VA-6) is walked nowhere.
+- g4w-2 | CONTRACT-GAP | medium | `TRIAL[join-T24-root-handed-on]`: after a hand-over of the root the card has the new root's machine settle a hold; no part names that machine.
+- g4w-3 | CROSS-NOTION | medium | `TRIAL[join-T13-run-is-home]`: Run's `is_home` reads the pick alone. The tick decides with `home_in_force` and hands Run a job wanted once as one this machine may run, until Run reads Machine's `effective_home`.
+- g4w-4 | CROSS-NOTION | medium | `TRIAL[join-T26-frozen-home]`: Replica's `home_work_allowed` takes "is the home" from the pick alone, so a hand-over begun by the machine that made the vault before any pick is not read.
+- g4w-5 | CONTRACT-GAP | medium | `TRIAL[join-waiting-drop]`: the call door has no drop for a waiting act; the tick deletes the waiting row and the key of its call, and the dropped act has no receipt of its own.
+- g4w-6 | CROSS-NOTION | medium | `TRIAL[join-machine-full-copies]`: Replica's proof of the full copies at an act's parents and Setting's verdict on `machine.home_pick` for the signer are not handed to Machine's fold yet.
+- g4w-7 | FAULT | heavy | The seconds of the fold's tests are the signature checks of an unoptimized test build (6 to 10 ms for each folded act), not the reference and not the length of the logs. With the dependencies compiled at `opt-level = 3` in the test profile the same 48 tests take 0.23 s.
+
+Old-fix properties (the ids of briefs 20 and 22 that are about the fold, the tick and the effects):
+- GA5, GA7, GA9, GA19: held by the tests of `effect/tests.rs` that name them in their doc comments.
+- GA17: held by `tick::joined::a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused` and `a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant_was_taken_back`.
+- GA18, GA28, GA29, GA31: not named by a test in this round and not argued away; they are the next run's.
