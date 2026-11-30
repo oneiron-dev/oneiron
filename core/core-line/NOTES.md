@@ -1,6 +1,6 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.42 s | tests: 1.38 s | lines of Rust: 2,175 (code 1,293, tests 882)
+check after a warm one-line edit: 0.23 s | tests: 0.77 s | lines of Rust: 2,216 (code 1,283, tests 933)
 
 ## The core wave, run b14-line-3 (1 Dec 2026)
 
@@ -73,7 +73,7 @@ check after a warm one-line edit: 0.42 s | tests: 1.38 s | lines of Rust: 2,175 
 | B14-11 | SILENT | light | A row written at `NO_CAP` (`i64::MAX`) reads as no cap: it is the top of the order, the value no row stands for. |
 | B14-4 | TYPE-GAP | medium | Card T28, the unit's two parts: `UnitClass` still mixes what is counted (money, seconds) with how it is paid (cash, credit). The stored form needs a new version: `counts` and `pays`. Not built. |
 | B14-5 | SILENT | light | `HoldNeed::Hold { capped }` is true for every unit and says nothing (`TRIAL[join-capped]`). |
-| B14-6 | CONTRACT-GAP | light | LN22 (erase removes party references without changing the spend of others) has no code in Line: the rows keep `payer`. |
+| B14-6 | CONTRACT-GAP | light | LN22 (erase removes party references without changing the spend of others) has no code in Line: `LineRow.payer` is a required `Id`, so an erased payer needs a new version of the line row (payer optional) and the erase transaction's seam (who calls Line, with what). |
 
 ## Built
 
@@ -141,7 +141,7 @@ line), `line` (the cap as a Setting, the Grant's maximum, `needs_hold`).
 | LN21 the refusal names the cap | `ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely` | none |
 | LN5, LN12 the effect after a committed hold; settle with the outcome | the Gate's: walk `ga_7_money_held_before_an_effect_is_settled_once_after_it` | none |
 | LN15 usage in the line's own partition | rows carry the line's place; no test (one partition in this bench) | none |
-| LN22 erase removes party references | not built (B14-6) | spend_record.rs FIX 11777 |
+| LN22 erase removes party references | not built: no erase seam yet, and the line row's payer is required (B14-6) | spend_record.rs FIX 11777 |
 | LN3, LN4 child holds, nearest open ancestor | fall away: the core keeps no tree of lines | none |
 | LN17 to LN20 quotes, prices, usage-only work, totals | DROP, pack policy; LN20's "unreadable is never guessed" is `read_line_count` refusing | host.rs FIX 7767 (walletless allocations, resident shares), FIX 11768 (route ids: Model's) |
 
@@ -246,5 +246,5 @@ charges zero (ARCH-0083 7.3); the per-job maximum beside a Grant (`crates/oneiro
 
 ## Size
 
-Code 1,148 lines (`src/*.rs` without `tests.rs`); tests 629 lines (20 tests). Last `nice -n 10 cargo check -p core-line`
-0.4 s and `nice -n 10 cargo test -p core-line` 0.7 s after a touch of `lib.rs` (the first check with dependencies: 13 s).
+Code 1,283 lines (`src/*.rs` without `tests.rs`); tests 933 lines (30 tests). `tools/crate_seconds.sh core-line` (4 jobs,
+run b14-line-3): check after a warm one-line edit 0.23 s, the workspace check after it 2.39 s, `cargo test -p core-line` 0.77 s.
