@@ -8,8 +8,8 @@
 // TRIAL[replica-20]: the crate's root already holds the live part's lists under the names the crate's lists would take, and the Gate concatenates root and `copies`; making the root the joined list would declare the copies part's kinds twice in the Gate's table, so the joined lists are here.
 
 use crate::copies;
-use core_fingerprint::Purpose;
-use core_register::{Invariant, Name};
+use core_base::fingerprint::Purpose;
+use core_base::register::{Invariant, Name};
 use core_schedule::JobDecl;
 use core_store::KindDecl;
 
@@ -23,7 +23,7 @@ pub fn words() -> Vec<Name> {
     [crate::words(), copies::words()].concat()
 }
 
-/// Every purpose Replica declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+/// Every purpose Replica declares, for `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
     [crate::purposes(), copies::purposes()].concat()
 }

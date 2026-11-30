@@ -49,7 +49,7 @@ pub use slot::{
     recount, rooting_payload,
 };
 
-use core_register::{Invariant, Name};
+use core_base::register::{Invariant, Name};
 use core_store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -142,7 +142,7 @@ pub const INVARIANTS: &[Invariant] = &[
 
 /// The words a refusal of Setting can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// No key of that name is declared in this build.
     pub const UNKNOWN_KEY: Name = Name::new("setting.unknown_key");
     /// The key admits no value at that kind of place.

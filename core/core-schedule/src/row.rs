@@ -9,8 +9,8 @@
 use crate::declaration::{Backoff, JobDecl};
 use crate::trigger::Trigger;
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};

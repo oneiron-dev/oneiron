@@ -1,12 +1,12 @@
 //! Memory's second pass: the rows and the index kernels joined. Through a store in memory, as the
 //! Gate would apply the batches (and drain the markers at `tick`).
 
-use core_fingerprint::{Id, Purpose, check_purposes_distinct};
+use core_base::fingerprint::{Id, Purpose, check_purposes_distinct};
 use core_memory::index::{self, Embedder, Query, VectorFill, WordCount};
 use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE_EDGE, TABLE_RECORD};
 use core_memory::words as w;
 use core_memory::*;
-use core_register::{Name, Register, RegisterBuilder};
+use core_base::register::{Name, Register, RegisterBuilder};
 use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
 use core_store::{Batch, Change, DocumentForm, Draft, KindDecl, Op, RowKey, Shape, Snapshot, Stamp, Store, View, WriteHandle, words as store_words};
 use std::collections::BTreeSet;
@@ -499,7 +499,7 @@ fn memory_9_built_a_row_derived_before_the_erase_is_erased_with_its_source() {
 fn an_id_made_from_the_rows_own_content_is_refused() {
     let mut v = Vault::new();
     let text = "the minutes of the meeting";
-    let hash = core_fingerprint::file_hash(text.as_bytes());
+    let hash = core_base::fingerprint::file_hash(text.as_bytes());
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     let refused = |origin: Vec<u8>| {
         let new = NewRecord { origin, ..new_record(whole(), text, vec![], "") };

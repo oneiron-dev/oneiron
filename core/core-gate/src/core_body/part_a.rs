@@ -42,7 +42,7 @@ use core_grant::HolderKind;
 use core_memory::{WriteContext, Writer, WriterClass};
 use core_pack::{ActContext, EffectDecl, VerbDecl};
 use core_people::{PersonId, PersonKind};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Place, ScopeValue, Sight, Window};
 use core_store::{Batch, KindDecl};
 use serde::Serialize;
@@ -92,7 +92,7 @@ pub(crate) fn purposes() -> Vec<Name> {
 
 /// The words a refusal of a body of part A can end in (besides the lower notions' own).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The verb's own form inside the frame does not decode.
     pub const INPUT_UNREADABLE: Name = Name::new("gate.input_unreadable");
     /// The verb is made only by a person, and the proved actor is a machine or a pack.
@@ -231,11 +231,11 @@ pub(crate) mod testing {
     use crate::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, Times};
     use core_checkin::GuardedEffect;
-    use core_fingerprint::{Id, Purpose};
+    use core_base::fingerprint::{Id, Purpose};
     use core_grant::Holder;
     use core_pack::{ActContext, ActInput, Declaration, EffectDecl, PlaceFrom, Tables};
     use core_people::{PersonId, PersonKind};
-    use core_register::{Name, Refusal};
+    use core_base::register::{Name, Refusal};
     use core_scope::{Moment, Place};
     use core_setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
     use core_store::{Batch, Change, DocumentForm, KindDecl, Shape, Snapshot, Stamp, Store, WriteHandle};
@@ -395,7 +395,7 @@ mod tests {
     use super::testing::core_declaration;
     use core_checkin::{GuardedEffect, act_classes};
     use core_pack::{Access, VerbDecl, validate};
-    use core_register::Name;
+    use core_base::register::Name;
     use core_setting::Loss;
     use std::collections::BTreeSet;
 

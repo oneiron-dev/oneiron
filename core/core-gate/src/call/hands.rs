@@ -21,7 +21,7 @@ use super::sign::sign_drafts;
 use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
 use crate::Gate;
 use core_people::ProofKind;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY};
 use core_secret::{CustodyRecord, PublicKey, SecretId};
 use core_store::{Batch, KindDecl, RowKey, View};
@@ -300,7 +300,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
             let kinds = kinds_of(read);
             // An export without secrets names every value it leaves behind.
-            let left: Vec<core_fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| r.read::<CustodyRecord>()).map(|r| r.id.0).collect();
+            let left: Vec<core_base::fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| r.read::<CustodyRecord>()).map(|r| r.id.0).collect();
             // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home or no machine profile exists, else "not proved".
             let full = read.folded.machine.home().is_none_or(|h| h.0 == read.machine);
             let fullness = if full {

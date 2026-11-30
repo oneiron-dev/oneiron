@@ -4,7 +4,7 @@ use super::due::this_copy;
 use super::waits::tries_here;
 use super::{Pass, words};
 use crate::Gate;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_secret::LendRecord;
 use core_secret::custody::TABLE_LEND;
@@ -77,7 +77,7 @@ impl Gate {
             return true;
         }
         let settled = view.markers(&core_checkin::WORK_SETTLED).into_iter().any(|m| {
-            core_fingerprint::Id::from_stored(&m.key)
+            core_base::fingerprint::Id::from_stored(&m.key)
                 .and_then(|id| core_checkin::read_ask(&view, core_checkin::AskId(id)).ok())
                 .is_some_and(|(ask, _)| !ask.state.is_waiting())
         });

@@ -7,7 +7,7 @@
 
 use crate::trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, retry_after};
 use crate::{InForce, words};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_setting::Value;
 use serde::{Deserialize, Serialize};
 

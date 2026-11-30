@@ -1,9 +1,9 @@
 //! Tests of Line: step 3's invariants LN-1 to LN-7 by id, and each move, on a Store in memory.
 
 use super::*;
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_machine::{MachineId, MachinePart};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::{Moment, Place};
 use core_setting::{KeyTable, ReadAt, SettingPlace, Value, first_commit, set, value_in_force};
 use core_store::{Batch, Change, Snapshot, Stamp, Store, WriteHandle};

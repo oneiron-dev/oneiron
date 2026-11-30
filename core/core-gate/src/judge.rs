@@ -36,14 +36,14 @@ use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, Ladder, LadderValues, Mode, ModeRows, RoleDefaults, act_classes,
     classes, decide, holders_of_power, ladder, mode_in_force, read_mode_rows, shipped_role_defaults, standing_row,
 };
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::{Allowed, Holder, HolderKind, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners, powers};
 use core_line::{Cap, Charged, GrantMaximum, HoldNeed, LineId, LineRow, NoHoldBecause, cap_in_force, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::audience::{AudienceBound, Shown, judge_audience};
 use core_scope::contact::{ContactScope, contact_scope_value};
 use core_scope::room::RoomRoster;
@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A machine acts, or is a holder on the way, and is not in the vault (any more).
     pub const MACHINE_NOT_STANDING: Name = Name::new("gate.machine_not_standing");
     /// A job names a pack that is not installed here.

@@ -10,7 +10,7 @@ use crate::folded::Folded;
 use crate::types::{CommitPlan, Ports, ReceiptEnd};
 use crate::verbs::VerbTable;
 use core_checkin::{AskState, ProofKind, Reply, SettledBy, Settlement, classes};
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_grant::{Holder, HolderKind};
 use core_line::{Cap, HeldFor, HoldAnswer, HoldId, HoldRequest, HoldState, LineSpec, ThisMachine, Unit, UnitClass};
 use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};

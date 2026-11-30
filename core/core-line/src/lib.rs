@@ -26,8 +26,8 @@
 // CHOICE[C95]: "line" is used for every amount that may leave, not only seconds of compute.
 // CHOICE[C68]: presets, warnings, views and bills stay with the pack "budget presets and billing".
 
-use core_fingerprint::Id;
-use core_register::{Invariant, Name};
+use core_base::fingerprint::Id;
+use core_base::register::{Invariant, Name};
 use core_store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -55,11 +55,11 @@ pub use rows::{
     read_count, read_hold, read_hold_row, read_line, read_line_count, work_key,
 };
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a line.
     pub LineId, "line.line"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a hold.
     pub HoldId, "line.hold"
 );
@@ -116,7 +116,7 @@ pub const INVARIANTS: &[Invariant] = &[
 
 /// The words a refusal of Line can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const NO_SUCH_LINE: Name = Name::new("line.no_such_line");
     pub const NO_SUCH_HOLD: Name = Name::new("line.no_such_hold");
     /// A row of Line cannot be read; nothing is decided from it.

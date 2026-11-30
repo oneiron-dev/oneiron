@@ -62,12 +62,12 @@ use crate::verbs::{VerbBody, VerbRow};
 use crate::Gate;
 use core_checkin::port::{DecisionModel, sureness_question};
 use core_checkin::{GoBasis, Here};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{Allowed, Holder, HolderKind};
 use core_line::{HeldFor, HoldAnswer, HoldId, HoldRequest, NotHappened, ThisMachine, Unit};
 use core_machine::MachineId;
 use core_people::Challenge;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Place;
 use core_setting::SettingPlace;
 use core_store::{Batch, Expected, Marker, RowKey, View};
@@ -75,7 +75,7 @@ use core_vault::SignedAct;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The inner act of a body's call waits for an ask: the body cannot have its answer now.
     pub const NESTED_ACT_HELD: Name = Name::new("gate.nested_act_held");
     /// A body's call of another verb would pass the bound on calls inside calls.
@@ -118,7 +118,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// elsewhere (`CallId`'s for a nested call, G3's for a pack's holder and an effect, G5's for a
 /// request); none of its own.
 #[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"))]
-pub(crate) fn purposes() -> Vec<core_fingerprint::Purpose> {
+pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     Vec::new()
 }
 

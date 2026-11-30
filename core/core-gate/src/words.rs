@@ -2,7 +2,7 @@
 //! through its notes; inside its module it may declare more `pub const` words and list them in
 //! its own `words()`; `words()` below joins them at the merge.
 
-use core_register::Name;
+use core_base::register::Name;
 
 /// The part is not built yet (the trial's placeholder; no built path may end in it).
 pub const NOT_BUILT: Name = Name::new("gate.not_built");

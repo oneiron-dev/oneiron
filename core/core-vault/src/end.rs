@@ -8,8 +8,8 @@
 use crate::life::{END_LIFE, EndMove, EndState};
 use crate::log::log_place;
 use crate::words;
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};

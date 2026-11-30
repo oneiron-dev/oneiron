@@ -35,7 +35,7 @@ use core_grant::fold::{DefaultLine, FirstGrants, act_kinds as grant_kinds, paylo
 use core_machine::{KEY_RESIDENCE, MachineClass, MachineId, ResidenceLevel};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_project::ProjectId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{SettingPlace, SlotWrite};
 use core_store::{Batch, View};
@@ -229,7 +229,7 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // not hold goes (Grant's `rewrite_rows` writes the part's rows and never deletes).
     // TRIAL[gate-j3-7]: G6's rooting left the first commit's Owner Grant row beside the fold's views (a Grant no machine's fold holds, sent to every peer); the rooting deletes the rows of Grants the fold does not hold.
     for (k, row) in laid.scan(&core_grant::rows::TABLE_GRANT, b"") {
-        let Some(id) = core_fingerprint::Id::from_stored(&k) else { continue };
+        let Some(id) = core_base::fingerprint::Id::from_stored(&k) else { continue };
         let g = core_grant::GrantId(id);
         if after.grant.grant(&g).is_none() && after.grant.own_data_grant(&g).is_none() {
             let key = core_store::RowKey::by_id(core_grant::rows::TABLE_GRANT, id);

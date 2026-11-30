@@ -10,7 +10,7 @@ use crate::marks::presence;
 use crate::moves::{claim_row, document_edits, splice};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Place, ScopeValue, Window};
 use core_store::{KindDecl, Row, RowKey, View};
 
@@ -126,7 +126,7 @@ pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> V
             if !shows(view, scope, &key, &row) {
                 return None;
             }
-            let id = core_fingerprint::Id::from_stored(k.get(33..)?)?;
+            let id = core_base::fingerprint::Id::from_stored(k.get(33..)?)?;
             Some((ClaimId(id), row.read::<ClaimBody>()?))
         })
         .collect()

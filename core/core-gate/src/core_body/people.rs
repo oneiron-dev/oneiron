@@ -17,7 +17,7 @@ use core_pack::{ActContext, Undo};
 use core_people::acts::{KeyClass, PutOutHow};
 use core_people::invitation::{InvitationId, InviteDraft};
 use core_people::{PersonId, PersonKind};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_setting::Loss;
@@ -207,7 +207,7 @@ pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>)
 /// A one-time due row of the core's `job` about `subject` at `at`, for the act's own commit (step
 /// 3, 1.6: "The Gate writes a due row of Schedule for it, so that `tick` runs it out"; 1.4: the wait
 /// of a way back in ends at `tick`). Nothing to write when the row is armed already.
-pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
+pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_base::fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
     let Some(decl) = facts.tables.jobs.get(job) else {
         return Err(Refusal::new(core_schedule::words::NOT_ARMED, format!("the core's declaration holds no job {job}, so its deadline cannot be armed")));
     };

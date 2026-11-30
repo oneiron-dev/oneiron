@@ -8,8 +8,8 @@ use crate::log::{self, Arrival, Verdict, WORK_RETRY_HELD};
 use crate::part::{self, BranchesJoined, RootAppointed, RootHandedOn, RootedBy, VaultPart};
 use crate::start::{self, Chain};
 use crate::*;
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_store::{Batch, Change, Stamp, Store, WriteHandle};
@@ -37,7 +37,7 @@ impl Machine {
         self.write.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
     }
     /// The Gate's part, cut short: append, apply, and retry every held act a marker names.
-    fn receive(&mut self, act: &SignedAct) -> Result<Arrival, core_register::Refusal> {
+    fn receive(&mut self, act: &SignedAct) -> Result<Arrival, core_base::register::Refusal> {
         let a = log::append(&self.view(), act)?;
         self.apply(a.batch);
         loop {
@@ -85,7 +85,7 @@ fn rooted() -> (Keystore, KeyHandle, Chain, Machine) {
 }
 
 /// Folds acts the way the Gate does, in the frame's order: frame, then Vault's rule for its kinds.
-fn fold(acts: &[SignedAct], kit_anchor: Option<PublicKey>) -> (VaultPart, Vec<(ActId, Result<(), core_register::Refusal>)>) {
+fn fold(acts: &[SignedAct], kit_anchor: Option<PublicKey>) -> (VaultPart, Vec<(ActId, Result<(), core_base::register::Refusal>)>) {
     let ancestry = Ancestry::of(acts);
     let order = ancestry.order(&BTreeSet::new());
     let by_id: std::collections::BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
@@ -118,7 +118,7 @@ fn the_tables_have_no_faults_and_the_names_are_declared_once() {
     assert_eq!(w.iter().collect::<BTreeSet<_>>().len(), w.len());
     assert!(w.iter().all(|n| n.first_segment() == "vault"));
     let owned: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("vault", p)).collect();
-    assert!(core_fingerprint::check_purposes_distinct(&owned).is_ok());
+    assert!(core_base::fingerprint::check_purposes_distinct(&owned).is_ok());
     let ks = kinds();
     assert_eq!(ks.iter().map(|k| &k.name).collect::<BTreeSet<_>>().len(), ks.len());
     assert!(ks.iter().all(|k| k.name.first_segment() == "vault" && k.table.first_segment() == "vault"));
@@ -596,7 +596,7 @@ fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never
     let hand = signed(&ks, &host, hosted.vault(), part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: newp }, 2, vec![hosted.first().id()]);
     let hand_ancestry = Ancestry::of([hosted.first(), &hand]);
     let h = Handed { ancestry: &hand_ancestry, kit_anchor: None };
-    assert_eq!(fold_act(&mut hp, &hand, &h).unwrap_err().word, core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(fold_act(&mut hp, &hand, &h).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
 }
 
 #[test]
@@ -666,10 +666,10 @@ fn va_13_a_deleted_vault_can_be_returned_and_an_erased_one_cannot() {
     let mut m = Machine::new();
     let owner = Id::of(P, &[b"second owner"]);
     m.apply(end::ask(&m.view(), EndAct::Delete, Moment(100)).unwrap());
-    assert_eq!(end::ask(&m.view(), EndAct::Erase, Moment(100)).unwrap_err().word, core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(end::ask(&m.view(), EndAct::Erase, Moment(100)).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
     m.apply(end::object(&m.view(), owner).unwrap());
     assert_eq!(end::end(&m.view()).unwrap().state, EndState::Held);
-    assert_eq!(end::land(&m.view(), Moment(200)).unwrap_err().word, core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(end::land(&m.view(), Moment(200)).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
     m.apply(end::objections_end(&m.view(), &[owner]).unwrap());
     assert_eq!(end::land(&m.view(), Moment(99)).unwrap_err().word, words::WAIT_NOT_OVER);
     m.apply(end::land(&m.view(), Moment(100)).unwrap());
@@ -680,7 +680,7 @@ fn va_13_a_deleted_vault_can_be_returned_and_an_erased_one_cannot() {
     m.apply(end::ask(&m.view(), EndAct::Erase, Moment(0)).unwrap());
     m.apply(end::land(&m.view(), Moment(0)).unwrap());
     assert_eq!(end::end(&m.view()).unwrap().state, EndState::Erased);
-    assert_eq!(end::return_deleted(&m.view()).unwrap_err().word, core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(end::return_deleted(&m.view()).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
     assert!(END_LIFE.is_end(EndState::Erased));
     assert!(END_LIFE.is_end(EndState::Gone));
 }

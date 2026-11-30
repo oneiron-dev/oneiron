@@ -36,9 +36,9 @@
 //!
 //! Not here (packs): what a job is (workloads, work orders), agents' turns, budget.
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_machine::MachineId;
-use core_register::{Invariant, Life, Name, Row as LifeRow};
+use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_replica::CopyState;
 use core_scope::Moment;
 use core_store::KindDecl;
@@ -95,11 +95,11 @@ pub use tries::{
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a piece of work.
     pub WorkId, "run.work"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one try of a piece of work. A closed try stays closed.
     pub TryId, "run.try"
 );
@@ -166,7 +166,7 @@ pub const WORK_ASK_STOP: Name = Name::new("run.ask_stop");
 
 /// The words a refusal of the Run can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// No work row under this id.
     pub const NO_SUCH_WORK: Name = Name::new("run.no_such_work");
     /// No try under this id on this machine.

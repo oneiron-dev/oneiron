@@ -589,7 +589,7 @@ fn a_joining_copy_answers_a_pairing_with_its_own_key_and_a_vault_of_its_own_answ
         checkpoint: None,
         quorum: core_vault::checkpoint::QuorumPolicy::owner_roots([a.folded.vault.root().expect("a root").key]),
     };
-    let challenge = core_fingerprint::file_hash(b"a challenge");
+    let challenge = core_base::fingerprint::file_hash(b"a challenge");
     let (link, batch) = core_machine::pairing::show_link(
         &a.store.snapshot(),
         &a.folded.machine,

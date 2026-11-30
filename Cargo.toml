@@ -14,8 +14,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-core-fingerprint = { path = "core/core-fingerprint" }
-core-register = { path = "core/core-register" }
+core-base = { path = "core/core-base" }
 core-scope = { path = "core/core-scope" }
 core-secret = { path = "core/core-secret" }
 core-store = { path = "core/core-store" }

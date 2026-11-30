@@ -7,11 +7,11 @@ use crate::moves::*;
 use crate::read::*;
 use crate::revision::*;
 use crate::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::{GrantPart, RoleTable};
 use core_memory::{EntityId, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
-use core_register::{Name, Refusal, RegisterBuilder};
+use core_base::register::{Name, Refusal, RegisterBuilder};
 use core_scope::{Axis, Moment, ParentChain, Place};
 use core_secret::{KeyHandle, Keystore};
 use core_store::{Batch, Change, Draft, Snapshot, Stamp, Store, WriteHandle};
@@ -182,7 +182,7 @@ fn the_table_invariants_words_kinds_and_purposes_are_declared_once() {
     let mut all: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("project", p)).collect();
     all.extend(core_secret::purposes().into_iter().map(|p| ("secret", p)));
     all.extend([("people", PersonId::PURPOSE), ("memory", EntityId::PURPOSE)]);
-    core_fingerprint::check_purposes_distinct(&all).expect("no purpose declared twice");
+    core_base::fingerprint::check_purposes_distinct(&all).expect("no purpose declared twice");
 }
 
 #[test]

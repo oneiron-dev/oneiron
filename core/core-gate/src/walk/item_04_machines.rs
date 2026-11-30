@@ -434,7 +434,7 @@ fn start_c_the_one_machine_is_in_and_is_the_home_and_a_line_opens_with_it_as_iss
     assert_eq!(gate.folded.machine.everyone_in(), vec![here], "the one machine is in");
     assert_eq!(gate.folded.machine.home(), Some(here), "and is the home");
     let me = Caller::OneMachine;
-    let spec = LineSpec { payer: first_person(&gate).0, unit: Unit::new(UnitClass::Credit, core_register::Name::new("test.credit")), place: home(), issuer: None };
+    let spec = LineSpec { payer: first_person(&gate).0, unit: Unit::new(UnitClass::Credit, core_base::register::Name::new("test.credit")), place: home(), issuer: None };
     let line: LineId = done_as(call(&mut gate, me, "line", "line.open", &spec, vault_place(), at(1_200)));
     let seen: LineSeen = done_as(call(&mut gate, me, "read line", "line.read", &line, vault_place(), at(1_210)));
     assert_eq!(seen.line.issuer, here, "the one machine is the line's issuer");

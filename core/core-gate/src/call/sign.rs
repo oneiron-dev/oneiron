@@ -16,7 +16,7 @@ use crate::judge::ProvedActor;
 use crate::types::{ActDraft, ReadState, Times};
 use crate::Gate;
 use core_people::ProofKind;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::{KeyHandle, PublicKey};
 use core_vault::{ActBody, SignedAct};
 use std::collections::BTreeMap;

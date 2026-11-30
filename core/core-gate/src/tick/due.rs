@@ -23,10 +23,10 @@
 use super::{CoreCommit, PURPOSE_TICK, Pass, land, words};
 use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
 use crate::Gate;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{GrantId, GrantState};
 use core_machine::MachineId;
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_run::{EndHow, TryRef, WaitFor, WorkId};
 use core_schedule::{DueItem, DueKey, InForce, JobDecl, Late, LapseAfter, ThisCopy, Verdict, When};
 use core_scope::Moment;

@@ -19,10 +19,10 @@ use crate::{
     EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, KIND_SPAWN, TABLE_READY, TABLE_TRY, TRY_LIFE, TryId,
     TryMove, TryState, WORK_ASK_STOP, WorkId, words,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use crate::paid::may_claim_paid;
 use core_line::{HoldId, HoldSummary};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, View};
 

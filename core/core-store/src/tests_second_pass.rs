@@ -4,8 +4,8 @@
 
 use crate::tests::*;
 use crate::*;
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_secret::FileKey;
 use std::path::Path;

@@ -7,8 +7,8 @@ use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, S
 use crate::state::{Cursor, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::{BlobHash, Change, Committed, FeedEntry, Marker, Op, Row, RowKey, View, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal, Register};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal, Register};
 use core_scope::Moment;
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};

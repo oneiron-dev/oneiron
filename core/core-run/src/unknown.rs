@@ -24,8 +24,8 @@ use crate::rows::{
 };
 use crate::tries::{after_close, close_try, holder_moves, lapse, later, new_try, put_new_try, release};
 use crate::{EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, TRY_LIFE, TryId, TryMove, TryState, WorkId, words};
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_store::{Batch, View};
 use serde::{Deserialize, Serialize};
 

@@ -2,13 +2,13 @@
 //! and the output bytes of each verb, encoded with postcard. The core never reads them; their names
 //! in the declaration are [`names`].
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_scope::Moment;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const PUT_ARGS: Name = Name::new("notes.form.put_args");
     pub const PUT_OUTPUT: Name = Name::new("notes.form.put_output");
     pub const ARCHIVE_ARGS: Name = Name::new("notes.form.archive_args");

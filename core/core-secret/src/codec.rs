@@ -2,7 +2,7 @@
 //! Written by hand, not by serde, so that no type holding secret bytes has a serde form (SE-1).
 //! The buffer is sealed at once and wiped.
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 
 pub(crate) struct Writer {
     pub(crate) buf: Vec<u8>,

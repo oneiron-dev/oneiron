@@ -10,8 +10,8 @@ use crate::person::*;
 use crate::proof::*;
 use crate::start::*;
 use crate::*;
-use core_fingerprint::{Id, Purpose, check_purposes_distinct};
-use core_register::{Refusal, RegisterBuilder, WORD_NO_SUCH_MOVE};
+use core_base::fingerprint::{Id, Purpose, check_purposes_distinct};
+use core_base::register::{Refusal, RegisterBuilder, WORD_NO_SUCH_MOVE};
 use core_scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use core_store::{Batch, Change, Stamp, Store, WriteHandle, words as store_words};
@@ -35,7 +35,7 @@ fn apply(w: &mut WriteHandle, b: Batch) -> Result<(), Refusal> {
 fn challenge(n: u8) -> Challenge {
     Challenge { vault: None, machine: machine("here"), nonce: [n; 32], at: Moment(5) }
 }
-fn word<T: std::fmt::Debug>(r: Result<T, Refusal>) -> core_register::Name {
+fn word<T: std::fmt::Debug>(r: Result<T, Refusal>) -> core_base::register::Name {
     r.unwrap_err().word
 }
 
@@ -198,7 +198,7 @@ fn the_tables_have_no_faults() {
 
 #[test]
 fn kinds_words_act_kinds_and_purposes_are_declared_once() {
-    let owner = core_register::Name::new("people");
+    let owner = core_base::register::Name::new("people");
     let mut names = RegisterBuilder::new("name");
     for n in words().into_iter().chain(ACT_KINDS.iter().cloned()) {
         assert!(n.is_under(&owner), "{n} is under People's prefix");
@@ -601,7 +601,7 @@ fn a_refused_act_leaves_the_part_unchanged() {
     let (stranger, _) = v.w.key();
     assert!(v.enrol(&stranger, v.first, KeyClass::Device, &v.as_owner()).is_err());
     assert_eq!(v.part, before);
-    let not_ours = ActDraft { kind: core_register::Name::new("grant.give"), payload: vec![] };
+    let not_ours = ActDraft { kind: core_base::register::Name::new("grant.give"), payload: vec![] };
     assert_eq!(word(v.fold(&oh, not_ours, &v.handed())), words::NOT_PEOPLES_KIND);
     let garbled = ActDraft { kind: KIND_KEY_REMOVED, payload: vec![0xff] };
     assert_eq!(word(v.fold(&oh, garbled, &v.handed())), words::BAD_PAYLOAD);

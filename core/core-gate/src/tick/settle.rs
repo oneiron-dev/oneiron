@@ -7,7 +7,7 @@ use crate::Gate;
 use core_grant::{GrantId, GrantState};
 use core_line::{HoldId, HoldStage};
 use core_machine::MachineId;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_run::{ClosedAs, EndHow};
 use core_scope::Moment;
 use core_secret::custody::{EndReason, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP};
@@ -93,7 +93,7 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
 
 /// A signed act of the core's own upkeep (a Grant's lapse entry, a way back's landing), signed by
 /// this machine's key after every head of the log, to be folded in its commit.
-pub(super) fn core_act(gate: &Gate, kind: core_register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
     let no_key = || Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore");
     let key: KeyHandle = gate.signing_key.ok_or_else(no_key)?;
     let view = gate.store.snapshot();

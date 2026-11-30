@@ -18,7 +18,7 @@ use crate::acts::{
     RecoveryRootSet, SignInSwitch, WAY_BACK_LIFE, WayBackAnswer, WayBackHeld, WayBackMove, WayBackState,
 };
 use crate::{PeoplePart, PersonId, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::ActId;

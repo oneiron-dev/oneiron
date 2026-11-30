@@ -23,10 +23,10 @@
 use crate::life::{ProjectMove, ProjectState};
 use crate::revision::{GoalRecord, Proof, RevisionId, RevisionKind, Revision, SignedRevision, Slice, folded_digest};
 use crate::{ProjectId, Seats, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::GrantPart;
 use core_people::{PeoplePart, PersonId};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{ParentChain, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

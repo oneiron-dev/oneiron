@@ -8,14 +8,14 @@
 
 use crate::act::{Act, Actor};
 use crate::ask::AskId;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_people::PersonId;
-use core_register::Name;
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 /// The labels of the sureness question ("ask up?", ARCH-0076 `#ask-a-person` Q3).
 pub mod labels {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The declared kind of the one question Check-in puts to a model.
     pub const ASK_UP: Name = Name::new("checkin.question.ask_up");
     pub const GO: Name = Name::new("checkin.label.go");

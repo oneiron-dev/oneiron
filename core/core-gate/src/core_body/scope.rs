@@ -12,10 +12,10 @@
 use super::{answer, args, inside_act_place, person_of, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::powers;
 use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::contact::{ContactScope, Giver};
 use core_scope::log::History;
 use core_scope::roles::RoomRoles;

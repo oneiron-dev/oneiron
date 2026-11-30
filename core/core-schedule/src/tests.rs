@@ -1,8 +1,8 @@
 //! Tests of the Schedule, named after the invariants of step 3 1.12 they show.
 
 use super::*;
-use core_fingerprint::{Id, Purpose};
-use core_register::{Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Change, RowKey, Snapshot, Stamp, Store, View, Want, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};

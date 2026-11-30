@@ -3,7 +3,7 @@
 //! installs it; item 9 exports the rows it leaves behind.
 
 use core_pack::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 
 pub(super) const PACK: Name = Name::new("walknote");
@@ -151,8 +151,8 @@ impl CompiledBody for SendBody {
 pub(super) struct Wire {
     pub outcome: crate::effect::SendOutcome,
     pub look_up: crate::effect::LookUp,
-    pub sends: std::sync::Mutex<Vec<(core_fingerprint::Id, Vec<u8>)>>,
-    pub look_ups: std::sync::Mutex<Vec<core_fingerprint::Id>>,
+    pub sends: std::sync::Mutex<Vec<(core_base::fingerprint::Id, Vec<u8>)>>,
+    pub look_ups: std::sync::Mutex<Vec<core_base::fingerprint::Id>>,
 }
 
 impl Wire {
@@ -172,13 +172,13 @@ impl Wire {
 }
 
 impl crate::effect::OutsidePort for Wire {
-    fn send(&self, act: core_fingerprint::Id, request: &[u8]) -> crate::effect::SendOutcome {
+    fn send(&self, act: core_base::fingerprint::Id, request: &[u8]) -> crate::effect::SendOutcome {
         if let Ok(mut s) = self.sends.lock() {
             s.push((act, request.to_vec()));
         }
         self.outcome.clone()
     }
-    fn look_up(&self, act: core_fingerprint::Id) -> crate::effect::LookUp {
+    fn look_up(&self, act: core_base::fingerprint::Id) -> crate::effect::LookUp {
         if let Ok(mut s) = self.look_ups.lock() {
             s.push(act);
         }

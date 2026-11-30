@@ -49,13 +49,13 @@ use crate::tables::{CoreRow, core_decl, jobs_for_schedule, kinds_for_store, open
 use crate::types::{ActHeader, CommitPlan, Origin, Ports, Receipt, ReceiptEnd, Times};
 use crate::verbs::build_verb_table;
 use crate::{CallId, Gate, PURPOSE_BOOT, commit};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::Holder;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_people::PersonKind;
 use core_pack::Pin;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Place;
 use core_secret::{FileKey, KeyHandle, Keystore};
 use core_store::{Batch, Draft, Expected, RowKey, Store, View};
@@ -81,7 +81,7 @@ pub enum Start {
     /// Start A: the owner's own machine, with the owner's key (made in the keystore here).
     OwnersKey,
     /// Start B: our host, for an Owner who holds no key yet. `account` names the sign-up.
-    HostedFor { account: core_fingerprint::Id },
+    HostedFor { account: core_base::fingerprint::Id },
     /// A machine that joins a vault made elsewhere: the first commit only as far as its own store
     /// row; it never makes a first signed act. The pairing's pin comes after the open
     /// ([`Gate::answer_pairing`]).
@@ -244,7 +244,7 @@ impl OpenRequest {
 
 /// The words a refusal of `open` and `root` can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The vault has an authority root already: it is rooted once (VA-1).
     pub const ALREADY_ROOTED: Name = Name::new("gate.already_rooted");
     /// `root` was handed a start that roots nothing (start C, a machine that joins later).
@@ -663,7 +663,7 @@ fn run_here(gate: &Gate, times: Times) -> core_run::Here {
 fn in_force_at_vault(
     view: &dyn View,
     keys: &core_setting::KeyTable,
-    jobs: &core_register::Register<core_schedule::JobDecl>,
+    jobs: &core_base::register::Register<core_schedule::JobDecl>,
 ) -> Result<core_schedule::InForce, Refusal> {
     let mut named = Vec::new();
     for job in jobs.iter() {

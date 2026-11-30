@@ -22,7 +22,7 @@
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
 use crate::files::{BlobFiles, WriterLock, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_secret::FileKey;
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, MdbError};
@@ -153,7 +153,7 @@ impl LmdbEngine {
                     .get(&txn, IMAGE_KEY)
                     .map_err(|e| lmdb("read the image", e))?
                     .ok_or_else(|| damaged(format!("the image {generation} that the log follows is missing")))?;
-                if core_fingerprint::file_hash(sealed) != hash {
+                if core_base::fingerprint::file_hash(sealed) != hash {
                     return Err(damaged(format!("the image {generation} is not the one the head names")));
                 }
                 Some(
@@ -218,7 +218,7 @@ impl Engine for LmdbEngine {
         let old = *hold(&self.head);
         let generation = old.generation + 1;
         let sealed = self.key.seal(image_piece(generation), image);
-        let head = LogHead { generation, first_record, image: Some(core_fingerprint::file_hash(&sealed)) };
+        let head = LogHead { generation, first_record, image: Some(core_base::fingerprint::file_hash(&sealed)) };
         let sealed_head = self.key.seal(0, &head.plain());
         self.seam.reached(CompactionStep::ImageSealed)?;
         // One transaction for the whole switch; a step that stops drops it uncommitted.

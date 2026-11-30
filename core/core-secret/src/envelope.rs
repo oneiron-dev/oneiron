@@ -10,7 +10,7 @@
 //! The sealing key never leaves this crate: [`seal_with`] and [`open_with`] are crate-private, so
 //! only custody (the keystore, the file key) can seal or open.
 
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

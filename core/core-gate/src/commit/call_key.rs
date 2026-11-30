@@ -8,9 +8,9 @@
 
 use crate::kinds::{KIND_CALL, TABLE_CALL};
 use crate::types::{ActHeader, CallId, CallReq, ReceiptEnd, ReceiptId};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::Holder;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 

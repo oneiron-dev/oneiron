@@ -23,7 +23,7 @@
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
 use crate::files::{BlobFiles, WriterLock, check_format_stamp, io, sync_folder, write_whole};
 use crate::{BlobHash, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -52,7 +52,7 @@ pub(crate) fn image_file(generation: u64) -> String {
 }
 
 fn length_check(length: &[u8]) -> [u8; 4] {
-    let h = core_fingerprint::file_hash(length);
+    let h = core_base::fingerprint::file_hash(length);
     [h[0], h[1], h[2], h[3]]
 }
 
@@ -61,7 +61,7 @@ fn frame_of(sealed: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_HEAD + sealed.len());
     out.extend_from_slice(&length);
     out.extend_from_slice(&length_check(&length));
-    out.extend_from_slice(&core_fingerprint::file_hash(sealed));
+    out.extend_from_slice(&core_base::fingerprint::file_hash(sealed));
     out.extend_from_slice(sealed);
     out
 }
@@ -89,7 +89,7 @@ fn frame_at(bytes: &[u8], at: usize) -> Frame<'_> {
         return Frame::Torn;
     }
     let sealed = &rest[FRAME_HEAD..FRAME_HEAD + len];
-    if core_fingerprint::file_hash(sealed)[..] != rest[LENGTH_HEAD..FRAME_HEAD] {
+    if core_base::fingerprint::file_hash(sealed)[..] != rest[LENGTH_HEAD..FRAME_HEAD] {
         return Frame::Damaged { end: Some(end) };
     }
     Frame::Whole { sealed, end }
@@ -239,7 +239,7 @@ fn read_image(folder: &Path, key: &FileKey, generation: u64, hash: &[u8; 32]) ->
         Err(e) => return Err(io("read the image", e)),
     };
     match frame_at(&bytes, 0) {
-        Frame::Whole { sealed, end } if end == bytes.len() && core_fingerprint::file_hash(sealed) == *hash => key
+        Frame::Whole { sealed, end } if end == bytes.len() && core_base::fingerprint::file_hash(sealed) == *hash => key
             .open(image_piece(generation), sealed)
             .ok_or_else(|| damaged(format!("the image {generation} does not open under its own number"))),
         _ => Err(damaged(format!("the image {generation} is not the one the journal names"))),
@@ -297,7 +297,7 @@ impl Engine for JournalEngine {
         let generation = old.generation + 1;
         let sealed = self.key.seal(image_piece(generation), image);
         let image_frame = frame_of(&sealed);
-        let head = LogHead { generation, first_record, image: Some(core_fingerprint::file_hash(&sealed)) };
+        let head = LogHead { generation, first_record, image: Some(core_base::fingerprint::file_hash(&sealed)) };
         let head_frame = frame_of(&self.key.seal(0, &head.plain()));
         self.seam.reached(CompactionStep::ImageSealed)?;
 

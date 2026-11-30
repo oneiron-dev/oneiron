@@ -8,11 +8,11 @@
 use super::{args, draft, effects, output, person_of, read, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
 use core_grant::{GrantKind, GrantState, Holder, PassId, Reach, act_kinds, powers};
 use core_pack::{ActContext, Undo};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_setting::{Loss, Value};
 use core_store::{Batch, View};

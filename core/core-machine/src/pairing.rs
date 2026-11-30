@@ -19,11 +19,11 @@
 use crate::acts::{KIND_PAIRED, KIND_PROFILE, KIND_REMOVED, KIND_RESTORED_COPY_JOINED, Paired, ProfileAnswer, Removal, RemovalReason, RestoredCopyJoined};
 use crate::rows::{KIND_LINK, TABLE_LINK};
 use crate::{MachineClass, MachineId, MachinePart, powers, words};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_grant::{GrantKind, GrantPart, Holder, HolderKind, Reach};
 use core_people::{ActDraft, PersonId};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use core_store::{Batch, Draft, Expected, RowKey, View};
@@ -32,7 +32,7 @@ use core_vault::{SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a pairing link: its challenge and the machine that showed it.
     pub PairingLinkId, "machine.pairing_link"
 );

@@ -1,7 +1,7 @@
 //! The life of one act: step 3, part 1.17, as a table. Every move in `call.rs`, `tick.rs` and
 //! `effect.rs` passes `GATE_LIFE.go` before it builds its commit.
 
-use core_register::{Invariant, Life, Row};
+use core_base::register::{Invariant, Life, Row};
 
 /// The states of one act (step 3, 1.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

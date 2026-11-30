@@ -20,7 +20,7 @@ use crate::types::Times;
 use crate::Gate;
 use core_machine::MachineId;
 use core_memory::PresenceState as S;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::DueItem;
 use core_scope::Moment;
 use core_store::{Marker, RowKey, View};

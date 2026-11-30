@@ -51,12 +51,12 @@ pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
 pub use role_table::{KEY_ROLE_TABLE, RoleTable, default_role_table, powers, roles};
 pub use types::*;
 
-use core_register::{Invariant, Life, Name, Row};
+use core_base::register::{Invariant, Life, Name, Row};
 use core_store::{KindDecl, OverLive, Shape};
 
 /// The words a refusal of Grant can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// "A missing power is a missing verb" (ARCH-0082 `#powers-title`).
     pub const MISSING_POWER: Name = Name::new("grant.missing_power");
     /// The actor, or the holder, is not in the vault.

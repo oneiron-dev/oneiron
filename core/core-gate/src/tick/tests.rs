@@ -11,7 +11,7 @@ use super::*;
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{CallId, Ports};
 use core_checkin::{Act, AskId, AskRow, AskState, AskTo, Mode, ProofWanted, Reply, SettledBy, Settlement, Silence, Undo};
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_grant::{HolderKind, Reach};
 use core_machine::MachineId;
 use core_memory::index::{Embedder, WORK_INDEX_OWED, WORK_VECTOR, encode_row_key, vector_key};

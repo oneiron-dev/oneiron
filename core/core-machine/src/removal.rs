@@ -12,11 +12,11 @@
 
 use crate::acts::{JobEnded, KIND_JOB_ENDED, KIND_REMOVED, Removal, RemovalReason, live_machine};
 use crate::{MACHINE_LIFE, MachineId, MachineMove, MachinePart, MachineState, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::fold::{TakeBack, act_kinds as grant_kinds};
 use core_grant::{GrantId, GrantPart, GrantState, Holder, HolderKind};
 use core_people::ActDraft;
-use core_register::Refusal;
+use core_base::register::Refusal;
 
 /// The standing Grants whose holder is a machine that was removed: ended by the removal, though
 /// Grant's part still lists them as standing until take-backs count. Every reader of a machine's

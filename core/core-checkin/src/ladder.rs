@@ -10,12 +10,12 @@
 use crate::act::{Act, Actor};
 use crate::decide::AskTo;
 use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{GrantPart, GrantState, Reach, RoleTable, is_owner, judge_with};
 use core_line::HoldSummary;
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_project::Seats;
-use core_register::Name;
+use core_base::register::Name;
 use core_run::SpawnParent;
 use core_scope::{Moment, ParentChain};
 use core_setting::Value;

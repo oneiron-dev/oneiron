@@ -4,7 +4,7 @@
 
 use crate::compare::{no_wider, value_fits};
 use crate::{Value, words};
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use serde::{Deserialize, Serialize};
 
 /// The type of a key's value: one variant of [`Value`].

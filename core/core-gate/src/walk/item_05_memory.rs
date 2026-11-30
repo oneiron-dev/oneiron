@@ -15,7 +15,7 @@ use crate::core_body::part_a::memory::{
 };
 use core_memory::{EntityId, Source, Stake};
 use core_store::View;
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Axis, Moment, Place, Window, level};
 use core_store::RowKey;
 use std::collections::BTreeMap;

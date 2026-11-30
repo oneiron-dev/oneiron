@@ -8,8 +8,8 @@
 //! row it cannot read and brings it back byte for byte.
 // TRIAL[replica-copies-3]: Replica cannot render any body in an open form; the forms are handed in, and the bytes travel beside them as hex.
 
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::Place;
 use core_secret::{PublicKey, Signature};
 use core_store::{BlobHash, Stamp};
@@ -112,7 +112,7 @@ pub enum Missing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileEntry {
     pub name: String,
-    /// The plain BLAKE3 hash of the file (`core_fingerprint::file_hash`), hex: any tool repeats it.
+    /// The plain BLAKE3 hash of the file (`core_base::fingerprint::file_hash`), hex: any tool repeats it.
     pub hash: String,
     pub bytes: u64,
 }
@@ -154,7 +154,7 @@ pub(crate) struct Manifest {
 }
 
 pub(crate) fn file_hash_hex(bytes: &[u8]) -> String {
-    hex(&core_fingerprint::file_hash(bytes))
+    hex(&core_base::fingerprint::file_hash(bytes))
 }
 
 pub(crate) fn blob_file_name(hash: &BlobHash) -> String {

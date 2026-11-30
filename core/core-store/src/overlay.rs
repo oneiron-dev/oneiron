@@ -12,7 +12,7 @@
 use crate::door::Snapshot;
 use crate::life::{OVERLAY_LIFE, OverlayMove, OverlayState};
 use crate::{Batch, Draft, Row, RowKey, View, words};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use std::collections::BTreeMap;
 
 /// An overlay in RAM over one moment of the store.
@@ -64,7 +64,7 @@ impl Overlay {
     /// stay in the overlay until [`Overlay::confirm_saved`] sees them committed.
     pub fn save_stretch(&self, keys: &[RowKey]) -> Result<SavedStretch, Refusal> {
         if !OVERLAY_LIFE.allows(self.state, OverlayMove::SaveAStretch) {
-            return Err(Refusal::new(core_register::WORD_NO_SUCH_MOVE, "the overlay is gone"));
+            return Err(Refusal::new(core_base::register::WORD_NO_SUCH_MOVE, "the overlay is gone"));
         }
         let mut batch = Batch::new();
         let mut kept = Vec::with_capacity(keys.len());

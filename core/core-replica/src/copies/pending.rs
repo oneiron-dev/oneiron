@@ -7,8 +7,8 @@
 //! stamps they carry ([`Pending::take_ops`]), to make their index entries in the same commit.
 
 use super::archive::PURPOSE_PENDING_STAMP;
-use core_fingerprint::Id;
-use core_register::Name;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_scope::Moment;
 use core_store::{Batch, Op, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeMap;

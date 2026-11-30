@@ -8,7 +8,7 @@
 //! holds the crash seam of ST-2.
 
 use crate::{BlobHash, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

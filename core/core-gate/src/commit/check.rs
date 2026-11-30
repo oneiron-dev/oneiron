@@ -10,7 +10,7 @@
 
 use super::words::{KIND_NOT_DECLARED, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
 use core_memory::keys::{row_of_archive_key, row_of_lineage_key};
 use core_memory::shapes::{
@@ -19,7 +19,7 @@ use core_memory::shapes::{
 };
 use core_memory::TABLE_ENTITY;
 use core_pack::{CORE, CORE_PREFIXES, Tables, VerbDecl};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, Draft, RowKey, Shape, View, Want};
 use std::collections::BTreeSet;
 
@@ -358,7 +358,7 @@ mod tests {
     //! (notes-17; gate-g5-5, gate-g5-12, gate-g5-13).
     use super::*;
     use core_checkin::classes;
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
     use core_memory::index::{self as ix};
     use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
     use core_pack::{BodyForm, Declaration, Undo, Version, put_together};

@@ -8,8 +8,8 @@
 // CHOICE[C26]: an outsider's link stays a pack's token, so nothing here: its holder has no Grant and is read as an unknown contact.
 
 use crate::{Moment, Place, ScopeValue, Sight, Window, decode, encode, level, words};
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
 
 /// Who gives or narrows a contact's scope, as the Gate found it (People and Grant are above Scope,
@@ -90,7 +90,7 @@ pub fn contact_scope_value(contact: Id, given: Option<&ContactScope>, at: Moment
 mod tests {
     use super::*;
     use crate::Axis;
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.contact");
     fn id(s: &str) -> Id {

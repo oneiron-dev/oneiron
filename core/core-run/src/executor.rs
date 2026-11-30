@@ -18,7 +18,7 @@ use crate::{
     WorkId, words,
 };
 use core_machine::{MachineId, MachinePart};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_store::{Batch, Row, View};
 

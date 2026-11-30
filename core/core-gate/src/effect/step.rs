@@ -28,12 +28,12 @@ use crate::types::{ActHeader, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use core_checkin::{
     Act, AskPlan, AskRow, AskState, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence, classes,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::Reach;
 use core_line::{HoldId, NotHappened, ThisMachine};
 use core_machine::MachineId;
 use core_people::{PersonId, PersonKind};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_run::{Asker as TryAsker, EndHow, ExecutorState, Here as RunHere, Holder as RunHolder, Started, TryId, TryRef, TryState, WorkOutcome};
 use core_store::{Batch, Expected, Marker, View};
 use std::collections::BTreeSet;

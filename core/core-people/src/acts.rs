@@ -13,8 +13,8 @@
 use crate::{PeoplePart, PersonId, PersonKind, words};
 use crate::invitation::InvitationId;
 use crate::invitee::InviteeAccepted;
-use core_fingerprint::Purpose;
-use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_base::fingerprint::Purpose;
+use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::{ActBody, ActId, SignedAct, VaultId};

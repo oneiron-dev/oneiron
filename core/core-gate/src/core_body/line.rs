@@ -10,7 +10,7 @@ use core_grant::powers;
 use core_line::{HandOnBasis, HoldId, LineCount, LineId, LineRow, LineSpec, NotHappened, ThisMachine};
 use core_machine::MachineId;
 use core_pack::{ActContext, Undo};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, View};
 use serde::{Deserialize, Serialize};
 

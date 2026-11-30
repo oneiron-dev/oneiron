@@ -10,8 +10,8 @@
 use crate::custody::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, ValueMove, ValueState, must_be_kept, open_version};
 use crate::envelope::wipe_vec;
 use crate::{Keystore, SecretId, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

@@ -51,8 +51,8 @@ use crate::kinds::WORK_INTENT_OPEN;
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{ActHeader, CallId, HeldId, Origin, Receipt, Times};
 use core_checkin::{AskId, AskState, TABLE_ASK};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
@@ -95,7 +95,7 @@ pub trait OutsidePort {
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge). The first
 /// four are also the causes a send's try ends with (Run's `EndHow::Failed`).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The far side said the request failed: it did not happen.
     pub const SEND_FAILED: Name = Name::new("gate.send_failed");
     /// A look-up by the request's id says the far side does not have it.
@@ -151,7 +151,7 @@ pub(crate) fn words() -> Vec<Name> {
 }
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
-pub fn purposes() -> Vec<core_fingerprint::Purpose> {
+pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![
         rows::PURPOSE_INTENT,
         rows::PURPOSE_SENT_UNDER,

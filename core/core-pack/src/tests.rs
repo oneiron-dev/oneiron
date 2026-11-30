@@ -1,6 +1,6 @@
 use super::*;
-use core_fingerprint::{Id, Purpose};
-use core_register::{Name, Refusal};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
 use core_schedule::{JobDecl, When};
 use core_scope::{Moment, Place};
 use core_secret::broker::{RequestClass, RequestShape};
@@ -132,7 +132,7 @@ fn a_declaration_has_one_canonical_form_and_one_hash() {
     assert_eq!(a2.encode(), b.encode(), "the order of lists changes nothing");
     assert_eq!(a2.content_hash(), b.content_hash());
     assert_ne!(a.content_hash(), a2.content_hash(), "a new word is a new hash");
-    assert_eq!(a.content_hash(), ContentHash(core_fingerprint::file_hash(&a.encode())), "a plain hash of the canonical bytes");
+    assert_eq!(a.content_hash(), ContentHash(core_base::fingerprint::file_hash(&a.encode())), "a plain hash of the canonical bytes");
 
     let back = Declaration::decode(&a.encode()).expect("canonical bytes read back");
     assert_eq!(back, a.canonical());
@@ -174,7 +174,7 @@ fn a_field_added_to_a_held_type_changes_the_hash_and_old_bytes_do_not_read_back(
     let after = HolderAfter { kinds: vec![KindAfter { name: n("mail.message"), table: n("mail.message"), added: false }], version: 7 };
     let b1 = postcard::to_allocvec(&before).unwrap();
     let b2 = postcard::to_allocvec(&after).unwrap();
-    assert_ne!(core_fingerprint::file_hash(&b1), core_fingerprint::file_hash(&b2), "the same pack gets a new hash");
+    assert_ne!(core_base::fingerprint::file_hash(&b1), core_base::fingerprint::file_hash(&b2), "the same pack gets a new hash");
     let read: Result<HolderAfter, _> = postcard::from_bytes(&b1);
     assert!(read.map(|h| h.version != 7).unwrap_or(true), "old bytes do not read back as the new type");
 }
@@ -504,7 +504,7 @@ fn pk_4_a_pack_runs_here_only_when_installed_on_and_its_body_matches_the_pin() {
     assert_eq!(here(&row(), &[]), Here::PassedOn, "no body here: its verbs are passed on");
     apply(&mut w, switch_off(&store.snapshot(), &n("mail"), place()).unwrap());
     assert_eq!(here(&row(), &[body.clone()]), Here::Off);
-    refused_with(switch_off(&store.snapshot(), &n("mail"), place()), core_register::WORD_NO_SUCH_MOVE);
+    refused_with(switch_off(&store.snapshot(), &n("mail"), place()), core_base::register::WORD_NO_SUCH_MOVE);
     apply(&mut w, switch_on(&store.snapshot(), &n("mail"), place()).unwrap());
     assert_eq!(here(&row(), &[body]), Here::Active);
     // A pack with no body needs none.

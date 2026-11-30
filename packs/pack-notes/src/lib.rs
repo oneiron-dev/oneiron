@@ -29,14 +29,14 @@ mod tests;
 pub use body::NotesBody;
 pub use declaration::declaration;
 
-use core_register::Name;
+use core_base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("notes");
 
 /// Its kinds of row and the table of its own.
 pub mod kinds {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A note: a record of Memory's shape. Its rows live in Memory's record table (memory-2).
     pub const NOTE: Name = Name::new("notes.note");
     /// One row per day and place: how many notes were written there that day.
@@ -46,7 +46,7 @@ pub mod kinds {
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
 pub mod verbs {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const PUT: Name = Name::new("notes.note.put");
     pub const ARCHIVE: Name = Name::new("notes.note.archive");
     pub const LIST: Name = Name::new("notes.note.list");
@@ -56,7 +56,7 @@ pub mod verbs {
 
 /// Its Setting keys.
 pub mod keys {
-    use core_register::Name;
+    use core_base::register::Name;
     /// How many notes `list` and `find` give when the caller names no number.
     pub const DEFAULT_COUNT: Name = Name::new("notes.list.default_count");
     /// The most bytes a note's text may have.
@@ -79,7 +79,7 @@ pub const EFFECT_DIGEST_ROWS: Name = Name::new("notes.digest_rows");
 
 /// The words a refusal of this pack can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("notes.input_unreadable");
     /// A note with no text.

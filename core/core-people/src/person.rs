@@ -9,9 +9,9 @@
 
 use crate::acts::{ActDraft, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, PutOut, PutOutHow};
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
-use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_scope::Place;
 use core_store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
 

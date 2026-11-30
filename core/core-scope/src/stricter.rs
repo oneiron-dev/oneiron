@@ -118,7 +118,7 @@ impl Sight {
 mod tests {
     use super::*;
     use crate::{Axis, Moment};
-    use core_fingerprint::{Id, Purpose};
+    use core_base::fingerprint::{Id, Purpose};
 
     const P: Purpose = Purpose::new("test.scope.stricter");
     fn id(s: &str) -> Id {

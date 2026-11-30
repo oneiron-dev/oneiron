@@ -4,7 +4,7 @@
 //! node's edges with one prefix scan. The walk treats edges as going both ways.
 
 use super::{IndexedRow, Narrowing, TABLE_EDGE};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_store::{RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

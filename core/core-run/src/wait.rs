@@ -10,8 +10,8 @@
 
 use crate::rows::Stored;
 use crate::{KIND_WAIT, KIND_WAIT_INDEX, TABLE_WAIT, TABLE_WAIT_INDEX, TryId, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, FeedEntry, RowKey, View};
 use serde::{Deserialize, Serialize};

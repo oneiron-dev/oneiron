@@ -8,7 +8,7 @@ use crate::signed::{EndVerdict, signed_here};
 use crate::tries::ended;
 use core_machine::MachinePart;
 use crate::{Here, WorkId, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_schedule::{DueKey, DueRow};
 use core_scope::Moment;
 use core_store::{Batch, View};

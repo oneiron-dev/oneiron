@@ -2,7 +2,7 @@
 //! each other. Whether a claim is still believed. Whether it is approved. And whether a row is
 //! still there." The fourth state, sealed, is worked out from lineage (see `crate::lineage`).
 
-use core_register::{Invariant, Life, Row as LifeRow};
+use core_base::register::{Invariant, Life, Row as LifeRow};
 use serde::{Deserialize, Serialize};
 
 /// Whether a claim is still believed.

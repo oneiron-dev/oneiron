@@ -11,10 +11,10 @@ use crate::{
     ExecutorState, KIND_READY, KIND_TRY, KIND_WORK, SpawnParent, TABLE_JOURNAL, TABLE_READY, TABLE_TRY, TABLE_WORK,
     TryId, TryState, WorkId, words,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_line::HoldId;
 use core_machine::MachineId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};

@@ -1,9 +1,0 @@
-[package]
-name = "core-register"
-description = "Notion 2, Register: how a name is declared once and kept stable. Leans on no other notion."
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-serde = { workspace = true }

@@ -13,11 +13,11 @@ use core_checkin::{
     Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, ModeRow, ModeRowId, ProofKind, Reply,
     RowChange, WithdrawReason, classes, effects as guarded,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::powers;
 use core_pack::{ActContext, Undo};
 use core_people::{PersonId, PersonKind, Strength};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, View};
 use serde::{Deserialize, Serialize};
 

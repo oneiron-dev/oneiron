@@ -41,7 +41,7 @@ pub use moves::{
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
 pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, retry_after};
 
-use core_register::{Invariant, Life, Name, Row as LifeRow};
+use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_setting::Value;
 use core_store::KindDecl;
 use core_store::kinds::{OverLive, Shape};
@@ -68,7 +68,7 @@ pub type InForce = BTreeMap<Name, Value>;
 
 /// The words a refusal of the Schedule can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// No due row under this key.
     pub const NOT_ARMED: Name = Name::new("schedule.not_armed");
     /// The row's due time has not come by the moment handed in (SC-8).

@@ -11,8 +11,8 @@
 use super::handed::HandedValues;
 use super::Receiving;
 use crate::Gate;
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_replica::{Taken, Then, Unit};
 use core_scope::Moment;
 use core_store::{Batch, Op, Row, RowKey, Snapshot, Stamp, View, Want};

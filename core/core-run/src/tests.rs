@@ -2,10 +2,10 @@
 //! RN-7, RN-12 and RN-13, on two Stores whose work rows are carried by hand as Replica would).
 
 use super::*;
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_line::{HoldId, HoldState, HoldSummary, LineId};
 use core_machine::MachinePart;
-use core_register::{Refusal, Register, RegisterBuilder};
+use core_base::register::{Refusal, Register, RegisterBuilder};
 use core_schedule::{Arming, JobDecl, When};
 use core_scope::{Moment, Place};
 use core_store::{
@@ -186,7 +186,7 @@ fn rn_1_a_try_starts_at_most_once_and_a_closed_try_stays_closed() {
     let (Started::Running(first), Started::Running(second)) = (first, second) else { panic!("both start") };
     a.try_apply(first, 1).unwrap();
     assert_eq!(a.try_apply(second, 1).unwrap_err().word, core_store::words::STALE);
-    assert_eq!(word(start(&a.view(), &a.here(2), at, &holder, true, None)), core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(word(start(&a.view(), &a.here(2), at, &holder, true, None)), core_base::register::WORD_NO_SUCH_MOVE);
     a.apply(end(&a.view(), &a.here(3), at, &holder, EndHow::Done), 3);
     for refused in [
         renew(&a.view(), &a.here(4), at, &holder, LEASE),

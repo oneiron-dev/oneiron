@@ -1,20 +1,20 @@
 //! The written yes: who holds it, what it gives, where, who gave it, and how it may end
 //! (DESIGN.md 3.6 "Plain line"; step 3, 1.8).
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_people::PersonId;
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Moment, ParentChain, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a Grant: the fingerprint of the act that gave it. A widening keeps the id
     /// (step 3, 1.8: "the wider Grant replaces the earlier row").
     pub GrantId, "grant.grant"
 );
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a pact with another vault, under which guest Grants are given.
     pub PactId, "grant.pact"
 );

@@ -8,7 +8,7 @@
 
 use crate::revision::Slice;
 use crate::{ProjectId, words};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Axis, ParentChain, Place};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

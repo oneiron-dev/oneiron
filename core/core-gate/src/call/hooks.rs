@@ -16,7 +16,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use crate::Gate;
 use core_pack::{ActorClass, CompiledBody, HookDecl, HookEntry, HookOutcome, HookPoint, Phase};
 use core_people::PersonKind;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::ScopeValue;
 use std::sync::Arc;
 

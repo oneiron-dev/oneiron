@@ -11,8 +11,8 @@ use crate::shapes::{
     KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_ERASE_SWEPT, KIND_REDACTION_MARK, TABLE_ARCHIVED,
     TABLE_ERASE_SWEPT, TABLE_MARK, key_bytes,
 };
-use core_fingerprint::Id;
-use core_register::Name;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_scope::{Moment, Place};
 use core_store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};

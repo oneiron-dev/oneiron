@@ -49,8 +49,8 @@ pub use words::{
     posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
 };
 
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_scope::{Moment, Place, ScopeValue};
 use core_store::kinds::{KindDecl, OverLive, Shape};
 use core_store::{Batch, Indexed, RowKey, View};

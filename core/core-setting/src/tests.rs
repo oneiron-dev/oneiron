@@ -1,7 +1,7 @@
 //! Tests of Setting: the invariants of step 3, 1.7 by id, and each move.
 
 use super::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_scope::{Axis, Moment, ParentChain, Place};
 use core_store::{Batch, Change, Draft, Stamp, Store, View, Want, WriteHandle};
 
@@ -450,7 +450,7 @@ fn act(name: &str, writes: Vec<SlotWrite>) -> TestAct {
     TestAct { id: id(name), kind, payload: SettingActPayload { writes }.encode() }
 }
 
-fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_register::Refusal> {
+fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_base::register::Refusal> {
     fold_act(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload }, proofs, keys)
 }
 

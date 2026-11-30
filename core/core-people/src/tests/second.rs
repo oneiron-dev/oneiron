@@ -5,7 +5,7 @@
 use super::*;
 use crate::invitee::*;
 use crate::signer::{Signer, signer_for, signer_of};
-use core_register::Name;
+use core_base::register::Name;
 use core_vault::{ActId, Ancestry};
 use std::collections::BTreeMap;
 
@@ -584,7 +584,7 @@ fn the_draft_says_its_signer_where_the_kind_alone_does_not() {
     assert_eq!(signer_for(&v.part, &rooting), Some(Signer::VaultRoot));
     // The way back in by sign-in is the recovery root's, whatever key the caller proved with.
     assert_eq!(signer_of(&KIND_WAY_BACK_HELD).map(|w| w.ordinary), Some(Signer::RecoveryRoot));
-    let other = ActDraft::of(core_register::Name::new("grant.give"), &());
+    let other = ActDraft::of(core_base::register::Name::new("grant.give"), &());
     assert_eq!(signer_for(&v.part, &other), None);
 }
 

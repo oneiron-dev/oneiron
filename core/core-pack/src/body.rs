@@ -12,9 +12,9 @@
 
 use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Quote, ShownTo, VerbDecl};
 use crate::words;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::Holder;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_setting::Value;
 use core_store::{Batch, View};

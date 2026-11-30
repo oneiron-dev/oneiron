@@ -5,7 +5,7 @@
 use crate::tests::*;
 use crate::tests_second_pass::lend::{VALUE, kept, lend_batch, opened};
 use crate::*;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_secret::custody::{CommitProof, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, finish_erase, hand_over, prepare_erase};
 use core_secret::{CommitWitness, FileKey, Keystore};
 use std::path::Path;
@@ -289,7 +289,7 @@ fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
         if name == crate::files::BLOB_FOLDER {
             for blob in std::fs::read_dir(&path).unwrap() {
                 let blob = blob.unwrap().path();
-                let hash = BlobHash(core_fingerprint::file_hash(b""));
+                let hash = BlobHash(core_base::fingerprint::file_hash(b""));
                 let hex = blob.file_name().unwrap().to_str().unwrap().to_string();
                 let found = (0..32)
                     .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())

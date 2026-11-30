@@ -40,17 +40,17 @@ pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_
 pub use order::{Ancestry, Order, fold_order, refold_from};
 pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, fold_act, fold_frame};
 
-use core_fingerprint::Purpose;
-use core_register::Name;
+use core_base::fingerprint::Purpose;
+use core_base::register::Name;
 use core_scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one signed act: the fingerprint of its canonical bytes.
     pub ActId, "vault.signed_act"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a vault: the fingerprint of its first signed act (identity hub `#vault-id`).
     pub VaultId, "vault.id"
 );
@@ -126,7 +126,7 @@ pub fn vault_id_of(first: &SignedAct) -> VaultId {
 
 /// The words a refusal of the Vault can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const BAD_SIGNATURE: Name = Name::new("vault.bad_signature");
     pub const PARENTS_NOT_CANONICAL: Name = Name::new("vault.parents_not_canonical");
     pub const VAULT_MISSING: Name = Name::new("vault.vault_missing");
@@ -167,7 +167,7 @@ pub fn words() -> Vec<Name> {
     ]
 }
 
-/// Every purpose Vault declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+/// Every purpose Vault declares, for `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
     vec![
         ActId::PURPOSE,

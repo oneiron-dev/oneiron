@@ -12,7 +12,7 @@
 use super::{CommitProof, CustodyRecord, LendRecord, LendState, PendingLend, PendingReveal, body_digest, cleanup_seen_done, must_be_kept, open_version};
 use crate::keystore::witness::WitnessedCommit;
 use crate::{Keystore, LendId, SecretId, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use zeroize::Zeroizing;
 
 /// What a lend hands its bytes to: the sandbox, or the writer of the file, the lend names.

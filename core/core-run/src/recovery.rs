@@ -18,8 +18,8 @@ use crate::tries::{after_close, close_try, lapse, new_try, put_new_try};
 use crate::unknown::executor_for_next;
 use crate::executor::fence_stands;
 use crate::{Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, words};
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_store::{Batch, View};
 
 /// A claim that lapsed before its start: the claimed try of this machine whose claim's lease is

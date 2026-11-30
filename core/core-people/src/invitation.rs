@@ -17,14 +17,14 @@ use crate::acts::{ActDraft, Admitted, KIND_PERSON_ADMITTED};
 use crate::invitee::InvitationProof;
 use crate::person::{PERSON_LIFE, PersonMove, PersonRow, PersonState, person_draft};
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape, View};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of an invitation.
     pub InvitationId, "people.invitation"
 );

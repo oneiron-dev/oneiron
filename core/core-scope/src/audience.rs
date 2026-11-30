@@ -14,8 +14,8 @@
 // TRIAL[scope-6]: a reader added "from now" is refused older rows of the same place; the accepted page lets one who knew something tell a newcomer (ARCH-0006a #agent-room-history).
 
 use crate::{Moment, Place, Roster, ScopeValue, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
 
 /// One row to be shown, or one source of its words: where it sits, when it was written, and its
@@ -158,7 +158,7 @@ mod tests {
     use crate::room::RoomRoster;
     use crate::thread::PrivateThread;
     use crate::{Actor, ActorKind, Axis, Sight, Window, level};
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.audience");
     fn id(s: &str) -> Id {

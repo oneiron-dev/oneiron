@@ -2,7 +2,7 @@
 //! part of the vault" (a copy that is behind), with the RP invariants they keep. The tables of a
 //! copy brought back, the vault archive and the home machine are in `copies`.
 
-use core_register::{Invariant, Life, Row};
+use core_base::register::{Invariant, Life, Row};
 
 /// The states of "a row that arrives" (the Gate's `receive`; it does not pass `call`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -16,7 +16,7 @@ use core_memory::{
     ClaimId, DocumentChange, EntityBody, EntityId, NewClaim, NewRecord, Source, Stake, claim_key, entity_key, record_key,
 };
 use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Window;
 use core_setting::Loss;
 use core_store::{Row, RowKey, View};

@@ -131,7 +131,7 @@ fn item_8_a_due_row_fires_once_on_one_machine_of_two() {
     in_step(&mut a, &mut b.gate, 3_600);
     assert!(core_pack::read_catalogue(&b.gate.store.snapshot()).0.iter().any(|r| r.choice.pin.name == walkdue::PACK), "B holds the pack's catalogue row");
 
-    let rung = core_register::Name::new("checkin.rung_wait");
+    let rung = core_base::register::Name::new("checkin.rung_wait");
     let (mut rungs, mut rounds_a, mut rounds_b) = (0, 0, 0);
     for n in 0..3u64 {
         let t = 1_000_000_000 + n * walkdue::PERIOD_MS;

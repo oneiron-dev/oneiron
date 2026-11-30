@@ -5,12 +5,12 @@
 use super::*;
 use crate::fold::*;
 use crate::pass::{bind_pass_for_ask, end_pass_for_ask, make_pass, pass_row_of_ask, spend_pass_for_ask};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::person::{first_person, part_from_rows as people_from_rows};
 use core_people::start::{first_owner_key_hosted, root_hosted};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Rooting};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::{Moment, ParentChain, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::Value;
@@ -558,7 +558,7 @@ fn op_4_the_pass_of_an_ask_folded_from_signed_acts_is_bound_before_and_spent_aft
 #[test]
 fn the_second_pass_words_and_act_kinds_are_declared_once_under_grant() {
     let owner = Name::new("grant");
-    let mut b = core_register::RegisterBuilder::new("name");
+    let mut b = core_base::register::RegisterBuilder::new("name");
     for n in ACT_KINDS.iter().chain(words().iter()) {
         assert!(n.is_under(&owner), "{n} is not under grant");
         b.declare(&owner, n.clone(), ()).expect("declared once");

@@ -12,14 +12,14 @@ use crate::forms::{
     ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput,
 };
 use crate::{HOOK_ANNOTATE_LENGTH, JOB_DIGEST_COUNT, keys, kinds, verbs, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_memory::index::Query;
 // TRIAL[notes-2]: the context hands no scope value; the body reads through Memory's narrowed door, which trusts the Gate's view (memory-21), and no longer makes a stand-in scope of its own.
 use core_memory::narrowed;
 use core_memory::shapes::{RecordBody, TABLE_RECORD};
 use core_memory::{Filter, NewRecord, RecordId, Source, WriteContext, Writer, WriterClass};
 use core_pack::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place, Window, level};
 use core_store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use serde::de::DeserializeOwned;

@@ -1,9 +1,9 @@
 use super::*;
 use crate::fold::*;
 use crate::pass::{bind_pass, end_pass, make_pass, spend_pass, take_back_pass};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_people::{PeoplePart, PersonId, PersonKind};
-use core_register::{Refusal, RegisterBuilder};
+use core_base::register::{Refusal, RegisterBuilder};
 use core_scope::{Axis, Moment, ParentChain, Place};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::Value;

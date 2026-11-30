@@ -11,8 +11,8 @@
 
 use crate::audience::Shown;
 use crate::{Place, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 
 /// What a route may carry from one place: rows inside `bound`, up to the band `floor`.
@@ -81,7 +81,7 @@ impl Route {
 mod tests {
     use super::*;
     use crate::{Axis, Moment, level};
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.route");
     fn id(s: &str) -> Id {

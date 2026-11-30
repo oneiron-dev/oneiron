@@ -22,7 +22,7 @@ use crate::types::{CallId, Origin, ReceiptEnd, Times};
 use crate::{Gate, commit};
 use core_grant::Holder;
 use core_people::Presented;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_replica::copies::{BringIn, BringInReport, BroughtIn, VaultArchive};
 use core_secret::PublicKey;
 use core_store::{Batch, KindDecl, Op, Row, Want};
@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The words a refusal of the bring-in can end in (joined by `open::words`).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The archive is not the owner's own: its manifest is not signed by the key that proved the
     /// call, or that key is no owner key of an Owner in the archive's log.
     pub const NOT_THE_OWNERS_ARCHIVE: Name = Name::new("gate.not_the_owners_archive");

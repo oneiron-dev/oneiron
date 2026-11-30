@@ -57,7 +57,7 @@ pub struct Gate {
     pub(crate) tables: Arc<core_pack::Tables>,
     pub(crate) verbs: Arc<verbs::VerbTable>,
     /// The machine's id when it has a profile; before that the storage id of this copy.
-    pub(crate) machine: core_fingerprint::Id,
+    pub(crate) machine: core_base::fingerprint::Id,
     pub(crate) copy: core_replica::CopyState,
     pub(crate) ports: Ports,
 
@@ -68,7 +68,7 @@ pub struct Gate {
     pub(crate) bodies: Vec<Arc<dyn core_pack::CompiledBody + Send + Sync>>,
     /// A number made at each `open`: Run's journal tells a try of this process from one of an
     /// earlier process by it (Run's notes, run-10).
-    pub(crate) boot: core_fingerprint::Id,
+    pub(crate) boot: core_base::fingerprint::Id,
     /// The places whose public rows anyone may be shown (no notion says which they are: scope-7).
     pub(crate) public_places: Vec<core_scope::Place>,
     /// The key this machine signs with: the owner's key in start A, our host's key in start B,
@@ -87,7 +87,7 @@ impl Gate {
         folded: folded::Folded,
         tables: Arc<core_pack::Tables>,
         verbs: Arc<verbs::VerbTable>,
-        machine: core_fingerprint::Id,
+        machine: core_base::fingerprint::Id,
         copy: core_replica::CopyState,
         ports: Ports,
     ) -> Gate {
@@ -103,7 +103,7 @@ impl Gate {
             ports,
             compiled: Vec::new(),
             bodies: Vec::new(),
-            boot: core_fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),
+            boot: core_base::fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),
             public_places: Vec::new(),
             signing_key: None,
         }
@@ -130,13 +130,13 @@ impl Gate {
     }
 
     /// This machine's id (the storage id of this copy while it has no profile).
-    pub fn machine(&self) -> core_fingerprint::Id {
+    pub fn machine(&self) -> core_base::fingerprint::Id {
         self.machine
     }
 }
 
 /// The purpose of the boot number.
-pub const PURPOSE_BOOT: core_fingerprint::Purpose = core_fingerprint::Purpose::new("gate.boot");
+pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("gate.boot");
 
 /// The walk through the Gate's four entries, end to end (the ten things a bare node can do, and
 /// the GA invariants across entries). Tests only.

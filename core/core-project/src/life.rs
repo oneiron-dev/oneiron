@@ -1,6 +1,6 @@
 //! Step 3, table 1.10: the life of a project, from its card to its row torn down.
 
-use core_register::{Invariant, Life, Row};
+use core_base::register::{Invariant, Life, Row};
 use serde::{Deserialize, Serialize};
 
 /// The states of table 1.10. `Forked` is the table's "started, two revisions that did not see each

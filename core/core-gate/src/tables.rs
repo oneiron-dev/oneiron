@@ -23,9 +23,9 @@
 //!   [`jobs_for_schedule`], [`requests_for_broker`].
 
 use crate::verbs::VerbTable;
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_pack::{BodyForm, CORE, Declaration, EffectDecl, PackState, Pin, PortDecl, Tables, VerbDecl, Version};
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_schedule::JobDecl;
 use core_secret::broker::RequestTable;
 use core_setting::{CompareRule, KeyDecl, KeyTable, PlaceKind, Value};
@@ -43,7 +43,7 @@ pub const CORE_BODY: Name = Name::new("gate.core_body");
 /// `core_pack::validate` refuses a write that names no effect: the core's own writes need these.
 // TRIAL[gate-g2-1]: the design names no ordinary effect of a core notion; one unguarded effect per notion that keeps rows is declared here, for the verbs of `core_body` to name.
 pub mod effects {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const SCOPE: Name = Name::new("scope.rows");
     pub const SECRET: Name = Name::new("secret.rows");
     pub const VAULT: Name = Name::new("vault.rows");
@@ -66,7 +66,7 @@ pub mod effects {
 /// under the notion that reads what the port answers.
 // TRIAL[gate-g2-2]: no lower crate names its port and `Ports` (types.rs) has no path and no sandbox runner; the five names and their forms are this module's.
 pub mod ports {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The model that says sure or unsure (empty: unsure, so it asks).
     pub const SURE_MODEL: Name = Name::new("checkin.sure_model");
     /// The notifier (empty: a host lists the asks).
@@ -81,7 +81,7 @@ pub mod ports {
 
 /// The Setting keys the Gate declares for notions that cannot name `KeyDecl`.
 pub mod keys {
-    use core_register::Name;
+    use core_base::register::Name;
     /// How long an idle reader's cursor holds the feed, in milliseconds of the recording clock
     /// (`WriteHandle::prune_feed(now, retention)`; today `feeds.retention.idle_secs`).
     // TRIAL[gate-g2-3]: the Store's notes name the key `feeds.retention`, which is under no notion's name and `validate` refuses; declared as `store.feed_retention_ms`.
@@ -105,7 +105,7 @@ pub mod keys {
 /// (NOTES-G7-TICK, "Every marker and due job": declared by NOBODY). Each is a one-time deadline
 /// that its notion's move names (`When::Deadline`).
 pub mod jobs {
-    use core_register::Name;
+    use core_base::register::Name;
     /// People's way back by sign-in lands when its wait is over (`WayBackStart::due`, `land_way_back`).
     pub const WAY_BACK_LANDING: Name = Name::new("people.way_back_landing");
     /// An invitation runs out at its end (`Invitation::ends_at`, `run_out`).
@@ -239,7 +239,7 @@ fn deadline_job(name: Name) -> JobDecl {
 fn register_part() -> NotionPart {
     let mut p = empty("register");
     // A move that is not a row of a notion's table ends in Register's word.
-    p.part.words.error_words = vec![core_register::WORD_NO_SUCH_MOVE];
+    p.part.words.error_words = vec![core_base::register::WORD_NO_SUCH_MOVE];
     p
 }
 
@@ -657,7 +657,7 @@ fn gate_purposes() -> Vec<Purpose> {
 }
 
 /// Every purpose the core's notions declare and the Gate can name, with its owner, for
-/// `core_fingerprint::check_purposes_distinct`. Where a notion has a `purposes()` it is taken;
+/// `core_base::fingerprint::check_purposes_distinct`. Where a notion has a `purposes()` it is taken;
 /// where it has none, its public `Purpose` constants and the purposes of its `typed_id!`s.
 // TRIAL[gate-g2-6]: `purposes()` comes in two forms (a list, or pairs with their owner); seven notions that declare purposes have no `purposes()`; two purposes are private (`vault.overlay`, `setting.vault_place`) and are not checked.
 pub fn core_purposes() -> Vec<(&'static str, Purpose)> {
@@ -685,7 +685,7 @@ pub fn core_purposes() -> Vec<(&'static str, Purpose)> {
 /// its declaration and are checked by the build's register of purposes (TRIAL[pack-4]).
 pub fn check_core_purposes() -> Result<(), Refusal> {
     let declared = core_purposes();
-    core_fingerprint::check_purposes_distinct(&declared).map_err(|t| {
+    core_base::fingerprint::check_purposes_distinct(&declared).map_err(|t| {
         Refusal::new(
             core_pack::words::DECLARED_TWICE,
             format!("the purpose {} is declared twice: by {} and by {}", t.purpose, t.first_owner, t.second_owner),
@@ -870,7 +870,7 @@ pub fn requests_for_broker<'a>(tables: &'a Tables, pack: &Name) -> Option<&'a Re
 pub(crate) mod tests {
     use super::*;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
-    use core_fingerprint::Id;
+    use core_base::fingerprint::Id;
     use core_pack::{ActContext, EffectDecl, Undo, Verdict, words as pack_words};
     use core_schedule::When;
     use core_scope::{Moment, Place};
@@ -1272,7 +1272,7 @@ pub(crate) mod tests {
         });
         names_both(&r, "people", "grant");
         // Fingerprint's own check names both owners too.
-        let twice = core_fingerprint::check_purposes_distinct(&[("people", core_people::PersonId::PURPOSE), ("grant", core_people::PersonId::PURPOSE)])
+        let twice = core_base::fingerprint::check_purposes_distinct(&[("people", core_people::PersonId::PURPOSE), ("grant", core_people::PersonId::PURPOSE)])
             .expect_err("refused");
         assert_eq!((twice.first_owner.as_str(), twice.second_owner.as_str()), ("people", "grant"));
         check_core_purposes().expect("no purpose of the core is declared twice");

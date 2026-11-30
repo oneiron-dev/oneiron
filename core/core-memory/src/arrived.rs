@@ -21,8 +21,8 @@ use crate::lineage::{DERIVED_ON_ERASE, Reached, SealCause, erase_statement_met, 
 use crate::marks::{Mark, mark_draft, mark_of, world_of};
 use crate::moves::{seal_derived_keys, take_out};
 use crate::words;
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_store::{Batch, Row, RowKey, View};
 use std::collections::BTreeSet;
 

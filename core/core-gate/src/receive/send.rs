@@ -40,7 +40,7 @@ pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u
 /// `rewrite_rows`); Machine's and Project's views already stay on one machine by their kinds.
 /// Passes and guests are written by the same `rewrite_rows`, but a pass's row may run ahead of
 /// the part (Grant keeps the higher state), so they still travel.
-pub(crate) const FOLD_VIEW_TABLES: &[core_register::Name] = &[core_grant::rows::TABLE_GRANT];
+pub(crate) const FOLD_VIEW_TABLES: &[core_base::register::Name] = &[core_grant::rows::TABLE_GRANT];
 
 /// A row of a view of the fold. Sent, it arrives on a machine whose fold wrote the same row, wins
 /// by its later stamp or loses, and in either case changes the next round: one more round and one

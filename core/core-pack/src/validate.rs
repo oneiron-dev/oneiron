@@ -4,7 +4,7 @@
 
 use crate::declaration::{Access, BodyForm, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
 use crate::{CORE, CORE_PREFIXES, words};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
 
 /// The prefixes a declaration's names must sit under: the pack's own name; for the core's own

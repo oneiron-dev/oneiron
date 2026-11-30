@@ -29,10 +29,10 @@
 )]
 
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_pack::{Access, ActContext, ActInput, EffectDecl, Undo, VerbDecl};
 use core_people::PersonId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{ParentChain, Place};
 use core_setting::Loss;
 use serde::Serialize;
@@ -72,7 +72,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 
 /// The words a refusal of a part-B body can end in (joined into `crate::words::words()` at the merge).
 pub(crate) mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The input's frame or its arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("gate.verb_input_unreadable");
     /// The lower move needs a handle the body form does not hand (the keystore, a key, a file key,
@@ -111,7 +111,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// write that names none would meet no guarded row: `pack.write_without_effect`). The nine guarded
 /// effects are Check-in's names (`core_checkin::effects`), declared once for the core by G2.
 pub(crate) mod effects {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const ROSTER: Name = Name::new("people.roster");
     pub const KEYS: Name = Name::new("people.keys");
     pub const GRANTS: Name = Name::new("grant.grants");
@@ -267,11 +267,11 @@ pub(crate) mod testing {
     //! declaration named `core` with part B's verbs.
     use crate::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb, Times};
-    use core_fingerprint::{Id, Purpose};
+    use core_base::fingerprint::{Id, Purpose};
     use core_grant::Holder;
     use core_pack::{ActContext, ActInput, BodyForm, Declaration, EffectDecl, Tables, Version};
     use core_people::{PersonId, PersonKind};
-    use core_register::{Name, Refusal};
+    use core_base::register::{Name, Refusal};
     use core_scope::{Moment, Place};
     use core_store::{Batch, Change, Committed, Stamp, Store, WriteHandle};
     use serde::Serialize;
@@ -391,7 +391,7 @@ mod tests {
     use super::testing::*;
     use core_checkin::effects as guarded;
     use core_pack::Access;
-    use core_register::Name;
+    use core_base::register::Name;
     use std::collections::BTreeSet;
 
     #[test]

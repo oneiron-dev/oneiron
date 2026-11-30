@@ -12,8 +12,8 @@ use crate::rows::{
     line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
 };
 use crate::{HoldId, HoldSummary, LineId, Unit, words};
-use core_fingerprint::Id;
-use core_register::{Life, Refusal, Row};
+use core_base::fingerprint::Id;
+use core_base::register::{Life, Refusal, Row};
 use core_scope::Moment;
 use core_store::{Batch, Expected, View};
 use serde::{Deserialize, Serialize};

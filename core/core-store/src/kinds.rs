@@ -6,7 +6,7 @@
 //!
 //! FIXED SURFACE: every type in this file. Add a field only with a default in `KindDecl::new`.
 
-use core_register::Name;
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 /// The shape of a kind's rows.

@@ -6,7 +6,7 @@ use crate::moves::erase_begin_by;
 use crate::shapes::{KIND_RECORD, Source, WriteContext, Writer, WriterClass, record_key};
 use crate::{NewRecord, kinds, presence, purge, put_record, read_row};
 use crate::life::PresenceState;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_scope::{Moment, Place, ScopeValue, Sight, Window};
 use core_store::{Batch, Change, RowKey, Stamp, Store, View, WriteHandle};
 

@@ -1,6 +1,6 @@
 //! The words a refusal of Memory can end in, and the work a move of Memory can leave owed.
 
-use core_register::Name;
+use core_base::register::Name;
 
 /// The kind handed to a move is not of the shape that move writes, or not in Memory's table for it.
 pub const WRONG_SHAPE: Name = Name::new("memory.wrong_shape");

@@ -7,7 +7,7 @@ use crate::mode::{Mode, ModeInForce, ModeRowId};
 use crate::port::Sureness;
 use core_grant::Verdict;
 use core_people::{PersonId, PersonKind};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

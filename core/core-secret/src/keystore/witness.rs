@@ -17,8 +17,8 @@ use super::Keystore;
 use crate::custody::CommitProof;
 use crate::envelope::{Envelope, Secret32, open_with, seal_with};
 use crate::words;
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use std::collections::BTreeSet;
 use std::fmt;
 

@@ -123,8 +123,8 @@ fn rn_1_rn_2_claim_and_start_is_one_batch_that_lands_once_with_started_before_th
     assert!(crate::record::journal_says_started(&a.view(), t1), "\"started\" is in the commit, so before the effect");
     assert!(a.store.feed_since(0).len() > before, "one commit wrote it all");
     // The try started once: neither a start nor another claim_and_start goes again.
-    assert_eq!(word(start(&a.view(), &a.here(2), tr.reference(), &holder, true, None)), core_register::WORD_NO_SUCH_MOVE);
-    assert_eq!(word(claim_and_start(&a.view(), &a.here(2), t1, holder, LEASE, true, None)), core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(word(start(&a.view(), &a.here(2), tr.reference(), &holder, true, None)), core_base::register::WORD_NO_SUCH_MOVE);
+    assert_eq!(word(claim_and_start(&a.view(), &a.here(2), t1, holder, LEASE, true, None)), core_base::register::WORD_NO_SUCH_MOVE);
     assert!(fence_check(&a.view(), &a.here(2), tr.reference()).is_ok(), "RN-13 before the effect, unchanged");
 }
 

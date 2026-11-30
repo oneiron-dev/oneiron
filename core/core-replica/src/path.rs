@@ -7,11 +7,11 @@
 //! [`crate::receive`]) and the form of what travels ([`crate::unit`]). A driver moves bytes only.
 
 use crate::words;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_machine::MachineId;
 use core_memory::index::graph_walk;
 use core_memory::{EntityId, TABLE_ENTITY, parts_of};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::{Arming, InForce, JobDecl, When, arm_retry};
 use core_scope::ScopeValue;
 use core_store::{Batch, RowKey, View};

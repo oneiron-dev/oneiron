@@ -13,7 +13,7 @@
 //!   and agents in one roster with one kind field. A machine is not a person; a contact is not a
 //!   person; what a person is like (persona, profile) is a pack's;
 //! - the invitation and its life ([`invitation`]), a person in or out, an owner's key, the way
-//!   back in: step 3's tables as [`Life`](core_register::Life) statics;
+//!   back in: step 3's tables as [`Life`](core_base::register::Life) statics;
 //! - the rules of People's own kinds of signed act ([`acts`]): `ACT_KINDS`, their payloads and
 //!   `fold_act`, which fills [`PeoplePart`];
 //! - the proof of a caller ([`proof::prove`]);
@@ -50,14 +50,14 @@ pub use person::{PERSON_LIFE, PersonMove, PersonState};
 pub use proof::{Challenge, Presented, ProofKind, Proved, Strength, prove};
 pub use signer::{Signer, SignerWanted, signer_for, signer_of};
 
-use core_register::{Invariant, Name};
+use core_base::register::{Invariant, Name};
 use core_secret::PublicKey;
 use core_store::KindDecl;
 use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a person of the vault, human or agent.
     pub PersonId, "people.person"
 );
@@ -264,7 +264,7 @@ pub fn kinds() -> Vec<KindDecl> {
 
 /// The words a refusal of People can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A kind of signed act that is not People's.
     pub const NOT_PEOPLES_KIND: Name = Name::new("people.not_peoples_kind");
     /// The payload does not read in the form its kind declares.
@@ -361,7 +361,7 @@ pub fn words() -> Vec<Name> {
 }
 
 /// The purposes People signs and names under, for `check_purposes_distinct` at `open`.
-pub fn purposes() -> Vec<(&'static str, core_fingerprint::Purpose)> {
+pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
     vec![
         ("people", PersonId::PURPOSE),
         ("people", InvitationId::PURPOSE),

@@ -19,9 +19,9 @@
 use super::image::{ImageForm, RestoreFacts, Restored, SavedImage, restore_over_live, seal_image};
 use super::rows::{HandOverRecord, handover_draft, handover_key, handovers};
 use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineId, MachinePart};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
 use core_store::{Batch, Expected, KindDecl, View};

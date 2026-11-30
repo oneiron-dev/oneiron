@@ -8,9 +8,9 @@ use crate::pass::{Pass, PassEndReason, PassId, pass_of_ask};
 use crate::role_table::{RoleTable, powers, roles};
 use crate::types::*;
 use crate::{GRANT_LIFE, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_people::{ActDraft, PeoplePart, PersonId, Rooting};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, ParentChain, Place};
 use core_secret::PublicKey;
 use core_setting::Value;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The names of Grant's kinds of signed act.
 pub mod act_kinds {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The batch of the first commit: the first Owner and the engine's default Grants.
     pub const FIRST_GRANTS: Name = Name::new("grant.act.first_grants");
     pub const GIVE: Name = Name::new("grant.act.give");

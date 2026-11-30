@@ -16,8 +16,8 @@ use crate::shapes::{
 };
 use crate::words;
 use crate::life::ApprovalState;
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place, ScopeValue};
 use core_store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};

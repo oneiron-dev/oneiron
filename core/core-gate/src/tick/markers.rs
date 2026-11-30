@@ -13,9 +13,9 @@ use super::{CoreCommit, Pass, land, words};
 use crate::types::{CallAnswer, HeldId, Times};
 use crate::Gate;
 use core_checkin::{AskId, AskRow, AskState, Reply};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_memory::index::{Embedder, VectorFill};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Marker, RowKey};
 
 /// One family of markers and the function that drains it.

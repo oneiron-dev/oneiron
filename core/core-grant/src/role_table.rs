@@ -4,7 +4,7 @@
 //! every chain ends; every other row is data, so renaming or reshaping one costs a row, not code.
 
 use crate::words;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_setting::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +14,7 @@ pub const KEY_ROLE_TABLE: Name = Name::new("grant.role_scope");
 
 /// The names of the seven presets (ARCH-0043 `#seven-presets`; ROLES-CHECKIN = A, 10 Nov 2026).
 pub mod roles {
-    use core_register::Name;
+    use core_base::register::Name;
     /// Fixed by structure: an Owner holds every power by its own proof, not by a row
     /// (ARCH-0093 1.5: "An Owner of the vault holds every class by his own proof").
     // TRIAL[grant-3]: the Owner is one of the seven rows of the Setting, yet fixed by structure; its row is shown and never read, so changing it changes nothing.
@@ -31,7 +31,7 @@ pub mod roles {
 /// and per capability of ARCH-0043 `#shared-vault-authority`.
 // TRIAL[grant-5]: the docs give powers per act class, not per verb, and the other notions' verbs are not declared yet; these names are this crate's proposal, and each verb must declare which power it needs.
 pub mod powers {
-    use core_register::Name;
+    use core_base::register::Name;
     /// Read (ARCH-0082 `#read-no-act-class`: "READ and DRAFT are powers").
     pub const READ: Name = Name::new("memory.read");
     /// Reversible work.

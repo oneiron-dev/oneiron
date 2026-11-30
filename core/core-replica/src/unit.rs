@@ -9,8 +9,8 @@
 
 use crate::merge::MergeRule;
 use crate::{PURPOSE_UNIT_DIGEST, words};
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_store::{Row, RowKey};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
@@ -69,7 +69,7 @@ pub struct MarkUnit {
 pub struct CatalogueUnit {
     pub key: RowKey,
     pub row: Row,
-    /// The plain content hash of the declaration (`core_fingerprint::file_hash` of the body).
+    /// The plain content hash of the declaration (`core_base::fingerprint::file_hash` of the body).
     pub pinned: [u8; 32],
 }
 
@@ -135,7 +135,7 @@ pub(crate) fn marked_by(mark_key: &RowKey) -> Option<RowKey> {
 
 /// The key of a mark of `row` in `table`: Memory's own key for a mark of Memory's table; for
 /// Replica's delete mark (`replica.delete_mark`), Replica's layout, the encoded key of the row.
-pub(crate) fn mark_key_in(table: core_register::Name, row: &RowKey) -> RowKey {
+pub(crate) fn mark_key_in(table: core_base::register::Name, row: &RowKey) -> RowKey {
     if table == core_memory::shapes::TABLE_MARK {
         return core_memory::mark_key_of(row);
     }
@@ -144,11 +144,11 @@ pub(crate) fn mark_key_in(table: core_register::Name, row: &RowKey) -> RowKey {
 
 impl CatalogueUnit {
     pub fn new(key: RowKey, row: Row) -> CatalogueUnit {
-        let pinned = core_fingerprint::file_hash(&row.body);
+        let pinned = core_base::fingerprint::file_hash(&row.body);
         CatalogueUnit { key, row, pinned }
     }
     pub fn digest_holds(&self) -> bool {
-        core_fingerprint::file_hash(&self.row.body) == self.pinned
+        core_base::fingerprint::file_hash(&self.row.body) == self.pinned
     }
 }
 

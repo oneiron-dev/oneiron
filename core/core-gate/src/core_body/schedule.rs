@@ -8,10 +8,10 @@
 use super::{answer, args, inside_act_place, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::powers;
 use core_pack::{ActContext, PlaceFrom, Undo, VerbDecl};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::{DueKey, ThisCopy, Verdict};
 use core_scope::{Moment, Place};
 use core_store::View;

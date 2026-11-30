@@ -14,8 +14,9 @@
 //! - the person is in when some counted add has no end.
 
 use crate::{Moment, Window, words};
-use core_fingerprint::{Id, typed_id};
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::typed_id;
+use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -293,7 +294,7 @@ impl ChangeLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.log");
     fn id(s: &str) -> Id {

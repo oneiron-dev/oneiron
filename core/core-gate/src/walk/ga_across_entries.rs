@@ -14,7 +14,7 @@ use crate::{CallAnswer, Gate};
 use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantKind, Holder, Reach};
 use core_machine::MachineId;
-use core_register::Name;
+use core_base::register::Name;
 use core_store::{RowKey, View};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -93,7 +93,7 @@ fn ga_1_every_row_written_by_open_call_and_tick_is_stamped_with_a_receipt_of_its
     let mut a = opened(open_in(&f, Start::NoRootYet, at(4_000)));
     let _ = a.tick(at(4_100), TickBudget::default());
     let view = a.store.snapshot();
-    let ids: BTreeSet<core_fingerprint::Id> = receipts(&a).iter().map(|r| r.id.0).collect();
+    let ids: BTreeSet<core_base::fingerprint::Id> = receipts(&a).iter().map(|r| r.id.0).collect();
     let mut orphans = Vec::new();
     for (key, row) in view.raw_rows() {
         if !ids.contains(&row.stamp.basis) {

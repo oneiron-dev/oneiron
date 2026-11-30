@@ -32,7 +32,7 @@ struct StartInput {
 struct Started {
     project: ProjectId,
     #[allow(dead_code)]
-    home_room: core_fingerprint::Id,
+    home_room: core_base::fingerprint::Id,
 }
 
 #[derive(Serialize)]

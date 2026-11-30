@@ -20,7 +20,7 @@ use crate::rows::{Loaded, NewWork, journal_key, load_root, read_work, ready_key,
 use crate::tries::{claim_in_memory, first_try, start_in_memory};
 use crate::{Here, Holder, KIND_JOURNAL, TryId, words};
 use core_line::HoldSummary;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_store::{Batch, Draft, Expected, View};
 
 /// Claim and start a ready try in ONE batch: the holder, the claim's lease and the executor's

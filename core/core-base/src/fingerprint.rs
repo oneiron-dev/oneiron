@@ -161,7 +161,7 @@ pub fn check_purposes_distinct(declared: &[(&str, Purpose)]) -> Result<(), Purpo
 /// Declares an id type of a notion: a newtype over [`Id`] with one purpose.
 ///
 /// ```
-/// core_fingerprint::typed_id!(
+/// core_base::typed_id!(
 ///     /// A thing of mine.
 ///     pub ThingId, "example.thing"
 /// );

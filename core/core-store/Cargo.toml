@@ -13,8 +13,7 @@ crash-points = []
 lmdb = ["dep:heed"]
 
 [dependencies]
-core-fingerprint = { workspace = true }
-core-register = { workspace = true }
+core-base = { workspace = true }
 core-scope = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }

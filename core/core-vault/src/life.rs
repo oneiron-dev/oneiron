@@ -3,7 +3,7 @@
 //! Each table is written in the table's own order and words. Where the code needs a row the table
 //! does not have, the row carries a `TRIAL[vault-n]` mark and `NOTES.md` says why.
 
-use core_register::{Invariant, Life, Row};
+use core_base::register::{Invariant, Life, Row};
 
 /// Every invariant of step 3, part 1.4, by id, in one line each.
 pub const INVARIANTS: &[Invariant] = &[

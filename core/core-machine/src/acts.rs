@@ -19,7 +19,7 @@ use crate::{
 };
 use core_grant::GrantPart;
 use core_people::{PeoplePart, PersonId, PersonKind, Power, Rooting};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::{PublicKey, Signature};
 use core_vault::{ActId, Ancestry, SignedAct};
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub struct Paired {
     pub link: PairingLinkId,
     pub challenge: [u8; 32],
     /// The fingerprint of the pin the joining machine received (vault, checkpoint, roots, quorum).
-    pub pin_print: core_fingerprint::Id,
+    pub pin_print: core_base::fingerprint::Id,
     pub possession: Signature,
     /// The machine that showed the link and admitted it (MA-5).
     pub admitted_on: MachineId,
@@ -155,9 +155,9 @@ pub struct AgentNamed {
 pub struct JobEnded {
     pub machine: MachineId,
     /// The job it was paired for (`TemporaryUse::job`).
-    pub job: core_fingerprint::Id,
+    pub job: core_base::fingerprint::Id,
     /// The try whose close ended the job: Run's id, a plain value (Run sits above Machine).
-    pub closed_try: core_fingerprint::Id,
+    pub closed_try: core_base::fingerprint::Id,
 }
 
 // ---------------------------------------------------------------------------------------------

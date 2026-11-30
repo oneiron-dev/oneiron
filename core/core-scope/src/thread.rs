@@ -8,8 +8,8 @@
 use crate::log::{ChangeLog, ChangeWhat, History, MemberFold};
 use crate::room::Changed;
 use crate::{Actor, Member, Moment, Place, Roster, Sight, decode, encode, level, words};
-use core_fingerprint::Id;
-use core_register::{Life, Name, Refusal, Row};
+use core_base::fingerprint::Id;
+use core_base::register::{Life, Name, Refusal, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -174,8 +174,8 @@ impl PrivateThread {
 mod tests {
     use super::*;
     use crate::{ActorKind, Axis, Window};
-    use core_fingerprint::Purpose;
-    use core_register::WORD_NO_SUCH_MOVE;
+    use core_base::fingerprint::Purpose;
+    use core_base::register::WORD_NO_SUCH_MOVE;
 
     const P: Purpose = Purpose::new("test.scope.thread");
     fn id(s: &str) -> Id {

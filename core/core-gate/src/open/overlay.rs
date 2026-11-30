@@ -4,8 +4,8 @@
 //! expectations on rows an earlier part wrote, which are about the store before the commit and
 //! would never hold. Its rows carry a stamp of no one; nothing outside `open` reads them.
 
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_scope::Moment;
 use core_store::{Batch, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeMap;

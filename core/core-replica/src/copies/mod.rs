@@ -54,8 +54,8 @@ pub use life::{
 pub use open_form::{Missing, NOTE_BODY_NOT_READ, NoOpenForms, OpenForms};
 pub use rows::{copy_state, copy_state_row};
 
-use core_fingerprint::Purpose;
-use core_register::Name;
+use core_base::fingerprint::Purpose;
+use core_base::register::Name;
 use core_store::{KindDecl, OverLive, Row, RowKey, Shape, Snapshot, View};
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,7 @@ impl WholeView for Snapshot {
 
 /// The words a refusal of this part can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A file of the archive is missing, extra, or does not read; nothing lands.
     pub const ARCHIVE_UNREADABLE: Name = Name::new("replica.archive_unreadable");
     /// A file of the archive does not match the fingerprint its manifest gives; nothing lands.
@@ -212,7 +212,7 @@ pub fn work() -> Vec<Name> {
 /// The kinds of signed act whose rule this part keeps.
 pub const ACT_KINDS: &[Name] = &[KIND_ACT_NO_OTHER_MACHINE_LEFT];
 
-/// The purposes this part declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+/// The purposes this part declares, for `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
     vec![
         rows::PURPOSE_NO_STORAGE_ID,

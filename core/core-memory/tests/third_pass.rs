@@ -2,7 +2,7 @@
 //! Gate would apply the batches. The arriving marks are made by hand, as another machine's
 //! Replica would send them; step 3's first proof (1.19) is shown on ONE store here.
 
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{self, Embedder, Query, VectorFill};
 use core_memory::shapes::{
     KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE,
@@ -10,7 +10,7 @@ use core_memory::shapes::{
 };
 use core_memory::words as w;
 use core_memory::*;
-use core_register::{Name, Register, RegisterBuilder};
+use core_base::register::{Name, Register, RegisterBuilder};
 use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
 use core_store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Snapshot, Stamp, Store, View, Want, WriteHandle};
 use std::collections::BTreeSet;
@@ -366,7 +366,7 @@ fn the_core_writes_no_content_and_a_machine_states_no_belief() {
     let e = entity(&mut v, &human(10), whole(), "Ana");
     let f = entity(&mut v, &human(11), whole(), "Ben");
     let rec = |source| NewRecord { place: whole(), text: "a log line".into(), fields: Default::default(), source, level: 0, written_from: vec![], origin: b"act-20/1".to_vec() };
-    let refused = |r: Result<Batch, core_register::Refusal>| r.map(|_| ()).unwrap_err().word;
+    let refused = |r: Result<Batch, core_base::register::Refusal>| r.map(|_| ()).unwrap_err().word;
     for source in [Source::ToolOutput, Source::Imported, Source::Observed] {
         assert_eq!(refused(put_record(&v.view(), &kind(KIND_RECORD), &core(20), rec(source)).map(|x| x.1)), w::WRITES_NO_CONTENT);
     }

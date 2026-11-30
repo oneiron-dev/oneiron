@@ -23,8 +23,8 @@ use crate::marks::{erase_case, mark_row, presence, swept_draft, swept_here, swep
 use crate::moves::{close_erase_case, confirm_erase, purge, sweep_done};
 use crate::shapes::WriteContext;
 use crate::words;
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_store::{Batch, Expected, Marker, RowKey, View};
 use std::collections::BTreeSet;
 
@@ -94,7 +94,7 @@ fn no_erase() -> Refusal {
     Refusal::new(words::NO_SUCH_ERASE, "the marker names no erase this step drains")
 }
 
-fn asked_of(marker: &Marker, works: &[core_register::Name]) -> Result<RowKey, Refusal> {
+fn asked_of(marker: &Marker, works: &[core_base::register::Name]) -> Result<RowKey, Refusal> {
     if !works.contains(&marker.work) {
         return Err(no_erase());
     }

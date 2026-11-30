@@ -8,7 +8,7 @@
 //! older act descends from cannot make an older act ready sooner or later.
 
 use crate::{ActId, SignedAct};
-use core_register::Name;
+use core_base::register::Name;
 use core_secret::PublicKey;
 use std::collections::{BTreeMap, BTreeSet};
 

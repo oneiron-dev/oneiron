@@ -12,7 +12,7 @@
 use crate::log::{Arrival, append_many};
 use crate::part::{FirstAct, KIND_FIRST_ACT, RootedBy, VaultPart};
 use crate::{ActBody, ActId, SignedAct, VaultId, vault_id_of, words};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_store::{Batch, View};

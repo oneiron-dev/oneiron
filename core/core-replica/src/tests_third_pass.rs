@@ -24,7 +24,7 @@ use core_memory::{
     DeleteCause, EntityBody, EntityId, KIND_CONTACT, Mark, NewEdge, NewRecord, PresenceState, Source, WriterClass, carry_step, delete,
     edge_key, entity_key, erase_begin, mark_key_of, mark_of, presence, purge, put_edge, put_entity, put_record, record_key,
 };
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, SecretValue, TABLE_CUSTODY};

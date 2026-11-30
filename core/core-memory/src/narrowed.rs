@@ -26,8 +26,8 @@ use crate::moves::{claim_row, document_edits, splice};
 use crate::read::{Filter, Found, Seen};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
-use core_fingerprint::Id;
-use core_register::Name;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_scope::{Place, Window};
 use core_store::{KindDecl, Row, RowKey, View};
 

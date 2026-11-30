@@ -16,11 +16,11 @@
 //! that applies the step's batch sets it to the seq that landed.
 
 use crate::types::{ReadState, Times};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{KEY_ROLE_TABLE, RoleTable};
 use core_pack::Tables;
 use core_people::{PersonId, Rooting};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_replica::CopyState;
 use core_secret::PublicKey;
 use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead, Value};

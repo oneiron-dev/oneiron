@@ -3,8 +3,8 @@
 
 use crate::LineId;
 use crate::rows::{LineRow, UnitClass};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_setting::{Carrier, CompareRule, KeyDecl, KeyTable, Loss, ReadAt, Value, WorkBound, value_in_force};
 use core_store::View;
 use serde::{Deserialize, Serialize};

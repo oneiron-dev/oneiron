@@ -15,8 +15,8 @@
 
 use crate::envelope::Envelope;
 use crate::{PublicKey, SecretId, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

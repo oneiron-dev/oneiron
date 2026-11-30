@@ -5,7 +5,7 @@
 use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Version, loss_rank};
 use crate::validate::{is_reserved, validate};
 use crate::words;
-use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_scope::Place;
 use core_secret::broker::RequestShape;
 use core_setting::Loss;

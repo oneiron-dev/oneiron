@@ -19,7 +19,7 @@ use crate::Gate;
 use crate::core_body::part_b::{self, people};
 use crate::judge;
 use crate::types::{CallReq, Origin, Times};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_vault::ActBody;
 
 impl Gate {

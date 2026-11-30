@@ -26,9 +26,9 @@
 use super::{args, effects, needs_handle, output, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_pack::{ActContext, MoneyOut, PayerLine, Quote, Undo};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_secret::broker::{AdmittedUse, Binding, OutsideRequest, Placement, RequestTable, UseAsk, admit_use};
 use core_secret::custody::{

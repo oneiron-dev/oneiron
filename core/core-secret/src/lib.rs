@@ -38,10 +38,10 @@
 //! [`Signature`], [`KeyHandle`], [`Keystore`] with `generate`, `public`, `sign`; [`verify`];
 //! [`SIGNATURE_FORMAT`]; [`FileKey`] with `generate`, `seal`, `open` (the key for the Store's files).
 //!
-//! [`Life`]: core_register::Life
+//! [`Life`]: core_base::register::Life
 
-use core_fingerprint::{Id, Purpose};
-use core_register::{Invariant, Name};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Invariant, Name};
 use ed25519_dalek::Verifier;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -63,20 +63,20 @@ pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// A kept value in custody. Made from random bytes, never from the value (SE-6).
     pub SecretId, "secret.kept_value"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// One lend of a kept value.
     pub LendId, "secret.lend"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The handle of a wrapping key in the keystore: one per version of a kept value. Made from
     /// random bytes, never from the key.
     pub WrapKeyHandle, "secret.wrapping_key"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The name of a file key, made with it from random bytes and kept beside the store's files,
     /// so the key is found before the store opens (gate-g6-2). Not secret.
     pub FileKeyName, "secret.file_key_name"
@@ -164,7 +164,7 @@ pub(crate) fn public_of(key: &ed25519_dalek::SigningKey) -> PublicKey {
 // Purposes, words, invariants, kinds
 // ---------------------------------------------------------------------------------------------
 
-/// Every purpose this crate declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+/// Every purpose this crate declares, for `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
     vec![
         PURPOSE_PUBLIC_KEY,
@@ -187,7 +187,7 @@ pub fn purposes() -> Vec<Purpose> {
 
 /// The words a refusal of Secret can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The value is not in custody now: it was taken back or erased.
     pub const NOT_KEPT: Name = Name::new("secret.not_kept");
     /// An empty value cannot be kept.

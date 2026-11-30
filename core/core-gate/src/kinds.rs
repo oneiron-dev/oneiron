@@ -1,7 +1,7 @@
 //! The Gate's own rows (step 2, 4.3: "the tables in force, receipts, held acts, keys of calls
 //! already made"), their tables and the markers of work the Gate owes itself.
 
-use core_register::Name;
+use core_base::register::Name;
 use core_store::{KindDecl, Shape};
 
 /// Receipts. They travel: proof is the vault's, not one machine's.

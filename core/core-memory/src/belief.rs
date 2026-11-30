@@ -11,7 +11,7 @@
 use crate::life::ApprovalMove;
 use crate::shapes::{Source, Stake, WriterClass};
 use crate::words;
-use core_register::Refusal;
+use core_base::register::Refusal;
 
 /// Refuses a source label that does not fit the writer. The label follows the writer
 /// (ARCH-0040 `#source-follows-writer`): only a human states, only an agent generates or speaks as

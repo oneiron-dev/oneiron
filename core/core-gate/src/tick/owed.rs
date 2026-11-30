@@ -6,8 +6,8 @@
 use super::due::run_here;
 use super::{CoreCommit, Pass, land, words};
 use crate::Gate;
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_run::{TryId, TryState};
 use core_schedule::{DueKey, DueRow};
 use core_secret::LendRecord;

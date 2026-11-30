@@ -7,7 +7,7 @@
 use crate::acts::{self, AnswerRef, KIND_ANSWER_CONFIRMED, KIND_ANSWER_DROPPED, KIND_PROFILE, ProfileAnswer, live_machine};
 use crate::{MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineState, words};
 use core_people::{ActDraft, PersonId};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_vault::ActId;
 
 /// "Say whose it is and what it is for", made after the pairing: the draft of `machine.profile`

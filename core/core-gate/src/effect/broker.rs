@@ -11,7 +11,7 @@
 use super::rows::{IntentRow, RequestFrame, WireRequest};
 use super::{OutsidePort, SendOutcome, words};
 use crate::Gate;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::audience::Shown;
 use core_secret::CustodyRecord;
 use core_secret::broker::{AdmittedUse, OutsideRequest as BrokerRequest, PlacedRequest, RequestTable, UseAsk, admit_use, place};

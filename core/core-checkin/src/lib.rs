@@ -56,13 +56,13 @@ pub use mode::{
     read_mode_rows, shipped_role_defaults, standing_row, write_row,
 };
 
-use core_register::{Invariant, Name};
+use core_base::register::{Invariant, Name};
 use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_store::{KindDecl, OverLive, Shape};
 
 /// The words a refusal of Check-in can end in. A missing power ends in Grant's own word.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const NO_SUCH_ASK: Name = Name::new("checkin.no_such_ask");
     pub const UNREADABLE: Name = Name::new("checkin.unreadable");
     pub const ASK_EXISTS: Name = Name::new("checkin.ask_exists");
@@ -171,7 +171,7 @@ pub fn kinds() -> Vec<KindDecl> {
 
 /// The Setting keys Check-in reads, handed in by the Gate as values in force.
 pub mod keys {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The wait of a person rung, in milliseconds (ARCH-0082 R2: "the wait per person rung is 24 hours, and
     /// the Owner can change it").
     pub const RUNG_WAIT_MS: Name = Name::new("checkin.rung_wait_ms");
@@ -212,6 +212,6 @@ pub fn setting_keys() -> Vec<KeyDecl> {
 }
 
 /// The purposes Check-in declares, for the build's check that none is declared twice.
-pub fn purposes() -> Vec<(&'static str, core_fingerprint::Purpose)> {
+pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
     vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT)]
 }

@@ -9,8 +9,8 @@
 use crate::marks::{archive_key, mark_key, swept_key};
 use crate::shapes::{TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, key_bytes, key_from_bytes};
 use crate::EntityId;
-use core_fingerprint::Id;
-use core_register::Name;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_store::RowKey;
 
 pub use crate::lineage::lineage_key;

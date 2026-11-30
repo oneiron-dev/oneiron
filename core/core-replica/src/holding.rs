@@ -10,12 +10,12 @@ use crate::{
     KIND_ERASE_CARRY, KIND_ERASE_CONFIRMATION, KIND_FOLLOWS, KIND_HOLDING, POWER_HOLD, TABLE_ERASE_CARRY, TABLE_ERASE_CONFIRMATION,
     TABLE_FOLLOWS, TABLE_HOLDING, words,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{GrantPart, Holder, Reach};
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::marks::erase_case;
 use core_memory::{HolderFacts, PresenceState, WriteContext, Writer, WriterClass, confirm_erase, mark_key_of, row_of_erase_marker};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, ParentChain, Place};
 use core_store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_vault::log::log_place;
@@ -68,7 +68,7 @@ impl Carriage {
     /// True when the Grant reaches some part of `world`. A mark sits at the whole of its row's
     /// world (memory-6), so a machine that carries any part of that world carries the mark: it is
     /// what keeps a late copy of the row out there.
-    pub fn admits_world(&self, world: core_fingerprint::Id) -> bool {
+    pub fn admits_world(&self, world: core_base::fingerprint::Id) -> bool {
         self.reaches.iter().any(|r| match r {
             Reach::Vault => true,
             Reach::At(p) => p.world == world,
@@ -419,7 +419,7 @@ pub fn machine_writer(machine: MachineId, at: Moment) -> WriteContext {
 pub fn next_memory_confirmation(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Option<Batch>, Refusal> {
     let Some(progress) = carry_progress(view, asked) else { return Ok(None) };
     let (_, case) = erase_case(view, asked).ok_or_else(|| Refusal::new(words::NOT_AN_ERASE, "no erase was begun for this row"))?;
-    let held_by: BTreeSet<core_fingerprint::Id> = progress.holders.iter().map(|m| m.0).collect();
+    let held_by: BTreeSet<core_base::fingerprint::Id> = progress.holders.iter().map(|m| m.0).collect();
     match progress.confirmed.iter().find(|m| !case.confirmed.contains(&m.0)) {
         Some(m) => Ok(Some(confirm_erase(view, cx, asked, m.0, &held_by)?)),
         None => Ok(None),

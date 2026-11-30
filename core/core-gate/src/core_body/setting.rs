@@ -14,7 +14,7 @@ use core_checkin::classes;
 use core_grant::powers;
 use core_pack::{ActContext, Undo, VerbDecl};
 use core_project::ProjectId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Axis, ParentChain};
 use core_setting::{
     Actor, Direction, InForce, Kin, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source,

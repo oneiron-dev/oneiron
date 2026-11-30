@@ -10,7 +10,7 @@ use crate::acts::{
     KIND_WAY_BACK_HELD, KIND_WAY_BACK_LANDED, KeyRemoval,
 };
 use crate::PeoplePart;
-use core_register::Name;
+use core_base::register::Name;
 
 /// One kind of signer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -229,7 +229,7 @@ fn item_1_a_host_proves_the_owner_with_the_key_open_made() {
     let t = at(1_100);
     let call = crate::CallId::of(&[b"the host's own call"]);
     let presented = gate.present_signing_key(call, t).expect("the key open made is on this machine");
-    let r = crate::CallReq { call, verb: core_register::Name::new("people.read"), input: frame(&(), None), presented, for_whom: None, place: vault_place() };
+    let r = crate::CallReq { call, verb: core_base::register::Name::new("people.read"), input: frame(&(), None), presented, for_whom: None, place: vault_place() };
     let (_, receipt) = done(gate.call(r, t));
     assert_eq!(receipt.actor, Holder::person(first_person(&gate)), "the Owner is proved");
 }

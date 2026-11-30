@@ -25,11 +25,11 @@
 //!   as Scope's `Shown`, for `judge::Audience::bind` (the audience rule) and the route check.
 
 use crate::types::{ReadState, ServedRow};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
 use core_memory::{ClaimBody, DocumentEdit, EdgeBody, EntityBody, EntityId, RecordBody, SourceMark};
 use core_pack::Tables;
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::audience::Shown;
 use core_scope::{Moment, Place, ScopeValue, Sight, Window, level};
 use core_store::{Row, RowKey, Snapshot, View};
@@ -371,7 +371,7 @@ mod tests {
     use core_memory::narrowed;
     use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
     use core_pack::{BodyForm, Declaration, Version, put_together};
-    use core_register::Refusal;
+    use core_base::register::Refusal;
     use core_replica::CopyState;
     use core_store::{Change, Indexed, KindDecl, Shape, Stamp, Store, WriteHandle};
 

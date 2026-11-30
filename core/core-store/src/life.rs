@@ -5,7 +5,7 @@
 //! is written here as its own [`Life`]; rows keep the table's order. Rows that are not in step 3
 //! are marked TRIAL and explained in `NOTES.md`.
 
-use core_register::{Invariant, Life, Row as LifeRow};
+use core_base::register::{Invariant, Life, Row as LifeRow};
 
 /// ST-1 to ST-8 (step 3, 1.3), each in one line.
 pub const INVARIANTS: &[Invariant] = &[

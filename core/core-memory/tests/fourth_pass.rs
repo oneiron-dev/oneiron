@@ -3,7 +3,7 @@
 //! a store in memory, as the Gate would apply the batches; arriving marks are made by hand, as
 //! another machine's Replica would send them.
 
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{self, Query};
 use core_memory::shapes::{
     KIND_ERASE_MARK, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
@@ -11,7 +11,7 @@ use core_memory::shapes::{
 };
 use core_memory::words as w;
 use core_memory::*;
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
 use core_store::{Batch, Change, DocumentForm, Indexed, KindDecl, Op, Row, RowKey, Shape, Snapshot, Stamp, Store, View, Want, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};

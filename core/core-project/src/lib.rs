@@ -27,9 +27,9 @@
 //! Out of the core, each a pack that hangs its rows on a project: tasks, coordination patterns,
 //! the planner, budget lines.
 
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_people::PersonId;
-use core_register::Name;
+use core_base::register::Name;
 use core_store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
 pub use read::{parent_chain, read_in_force, read_seats, roster};
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a project. The vault itself is the outermost project.
     pub ProjectId, "project.project"
 );
@@ -120,7 +120,7 @@ pub fn kinds() -> Vec<KindDecl> {
 
 /// The powers Project's verbs need, judged by Grant. "A power is a verb a Grant names."
 pub mod powers {
-    use core_register::Name;
+    use core_base::register::Name;
     /// Start a project inside a parent: confirm a card (step 3 1.10: "a proved holder of the Grant
     /// to start a project there"). The default role table names it for no role, so by default an
     /// Owner starts projects.
@@ -130,7 +130,7 @@ pub mod powers {
 
 /// The roles of a home room's roster that a project's seats give.
 pub mod roles {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const LEAD: Name = Name::new("project.seat.lead");
     pub const BOARD: Name = Name::new("project.seat.board");
     pub const MEMBER: Name = Name::new("project.seat.member");
@@ -138,7 +138,7 @@ pub mod roles {
 
 /// The words a refusal of Project ends in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const MALFORMED: Name = Name::new("project.malformed");
     pub const SEATS_NOT_IN_ORDER: Name = Name::new("project.seats_not_in_order");
     pub const BAD_SIGNATURE: Name = Name::new("project.bad_signature");

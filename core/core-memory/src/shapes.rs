@@ -10,18 +10,18 @@
 use crate::life::{ApprovalState, BeliefState};
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Window};
 use core_store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a record: immutable evidence.
     pub RecordId, "memory.record"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a claim: one belief. A change of belief is a newer claim with an id of its own.
     pub ClaimId, "memory.claim"
 );
@@ -280,14 +280,14 @@ fn from_content() -> Refusal {
 
 /// Refuses an origin made from the row's own content, for a kind that is erasable: an origin that
 /// is the content, holds it whole (content of at least [`CONTENT_IN_ORIGIN_MIN`] bytes), or holds
-/// its BLAKE3 hash (`core_fingerprint::file_hash`, as bytes or as hex). A hash by another function
+/// its BLAKE3 hash (`core_base::fingerprint::file_hash`, as bytes or as hex). A hash by another function
 /// passes: the check catches the plain cases; the rule binds the rest.
 pub(crate) fn check_origin(kind: &KindDecl, origin: &[u8], content: &[&str]) -> Result<(), Refusal> {
     if !erasable(kind) {
         return Ok(());
     }
     for c in content.iter().map(|c| c.as_bytes()).filter(|c| !c.is_empty()) {
-        let hash = core_fingerprint::file_hash(c);
+        let hash = core_base::fingerprint::file_hash(c);
         let made_from = origin == c
             || (c.len() >= CONTENT_IN_ORIGIN_MIN && holds(origin, c))
             || holds(origin, &hash)

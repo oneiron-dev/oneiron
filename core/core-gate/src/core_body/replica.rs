@@ -24,7 +24,7 @@ use crate::Gate;
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb, ReadState, Times};
 use core_checkin::{classes, effects as guarded};
 use core_pack::{ActContext, Undo};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_machine::{MachineId, MachinePart};
 use core_replica::copies::{
     BringIn, BroughtIn, Fullness, HandOverFacts, HandedOver, ImageForm, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, SavedImage,
@@ -51,7 +51,7 @@ pub const SAY_FOLLOWS: Name = Name::new("replica.say_follows");
 /// row is the machine's own word; every sender reads it inside the Grant and the level (RP-6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SayFollowsArgs {
-    pub worlds: BTreeSet<core_fingerprint::Id>,
+    pub worlds: BTreeSet<core_base::fingerprint::Id>,
     pub since: Option<core_scope::Moment>,
     pub opened: BTreeSet<core_store::RowKey>,
 }

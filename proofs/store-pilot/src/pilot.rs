@@ -7,8 +7,8 @@
 
 use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
 use crate::model::{self, Model, Token};
-use core_fingerprint::{Id, Purpose};
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_scope::{Axis, Moment, Place};
 use core_secret::{CommitProof, CommitWitness, FileKey, Keystore};
 use core_store::{

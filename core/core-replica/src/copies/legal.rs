@@ -6,8 +6,8 @@
 
 use super::rows::{LegalCopyRecord, legal_copy_draft};
 use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, WholeView, words};
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use core_scope::{Moment, Place};
 use core_secret::FileKey;
 use core_store::{Batch, Expected, Row, RowKey};

@@ -8,13 +8,13 @@
 //! data a policy is made from.
 
 use crate::{ActId, SignedAct, VaultId, part::KIND_FIRST_ACT, vault_id_of, words};
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a checkpoint: the fingerprint of its header.
     pub CheckpointId, "vault.checkpoint"
 );

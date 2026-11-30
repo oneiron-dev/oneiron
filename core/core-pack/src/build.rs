@@ -9,7 +9,7 @@
 use crate::declaration::{Declaration, EffectDecl, HookAt, HookDecl, PortDecl, Pin, VerbDecl, VerbPattern};
 use crate::validate::{is_reserved, validate};
 use crate::{CORE, words};
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_schedule::JobDecl;
 use core_secret::broker::RequestTable;
 use core_setting::KeyTable;

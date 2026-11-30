@@ -3,7 +3,7 @@ use crate::acts::*;
 use crate::broker::*;
 use crate::custody::*;
 use crate::scan::{LiftAsk, find, lift};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_scope::{Moment, Place};
 use std::collections::BTreeSet;
 
@@ -127,7 +127,7 @@ fn words_kinds_purposes_and_act_kinds_are_declared_once_under_secret() {
         assert!(k.name.is_under(&secret) && k.table.is_under(&secret));
     }
     let owned: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("secret", p)).collect();
-    assert!(core_fingerprint::check_purposes_distinct(&owned).is_ok());
+    assert!(core_base::fingerprint::check_purposes_distinct(&owned).is_ok());
     assert_eq!(INVARIANTS.len(), 7);
 }
 
@@ -317,7 +317,7 @@ fn se_6_an_erased_secret_leaves_no_fingerprint() {
     let ks = Keystore::open(dir.path()).unwrap();
     assert_eq!(ks.known_value_count(&record.id), 0);
     assert!(before.versions.iter().all(|v| !ks.holds_wrapping_key(&v.wrap)));
-    assert_eq!(erase(&mut Keystore::in_memory(), &closed.record, &[]).unwrap_err().word, core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(erase(&mut Keystore::in_memory(), &closed.record, &[]).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
 }
 
 #[test]

@@ -15,8 +15,8 @@ use crate::row::{
     value_draft, value_row_key,
 };
 use crate::{TABLE_VALUE, Value, words};
-use core_fingerprint::Id;
-use core_register::{Life, Name, Refusal, Row};
+use core_base::fingerprint::Id;
+use core_base::register::{Life, Name, Refusal, Row};
 use core_store::{Batch, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

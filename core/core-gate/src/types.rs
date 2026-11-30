@@ -2,26 +2,26 @@
 //! types in its own module; if a type here is wrong for the lower crates as built, say so in
 //! your notes and wrap it, do not edit it.
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::Holder;
 use core_pack::{Tables, VerbDecl};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Marker, Op, View};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one act: one call of a verb. The host makes it; a repeat of the same act uses
     /// the same id (GA-3). An outside effect is sent under it (GA-5).
     pub CallId, "gate.call"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a held act.
     pub HeldId, "gate.held"
 );
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a receipt.
     pub ReceiptId, "gate.receipt"
 );

@@ -3,7 +3,7 @@
 //! where they keep the records and the image; these files are the same in both.
 
 use crate::{BlobHash, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};

@@ -7,7 +7,7 @@ use crate::custody::{
     ArchiveKey, ExportAsk, ExportBasis, ImportAsk, KeysRetired, NoRecipient, NoSandbox, RevealRecipient, Sandbox, SealedValues,
     cleanup_seen_by, export_values, finish_erase, hand_over_to, hand_reveal_to, import_values, prepare_erase, prepare_export, resume_erases,
 };
-use core_register::Refusal;
+use core_base::register::Refusal;
 use serde::Serialize;
 
 /// The trial's stand-in for a store's writer that took this keystore's witness key at open: what

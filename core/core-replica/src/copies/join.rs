@@ -3,8 +3,8 @@
 
 use super::rows::{CopyStateRow, JoinedBy, copy_state_draft, copy_state_row};
 use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, WORK_MADE_CURRENT, copy_state, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
 use core_store::{Batch, Expected, Row, View};
 use core_vault::{ActId, Ancestry, SignedAct, VaultId};

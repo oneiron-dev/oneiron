@@ -44,8 +44,8 @@
 //! FIXED SURFACE (other crates are built against it; extend, do not break): [`CopyState`]; and,
 //! since the Gate is built against them, every public name of both halves.
 
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -213,7 +213,7 @@ pub fn kinds() -> Vec<KindDecl> {
 
 /// The words a refusal of Replica's live part can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The unit's encoding is of a format this build does not read.
     pub const UNIT_FORMAT: Name = Name::new("replica.unit_format");
     /// The unit's bytes do not decode.

@@ -23,7 +23,7 @@ use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
 use crate::Gate;
 use core_grant::Holder;
 use core_pack::CoreCalls;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Place;
 use std::cell::{Cell, RefCell};
 

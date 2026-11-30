@@ -10,7 +10,7 @@ use crate::act::{Act, Actor, GuardedEffect, classes};
 use crate::words;
 use core_grant::{Reach, roles};
 use core_people::{PersonId, PersonKind};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::stricter::{Ranked, StrictEnd, stricter, strictest};
 use core_scope::{ParentChain, Place};
 use core_setting::Value;
@@ -51,7 +51,7 @@ impl Mode {
     }
 }
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one mode row.
     pub ModeRowId, "checkin.mode_row"
 );

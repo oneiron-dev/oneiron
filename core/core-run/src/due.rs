@@ -20,10 +20,10 @@ use crate::{
     ClosedAs, EXECUTOR_LIFE, EndHow, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, TRY_LIFE, TryId, TryMove, TryState,
     WorkId, this_copy, words,
 };
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_line::HoldSummary;
 use core_machine::{MachineId, MachinePart};
-use core_register::{Refusal, Register};
+use core_base::register::{Refusal, Register};
 use core_replica::CopyState;
 use core_schedule::{DueItem, DueKey, DueRow, JobDecl, RunsOn, Verdict};
 use core_scope::{Moment, Place};

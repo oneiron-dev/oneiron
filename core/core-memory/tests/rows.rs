@@ -1,11 +1,11 @@
 //! Memory's rows, through a store in memory, as the Gate would apply the batches.
 
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{self, Hit, Query};
 use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_MARK, TABLE_RECORD};
 use core_memory::words as w;
 use core_memory::*;
-use core_register::{Name, WORD_NO_SUCH_MOVE};
+use core_base::register::{Name, WORD_NO_SUCH_MOVE};
 use core_scope::{Axis, Moment, Place, ScopeValue, Sight, Window};
 use core_store::{Batch, Change, DocumentForm, KindDecl, RowKey, Shape, Snapshot, Stamp, Store, Travel, View, Want, WriteHandle};
 use std::collections::BTreeSet;

@@ -878,7 +878,7 @@ fn the_words_and_purposes_of_call_and_effect_join_the_cores_declaration() {
     core_pack::validate(&core).expect("the core declares them under its own name");
     core_pack::put_together(&core, &[]).expect("and puts together alone");
     let purposes = crate::tables::core_purposes();
-    core_fingerprint::check_purposes_distinct(&purposes).expect("no purpose is declared twice");
+    core_base::fingerprint::check_purposes_distinct(&purposes).expect("no purpose is declared twice");
     for p in super::purposes().into_iter().chain(crate::effect::purposes()) {
         assert!(purposes.iter().any(|(_, q)| *q == p), "the purpose {p:?} is in the core's list");
     }

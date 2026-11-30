@@ -19,7 +19,7 @@ use core_people::PersonId;
 use core_project::fold::Handed;
 use core_project::moves::{NewCard, StartValues};
 use core_project::{CardId, ProjectId, Revision, RevisionId, SignedRevision};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_setting::ReadAt;
 use core_store::View;
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ pub struct StartInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
     pub project: ProjectId,
-    pub home_room: core_fingerprint::Id,
+    pub home_room: core_base::fingerprint::Id,
 }
 
 /// A revision of the seats: unsigned (a vault with no root), or signed by the signer's device.

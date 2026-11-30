@@ -26,8 +26,8 @@ use crate::invitation::{Accepted, Invitation, InvitationId, InvitationState, dra
 use crate::person::{PERSON_LIFE, PersonMove, PersonRow, PersonState, person_draft};
 use crate::proof::Challenge;
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use core_scope::{Moment, Place};
 use core_secret::{PublicKey, Signature};
 use core_store::{Batch, Expected, RowKey, View};

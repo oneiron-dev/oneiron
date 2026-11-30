@@ -129,7 +129,7 @@ pub(crate) fn assert_same_fold(x: &Gate, y: &Gate) {
 
 pub(crate) mod walkdue {
     use core_pack::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-    use core_register::{Name, Refusal};
+    use core_base::register::{Name, Refusal};
     use core_schedule::{JobDecl, When};
     use core_store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 
@@ -221,6 +221,6 @@ pub(crate) fn install_walkdue(a: &mut Gate, t: u64) {
 }
 
 /// How many times this tick fired `job` here: its acts applied, by the actor `actor`.
-pub(crate) fn fired(report: &crate::tick::TickReport, job: &core_register::Name) -> usize {
+pub(crate) fn fired(report: &crate::tick::TickReport, job: &core_base::register::Name) -> usize {
     report.receipts.iter().filter(|r| &r.verb == job && r.end == crate::types::ReceiptEnd::Applied && !r.under.is_empty()).count()
 }

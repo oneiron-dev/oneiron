@@ -40,7 +40,7 @@
 //!   kind is told as a delete under the old kind first, and a table that makes a kind known or
 //!   unknown puts every reader in a gap (the mend of the pilot's finding PF-1, store-20);
 //! - the off-record [`Overlay`] (ST-6); large bytes beside the rows ([`BlobHash`]);
-//! - step 3's table 1.3 as four [`Life`](core_register::Life) statics and [`INVARIANTS`];
+//! - step 3's table 1.3 as four [`Life`](core_base::register::Life) statics and [`INVARIANTS`];
 //! - fourth pass: the witness of a commit in its proof ([`WriteHandle::take_witness_key`]); a
 //!   blob's use that names its row ([`Op::UseBlobFor`]), the list of blobs in use and a read of
 //!   a blob from a raw snapshot ([`Store::blob_at`]); what may still hold erased bytes on this
@@ -81,14 +81,14 @@ pub use life::{
 pub use overlay::{Overlay, SavedStretch};
 pub use state::{Cursor, FeedItem};
 
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// The words a refusal of the Store can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// An expectation of the change no longer holds (GA-6: refused, not merged).
     pub const STALE: Name = Name::new("store.stale");
     /// A marker was cleared with a token that is no longer the marker's (ST-3).
@@ -330,13 +330,13 @@ pub struct Marker {
 }
 
 /// The key of large bytes kept beside the rows: the plain BLAKE3 hash of the bytes
-/// (`core_fingerprint::file_hash`), so that two rows with the same bytes share one copy.
+/// (`core_base::fingerprint::file_hash`), so that two rows with the same bytes share one copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobHash(pub [u8; 32]);
 
 impl BlobHash {
     pub fn of(bytes: &[u8]) -> BlobHash {
-        BlobHash(core_fingerprint::file_hash(bytes))
+        BlobHash(core_base::fingerprint::file_hash(bytes))
     }
     /// Hex text of the hash (64 characters): the name of its file beside the rows.
     pub fn to_hex(&self) -> String {

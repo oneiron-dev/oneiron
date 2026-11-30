@@ -6,8 +6,8 @@
 use crate::executor::fence_stands;
 use crate::rows::{JournalEntry, Loaded, TryRef, journal_key};
 use crate::{KIND_OWNED, KIND_SERVED, SpawnParent, TABLE_JOURNAL, TABLE_OWNED, TABLE_SERVED, TABLE_SPAWN, TryId, words};
-use core_fingerprint::Id;
-use core_register::Refusal;
+use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_scope::Place;
 use core_store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub struct Served {
 }
 
 /// The key of an entry in a per-try list: the try, then the listed row's table, 0x00, its key.
-fn listed_key(table: core_register::Name, try_id: TryId, listed: &RowKey) -> RowKey {
+fn listed_key(table: core_base::register::Name, try_id: TryId, listed: &RowKey) -> RowKey {
     let mut key = try_id.0.to_stored().to_vec();
     key.extend_from_slice(listed.table.as_str().as_bytes());
     key.push(0);

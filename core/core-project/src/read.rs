@@ -10,9 +10,9 @@ use crate::fold::InForce;
 use crate::graph::{Link, Links, chain_from_links};
 use crate::revision::{RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_people::PersonId;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::{Member, ParentChain, Roster, Window};
 use core_store::{RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,7 +69,7 @@ pub fn read_seats(view: &dyn View, project: &ProjectId) -> Option<Seats> {
 // TRIAL[project-8]: who of the seats sits in the home room, and from when, is not said; built as lead, board and members, each with the full history.
 pub fn roster(view: &dyn View, project: ProjectId) -> Option<Roster> {
     let f = read_in_force(view, project)?;
-    let mut seated: BTreeMap<PersonId, core_register::Name> = BTreeMap::new();
+    let mut seated: BTreeMap<PersonId, core_base::register::Name> = BTreeMap::new();
     for m in &f.seats.members {
         seated.insert(*m, roles::MEMBER);
     }

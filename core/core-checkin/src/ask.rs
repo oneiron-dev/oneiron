@@ -15,16 +15,16 @@ use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, mode_row_
 use crate::port::Notice;
 use crate::silence::{AtTop, End, end_of_silence};
 use crate::words;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_people::{PersonId, PersonKind, Strength};
-use core_register::{Life, Name, Refusal, Row as LifeRow};
+use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_schedule::{Arming, DueKey, DueRow, JobDecl, Trigger, When, state_of};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one ask: of the held act and the exact effect asked about.
     pub AskId, "checkin.ask"
 );

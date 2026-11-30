@@ -18,9 +18,9 @@ use crate::behind::Level;
 use crate::holding::Carriage;
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows};
 use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_memory::WayIn;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::Moment;
 use core_secret::custody::CustodyRecord;
 use core_secret::{KeyHandle, Keystore, PublicKey};
@@ -418,7 +418,7 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
     let mut attached = Vec::new();
     for h in &manifest.attached {
         let bytes = file(&format!("files/{h}"))?;
-        let hash = BlobHash(core_fingerprint::file_hash(bytes));
+        let hash = BlobHash(core_base::fingerprint::file_hash(bytes));
         if &hash.to_hex() != h {
             return Err(refuse(words::ARCHIVE_CHANGED, "an attached file does not match its name"));
         }

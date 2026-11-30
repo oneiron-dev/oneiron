@@ -10,7 +10,7 @@ use crate::life::{ROOT_LIFE, RootMove, RootState};
 use crate::order::Ancestry;
 use crate::words;
 use crate::{ActId, SignedAct, VaultId, vault_id_of};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

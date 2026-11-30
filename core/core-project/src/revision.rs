@@ -8,20 +8,20 @@
 //! chain signed link by link, and a tree where two machines revised at once.
 
 use crate::{ProjectId, Seats, normalized, words};
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_people::PersonId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of one signed revision: the fingerprint of its body, its signer and its proof.
     pub RevisionId, "project.revision"
 );
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a project card: a proposal that gives nothing until it is confirmed.
     pub CardId, "project.card"
 );

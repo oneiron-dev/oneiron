@@ -6,8 +6,8 @@
 use super::*;
 use crate::files::{BLOB_FOLDER, FORMAT_FILE, WRITER_LOCK_FILE};
 use crate::journal::JOURNAL_FILE;
-use core_fingerprint::{Id, Purpose};
-use core_register::{Name, Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
 use core_scope::{Axis, Moment, Place};
 use core_secret::FileKey;
 use std::path::Path;

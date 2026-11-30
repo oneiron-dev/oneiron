@@ -59,10 +59,10 @@ pub use settings::{
     residence_draft, residence_from_setting, residence_within_grant,
 };
 
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::GrantPart;
 use core_people::PersonId;
-use core_register::{Invariant, Life, Name, Row};
+use core_base::register::{Invariant, Life, Name, Row};
 use core_scope::Moment;
 use core_secret::PublicKey;
 use core_setting::{SettingPart, Value};
@@ -71,7 +71,7 @@ use core_vault::{ActId, Ancestry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a machine of the vault.
     pub MachineId, "machine.machine"
 );
@@ -438,7 +438,7 @@ pub fn this_one_machine(part: &MachinePart, machine: &MachineId) -> bool {
 
 /// The powers Machine declares. A verb names the power it needs (grant-5).
 pub mod powers {
-    use core_register::Name;
+    use core_base::register::Name;
     /// Hold copies of the rows the Grant's reach admits: what pairing gives, and the only thing.
     /// "A machine holds only the worlds its grant admits" (CROSS-ARCH-0024 `#my-network`, item 03).
     pub const HOLD: Name = Name::new("machine.hold");
@@ -449,7 +449,7 @@ pub mod powers {
 
 /// The words a refusal of Machine can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A vault with no root is one machine: no machine pairs, and Machine folds no act.
     pub const NO_ROOT: Name = Name::new("machine.no_root");
     pub const NOT_MACHINE_KIND: Name = Name::new("machine.not_machine_kind");
@@ -519,7 +519,7 @@ pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 
-/// Every purpose Machine declares, for `core_fingerprint::check_purposes_distinct` at `open`.
+/// Every purpose Machine declares, for `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<(&'static str, Purpose)> {
     vec![
         ("machine", MachineId::PURPOSE),

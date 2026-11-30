@@ -9,13 +9,13 @@
 
 use crate::types::{Holder, Reach};
 use crate::{PASS_LIFE, rows, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of a one-time pass: the fingerprint of the act (or, with no root, the receipt) that
     /// made it.
     pub PassId, "grant.pass"

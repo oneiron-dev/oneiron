@@ -13,9 +13,9 @@ use crate::executor::machine_in;
 use crate::rows::{ClosedAs, EndHow, Holder, TryRef, TryRow, WorkRow};
 use crate::tries::{Closing, confirmed, ended};
 use crate::{Here, TryId, WorkId, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_store::{Batch, View};
 use serde::{Deserialize, Serialize};
 

@@ -12,7 +12,7 @@ use crate::kinds::TABLE_RECEIPT;
 use crate::types::{CallAnswer, CallId, CallReq, Ports};
 use crate::verbs::build_verb_table;
 use core_checkin::{AskId, ProofKind, Reply};
-use core_fingerprint::Purpose;
+use core_base::fingerprint::Purpose;
 use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantId, GrantKind, Reach};
 use core_memory::Source;

@@ -54,7 +54,7 @@ pub use declaration::{
 };
 pub use validate::{is_reserved, own_prefixes, validate};
 
-use core_register::{Invariant, Name};
+use core_base::register::{Invariant, Name};
 use core_store::{KindDecl, OverLive, Shape};
 
 /// The notion's own name: the prefix of its tables, kinds, verbs and words.
@@ -90,7 +90,7 @@ pub const CORE_PREFIXES: &[Name] = &[
 
 /// The words a refusal of Pack can end in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A pack declares a name that does not sit under its own name.
     pub const NOT_UNDER_OWN_NAME: Name = Name::new("pack.not_under_own_name");
     /// A name is declared twice: inside one declaration, or by two packs of one build.
@@ -164,7 +164,7 @@ pub const EFFECT_CATALOGUE: Name = Name::new("pack.catalogue");
 /// "Installing is one core verb"). The steps of the core's own (a test's verdict, an upgrade's
 /// acceptance once its ask settles, forgetting a removed declaration) are not verbs.
 pub mod verbs {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const INSTALL: Name = Name::new("pack.install");
     pub const REPLACE: Name = Name::new("pack.replace");
     pub const UPGRADE: Name = Name::new("pack.upgrade");

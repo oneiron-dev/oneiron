@@ -19,11 +19,11 @@
 //! later of the two, so the row is the same on every machine, stamp included.
 
 use crate::{TABLE_DELETE_MARK, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_memory::PresenceState;
 use core_memory::marks::{EraseCase, Mark};
 use core_memory::shapes::{TABLE_MARK, TABLE_RECORD};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::room::RoomRoster;
 use core_scope::thread::PrivateThread;
 use core_scope::{TABLE_ROOM, TABLE_THREAD};

@@ -9,7 +9,7 @@ use core_grant::GrantPart;
 use core_machine::settings::{KEY_RESIDENCE, residence_in_force};
 use core_machine::{MachineId, MachinePart, MachineStanding};
 use core_pack::Tables;
-use core_register::Name;
+use core_base::register::Name;
 use core_replica::{Carriage, Handed, Level, PeerWants};
 use core_scope::Moment;
 use core_setting::{ReadAt, value_in_force};

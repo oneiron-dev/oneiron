@@ -16,11 +16,11 @@ use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
 use crate::{KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD, TABLE_REVISION, normalized, powers, project_kind, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::{Holder, Reach, RoleTable};
 use core_memory::{DeleteCause, EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::{Moment, Place};
 use core_store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};

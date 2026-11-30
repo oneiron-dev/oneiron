@@ -6,7 +6,7 @@ use crate::merge::{DeleteMark, MergeRule, mark_delete, rule_for};
 use crate::receive::{Handed, Outcome, Then, drop_set_aside, receive, relink, retry_held, set_aside_rows};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, decode, encode, mark_key_in};
 use crate::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_memory::index;
 use core_memory::shapes::{TABLE_MARK, TABLE_RECORD};
@@ -14,7 +14,7 @@ use core_memory::{
     EntityBody, EntityId, KIND_CONTACT, NewEdge, NewRecord, PresenceState, Source, WriteContext, Writer, WriterClass, erase_begin,
     presence, purge, put_edge, put_entity, put_record, sweep_done,
 };
-use core_register::{Name, Refusal, Register, RegisterBuilder};
+use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_scope::log::History;
 use core_scope::thread::PrivateThread;
 use core_scope::{Actor, ActorKind, Moment, Place, ScopeValue, Sight, TABLE_THREAD, Window};

@@ -12,8 +12,8 @@ use crate::log::{Change, ChangeLog, ChangeWhat, History, MemberFold};
 use crate::roles::{Power, RoomRoles};
 use crate::{Actor, ActorKind, Member, Place, Roster, Sight, level, words};
 use crate::{Moment, decode, encode};
-use core_fingerprint::Id;
-use core_register::{Life, Name, Refusal, Row};
+use core_base::fingerprint::Id;
+use core_base::register::{Life, Name, Refusal, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -230,8 +230,8 @@ mod tests {
     use super::*;
     use crate::roles::{ADMIN, MEMBER, OWNER};
     use crate::{Axis, Window};
-    use core_fingerprint::Purpose;
-    use core_register::WORD_NO_SUCH_MOVE;
+    use core_base::fingerprint::Purpose;
+    use core_base::register::WORD_NO_SUCH_MOVE;
 
     const P: Purpose = Purpose::new("test.scope.room");
     fn id(s: &str) -> Id {

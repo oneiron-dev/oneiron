@@ -28,13 +28,13 @@
 
 use crate::folded::{FoldContext, Folded};
 use crate::types::ReadState;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_grant::{GrantId, Holder, HolderKind, Reach};
 use core_machine::MachineId;
 use core_people::acts as people_acts;
 use core_people::{PersonId, Power};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, ParentChain};
 use core_secret::PublicKey;
 use core_store::{Batch, Expected, Row, RowKey, Stamp, View, Want};

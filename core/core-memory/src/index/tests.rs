@@ -2,8 +2,8 @@
 //! store opened in memory, the vector markers drained with the clear of the token taken.
 
 use super::*;
-use core_fingerprint::Purpose;
-use core_register::Refusal;
+use core_base::fingerprint::Purpose;
+use core_base::register::Refusal;
 use core_scope::{Axis, Sight, Window};
 use core_store::{Change, Committed, Op, Row, Snapshot, Stamp, Store, WriteHandle, words as store_words};
 
@@ -461,7 +461,7 @@ fn every_index_table_has_its_kind_and_only_vectors_travel() {
         assert_eq!(k.over_live, OverLive::NotImaged);
     }
     assert!(WORK_VECTOR.is_under(&INDEX_PREFIX));
-    core_fingerprint::check_purposes_distinct(&[("memory", PURPOSE_TERM), ("memory", PURPOSE_TEXT)]).unwrap();
+    core_base::fingerprint::check_purposes_distinct(&[("memory", PURPOSE_TERM), ("memory", PURPOSE_TEXT)]).unwrap();
 }
 
 /// Second pass, item 1: a derived row whose source the reader may not see adds nothing to any

@@ -6,10 +6,10 @@
 //! says which declared effects it can reach, and every act that reaches a guarded effect meets the
 //! same row, whatever its verb or class is called.
 
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_grant::Reach;
 use core_people::{PersonId, PersonKind};
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 /// The core's act classes, one per row of ARCH-0082 `#act-table`. A pack declares its own classes
 /// under its own prefix in the same form ([`ActClassDecl`]).
 pub mod classes {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const REVERSIBLE_WORK: Name = Name::new("checkin.class.reversible_work");
     pub const SPEND_ABOVE_CAP: Name = Name::new("checkin.class.spend_above_cap");
     /// An outbound send under a delegated identity (a send from one's own identity is go).
@@ -41,7 +41,7 @@ pub mod classes {
 
 /// The declared names of the nine guarded effects (the floor's C rows).
 pub mod effects {
-    use core_register::Name;
+    use core_base::register::Name;
     pub const SIGN_AS_VAULT: Name = Name::new("checkin.effect.sign_as_vault");
     pub const VAULT_DELETE: Name = Name::new("checkin.effect.vault_delete");
     pub const ERASE: Name = Name::new("checkin.effect.erase");

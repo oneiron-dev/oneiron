@@ -24,7 +24,7 @@ use core_memory::{
     DeleteCause, DocumentChange, EntityBody, EntityId, KIND_CONTACT, Mark, NewEdge, NewRecord, SealCause, Source, delete, edit_document,
     erase_begin, lineage_of, mark_key_of, mark_of, purge, put_edge, put_entity, put_record, record_key, entity_key,
 };
-use core_register::{Name, RegisterBuilder};
+use core_base::register::{Name, RegisterBuilder};
 use core_scope::{Moment, Place};
 use core_secret::{FileKey, Keystore};
 use core_store::{Batch, Draft, KindDecl, RowKey, Snapshot, View};
@@ -145,8 +145,8 @@ fn the_halves_lists_are_joined_and_no_name_is_declared_twice_across_them() {
     unique(notion::words(), "word");
     unique(notion::work(), "marker of owed work");
     unique(notion::ACT_KINDS.to_vec(), "kind of signed act");
-    let purposes: Vec<(&str, core_fingerprint::Purpose)> = notion::purposes().into_iter().map(|p| ("replica", p)).collect();
-    assert!(core_fingerprint::check_purposes_distinct(&purposes).is_ok(), "the purposes are distinct across both halves");
+    let purposes: Vec<(&str, core_base::fingerprint::Purpose)> = notion::purposes().into_iter().map(|p| ("replica", p)).collect();
+    assert!(core_base::fingerprint::check_purposes_distinct(&purposes).is_ok(), "the purposes are distinct across both halves");
     // No word of one half is a marker or a kind of the other.
     let words: BTreeSet<Name> = notion::words().into_iter().collect();
     assert!(notion::work().iter().all(|w| !words.contains(w)));

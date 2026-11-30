@@ -5,8 +5,8 @@
 //! lead's two rules that mend PF-1 (store-20, `PILOT.md`): a put under another kind is told as a
 //! delete under the old kind first, and a change of the kinds known puts every reader in a gap.
 
-use core_fingerprint::Id;
-use core_register::{Name, WORD_NO_SUCH_MOVE};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, WORD_NO_SUCH_MOVE};
 use core_store::{BlobHash, Change, Cursor, Expected, FeedEntry, FeedItem, Op, Row, RowKey, words};
 use std::collections::{BTreeMap, BTreeSet};
 

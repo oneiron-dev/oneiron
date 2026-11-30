@@ -42,9 +42,9 @@ pub(crate) use due::{CORE_JOBS, CoreJob};
 use crate::commit;
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use crate::Gate;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::Holder;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, Place};
 use core_store::{Batch, Marker, Op};
 use core_vault::SignedAct;
@@ -88,7 +88,7 @@ impl Gate {
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// A job the core declares fell due and the tick's table of the core's own moves has none for
     /// it: it is not a verb either, so nothing can run it.
     pub const NO_CORE_MOVE: Name = Name::new("gate.no_core_move");

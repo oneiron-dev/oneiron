@@ -10,8 +10,7 @@ publish.workspace = true
 # real vault takes core-gate as a dev-dependency.)
 [dependencies]
 core-pack = { workspace = true }
-core-fingerprint = { workspace = true }
-core-register = { workspace = true }
+core-base = { workspace = true }
 core-scope = { workspace = true }
 core-store = { workspace = true }
 core-memory = { workspace = true }

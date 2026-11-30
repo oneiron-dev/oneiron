@@ -1,9 +1,9 @@
 use super::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::{Allowed, Reach, Verdict, roles};
 use core_people::{PersonId, PersonKind, Strength};
 use core_project::Seats;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_run::{SpawnParent, WorkId};
 use core_schedule::ThisCopy;
 use core_scope::stricter::stricter;
@@ -738,7 +738,7 @@ fn ck_5_a_go_is_spent_once_by_the_gate() {
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
     v.apply(answer(&v.view(), &given(ask, "carol", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     v.apply(bind(&v.view(), ask, a.held_act, a.effect, &here(2)).unwrap()).unwrap();
-    assert_eq!(word(bind(&v.view(), ask, a.held_act, a.effect, &here(3))), core_register::WORD_NO_SUCH_MOVE);
+    assert_eq!(word(bind(&v.view(), ask, a.held_act, a.effect, &here(3))), core_base::register::WORD_NO_SUCH_MOVE);
     v.apply(spend(&v.view(), ask, a.held_act, a.effect, &here(4)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).bound_to, Some(a.held_act));
 

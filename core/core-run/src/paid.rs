@@ -10,9 +10,9 @@
 
 use crate::rows::{TryRow, WorkRow};
 use crate::{TryId, WorkId, words};
-use core_fingerprint::Id;
+use core_base::fingerprint::Id;
 use core_line::{HoldId, HoldState, HoldSummary};
-use core_register::Refusal;
+use core_base::register::Refusal;
 
 /// Whether a try of `work` may be claimed or started with `hold` (or with none), and the hold it
 /// then carries. Work that is not paid carries what it carries (none, or the hold it named). Paid

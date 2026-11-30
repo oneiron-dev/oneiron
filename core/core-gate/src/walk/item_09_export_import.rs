@@ -35,7 +35,7 @@ fn full_copy_with_a_removed_pack_and_a_secret(f: &Folders) -> (Gate, core_secret
     install_walknote(&mut gate);
     done(write_note(&mut gate, "note", "left behind", at(7_200)));
     done(call(&mut gate, me, "remove", "pack.remove", &PACK, vault_place(), at(7_300)));
-    let binding = Binding { account: id("an account"), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: core_register::Name::new("walknote.write") };
+    let binding = Binding { account: id("an account"), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: core_base::register::Name::new("walknote.write") };
     let put = PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: b"the token".to_vec() };
     let kept: PutDone = done_as(call(&mut gate, me, "put", "secret.put", &put, vault_place(), at(7_400)));
     (gate, kept.secret)

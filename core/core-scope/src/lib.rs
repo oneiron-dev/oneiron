@@ -32,8 +32,8 @@ pub mod route;
 pub mod stricter;
 pub mod thread;
 
-use core_fingerprint::Id;
-use core_register::Name;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 /// A moment on a clock, in milliseconds since the Unix epoch. Which clock (the recording clock or
@@ -265,19 +265,19 @@ pub struct Actor {
 }
 
 /// Step 3's invariants of Scope (part 1.1).
-pub const INVARIANTS: &[core_register::Invariant] = &[
-    core_register::Invariant {
+pub const INVARIANTS: &[core_base::register::Invariant] = &[
+    core_base::register::Invariant {
         id: "SP-1",
         says: "What a turn in a room may show is worked out from the room's roster and from who is present, at each read; nothing of it is stored.",
     },
-    core_register::Invariant { id: "SP-2", says: "Being added to a room widens nothing an agent may read elsewhere." },
-    core_register::Invariant { id: "SP-3", says: "Someone who was removed is shown nothing written after the removal." },
-    core_register::Invariant { id: "SP-4", says: "A remove that meets an add made without knowing of it wins." },
+    core_base::register::Invariant { id: "SP-2", says: "Being added to a room widens nothing an agent may read elsewhere." },
+    core_base::register::Invariant { id: "SP-3", says: "Someone who was removed is shown nothing written after the removal." },
+    core_base::register::Invariant { id: "SP-4", says: "A remove that meets an add made without knowing of it wins." },
 ];
 
 /// The words a refusal of Scope ends in.
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// The one who moves is not in the room (or thread) and so holds no role there.
     pub const NOT_A_MEMBER: Name = Name::new("scope.not_a_member");
     /// The mover's role in the room does not hold the power the move needs.
@@ -364,14 +364,14 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("Scope's row bodies hold ids, names, numbers and lists, which always encode")
 }
 
-fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Result<T, core_register::Refusal> {
-    postcard::from_bytes(bytes).map_err(|e| core_register::Refusal::new(words::ROW_UNREADABLE, format!("{what} could not be read: {e}")))
+fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8], what: &str) -> Result<T, core_base::register::Refusal> {
+    postcard::from_bytes(bytes).map_err(|e| core_base::register::Refusal::new(words::ROW_UNREADABLE, format!("{what} could not be read: {e}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_fingerprint::Purpose;
+    use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope");
     fn id(s: &str) -> Id {
@@ -432,11 +432,11 @@ mod tests {
     fn the_invariants_words_and_kinds_are_declared_once() {
         assert!(room::ROOM_LIFE.faults(INVARIANTS).is_empty());
         assert!(thread::THREAD_LIFE.faults(INVARIANTS).is_empty());
-        let mut b = core_register::RegisterBuilder::new("word");
+        let mut b = core_base::register::RegisterBuilder::new("word");
         for w in words() {
             b.declare(&Name::new("scope"), w, ()).unwrap();
         }
-        let mut k = core_register::RegisterBuilder::new("kind");
+        let mut k = core_base::register::RegisterBuilder::new("kind");
         for d in kinds() {
             assert!(d.kind.is_under(&Name::new("scope")) && d.table.is_under(&Name::new("scope")));
             k.declare(&Name::new("scope"), d.kind, ()).unwrap();

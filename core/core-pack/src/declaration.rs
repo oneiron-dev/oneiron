@@ -8,7 +8,7 @@
 //! ports, the words, the Grants asked for, the files, and the bundle that holds them all.
 
 use crate::words;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::JobDecl;
 use core_secret::broker::RequestTable;
 use core_setting::{KeyDecl, Loss, Value};
@@ -40,14 +40,14 @@ impl fmt::Display for Version {
     }
 }
 
-/// A plain BLAKE3 hash of bytes (`core_fingerprint::file_hash`): of a declaration's canonical
+/// A plain BLAKE3 hash of bytes (`core_base::fingerprint::file_hash`): of a declaration's canonical
 /// bytes, of a file, of a body's code.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ContentHash(pub [u8; 32]);
 
 impl ContentHash {
     pub fn of(bytes: &[u8]) -> ContentHash {
-        ContentHash(core_fingerprint::file_hash(bytes))
+        ContentHash(core_base::fingerprint::file_hash(bytes))
     }
     pub fn short(&self) -> String {
         self.0[..6].iter().map(|b| format!("{b:02x}")).collect()
@@ -402,7 +402,7 @@ pub struct RolePreset {
 /// words, role presets for its own verbs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Words {
-    // TRIAL[pack-4]: `core_fingerprint::Purpose` holds a `&'static str` and has no serde form, so a stored declaration names its purposes as `Name`s.
+    // TRIAL[pack-4]: `core_base::fingerprint::Purpose` holds a `&'static str` and has no serde form, so a stored declaration names its purposes as `Name`s.
     pub purposes: Vec<Name>,
     pub receipt_words: Vec<Name>,
     pub error_words: Vec<Name>,

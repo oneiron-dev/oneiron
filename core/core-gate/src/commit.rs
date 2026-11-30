@@ -57,14 +57,14 @@ use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEnd, Times};
 use crate::Gate;
-use core_fingerprint::Id;
-use core_register::{Name, Refusal, Register};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal, Register};
 use core_store::{BlobHash, Change, Committed, Compacted, Expectation, Expected, KindDecl, Op, ProofOfCommit, Stamp, View};
 use core_vault::SignedAct;
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge).
 pub mod words {
-    use core_register::Name;
+    use core_base::register::Name;
     /// `commit` was called on a Gate with no clock port: the stamp's moment must be read inside
     /// the write (DESIGN.md 3.10, "two clocks"); the caller hands it in through `commit_at`.
     pub const NO_CLOCK: Name = Name::new("gate.no_clock");
@@ -87,7 +87,7 @@ pub mod words {
 }
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
-pub fn purposes() -> Vec<core_fingerprint::Purpose> {
+pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE]
 }
 

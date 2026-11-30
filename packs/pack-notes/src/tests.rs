@@ -11,13 +11,13 @@ use crate::body::{DigestRow, day_of, digest_key};
 use crate::declaration::{DAY_MS, NO_CAP};
 use crate::forms::*;
 use crate::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_grant::{Holder, HolderKind};
 use core_pack::{
     ActContext, Answer, CORE, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, SettingsInForce, Version,
     check_outcomes, put_together, validate,
 };
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::Trigger;
 use core_scope::{Axis, Moment, Place};
 use core_setting::{Carrier, Value, WorkBound};

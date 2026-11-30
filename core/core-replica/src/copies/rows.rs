@@ -5,9 +5,9 @@
 use crate::CopyState;
 use crate::copies::KindOfCopy;
 use crate::copies::life::HomeState;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_machine::MachineId;
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Moment, Place};
 use core_secret::Signature;
 use core_store::{Draft, Expected, Row, RowKey, Stamp, View};

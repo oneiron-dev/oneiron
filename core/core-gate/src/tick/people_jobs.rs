@@ -12,7 +12,7 @@ use super::due::CoreMove;
 use crate::types::Times;
 use crate::Gate;
 use core_people::invitation::{InvitationId, InvitationState, TABLE_INVITATION};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_schedule::DueItem;
 use core_store::{Batch, View};
 use core_vault::ActId;

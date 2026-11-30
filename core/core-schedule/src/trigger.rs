@@ -3,7 +3,7 @@
 //! (`Trigger::first_due`, `Trigger::next_due`, `retry_after`), without the wall-clock trigger.
 
 use crate::words;
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_setting::Value;
 use serde::{Deserialize, Serialize};

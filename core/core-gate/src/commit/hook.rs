@@ -5,7 +5,7 @@
 //! a projection and an arriving act").
 
 use core_pack::Tables;
-use core_register::{Refusal, RegisterBuilder};
+use core_base::register::{Refusal, RegisterBuilder};
 use core_schedule::JobDecl;
 use core_scope::Moment;
 use core_setting::{DefaultRow, KeyDecl, RowValue, TABLE_VALUE, Value, ValueRow, default_row_key, slot_of_row_key};

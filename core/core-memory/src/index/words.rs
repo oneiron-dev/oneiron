@@ -11,8 +11,8 @@
 
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
 use crate::lineage::{SourceMark, sources_admit};
-use core_fingerprint::{Id, Purpose};
-use core_register::Name;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
 use core_scope::{Place, ScopeValue, Window};
 use core_store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};

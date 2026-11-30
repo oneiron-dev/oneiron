@@ -7,11 +7,11 @@ use crate::pairing::*;
 use crate::rows::*;
 use crate::settings::*;
 use crate::*;
-use core_fingerprint::{Id, check_purposes_distinct};
+use core_base::fingerprint::{Id, check_purposes_distinct};
 use core_grant::fold::{FirstGrants, Give, act_kinds as grant_kinds};
 use core_grant::{GrantPart, Holder, Reach, Verdict, default_role_table, judge, lapse_due};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Power, Rooting};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_scope::{Moment, ParentChain, Place};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_setting::{KeyTable, ReadAt, SettingPlace, Value, value_in_force};
@@ -21,13 +21,13 @@ use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn place() -> Place {
-    Place::whole_world(Id::of(core_fingerprint::Purpose::new("test.machine"), &[b"vault"]))
+    Place::whole_world(Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"vault"]))
 }
 pub(crate) fn work_world() -> Place {
-    Place::whole_world(Id::of(core_fingerprint::Purpose::new("test.machine"), &[b"work"]))
+    Place::whole_world(Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"work"]))
 }
 pub(crate) fn stamp() -> Stamp {
-    let x = Id::of(core_fingerprint::Purpose::new("test.machine"), &[b"x"]);
+    let x = Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"x"]);
     Stamp { who: x, when: Moment(1), basis: x, machine: x }
 }
 pub(crate) fn apply(w: &mut WriteHandle, b: Batch) -> Result<(), Refusal> {
@@ -474,7 +474,7 @@ fn a_removed_machines_grants_are_taken_back_in_the_same_commit() {
 #[test]
 fn a_temporary_machines_grant_ends_at_its_jobs_cutoff() {
     let mut w = World::start_a();
-    let job = TemporaryUse { job: Id::of(core_fingerprint::Purpose::new("test.machine"), &[b"job"]), cutoff: Moment(1_000) };
+    let job = TemporaryUse { job: Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"job"]), cutoff: Moment(1_000) };
     let (rented, _, _) = w.pair(1, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Rented }), Some(job));
     assert_eq!(w.part.temporary_use(&rented), Some(job));
     let me = Holder::machine(rented.0);

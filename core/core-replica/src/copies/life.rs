@@ -2,7 +2,7 @@
 //! ("A copy brought back", "The vault archive taken out", "The home machine"), as `Life` statics,
 //! and the invariants of 1.13 this part carries.
 
-use core_register::{Invariant, Life, Row};
+use core_base::register::{Invariant, Life, Row};
 use serde::{Deserialize, Serialize};
 
 /// The states of "A copy brought back" (step 3, 1.13), with the table's own words.

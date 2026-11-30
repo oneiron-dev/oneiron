@@ -12,8 +12,8 @@
 use super::{FileKey, Keystore, io_refusal};
 use crate::envelope::{Secret32, open_with, seal_with};
 use crate::{FileKeyName, words};
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;

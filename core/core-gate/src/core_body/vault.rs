@@ -8,7 +8,7 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_grant::powers;
 use core_pack::{ActContext, Undo};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
 use core_setting::Loss;
 use core_store::{Batch, View};

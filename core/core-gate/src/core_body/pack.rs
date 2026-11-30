@@ -27,7 +27,7 @@ use core_pack::verbs as pv;
 use core_pack::{
     ActContext, BodyHere, CatalogueRow, Declaration, Here, PackState, Pin, PlaceFrom, Verdict, VerbDecl, Widening,
 };
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::{Batch, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 

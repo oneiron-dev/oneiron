@@ -17,7 +17,7 @@ use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, Tempor
 use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
 use core_pack::{ActContext, Undo};
 use core_people::PersonId;
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_setting::{Loss, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 use core_store::{Batch, View};
 use core_vault::checkpoint::{PairingPin, QuorumPolicy};

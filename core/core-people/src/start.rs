@@ -17,7 +17,7 @@ use crate::acts::{ActDraft, KeyClass, Rooting};
 use crate::keys::{binding_draft, enrol_key, set_recovery_root};
 use crate::person::rooting_admissions;
 use crate::{PeoplePart, PersonId, words};
-use core_register::Refusal;
+use core_base::register::Refusal;
 use core_secret::{PublicKey, Signature};
 
 /// The acts of People in start A's rooting commit, in the order the Gate folds them. Every one is

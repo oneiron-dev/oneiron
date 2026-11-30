@@ -6,8 +6,8 @@ use crate::declaration::{JobDecl, LapseAfter, Late, RunsOn, When, window_from_va
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
 use crate::trigger::Trigger;
 use crate::{InForce, KIND_DUE, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
-use core_fingerprint::Id;
-use core_register::{Name, Register, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Register, Refusal};
 use core_scope::{Moment, Place};
 use core_setting::Value;
 use core_store::{Batch, Draft, Expected, RowKey, View};

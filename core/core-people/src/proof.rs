@@ -12,8 +12,8 @@
 
 use crate::acts::{KeyClass, Rooting};
 use crate::{PeoplePart, PersonId, words};
-use core_fingerprint::{Id, Purpose};
-use core_register::Refusal;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
 use core_scope::Moment;
 use core_secret::{PublicKey, Signature};
 use core_vault::VaultId;

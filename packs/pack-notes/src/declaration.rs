@@ -7,7 +7,7 @@ use core_pack::{
     BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
-use core_register::Name;
+use core_base::register::Name;
 use core_schedule::{JobDecl, Trigger, When};
 use core_setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_store::{Indexed, KindDecl, Shape};

@@ -11,7 +11,7 @@
 
 use crate::types::{CoreVerb, CoreVerbFn};
 use core_pack::{BodyHere, CORE, CompiledBody, Here, Tables};
-use core_register::{Name, Refusal};
+use core_base::register::{Name, Refusal};
 use core_store::View;
 use std::collections::BTreeMap;
 use std::sync::Arc;

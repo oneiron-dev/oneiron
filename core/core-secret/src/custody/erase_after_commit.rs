@@ -18,8 +18,8 @@
 
 use super::{Closed, CommitProof, CustodyReceipt, CustodyRecord, EndReason, KEPT_VALUE_LIFE, LendRecord, ValueMove, ValueState, body_digest, end_every_open_lend};
 use crate::{Keystore, SecretId, WrapKeyHandle, words};
-use core_fingerprint::Id;
-use core_register::{Name, Refusal};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 
 /// The work owed by an erase's commit until its keys are retired. The Gate writes
 /// `Batch::owe(WORK_RETIRE_KEYS, <the value's id, stored>)` in the erase's commit and clears it once

@@ -7,7 +7,7 @@
 
 use crate::stricter::{StrictEnd, stricter_by};
 use crate::words;
-use core_register::{Name, RegisterBuilder, Refusal};
+use core_base::register::{Name, RegisterBuilder, Refusal};
 use serde::{Deserialize, Serialize};
 
 /// The role that holds every power (today's `RoomRole::Owner`).

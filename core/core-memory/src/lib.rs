@@ -29,7 +29,7 @@
 //! cannot be expressed:
 //!
 //! ```compile_fail
-//! let w = core_fingerprint::Id::of(core_fingerprint::Purpose::new("doc.world"), &[]);
+//! let w = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("doc.world"), &[]);
 //! let place = core_scope::Place { world: w, facet: core_scope::Axis::Whole, relationship: core_scope::Axis::Whole };
 //! ```
 //!
@@ -37,7 +37,7 @@
 //!
 //! ```
 //! use core_scope::Axis::Whole;
-//! let w = core_fingerprint::Id::of(core_fingerprint::Purpose::new("doc.world"), &[]);
+//! let w = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("doc.world"), &[]);
 //! let place = core_scope::Place { world: w, facet: Whole, relationship: Whole, project: Whole };
 //! assert_eq!(place, core_scope::Place::whole_world(w));
 //! ```
@@ -48,8 +48,8 @@
 //! builder share (see `ARCHITECTURE.md`, "Memory in two parts"). The two halves are joined since
 //! the second pass (`NOTES.md`, "Second pass").
 
-use core_fingerprint::Purpose;
-use core_register::Name;
+use core_base::fingerprint::Purpose;
+use core_base::register::Name;
 use core_scope::Place;
 use core_store::{Draft, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -111,12 +111,12 @@ pub use shapes::{
 pub use words::words;
 
 /// Every purpose Memory declares, the index kernels' included, for
-/// `core_fingerprint::check_purposes_distinct` at `open`.
+/// `core_base::fingerprint::check_purposes_distinct` at `open`.
 pub fn purposes() -> Vec<Purpose> {
     [EntityId::PURPOSE, RecordId::PURPOSE, ClaimId::PURPOSE].into_iter().chain(index::INDEX_PURPOSES.iter().copied()).collect()
 }
 
-core_fingerprint::typed_id!(
+core_base::typed_id!(
     /// The id of an entity: durable identity.
     pub EntityId, "memory.entity"
 );

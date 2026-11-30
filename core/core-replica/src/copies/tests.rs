@@ -2,11 +2,11 @@
 
 use super::rows::{TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
 use super::*;
-use core_fingerprint::{Id, Purpose};
+use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_memory::shapes::{EdgeBody, KIND_EDGE, Writer, WriterClass, edge_key};
 use core_memory::{EntityBody, EntityId, KIND_CONTACT, entity_draft};
-use core_register::Name;
+use core_base::register::Name;
 use core_scope::{Moment, Place};
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey};
 use core_store::{Batch, Change, Draft, FromOwnArchive, KindDecl, OverLive, RowKey, Shape, Stamp, Store, View, Want, WriteHandle};
@@ -166,7 +166,7 @@ fn the_tables_have_no_faults_and_the_names_are_declared_once() {
     assert!(k.iter().all(|d| d.name.as_str().starts_with("replica.") && d.table.as_str().starts_with("replica.")));
     let mut purposes: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("replica", p)).collect();
     purposes.push(("replica", core_vault::checkpoint::PURPOSE_CHECKPOINT_IMAGE));
-    assert!(core_fingerprint::check_purposes_distinct(&purposes).is_ok());
+    assert!(core_base::fingerprint::check_purposes_distinct(&purposes).is_ok());
     assert_eq!(KindOfCopy::SealedCopyForLegalOrder.way_back_in(), WayBackIn::None);
     assert_eq!(KindOfCopy::VaultArchive.way_back_in(), WayBackIn::Import);
 }
