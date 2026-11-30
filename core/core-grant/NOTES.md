@@ -1,5 +1,25 @@
 # core-grant: notes of the builder (notion 10, Grant)
 
+Check after a warm one-line edit: 0.46 s. Tests (`cargo test -p core-grant`): 2.17 s. Lines of Rust: 4,848 (code 3,188 outside the four test files, tests 1,660). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 4.51 s.
+
+## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
+
+- cw11-1 | CROSS-NOTION | heavy | Card T2 built in Grant's terms (`src/ends.rs`): `ends_of(kind, payload)` says which standing each kind ends (take-back, give-up, lapse: the Grant; narrowing: its powers; pass take-back and end; guest take-back; pact end); the Gate's first pass hands the proved ends in as `ProvedEnd`s; `judge_act` with `ActAt { act, parents, ancestry, ends }` judges an act by `stands_for`: the Grant's start is among the act's ancestors and every proved end of it has the act among its own ancestors. A take-back and a use of one moment: the use counts for nothing whichever the fold met first.
+- cw11-2 | CONTRACT-GAP | heavy | The fold's voiding of gives made at the moment of a take-back is now the one rule `ends::reaches_whole` (a give under the ended Grant, or of the same powers to the same holder, that had not seen the end and that the end had not seen), met in both fold orders; only a give that has the end among its ancestors starts the power again. `core_rows::act::FoldRule` has no `ends` yet: stand-in `TRIAL[seam-ends]`, seam request SEAM-1.
+- cw11-3 | CONTRACT-GAP | medium | The Gate's fold still calls `judge_at` (one pass); `judge_at` keeps its old reading beside `judge_act` (`TRIAL[join-t2-gate]`) until the Gate makes the two passes.
+- cw11-4 | TYPE-GAP | medium | How a Grant ended is a value: `GrantPart::end_of(id) -> Option<Ended { by, cause }>`, cause `TakenBack`, `GivenUp`, `RanOut` or `ReachedByEnd`; the Gate's tick ends a reserved job, a running job and an open socket on a take-back. The states stay None, Standing, Ended: no condition, no pause.
+- cw11-5 | SILENT | medium | `standing_of` over the stored state leaves out a Delegate's Grant whose parent chain does not stand, as the judgement on use does (it said "standing" before).
+- cw11-6 | CROSS-NOTION | heavy | Card T23: People's one answer is taken as a value, `SignerProves` (`Person { actor, by: OwnKey | MachineWord }` or `Nobody(word)`), stand-in `TRIAL[join-people-proof]` until People's type lands; `fold_act_proved` folds by it and keeps no rule of its own. `person_signing` (the trial's rule for our host) stays for the Gate's call until then.
+- cw11-7 | TABLE-GAP | medium | Card T15: `check_roles_against_verbs(table, verbs, declared)` checks the role table against the verb table both ways (a role's power that no verb needs; a verb's power declared nowhere); the Owner's row only shows powers and is not checked.
+- cw11-8 | CONTRACT-GAP | medium | Card T15, a Grant names a Setting key as the power `setting.key.<key>` (`setting_key_power`); `Allowed` says it as for any power. `owner_grants_naming_keys` gives Setting's `OwnerGrant`s: every standing Grant of the holder whose giver is an Owner now (or the root), tested one by one, with the keys each names; `owner_grants_naming` answers for one key.
+- cw11-9 | CROSS-NOTION | medium | Line join: a giver who is no Owner names only the lines its own Grants name; a narrowing adds a line only by an Owner or by the Grant's giver whose own Grants name it (`grant.line_not_the_givers`); `Allowed::line_givers(part)` says who gave the Grant that sets each line's maximum, for Line's payer's permission.
+- cw11-10 | TYPE-GAP | medium | A Grant carries no clearance band yet (walk test item 5, `gate-g3-10`): the field would break struct literals of `Grant` and `Give` in five other crates; asked of the lead.
+- cw11-11 | CONTRACT-GAP | medium | Row bodies: one writer (`rows::draft`) and one reader per kind (`rows::read_body`, the stored form by field name, else the trial's positional body). The writer stays positional (`TRIAL[join-rows-in-form]`) until three readers outside this crate call `read_body`; then it is `Draft::in_form`. The bytes signed over do not change.
+- cw11-12 | CONTRACT-GAP | light | GR15: `judge_under(admitted, ..)` judges deferred work under exactly the Grant it was admitted under; `admitted_grant(own, parent)` gives a child its parent's when it has none.
+- cw11-13 | SILENT | light | Positional reads that remain: `fold::decode` reads act payloads (signed bytes, not a stored form) and `rows::read_body` falls back to `Row::read`; two places.
+- cw11-14 | CONTRACT-GAP | heavy | Not started (brief 11, PORT): the policy manifest as the one source of defaults (DEC-0005), replay windows for pass requests (GR11, GR28), outbound grants (scope dial), brief shares, the rebinding of deferred work (GR16). Of "task authority facts", only GR15 is built.
+
+
 Job core-trial-build, wave w1, Sun 29 Nov 2026. Builder: Claude Opus 5.5.
 
 ## Built
