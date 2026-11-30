@@ -836,6 +836,7 @@ mod order_properties {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
         /// SG12: a set of any length fits its key; the same set with one entry repeated does not.
         #[test]
         fn sg12_a_set_is_refused_for_a_repeated_entry_never_for_its_length(

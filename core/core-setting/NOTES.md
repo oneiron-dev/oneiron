@@ -1,5 +1,24 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
+Check after a warm one-line edit: 0.64 s. Tests (`cargo test -p core-setting`): 2.34 s. Lines of Rust: 2,803 (code 1,847, tests 956). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host at load 39, 4 jobs; the same edit across the workspace 5.09 s.
+
+## The core wave, run 1 (brief 10; fixed form `id | kind | weight | one line`)
+
+B10-1 | CONTRACT-GAP | heavy | The ONE mark of a key, risky or normal, is `KeyDecl.set_by` (`SetBy`, core-decls; the catalogue's `set_by` class): left out of the bytes when normal, so older declarations keep their bytes and pins.
+B10-2 | CROSS-NOTION | heavy | Who may change a key: `may_change(key, mark, &Caller)`, values in (is the caller the Owner; the standing Grants of the Owner's that name keys, fetched by the Gate), a verdict out (`Ordinary`, `Owner`, `UnderOwnerGrant`), else `setting.risky_needs_owner` naming the key.
+B10-3 | CONTRACT-GAP | heavy | The Owner moves the mark, both ways, with `move_mark`: one row of `setting.mark` (an entry in the list of changes); a move to the mark in force writes nothing (SG17); an unreadable mark row reads risky (SG-2).
+B10-4 | CONTRACT-GAP | heavy | `relaxed_risky` lists every key declared risky whose mark is now normal or whose value in force at the vault is looser than its declared default (or cannot be compared with it): the taint line reads it; a normal key's change is only its row.
+B10-5 | SILENT | medium | `may_change` does not look at the direction: the ruling says a risky key is "changed only by" the Owner or under his Grant, so a tightening by anyone else is refused too.
+B10-6 | TYPE-GAP | medium | `TRIAL[setting-10]`: the mark row travels as a row, like the accepted defaults (`TRIAL[setting-9]`); in a rooted vault the Owner's move should be his signed act, folded as a `sync: vault` key's. Not built.
+B10-7 | CONTRACT-GAP | medium | Card T28, one value per line: the family of keys is a place kind, as "one value per machine" already is (`PlaceKind::Machine`); a line needs `PlaceKind::Item` and `SettingPlace::Item(Id)` with `ReadAt.item`, its row meeting the vault's. A seam (core-decls), asked of the lead; not built.
+B10-8 | CONTRACT-GAP | medium | Card T5: `SettingPlace::location` gives `Location::Vault` for the vault's, a person's and a machine's row; `store_place` still hands the Store a stand-in world because a `Draft` takes a `Place` (`TRIAL[setting-2]`, asked of the lead).
+B10-9 | CONTRACT-GAP | light | Card T30, "a key's class": answered by the mark. "A rule across keys", "absent" and "a key's power" stay open.
+B10-10 | CONTRACT-GAP | light | Undo send (draft.md `PQ6`): `undo_send_window_key()`, `gate.undo_send_window_ms`, a longer window is stricter, 0 (off) is both the default and the strictest (`CHOICE[PQ6]`). The Gate's key table adds it.
+B10-11 | FAULT | light | SG12: a set value (`SubsetIsStricter`, `SupersetIsStricter`, each entry of `SubsetPerEntryIsStricter`) holding an entry twice did not fit-check; it now reads `setting.wrong_type`, and no length is refused.
+B10-12 | DOCS-DIFFER | light | The test `a_declaration_is_data_that_a_pack_holds` round-trips a `KeyDecl` in the stored form v1 (`core_rows::form`), not positional postcard, which cannot leave the mark out.
+B10-13 | SILENT | light | COPY of `crates/oneiron-setting-contract/src/order.rs` not brought: `compare.rs` already is the one place of "the stricter of two" (a14), written over `Value`; a second copy would be two places. SG13, SG12 and SG17 are held by property tests in `tests.rs`.
+B10-14 | SILENT | light | Meter places (named, not built): `value_in_force` (reads per act, rows walked), `relaxed_risky` (keys scanned per taint line), `fold_act` (acts folded per slot).
+
 ## Built
 
 - **The declaration of a key** (`key.rs`, handle D3): `KeyDecl` with name, `ValueType`, default, the declared strictest
@@ -161,7 +180,7 @@
 ## Left to build
 
 From ARCH-0086, not in this task: pins (`mode: Pin`), items (a key that is a family), `born`, `quorum`, `learned`,
-`set_by`/`act`/`read_by` (the Grant and Check-in side of a key), a value that travels beside its act (free text, over
+`act`/`read_by` (the Grant and Check-in side of a key; `set_by` is built as the mark), a value that travels beside its act (free text, over
 4 KiB), the pack's head act with its table digest, the change stream with a direction per change, a move that carries its
 settings, the `Seeded` source, the `chain`/`each`/`custom` orders, and the read of a restored copy that has not joined.
 A proposal on an empty slot writes no row, so its `Pending` standing is seen in `SettingPart` only, not in a row.
