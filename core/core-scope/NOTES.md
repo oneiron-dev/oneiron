@@ -1,8 +1,8 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.41 s | `cargo test -p core-scope`: 0.72 s | lines of Rust: 3,552 (code 2,281, tests 1,271)
+`cargo check -p core-scope` after a warm one-line edit: 0.25 s | `cargo test -p core-scope`: 0.85 s | lines of Rust: 3,739 (code 2,434, tests 1,305)
 
-(`tools/crate_seconds.sh core-scope` at the end of the second run of the core wave, on a shared build machine at 4 jobs; a run ten minutes earlier gave 0.24 s and 1.10 s. The first run measured the check at 0.21 to 0.52 s and the tests at 0.63 to 1.06 s.)
+(`tools/crate_seconds.sh core-scope` at the end of the second run of the core wave, on a shared build machine at 4 jobs; two runs earlier in the same half hour gave 0.24 and 0.41 s for the check and 1.10 and 0.72 s for the tests. The first run measured the check at 0.21 to 0.52 s and the tests at 0.63 to 1.06 s.)
 
 ## Core wave, second run: what was added, and the points found
 
@@ -10,11 +10,14 @@
   could not be proved is refused by `readable` before any band or place is compared, so no scope reaches it, the Owner's
   included. The sealed band is another thing: a sealed row's sources are proved, its band is `level::SEALED`, and the Owner opens it.
 - **The sealed band is in `core-rows`** (`core_rows::scope::level::SEALED`); the stand-in here and its mark are gone.
-- **Card T1, Scope's lines as signed acts** (`log.rs`): `RosterLines` implements `core_rows::act::FoldRule`. One act carries one
-  line of one roster (kinds `scope.room.line` and `scope.thread.line`, payload `act_payload(roster, &line)` in the stored form).
-  The part is `RosterLogs` (the change log of every room and thread). A line is taken when it is what its id says, names the
-  mover the Gate proved for the act's signer (handed in as an id), and knows only lines the log holds (`ChangeLog::take`). A
-  refused act leaves the part as it was; a replay changes nothing; any order of arrival that `knew` allows gives the same logs.
+- **Card T1, Scope's signed acts** (`acts.rs`): `RosterActs` implements `core_rows::act::FoldRule`. Four kinds of act: a room
+  is made (`scope.room.made`), a private thread is started (`scope.thread.started`), and one line of either log
+  (`scope.room.line`, `scope.thread.line`). The part is `Rosters` (every room and thread with its log). The Gate hands in a
+  `Mover`: who the act's signer writes for, a person or an agent, their standing in the vault, the Setting's value for an
+  agent that joins by itself, and the person People erased, if the act goes with an erasure. Every move is judged again as
+  the machine that wrote it judged it: it is made anew on the roster as the line knew it (`ChangeLog::as_known_by`) and must
+  give the very line that came (`RoomRoster::take_line`, `PrivateThread::take_line`). A refused act leaves the part as it
+  was; a replay changes nothing; any order of arrival that `knew` allows gives the same rosters.
 - **GR-3's second half in the roster fold** (`log.rs`, `ChangeLog::fold`; `TRIAL[scope-9]` resolved): an add or a role set by a
   mover whose own removal or erasure neither knew of the line nor was known to it counts for nothing once the two machines
   meet, and neither does a move by someone whose every add known to that move counts for nothing. A mover with no add before
@@ -41,8 +44,8 @@ Points, in the fixed form `id | kind | weight | one line`:
 
 - core-scope-w2-1 | TYPE-GAP | heavy | A set cannot sit on the relationship axis as the seam stands: `Axis` and `Place` are `Copy` and a place is written as a full literal in many crates; and the meanings differ in direction: the design's "relationship key is all or holds the active relationship" reads a row keyed "all" under every relationship, while a row whose axis is `Whole` is not inside a sight on one relationship. Kept beside the axis (`TRIAL[seam-relationship-set]`).
 - core-scope-w2-2 | CROSS-NOTION | heavy | Memory must hand a row of unknown or unreadable sources in as `Sources::Unproved`, never at a band; the band `level::SEALED` is only for the seal the Owner opens.
-- core-scope-w2-3 | CONTRACT-GAP | medium | A room's place and roles, and a thread's room, place and starter, are not lines of the log: `RosterLogs` holds who is in, and the row (or a first act of its own) still has to carry the rest. The Gate's body writes the whole roster as a row today.
-- core-scope-w2-13 | CONTRACT-GAP | heavy | The fold of acts (`RosterLines`) checks a line's id, its mover against the act's signer, and the lines it knew; it does not judge again whether the mover held the power to make the move. That is judged where the line is written, as it was for a merged roster before. To judge it in the fold, the part must hold a room's roles (the head of the roster) and the Gate must hand in the signer's standing in the vault and whether it is a person or an agent.
+- core-scope-w2-3 | CONTRACT-GAP | medium | The Gate's body still writes a whole roster as a row; with `RosterActs` a room and a thread can be kept as the fold of their acts. Until the body writes acts, both ways stand side by side. Who may make a room is not judged here (Grant's).
+- core-scope-w2-13 | CROSS-NOTION | heavy | The fold of acts judges every move again from the `Mover` the Gate hands in. The rule is only as good as that value: the standing and the Setting's value must be the ones in force AT the act (Grant's and Setting's parts folded up to it), and `erased` must come from People's own act of erasure.
 - core-scope-w2-4 | CONTRACT-GAP | medium | In the roster fold a remove by someone removed at the same time still counts (as both take-backs count in Grant), and a leave is no take-back. Two members who remove each other at once are both out; the vault's Owner adds from outside. Whether a room keeps someone as a vault keeps the holder of its root is not said.
 - core-scope-w2-5 | CONTRACT-GAP | medium | `placement::restamp` refuses a later write that moves a row or lowers its band with `scope.placement.changed_in_passing`; the act that does move a row or open its band, and the Setting that names it, are the Gate's and are not built.
 - core-scope-w2-6 | TABLE-GAP | medium | SC25 (a named person and their pens) and SC27 (a row addressed to named readers) have no sentence in the design; nothing is built for them.
@@ -57,7 +60,7 @@ Properties of the brief, and the test of this run that holds each:
 
 - SC26 and the second reader's finding: `a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception`.
 - SC17: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable`.
-- SC2 (the governing ledger; a repeated add moves no window), card T1: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`.
+- SC2 (the governing ledger; moves obey live role and state rules; a repeated add moves no window), card T1: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`.
 - SC22, SC15 (where a row was written is another type than what a read is bounded by): `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band`.
 - SC24, SC20 (a key of nobody), a14: `the_meet_of_two_relationship_keys_holds_exactly_what_both_hold`, `all_a_set_and_nobody_are_three_keys_and_a_set_is_sorted_once`.
 - b4: `two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused`.
@@ -67,8 +70,8 @@ Properties of the brief, and the test of this run that holds each:
 - The roster's table, "a Setting lets it join by itself": `an_agent_joins_by_itself_only_while_the_setting_lets_it`.
 - The sealed ruling for a contact: `a_contact_given_every_band_is_still_shown_no_sealed_row`.
 
-Where a stopwatch or a counter of the engine will hang, beside the first run's places: `log::RosterLines::fold_act` (acts
-folded, acts refused by word); `log::ChangeLog::fold` (lines folded, adds that count for nothing); `address::AddressKey::of`
+Where a stopwatch or a counter of the engine will hang, beside the first run's places: `acts::RosterActs::fold_act` (acts
+folded, acts refused by word; each line act folds the log as the line knew it once more); `log::ChangeLog::fold` (lines folded, adds that count for nothing); `address::AddressKey::of`
 (calls; mail addresses that did not read and were carried as they came); `placement::birth` and `placement::restamp` (refusals
 by word).
 
@@ -180,7 +183,7 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
   `strictest` (an empty family gives `None`: it adds no term, ILDF2 pin P1), `stricter_by` (for a type that serves both ends,
   such as a band), `strictest_along(ParentChain, value_at)`, and trait `Meet` for Place, Window, Sight.
 - **Bands** (`lib.rs`, `level`): public 0, private 1, sensitive 2, restricted 3, unstamped = 2.
-- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words in the trial, 21 after the first run of the core wave, 25 after the second), table names, `kinds()` (as `ScopeKind`, below).
+- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words in the trial, 21 after the first run of the core wave, 26 after the second), table names, `kinds()` (as `ScopeKind`, below).
 - Tests: 26 in the trial, 37 after the first run of the core wave; all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
   `sp_4_holds_for_a_private_thread_too`.
 
