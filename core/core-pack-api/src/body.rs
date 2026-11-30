@@ -164,6 +164,25 @@ pub trait CompiledBody {
     fn settle(&self, entry: &Name, _cx: &ActContext, _view: &dyn View, _answer: &OutsideAnswer, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         Err(Refusal::new(words::NO_SETTLE_ENTRY, format!("this body settles nothing at {entry}")))
     }
+
+    /// The pack's own test run (card T13). A pack's test run is ONE call of this entry by the Gate, at a tick, on
+    /// a machine that has the body of the candidate's pin: it is handed nothing of the vault and writes nothing,
+    /// and what it answers is the verdict for that one hash (`pack.record_verdict`). A body with no test passes.
+    fn test_run(&self) -> TestRun {
+        TestRun::default()
+    }
+}
+
+/// What a body's own test run found: what failed, one line each. Nothing failed: the candidate passes.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct TestRun {
+    pub failed: Vec<String>,
+}
+
+impl TestRun {
+    pub fn passed(&self) -> bool {
+        self.failed.is_empty()
+    }
 }
 
 /// The answer to one request of an act whose effect left the Store, as the Gate hands it to the body.
@@ -449,4 +468,48 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
         return bad("it names recipients, and the verb reads none");
     }
     Ok(InputRead { place, audience: frame.audience, money, args: frame.args, recipients: frame.recipients })
+}
+
+#[cfg(test)]
+mod test_entry {
+    use super::*;
+
+    struct Body(Vec<String>, bool);
+
+    impl CompiledBody for Body {
+        fn pin(&self) -> crate::Pin {
+            crate::Declaration::new(Name::new("tested"), crate::Version::new(1, 0, 0)).pin()
+        }
+        fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn test_run(&self) -> TestRun {
+            if self.1 { TestRun { failed: self.0.clone() } } else { TestRun::default() }
+        }
+    }
+
+    /// Card T13: a body with no test of its own passes its test run; a body's own test run says what failed.
+    #[test]
+    fn t13_a_body_with_no_test_passes_and_a_bodys_own_test_run_says_what_failed() {
+        struct NoTest;
+        impl CompiledBody for NoTest {
+            fn pin(&self) -> crate::Pin {
+                Body(Vec::new(), false).pin()
+            }
+            fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+                Ok(Answer::default())
+            }
+            fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+        assert!(NoTest.test_run().passed(), "the contract's own entry passes");
+        assert!(Body(Vec::new(), true).test_run().passed());
+        let failing = Body(vec!["a note is not found by its word".to_string()], true).test_run();
+        assert!(!failing.passed());
+        assert_eq!(failing.failed.len(), 1);
+    }
 }
