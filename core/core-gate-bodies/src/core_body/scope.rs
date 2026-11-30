@@ -16,12 +16,13 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
+use core_grant::HolderPerson;
 use core_scope::contact::{ContactScope, Giver};
 use core_scope::log::History;
 use core_scope::roles::RoomRoles;
 use core_scope::room::{RoomRoster, RoomState};
 use core_scope::thread::PrivateThread;
-use core_scope::{Actor, ActorKind, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD};
+use core_scope::{Actor, ActorKind, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
@@ -255,6 +256,21 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     Ok(Actor { who: person.0, kind })
 }
 
+/// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
+/// the Owner or an Admin may add or remove people"): an Owner by Grant's answer; an Admin by a standing Grant of the Admin
+/// role over the whole vault that has not run out; else neither.
+fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
+    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
+    let admin = |g: &&core_grant::Grant| {
+        g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault && g.kind.ends().is_none_or(|ends| facts.times.authority < ends)
+    };
+    match cx.actor.as_person() {
+        Some(p) if core_grant::is_owner(p, grant, people) => VaultStanding::Owner,
+        Some(_) if grant.standing_of(&cx.actor).iter().any(admin) => VaultStanding::Admin,
+        _ => VaultStanding::Other,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The bodies
 // ---------------------------------------------------------------------------------------------
@@ -323,14 +339,14 @@ fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
 fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
-    let changed = roster.add(&actor(cx, facts)?, a.who, a.history, cx.at)?;
+    let changed = roster.add_by(&actor(cx, facts)?, vault_standing(cx, facts), a.who, a.history, cx.at)?;
     Ok(write_thread(Some(&row), &changed.roster))
 }
 
 fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
-    let changed = roster.remove(&actor(cx, facts)?, a.who, cx.at)?;
+    let changed = roster.remove_by(&actor(cx, facts)?, vault_standing(cx, facts), a.who, cx.at)?;
     Ok(write_thread(Some(&row), &changed.roster))
 }
 
@@ -429,10 +445,13 @@ mod tests {
         let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
         let roster: Roster = output(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
         assert!(roster.member(&bob.id).is_some());
-        let not_starter = ThreadAdd { thread, who: cat.id, history: History::Full };
-        assert_eq!(b.call(&ADD_TO_THREAD, bob, thread_place, &not_starter).unwrap_err().word, core_scope::words::NOT_THE_STARTER);
+        // Anyone in the thread adds people, the starter or not; someone outside it with no standing in the vault does not.
+        let by_an_outsider = ThreadAdd { thread, who: cat.id, history: History::FromNow };
+        assert_eq!(b.call(&ADD_TO_THREAD, cat, thread_place, &by_an_outsider).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
+        let by_a_member = ThreadAdd { thread, who: cat.id, history: History::Full };
+        let roster: Roster = output(&b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member).unwrap());
+        assert!(roster.member(&cat.id).is_some(), "bob is in the thread and is not its starter");
         b.call(&LEAVE_THREAD, bob, thread_place, &thread).unwrap();
-        b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: cat.id, history: History::Full }).unwrap();
         let roster: Roster = output(&b.call(&REMOVE_FROM_THREAD, ana, thread_place, &ThreadMember { thread, who: cat.id }).unwrap());
         assert_eq!(roster.members.iter().map(|m| m.who).collect::<Vec<_>>(), vec![ana.id]);
         let stored = PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
