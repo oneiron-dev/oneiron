@@ -16,6 +16,8 @@ One line per point: `id | kind | weight | one line`.
 - cw3-8 | TYPE-GAP | light | The index admission is a judgement on values: `index::row_admitted_as_held(scope, of, held)` and `index::entry_admitted_as_held(scope, key, row, held)`; the scan layer fetches the lineage (`admitted_now`). `entry_admitted` stays as it was for its callers.
 - cw3-9 | SILENT | light | The vector score is the leaf's `cosine_similarity`, one rounding: `1 - distance` rounded a small positive cosine to no hit. The leaf's `PreparedCosine::similarity` is not public, so the scan no longer prepares the query once.
 
+- cw3-10 | FAULT | heavy | What the graph costs the upkeep, shown by the test `of_two_removals_built_on_one_moment_the_second_is_refused_as_stale_and_no_list_names_a_removed_row`: a node's list is a row its neighbours' changes rewrite. A fill links one node at tick, one commit at a time, and a new row has no node until its fill, so gate G1's two cases (two records in one batch; two writes one after the other at one place) are untouched and pass. But a removal or a new version of a row that HAS a vector rewrites its neighbours' lists, each expected at the version read; two such changes built on one moment, of rows that are neighbours (in a small space, any two), no longer both apply: the second is refused as stale and must be built again. Before this run they were independent (the fourth pass took the shared count row out for the same reason). The remedy, if that refusal is not wanted: the removing commit deletes only the row's own node, and the neighbours' lists are work owed at tick.
+
 ## Old-fix properties
 
 The ids are those of brief 08's table (the old engine's fixes, as properties). A property with a test is named in that test's

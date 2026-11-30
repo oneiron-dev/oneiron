@@ -94,3 +94,24 @@ fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
     let first: NodeEntry = view.get(&node_key(&unnamed_space(), &encode_row_key(&rows[0]))).expect("the other node").body().expect("a node reads");
     assert_eq!(first.neighbours, [encoded], "and its neighbour links back");
 }
+
+/// What the graph costs two changes built on one moment: of two removals of rows whose nodes are
+/// linked, the first applies and the second is refused as stale, since it would write lists that
+/// still name the first's node; built again it applies, and no list names a removed row.
+#[test]
+fn of_two_removals_built_on_one_moment_the_second_is_refused_as_stale_and_no_list_names_a_removed_row() {
+    let (store, mut w) = Store::open_in_memory();
+    let rows = [key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3")];
+    for (row, text) in rows.iter().zip(["1 0 0", "0 1 0", "0 0 1"]) {
+        index(&store, &mut w, &doc(row, room("a"), 100, 0, text, &[]));
+    }
+    drain_vectors(&store, &mut w, &Written);
+    let moment = store.snapshot();
+    let (first, second) = (remove_entries(&moment, &rows[0]), remove_entries(&moment, &rows[1]));
+    apply(&mut w, first).expect("the first removal applies");
+    assert_eq!(apply(&mut w, second).unwrap_err().word, store_words::STALE);
+    remove(&store, &mut w, &rows[1]);
+    let nodes = store.snapshot().scan(&TABLE_VECTOR_NODE, &[]);
+    assert_eq!(nodes.len(), 1, "one node is left, of the row that stayed");
+    assert!(nodes[0].1.body::<NodeEntry>().expect("a node reads").neighbours.is_empty());
+}
