@@ -369,7 +369,7 @@ core_gate	receive::tests::rank_1_late_arrivals_against_erase_when_b_does_not_kno
 core_gate	receive::tests::rank_1_late_arrivals_against_delete_and_erase_on_two_machines_not_alike	ok	
 core_gate	walk::item_09_export_import::item_9_a_vault_is_taken_in_through_call_on_an_empty_store	ignored	JOIN judge x Replica bring_in: on an empty store call proves nobody (people.key_not_bound); the proof against the archive's own log is built beside call (Gate::bring_in_archive, gate-jb-11)
 core_gate	walk::item_04_machines::a_pairing_answered_outside_the_joining_gate_leaves_its_copy_unable_to_take_the_vault_in	ok	
-core_gate	walk::item_09_export_import::item_9_the_owners_own_export_is_held_back_by_no_policy_row	ignored	DESIGN x JOIN judge/Check-in: a policy row of the Owner's own holds his export for an ask (Check-in's OwnExport skips only the guarded ask; judge.rs hands owner_own: None)
+core_gate	walk::item_09_export_import::item_9_the_owners_own_export_is_held_back_by_no_policy_row	ok	
 core_gate	walk::ga_across_entries::ga_9_an_answer_bound_to_one_send_is_spent_by_no_other_act_and_the_send_is_never_started_again	ok	
 core_gate	walk::item_04_machines::item_4_a_machine_is_paired_on_a_link_that_carries_the_owners_yes	ok	
 core_gate	walk::item_05_memory::item_5_a_read_at_one_place_does_not_show_a_row_of_another_place	ok	
