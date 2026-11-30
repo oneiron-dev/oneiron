@@ -22,6 +22,13 @@ fn pack_md(d: &Declaration, over: &[(&str, String)], extra: &str) -> String {
     text + extra + "---\n\n# The pack\n\nProse a person reads; the reader stops at the front matter.\n"
 }
 
+/// The files of `d`, the first with a field no file has, holding `value`.
+fn with_unknown(d: &Declaration, value: Value) -> String {
+    let mut files = serde_json::to_value(&d.files).expect("JSON");
+    files[0].as_object_mut().expect("a file is a map").insert("run_on_install".into(), value);
+    files.to_string()
+}
+
 #[test]
 fn pk10_a_pack_md_reads_whole_into_the_declaration_its_fields_are_the_declarations_own() {
     let d = mail(Version::new(1, 2, 3));
@@ -30,6 +37,13 @@ fn pk10_a_pack_md_reads_whole_into_the_declaration_its_fields_are_the_declaratio
     assert_eq!(read.declaration.content_hash(), d.content_hash(), "the pin is the one the hand-built declaration has");
     assert_eq!(read.contact.as_deref(), Some("the pack's page"));
     assert_eq!(read.description, "A pack for the reader's tests.");
+    // A field the type has, written out with the value the written form leaves out, reads as left out.
+    let mut verbs = serde_json::to_value(&d.verbs).expect("JSON");
+    let verb = verbs[0].as_object_mut().expect("a verb is a map");
+    verb.insert("reads_recipients".into(), Value::Bool(false));
+    verb.insert("ports".into(), Value::Array(vec![]));
+    verb.insert("on_outcome".into(), Value::Null);
+    assert_eq!(parse(&pack_md(&d, &[("verbs", verbs.to_string())], "")).expect("reads").declaration, d);
     // A long list is read in full: no length cuts it or refuses it.
     let mut long = notes();
     long.words.error_words = (0..3000).map(|i| Name::parse(&format!("notes.error_{i}")).expect("a name")).collect();
@@ -47,6 +61,10 @@ fn pk10_a_pack_md_is_refused_whole_for_a_repeated_key_an_unknown_field_a_member_
         ("a key repeated inside an item", pack_md(&d, &[("grant_asked", r#"{"powers":["mail.message.list"],"powers":[]}"#.into())], "")),
         ("a member written twice into a set", pack_md(&d, &[("grant_asked", r#"{"powers":["mail.message.list","mail.message.list"]}"#.into())], "")),
         ("a field the item's type does not have", pack_md(&d, &[("files", files.to_string())], "")),
+        ("a field the item's type does not have, given as false", pack_md(&d, &[("files", with_unknown(&d, Value::Bool(false)))], "")),
+        ("a field the item's type does not have, given as null", pack_md(&d, &[("files", with_unknown(&d, Value::Null))], "")),
+        ("a field the item's type does not have, given as []", pack_md(&d, &[("files", with_unknown(&d, Value::Array(vec![])))], "")),
+        ("a field the item's type does not have, given as {}", pack_md(&d, &[("files", with_unknown(&d, Value::Object(Default::default())))], "")),
         ("a list written as one name", pack_md(&d, &[("hears", r#""mail.message""#.into())], "")),
         ("a name that is not a name", pack_md(&d, &[("hears", r#"["Mail Message"]"#.into())], "")),
         ("a version that is not major.minor.patch", pack_md(&d, &[("version", "1.0".into())], "")),

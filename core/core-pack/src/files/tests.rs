@@ -26,3 +26,15 @@ fn pk15_an_act_made_from_a_packs_file_commits_only_while_the_pin_it_read_is_in_f
     apply(&mut w, switch_off(&store.snapshot(), &notes_name, place()).expect("switches off"));
     assert!(w.apply(Change::from_batch(made_from_it(b"second"), &stamp())).is_err(), "a file of a pin no longer in force");
 }
+
+/// PK15: the file of one pack is never served from another pack's catalogue row, even one that declares the same path.
+#[test]
+fn pk15_a_file_asked_of_one_pack_is_refused_on_the_catalogue_row_of_another() {
+    let (store, mut w) = store_with_core();
+    let mut other = notes();
+    other.files = vec![FileDecl::of("skills/notes/SKILL.md", b"# Notes\n")];
+    apply(&mut w, install(&store.snapshot(), &other, place()).expect("installs").1);
+    let read = read_row(&store.snapshot(), &Name::new("notes")).expect("reads");
+    let refused = file_in_force(&Name::new("mail"), read.as_ref(), "skills/notes/SKILL.md").expect_err("another pack's row");
+    assert_eq!(refused.word, crate::words::NOT_INSTALLED);
+}

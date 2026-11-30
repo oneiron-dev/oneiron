@@ -69,10 +69,12 @@ pub fn parse(text: &str) -> Result<Manifest, Refusal> {
             _ => return Err(unreadable(format!("PACK.md: the field {key} is not part of a declaration"))),
         }
     }
-    let declaration: Declaration = serde_json::from_value(Value::Object(whole)).map_err(|e| unreadable(format!("PACK.md: {e}")))?;
+    let whole = Value::Object(whole);
+    let declaration: Declaration = serde_json::from_value(whole.clone()).map_err(|e| unreadable(format!("PACK.md: {e}")))?;
     let read = serde_json::to_value(&declaration).map_err(|e| unreadable(e.to_string()))?;
+    let known = |path: &[Seg]| field_read_at(&whole, path);
     for (key, value) in &given {
-        if let Some(path) = lost(value, read.get(key).unwrap_or(&Value::Null), key) {
+        if let Some(path) = lost(value, read.get(key).unwrap_or(&Value::Null), &[Seg::Key(key.clone())], &known) {
             return Err(unreadable(format!("PACK.md: {path} is not read as written (an unknown field, or a member written twice)")));
         }
     }
@@ -137,19 +139,56 @@ fn version(text: &str) -> Result<Version, Refusal> {
     }
 }
 
+/// One step of a path into the given value: a field of a map, or a place in a list.
+#[derive(Clone)]
+enum Seg {
+    Key(String),
+    At(usize),
+}
+
+fn shown(path: &[Seg]) -> String {
+    path.iter().enumerate().map(|(i, seg)| match seg {
+        Seg::Key(k) if i == 0 => k.clone(),
+        Seg::Key(k) => format!(".{k}"),
+        Seg::At(n) => format!("[{n}]"),
+    }).collect()
+}
+
 /// The first place where the value read back lost part of the value given: a list grew shorter (a set took a member
-/// twice), or a field given with something in it is absent (the type has no such field).
-fn lost(given: &Value, read: &Value, path: &str) -> Option<String> {
+/// twice), or a field given is absent and the type has no such field (`known` says whether it has; a field it has
+/// that says nothing is left out of the written form).
+fn lost(given: &Value, read: &Value, path: &[Seg], known: &dyn Fn(&[Seg]) -> bool) -> Option<String> {
+    let deeper = |seg: Seg| [path, &[seg]].concat();
     match (given, read) {
-        (Value::Array(g), Value::Array(r)) if g.len() != r.len() => Some(path.to_string()),
-        (Value::Array(g), Value::Array(r)) => g.iter().zip(r).enumerate().find_map(|(i, (g, r))| lost(g, r, &format!("{path}[{i}]"))),
-        (Value::Object(g), Value::Object(r)) => g.iter().find_map(|(k, gv)| match r.get(k) {
-            Some(rv) => lost(gv, rv, &format!("{path}.{k}")),
-            None if says_nothing(gv) => None,
-            None => Some(format!("{path}.{k}")),
+        (Value::Array(g), Value::Array(r)) if g.len() != r.len() => Some(shown(path)),
+        (Value::Array(g), Value::Array(r)) => g.iter().zip(r).enumerate().find_map(|(i, (g, r))| lost(g, r, &deeper(Seg::At(i)), known)),
+        (Value::Object(g), Value::Object(r)) => g.iter().find_map(|(k, gv)| {
+            let at = deeper(Seg::Key(k.clone()));
+            match r.get(k) {
+                Some(rv) => lost(gv, rv, &at, known),
+                None if says_nothing(gv) && known(&at) => None,
+                None => Some(shown(&at)),
+            }
         }),
         _ => None,
     }
+}
+
+/// Whether the declaration's type reads the field at `path`. Two values no field's type takes both of (a fraction and
+/// a text) are put there in turn: a field the type has refuses one of them; a field it does not have takes both
+/// unread.
+fn field_read_at(whole: &Value, path: &[Seg]) -> bool {
+    [Value::from(0.5), Value::from("\u{0}")].into_iter().any(|probe| {
+        let mut probed = whole.clone();
+        let slot = path.iter().try_fold(&mut probed, |v, seg| match seg {
+            Seg::Key(k) => v.get_mut(k.as_str()),
+            Seg::At(n) => v.get_mut(*n),
+        });
+        if let Some(slot) = slot {
+            *slot = probe;
+        }
+        serde_json::from_value::<Declaration>(probed).is_err()
+    })
 }
 
 /// A value a field left out of the written form stands for.

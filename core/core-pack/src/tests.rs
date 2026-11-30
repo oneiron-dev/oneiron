@@ -1009,7 +1009,7 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
 
 #[test]
 fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refused() {
-    let shape = |path: &str, class: RequestClass| RequestShape { host: "far-side".into(), method: "POST".into(), path: path.into(), class };
+    let shape = |path: &str, class: RequestClass| RequestShape { host: "the-same-host-in-every-shape".into(), method: "POST".into(), path: path.into(), class };
     let with = |shapes: Vec<RequestShape>| {
         let mut d = mail(Version::new(1, 0, 0));
         d.requests.shapes = shapes;
