@@ -380,6 +380,20 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
     let one = first_person(agent, PersonKind::Agent, "the assistant", place());
     assert_eq!(one, first_person(agent, PersonKind::Agent, "the assistant", place()));
     assert_ne!(one, first_person(agent, PersonKind::Human, "the assistant", place()));
+    // Committed on two machines, each under its own stamp: the stored row's kind, place and body
+    // are the same bytes. Only the stamp differs, and the stamp is the machine's.
+    let stored = |name: &str| {
+        use core_rows::store::{RowKey, View};
+        let (store, mut wh) = Store::open_in_memory();
+        let stamp = Stamp { machine: machine(name), ..stamp() };
+        wh.apply(Change::from_batch(first_person(agent, PersonKind::Agent, "the assistant", place()), &stamp)).unwrap();
+        let snapshot = store.snapshot();
+        let row = snapshot.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, agent.0)).expect("the row is stored");
+        (row.kind.clone(), row.place.clone(), row.body.clone(), row.stamp.clone())
+    };
+    let (here, there) = (stored("here"), stored("there"));
+    assert_eq!((&here.0, &here.1, &here.2), (&there.0, &there.1, &there.2));
+    assert_ne!(here.3, there.3);
 }
 
 #[test]

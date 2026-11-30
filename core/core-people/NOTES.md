@@ -1,6 +1,6 @@
 # core-people: notes of the builder
 
-check 0.30 s | tests 1.48 s | 5,506 lines of Rust (3,340 of code, 2,166 of tests)
+check 0.30 s | tests 1.48 s | 5,517 lines of Rust (3,340 of code, 2,177 of tests)
 
 (`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
@@ -44,9 +44,12 @@ Where this section and the one of run 2 below differ on the way back in, this on
   apart from the custody key, with a signed actor (`TRIAL[people-11]`); the predicate "had seen" once on Vault's `Ancestry`
   for three notions; the name and default of the recovery wait kept once (a lower crate cannot read the Gate's tables: the
   Gate should read `acts::RECOVERY_WAIT` and `RECOVERY_WAIT_DEFAULT_MS`).
-- NOT TAKEN, time: `person::erasure_reach` still scans a view (split the read from the pure calculation); the test of the first
-  person's row compares two batches, not stored bytes of two stores; the test named "lands in its own commit" proves the equal
-  stamps a commit needs, the one commit is the Gate's to prove.
+- NOT TAKEN, does not hold as a fault here: `person::erasure_reach` scans a view. It is a body's read, as `put_out`, `accept`
+  and `invitation::waiting` are: a body gets a view and answers with a value (rule 1 of the architecture); a split would add a
+  function and keep the scan.
+- TAKEN in the tests: the first person's row is now compared as stored on two machines (kind, place and body the same bytes;
+  the stamp is the machine's). The test named "lands in its own commit" proves the equal stamps a commit needs; the one commit
+  itself is the Gate's to prove, and the name is a baseline name.
 
 **The old-fix properties of brief 09** (PE1 to PE15 are the old engine's fixes; PE-1 to PE-13 with a hyphen are this crate's
 invariants):
