@@ -283,6 +283,39 @@ fn a_rewrite_with_the_same_text_keeps_the_vector_and_owes_no_fill() {
     assert_eq!((vector.of.place, vector.of.written, vector.of.level), (room("b"), Moment(130), 2), "it carries the new version's place");
 }
 
+/// The token rule of the old engine's pending-embedding marker (ME29, ST-4): a vector is kept
+/// only in the embedding space it was made in. A fill by an embedder of the same space owes
+/// nothing; after the move of a change of space every row's vector is made again in the new one.
+#[test]
+fn me_29_a_vector_is_kept_only_in_the_embedding_space_it_was_made_in() {
+    struct Doubled;
+    impl Embedder for Doubled {
+        fn embed(&self, text: &str) -> Option<Vec<f32>> {
+            Letters.embed(text).map(|v| v.into_iter().map(|x| x * 2.0 + 1.0).collect())
+        }
+        fn space(&self) -> Id {
+            id("another model")
+        }
+    }
+    let (store, mut w) = Store::open_in_memory();
+    let r = key(&NOTE, "r");
+    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "abc", &[]));
+    drain_vectors(&store, &mut w, &Letters);
+    let entry = |store: &Store| -> VectorEntry { store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap().read().unwrap() };
+    let first = entry(&store);
+    assert_eq!(first.space, unnamed_space());
+    let marker_key = encode_row_key(&r);
+    assert_eq!(vector_fill(&store.snapshot(), &marker_key, &Letters), VectorFill::NothingOwed, "the same space owes nothing");
+    assert!(matches!(vector_fill(&store.snapshot(), &marker_key, &Doubled), VectorFill::Filled(_)), "another space owes the vector again");
+    apply(&mut w, owe_vectors_again(&store.snapshot())).expect("the move of a change of space applies");
+    assert_eq!(store.markers(&WORK_VECTOR).len(), 1, "every row with text is owed again");
+    drain_vectors(&store, &mut w, &Doubled);
+    let second = entry(&store);
+    assert_eq!(second.space, id("another model"));
+    assert_ne!(second.vector, first.vector, "the vector of the old space is replaced");
+    assert!(store.markers(&WORK_VECTOR).is_empty());
+}
+
 #[test]
 fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let (store, mut w) = Store::open_in_memory();

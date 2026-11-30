@@ -173,7 +173,7 @@ impl<'v> Upkeep<'v> {
             list.text = true;
             match kept {
                 Some(old) => {
-                    let entry = VectorEntry { of: of.clone(), vector: old.vector, text: fingerprint };
+                    let entry = VectorEntry { of: of.clone(), vector: old.vector, text: fingerprint, space: old.space };
                     self.put(vector_key(&encoded), &super::TABLE_VECTOR, &of, &entry);
                     self.vectors.insert(encoded.clone(), Some(entry));
                 }

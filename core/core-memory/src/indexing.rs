@@ -39,7 +39,7 @@ pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
 /// word document, the vector when it has a text entry, the graph when it has edges. `None` when
 /// nothing of it is indexed.
 fn indexed_before(view: &dyn View, key: &RowKey) -> Option<Indexed> {
-    let list: RowEntries = view.get(&RowKey::new(TABLE_ROW, encode_row_key(key)))?.read()?;
+    let list: RowEntries = view.get(&RowKey::new(TABLE_ROW, encode_row_key(key)))?.body()?;
     Some(Indexed { words: list.length.is_some(), vector: list.text, graph: !list.edges.is_empty() })
 }
 

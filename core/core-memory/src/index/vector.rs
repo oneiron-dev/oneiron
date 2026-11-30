@@ -44,6 +44,26 @@ pub struct VectorEntry {
     pub vector: Vec<f32>,
     /// The fingerprint of the text it was made from.
     pub text: Id,
+    /// The embedding space it was made in ([`Embedder::space`]).
+    pub space: Id,
+}
+
+/// The purpose of an embedding space's id.
+pub const PURPOSE_SPACE: Purpose = Purpose::new("memory.index.space");
+
+/// The space of an embedder that names none.
+pub fn unnamed_space() -> Id {
+    Id::of(PURPOSE_SPACE, &[])
+}
+
+// PORTED FROM crates/oneiron/src/store/pending_embedding.rs @ fc850abbb26
+/// The explicit move of a change of embedding space: the vector work is owed again for every row
+/// that has a text entry. Each fill then replaces a vector made in another space
+/// ([`vector_fill`]); a vector already in the embedder's space owes nothing and its marker is
+/// cleared. The old engine's marker token held the space's epoch for the same end: a marker or a
+/// vector of an older space is never taken as current.
+pub fn owe_vectors_again(view: &dyn View) -> Batch {
+    view.scan(&TABLE_TEXT, b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.owe(super::WORK_VECTOR, key))
 }
 
 /// The key of a row's text entry.
@@ -79,9 +99,11 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     let key = text_key(&encoded);
     let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
     let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
+    let space = embedder.space();
     if let Some(have) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>())
         && have.text == text.fingerprint
         && have.of == text.of
+        && have.space == space
     {
         return VectorFill::NothingOwed;
     }
@@ -89,7 +111,7 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
         return VectorFill::NoAnswer;
     }
-    let entry = VectorEntry { of: text.of.clone(), vector, text: text.fingerprint };
+    let entry = VectorEntry { of: text.of.clone(), vector, text: text.fingerprint, space };
     let batch = Batch::new()
         .expect(key, Expected::Version(text_row.version()))
         .put(crate::stored::draft(vector_key(&encoded), TABLE_VECTOR, text.of.place, &entry));

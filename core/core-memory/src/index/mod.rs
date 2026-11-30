@@ -43,7 +43,7 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
 pub use upkeep::{RowEntries, Upkeep};
-pub use vector::{PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, text_fingerprint, text_key, vector_fill, vector_key};
+pub use vector::{PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_fill, vector_key};
 pub use words::{
     BM25_B, BM25_K1, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, document_key, partition_key, partition_key_of,
     posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
@@ -94,7 +94,7 @@ pub const INDEX_TABLES: &[Name] =
     &[TABLE_ROW, TABLE_POSTING, TABLE_DOCUMENT, TABLE_COUNT, TABLE_EDGE, TABLE_TEXT, TABLE_VECTOR];
 
 /// The purposes this module declares (the Gate's `open` checks them against every other).
-pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES];
+pub const INDEX_PURPOSES: &[Purpose] = &[PURPOSE_TERM, PURPOSE_TEXT, PURPOSE_SOURCES, PURPOSE_SPACE];
 
 /// The kinds of the index tables, one per table, named as the table.
 ///
@@ -333,6 +333,13 @@ pub(crate) fn level_of_entry(key: &RowKey, row: &core_rows::store::Row) -> Optio
 // CHOICE[C74]: the embedder is a port with a working empty state.
 pub trait Embedder {
     fn embed(&self, text: &str) -> Option<Vec<f32>>;
+    /// The embedding space this embedder's vectors are in: the id of the resolved model and its
+    /// transform, never of an alias. A vector is kept only while the embedder that fills is of the
+    /// space it was made in ([`vector_fill`]); a change of space is the move [`owe_vectors_again`].
+    // TRIAL[join-space]: a default, so that an embedder written before the space had a name still compiles; a host's embedder names its own.
+    fn space(&self) -> Id {
+        vector::unnamed_space()
+    }
 }
 
 /// Fills the vector of one row from its marker (drained at `tick`). `None` when the row is gone
