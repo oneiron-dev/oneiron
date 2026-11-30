@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::fold::{in_force, signer_of};
-use core_people::FirstAdmission;
+use core_people::{FirstAdmission, Rooting};
 
 /// Start B: ann holds no key; our host's key (a fixture key unbound from its person) signed the
 /// first admission. Returns the vault, the machine with the root project, the root, and the keys.
@@ -28,7 +28,7 @@ fn start_b() -> (Vault, Machine, ProjectId, FirstAdmission, KeyHandle) {
 #[test]
 fn rooting_proof_after_a_hand_over_of_the_home_the_first_seal_counts_and_the_new_custody_keys_does_not() {
     let (mut v, mut m, root, first, host) = start_b();
-    let handed = v.handed().admitted_first(Some(first));
+    let handed = v.handed().with_rooting(Rooting::Hosted { host: first.root }, Some(first));
     let body = draft_seal(&m.view(), root, Moment(2), &handed).expect("a seal's draft");
     let by_root = SignedRevision::sign(body.clone(), first.person, &v.keys, &host).expect("our host's key signs");
     m.apply(seal(&m.view(), &by_root, &handed).expect("the rooting's seal counts"));
@@ -37,7 +37,7 @@ fn rooting_proof_after_a_hand_over_of_the_home_the_first_seal_counts_and_the_new
     let new_home = v.handles[&person("eve")].clone();
     let new_home_key = v.keys.public(&new_home).expect("the new home's key");
     v.people.unbind_key(&new_home_key);
-    let after = v.handed().admitted_first(Some(first));
+    let after = v.handed().with_rooting(Rooting::Hosted { host: new_home_key }, Some(first));
     m.apply(refresh(&m.view(), root, &after).expect("folded again after the hand-over"));
     assert!(read_in_force(&m.view(), root).is_some_and(|f| f.seats.board.contains(&first.person)), "the first seal still counts");
 
@@ -54,7 +54,7 @@ fn rooting_proof_after_a_hand_over_of_the_home_the_first_seal_counts_and_the_new
 fn rooting_proof_a_seal_by_the_first_key_for_another_owner_does_not_count() {
     let (v, m, root, first, host) = start_b();
     let bob = person("bob");
-    let mut handed = v.handed().admitted_first(Some(first));
+    let mut handed = v.handed().with_rooting(Rooting::Hosted { host: first.root }, Some(first));
     handed.owners.persons.insert(bob);
     let body = draft_seal(&m.view(), root, Moment(2), &handed).expect("a seal's draft");
     let for_bob = SignedRevision::sign(body, bob, &v.keys, &host).expect("our host's key signs");

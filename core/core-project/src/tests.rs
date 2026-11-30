@@ -21,6 +21,7 @@ use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rooting;
+mod slice_order;
 
 const P: Purpose = Purpose::new("test.project");
 fn id(s: &str) -> Id {
@@ -538,18 +539,21 @@ fn t6_an_unrelated_project_cannot_borrow_a_chain() {
     assert!(parent.meet(&slice("stranger"), &chain).is_empty());
 }
 
-/// The second reader's finding on the chain: its refusals come nearest first, as before the one
-/// walk, with the same words. A link back to the project itself is a cycle even when a parent
-/// listed beside it has no link record.
+/// The chain's refusals keep the base's order and words (the second reader of run 2): the projects
+/// reached are checked by id, and the first that fails refuses, a cycle or a missing link record.
 #[test]
 fn the_chain_refuses_nearest_first_a_cycle_before_a_missing_parent() {
     let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
     let link = |s: &str, parents: &[&str]| (p(s), Link { place: place_of(p(s), world()), parents: parents.iter().map(|q| p(q)).collect() });
+    let first_by_id = |cycle: &str, missing: &str| if p(cycle) < p(missing) { words::CYCLE } else { words::UNKNOWN_PROJECT };
     let self_linked: Links = [link("d", &["missing", "d"])].into_iter().collect();
-    assert_eq!(chain_from_links(p("d"), &self_linked).unwrap_err().word, words::CYCLE);
+    assert_eq!(chain_from_links(p("d"), &self_linked).unwrap_err().word, first_by_id("d", "missing"));
+    // The reader's mixed case: P -> A, A -> [P, missing].
+    let mixed: Links = [link("pp", &["aa"]), link("aa", &["pp", "missing"])].into_iter().collect();
+    assert_eq!(chain_from_links(p("pp"), &mixed).unwrap_err().word, first_by_id("aa", "missing"));
     let missing: Links = [link("d", &["missing"])].into_iter().collect();
-    assert_eq!(chain_from_links(p("d"), &missing).unwrap_err().why, "a parent on the chain has no link record");
-    assert_eq!(chain_from_links(p("nobody"), &missing).unwrap_err().why, "the project has no link record");
+    assert_eq!(chain_from_links(p("d"), &missing).unwrap_err().why, "a project on the chain has no link record");
+    assert_eq!(chain_from_links(p("nobody"), &missing).unwrap_err().why, "a project on the chain has no link record");
 }
 
 mod slice_meet_properties {
@@ -594,14 +598,15 @@ mod slice_meet_properties {
         /// effective axis on every machine.
         #[test]
         fn t6_the_slice_in_force_is_the_same_whatever_order_the_ancestors_are_met_in(
-            own in slice_at(vec![0]),
-            (ancestors, shuffled) in (slice_at(vec![1]), slice_at(vec![2]), slice_at(vec![3])).prop_flat_map(|(x, y, z)| {
+            own in slice_at(vec![0, 1, 2, 3]),
+            (ancestors, shuffled) in (slice_at(vec![0, 1]), slice_at(vec![0, 2]), slice_at(vec![0, 3])).prop_flat_map(|(x, y, z)| {
                 let all = vec![x, y, z];
                 (Just(all.clone()), Just(all).prop_shuffle())
             }),
         ) {
-            let fold = |list: &[Slice]| list.iter().fold(own.clone(), |s, a| s.meet(a, &chain()));
-            prop_assert_eq!(fold(&ancestors), fold(&shuffled));
+            // `read::effective_slice` is this call on the slices in force; its own slice may name an
+            // ancestor, and an ancestor's may name the chain's own project (the second reader's case).
+            prop_assert_eq!(own.meet_in_force(&ancestors, &chain()), own.meet_in_force(&shuffled, &chain()));
         }
     }
 }
@@ -691,9 +696,9 @@ fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_
     let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the first admission handed in, the key speaks for nobody");
     assert_eq!(refused.word, words::KEY_NOT_SIGNERS);
     let for_bob = SignedRevision::sign(body, person("bob"), &v.keys, &host).expect("signed");
-    let handed = v.handed().admitted_first(Some(first));
+    let handed = v.handed().with_rooting(core_people::Rooting::Hosted { host: host_key }, Some(first));
     assert_eq!(seal(&m.view(), &for_bob, &handed).expect_err("bob is no Owner").word, words::KEY_NOT_SIGNERS);
-    let mut for_another_owner = v.handed().admitted_first(Some(first));
+    let mut for_another_owner = v.handed().with_rooting(core_people::Rooting::Hosted { host: host_key }, Some(first));
     for_another_owner.owners.persons.insert(person("bob"));
     assert_eq!(seal(&m.view(), &for_bob, &for_another_owner).expect_err("bob is an Owner the rooting does not name").word, words::KEY_NOT_SIGNERS);
 

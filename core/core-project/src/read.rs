@@ -126,11 +126,9 @@ pub fn through_parent(view: &dyn View, parents: impl IntoIterator<Item = Project
 pub fn effective_slice(view: &dyn View, project: ProjectId) -> Option<Slice> {
     let links = links(view);
     let chain = chain_from_links(project, &links).ok()?;
-    let mut slice = read_in_force(view, project)?.slice;
-    for a in ancestors(&links, project) {
-        slice = slice.meet(&read_in_force(view, a)?.slice, &chain);
-    }
-    Some(slice)
+    let own = read_in_force(view, project)?.slice;
+    let theirs: Vec<Slice> = ancestors(&links, project).into_iter().map(|a| read_in_force(view, a).map(|f| f.slice)).collect::<Option<_>>()?;
+    Some(own.meet_in_force(&theirs, &chain))
 }
 
 /// The root project: the vault itself (PJ-6).

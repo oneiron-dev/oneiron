@@ -25,7 +25,7 @@ use crate::revision::{GoalRecord, Proof, RevisionId, RevisionKind, Revision, Sig
 use crate::{ProjectId, Seats, words};
 use core_base::fingerprint::Id;
 use core_grant::GrantPart;
-use core_people::{FirstAdmission, PeoplePart, PersonId};
+use core_people::{At, FirstAdmission, PeoplePart, PersonId, Rooting, SignerSeen, whom_signer_proves};
 use core_secret::PublicKey;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
@@ -60,10 +60,13 @@ impl<'a> Handed<'a> {
         Handed::new(people, core_grant::owners(grant, people), rooted)
     }
 
-    /// The values with People's first admission handed in ([`core_people::PeoplePart::first_admission`]):
-    /// the act by which the rooting admitted the first person and the key that signed it. Whether
-    /// the vault is rooted stays as handed. The Gate's one call: `.admitted_first(people.first_admission())`.
-    pub fn admitted_first(mut self, first: Option<FirstAdmission>) -> Handed<'a> {
+    /// The values with the vault's rooting and People's first admission handed in: the rooting
+    /// as it stands now, for People's answer of whom a key proves ([`signer_of`]), and the first
+    /// admission ([`core_people::PeoplePart::first_admission`]), the act by which the rooting
+    /// admitted the first person and the key that signed it, for the root seal. Whether the vault
+    /// is rooted stays as handed. The Gate's one call: `.with_rooting(rooting, people.first_admission())`.
+    pub fn with_rooting(mut self, rooting: Rooting, first: Option<FirstAdmission>) -> Handed<'a> {
+        self.owners.rooting = rooting;
         self.owners.first = first;
         self
     }
@@ -73,13 +76,21 @@ impl<'a> Handed<'a> {
 /// needs no Grant: the id, the first Owner, the root project, the first way back in"; its signer,
 /// the vault's root AT the rooting, seals the root project for that first Owner. In start B that
 /// key is our host's, which vouches for a first Owner who holds no key yet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owners {
     /// The Owners, by Grant's answer.
     pub persons: BTreeSet<PersonId>,
     /// People's first admission: the person the rooting admitted and the key that signed it. It
     /// never changes, also not at a hand-over of the home. `None` before the rooting.
     pub first: Option<FirstAdmission>,
+    /// The vault's rooting as it stands now, handed to People's [`whom_signer_proves`].
+    pub rooting: Rooting,
+}
+
+impl Default for Owners {
+    fn default() -> Owners {
+        Owners { persons: BTreeSet::new(), first: None, rooting: Rooting::None }
+    }
 }
 
 impl Owners {
@@ -90,7 +101,7 @@ impl Owners {
 
 impl FromIterator<PersonId> for Owners {
     fn from_iter<I: IntoIterator<Item = PersonId>>(persons: I) -> Owners {
-        Owners { persons: persons.into_iter().collect(), first: None }
+        Owners { persons: persons.into_iter().collect(), first: None, rooting: Rooting::None }
     }
 }
 
@@ -106,7 +117,10 @@ pub enum Rank {
 pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId, Refusal> {
     match &revision.proof {
         Proof::Signed { key, .. } => {
-            if handed.people.person_of_key(key) == Some(revision.signer) || root_seals_for_owner(revision, key, &handed.owners) {
+            // Card T23: whom the key proves is People's one answer; Project keeps no rule of its own.
+            let seen = SignerSeen { key: *key, kit_second: false, at: At::Now };
+            let proves = whom_signer_proves(handed.people, &handed.owners.rooting, &seen).map(|p| p.person);
+            if proves == Some(revision.signer) || root_seals_for_owner(revision, key, &handed.owners) {
                 Ok(revision.signer)
             } else {
                 Err(Refusal::new(words::KEY_NOT_SIGNERS, "the key does not speak for the person the revision names"))
