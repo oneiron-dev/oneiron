@@ -162,12 +162,12 @@ pub struct MoneyOut {
     pub payer: PayerLine,
 }
 
-// CHOICE[T12]: a verb says that its effect leaves the Store, through which port, what kind of answer comes back and from where that answer may come; the answer reaches the body by an entry no caller can name.
+// CHOICE[T12]: a verb says that its effect leaves the Store, through which port, what kind of answer comes back and from where that answer may come; the outcome reaches the pack through the entry its verb names in `on_outcome`, which only the core calls.
 /// What a verb says when its effect leaves the Store (step 3, 1.17: three steps over two commits and a tick).
 ///
 /// The request is journalled with the act, sent after the commit under the act's id and the request's number, and
-/// the far side's answer comes back to the pack's body through [`crate::CompiledBody::settle`], which the Gate
-/// alone calls. A settlement is therefore not a verb: no caller's input can state that a send arrived.
+/// the outcome is told to the pack at the entry the verb names in [`VerbDecl::on_outcome`], as an act of the
+/// pack's own ([`crate::OutcomeTold`]). That is the one way a pack hears an outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeavesStore {
     /// The port the effect leaves through, by its declared name. The table of ports owns the name.
@@ -176,7 +176,8 @@ pub struct LeavesStore {
     pub answer: Name,
     /// Where that answer may come from.
     pub answer_from: AnswerOrigin,
-    /// The entry of this pack's body the answer is handed to. It is no verb of the declaration.
+    /// Nothing reads this name to deliver an answer: the entry that hears an outcome is `VerbDecl::on_outcome`.
+    // TRIAL[join-T12-settled-by]: the field leaves the seam with its one reader, the validator of `core-pack` (`validate.rs`, "its answer from outside is settled by"), which this edit does not hold; kept so that the workspace compiles until that check is dropped.
     pub settled_by: Name,
 }
 

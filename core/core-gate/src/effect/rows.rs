@@ -192,6 +192,17 @@ pub struct IntentRow {
     /// "Not available here" was reported once.
     pub not_here_reported: bool,
     pub written: Moment,
+    /// The pack that sent and the entry that hears the outcome (card T12), frozen at the first move
+    /// of `work`, before any send: a pack switched off, or a declaration changed, between the send
+    /// and its outcome changes neither whether the outcome is owed nor to which entry.
+    pub told: Option<ToldTo>,
+}
+
+/// Whom an intent's outcome is owed to: the sending pack and the entry its verb named in `on_outcome`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldTo {
+    pub pack: Name,
+    pub entry: Name,
 }
 
 /// The digest of a request through a port: the exact effect.

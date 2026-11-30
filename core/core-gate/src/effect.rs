@@ -234,6 +234,7 @@ pub(crate) fn journal_with(
             outcome: None,
             not_here_reported: false,
             written: times.recording,
+            told: None,
         };
         batch = batch.expect(key.row_key(), Expected::Absent).put(intent_draft(&row)).owe(WORK_INTENT_OPEN, key.bytes());
     }

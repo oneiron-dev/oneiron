@@ -183,7 +183,7 @@ pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, R
             }
         }
     }
-    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let home = home_work_here(gate, &view);
     let arming = core_schedule::Arming {
         now: pass.times.recording,
         place: crate::open::vault_place(),
@@ -191,6 +191,15 @@ pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, R
         armed_by: None,
     };
     core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)
+}
+
+/// May this machine do work that needs the home machine (RP-9): the one decision for arming a job
+/// wanted once in the vault and for claiming it. Replica's hand-over of the home decides where one
+/// names this machine (not while this machine is frozen in a hand-over it began, nor before it
+/// adopted one that goes to it); with no home picked, as before, the work is this machine's.
+pub(super) fn home_work_here(gate: &Gate, view: &dyn View) -> bool {
+    let machines = &gate.folded.machine;
+    machines.home().is_none() || core_replica::copies::home_work_allowed(view, machines, MachineId(gate.machine))
 }
 
 pub(super) fn this_copy(gate: &Gate) -> ThisCopy {
@@ -287,6 +296,10 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let here = run_here(gate, now);
     let holder = worker(gate);
     let view = gate.store.snapshot();
+    // A home-only job on a machine that Replica's hand-over holds back is a state, not a fault.
+    if job.runs_on == core_decls::schedule::RunsOn::HomeMachine && !home_work_here(gate, &view) {
+        return;
+    }
     if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine) {
         // Waiting for the join and the home machine's own jobs are states, not faults.
         if r.word != core_run::words::WAITS_FOR_JOIN && r.word != core_run::words::HOME_MACHINE_ONLY {

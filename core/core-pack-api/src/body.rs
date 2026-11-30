@@ -156,15 +156,6 @@ pub trait CompiledBody {
     /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
     fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal>;
 
-    /// Hands the body the answer to a request of one of its acts that left the Store, at the entry the verb
-    /// declared (`LeavesStore::settled_by`). Only the Gate calls it, with an [`OutsideAnswer`] it matched to
-    /// the act's own request; [`CompiledBody::call`], the way in for callers, never reaches it. The body answers
-    /// with the batch that settles its own row, and the Gate commits that batch together with the outcome.
-    /// A body that declared no effect outside has nothing to settle and refuses.
-    fn settle(&self, entry: &Name, _cx: &ActContext, _view: &dyn View, _answer: &OutsideAnswer, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SETTLE_ENTRY, format!("this body settles nothing at {entry}")))
-    }
-
     /// The pack's own test run (card T13). A pack's test run is ONE call of this entry by the Gate, at a tick, on
     /// a machine that has the body of the candidate's pin: it is handed nothing of the vault and writes nothing,
     /// and what it answers is the verdict for that one hash (`pack.record_verdict`). A body with no test passes.
@@ -208,33 +199,6 @@ impl TestRun {
     pub fn passed(&self) -> bool {
         self.failed.is_empty()
     }
-}
-
-/// The answer to one request of an act whose effect left the Store, as the Gate hands it to the body.
-/// It is a value: holding one proves nothing. What makes it a settlement is the way it arrives.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutsideAnswer {
-    /// The act whose request this answers: the id the request was sent under.
-    pub act: Id,
-    /// The number of the request within that act ([`CoreCalls::send_outside`]).
-    pub request: u32,
-    /// The port the request left through.
-    pub port: Name,
-    /// The declared kind of the answer (`LeavesStore::answer`).
-    pub kind: Name,
-    /// Where the answer came from, as the Gate proved it against `LeavesStore::answer_from`.
-    pub from: AnswerSource,
-    /// The answer's bytes, in the declared kind's form, with every secret stripped by the broker.
-    pub answer: Vec<u8>,
-}
-
-/// Where an [`OutsideAnswer`] came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnswerSource {
-    /// The far side, through the port the request left by.
-    Port,
-    /// A holder who stated the outcome by hand, under the power the verb declared for that.
-    Holder(Holder),
 }
 
 /// What a hook reads at its point: the verb and its arguments; after the verb also the result.

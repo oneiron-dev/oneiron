@@ -260,3 +260,36 @@ Nothing. The engine's `housekeeping(budget)` is ARCH-0086's shape; the steps are
 Code 1,502 lines (`tick.rs` 261, `due.rs` 396, `markers.rs` 451, `waits.rs` 153, `settle.rs` 155, `upkeep.rs` 86, comments
 included); tests 707 lines (`tick/tests.rs`, 19 tests). Last `nice -n 10 cargo check -p core-gate` after a touch of `tick.rs`:
 2.5 s; last `nice -n 10 cargo test -p core-gate`: 5.6 s, 157 tests of the crate pass (19 of them this module's), 1 ignored.
+
+## The third round: the tick and the effects (Tue 1 Dec 2026)
+
+Three numbers at the end of the run: `cargo check -p core-gate` after a warm one-line edit 0.46 s | `cargo test -p core-gate` 14.26 s | 24,731 lines of Rust in the crate, tests in.
+
+What changed, by card:
+
+- Card T21: the call of a commit of the tick's own work (`tick::core_call`) is the work, its subject and the moment on the commit's stamp. It counts no commits of the Store, and it does not use a marker's token, which the Store makes from its commit number.
+- Card T24: the tick settles a hold with People's `settle_hold` only on the machine the hold names (`people_jobs::way_back_landing`); the end, the enrolment and each removal are acts of their own, signed as one chain by the key of this machine's own profile (`settle::machine_acts`) and folded in one commit.
+- Card T12: the intent freezes the sending pack and the entry that hears its outcome (`effect::rows::ToldTo`); the outcome's commit owes it as work in Run (`core_run::owe_outcome`); the tick tells it behind a try of that work and the fence check (`markers::tell_outcome`), and ends it with a receipt when the pack was removed or a holder lets it go (`markers::end_owed_outcome`). `CompiledBody::settle` left the pack contract.
+- VA4: the tick asks the vault's end row before any step (`core_vault::end::serves`).
+- Run: a wait is woken by the commit number of its own row (`core_run::waking_by_commit`); a hold that is settled or given back takes its tries out of Run's index in the same commit (`core_run::settled_in`).
+- Grant: the recheck of open work reads why a Grant ended (`GrantPart::end_of`): taken back, given up or reached by another end closes the work; run out by time does not.
+- Replica: arming and claiming a home-only job ask one decision, `due::home_work_here` (RP-9).
+
+Points, one line each (`id | kind | weight | one line`):
+
+join-T12-one-commit | CONTRACT-GAP | heavy | The card joins the entry's batch and the end of the owed try in one commit; `call::run_clearing` takes marks to clear and no batch, so the tick lands Run's `outcome_delivered` in the commit after the entry's. A stop between the two leaves the outcome owed and the entry answers the next try by its kept call.
+join-T12-freeze-at-bind | CONTRACT-GAP | medium | Who hears an outcome is frozen at the first move of `effect::work`, before any send, not at the bind: `journal` is handed no table of verbs.
+join-T12-let-go | CONTRACT-GAP | medium | The end "a holder let it go" is a move with no verb: `tick::end_owed_outcome` with `OUTCOME_LET_GO`.
+join-T12-pack-grant | CROSS-NOTION | medium | Run's record of the owed work names no Grant; the entry's own call judges the pack's Grant. A take-back therefore refuses the telling and does not end the owed work.
+join-T12-refused | SILENT | heavy | An entry that refuses ends its try failed, and Run gives the core no next try of it: the outcome stays owed until a person asks again, the pack is removed or a holder lets it go. No verb asks again yet.
+join-T12-held | SILENT | medium | An entry held for an ask leaves its try running; after its lease Run takes the work again and the entry is called again while the first act waits.
+join-T24-cancel-early | ORDER | medium | The tick settles a hold at the due row of its end, where a held request to cancel gives the end "cancelled". Nothing settles it at the moment a request is folded on the settling machine, and a wait of nothing is not settled in the commit that opens the hold.
+va4-kept-time | ORDER | light | The check of the end row stops every step in a deleted vault. The job that ends a deleted vault's kept time does not exist yet; when it does, the check lets that one job through.
+t21-same-moment | TYPE-GAP | light | Two commits of one work about one subject at one moment share a call; their receipts differ by their number among the receipts of that call.
+form-intent | TYPE-GAP | medium | The intent's row is positional: its new last field makes an intent written before it unreadable. A positional form has no optional tail.
+grant-ran-out | SILENT | light | The side "a Grant that ran out by time closes no open work" has no test; the take-back side is held by the joined tests.
+home-work-frozen | SILENT | light | The frozen case of a hand-over of the home has no test at the tick; with no hand-over row the decision reads as before.
+
+Where a meter would hang (not built): `markers::tell_outcome` (outcomes owed read per tick; commits per delivery, two before the entry and one after; deliveries refused at the fence check; outcomes that wait after a refused telling); `tick::run_steps` (one read of the end row per tick); `due::home_work_here` (hand-over rows read per arming and per firing of a home-only job); `effect::step::record` (owed work made per outcome; index entries taken out per settlement).
+
+Direct decodes of a stored row in these files, unchanged by this run: 5 places (`tick/deposits.rs` 1, `tick/due.rs` 1, `tick/markers.rs` 1, `effect/rows.rs` 2).

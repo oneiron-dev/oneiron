@@ -34,9 +34,11 @@ pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
         if !pass.take() {
             return;
         }
+        // The settlement takes the hold's tries out of Run's index in its own commit (`settled_in`).
         let batch = {
+            let view = gate.store.snapshot();
             let here = core_line::ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine };
-            core_line::settle_late(&gate.store.snapshot(), &here, &hold, None)
+            core_line::settle_late(&view, &here, &hold, None).map(|batch| core_run::settled_in(&view, hold, batch))
         };
         let batch = match batch {
             Ok(batch) => batch,
@@ -92,18 +94,66 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// A signed act of the core's own upkeep (a Grant's lapse entry, a way back's landing), signed by
-/// this machine's key after every head of the log, to be folded in its commit.
+/// A signed act of the core's own upkeep (a Grant's lapse entry), signed by the key this machine
+/// acts with after every head of the log, to be folded in its commit.
 pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
-    let no_key = || Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore");
-    let key: KeyHandle = gate.signing_key.ok_or_else(no_key)?;
+    let key = gate.signing_key.ok_or_else(no_key)?;
+    signed_by(gate, key, kind, payload, at)
+}
+
+/// Signed acts that count only from this machine itself (card T24: the one end of a way back in,
+/// its enrolment and its removals are the settling machine's), each signed by the key of this
+/// machine's own profile, as ONE chain for one commit: the first after every head of the log, each
+/// next one after the one before it. The key this machine acts with may be the root's (the machine
+/// that rooted the vault holds both): that key names no machine, and the fold counts no end of a
+/// hold from it.
+pub(super) fn machine_acts(gate: &Gate, drafts: Vec<(core_base::register::Name, Vec<u8>)>, at: Moment) -> Result<Vec<SignedAct>, Refusal> {
+    let me = MachineId(gate.machine);
+    let of_profile = gate.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
+    // A vault with no root has one machine and no profile: its acting key is the machine's when it names it.
+    let acting = gate.signing_key.filter(|k| gate.keystore.public(k).is_some_and(|p| MachineId::of_key(&p) == me));
+    let key = of_profile.or(acting).filter(|k| gate.keystore.holds(k)).ok_or_else(no_key)?;
+    let mut after = None;
+    let mut acts = Vec::with_capacity(drafts.len());
+    for (kind, payload) in drafts {
+        let act = signed_after(gate, key, kind, payload, at, after.take())?;
+        after = Some((act.body.seq, act.id()));
+        acts.push(act);
+    }
+    Ok(acts)
+}
+
+fn no_key() -> Refusal {
+    Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore")
+}
+
+/// One act signed by `key` after every head of the log, with the signer's next number.
+pub(super) fn signed_by(gate: &Gate, key: KeyHandle, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+    signed_after(gate, key, kind, payload, at, None)
+}
+
+/// One act signed by `key`: after `after` (the number and the id of the signer's act before it in
+/// the same commit), or after every head of the log with the signer's next number.
+fn signed_after(
+    gate: &Gate,
+    key: KeyHandle,
+    kind: core_base::register::Name,
+    payload: Vec<u8>,
+    at: Moment,
+    after: Option<(u64, core_vault::ActId)>,
+) -> Result<SignedAct, Refusal> {
     let view = gate.store.snapshot();
     let identity = core_vault::log::identity(&view)
         .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this store holds no vault to sign an act in"))?;
     let signer = gate.keystore.public(&key).ok_or_else(no_key)?;
-    let seq = core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1);
-    let mut parents = core_vault::log::heads(&view);
-    parents.sort();
+    let (seq, parents) = match after {
+        Some((seq, act)) => (seq + 1, vec![act]),
+        None => {
+            let mut heads = core_vault::log::heads(&view);
+            heads.sort();
+            (core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1), heads)
+        }
+    };
     let body = ActBody { vault: Some(identity.vault), kind, payload, signer, seq, parents, at };
     SignedAct::sign(body, &gate.keystore, &key).ok_or_else(no_key)
 }
