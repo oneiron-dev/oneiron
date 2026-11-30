@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/setting/mod.rs @ fc850abbb26
 //! The rules of a setting key's declaration, and the table of keys in force. The declaration itself is data and
 //! lives in `core_decls::setting` (the pack contract's handle D3; DESIGN.md 4.2 item 3; step 2, 5.2 and seam 9).
 //! The Gate builds the table of keys from the build's declarations when the vault opens and hands it down

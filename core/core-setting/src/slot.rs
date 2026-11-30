@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron/src/setting/signed_act.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/authority/policy_setting_choice.rs @ fc850abbb26
 //! A Setting that travels is a signed act, and the slot it writes to has a standing that every
 //! machine must read the same way (step 3, 1.7; ARCH-0086 1.6, "The read of one slot").
 //!

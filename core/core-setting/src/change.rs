@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron/src/setting/set.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/setting/change.rs @ fc850abbb26
 //! Who may move a value which way is judged at the Gate (DESIGN.md 3.8; ARCH-0086 1.5, "Who may
 //! make which move"). The classification is Setting's: which way a change moves a row, by the
 //! key's rule, and whether the row is the actor's own, its child's or its own layer, from values

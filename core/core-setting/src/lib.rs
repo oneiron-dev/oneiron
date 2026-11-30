@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/settings/device_local.rs @ fc850abbb26
 //! Notion 9: **Setting** (DESIGN.md 3.8; step 2, 5.1 row 9 and seam 9; step 3, 1.7).
 //!
 //! The one decision it hides: how a choice is stored, layered and read: one function that gives

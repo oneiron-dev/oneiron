@@ -1,3 +1,7 @@
+// PORTED FROM crates/oneiron-setting-contract/src/decide.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-setting-contract/src/value.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-setting-contract/src/lib.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/setting/read.rs @ fc850abbb26
 //! The ONE function that gives the value in force (DESIGN.md 3.8; ARCH-0086 1.2 "Reading: one
 //! walk" and 1.5 "The read"): from the rows at each place along a chain of parents handed in, and
 //! the key's own compare rule.

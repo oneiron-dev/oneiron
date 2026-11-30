@@ -74,11 +74,15 @@ pub fn may_change(key: &Name, mark: SetBy, caller: &Caller) -> Result<MayChange,
     match mark {
         SetBy::Normal => Ok(MayChange::Ordinary),
         SetBy::Risky if caller.is_owner => Ok(MayChange::Owner),
+        // The Grant named is the first by id among those that name the key, whatever order the Gate lists them in; a
+        // Grant that names no key names none (old FIX 8268: never a union, never a Grant over everything).
         SetBy::Risky => caller
             .owner_grants
             .iter()
-            .find(|g| g.keys.contains(key))
-            .map(|g| MayChange::UnderOwnerGrant(g.grant))
+            .filter(|g| g.keys.contains(key))
+            .map(|g| g.grant)
+            .min()
+            .map(MayChange::UnderOwnerGrant)
             .ok_or_else(|| {
                 Refusal::new(
                     words::RISKY_NEEDS_OWNER,

@@ -818,6 +818,12 @@ fn a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_t
         assert_eq!(refused.word, words::RISKY_NEEDS_OWNER);
         assert!(refused.why.contains(GUARD.as_str()), "the refusal names the Setting that would let it through");
     }
+    // Two Grants that name it: the first by id, in either order they are handed in (old FIX 8268).
+    let (g1, g2) = (OwnerGrant { grant: id("g1"), keys: vec![GUARD] }, OwnerGrant { grant: id("g2"), keys: vec![CAP, GUARD] });
+    let first = id("g1").min(id("g2"));
+    for both in [[g1.clone(), g2.clone()], [g2, g1]] {
+        assert_eq!(may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: &both }), Ok(MayChange::UnderOwnerGrant(first)));
+    }
     // A normal key: the ordinary check of the Gate decides.
     let normal = mark_in_force(&store.snapshot(), &keys, &CAP).unwrap();
     assert_eq!(may_change(&CAP, normal, &Caller { is_owner: false, owner_grants: &[] }), Ok(MayChange::Ordinary));
@@ -968,6 +974,32 @@ mod order_properties {
             let mut repeated: Vec<Value> = members.iter().map(|m| text(m)).collect();
             repeated.push(repeated[0].clone());
             prop_assert!(!value_fits(&decl, &Value::List(repeated)));
+        }
+
+        /// The stored key (old FIX SETTING-SCOPE-RESERVED-ID-NOT-ROUND-TRIPPED): every slot's row key reads back as the
+        /// same slot, so no row is stored that no reader decodes.
+        #[test]
+        fn a_slots_row_key_reads_back_as_the_same_slot(name in "[a-z]{1,8}(\\.[a-z_]{1,8}){0,2}", tag in 0u8..5, seed in any::<[u8; 8]>()) {
+            let key = Name::parse(&name).unwrap();
+            let i = Id::of(P, &[&seed]);
+            let place = [SettingPlace::Vault, SettingPlace::Project(i), SettingPlace::Person(i), SettingPlace::Machine(i), SettingPlace::Item(i)][tag as usize];
+            prop_assert_eq!(slot_of_row_key(&value_row_key(&key, &place)), Some(SlotId { key, place }));
+        }
+
+        /// SG3 and SG13 on the read: the vault's row replaces the default, looser or not; a row below only tightens; a
+        /// missing row below falls through to the next source and displaces nothing.
+        #[test]
+        fn sg3_sg13_the_vaults_row_replaces_the_default_and_rows_below_only_tighten(
+            vault in prop::option::of(0i64..100), project in prop::option::of(0i64..100), person in prop::option::of(0i64..100),
+        ) {
+            let (store, mut w, keys) = opened();
+            if let Some(v) = vault { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(v)); }
+            if let Some(v) = project { set_now(&store, &mut w, &keys, &CAP, self::project("p"), Value::Int(v)); }
+            if let Some(v) = person { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("someone")), Value::Int(v)); }
+            let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("someone")), ..ReadAt::vault() };
+            let start = vault.unwrap_or(10);
+            let expect = [Some(start), project, person].into_iter().flatten().min().unwrap();
+            prop_assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(expect));
         }
 
         /// SG13 and SG17: whatever the rows, their meet is no wider than any of them, and meeting the same row

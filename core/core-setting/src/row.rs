@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron-setting-contract/src/scope.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/setting/mod.rs @ fc850abbb26
 //! The rows of Setting: a value of a key at a place, the default the vault accepted for each key,
 //! and the list of keys whose default it accepted. Every move here answers with a `Batch`; the
 //! Gate applies it (step 2, 4.1 rule 1).
