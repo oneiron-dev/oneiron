@@ -66,6 +66,17 @@ pub fn owe_vectors_again(view: &dyn View) -> Batch {
     view.scan(&TABLE_TEXT, b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.owe(super::WORK_VECTOR, key))
 }
 
+/// How many rows with a text entry have no vector of `space` yet: what is left of the backfill
+/// after a change of embedding space ([`owe_vectors_again`]). The host serves a new space, by
+/// naming it in its queries, only when this is 0: until then a search in the new space would miss
+/// the rows not yet filled, and a search in the old space still finds the vectors not yet replaced.
+pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
+    view.scan(&TABLE_TEXT, b"")
+        .into_iter()
+        .filter(|(key, _)| view.get(&vector_key(key)).and_then(|row| row.body::<VectorEntry>()).is_none_or(|have| have.space != space))
+        .count()
+}
+
 /// The key of a row's text entry.
 pub fn text_key(row: &[u8]) -> RowKey {
     RowKey::new(TABLE_TEXT, row)

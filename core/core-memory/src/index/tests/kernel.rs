@@ -93,8 +93,12 @@ fn me_29_a_query_is_scored_only_against_vectors_of_its_own_embedding_space() {
     assert_eq!(found(&store, None), 1, "a query that names no space is of the space of an embedder that names none");
     assert_eq!(found(&store, Some(unnamed_space())), 1);
     assert_eq!(found(&store, Some(id("another model"))), 0, "the same numbers in another space find nothing");
+    assert_eq!((vectors_owed_in(&store.snapshot(), unnamed_space()), vectors_owed_in(&store.snapshot(), id("another model"))), (0, 1));
     apply(&mut w, owe_vectors_again(&store.snapshot())).expect("the move of a change of space applies");
+    assert_eq!(found(&store, None), 1, "until the backfill is whole the old space still answers");
+    assert_eq!(vectors_owed_in(&store.snapshot(), id("another model")), 1, "and the new space says what it is still owed");
     drain_vectors(&store, &mut w, &Other);
+    assert_eq!(vectors_owed_in(&store.snapshot(), id("another model")), 0, "the backfill is whole: the host may serve the new space");
     assert_eq!(found(&store, Some(id("another model"))), 1, "after the move the row is found in the new space");
     assert_eq!(found(&store, None), 0, "and no longer in the old one");
 }
