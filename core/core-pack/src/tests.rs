@@ -34,7 +34,7 @@ fn core() -> Declaration {
 }
 
 /// A pack that carries compiled code and declares one of everything.
-fn mail(version: Version) -> Declaration {
+pub(crate) fn mail(version: Version) -> Declaration {
     let mut d = Declaration::new(n("mail"), version);
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(n("mail.message"), n("mail.message"), Shape::Table)];
@@ -79,14 +79,14 @@ fn mail(version: Version) -> Declaration {
 }
 
 /// A pack of words and data only.
-fn notes() -> Declaration {
+pub(crate) fn notes() -> Declaration {
     let mut d = Declaration::new(n("notes"), Version::new(1, 0, 0));
     d.kinds = vec![KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table)];
     d.words.error_words = vec![n("notes.too_long")];
     d
 }
 
-fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
+pub(crate) fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
     match r {
         Err(e) => {
             assert_eq!(e.word, word, "refused with {e}");

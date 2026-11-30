@@ -31,6 +31,7 @@ pub mod build;
 pub mod catalogue;
 pub mod changes;
 pub mod files;
+pub mod manifest;
 pub mod organ;
 pub mod outside;
 pub mod validate;
@@ -59,9 +60,10 @@ pub use declaration::{
 };
 pub use changes::{ChangeLine, Comparison, compare, pack_list};
 pub use files::{PackFile, file_in_force, serve};
+pub use manifest::Manifest;
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
 pub use outside::IntentOutcome;
-pub use validate::{is_reserved, own_prefixes, validate};
+pub use validate::{check_format, is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
 use core_rows::store::{KindDecl, OverLive, Shape};
