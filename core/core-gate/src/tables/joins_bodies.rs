@@ -11,7 +11,7 @@ use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use crate::core_body::part_a::scope::{
     ADD_TO_ROOM, ADD_TO_THREAD, MAKE_ROOM, Nothing as ScopeNothing, REMOVE_FROM_THREAD, RoomAdd, START_THREAD, ThreadAdd, ThreadMember, ThreadSeen,
 };
-use crate::core_body::part_a::setting::{CLEAR, Change, ItemKey, MOVE_MARK, MarkMove, READ, READ_ITEM, SET, Slot, SlotValue, ValueInForce};
+use crate::core_body::part_a::setting::{CLEAR, Change, ItemKey, LIST_ITEM, MOVE_MARK, MarkMove, READ, READ_ITEM, SET, Slot, SlotValue, ValueInForce};
 use crate::core_body::part_b::{grant as grant_verbs, people as people_verbs};
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, CommitPlan, Origin, Ports, Receipt, ReceiptEnd, Times};
@@ -58,7 +58,7 @@ struct Bench {
     _folder: tempfile::TempDir,
 }
 
-fn open_with(compiled: Vec<Declaration>, bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>) -> Bench {
+fn open_started(compiled: Vec<Declaration>, bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>, start: Start) -> (Gate, tempfile::TempDir) {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let args = OpenArgs {
         store: StoreAt::Folder(folder.path().join("vault")),
@@ -66,11 +66,15 @@ fn open_with(compiled: Vec<Declaration>, bodies: Vec<Arc<dyn CompiledBody + Send
         compiled,
         bodies,
         ports: Ports::default(),
-        start: Start::OwnersKey,
+        start,
         first_person: "Owner".to_string(),
         times: at(1_000),
     };
-    let gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
+    (Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}")), folder)
+}
+
+fn open_with(compiled: Vec<Declaration>, bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>) -> Bench {
+    let (gate, folder) = open_started(compiled, bodies, Start::OwnersKey);
     let owner = gate.signing_key.expect("start A signs with the Owner's key");
     Bench { gate, owner, _folder: folder }
 }
@@ -237,6 +241,34 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_n
     assert_eq!(now.value, window.value);
 }
 
+/// THE ROOTING KEEPS THE MARKS. With no root a mark the Owner moved is a row of the one machine. The rooting signs it as
+/// the Owner's move, before the batch of values, so Setting's fold holds it: the key is risky after the rooting as before,
+/// and the value set under that mark is in force.
+#[test]
+fn the_rooting_signs_the_marks_the_vault_holds_as_the_owners_moves() {
+    let (mut gate, folder) = open_started(Vec::new(), Vec::new(), Start::NoRootYet);
+    let wait = crate::tables::keys::RECOVERY_WAIT_MS;
+    let longest = SlotValue { key: wait.clone(), place: SettingPlace::Vault, value: Value::Int(crate::tables::RECOVERY_WAIT_LONGEST_MS) };
+    fn one_machine<T: Serialize>(gate: &mut Gate, name: &str, verb: Name, args: &T, ms: u64) -> CallAnswer {
+        let input = ActInput { args: postcard::to_allocvec(args).expect("a test value encodes"), ..ActInput::default() }.encode();
+        gate.call(CallReq { call: CallId::of(&[name.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: vault() }, at(ms))
+    }
+    done(one_machine(&mut gate, "mark the wait risky", MOVE_MARK, &MarkMove { key: wait.clone(), to: SetBy::Risky }, 1_100));
+    let change: Change = done_as(one_machine(&mut gate, "set the wait", SET, &longest, 1_200));
+    assert!(!change.signed && !gate.folded.rooted, "with no root the move and the change are rows");
+
+    gate.root(Start::OwnersKey, at(2_000)).expect("the rooting lands");
+    assert_eq!(gate.folded.setting.mark(&wait), Some(SetBy::Risky), "the fold holds the mark as the Owner's signed move");
+    let owner = gate.signing_key.expect("the rooting leaves the Owner's key");
+    let mut b = Bench { gate, owner, _folder: folder };
+    let now: ValueInForce = done_as(b.call(owner, "the wait is read", READ, &wait, vault(), 2_100));
+    assert_eq!(now.value, longest.value, "the value set under the mark is in force after the rooting");
+    let (member, member_key) = b.person("Member", 2_200);
+    b.give("the ordinary powers", Holder::person(member), Some(roles::MEMBER), &[SET], 2_300);
+    let default = SlotValue { value: Value::Int(crate::tables::RECOVERY_WAIT_DEFAULT_MS), ..longest };
+    assert_eq!(word(b.call_signing(member_key, "member sets the wait", SET, &default, vault(), 2_400)), core_setting::words::RISKY_NEEDS_OWNER);
+}
+
 /// ONE ITEM OF A FAMILY OF KEYS (cards T28, T30): a line's cap is a value at the line's item. It is set only for a line
 /// that exists, and read for the item; the vault's own value is untouched.
 #[test]
@@ -252,6 +284,8 @@ fn a_value_at_an_item_is_set_for_an_item_that_exists_and_read_for_that_item() {
     done(b.call(me, "a cap at the line", SET, &cap(line.0), vault(), 2_110));
     let at_the_line: ValueInForce = done_as(b.call(me, "read at the line", READ_ITEM, &ItemKey { key: key.clone(), item: line.0 }, vault(), 2_120));
     assert_eq!((at_the_line.value, at_the_line.source), (Value::Int(700), core_setting::Source::Row(SettingPlace::Item(line.0))));
+    let listed: Vec<ValueInForce> = done_as(b.call(me, "list at the line", LIST_ITEM, &line.0, vault(), 2_125));
+    assert!(listed.iter().any(|v| v.key == key && v.value == Value::Int(700)), "the list for the item holds the item's value");
     let at_the_vault: ValueInForce = done_as(b.call(me, "read at the vault", READ, &key, vault(), 2_130));
     assert_eq!(at_the_vault.value, Value::Int(core_line::NO_CAP), "no line has a cap until one is switched on at its item");
 }

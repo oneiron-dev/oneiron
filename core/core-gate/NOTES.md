@@ -19,4 +19,4 @@ bgc-g6 | ORDER | light | `tables::jobs` is now `pub use core_gate_read::jobs`: t
 
 bj2-g1 | CONTRACT-GAP | medium | The rooting signs the marks the vault holds as rows as the Owner's moves (`core_setting::rooting_mark_moves`), before the batch of values, so the batch's writes of a risky key are judged against the mark they were made under and the rooting changes no mark (`open/rooting.rs`).
 bj2-g2 | SILENT | medium | The Grant that let a risky change through is named in the list of changes, not on the receipt: a core body's answer has no field for a Grant it relied on, and the call door builds the receipt's `under` from the verb's judgement alone.
-bj2-g3 | ORDER | light | The joins' tests through the Gate are `src/tables/joins_bodies.rs` (six tests, a bench of their own: the walk's bench is private to the walk).
+bj2-g3 | ORDER | light | The joins' tests through the Gate are `src/tables/joins_bodies.rs` (seven tests, a bench of their own: the walk's bench is private to the walk).
