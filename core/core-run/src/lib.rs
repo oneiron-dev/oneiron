@@ -473,6 +473,7 @@ pub enum TryMove {
 ///
 /// For "next try" (and the next try a reclaim or a give-back makes) `from` is the state of try n
 /// and `to` the state of try n+1, which is a row of its own; try n is not written again.
+// OPEN[B18]: the tries gain "interrupted" and "steered" (chapter 8, "What the tables still owe, by your later words": designed, not built). A pause at the boundary of a unit with a grace window waits for those states; here a pause parks the try.
 pub static TRY_LIFE: Life<TryState, TryMove> = Life {
     of: "Run, step 3 1.14, one try",
     rows: &[
