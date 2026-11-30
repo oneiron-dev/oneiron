@@ -1,6 +1,6 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.37 s. Tests (`cargo test -p core-grant`): 0.97 s. Lines of Rust: 6,116 (code 3,717 outside the thirteen test files, tests 2,399). From `tools/crate_seconds.sh core-grant` on a shared host, 4 jobs; the same edit across the workspace 2.51 s. Before the third run: 5,732 lines (code 3,646, tests 2,086); before the second: 4,964 (code 3,251, tests 1,713).
+Check after a warm one-line edit: 0.42 s. Tests (`cargo test -p core-grant`): 1.07 s. Lines of Rust: 6,345 (code 3,858 outside the fourteen test files, tests 2,487). From `tools/crate_seconds.sh core-grant` on a shared host, 4 jobs; the same edit across the workspace 2.78 s. Before the fourth run: 6,116 lines (code 3,717, tests 2,399); before the third: 5,732 (code 3,646, tests 2,086); before the second: 4,964 (code 3,251, tests 1,713).
 
 ## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
 
@@ -39,6 +39,12 @@ Check after a warm one-line edit: 0.37 s. Tests (`cargo test -p core-grant`): 0.
 - cw11-2-13 | CONTRACT-GAP | medium | A narrowing of a Grant taken back at its moment counts in both orders and is recorded on the ended Grant: the two orders fold to one equal part.
 - cw11-2-14 | CONTRACT-GAP | heavy | Not started in this run: outbound grants (the old scope dial has seven dials with tool data-class ceilings and endpoint lists; its one spelling onto a Grant bound needs a reading of its own), the rest of the policy manifest (other notions' defaults, DEC-0005). The band (`gate-g3-10`) waits on the literals of cw11-2-7.
 
+## The core wave, run 4 (brief 11; fixed form `id | kind | weight | one line`)
+
+- cw11-4-1 | CONTRACT-GAP | heavy | Two Owners who remove each other at one moment (the owner's ruling; ruling 8 of the flags): `fold_act_proved_rooted(part, act, proves, handed, root_holder)` takes Vault's holder of the root beside `fold_act_proved`, whose callers build unchanged. When a take-back would leave no Owner, the other ends of its moment (take-backs of an Owner's Grant it had not seen) are weighed: the removal of the root holder's Owner Grant loses; with no root holder, or neither touching it, the act first in the order of the acts' ids wins (`TRIAL[grant-20]`). The loser counts for nothing: refused when met second, its ends taken off every entry when met first (`GrantPart::undo_end`). One part in both orders, with and without a root holder (test `gr18_...`). The verdict of the act met first can be `Ok` and then undone: the Gate's refold in Vault's order gives the fixed verdict.
+- cw11-4-2 | CONTRACT-GAP | medium | A give that an end of its own moment reaches folds `Ok` into an entry that end ends (cause `ReachedByEnd`, ended by that take-back) in both orders, and writes nothing else; the two orders give one equal part (tests in `tests_order.rs`, `gr_3_...`). A widening so reached is still refused (`grant.concurrent_take_back`): the entry it would replace is the ended one.
+- cw11-4-3 | CONTRACT-GAP | medium | Every accepted end is kept on the entry with its cause (`Entry::ends`, in the order of the acts' ids); `ended_by` and `cause` are its first. A second authorised take-back of one Grant that had not seen the first is kept beside it and reaches the acts it had not seen; one that had seen it writes nothing (GR21). `as_known` keeps only the ends the act knew. Take-backs held per holder are kept in the order of the acts' ids.
+
 ## The core wave, run 3 (brief 11; fixed form `id | kind | weight | one line`)
 
 - cw11-3-1 | CONTRACT-GAP | heavy | A narrowing is judged on its target as it stood at the narrowing's own parents (`GrantPart::as_known`): the target itself, the signer's right over it, the Grant's life and every maximum it sets. The merged entry moves only after that. `Entry::lowered_by` keeps what each accepted lowering SET with its act, in the order of the acts' ids, beside `maxima_given` (the maxima before the first lowering); the Grant's maxima are the least of them (`fold::maxima_of`). Narrowings that remove powers are kept in the order of their acts' ids too. Two or three lowerings of one moment (100 to 20, to 10, to 50) all count and fold to one equal part in every order.
@@ -73,10 +79,10 @@ Run 3: every id whose property Grant holds is named in the name or the doc comme
 | GR15 | `gr15_deferred_work_runs_only_under_its_exact_admitted_grant_and_a_child_under_its_parents` |
 | GR16 | `gr16_only_the_waking_holder_rebinds...`, `gr16_work_is_rebound_only_to_a_grant_that_has_not_run_out_by_the_machines_clock` |
 | GR17 | `a_missing_power..._an_owner_holds_every_power`, `gr_5_...` |
-| GR18 | `gr_5_the_last_owner_can_never_be_removed` |
+| GR18 | `gr_5_the_last_owner_can_never_be_removed`, `gr18_two_owners_who_remove_each_other_at_one_moment_leave_one_owner_in_both_orders` |
 | GR19 | `gr_9_a_support_grant_is_an_owners...`, `our_host_stands_for_nobody...` |
 | GR20 | `gr20_a_take_back_needs_the_giver_or_the_power_over_it...`, `t2_an_end_signed_under_a_power_taken_back_at_its_moment_counts_in_both_orders` |
-| GR21 | `gr_6_...` (a second take-back writes nothing); `end_of` keeps the first take-back's act as the receipt |
+| GR21 | `gr_6_...` (a second take-back writes nothing); `end_of` names the first end in the order of the acts' ids; two ends of one moment: `t2_two_take_backs_of_one_grant_at_one_moment_keep_both_ends_and_reach_the_same_acts_in_both_orders` |
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `gr_6_...` |
 | GR23 | `t2_a_grant_given_under_a_give_the_take_back_voids...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders` |
 | GR24 | `the_rewrite_with_deletes...`, `a_delegate_whose_parent_grant_ended...`, `t2_a_lowered_maximum_reaches_only_the_acts_it_had_not_seen_before_and_after_it_is_folded` |
@@ -424,6 +430,8 @@ changes" a C row; `project.start` declares reversible work, while the page calls
   holder takes it back, and a removed pack signs nothing. `grants_of_holder` leaves it out.
 - **grant-19** "The owner holds no key yet" has two carriers: People's `owner_key_required()` (with the switch back) and
   Vault's `RootState::RootedNoOwnerKey` (moved by the Gate at the binding). Grant reads People's.
+- **grant-20** "The take-back first in Vault's order of acts stands" is read as the order of the acts' ids, the order the
+  lowerings of one moment are kept in. If Vault's one order is another, the Gate hands it beside the root holder.
 
 ### The exact calls the Gate must make
 
