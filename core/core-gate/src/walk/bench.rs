@@ -285,9 +285,11 @@ pub(super) fn held(answer: CallAnswer) -> (HeldId, Receipt) {
     }
 }
 
-/// Every receipt the store holds.
+/// Every receipt of the travelling kind the store holds, each joined with its lines (card T21: a receipt is a head and
+/// lines; the stored head names no changed row).
 pub(super) fn receipts(gate: &Gate) -> Vec<Receipt> {
-    gate.store.snapshot().scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
+    let view = gate.store.snapshot();
+    view.scan(&TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read::<Receipt>()).filter_map(|head| crate::commit::read_receipt(&view, &head.id)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
