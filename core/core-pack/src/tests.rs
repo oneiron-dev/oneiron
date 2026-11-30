@@ -15,7 +15,7 @@ const WORLD: Purpose = Purpose::new("test.world");
 pub(crate) fn place() -> Place {
     Place::whole_world(Id::of(WORLD, &[]))
 }
-fn stamp() -> Stamp {
+pub(crate) fn stamp() -> Stamp {
     let x = Id::of(WORLD, &[b"x"]);
     Stamp { who: x, when: Moment(1), basis: x, machine: x }
 }
@@ -946,18 +946,18 @@ fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_
     let mut v1 = notes();
     v1.files = vec![FileDecl::of("skills/notes/SKILL.md", b"# Notes v1\n")];
     apply(&mut w, install(&store.snapshot(), &v1, place()).unwrap().1);
-    let file = file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md").expect("declared at the pin in force");
+    let file = file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md").expect("declared at the pin in force");
     assert_eq!(file.pin, v1.pin(), "the reader learns which version it read (PK12)");
     assert_eq!(serve(&file, Some(b"# Notes v1\n")), Ok(&b"# Notes v1\n"[..]));
     // Bytes of another version, or none here: never served as the file.
     refused_with(serve(&file, Some(b"# Notes v2\n")), words::FILE_BYTES_NOT_PINNED);
     refused_with(serve(&file, None), words::FILE_BYTES_MISSING);
     // A path the declaration does not list, as a repository path would be (PK14), and a pack not installed.
-    refused_with(file_in_force(&store.snapshot(), &n("notes"), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
-    refused_with(file_in_force(&store.snapshot(), &n("mail"), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
+    refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
+    refused_with(file_in_force(&n("mail"), read_row(&store.snapshot(), &n("mail")).unwrap().as_ref(), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
     // A pack switched off serves nothing until it is on again.
     apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
-    refused_with(file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
+    refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
 }
 
 #[test]
