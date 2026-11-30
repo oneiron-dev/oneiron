@@ -77,14 +77,16 @@ impl ContactScope {
 
 /// What a contact may see at `at`: what is public, and what its given scope holds. `given` is the
 /// contact's stored scope, or `None` for an unknown contact (or one whose scope cannot be read).
-/// `public` are the places whose public rows anyone may be shown.
+/// `public` are the places whose public rows anyone may be shown. A contact is someone else: the
+/// value is made by [`crate::reader::reader_scope`] from sights, so whatever band a given scope
+/// claims, a stored one included, it reaches no sealed row.
 // TRIAL[scope-7]: the design gives "what is public" no place; the Gate hands in the places whose band-0 rows anyone may see (the docs' public stamp is on a facet).
 pub fn contact_scope_value(contact: Id, given: Option<&ContactScope>, at: Moment, public: &[Place]) -> ScopeValue {
     let mut sights: Vec<Sight> = public.iter().map(|p| Sight { place: *p, window: Window::ALWAYS, floor: level::PUBLIC }).collect();
     if let Some(g) = given.filter(|g| g.contact == contact) {
         sights.extend(g.sights.iter().copied());
     }
-    ScopeValue { reader: contact, at, sights }
+    crate::reader::reader_scope(contact, at, crate::reader::Proved::Sights(&sights))
 }
 
 #[cfg(test)]
@@ -109,6 +111,17 @@ mod tests {
         let owner = Giver { who: id("owner"), is_owner: true };
         let other = ContactScope::give(id("hana"), vec![Sight { place: world, window: Window::ALWAYS, floor: level::SENSITIVE }], &owner, Moment(1)).unwrap();
         assert_eq!(contact_scope_value(id("stranger"), Some(&other), Moment(10), &[world]), v);
+    }
+
+    /// "A sealed row is sealed from everyone else": a contact's given scope, whatever band it
+    /// claims, is a scope of someone else.
+    #[test]
+    fn a_contact_given_every_band_is_still_shown_no_sealed_row() {
+        let world = Place::whole_world(id("world"));
+        let owner = Giver { who: id("owner"), is_owner: true };
+        let given = ContactScope::give(id("contact"), vec![Sight { place: world, window: Window::ALWAYS, floor: u8::MAX }], &owner, Moment(1)).unwrap();
+        let v = contact_scope_value(id("contact"), Some(&given), Moment(2), &[]);
+        assert!(v.admits(&world, Moment(1), level::RESTRICTED) && !v.admits(&world, Moment(1), level::SEALED));
     }
 
     #[test]

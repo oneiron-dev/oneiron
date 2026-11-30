@@ -118,7 +118,8 @@ fn why_not(value: &ScopeValue, row: &Shown) -> Option<Unseeable> {
 
 /// Judges whether `rows` (the rows to show and every source of their words) may be shown at the
 /// destination whose roster is `destination`, at `at`. The readers are the roster's members whose
-/// membership is open at `at`, and the `contacts` the act's input names. `values` holds the scope
+/// membership is open at `at`, and the `contacts` the act's input names (with them anyone present
+/// who is not on the roster: nobody the answer reaches is left out of the check, SC6). `values` holds the scope
 /// value of each reader; a value for anyone who is not a reader is not read, so it can neither
 /// widen nor narrow the answer. A reader without a value is shown nothing.
 pub fn judge_audience(

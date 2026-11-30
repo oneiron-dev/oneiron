@@ -219,11 +219,14 @@ mod tests {
     proptest! {
         /// SP-1, SC1 and SC6: the scope of a room's audience, and what the audience rule lets be
         /// shown there, are one rule: a member without a value or with a narrower one narrows both,
-        /// and one who left counts in neither.
+        /// one who left counts in neither, and nobody the act names (a contact, someone present who
+        /// is not on the roster) is dropped from the check. What must come out is worked out here
+        /// from that sentence, apart from the selector the two functions share.
         #[test]
         fn sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown(
             caller in vec(sight(), 0..4),
             members in vec((vec(sight(), 0..3), any::<bool>(), any::<bool>()), 0..4),
+            named in vec((vec(sight(), 0..3), any::<bool>()), 0..3),
             row in shown(),
         ) {
             use crate::audience::{audience_scope, judge_audience};
@@ -234,10 +237,16 @@ mod tests {
                 of: id("room"),
                 members: members.iter().enumerate().map(|(n, (_, _, is_in))| crate::Member { who: id(&format!("member{n}")), window: if *is_in { Window::ALWAYS } else { left }, role: None }).collect(),
             };
-            let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights)).collect();
-            let may_be_shown = judge_audience(&[row], &roster, &[], &values, at).is_ok();
-            let scope = audience_scope(&caller, &roster, &[], &values, at);
-            prop_assert_eq!(scope.admits(&row.place, row.written, row.level), caller.admits(&row.place, row.written, row.level) && may_be_shown);
+            let named_ids: Vec<Id> = (0..named.len()).map(|n| id(&format!("named{n}"))).collect();
+            let values: Vec<ScopeValue> = members.iter().enumerate().filter(|(_, (_, has_value, _))| *has_value).map(|(n, (sights, _, _))| value(&format!("member{n}"), sights))
+                .chain(named.iter().enumerate().filter(|(_, (_, has_value))| *has_value).map(|(n, (sights, _))| value(&format!("named{n}"), sights)))
+                .collect();
+            let admits = |v: &ScopeValue| v.admits(&row.place, row.written, row.level);
+            let every_reader_admits = members.iter().enumerate().filter(|(_, (_, _, is_in))| *is_in).all(|(n, (sights, has_value, _))| *has_value && admits(&value(&format!("member{n}"), sights)))
+                && named.iter().enumerate().all(|(n, (sights, has_value))| *has_value && admits(&value(&format!("named{n}"), sights)));
+            prop_assert_eq!(judge_audience(&[row], &roster, &named_ids, &values, at).is_ok(), every_reader_admits);
+            let scope = audience_scope(&caller, &roster, &named_ids, &values, at);
+            prop_assert_eq!(admits(&scope), admits(&caller) && every_reader_admits);
         }
     }
 

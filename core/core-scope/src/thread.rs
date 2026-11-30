@@ -173,10 +173,13 @@ impl PrivateThread {
             return None;
         }
         let moments = || self.log.lines().map(|line| line.at());
+        // The start is the moment of the thread's first line: the starter's own add, which knew no
+        // line. A later line carries its own machine's clock and may read earlier; it moves nothing.
+        let first_lines = self.log.lines().filter(|line| line.knew().is_empty() && line.by() == self.starter);
         Some(ThreadFacts {
             thread: self.thread,
             starter: self.starter,
-            started: moments().min()?,
+            started: first_lines.map(|line| line.at()).min()?,
             changed: moments().max()?,
             members: self.roster().members.len(),
         })
@@ -283,6 +286,9 @@ mod tests {
         assert_eq!(t.state_of(&id("bob")), ThreadState::Out);
         let facts = ThreadFacts { thread: id("thread"), starter: id("ann"), started: Moment(1), changed: Moment(7), members: 4 };
         assert_eq!((t.facts(Admin), t.facts(Owner)), (Some(facts), Some(facts)));
+        // A later line from a machine whose clock reads earlier does not move the day it started.
+        let t = t.add_by(&human("owner"), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
+        assert_eq!(t.facts(Owner).unwrap().started, Moment(1));
     }
 
     #[test]
