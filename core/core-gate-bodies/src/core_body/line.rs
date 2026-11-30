@@ -83,9 +83,11 @@ fn open(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
     Ok(CoreAnswer { output: output(&line), batch, acts: Vec::new() })
 }
 
-fn read_line(_cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// A line beyond the caller's reach is answered exactly as a line that is not there (`WithinReach`).
+fn read_line(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: LineArgs = args(&READ, input)?;
-    let line = core_line::read_line(view, &a.line).ok_or_else(|| Refusal::new(super::words::ROW_MISSING, "no such line here"))?;
+    let reach = crate::core_body::within_reach(cx, view, facts, powers::BILLING);
+    let line = core_line::read_line(&reach, &a.line).ok_or_else(|| Refusal::new(super::words::ROW_MISSING, "no such line here"))?;
     let LineCount { held, spent, .. } = core_line::read_line_count(view, &a.line)?;
     Ok(CoreAnswer { output: output(&LineSeen { line, held, spent }), batch: Batch::new(), acts: Vec::new() })
 }
@@ -137,6 +139,29 @@ mod tests {
         let seen: LineSeen = postcard::from_bytes(&r.output).unwrap();
         assert_eq!((seen.held, seen.spent), (0, 0));
         assert_eq!(seen.line.issuer, MachineId(bed.machine));
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): a line that the caller's reach does not cover is answered
+    /// EXACTLY as a line that is not there, the same word and the same bytes. Within reach it is read: at its own
+    /// place, and from anywhere by the Owner, whose Grant reaches the whole vault.
+    #[test]
+    fn a_line_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
+        let mut bed = bed_with_this_machine();
+        let spec = LineSpec { payer: person("ann").0, unit: Unit::new(UnitClass::Cash, Name::new("line.usd")), place: place(), issuer: Some(MachineId(bed.machine)) };
+        let a = bed.run(&verb("line.open"), person("ann"), "open", &spec).expect("the line opens");
+        let line: LineId = postcard::from_bytes(&a.output).unwrap();
+        bed.apply(a.batch);
+        bed.run(&verb("line.read"), person("ann"), "read", &LineArgs { line }).expect("within reach it is read");
+        bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
+        let from_elsewhere = |who: &str, line: LineId| {
+            let mut cx = bed.cx(person(who), "read from elsewhere");
+            cx.place = core_rows::scope::Place::whole_world(id("another world"));
+            (verb("line.read").run)(&cx, &bed.store.snapshot(), &frame(&LineArgs { line }), &bed.facts()).map(|a| a.output)
+        };
+        assert!(from_elsewhere("ann", line).is_ok(), "the Owner's Grant reaches the line's place");
+        let (out_of_reach, not_there) = (from_elsewhere("bob", line), from_elsewhere("bob", LineId(id("no such line"))));
+        assert_eq!(out_of_reach, not_there);
+        assert_eq!(word(out_of_reach), super::super::words::ROW_MISSING);
     }
 
     #[test]
