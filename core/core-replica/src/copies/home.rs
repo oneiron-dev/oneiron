@@ -8,8 +8,9 @@
 //! What "a full copy" is proved from (card T26, "What full is"): the RECORD OF THE COMPARE. The
 //! frozen home lists the id and version of every row of a kind that travels ([`HomePoint`]); the
 //! copy holds every one of them at that version (it may hold more), and both machines sign the
-//! fingerprint of that list. Rows are compared by id and version, never by stored bytes, so a row
-//! that stays on one machine (a receipt of an arrival, card T21) is no part of it. The record names
+//! fingerprint of that list. Rows are compared by id and by what travels of them, never by stored
+//! bytes nor by the stamp a machine gave them ([`travelling_version`]), and a row that stays on one
+//! machine (a receipt of an arrival, card T21) is no part of it. The record names
 //! the home's point: a copy is full AS OF that point ([`super::Fullness::FullAsOf`]). The level
 //! counts too, read from the crate's one table (`crate::RESIDENCE_LEVELS`): a machine whose own
 //! holding row names a level that may not become the home is refused.
@@ -27,11 +28,11 @@ use super::rows::{
 };
 use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
 use core_base::fingerprint::{Id, Purpose};
-use core_machine::{MachineId, MachinePart};
+use core_machine::{MachineId, MachinePart, Residence};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
-use core_rows::store::{Batch, Expected, KindDecl, RowKey, View};
+use core_rows::store::{Batch, Expected, KindDecl, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -43,6 +44,7 @@ pub const PURPOSE_ADOPTED: Purpose = Purpose::new("replica.home_adopted");
 pub const PURPOSE_HOME_POINT: Purpose = Purpose::new("replica.home_point");
 pub const PURPOSE_COMPARE: Purpose = Purpose::new("replica.compare_with_home");
 pub const PURPOSE_HANDOVER_IMAGE: Purpose = Purpose::new("replica.home_handover_image");
+pub const PURPOSE_WHAT_TRAVELS: Purpose = Purpose::new("replica.what_travels_of_a_row");
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -61,13 +63,32 @@ pub trait OpenSealedHere {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>>;
 }
 
+/// Kinds the compare leaves out by name, though their declaration says they travel.
+// TRIAL[join-t21-arrival-kind]: the Gate writes its receipts of arrivals under `gate.receipt`, a kind declared to travel, and never sends them (card T21 gives them the local kind `gate.receipt_of_arrival`, not built yet). Replica cannot tell an arrival's receipt from another without the Gate's type, so until the Gate's `KindDecl` keeps arrivals on one machine the compare leaves out the whole kind by name; then this list is emptied and the declaration decides.
+pub const LEFT_OUT_OF_THE_COMPARE: [Name; 1] = [Name::new("gate.receipt")];
+
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
-/// not know), and not a record of a hand-over, which each side writes at its own moment.
+/// not know), not one of [`LEFT_OUT_OF_THE_COMPARE`], and not a record of a hand-over, which each
+/// side writes at its own moment.
 fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER && !LEFT_OUT_OF_THE_COMPARE.contains(kind)
 }
 
-/// What the frozen home held of the kinds that travel: the version of each row by its id.
+/// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
+/// place and its body. Never the stamp: a machine that lands an arriving act stamps the row with its
+/// own commit (`Row::version` includes that stamp), so two copies in step would differ by it.
+pub fn travelling_version(row: &Row) -> Id {
+    if row.kind == core_vault::log::KIND_SIGNED_ACT
+        && let Some(act) = core_vault::log::read_act(row)
+    {
+        return act.id().0;
+    }
+    let place = core_rows::form::encode(&row.place).expect("a place has a stored form");
+    Id::of(PURPOSE_WHAT_TRAVELS, &[row.kind.as_str().as_bytes(), &place, &row.body])
+}
+
+/// What the frozen home held of the kinds that travel: what travels of each row
+/// ([`travelling_version`]) by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomePoint {
     pub home: MachineId,
@@ -89,9 +110,10 @@ impl HomePoint {
     }
 }
 
-/// On the home, frozen: the id and version of every row of a kind that travels, at this commit.
+/// On the home, frozen: the id of every row of a kind that travels, with what travels of it, at
+/// this commit.
 pub fn point_at_home(view: &dyn WholeView, kinds: &[KindDecl], home: MachineId, at: Moment) -> HomePoint {
-    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, k, &r.kind)).map(|(k, r)| (k, r.version())).collect();
+    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, k, &r.kind)).map(|(k, r)| (k, travelling_version(&r))).collect();
     HomePoint { home, seq: view.seq(), at, rows }
 }
 
@@ -146,7 +168,7 @@ pub fn compare_with_home(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Result<CompareRecord, Refusal> {
-    level_may_become_home(view, me)?;
+    level_may_become_home(crate::holding::holding_of(view, me).map(|h| h.level))?;
     let here = point_at_home(view, kinds, me, point.at).rows;
     let lacks: Vec<&RowKey> = point.rows.iter().filter(|(k, v)| here.get(*k) != Some(*v)).map(|(k, _)| k).collect();
     if let Some(first) = lacks.first() {
@@ -160,11 +182,17 @@ pub fn compare_with_home(
     Ok(CompareRecord { compared, by_copy, by_home: None })
 }
 
-fn level_may_become_home(view: &dyn View, machine: MachineId) -> Result<(), Refusal> {
-    match crate::holding::holding_of(view, machine) {
-        Some(h) if !crate::residence_level(h.level).may_become_home => Err(refuse(
+/// The level a machine holds at, for the judgement: its own holding row, else the level Machine's
+/// record of it names. A view that does not show the row never lets a machine through unjudged.
+fn level_of(view: &dyn View, machines: &MachinePart, machine: MachineId) -> Option<Residence> {
+    crate::holding::holding_of(view, machine).map(|h| h.level).or_else(|| machines.record(&machine).map(|r| r.residence))
+}
+
+fn level_may_become_home(level: Option<Residence>) -> Result<(), Refusal> {
+    match level {
+        Some(l) if !crate::residence_level(l).may_become_home => Err(refuse(
             words::NOT_A_FULL_COPY,
-            format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(h.level).name),
+            format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(l).name),
         )),
         _ => Ok(()),
     }
@@ -174,11 +202,11 @@ fn signed_by(machines: &MachinePart, machine: MachineId, statement: &[u8], signa
     machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, PURPOSE_COMPARE, statement, signature))
 }
 
-/// On the home: checks that the copy signed this point's list by the key Machine's record names,
-/// then signs too. Each of the two keeps the record ([`keep_compare`]).
+/// On the home: checks that the record is of this point (its home, commit, time and listing) and
+/// that the copy signed it by the key Machine's record names, then signs too. Each of the two keeps the record ([`keep_compare`]).
 pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: &MachinePart, keystore: &Keystore, key: &KeyHandle) -> Result<CompareRecord, Refusal> {
     let c = &record.compared;
-    if c.home != point.home || c.seq != point.seq || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
+    if c.home != point.home || c.seq != point.seq || c.at != point.at || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not of this home's point"));
     }
     if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, &c.statement(), &record.by_copy) {
@@ -189,7 +217,8 @@ pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: 
 }
 
 /// The judgement of RP-8 from a record of the compare: the copy is still in (Machine's part), both
-/// machines signed by the keys Machine's records name, and the copy's level keeps everything.
+/// machines signed by the keys Machine's records name, and the copy's level keeps everything (its
+/// holding row, else Machine's record of it).
 pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRecord) -> Result<(), Refusal> {
     let c = &record.compared;
     if !machines.is_in(&c.copy) {
@@ -200,7 +229,7 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
     if !by_home || !signed_by(machines, c.copy, &statement, &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
     }
-    level_may_become_home(view, c.copy)
+    level_may_become_home(level_of(view, machines, c.copy))
 }
 
 fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
@@ -298,11 +327,7 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
     if record.key != mark.signer || !core_secret::verify(&mark.signer, PURPOSE_FULL_COPY_MARK, &bytes, &mark.signature) {
         return Err(refuse(words::MARK_NOT_SIGNED, "the mark is not signed by the machine it names"));
     }
-    if let Some(h) = crate::holding::holding_of(view, mark.mark.machine)
-        && !crate::residence_level(h.level).may_become_home
-    {
-        return Err(refuse(words::NOT_A_FULL_COPY, format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(h.level).name)));
-    }
+    level_may_become_home(level_of(view, machines, mark.mark.machine))?;
     for (table, print) in what_the_vault_holds(view, kinds) {
         if mark.mark.tables.get(&table) != Some(&print) {
             return Err(refuse(words::NOT_A_FULL_COPY, format!("the copy does not hold what the home holds of {table}")));
@@ -447,6 +472,19 @@ pub fn hand_over(
     frozen(handover_id(facts.me, facts.to, now), facts.me, facts.to, facts.mark.id(), image, keystore, key, now)
 }
 
+/// The record this copy holds of a hand-over, when it holds one: what decides, not the record a
+/// caller hands in. A sealed offer that was cancelled (or adopted) since is refused, though the
+/// offer itself still says "sealed, not yet adopted". A copy that holds no record yet takes the
+/// one that came with the image.
+fn still_waiting(view: &dyn View, record: &HandOverRecord) -> Result<(), Refusal> {
+    match view.get(&handover_key(record.id)).map(|r| r.read_in_form::<HandOverRecord>()) {
+        None => Ok(()),
+        Some(Ok(held)) if held == *record => Ok(()),
+        Some(Ok(held)) => Err(refuse(words::HANDOVER_STATE, format!("this copy holds the hand-over as {:?}, not as the offer handed in", held.state))),
+        Some(Err(_)) => Err(refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read")),
+    }
+}
+
 fn expect_record(view: &dyn View, id: Id) -> Expected {
     view.get(&handover_key(id)).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent)
 }
@@ -469,6 +507,7 @@ pub fn adopt(
     if record.state != HomeState::SealedNotYetAdopted || record.to != me {
         return Err(refuse(words::HANDOVER_STATE, "this machine has no hand-over waiting for it to adopt"));
     }
+    still_waiting(view, record)?;
     HOME_LIFE.go(record.state, HomeMove::Adopt, HomeState::HomeIsB)?;
     let from_key = machines.record(&record.from).map(|r| r.key);
     let sealed_ok = match (from_key, &record.sealed_by_from) {
@@ -501,6 +540,7 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
     if record.state != HomeState::SealedNotYetAdopted {
         return Err(refuse(words::HANDOVER_STATE, "only a hand-over that is not yet adopted can be cancelled"));
     }
+    still_waiting(view, record)?;
     HOME_LIFE.go(record.state, HomeMove::Cancel, HomeState::HomeIsA)?;
     let mut next = record.clone();
     next.state = HomeState::HomeIsA;
@@ -510,7 +550,7 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
 
 /// The home machine cannot be reached and the owner picks another (card T26, "Who is the home"):
 /// the pick is full as of its last compare with that home, the record both signed, which the
-/// picked copy keeps. What the old home wrote after that stays on it and joins when the two meet
+/// picked copy keeps: an older record, though signed, is refused. What the old home wrote after that stays on it and joins when the two meet
 /// (RP-14). Until they meet, both act as home (step 3, choice 16); the pick itself is Machine's
 /// signed act.
 pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
@@ -518,6 +558,9 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreach
         return Err(refuse(words::NOT_THE_HOME, "the machine that cannot be reached is not the home machine"));
     }
     compare_names(facts.compare, unreachable, facts.to)?;
+    if last_compare(view, facts.to, unreachable).as_ref() != Some(facts.compare) {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not the last compare the picked copy keeps with that home"));
+    }
     judge_compare(view, facts.machines, facts.compare)?;
     HOME_LIFE.go(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)?;
     let record = HandOverRecord {

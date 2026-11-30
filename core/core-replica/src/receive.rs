@@ -204,9 +204,19 @@ fn refuse(word: Name, why: impl Into<String>) -> Result<Taken, Refusal> {
     Err(Refusal::new(word, why))
 }
 
-fn set_aside(key: &RowKey, row: &Row, why: Name) -> Result<Taken, Refusal> {
+/// Puts a unit aside once: a set-aside row that stands under the same key for the same row answers
+/// for it, and nothing is written again.
+// PORTED FROM crates/oneiron/src/sync/quarantine/writes_batch.rs @ fc850abbb26 (FIX 2691: a divergent copy meets this vault's copy at every pass; one record per rejection, under its key and a digest of the row). The record keeps the unit whole for a person here, not a hash: card RP-11's "kept for review" (`SetAsideBody`).
+fn put_aside(view: &dyn View, batch: Batch, key: &RowKey, row: &Row, why: Name) -> Batch {
+    if view.get(&set_aside_key(key, row)).is_some() {
+        return batch;
+    }
+    batch.put(set_aside_draft(key, row, why))
+}
+
+fn set_aside(view: &dyn View, key: &RowKey, row: &Row, why: Name) -> Result<Taken, Refusal> {
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
-    Ok(Taken { outcome: Outcome::SetAside, carried: Vec::new(), batch: Batch::new().put(set_aside_draft(key, row, why)), then: Vec::new() })
+    Ok(Taken { outcome: Outcome::SetAside, carried: Vec::new(), batch: put_aside(view, Batch::new(), key, row, why), then: Vec::new() })
 }
 
 /// A row of the whole vault (the authority log's place, where Replica's own travelling rows sit
@@ -277,7 +287,7 @@ fn take(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<
 
 fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if !c.digest_holds() {
-        return set_aside(&c.key, &c.row, words::DIGEST_MISMATCH);
+        return set_aside(view, &c.key, &c.row, words::DIGEST_MISMATCH);
     }
     // A mark or an act sent as a plain row takes the path of its own unit.
     if (c.key.table == TABLE_MARK || c.key.table == TABLE_DELETE_MARK)
@@ -290,14 +300,14 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
     if c.key.table == TABLE_ACT {
         return match core_vault::log::read_act(&c.row) {
             Some(act) => take_act(view, &act),
-            None => set_aside(&c.key, &c.row, words::UNIT_UNREADABLE),
+            None => set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE),
         };
     }
     let kind = h.kinds.get(&c.row.kind);
     if let Some(k) = kind
         && k.table != c.key.table
     {
-        return set_aside(&c.key, &c.row, words::WRONG_TABLE);
+        return set_aside(view, &c.key, &c.row, words::WRONG_TABLE);
     }
     if local_authority(h.kinds, &c.key.table, Some(&c.row.kind)) {
         return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never replaced by a peer");
@@ -341,7 +351,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             Ok(Merged::SetAside { stands, aside }) => {
                 ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
                 taken.outcome = Outcome::SetAside;
-                taken.batch = taken.batch.put(set_aside_draft(&c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY));
+                taken.batch = put_aside(view, taken.batch, &c.key, &aside, words::TWO_PAYLOADS_ONE_IDENTITY);
                 if stands != held {
                     taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
@@ -351,7 +361,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             }
             // Two copies that do not merge by their own rule (a roster whose roles differ):
             // the arrival is set aside, the held row stays (RP-10).
-            Err(r) => return set_aside(&c.key, &c.row, r.word),
+            Err(r) => return set_aside(view, &c.key, &c.row, r.word),
         },
     }
     let mut lineage_changed = false;
@@ -493,7 +503,7 @@ pub fn retry_held(view: &dyn View, id: &ActId) -> Result<Taken, Refusal> {
 
 fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if !m.digest_holds() {
-        return set_aside(&m.key, &m.mark, words::DIGEST_MISMATCH);
+        return set_aside(view, &m.key, &m.mark, words::DIGEST_MISMATCH);
     }
     let not_a_mark = || refuse(words::NOT_A_MARK, "the mark row is not a delete or an erase mark of a row");
     if m.key.table != TABLE_MARK && m.key.table != TABLE_DELETE_MARK {
@@ -514,7 +524,7 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
         return Ok(Taken {
             outcome: Outcome::KeptAsEvidence,
             carried: Vec::new(),
-            batch: Batch::new().put(set_aside_draft(&m.key, &m.mark, words::ROW_PROTECTED)),
+            batch: put_aside(view, Batch::new(), &m.key, &m.mark, words::ROW_PROTECTED),
             then: Vec::new(),
         });
     }

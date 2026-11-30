@@ -341,7 +341,13 @@ fn a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refus
     assert_eq!(restore_over_live(&store.snapshot(), &image, &key, &unknown).unwrap_err().word, core_schedule::words::ZONE_NOT_KNOWN);
     assert_eq!(store.snapshot().seq(), seq, "nothing was written");
     let known = RestoreFacts { zones: &zones, ..unknown };
-    restore_over_live(&store.snapshot(), &image, &key, &known).expect("with its zone the restore lands");
+    let restored = restore_over_live(&store.snapshot(), &image, &key, &known).expect("with its zone the restore lands");
+    let here = core_schedule::ThisCopy { id: id("live"), joined: true };
+    assert_eq!(core_schedule::due(&store.snapshot(), later, &here).len(), 1, "before the restore the morning job is overdue");
+    apply(&mut wh, restored.batch());
+    let thursday_0900 = Moment(SUNDAY_0900_JST + 4 * core_decls::schedule::DAY_MS);
+    assert!(core_schedule::due(&store.snapshot(), later, &here).is_empty(), "rebased past the restore's moment");
+    assert_eq!(core_schedule::due(&store.snapshot(), thursday_0900, &here).len(), 1, "due again at the next 09:00 in its zone");
 }
 
 #[test]
@@ -602,6 +608,14 @@ impl SealForMachine for SealFor<'_> {
             .ok_or_else(|| core_base::register::Refusal::new(Name::new("test.no_key_for"), "no key to receive for that machine"))
     }
 }
+/// A stand-in of Secret's seal for the Owner's receiving key (the key here is the Owner's alone).
+// TRIAL[join-secret-seal]: as `SealFor`.
+pub(super) struct SealForTheOwner<'a>(pub(super) &'a FileKey);
+impl SealForOwner for SealForTheOwner<'_> {
+    fn seal_for_owner(&self, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, core_base::register::Refusal> {
+        Ok(self.0.seal_for(core_secret::SealPurpose::Image, binding, plain))
+    }
+}
 struct OpenHere<'a>(&'a FileKey);
 impl OpenSealedHere for OpenHere<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
@@ -776,6 +790,9 @@ fn the_home_goes_from_a_to_b_and_back() {
         let opener = OpenHere(if to == t.ma { &t.ea } else { &t.eb });
         let (adopted, restored) = adopt(&copy.snapshot(), &handed.record, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
         assert_eq!(adopted.state, HomeState::HomeIsB);
+        let choice = RowKey::new(INSTALL_CHOICE, b"c".to_vec());
+        let takes_a_choice = restored.steps.iter().any(|(_, b)| b.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == choice)));
+        assert!(!takes_a_choice, "the next home takes no choice of the old home's install (RP12)");
         let record_row = restored.steps.last().expect("the record").1.clone();
         let (home_wh, copy_wh) = if from == t.ma { (&mut t.awh, &mut t.bwh) } else { (&mut t.bwh, &mut t.awh) };
         apply(copy_wh, restored.batch());
@@ -806,13 +823,15 @@ fn a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again() {
     let cancel = cancel_handover(&t.a.snapshot(), &handed.record).expect("cancel");
     apply(&mut t.awh, cancel.clone());
     apply(&mut t.bwh, cancel);
-    let cancelled = rows::handovers(&t.b.snapshot()).pop().expect("b holds the cancelled record");
     let custody = KeyCustody::default();
     let rf = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
+    assert_eq!(handed.record.state, HomeState::SealedNotYetAdopted, "the first offer still says it waits");
     assert_eq!(
-        adopt(&t.b.snapshot(), &cancelled, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
-        words::HANDOVER_STATE
+        adopt(&t.b.snapshot(), &handed.record, &handed.image, &OpenHere(&t.eb), &rf, &t.machines, t.mb, &t.ks, &t.kb).unwrap_err().word,
+        words::HANDOVER_STATE,
+        "b refuses the original sealed offer once it holds the cancel"
     );
+    assert_eq!(cancel_handover(&t.a.snapshot(), &handed.record).unwrap_err().word, words::HANDOVER_STATE, "a cancelled offer is not cancelled twice");
     assert!(home_work_allowed(&t.a.snapshot(), &t.machines, t.ma), "a serves again");
     assert!(!home_work_allowed(&t.b.snapshot(), &t.machines, t.mb));
     assert_eq!(t.a.markers(&queued).len(), 1, "the work queued before the freeze is still owed");
@@ -853,11 +872,12 @@ fn a_sealed_copy_for_a_legal_order_holds_exactly_what_the_order_covers() {
     put(&mut wh, Draft::of(RowKey::new(NOTE, b"elsewhere".to_vec()), NOTE, other_place, &"held".to_string()));
     put(&mut wh, Draft::of(RowKey::new(NOTE, b"elsewhere2".to_vec()), NOTE, other_place, &"held too".to_string()));
     let order = LegalOrder { order: id("order 1"), rows: [RowKey::new(NOTE, b"a".to_vec())].into_iter().collect(), places: vec![other_place] };
-    let (copy, batch) = make_sealed_copy(&s.store.snapshot(), &order, &FileKey::generate(), Moment(8)).expect("made");
+    let owner = FileKey::generate();
+    let (copy, batch) = make_sealed_copy(&s.store.snapshot(), &order, &SealForTheOwner(&owner), Moment(8)).expect("made");
     assert_eq!(copy.rows(), 3, "one row by key and the two rows of the ordered place");
     assert!(batch.wants.iter().all(|w| matches!(w, Want::Put(d) if d.key.table == TABLE_LEGAL_COPY)), "only the record, never the content");
     let nothing = LegalOrder { order: id("order 2"), rows: BTreeSet::new(), places: vec![Place::whole_world(id("no such world"))] };
-    assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &FileKey::generate(), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
+    assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &SealForTheOwner(&owner), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
 }
 
 #[test]

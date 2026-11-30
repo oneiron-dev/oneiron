@@ -5,6 +5,89 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Core wave, run 2 (the second reader's findings on card T26, and the ports)
+
+check_s: 0.53 | test_s: 1.94 | rust_lines: 9988 (from `tools/crate_seconds.sh core-replica`, run on the build
+machine beside other builds, not on the measuring machine)
+
+What changed, in one place each:
+- The judgement of a compare reads the copy's level from its holding row, else from Machine's record of it.
+- The compare (`copies::home`): a row is listed by what travels of it (`travelling_version`): a signed act by its own id,
+  any other row by its kind, place and body, never by the stamp a machine gave it (`Row::version` holds the stamp, and a
+  machine stamps an arriving act with its own commit). `LEFT_OUT_OF_THE_COMPARE` leaves out the Gate's receipts by name
+  until the Gate declares arrivals a kind of their own (card T21). The home countersigns only a record of its own point,
+  its time included. A pick while the home is away stands only on the last compare the picked copy keeps.
+- `adopt` and `cancel_handover` judge the hand-over's record this copy holds, not the one handed in: the first sealed offer
+  is refused once the cancel landed, and a cancel is not made twice.
+- The sealed copy for a legal order is sealed for the Owner alone (`SealForOwner`, Secret's seal over the Owner's
+  receiving key), bound to the order and the source copy (`legal_copy_binding`).
+- A unit set aside is kept once: sent again, it writes nothing (`receive::put_aside`).
+
+Points, in the fixed form:
+- b16-2-1 | CONTRACT-GAP | heavy | `LEFT_OUT_OF_THE_COMPARE` (`TRIAL[join-t21-arrival-kind]`) leaves out every `gate.receipt` row, the receipts of calls with those of arrivals, because Replica cannot read the Gate's receipt; it empties when the Gate gives arrivals the local kind `gate.receipt_of_arrival`
+- b16-2-2 | CROSS-NOTION | heavy | Secret's `seal_for_machine` and `Keystore::open_sealed_for_this_machine` (hand-in b05-1) are not in this tree: `SealForMachine`, `OpenSealedHere` and the new `SealForOwner` stay traits the Gate implements; Secret's seal answers an `Envelope`, which the Gate writes to bytes
+- b16-2-3 | TYPE-GAP | medium | the hand-over image still carries every row (`TRIAL[seam-with-the-home]`, SEAM-1); adopting it restores Secret's custody rows by `OverLive::Live`, so a custody row the next home lacks is not taken: a custody transfer step is Secret's (second reader, `image.rs:384`)
+- b16-2-4 | SILENT | light | a set-aside unit sent again gives `Outcome::SetAside` with an empty batch; the Gate commits nothing for it
+- b16-2-5 | CONTRACT-GAP | medium | RP19 (old FIX 10872) is open: Memory hands a sealed row in at the sealed band only the Owner's scope reaches (`core-memory/src/lineage.rs`), while `behind::units_for_peer` sends such a row, with its lineage, to any peer its Grant admits; whether a sealed row goes only to the Owner's own machines is the lead's word
+
+The FIX check of the PORT pieces (old paths at fc850abbb26; a mark `PORTED FROM` stands where a rule is kept):
+- chunks (`sync/chunks.rs`, `chunks/`): FIX 8860, 8183, 145 kept at `path::Port` (any count and size, in order; test
+  `an_exchange_of_any_count_and_size_goes_whole_and_in_order`). FIX 8864, 4937, 2897, 4939 are of large objects, which
+  are the Store's blobs and do not travel as units yet (store-10): they wait for that door.
+- the quarantine (`sync/quarantine/`): FIX 2691 kept at `receive::put_aside` (test
+  `a_unit_set_aside_and_sent_again_is_kept_once_and_not_written_again`); the record keeps the unit whole for a person, not
+  a hash (RP11). FIX 10161 (a tombstone's scope outlives the row) is Memory's erase. The retry markers fall away with the
+  CRDT windows.
+- the window (`window_rows.rs`, `origin_positions.rs`, `carrier.rs`, `carrier_parts.rs`): the position per peer is
+  Replica's own row (`replica.peer`, marked in `lib.rs`). FIX 8880 (RP18) and 4748, 12442, 11111, 22217, 3374 (RP29) are
+  the host driver's. Windows and positions of another vault fall away (ARCH-0093; no door between vaults).
+- the path between machines (`peer_route.rs`, FIX 4748 in all 12 notes): marked at `path::Port`. Kept: machines of the
+  vault sync with each other while the home is off and converge (`rp_2_*`, `rp_6_*`). The home-down time, the probe, its
+  timeout and the order of peers are the host driver's. "Peer relays" (a peer serves no home-only relay) has no relay in
+  the core. "Serve only on a settled fold" is the Gate's. "State-only export" is not this design (units travel; a machine
+  behind an erase gets a fresh state). "Install only a copy that holds all": held another way, `take_replacement` keeps
+  this machine's writes (`rp_14_a_write_that_gives_way_*`). "Both ends write a receipt": the Gate's (card T21).
+- the machine history (`machine_history.rs`, FIX 3820, 4293, 4385, 3821, 4384, 4901): a machine's claim is a signed act of
+  the vault's log; an act whose parents this copy lacks waits held aside in Vault's log and is sent again by the machine
+  that holds it (`rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing`). A debt that retires, pins per vault
+  and another vault's claims fall away: no second store, no door between vaults (MA14).
+- the legal hold as a sealed clone (`oneiron-crypto/src/legal_clone.rs`, `deletion/legal_hold/clone/`): FIX 13863 and the
+  public-recipient seal kept at `copies::legal` (test `a_legal_copy_is_sealed_for_the_owner_alone_and_never_comes_back_in`),
+  the recipient the Owner by his ruling. FIX 13866, 13867, 21898 (the host's live capture, its outbox and drain) fall away.
+- the merge's documents (`sync/documents/`, 37 notes, 17 FIX numbers): 10872 (x6), RP19, open (b16-2-5). 12789 (x4) and
+  5999: a send is made from the Grant as it stands (`units_for_peer`; `rp_6_*`), and a unit that waited on the way is
+  judged by the sender's Grant when it arrives (`a_unit_that_waited_on_the_way_is_judged_by_the_senders_grant_when_it_arrives`). 3819: the state and its seal in one write (`Restored::batch`, `receive`).
+  2458 (x4), 8871 (x2), 8873, 8861, 3553 (x5), 10598, 7783, 6204: a document's text and edits are the outside crate Loro
+  (ARCH-0023b); kept here only that an arriving edit indexes its entity in either order
+  (`an_arriving_document_edit_indexes_its_entity_in_either_order`). 8874, 10159: only an authorized purge drops history,
+  the Owner compacts: the erase and Memory's purge (`a_replayed_purge_under_a_hold_is_refused`). 7608 (x3), 2375, 2401:
+  a repo item's copy lineage and the NOTE envelope are a pack's; they fall away from the core.
+
+The old-fix properties of brief 16 (each held by a named test, or why it fell away):
+- RP1: `an_exchange_of_any_count_and_size_goes_whole_and_in_order`.
+- RP2: `a_changed_byte_in_any_file_lands_nothing`; `a_legal_copy_is_sealed_for_the_owner_alone_and_never_comes_back_in`.
+- RP3: `rp_2_the_same_units_in_any_order_and_twice_give_the_same_rows_and_marks`, `the_first_proof_rows_derived_on_the_receiving_machine_go_with_the_erase`; remapping falls away (no door between vaults).
+- RP4: `rp_1_an_arriving_row_is_checked_for_form_and_not_for_content`. RP31: `rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing`.
+- RP5: `rp_2_*`. RP6: `rp_3_a_hard_delete_outranks_any_later_change_that_arrives`, `rp_3_a_delete_mark_for_a_row_the_engine_protects_is_kept_as_evidence`.
+- RP7: `rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased`, `a_restore_over_a_live_vault_takes_content_keeps_live_*`.
+- RP8: `rp_6_a_machine_is_sent_only_what_its_grant_admits`, `each_of_the_six_residence_levels_is_sent_what_the_page_says_it_holds`, `a_unit_that_waited_on_the_way_is_judged_by_the_senders_grant_when_it_arrives`.
+- RP9: `rp_7_dropping_a_local_copy_is_never_a_delete`.
+- RP10: `the_home_goes_from_a_to_b_and_back`, `rp_9_the_old_home_freezes_*`, `the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_hand_over`.
+- RP11: `rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged`, `a_unit_set_aside_and_sent_again_is_kept_once_and_not_written_again`.
+- RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices: `two_copies_in_step_are_each_full_after_both_took_rows_in`.
+- RP13: `a_restore_over_a_live_vault_takes_content_keeps_live_*`. RP16: `a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing`, `a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole` (the restore lands and the job is due at its next time).
+- RP14: `rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on`. RP28: `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`.
+- RP15: `an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit`; clearing the work is the Gate's tick.
+- RP17: `the_path_is_a_port_and_a_retry_is_a_due_row_of_the_schedule`.
+- RP18, RP27, RP29: the host driver's (memory before assembly, scheduling across pages and reconnections, credentials only on a protected route); no transport in the core.
+- RP19: open (b16-2-5); no test written on a guess.
+- RP20: `rp20_a_whole_state_and_its_increments_give_the_same_rows`.
+- RP21: `rp_13_a_removed_machine_is_believed_only_up_to_the_point_its_remover_saw`, `rp_13_the_cut_of_a_removed_machine_by_the_log_s_ancestry_and_by_a_moment`.
+- RP22: Vault's log (an act lands only after its parents); no Replica test.
+- RP23, RP25: `an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows`.
+- RP24, RP26: held by the types (an image is read from one `WholeView`; a status read takes a view and returns a value).
+- RP30: `two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps`.
+
 ## Core wave, run 1 (card T26 and the joins of the move)
 
 check_s: 0.37 | test_s: 1.49 | rust_lines: 9578 (from `tools/crate_seconds.sh core-replica`, run on the build

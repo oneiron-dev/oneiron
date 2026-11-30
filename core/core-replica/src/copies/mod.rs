@@ -30,16 +30,20 @@ pub(crate) mod pending;
 pub mod rows;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod compare_tests;
+#[cfg(test)]
+mod legal_tests;
 
 pub use archive::{
     Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, TakeOut, VaultArchive, approve_retained,
     attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, verify_archive,
 };
 pub use home::{
-    CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, OpenSealedHere, SealForMachine,
+    CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, LEFT_OUT_OF_THE_COMPARE, OpenSealedHere, SealForMachine,
     SignedFullCopyMark, TablePrint, adopt, cancel_handover, compare_with_home, countersign_compare, hand_over, hand_over_on_compare,
     home_work_allowed, judge_compare, judge_full_copy, keep_compare, last_compare, mark_full_copy, pick_another, point_at_home,
-    what_the_vault_holds,
+    travelling_version, what_the_vault_holds,
 };
 pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep, Restored, SavedImage, land_into_empty, restore_over_live, seal_image};
 #[cfg(test)]
@@ -48,7 +52,7 @@ pub use join::{
     CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word,
     join_through_joined_machine, may_run, may_vouch, record_own_enrolment,
 };
-pub use legal::{LegalOrder, SealedCopyForLegalOrder, make_sealed_copy};
+pub use legal::{LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy};
 pub use life::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, HOME_LIFE, HomeMove,
     HomeState, INVARIANTS,
