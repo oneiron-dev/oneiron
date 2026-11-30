@@ -9,7 +9,9 @@ fn send() -> Act {
 
 /// CK13: an ask and its binding to the held act land in one write. Nothing of the ask is stored
 /// before its one batch lands; the row it writes names the held act and the exact effect, and the
-/// notice it owes is in the same batch, so the Gate joins the held act's row to that commit.
+/// notice it owes is in the same batch. Check-in's half: `open` writes nothing itself and hands a
+/// batch the caller joins its held act's row to, so both rows carry one commit's stamp. The Gate's
+/// half (it joins its real held row to this batch, not to a commit of its own) is the Gate's test.
 #[test]
 fn an_ask_and_its_binding_to_the_held_act_land_in_one_batch() {
     let mut v = Vault::new();
@@ -17,11 +19,18 @@ fn an_ask_and_its_binding_to_the_held_act_land_in_one_batch() {
     let (row, batch) = open(&v.view(), &ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), &here(0)).unwrap();
     assert!(read_ask(&v.view(), row.id).is_err(), "nothing of the ask is written before its batch lands");
     assert!(v.store.markers(&WORK_NOTICE).is_empty());
-    v.apply(batch).unwrap();
+    // A stand-in for the Gate's held-act row, joined to the ask's batch as the Gate joins its own.
+    let held_table = Name::new("gate.held_stand_in");
+    let held_key = core_rows::store::RowKey::by_id(held_table.clone(), a.held_act);
+    let held = Batch::new().put(core_rows::store::Draft::new(held_key.clone(), held_table, a.place, b"held".to_vec()));
+    v.apply(batch.and(held)).unwrap();
     let stored = v.ask(row.id);
     assert_eq!(stored, row, "the row the caller was told of is the row that landed");
     assert_eq!((stored.act.held_act, stored.act.effect), (a.held_act, a.effect));
     assert_eq!(v.store.markers(&WORK_NOTICE).len(), 1, "the notice it owes landed with it");
+    let (_, ask_row) = read_ask(&v.view(), row.id).unwrap();
+    let held_row = v.view().get(&held_key).expect("the held act's row landed");
+    assert_eq!(ask_row.stamp, held_row.stamp, "the ask and the held act are one commit");
 }
 
 /// CK30: the core names the ask and the write stamps its version; the caller hands only what is

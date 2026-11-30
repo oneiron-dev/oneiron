@@ -117,19 +117,19 @@ fn an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window() {
     let by = as_human("owner1");
     let mut short = plan.clone();
     short.proof.window_ms = Some(5_000);
-    let l = ladder_for(&short, &a, &by, &["owner1", "otto"]);
+    let l = ladder_for(&short, &a, &by, &["owner1", "owner2"]);
     assert_eq!(l.rungs.iter().map(|r| (r.kind, r.people.clone())).collect::<Vec<_>>(), vec![
         (RungKind::Owners, vec![person("owner1")]),
-        (RungKind::OtherOwners, vec![person("otto")]),
+        (RungKind::OtherOwners, vec![person("owner2")]),
     ]);
 
     // His confirm inside the window waits for it; the window's end is then the proof.
     let mut v = Vault::new();
     let ask = v.open(&short, &a, &by, l.clone(), 0);
-    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("owner1"), person("otto")]), "the other Owners are told at once");
-    assert_eq!(open_asks(&v.view(), person("otto")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![true]);
+    assert_eq!(notice(&v.view(), ask).map(|n| n.to), Some(vec![person("owner1"), person("owner2")]), "the other Owners are told at once");
+    assert_eq!(open_asks(&v.view(), person("owner2")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![true]);
     assert_eq!(open_asks(&v.view(), person("owner1")).iter().map(|o| o.may_object).collect::<Vec<_>>(), vec![false]);
-    assert_eq!(word(answer(&v.view(), &given(ask, "otto", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG, "otto objects, never answers");
+    assert_eq!(word(answer(&v.view(), &given(ask, "owner2", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG, "owner2 objects, never answers");
     let early = answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(10)).unwrap();
     assert!(early.settlement.is_none(), "the window has not passed");
     v.apply(early.batch).unwrap();
@@ -141,10 +141,10 @@ fn an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window() {
     let mut v = Vault::new();
     let ask = v.open(&short, &a, &by, l.clone(), 0);
     v.apply(answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(10)).unwrap().batch).unwrap();
-    v.apply(object(&v.view(), ask, person("otto"), true, &here(20)).unwrap()).unwrap();
+    v.apply(object(&v.view(), ask, person("owner2"), true, &here(20)).unwrap()).unwrap();
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::HeldByObjection);
-    v.apply(end_objection(&v.view(), ask, &ObjectionEnd::TakenBack { by: person("otto") }, &here(6_000)).unwrap()).unwrap();
+    v.apply(end_objection(&v.view(), ask, &ObjectionEnd::TakenBack { by: person("owner2") }, &here(6_000)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::WindowPassed);
 
     // Silence from him: the window passes and the erase still waits for his confirm.
@@ -283,11 +283,11 @@ fn a_ladder_ask_inside_a_window_holds_like_the_ladder_when_nobody_answers() {
 fn a_window_alone_ends_by_its_proof_and_an_objection_has_no_end() {
     let mut v = Vault::new();
     let plan = AskPlan { to: AskTo::OtherOwners, proof: ProofWanted { answer: None, quorum: None, window_ms: Some(5_000) }, silence: Silence::Hold, mode: Mode::NeverAsk, bypassed_by: Vec::new() };
-    let l = Ladder { rungs: vec![Rung { kind: RungKind::OtherOwners, people: vec![person("otto")], waits_ms: None }], skipped: Vec::new() };
+    let l = Ladder { rungs: vec![Rung { kind: RungKind::OtherOwners, people: vec![person("owner2")], waits_ms: None }], skipped: Vec::new() };
     let ask = v.open(&plan, &erase(), &asker("dep"), l.clone(), 0);
     let s = silence_of(&v, ask);
     assert_eq!((s.kind, s.at_top, s.end), (AskKind::WindowOnly, AtTop::WindowIsTheProof, End::SettlesBySilence));
-    v.apply(object(&v.view(), ask, person("otto"), true, &here(1)).unwrap()).unwrap();
+    v.apply(object(&v.view(), ask, person("owner2"), true, &here(1)).unwrap()).unwrap();
     assert_eq!(silence_of(&v, ask).end, End::Never(WhyNoEnd::HeldByObjection));
     v.apply(on_due(&v.view(), ask, &here(5_000)).unwrap()).unwrap();
     assert_eq!(v.ask(ask).state, AskState::HeldByObjection, "silence ends no objection (checkin-25)");
@@ -503,15 +503,15 @@ fn a_mode_row_reaches_the_guard_only_when_it_loosens_a_guarded_effect() {
 fn the_payers_rung_asks_the_payer_line_names() {
     use core_line::PayerVerdict;
     let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::OneWay);
-    let pam = person("pam");
-    assert_eq!(payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), Some(pam));
+    let payer1 = person("payer1");
+    assert_eq!(payer_to_ask(&PayerVerdict::AskPayer { payer: payer1.0 }), Some(payer1));
     assert_eq!(payer_to_ask(&PayerVerdict::OwnLine { maximum: None }), None);
     assert_eq!(payer_to_ask(&PayerVerdict::Granted { maximum: Some(5) }), None);
     // The Gate judges the payer as every person it names (checkin-16): here one who could pay without asking.
-    let facts: BTreeMap<PersonId, Candidate> = [(pam, Candidate { actor: actor("pam", PersonKind::Human, roles::OWNER), holds_power: true })].into_iter().collect();
-    let values = LadderValues { pays: payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), ..owners_values(&["owner1"], &facts) };
+    let facts: BTreeMap<PersonId, Candidate> = [(payer1, Candidate { actor: actor("payer1", PersonKind::Human, roles::OWNER), holds_power: true })].into_iter().collect();
+    let values = LadderValues { pays: payer_to_ask(&PayerVerdict::AskPayer { payer: payer1.0 }), ..owners_values(&["owner1"], &facts) };
     let l = ladder(AskTo::Ladder, &values, &a, &asker("ag").never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
-    assert_eq!(l.rungs.first().map(|r| (r.kind, r.people.clone())), Some((RungKind::Payer, vec![pam])));
+    assert_eq!(l.rungs.first().map(|r| (r.kind, r.people.clone())), Some((RungKind::Payer, vec![payer1])));
 }
 
 /// CK23: an erase removes the erased person's id from every ask, and keeps the decision, its times
