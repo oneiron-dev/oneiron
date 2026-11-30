@@ -112,6 +112,7 @@ fn t27_a_puts_bytes_are_deposited_at_the_door_and_the_act_carries_the_handle() {
 /// SC17 at the repeat of a call (GA-3): the first answer is given again while the caller may read,
 /// now, every row the act's view served; when one of them is gone the answer is withheld whole,
 /// and the repeat still writes nothing and names the first receipt.
+/// Old fix GA10: a repeated answer is given under the reader's authority as it stands now, and withheld whole when a row it was made from is no longer theirs to read. Old fix GA30: an earlier answer is used again only while what it was checked against still holds.
 #[test]
 fn sc17_a_repeat_gives_the_kept_answer_only_while_the_caller_may_read_the_rows_it_was_made_from() {
     let mut gate = open();

@@ -161,6 +161,11 @@ impl Bench {
         rows.into_iter().map(|(_, row)| row.read_in_form::<ChangeRow>().expect("an entry of the list of changes")).collect()
     }
 
+    /// How many asks the vault holds, open or settled: an act that is refused, or that goes under a standing Grant, adds none.
+    fn asks(&self) -> usize {
+        self.gate.store.snapshot().scan(&core_checkin::TABLE_ASK, b"").len()
+    }
+
     fn stored_thread(&self, thread: Id) -> core_scope::thread::PrivateThread {
         let row = self.gate.store.snapshot().get(&core_rows::store::RowKey::by_id(core_scope::TABLE_THREAD, thread)).expect("the thread's row");
         core_scope::thread::PrivateThread::from_bytes(&row.body).expect("the thread's row reads")
@@ -172,6 +177,13 @@ impl Bench {
 /// it, whatever ordinary power they hold; with a Grant of the Owner's that names the key they can; after that Grant is
 /// taken back they cannot; the Owner always can. Nobody but the Owner moves a mark. Both paths: a row (a `sync: install` key)
 /// and a signed act (a vault's key in a rooted vault).
+///
+/// AT THE DOOR (card T10, card T15): who may change the key is judged before the wait. The member with no Grant that
+/// names the key is refused with `setting.risky_needs_owner` and NO ask is opened; under the Owner's Grant that names
+/// the key (the power `setting.key.<key>`) the change is applied and asks nobody: the Grant is the standing yes; the
+/// Owner's own change of a risky key is applied at once, with no confirm: "Two of the Owner's own acts take no
+/// confirm: switching off the Owner's own guard, and the Owner's own export" (card T10).
+/// Old fix GA21: what an act reaches is read through one door at every stage (the first judgement, the hold, the resume), so its effect is classified the same each time.
 #[test]
 fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_names_it_and_the_owner_moves_the_mark() {
     let mut b = open_with(Vec::new(), Vec::new());
@@ -207,28 +219,38 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_n
     assert_eq!(b.changes().iter().filter(|c| c.key == key && c.of == moved).count(), 1, "and one entry stays in the list");
 
     let back = MarkMove { key: key.clone(), to: SetBy::Normal };
+    let asks_before = b.asks();
     assert_eq!(word(b.call(member_key, "member moves the mark", MOVE_MARK, &back, vault(), 2_400)), core_setting::words::MARK_NEEDS_OWNER);
+    // The home pick has no order, so every change of it reads as a loosening and reaches the key's guard (card T15);
+    // the wait further down has an order, and the member's set of the longest wait, a tightening, is refused the same.
     assert_eq!(word(b.call(member_key, "member sets a risky key", SET, &set, vault(), 2_410)), core_setting::words::RISKY_NEEDS_OWNER);
     let clear = Slot { key: key.clone(), place: slot };
     assert_eq!(word(b.call(member_key, "member clears a risky key", CLEAR, &clear, vault(), 2_420)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(b.asks(), asks_before, "a change the member may not make is refused at the door: no ask is opened");
 
-    b.give("the owner's grant that names the key", member, None, std::slice::from_ref(&key), 2_500);
-    let named = b.gate.folded.grant.standing_of(&member).into_iter().find(|g| g.powers.contains(&key)).expect("the Grant that names the key").id;
+    // The Grant names the key by the power `setting.key.<key>` (Grant's `setting_key_power`).
+    let names_key = core_grant::judge::setting_key_power(&key).expect("the power that names the key");
+    b.give("the owner's grant that names the key", member, None, std::slice::from_ref(&names_key), 2_500);
+    let named = b.gate.folded.grant.standing_of(&member).into_iter().find(|g| g.powers.contains(&names_key)).expect("the Grant that names the key").id;
     done(b.call(member_key, "member sets it under the grant", SET, &set, vault(), 2_510));
     done(b.call(member_key, "member clears it under the grant", CLEAR, &clear, vault(), 2_520));
+    assert_eq!(b.asks(), asks_before, "under the Owner's Grant that names the key the change asks nobody");
     // The list of changes names the Grant each of the two was made under; the member's first set, of a normal key, names none.
     let of_values: Vec<Option<Id>> = b.changes().iter().filter(|c| c.key == key && matches!(c.of, ChangeOf::Value { .. })).map(|c| c.under).collect();
     assert_eq!(of_values.iter().filter(|u| **u == Some(named.0)).count(), 2, "{of_values:?}");
     assert_eq!(of_values.iter().filter(|u| u.is_none()).count(), 1, "{of_values:?}");
     done(b.call(me, "the owner takes it back", grant_verbs::TAKE_BACK, &TakeBack { grant: named }, vault(), 2_600));
     assert_eq!(word(b.call(member_key, "member sets it after the take-back", SET, &set, vault(), 2_610)), core_setting::words::RISKY_NEEDS_OWNER);
+    // The Owner's own change of a risky key that reaches its guard: applied at once, no confirm, no ask.
     done(b.call(me, "the owner sets it", SET, &set, vault(), 2_620));
+    assert_eq!(b.asks(), asks_before, "the Owner's own relaxing of a risky Setting takes no confirm (card T10)");
 
     // The signed act's path: a vault's key in a rooted vault.
     let wait = crate::tables::keys::RECOVERY_WAIT_MS;
     done(b.call(me, "the owner marks the wait risky", MOVE_MARK, &MarkMove { key: wait.clone(), to: SetBy::Risky }, vault(), 2_700));
     let longest = SlotValue { key: wait.clone(), place: SettingPlace::Vault, value: Value::Int(crate::tables::RECOVERY_WAIT_LONGEST_MS) };
     assert_eq!(word(b.call(member_key, "member sets the wait", SET, &longest, vault(), 2_710)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(b.asks(), asks_before, "a tightening of a risky key by the member is refused at the door too");
     // A row of `setting.mark` that no signed move of the Owner's stands behind is nobody's word: the key stays risky.
     let planted = MarkRow { key: wait.clone(), set_by: SetBy::Normal };
     let draft = Draft::in_form(core_setting::mark_row_key(&wait), core_setting::KIND_MARK, core_setting::store_place(&SettingPlace::Vault), &planted).expect("a mark's row");
@@ -236,8 +258,9 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_n
     assert_eq!(word(b.call_signing(member_key, "member sets the wait over a planted row", SET, &longest, vault(), 2_712)), core_setting::words::RISKY_NEEDS_OWNER);
 
     // Under the Owner's Grant that names the key, the member's signed change counts in full on the fold: it is in force.
-    b.give("the owner's grant that names the wait", member, None, std::slice::from_ref(&wait), 2_720);
-    let named = b.gate.folded.grant.standing_of(&member).into_iter().find(|g| g.powers.contains(&wait)).expect("the Grant that names the wait").id;
+    let names_wait = core_grant::judge::setting_key_power(&wait).expect("the power that names the wait");
+    b.give("the owner's grant that names the wait", member, None, std::slice::from_ref(&names_wait), 2_720);
+    let named = b.gate.folded.grant.standing_of(&member).into_iter().find(|g| g.powers.contains(&names_wait)).expect("the Grant that names the wait").id;
     let change: Change = done_as(b.call_signing(member_key, "member sets the wait under the grant", SET, &longest, vault(), 2_730));
     assert!(change.signed, "a vault's key in a rooted vault changes by a signed act");
     let now: ValueInForce = done_as(b.call(me, "the wait is read", READ, &wait, vault(), 2_740));
@@ -420,8 +443,13 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     let room_place = Place { relationship: Axis::One(id("a room")), ..home() };
     let room: Id = done_as(b.call(me, "make a room", MAKE_ROOM, &ScopeNothing, room_place, 2_200));
     done(b.call(me, "the member joins the room", ADD_TO_ROOM, &RoomAdd { room, who: member.0, history: History::Full, role: None }, room_place, 2_210));
-    let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place };
-    let thread: Id = done_as(b.call(member_key, "the member starts a thread", START_THREAD, &room, thread_place, 2_300));
+    // A thread has a place of its own: one that shares rows with its room's place is refused (Scope's rule), so the
+    // thread's people can never be read as the room's.
+    let inside_the_room = Place { facet: Axis::One(id("a private word")), ..room_place };
+    assert_eq!(word(b.call_signing(member_key, "the member starts a thread inside the room", START_THREAD, &room, inside_the_room, 2_290)), core_scope::words::THREAD_PLACE_IN_ROOM);
+    let thread_place = Place { relationship: Axis::One(id("a private word")), ..home() };
+    // A roster's move in a rooted vault is its mover's signed act, counted by the fold: each mover signs with their own key.
+    let thread: Id = done_as(b.call_signing(member_key, "the member starts a thread", START_THREAD, &room, thread_place, 2_300));
     let outside = |members: u64, changed: u64| ThreadSeen::FromOutside { thread, starter: member.0, started: Moment(2_300), changed: Moment(changed), members };
 
     // An Admin of the vault who is not in the thread adds people, from now only: what an Admin may not read is not
@@ -429,8 +457,8 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     let (admin, admin_key) = b.person("Admin", 2_320);
     b.give("the admin's role", Holder::person(admin), Some(roles::ADMIN), &[], 2_330);
     let guest_in = |history| ThreadAdd { thread, who: guest.0, history };
-    assert_eq!(word(b.call(admin_key, "the admin hands on the full history", ADD_TO_THREAD, &guest_in(History::Full), thread_place, 2_400)), core_scope::words::FULL_HISTORY_FROM_OUTSIDE);
-    let seen: ThreadSeen = done_as(b.call(admin_key, "the admin adds the guest from now", ADD_TO_THREAD, &guest_in(History::FromNow), thread_place, 2_410));
+    assert_eq!(word(b.call_signing(admin_key, "the admin hands on the full history", ADD_TO_THREAD, &guest_in(History::Full), thread_place, 2_400)), core_scope::words::FULL_HISTORY_FROM_OUTSIDE);
+    let seen: ThreadSeen = done_as(b.call_signing(admin_key, "the admin adds the guest from now", ADD_TO_THREAD, &guest_in(History::FromNow), thread_place, 2_410));
     assert_eq!(seen, outside(2, 2_410), "the Admin is answered the five facts, never the roster");
     let stored = b.stored_thread(thread).roster();
     let window = stored.member(&guest.0).expect("the guest is in the stored thread").window;
@@ -456,7 +484,7 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     let own = Give { holder: Holder::person(helper), role: Some(roles::ADMIN), powers: Default::default(), reach: Reach::At(home()), kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
     done(b.call(me, "the helper's own role over one world", grant_verbs::GIVE, &own, vault(), 2_505));
     let before = ThreadMember { thread, who: second_guest.0 };
-    assert_eq!(word(b.call(helper_key, "the helper removes with no standing in the vault", REMOVE_FROM_THREAD, &before, thread_place, 2_510)), core_scope::words::NOT_A_MEMBER);
+    assert_eq!(word(b.call_signing(helper_key, "the helper removes with no standing in the vault", REMOVE_FROM_THREAD, &before, thread_place, 2_510)), core_scope::words::NOT_A_MEMBER);
     let delegate = Give {
         holder: Holder::person(helper),
         role: Some(roles::ADMIN),
@@ -468,14 +496,14 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
     };
     done(b.call_signing(admin_key, "the admin delegates", grant_verbs::GIVE, &delegate, vault(), 2_520));
     let third_in = ThreadAdd { thread, who: third_guest.0, history: History::FromNow };
-    let seen: ThreadSeen = done_as(b.call(helper_key, "the delegate adds from now", ADD_TO_THREAD, &third_in, thread_place, 2_530));
+    let seen: ThreadSeen = done_as(b.call_signing(helper_key, "the delegate adds from now", ADD_TO_THREAD, &third_in, thread_place, 2_530));
     assert_eq!(seen, outside(4, 2_530));
     // The Admin's Grant ends: the delegate's stored Grant still stands, and Grant's judgement on use gives it nothing.
     let parent = b.gate.folded.grant.standing_of(&Holder::person(admin)).into_iter().find(|g| g.role == Some(roles::ADMIN)).expect("the Admin's Grant").id;
     done(b.call(me, "the owner takes the admin's grant back", grant_verbs::TAKE_BACK, &TakeBack { grant: parent }, vault(), 2_600));
     assert!(b.gate.folded.grant.standing_of(&Holder::person(helper)).iter().any(|g| g.role == Some(roles::ADMIN)), "the delegate's Grant is still stored as standing");
     let removal = ThreadMember { thread, who: third_guest.0 };
-    assert_eq!(word(b.call(helper_key, "the delegate removes after the parent ended", REMOVE_FROM_THREAD, &removal, thread_place, 2_610)), core_scope::words::NOT_A_MEMBER);
-    assert_eq!(word(b.call(admin_key, "the former admin removes", REMOVE_FROM_THREAD, &removal, thread_place, 2_620)), core_grant::words::MISSING_POWER);
+    assert_eq!(word(b.call_signing(helper_key, "the delegate removes after the parent ended", REMOVE_FROM_THREAD, &removal, thread_place, 2_610)), core_scope::words::NOT_A_MEMBER);
+    assert_eq!(word(b.call_signing(admin_key, "the former admin removes", REMOVE_FROM_THREAD, &removal, thread_place, 2_620)), core_grant::words::MISSING_POWER);
     assert_eq!(b.stored_thread(thread).state_of(&third_guest.0), core_scope::thread::ThreadState::In, "nothing was removed");
 }

@@ -351,6 +351,7 @@ fn job(verb: Name) -> Origin {
 // GA-1
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix GA1: each effect on the store lands with its receipt in one commit.
 #[test]
 fn ga_1_an_applied_act_and_its_receipt_land_at_one_commit_number() {
     let mut gate = bench();
@@ -367,6 +368,7 @@ fn ga_1_an_applied_act_and_its_receipt_land_at_one_commit_number() {
     assert!(receipt.changed.contains(&record_key(b"o1")));
 }
 
+/// Old fix GA1: a refusal has its own receipt and applies none of the changes asked for.
 #[test]
 fn ga_1_a_refused_act_has_a_receipt_and_no_row_of_its_own() {
     let mut gate = bench();
@@ -385,6 +387,7 @@ fn ga_1_a_refused_act_has_a_receipt_and_no_row_of_its_own() {
 // GA-2
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix GA2: the caller's live power is checked again inside the committing write.
 #[test]
 fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_writes_nothing() {
     let mut gate = bench();
@@ -408,6 +411,7 @@ fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_write
 // GA-3
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix GA3: an exact repeat gets the recorded answer and writes nothing; the same act id with another request is refused.
 #[test]
 fn ga_3_the_same_request_gives_the_first_answer_another_is_refused_a_refusal_runs_again() {
     let mut gate = bench();
@@ -443,6 +447,7 @@ fn pack_gate() -> Gate {
     gate
 }
 
+/// Old fix GA4: a held act is admitted at most once, and only for the effect that was approved.
 #[test]
 fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     let mut gate = pack_gate();
@@ -481,6 +486,7 @@ fn ga_8_a_read_with_always_ask_in_force_does_not_wait() {
     held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("x"), None), job(NOTES_WRITE), at(31)));
 }
 
+/// Old fix GA9: an answer is bound to its original act and spent only for it.
 #[test]
 fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
     let mut gate = pack_gate();
@@ -512,6 +518,7 @@ fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
     assert!(snap.get(&RowKey::new(NOTE, b"b".to_vec())).is_none(), "B never took effect");
 }
 
+/// Old fix GA17: a held act is parked with its own wait, and the wait is closed when the act is dropped. Old fix GA1: the drop has its own receipt.
 #[test]
 fn a_dropped_held_act_leaves_a_receipt_its_row_gone_and_its_ask_closed() {
     let mut gate = pack_gate();
@@ -529,6 +536,7 @@ fn a_dropped_held_act_leaves_a_receipt_its_row_gone_and_its_ask_closed() {
 // GA-6
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix GA6: a write whose expectations no longer match the state is refused whole; no part of it is applied.
 #[test]
 fn ga_6_a_stale_batch_lands_nothing_and_its_refusals_receipt_does() {
     let mut gate = bench();
@@ -567,6 +575,7 @@ fn a_packs_body_cannot_write_another_packs_table() {
     assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"mine".to_vec())).is_some());
 }
 
+/// Old fix GA15: each stage's receipt records its own act and outcome; the inner call's receipt is its own and names the outer.
 #[test]
 fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
     let mut gate = bench();
@@ -775,6 +784,7 @@ fn a_core_verbs_draft_is_signed_with_the_acting_key_and_folded_in_the_acts_one_c
     assert_eq!(refused(gate.call(call, at(201))).0.word, crate::words::NO_KEY_HERE);
 }
 
+/// Old fix GA16: a rewritten input is taken only if it passes the judgement the original passed, under the caller's own power. Old fix GA12: a hook runs once, at its declared point.
 #[test]
 fn a_hook_before_the_verb_may_skip_it_or_rewrite_its_arguments_which_are_then_judged_again() {
     let mut gate = bench();

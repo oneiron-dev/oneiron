@@ -215,9 +215,10 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
     )
 }
 
-fn plain(output: Vec<u8>, batch: Batch, shown: Vec<core_scope::audience::Shown>) -> BodyOut {
-    let sources = core_scope::reader::Sources::unaddressed(shown.clone());
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown, sources, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
+/// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
+/// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
+fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), asked: Vec::new(), after: After::Nothing }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -250,12 +251,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link {
-                let shown = view.shown();
-                return invite_by_link(gate, read, judged, &cx, &view, &facts, a).map(|out| BodyOut { shown, ..out });
+                return invite_by_link(gate, read, judged, &cx, &view, &facts, a);
             }
             if !read.folded.rooted {
                 let answer = body(&cx, &view, input, &facts)?;
-                return Ok(plain(answer.output, answer.batch, view.shown()));
+                return Ok(plain(answer.output, answer.batch, &view));
             }
             let d = people::invite_draft(&cx, input, &facts)?;
             let invited = people::Invited { invitation: d.invitation.id, person: d.invitation.person };
@@ -269,14 +269,14 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             };
             let ends = people::arm_invitation_end(&view, &facts, &d.invitation)?;
             let batch = d.batch(signed, cx.place)?.and(ends);
-            Ok(plain(part_b::output(&invited), batch, view.shown()))
+            Ok(plain(part_b::output(&invited), batch, &view))
         }
         Step::Accept => {
             // TRIAL[gate-j1-15]: step 3, 1.6 row "accept" names "the invited person" as the one who accepts, and People's `prove` proves only a person who is in (`Presented` has no form for an invitee, the invitation names no key and holds no secret); built: the accept is the act of whoever holds `people.accept` (an Owner), for the person the invitation names.
             let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
             let accepted = core_people::invitation::accept(&view, &a.invitation, facts.machine, cx.at, cx.place)?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), view.shown());
+            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
             // Appended as it is: the inviter signed it at the invite (people-7).
             out.acts = accepted.admission.into_iter().collect();
             Ok(out)
@@ -287,7 +287,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let a: people::AcceptInviteArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
             let accepted = core_people::invitee::accept_by_invitee(&view, &proved, a.signed, facts.machine, cx.at, cx.place)?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), view.shown());
+            let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
             // Appended as it is: the invitee's own device signed it.
             out.acts = accepted.admission.into_iter().collect();
             Ok(out)
@@ -295,19 +295,19 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // The input carries the handle of the deposit made at the door; the keystore is read.
         Step::Put => {
             let answer = secret::put_deposited(&gate.keystore, &cx, &view, input, &facts)?;
-            Ok(plain(answer.output, answer.batch, view.shown()))
+            Ok(plain(answer.output, answer.batch, &view))
         }
         Step::Rotate => {
             let answer = secret::rotate_deposited(&gate.keystore, &cx, &view, input, &facts)?;
             let a: secret::RotateDepositedArgs = part_b::args(&route.verb, input)?;
-            let mut out = plain(answer.output, answer.batch, view.shown());
+            let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::RetireRotated(a.secret);
             Ok(out)
         }
         // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
         Step::Erase => {
             let (answer, pending) = secret::erase_rows(&view, input)?;
-            let mut out = plain(answer.output, answer.batch, view.shown());
+            let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::RetireKeys(pending);
             Ok(out)
         }
@@ -331,21 +331,21 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
                 secret: Some(SecretUse { secret: a.secret, binding: a.binding }),
                 payload: Vec::new(),
             };
-            let mut out = plain(answer.output, answer.batch, view.shown());
+            let mut out = plain(answer.output, answer.batch, &view);
             out.outside = vec![OutsideRequest { port, request: frame.encode() }];
             Ok(out)
         }
         Step::Lend => {
             let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
             let a: secret::LendArgs = part_b::args(&route.verb, input)?;
-            let mut out = plain(answer.output, answer.batch, view.shown());
+            let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::Lend { secret: a.secret, pending };
             Ok(out)
         }
         Step::Reveal => {
             let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
             let a: secret::RevealArgs = part_b::args(&route.verb, input)?;
-            let mut out = plain(answer.output, answer.batch, view.shown());
+            let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::Reveal { secret: a.secret, pending };
             Ok(out)
         }
@@ -372,7 +372,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
                 by: judged.actor.holder().id,
             };
             let (archive, answer) = replica::export_outside_body(&read.snapshot, &out, &gate.keystore, &key)?;
-            let mut body = plain(Vec::new(), answer.batch, view.shown());
+            let mut body = plain(Vec::new(), answer.batch, &view);
             body.after = After::ForHost(postcard::to_allocvec(&archive.into_files()).expect("an archive's files encode"));
             Ok(body)
         }
@@ -387,14 +387,14 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             if !brought.secrets.is_empty() || !brought.attached.is_empty() {
                 return Err(not_built(route, "an archive that carries secrets or files cannot be brought in: Secret's put needs bindings the archive does not keep, and a batch cannot name a blob"));
             }
-            Ok(plain(answer.output, answer.batch, view.shown()))
+            Ok(plain(answer.output, answer.batch, &view))
         }
         Step::SealImage => {
             let kinds = kinds_of(read);
             // TRIAL[gate-j1-10]: no notion says which file key seals an image; built: Secret's file key of this copy's storage id ("one file key per store"), so only this machine's keystore opens it.
             let key = gate.keystore.file_key(read.copy.storage)?;
             let image = replica::seal_image_outside_body(&read.snapshot, &kinds, &key, None, &cx)?;
-            let mut body = plain(Vec::new(), Batch::new(), view.shown());
+            let mut body = plain(Vec::new(), Batch::new(), &view);
             body.after = After::ForHost(image.to_bytes());
             Ok(body)
         }
@@ -406,7 +406,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let word = acts.first().ok_or_else(|| not_built(route, "the owner's word made no signed act"))?;
             let owner_keys: BTreeSet<PublicKey> = read.folded.owners().iter().flat_map(|p| read.folded.people.owner_keys_of(p)).collect();
             let joined = replica::joined_after_signing(&read.snapshot, word, &owner_keys)?;
-            let mut out = plain(answer.output, answer.batch.and(joined), view.shown());
+            let mut out = plain(answer.output, answer.batch.and(joined), &view);
             out.acts = acts;
             Ok(out)
         }
@@ -416,14 +416,14 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let held = acts.first().ok_or_else(|| not_built(route, "the way back made no signed act"))?;
             let started: people::WayBackStarted = postcard::from_bytes(&answer.output).map_err(|_| not_built(route, "the way back's answer names no end of its wait"))?;
             let landing = people::arm_deadline(&view, &facts, &crate::tables::jobs::WAY_BACK_LANDING, held.id().0, started.due)?;
-            let mut out = plain(answer.output, answer.batch.and(landing), view.shown());
+            let mut out = plain(answer.output, answer.batch.and(landing), &view);
             out.acts = acts;
             Ok(out)
         }
-        Step::ListVerbs => Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs)), Batch::new(), view.shown())),
+        Step::ListVerbs => Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs)), Batch::new(), &view)),
         Step::ListCatalogue => {
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
-            Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), view.shown()))
+            Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), &view))
         }
     })()?;
     Ok(BodyOut { served: view.served(), sources: view.sources(), ..out })
@@ -439,7 +439,7 @@ fn invite_by_link(
     read: &ReadState,
     judged: &Judged,
     cx: &core_pack_api::ActContext,
-    view: &dyn View,
+    view: &crate::view::NarrowedView,
     facts: &CoreFacts<'_>,
     a: people::InviteArgs,
 ) -> Result<BodyOut, Refusal> {
@@ -475,7 +475,7 @@ fn invite_by_link(
     let ends = people::arm_invitation_end(view, facts, &d.invitation)?;
     let rooting = crate::judge::rooting_of(&read.folded.vault);
     let batch = d.batch(&read.folded.people, &rooting, cosign, cx.place)?.and(ends);
-    let mut out = plain(part_b::output(&invited), batch, Vec::new());
+    let mut out = plain(part_b::output(&invited), batch, view);
     out.after = After::Link(secret);
     Ok(out)
 }

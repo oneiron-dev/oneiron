@@ -68,7 +68,7 @@ use crate::types::{
 use crate::verbs::{VerbBody, VerbRow};
 use crate::Gate;
 use core_checkin::port::{DecisionModel, sureness_question};
-use core_checkin::{GoBasis, Here};
+use core_checkin::{GoBasis, GuardedEffect, Here};
 use core_base::fingerprint::Id;
 use core_decls::grant::{Holder, HolderKind};
 use core_grant::Allowed;
@@ -80,6 +80,7 @@ use core_rows::scope::Place;
 use core_setting::SettingPlace;
 use core_rows::store::{Batch, Expected, Marker, RowKey, View};
 use core_vault::SignedAct;
+use std::collections::BTreeSet;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
@@ -508,10 +509,8 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
             let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
             if beyond && matches!(wait, Waits::Ask { .. }) {
                 body_would_answer(gate, read, f, &judged)?;
-                named_by_the_owners_grant(read, f, &judged, &facts, answer.as_ref())?.unwrap_or(wait)
-            } else {
-                wait
             }
+            wait
         }
     } else {
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
@@ -521,11 +520,12 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 }
 
 /// An act that would wait for a guard only THIS call reaches is asked about only when its body
-/// would answer: a caller the body refuses (a risky Setting changed by someone who is not the Owner
-/// and holds no Grant of his that names the key) is refused now, with the body's word, and no ask
-/// is opened that no answer could turn into leave. A body writes nothing, so running it on the
-/// judgement's view changes nothing; what it answered is dropped.
-// TRIAL[join-reaches-authority]: the authority over one key, one mode row or one give is judged inside the body, after the wait; the design puts every power before the wait. Built: the body run once more at the door, for these acts alone. It goes when the Gate's power check judges the key-specific authority (the second reader's line on the risky key's Grant).
+/// would answer: a caller the body refuses (a mode row loosened, or a pack brought into force, by
+/// someone with no right over that row or that give) is refused now, with the body's word, and no
+/// ask is opened that no answer could turn into leave. A body writes nothing, so running it on the
+/// judgement's view changes nothing; what it answered is dropped. A change of a Setting is not
+/// judged here: who may change the key is judged before the wait, in [`act_facts`].
+// TRIAL[join-reaches-authority]: the authority over one mode row or one give is judged inside the body, after the wait; the design puts every power before the wait. Built: the body run once more at the door, for these acts alone. It goes when each of the two has a judgement of its own before the wait, as a Setting's key has (`judge::may_change_key`).
 fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<(), Refusal> {
     let VerbBody::Core(body) = &f.row.body else { return Ok(()) };
     if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
@@ -536,37 +536,53 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
-/// Card T10: "a Grant of the Owner's that names a guard covers another actor". For a change of a
-/// risky Setting the Grant that names the key is that Grant: the body answers nobody else who is
-/// not the Owner ([`body_would_answer`] ran before this). Such an act asks nobody for the guard;
-/// whatever else of the judgement would ask (the mode in force) still asks.
-// TRIAL[join-checkin-guards]: Check-in takes these as `Guards::granted` in `decide_with_guards`, and the judgement of the read side still calls `decide`, which hands none. Built: the judgement made once more without the guard this call reaches; when that one goes, the act goes on Check-in's basis "the guard is granted". It goes when the read side hands the guards in force.
-fn named_by_the_owners_grant(read: &ReadState, f: &Flight, judged: &Judged, facts: &judge::WaitFacts, model: Option<&core_checkin::port::TypedAnswer>) -> Result<Option<Waits>, Refusal> {
-    use crate::core_body::part_a::setting;
-    let a_setting = judged.verb.name == setting::SET || judged.verb.name == setting::CLEAR;
-    if !a_setting || facts.actor.is_owner {
-        return Ok(None);
+/// The key a `setting.set` or a `setting.clear` changes, read from the act's arguments; another
+/// verb changes none.
+fn setting_key_changed(judged: &Judged) -> Option<Name> {
+    use crate::core_body::part_a::setting::{CLEAR, SET, Slot, SlotValue};
+    let args = &judged.input.args;
+    if judged.verb.name == SET {
+        postcard::from_bytes::<SlotValue>(args).ok().map(|a| a.key)
+    } else if judged.verb.name == CLEAR {
+        postcard::from_bytes::<Slot>(args).ok().map(|a| a.key)
+    } else {
+        None
     }
-    let declared = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
-    Ok(match judge::does_it_wait(read, &declared, &judged.power, model)? {
-        Waits::Go(_) => Some(Waits::Go(GoBasis::GuardGranted(vec![core_checkin::GuardedEffect::SecurityControlOff]))),
-        Waits::Ask { .. } => None,
-    })
 }
 
-/// Check-in's facts of one act, with ALL it reaches: the effects its verb declares for every call
-/// and, through the one door `core_body::reaches`, the guarded effects THIS call reaches beyond
-/// them (card T15: a guard bound to the change, not to the verb), read on the view the judgement
-/// reads. The first judgement, a judgement after a hook's rewrite, the held act's row and a
-/// resume all take their answer here, so they are judged on the same one.
+/// Check-in's facts of one act, with ALL it reaches and what covers it: the effects its verb
+/// declares for every call and, through the one door `core_body::reaches`, the guarded effects THIS
+/// call reaches beyond them (card T15: a guard bound to the change, not to the verb), read on the
+/// view the judgement reads; the Owner's own two exempt acts and the undo window of the person the
+/// act is for are read from that whole set (`judge::wait_facts_reaching`). A change of a Setting is
+/// judged here for who may make it (`judge::may_change_key`): a risky key changed by someone who
+/// is no Owner and holds no Grant of the Owner's that names it is refused before any wait, and under
+/// such a Grant the key's guard is granted (card T10), so the act asks nobody for it. The first
+/// judgement, a judgement after a hook's rewrite, the held act's row and a resume all take their
+/// answer here, so they are judged on the same one, and a Grant taken back while the act was held
+/// refuses it at the resume.
 pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<judge::WaitFacts, Refusal> {
-    let mut facts = judge::wait_facts(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power);
+    let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
         let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
-        let more = core_checkin::undeclared_guarded(&facts.act.reaches, &reached);
-        facts.act.reaches.extend(more.into_iter().map(core_checkin::GuardedEffect::name));
+        let declared = judged.verb.effects.iter().cloned().collect();
+        more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
+    }
+    let mut facts = judge::wait_facts_reaching(read, f.call, &judged.verb, &f.input, &f.actor, &judged.power, &more, f.for_whom);
+    if let (VerbBody::Core(_), Some(key)) = (&f.row.body, setting_key_changed(judged))
+        && let core_setting::MayChange::UnderOwnerGrant(_) = judge::may_change_key(read, &f.actor, &judged.power, &key)?
+    {
+        facts.granted.insert(GuardedEffect::SecurityControlOff);
+    }
+    // Card T10: "Two of the Owner's own acts take no confirm: switching off the Owner's own guard, and the Owner's own
+    // export." A proved Owner's export is handed to Check-in as his own, so it goes before the mode in force is read: no
+    // policy row, his own included, holds it back; Check-in checks the Owner and the guarded effects again.
+    // TRIAL[seam-checkin-export]: the export is known here by its two verbs' names; it is read from what the verb reaches (`judge::wait_facts_reaching`) once the seam holds an effect name for a verb to declare.
+    use crate::core_body::part_b::replica::{EXPORT, EXPORT_WITH_SECRETS};
+    if facts.actor.is_owner && facts.act.own_data.is_none() && [EXPORT, EXPORT_WITH_SECRETS].contains(&judged.verb.name) {
+        facts.act.owner_own = Some(core_checkin::OwnerOwnAct::OwnExport);
     }
     Ok(facts)
 }

@@ -680,6 +680,11 @@ pub struct WaitFacts {
     pub act: Act,
     pub actor: core_checkin::Actor,
     pub held: HeldId,
+    /// The guards THIS call is covered for by a Grant of the Owner's that the door proved (card T10: "a Grant of the
+    /// Owner's that names it covers another actor"): a change of a risky Setting under the Owner's Grant that names
+    /// the key ([`may_change_key`]) reaches that key's own guard, and the Grant is the standing yes. Beside these,
+    /// [`guards_in_force`] reads the Grants that name a guard by its switch's key.
+    pub granted: BTreeSet<GuardedEffect>,
 }
 
 /// The answer of Check-in.
@@ -728,6 +733,40 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
     read.folded.grant.grant(&grant)?.0.role.clone()
 }
 
+/// The actor is an Owner AND proved as one. "The Gate takes the caller's proof only at owner grade" (Check-in's
+/// `OwnersOwnProof`): an Owner proved by a key that is not an owner key acts as any other person.
+fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
+    let owner = actor.holder().as_person().is_some_and(|p| is_owner(p, &read.folded.grant, &read.folded.people));
+    owner && !matches!(actor, ProvedActor::Person(p) if !p.owner_grade)
+}
+
+/// Who may change the Setting `key`, judged at the door BEFORE the wait (the owner's ruling of 1 Dec 2026: "a risky
+/// Setting is changed by the Owner, or under a Grant of the Owner's that names it"). Values in, Setting's verdict out
+/// (`core_setting::may_change`): the mark in force (in a rooted vault the one the Owner's signed moves give, else the
+/// mark's row), whether the actor is a proved Owner, and the standing Grants of an Owner's that name the key for the
+/// actor at the act's place (Grant's `owner_grants_naming_keys`). Everyone else is refused here with Setting's word
+/// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
+/// into leave; the body judges the same again at the write, where the mark and the Grant are expected as seen.
+pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
+    let keys = &read.tables.keys;
+    let mark = match read.folded.rooted {
+        true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
+        false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
+    };
+    let is_owner = proved_owner(read, actor);
+    let owner_grants: Vec<core_setting::OwnerGrant> = match mark {
+        core_decls::setting::SetBy::Risky if !is_owner => {
+            let (grant, people) = (&read.folded.grant, &read.folded.people);
+            core_grant::judge::owner_grants_naming_keys(&actor.holder(), &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
+                .into_iter()
+                .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    core_setting::may_change(key, mark, &core_setting::Caller { is_owner, owner_grants: &owner_grants })
+}
+
 /// What Check-in is handed about this act and its actor.
 // TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, which never goes unasked on a write.
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
@@ -764,7 +803,7 @@ pub fn wait_facts_reaching(
     reached: &BTreeSet<Name>,
     for_whom: Option<Holder>,
 ) -> WaitFacts {
-    let (grant, people) = (&read.folded.grant, &read.folded.people);
+    let people = &read.folded.people;
     let holder = actor.holder();
     let person = holder.as_person();
     // A person not in yet has the kind the invitation names.
@@ -776,9 +815,7 @@ pub fn wait_facts_reaching(
         person: person.unwrap_or(PersonId(holder.id)),
         kind,
         role: if person.is_some() { role_under(read, &power.allowed, &holder) } else { None },
-        // "The Gate takes the caller's proof only at owner grade" (Check-in's `OwnersOwnProof`): an
-        // Owner proved by a key that is not an owner key acts as any other person.
-        is_owner: person.is_some_and(|p| is_owner(p, grant, people)) && !matches!(actor, ProvedActor::Person(p) if !p.owner_grade),
+        is_owner: proved_owner(read, actor),
     };
     let (class, undo, reads_only) = match &verb.access {
         Access::Read => (verb.name.clone(), core_checkin::Undo::Undoable, true),
@@ -807,7 +844,7 @@ pub fn wait_facts_reaching(
         owner_own: if checkin_actor.is_owner { owner_own_of(&guarded) } else { None },
         statutory_request: false,
     };
-    WaitFacts { act, actor: checkin_actor, held }
+    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new() }
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
@@ -844,7 +881,7 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
             None => of_holder,
         });
     }
-    Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default() }
+    Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default().union(&facts.granted).copied().collect() }
 }
 
 /// Does this act wait? Check-in's `decide_with_guards` with the values it wants: the guards in force
@@ -1243,6 +1280,10 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         Verdict::Yes(a) => a,
         Verdict::No(r) => return Err(ended(format!("the power was not live at the write ({}): {}", r.word, r.why))),
     };
+    // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
+    // never cites a Grant the first judgement would have set aside.
+    let allowed = packs_grants_count(read, &judged.actor, &judged.power.holders, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
+        .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?;
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
     }
@@ -1637,6 +1678,8 @@ mod tests {
     /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a
     /// candidate the Grant is inert and the pack's job is refused Grant's word; once the hash is in force the Grant
     /// counts; a Grant the catalogue row does not record, given later by a holder, counts as before.
+    /// Old fix GA2 and old fix GA30: the judgement made again just before the write uses the first verdict only while the
+    /// Grant it stood on still counts (a pack's Grant, for the content hash in force then).
     #[test]
     fn t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force() {
         let mut p = People::new(&["ann"], &[]);
@@ -1650,6 +1693,14 @@ mod tests {
         let j = judged_in(&in_force).expect("the Grant counts while the hash it came with is in force");
         assert_eq!(j.under(), vec![grant.0]);
         judged_in(&vault()).expect("a Grant the row does not record counts");
+        // At the write as at the call: judged again on a state where that hash is not in force, the act's power is not live.
+        // (The two states are two stores: the judgement is handed as one made at their start, so neither reads as older.)
+        let j = Judged { seq: 0, ..j };
+        let again = |v: &Vault| judge_again(&read_state(v, &p, MachinePart::default(), true), &j);
+        assert_eq!(again(&in_force).expect("on the state it was judged on the power is live").under.len(), 1);
+        let ended = again(&candidate).expect_err("the Grant no longer counts");
+        assert_eq!(ended.word, crate::words::POWER_ENDED);
+        assert!(ended.why.contains("content hash"), "{}", ended.why);
     }
 
     /// A promise (card T10): each guard is a risky Setting. On, which is the default, the Owner's own guarded act is

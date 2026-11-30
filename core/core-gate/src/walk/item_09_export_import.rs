@@ -91,20 +91,11 @@ fn item_9_the_owners_own_export_needs_no_ask() {
 /// 9.1, "never held back", second half: not even by a policy row. With a row of the Owner's own
 /// that makes his reversible work always ask, his export (a verb of that class) must still go.
 ///
-/// WHAT HAPPENS: the export is held for an ask (another reversible verb is held too, so the row
-/// bites as it should elsewhere). `replica.export` is declared of the class `reversible_work`
-/// and reaches no guarded effect, so Check-in decides it by the mode in force like any act;
-/// Check-in's `OwnerOwnAct::OwnExport` lets the Owner go unasked only past the guarded ask of
-/// "secrets out in bulk" (`decide.rs`: `guarded.iter().all(|g| *g == SecretsOutInBulk)`). Since
-/// card T10 was joined the Gate hands `owner_own` for a proved Owner from the guarded effects the
-/// act reaches, so his `replica.export_with_secrets` goes with a receipt; the plain export reaches
-/// none and is still held by his own row.
-/// WHERE: `core_checkin::decide_with_guards` (the Owner's own export is read only inside the
-/// branch of an act that reaches a guarded effect; an act that reaches none goes by the mode).
-/// WHOSE: DESIGN (whether the Owner's own policy row may hold his own export: step 3, 1.13 says
-/// never) and JOIN (judge x Check-in: `OwnExport` is never handed). TRIAL[gate-jb-6].
+/// Card T10: "Two of the Owner's own acts take no confirm: switching off the Owner's own guard, and the Owner's own
+/// export." The door hands a proved Owner's export to Check-in as his own (`call::act_facts`), and Check-in lets it
+/// go before the mode in force is read; another reversible verb is still held by the same row, so the row bites as it
+/// should elsewhere.
 #[test]
-#[ignore = "DESIGN x JOIN judge/Check-in: a policy row of the Owner's own holds his export for an ask (Check-in's OwnExport skips only the guarded ask; judge.rs hands owner_own: None)"]
 fn item_9_the_owners_own_export_is_held_back_by_no_policy_row() {
     let f = Folders::new();
     let mut gate = start_a(&f);
