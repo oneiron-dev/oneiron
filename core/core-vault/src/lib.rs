@@ -68,7 +68,9 @@ pub struct ActBody {
     pub vault: Option<VaultId>,
     /// The kind of act: a registered name, declared by the notion the kind is about.
     pub kind: Name,
-    /// The payload, in the form its kind declares. The frame does not read it.
+    /// The payload, in the form its kind declares. The frame does not read it. One binary in the stored form; the
+    /// postcard bytes the act is signed over are the same as a plain list's (a length, then the bytes).
+    #[serde(with = "core_rows::form::bytes")]
     pub payload: Vec<u8>,
     /// The key that signs.
     pub signer: PublicKey,

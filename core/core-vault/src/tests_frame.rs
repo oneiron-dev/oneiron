@@ -998,6 +998,35 @@ fn va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole() {
     assert!(back.verify());
 }
 
+/// b07-1: the act's row is in the stored form, and the bytes an act is signed over are what they were: the postcard
+/// bytes of its body, with the payload as a plain run of numbers.
+#[test]
+fn va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged() {
+    #[derive(serde::Serialize)]
+    struct BodyAsSigned<'a> {
+        vault: Option<VaultId>,
+        kind: &'a Name,
+        payload: &'a Vec<u8>,
+        signer: PublicKey,
+        seq: u64,
+        parents: &'a Vec<ActId>,
+        at: Moment,
+    }
+    let (ks, k, chain, _) = rooted();
+    let a = signed(&ks, &k, chain.vault(), OTHER_KIND, &[200u8, 7, 255], 2, vec![chain.first().id()]);
+    let b = &a.body;
+    let plain = BodyAsSigned { vault: b.vault, kind: &b.kind, payload: &b.payload, signer: b.signer, seq: b.seq, parents: &b.parents, at: b.at };
+    assert_eq!(postcard::to_allocvec(b).unwrap(), postcard::to_allocvec(&plain).unwrap());
+    assert!(a.verify());
+    let body = log::act_row_body(&a);
+    assert_eq!(body.first(), Some(&core_rows::form::FORM_V1));
+    let row = core_rows::store::Row { kind: log::KIND_SIGNED_ACT, place: log::log_place(), stamp: Stamp { who: a.id().0, when: Moment(1), basis: a.id().0, machine: a.id().0 }, body };
+    assert_eq!(log::read_act(&row), Some(a.clone()));
+    let mut moved = row.clone();
+    moved.body = postcard::to_allocvec(&a).unwrap();
+    assert_eq!(log::read_act(&moved), None, "a row in another form is not read as an act");
+}
+
 #[test]
 fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
     let (_, acts) = branches();
