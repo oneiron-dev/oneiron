@@ -2,13 +2,15 @@
 //! below them. Its build is the core and the notes pack. A second vault with the same bytes is a copy of the two
 //! folders (the Store's and the keystore's), opened again.
 
+use core_gate::core_body::part_b::checkin as checkin_verbs;
 use core_gate::core_body::part_b::grant as grant_verbs;
+use core_gate::core_body::part_b::machine as machine_verbs;
 use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
 use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, Times};
 use core_grant::fold::Give;
-use core_grant::{GrantKind, Reach};
+use core_grant::{GrantKind, HolderPerson, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
@@ -193,8 +195,31 @@ impl Vault {
 
     /// A Grant of the Owner's to one person: these powers, at this reach.
     pub fn give(&mut self, person: PersonId, powers: BTreeSet<Name>, reach: Reach) -> Receipt {
-        let give = Give { holder: Holder::person(person), role: None, powers, reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+        self.give_to(Holder::person(person), powers, reach)
+    }
+
+    fn give_to(&mut self, holder: Holder, powers: BTreeSet<Name>, reach: Reach) -> Receipt {
+        let give = Give { holder, role: None, powers, reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
         done(self.act(&Keystore::in_memory(), Who::Owner, &grant_verbs::GIVE, encode(&give), vault_place())).1
+    }
+
+    /// The three steps of the Owner's after which the notes pack's job fires at a tick: the Grant the pack asks
+    /// for itself, a mode row by which the pack's reversible work never asks, and this machine picked as the home.
+    pub fn let_the_packs_job_run(&mut self) {
+        let no_device = Keystore::in_memory();
+        // No notion says how a pack's name becomes a holder's id; the Gate's own purpose makes it.
+        let pack = Holder::pack(Id::of(core_gate::judge::PURPOSE_PACK_HOLDER, &[pack_notes::PACK.as_str().as_bytes()]));
+        let owner = self.give_to(pack, pack_notes::declaration().grant_asked.powers, Reach::Vault).actor.as_person().expect("the Owner is a person");
+        let (about, whom, author) = (
+            core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK),
+            core_checkin::Whom::Person(PersonId(pack.id)),
+            core_checkin::Author::PolicyHolder(owner),
+        );
+        let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
+        done(self.act(&no_device, Who::Owner, &checkin_verbs::WRITE_MODE_ROW, encode(&checkin_verbs::ModeChange::Put(row)), vault_place()));
+        let seen: Vec<machine_verbs::MachineSeen> = done_as(self.act(&no_device, Who::Owner, &machine_verbs::READ, Vec::new(), vault_place()));
+        let pick = machine_verbs::MachineArgs { machine: seen.first().expect("the vault's one machine").machine };
+        done(self.act(&no_device, Who::Owner, &machine_verbs::PICK_HOME, encode(&pick), vault_place()));
     }
 }
 

@@ -39,6 +39,9 @@ pub struct Scene {
     pub readable: Vec<RowKey>,
     /// The rows the reader may not read, each with what hides it.
     pub hidden: Vec<(&'static str, RowKey)>,
+    /// The notes of the notes pack the reader may not read (a note's key is the pack's own; they are counted by
+    /// the pack's digest).
+    pub hidden_notes: Vec<&'static str>,
     /// The hidden acts this bench could not make through `call`, each with why.
     pub not_woven: Vec<String>,
     /// The write every twin made after the hidden acts: what its caller, the Owner, got back from each.
@@ -85,6 +88,8 @@ impl Scene {
         };
         base.give(reader, read_powers(), reach);
         base.give(other, [powers::READ, powers::WORK].into_iter().collect(), Reach::At(thread));
+        // The notes pack's job counts the notes of each day and place at the first tick after the weave.
+        base.let_the_packs_job_run();
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
         crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
@@ -104,6 +109,7 @@ impl Scene {
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
         let mut hidden = Vec::new();
+        let mut hidden_notes = Vec::new();
         let mut not_woven = Vec::new();
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
@@ -115,9 +121,14 @@ impl Scene {
             woven("a row at a place the reader's Grant does not reach", put(Who::Owner, "seeds kept in the cellar", "cellar", level::PRIVATE, cellar));
             // Written there by the Owner: that reader's own put is held for an ask (no mode row says it never asks).
             woven("a row in another reader's own thread", put(Who::Owner, "seeds another person saved", "thread", level::PRIVATE, thread));
-            let note = twins.hidden(Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "seeds noted in the cellar".into() }), cellar);
-            if let Err(why) = key_of_note(note) {
-                not_woven.push(format!("a note of the notes pack at a place the reader's Grant does not reach: {why}"));
+            for (what, text, place) in [
+                ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
+                ("a note of the notes pack in another reader's own thread", "seeds noted in the thread", thread),
+            ] {
+                match landed(twins.hidden(Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
+                    Ok(()) => hidden_notes.push(what),
+                    Err(why) => not_woven.push(format!("{what}: {why}")),
+                }
             }
         }
         // A Grant's sight is every moment up to band 3 (`core-gate-read`, `judge.rs`, where a Grant's reach becomes
@@ -139,7 +150,7 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, readable, hidden, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, readable, hidden, hidden_notes, not_woven, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);
@@ -154,7 +165,7 @@ impl Scene {
     }
 }
 
-fn key_of_note(answer: CallAnswer) -> Result<(), String> {
+fn landed(answer: CallAnswer) -> Result<(), String> {
     match answer {
         CallAnswer::Done { .. } => Ok(()),
         CallAnswer::Held { .. } => Err("the act was held".to_string()),

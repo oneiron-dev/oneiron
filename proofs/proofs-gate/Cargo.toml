@@ -10,6 +10,7 @@ layer = "proof"
 
 [dependencies]
 proofs-harness = { workspace = true }
+core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-memory = { workspace = true }

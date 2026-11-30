@@ -179,7 +179,8 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
         lines.insert(decl.name, line);
     }
     let name = |what: &str| format!("for the reader of {}: {what}", if reader_of == ReaderOf::OnePlace { "one place" } else { "every world" });
-    (lines, scene.hidden.iter().map(|(what, _)| name(what)).collect(), scene.not_woven.iter().map(|why| name(why)).collect())
+    let hidden = scene.hidden.iter().map(|(what, _)| *what).chain(scene.hidden_notes.iter().copied());
+    (lines, hidden.map(name).collect(), scene.not_woven.iter().map(|why| name(why)).collect())
 }
 
 #[test]
@@ -234,4 +235,22 @@ fn h4_every_read_verb_answers_the_same_bytes_in_twin_vaults() {
     }
     assert_eq!(covered + differs + not_driven, read_verbs().len(), "every declared read verb has its line");
     assert!(unknown.is_empty(), "a reader can tell the twins apart:\n{}", unknown.join("\n"));
+}
+
+/// A count is narrowed as a row is: the digest the reader reads at its place counts the one note the reader may
+/// read, with hidden notes written at a place its Grant does not reach and in another reader's thread, and the
+/// pack's job run over all of them.
+#[test]
+fn h4_the_digest_a_reader_reads_does_not_count_the_hidden_notes() {
+    let scene = Scene::weave(ReaderOf::OnePlace);
+    assert_eq!(scene.hidden_notes.len(), 2, "both hidden notes landed: {:?}", scene.not_woven);
+    let asked = scene.twins.ask(&pack_notes::verbs::DIGEST_READ, encode(&DigestArgs {}), scene.garden);
+    let counts = |told: &proofs_gate::Told| {
+        assert!(told.applied, "the reader reads the digest of its place: {}", String::from_utf8_lossy(&told.answer));
+        let digests: Vec<pack_notes::forms::DigestSeen> = proofs_gate::decode(&told.answer[b"applied:".len()..]);
+        digests.iter().map(|d| d.count).collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&asked.plain), [1], "the job ran and counted the reader's one note");
+    assert_eq!(counts(&asked.woven), [1], "the hidden notes are not counted for this reader");
+    assert_eq!(asked.plain.answer, asked.woven.answer, "the digest's bytes are the same");
 }
