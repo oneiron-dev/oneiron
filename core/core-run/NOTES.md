@@ -499,6 +499,7 @@ parts of `crates/oneiron/src/run_tree/ask_wait.rs` and `signal.rs` were read for
 
 run-23 | TABLE-GAP | medium | Read coverage counts bytes of one row only. "Items of a set in key order" needs the view to witness an item's number in the set as it was listed; a served entry does not carry it.
 run-24 | CROSS-NOTION | heavy | `wake` keeps the worker that parked the try; the Gate asks `after_restart` at every tick, so a try woken after a reopen was taken for an earlier boot's. `wake_held_by` mends it on Run's side; the Gate's two calls of `wake` still have to move (`TRIAL[join-run-24]`).
+run-18 | TYPE-GAP | light | Resolved in the core wave: a job's declaration can say that money may leave for it, and the claim of a due row reads it there; the mark in `paid.rs` is gone.
 run-25 | CROSS-NOTION | medium | `DueStart.paid` is still filled by the Gate; the claim reads the job's declaration as well. A job declared paid is refused `run.hold_not_held` until the Gate's tick takes its hold (`TRIAL[join-run-25]`).
 run-26 | CONTRACT-GAP | heavy | Nothing outside this crate calls `record_served`, so through the Gate no try has a record of what it was served and every read coverage row would say "nothing read". A lens must read an empty `read` as "not known" until the Gate hands its view's served rows over.
 run-27 | CONTRACT-GAP | medium | `asked` is a value handed at the close. For a close nobody is there for (a lapse, a cancel, a take-back at tick) the Gate has to hold it meanwhile; Run keeps no list of what a try was asked to read.

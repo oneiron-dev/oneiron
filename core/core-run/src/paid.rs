@@ -19,7 +19,7 @@ use core_base::register::Refusal;
 /// work needs a hold that is held, held for this try, its work or its act, and, once the try names
 /// a hold, that same hold (LN-4: no effect that can make money leave starts without its hold).
 // CHOICE[C37]: a hold names the act or the piece of work it is for; paid work is claimed and started only with one that is held.
-// TRIAL[run-18]: a job cannot be declared paid (`JobDecl` has no field for it); a firing is paid only when the Gate sets `DueStart::paid`, so this rule is never reached by a due row today.
+/// A due row reaches this rule through its job's declaration: the work of a job declared paid is paid (card T17).
 pub fn may_claim_paid(work: &WorkRow, tr: &TryRow, hold: Option<&HoldSummary>) -> Result<Option<HoldId>, Refusal> {
     if !work.paid() {
         return Ok(tr.record().hold);
