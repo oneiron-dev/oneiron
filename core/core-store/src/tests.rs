@@ -622,7 +622,7 @@ fn st_5_a_snapshot_is_one_moment() {
 // ---------------------------------------------------------------------------------------------
 
 fn turn(text: &str) -> Row {
-    Row { kind: K, place: place(), stamp: stamp(), body: postcard::to_allocvec(&text.to_string()).unwrap() }
+    Row::new(K, place(), stamp(), postcard::to_allocvec(&text.to_string()).unwrap())
 }
 
 #[test]
@@ -700,7 +700,7 @@ fn st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody() {
             let (store, mut w) = open(dir.path(), &fk);
             w.set_kinds(&known()).unwrap();
             ops(&mut w, vec![Op::Resync { reader: b"hook".to_vec(), through: 0, at: Moment(1) }]).unwrap();
-            let foreign = Draft { key: key("u"), kind: UNKNOWN, place: place(), body: odd.clone() };
+            let foreign = Draft::new(key("u"), UNKNOWN, place(), odd.clone());
             commit(&mut w, put("a", "known").put(foreign));
             let shown = store.shown();
             assert_eq!(shown.mode(), SnapshotMode::Shown);
@@ -815,7 +815,7 @@ fn st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by() {
     w.set_kinds(&known()).unwrap();
     ops(&mut w, vec![resync(b"r", 0, 0)]).unwrap(); // 1
     let room = Place { project: Axis::One(Id::of(P, &[b"room"])), ..place() };
-    let in_room = Draft { place: room, ..draft("x", "x") };
+    let in_room = Draft::of(key("x"), K, room, &"x".to_string());
     commit(&mut w, put("a", "1").put(draft("b", "2")).put(in_room)); // 2
     commit(&mut w, Batch::new().delete(key("x"))); // 3
     let first = store.read_feed(b"r", 1).unwrap();

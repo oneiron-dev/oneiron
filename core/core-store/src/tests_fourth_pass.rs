@@ -139,7 +139,7 @@ fn use_for(k: &str, hash: BlobHash) -> Op {
 
 fn put_op(k: &str, v: &str) -> Op {
     let d = draft(k, v);
-    Op::Put { key: d.key.clone(), row: Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body } }
+    Op::Put { key: d.key.clone(), row: Row::new(d.kind, d.place, stamp(), d.body) }
 }
 
 #[test]

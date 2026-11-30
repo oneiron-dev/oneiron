@@ -72,7 +72,7 @@ impl Overlay {
             let Some(row) = self.rows.get(key) else {
                 return Err(Refusal::new(words::NOT_IN_OVERLAY, format!("a turn of {} is not in the overlay", key.table)));
             };
-            batch = batch.put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
+            batch = batch.put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()));
             kept.push((key.clone(), row.clone()));
         }
         Ok(SavedStretch { batch, kept })

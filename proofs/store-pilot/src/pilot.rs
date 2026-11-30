@@ -554,7 +554,7 @@ impl Pilot {
             .iter()
             .map(|op| match op {
                 OpPlan::Put { key, kind: k, value, place: p } => {
-                    Op::Put { key: row_key(*key), row: Row { kind: kind(*k), place: place(*p), stamp: self.stamp(), body: body(*value) } }
+                    Op::Put { key: row_key(*key), row: Row::new(kind(*k), place(*p), self.stamp(), body(*value)) }
                 }
                 OpPlan::Delete { key } => Op::Delete { key: row_key(*key) },
                 OpPlan::Owe { work: w, key } => Op::Owe { work: work(*w), key: marker_key(*key) },
@@ -757,7 +757,7 @@ impl Pilot {
 
     /// The dead engine takes nothing more until it is opened again.
     fn dead_takes_nothing(&mut self) -> Result<(), String> {
-        let row = Row { kind: kind(0), place: place(0), stamp: self.stamp(), body: body(9) };
+        let row = Row::new(kind(0), place(0), self.stamp(), body(9));
         let late = Change { expects: vec![], ops: vec![Op::Put { key: row_key(0), row }] };
         match self.handle().apply(late) {
             Err(r) if r.word == words::STOPPED => Ok(()),
