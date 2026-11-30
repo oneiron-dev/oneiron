@@ -173,6 +173,31 @@ pub trait CompiledBody {
     }
 }
 
+/// How one request of an act that left the Store ended, as the core tells the pack that sent it (card T12): the
+/// arguments in the input frame of the entry the sending verb declared (`VerbDecl::on_outcome`). Every final
+/// outcome is told, once: sent, failed, and not confirmed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeTold {
+    /// The act whose request this is: the id the request was sent under.
+    pub act: Id,
+    /// The number of the request within that act ([`CoreCalls::send_outside`]).
+    pub request: u32,
+    /// The port the request left through.
+    pub port: Name,
+    pub outcome: OutsideOutcome,
+}
+
+/// How a request that left the Store ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutsideOutcome {
+    /// The far side took it: its answer, with every secret stripped by the broker.
+    Sent { answer: Vec<u8> },
+    /// It did not happen: the word it failed with.
+    Failed { word: Name },
+    /// Nobody could confirm it: it may have happened.
+    NotConfirmed,
+}
+
 /// What a body's own test run found: what failed, one line each. Nothing failed: the candidate passes.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TestRun {
@@ -468,6 +493,29 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
         return bad("it names recipients, and the verb reads none");
     }
     Ok(InputRead { place, audience: frame.audience, money, args: frame.args, recipients: frame.recipients })
+}
+
+#[cfg(test)]
+mod outcome_told {
+    use super::*;
+
+    /// Card T12: the three final outcomes of a request reach the entry as three values of one form, in the
+    /// arguments of an act's input frame.
+    #[test]
+    fn t12_a_sent_a_failed_and_an_unconfirmed_outcome_are_told_in_one_form() {
+        let told = |outcome| OutcomeTold { act: Id::of(Purpose::new("test.pack_api"), &[b"an act"]), request: 2, port: Name::new("mail.wire"), outcome };
+        let all = [
+            told(OutsideOutcome::Sent { answer: b"taken".to_vec() }),
+            told(OutsideOutcome::Failed { word: Name::new("mail.refused_by_the_far_side") }),
+            told(OutsideOutcome::NotConfirmed),
+        ];
+        for one in &all {
+            let frame = ActInput { args: postcard::to_allocvec(one).expect("it encodes"), ..ActInput::default() }.encode();
+            let back: ActInput = postcard::from_bytes(&frame).expect("the frame reads");
+            assert_eq!(&postcard::from_bytes::<OutcomeTold>(&back.args).expect("the arguments read"), one);
+        }
+        assert!(all[0] != all[1] && all[1] != all[2]);
+    }
 }
 
 #[cfg(test)]
