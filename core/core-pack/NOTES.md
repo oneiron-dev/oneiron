@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the core wave's first run (1 Dec 2026, a shared build machine, one run): `cargo check -p core-pack` after a warm one-line
-edit: 0.62 s; `cargo test -p core-pack`: 1.94 s (workspace check after the edit 3.04 s); lines of Rust: 3,122 (2,113 code,
-1,009 tests; 2,227 before the run).
+Numbers of the core wave's second run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
+`cargo check -p core-pack` after a warm one-line edit: 0.24 s; `cargo test -p core-pack`: 2.18 s (workspace check after the edit
+1.45 s); lines of Rust: 4,021 (2,613 code, 1,408 tests; 3,128 before the run: 2,115 code, 1,013 tests).
 
 ## Built
 
@@ -252,7 +252,7 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 ## The core wave, first run (1 Dec 2026): points
 
 - cw1-1 | CONTRACT-GAP | heavy | Card T15 built: `put_together` and `check_install` resolve every class, effect, power, port and Setting key a declaration names (`Declaration::unresolved`); a name under the core's prefixes, the pack's own name or a pack of the build that resolves nowhere is refused with the nearest declared name; one under a pack not in the build waits (`Tables.waiting`).
-- cw1-2 | TABLE-GAP | medium | Check-in's class names are not in a seam crate below Pack (card T15 asks for it): a class resolves when it sits under `checkin.class` or under the pack's own name, and a declaration has no item for a pack's own classes (`TRIAL[seam-classes]`).
+- cw1-2 | TABLE-GAP | medium | RESOLVED in the second run (cw2-6). Check-in's class names are not in a seam crate below Pack (card T15 asks for it): a class resolves when it sits under `checkin.class` or under the pack's own name, and a declaration has no item for a pack's own classes (`TRIAL[seam-classes]`).
 - cw1-3 | CROSS-NOTION | medium | The core's own declaration uses powers no verb is named by (`machine.hold`; `memory.derive` and four more pass only through Grant's list of core powers): shown in `Tables.core_powers_without_verb`, not refused, until each gets its verb (`TRIAL[pack-core-powers]`, `TRIAL[pack-powers]`).
 - cw1-4 | CONTRADICTION | medium | `LeavesStore.settled_by` (an entry that is no verb) and `VerbDecl.on_outcome` (card T12: a verb only the core calls) both name who hears an outcome; `validate` checks both; card T12's entry is meant to replace `LeavesStore`.
 - cw1-5 | TYPE-GAP | medium | `KindDecl` has no `protected` (T15) and no `can_be_erased` (T11): the Store writes kinds in its journal positionally, so a field left out of the bytes cannot be read back; the seam waits for the lead.
@@ -270,10 +270,28 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw1-16 | CONTRACT-GAP | light | The pack's own list of changes (`pack_list`, from its values and risky asks) and the one comparison with the vault's list (`compare`); the vault's list is brief 22's (PK13).
 - cw1-17 | TYPE-GAP | light | Catalogue rows are still written and read positionally (`Draft::of` and `Row::read`, 3 places in catalogue.rs), left as the lead's rule 3 says; a field added to `CatalogueRow` or `Verdict` (T13: who made a verdict) needs the stored form of T16 first.
 
+## The core wave, second run (1 Dec 2026): points
+
+- cw2-1 | CONTRACT-GAP | heavy | The PACK.md front matter (old `skill_hub/pack_catalog/manifest.rs`) is read into the `Declaration` (`manifest::parse`): the old grammar (one `key: value` per line, no nested YAML, a key once, an unknown key refused); the keys are the declaration's own fields, read off the type by serde (no hand list); a key repeated at any depth, a nested field the type lacks, a member written twice into a set, or a wrong shape refuses the whole file; nothing is cut for its length (PK10). `description`, `license`, `contact` travel beside it as prose; `format` is the form version (`check_format`).
+- cw2-2 | DOCS-DIFFER | medium | The old PACK.md keys `predicates`, `wakes`, `organs`, `lenses`, `facets`, `migrations`, `setup`, `kind`, `adapter` are not keys of a declaration and are refused as unknown: predicates and their migration maps (old `migrations.rs`, `predicate_rewrites.rs`, ARCH-0059 rung 1) have no item in the declaration; a kind's change across versions is the Store's; the body form replaces `kind`/`adapter`. The import of old packs (`import/old/`) maps them.
+- cw2-3 | SILENT | medium | The old reader scanned every decoded string of PACK.md for credentials (`batch::secret_scan`); no scanner is below Pack in NEW, so the scan is not brought: the door that receives a PACK.md (the install's) runs the one scanner where it lives. The old 64 KiB bound on the front matter is not brought either (PK10: a valid list is not refused for its length).
+- cw2-4 | CONTRACT-GAP | heavy | Hooks at one point as values (`hooks::AtPoint::take`, old `runtime_hooks/`): a decision applies only at its declared step and with a declared outcome (PK20); a before-hook's rewrite or skip takes effect before the body; after a stop no later end changes anything; an after-point keeps the body's whole result and reports notes, annotations, redactions and failures apart, a failure content-free (PK21, PK22); proposals and enqueued calls are owed work. The Gate's `call/hooks.rs` still holds its own match: one place, when the Gate's builder calls `take` (LEAD.md HOOKS-STEP).
+- cw2-5 | CONTRACT-GAP | heavy | Removal from values in (`removal::removal(found, row, place)`): the batch part and the ports halted (every port offered or filled by any held declaration, old FIX 11678); `route_open(row, pin)` judges a route on the catalogue row read in the call's own view, so the removal's one write halts the routes (PK7). Holding the Grant keys of those routes is Grant's, joined by the Gate in the same commit.
+- cw2-6 | TABLE-GAP | medium | A class resolves against Check-in's one list (`core_decls::checkin::classes::ALL`); the stand-in by prefix (`TRIAL[seam-classes]`) and `TRIAL[pack-1]` are gone; a pack's own classes are refused (card T15).
+- cw2-7 | FAULT | medium | Fixed: `replace` dropped the replaced declaration's bytes while rows of its kinds remained (they are how those rows are read); it keeps them then (PK1, PK12).
+- cw2-8 | FAULT | medium | Fixed: `CatalogueRow::declaration(hash)` read the bytes filed under a hash without checking they hash to it; it reads through `decode_pinned` now (FP4).
+- cw2-9 | CONTRACT-GAP | medium | PACK-FILES takes the catalogue row the Gate read (values, not a view) and a file read carries the row's observed version; `PackFile::read_set` is the expectation an act made from the file commits under, so it never rests on a pin no longer in force (PK15).
+- cw2-10 | CONTRACT-GAP | medium | The second reader's points on this crate: `Widening.reach` (an own port operation that moves outside, reaches farther, or is newly safe to repeat; written always, the row is positional); `build_to_start` hands the pinned organ build as a value (Pack starts nothing; `start_organ` is gone); `Tables::stranded_by` names a waiter's reference a newcomer does not declare, attributed to the waiter; `RoleCheck.in_no_role_row` (was `owner_only`).
+- cw2-11 | CONTRACT-GAP | light | PK8 (an agent-authored pack changes only through its author's admitted write) has no item in Pack: a declaration has no author; the write is admitted by Grant at the Gate's door under the install verb's power. Fell away from Pack; it is Grant's and the Gate's.
+- cw2-12 | SILENT | light | FP6: a pin is the plain hash of the exact canonical bytes, whose first byte is the form version, so the version is in the key; the brief asks to reuse the plain file hash, so there is no purpose tag.
+
 ## Where a stopwatch or a counter of the engine will hang (Pack)
 
 - `put_together`, `open_tables`: seconds per build put together; names resolved, names waiting, core powers without a verb.
 - `check_install`: seconds per install check; refusals by word.
 - `organ::frames`, `organ::read_message`: bytes and frames per message.
-- `start_organ`: starts and non-starts, by word.
+- `build_to_start`: pinned builds handed to the host, refusals by word (the host counts its starts and non-starts).
 - `file_in_force`, `serve`: files served, bytes served, absences and refusals by word.
+- `manifest::parse`: PACK.md files read, bytes, refusals by word.
+- `AtPoint::take`: hook ends taken per point, stops by kind, notices by kind.
+- `removal`, `route_open`: ports halted per removal; routes refused by word.
