@@ -206,7 +206,8 @@ pub(crate) fn install_walkdue(a: &mut Gate, t: u64) {
         holder,
         role: None,
         powers: [walkdue::ROUND].into_iter().collect(),
-        reach: Reach::At(vault_place()),
+        // A job about nothing is judged at the vault's level, and the vault's level and a place are disjoint.
+        reach: Reach::Vault,
         kind: core_grant::GrantKind::Ordinary,
         line_maxima: Default::default(),
         widens: None,

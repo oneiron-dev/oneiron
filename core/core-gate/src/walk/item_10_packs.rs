@@ -167,10 +167,10 @@ fn item_10_a_pack_is_given_its_own_grant_after_the_install_shown_and_taken_back(
         let s: Shown = done_as(call(gate, me, name, "grant.show", &(), vault_place(), at(t)));
         s.grants.into_iter().filter(|(g, _)| g.holder == pack).collect()
     };
-    assert!(shown(&mut gate, "before", 7_150).is_empty(), "the install gives no Grant");
-    done(call(&mut gate, me, "its grant", GIVE_GRANT.as_str(), &PackGrantArgs { pack: test_pack::ASKER, reach: Reach::Vault }, vault_place(), at(7_200)));
-    let given = shown(&mut gate, "after", 7_210);
-    assert_eq!(given.len(), 1);
+    // The commit that puts a pack in force gives it the Grant it asked for, as far as the installer may give: nothing
+    // is given by hand after the install.
+    let given = shown(&mut gate, "after the install", 7_150);
+    assert_eq!(given.len(), 1, "the install's own commit gives the pack its Grant");
     assert_eq!((given[0].0.powers.clone(), given[0].1), (test_pack::asking_declaration().grant_asked.powers, GrantState::Standing));
     let grant = given[0].0.id;
     done(call(&mut gate, me, "take it back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(7_300)));
