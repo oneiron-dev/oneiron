@@ -176,18 +176,14 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
             None => SourceMark::Unknown,
         };
         out.add(key.clone(), mark);
-        match lineage_held(view, key) {
-            Held::Ground => {}
-            Held::Lineage(theirs) => {
-                for (k, m) in theirs.sources {
-                    out.add(k, m);
-                }
-                if let Some(c) = theirs.sealed {
-                    out.seal(c);
-                }
-            }
-            // A source whose own lineage does not read is unproved, and so is what is built on it.
-            Held::Unreadable => out.add(key.clone(), SourceMark::Unknown),
+        // What the source carries: its own sources and its seal; a source whose own lineage does
+        // not read carries one unknown source, so what is built on it is unproved too.
+        let theirs = lineage_carried(view, key);
+        for (k, m) in theirs.sources {
+            out.add(k, m);
+        }
+        if let Some(c) = theirs.sealed {
+            out.seal(c);
         }
     }
     Ok(out)

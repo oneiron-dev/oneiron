@@ -261,6 +261,8 @@ fn entries_for_twice_for_a_changed_row_leaves_one_set_of_entries() {
     let postings: Vec<Posting> = view.scan(&TABLE_POSTING, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
     assert_eq!(postings.len(), 1);
     assert_eq!((postings[0].frequency[0], postings[0].length[0], postings[0].of.place), (1, 1, room("b")), "counted in the surface channel");
+    let (terms, length) = channel_terms("gamma");
+    assert_eq!((postings[0].frequency, postings[0].length), (terms["gamma"], length), "every channel's count and length is the new text's, none of the old one's");
     assert_eq!(view.scan(&TABLE_DOCUMENT, &[]).len(), 1);
     assert!(view.scan(&TABLE_COUNT, &[]).is_empty(), "no shared count row is written (fourth pass)");
     let counts = counts_in(&view, &BTreeSet::new());
@@ -532,6 +534,9 @@ fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
     assert!(tokenise(" ,.; ").is_empty());
     let f = channel_terms("a b a").0;
     assert_eq!((f["a"][0], f["b"][0]), (2, 1), "how often a term stands in the surface channel");
+    assert_eq!(channel_terms("a b a"), (BTreeMap::from([("a".to_string(), [2, 0, 0, 0]), ("b".to_string(), [1, 0, 0, 0])]), [3, 0, 0, 0]), "and in no other channel");
+    let (cjk, length) = channel_terms("\u{6771}\u{4eac}\u{90fd} \u{6771}\u{4eac}\u{90fd}");
+    assert_eq!((cjk["\u{6771}"], cjk["\u{6771}\u{4eac}"], length), ([2, 0, 0, 0], [0, 0, 0, 2], [6, 0, 0, 4]), "a character counts in the surface channel and a pair in the n-gram channel, each apart");
 }
 
 #[test]
