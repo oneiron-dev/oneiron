@@ -131,7 +131,8 @@ pub enum Revised {
 
 /// The values Project's fold is handed: People's part, the Owners by Grant's answer, the root.
 fn handed<'f>(facts: &CoreFacts<'f>) -> Handed<'f> {
-    Handed::from_grant(&facts.folded.people, &facts.folded.grant, facts.folded.rooted)
+    // The rooting and People's first admission, as the fold hands them: People's answer of whom a key proves needs both.
+    Handed::from_grant(&facts.folded.people, &facts.folded.grant, facts.folded.rooted).with_rooting(facts.folded.rooting(), facts.folded.people.first_admission())
 }
 
 /// The revision as the move takes it: an unsigned one is the actor's; a signed one must name the actor.

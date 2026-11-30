@@ -171,10 +171,16 @@ pub fn export_outside_body(
 /// secrets (`BroughtIn::secrets`) go through Secret's `put`, which needs the keystore, and the
 /// attached files (`BroughtIn::attached`) are staged as the Store's large bytes. Both are given
 /// back beside the answer for the Gate to put in the same commit.
+// TRIAL[join-import-zones]: this form knows no zone, so an archive with a due row at a wall time is refused (`schedule.zone_not_known`); it goes when the Gate's two callers (`call/hands.rs`, `open/bring_in.rs`) hand the host's zones to `import_with_zones`.
 pub fn import_outside_body(whole: &dyn WholeView, input: &[u8], cx: &BringIn<'_>) -> Result<(CoreAnswer, BroughtIn), Refusal> {
+    import_with_zones(whole, input, cx, &core_schedule::NO_ZONE)
+}
+
+/// [`import_outside_body`] with the zone rules this machine knows, which Schedule's rebase of the stored wall times reads.
+pub fn import_with_zones(whole: &dyn WholeView, input: &[u8], cx: &BringIn<'_>, zones: &core_schedule::KnownZones) -> Result<(CoreAnswer, BroughtIn), Refusal> {
     let a: ImportArgs = args(&IMPORT, input)?;
     let archive = VaultArchive::from_files(a.files);
-    let brought = core_replica::copies::bring_in(whole, &archive, cx)?;
+    let brought = core_replica::copies::bring_in_with_zones(whole, &archive, cx, zones)?;
     let report = ReportSeen::of(&brought);
     let answer = CoreAnswer { output: output(&report), batch: brought.batch(), acts: Vec::new() };
     Ok((answer, brought))
@@ -255,13 +261,17 @@ impl OpenSealedHere for OpenedByThisMachine<'_> {
 /// adopted" from this batch on) and has the image sealed for the next home's receiving key. After the batch has landed
 /// and BEFORE the image goes to the host, the Gate lands `core_replica::copies::offer_leaves` (the old home's signed
 /// word that the offer left: the next home adopts only an offer that carries it) and sends the record that gives.
+/// `held_now` is what the next home holds today, as the Gate reads it for an export: the level in force and what its
+/// Grant carries. A compare signed before its Grant narrowed no longer makes its copy full.
 pub fn hand_over_on_compare_outside_body(
     whole: &dyn WholeView,
     facts: &HandOverOnCompare<'_>,
+    held_now: (core_replica::Level, &core_replica::Carriage),
     keystore: &Keystore,
     key: &KeyHandle,
     cx: &ActContext,
 ) -> Result<(CoreAnswer, HandedOver), Refusal> {
+    core_replica::copies::judge_compare_as_held_now(whole, facts.machines, facts.compare, held_now.0, held_now.1)?;
     let handed = core_replica::copies::hand_over_on_compare(whole, facts, &SealedForItsProfile(facts.machines), keystore, key, cx.at)?;
     let answer = CoreAnswer { output: Vec::new(), batch: handed.batch.clone(), acts: Vec::new() };
     Ok((answer, handed))
