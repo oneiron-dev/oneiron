@@ -745,6 +745,10 @@ fn t15_a_name_under_a_pack_not_in_the_build_waits_for_it_and_refuses_nothing() {
     let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
     calendar.ports_offered = vec![PortDecl::new(n("calendar.slot"), n("calendar.ask"), n("calendar.free"))];
     assert!(put_together(&core(), &[fills.clone(), calendar.clone()]).unwrap().waiting.is_empty());
+    // At install while the vault runs, the answer names what waits, so the Gate can show the item as not available here.
+    let in_force = put_together(&core(), &[]).unwrap();
+    let waits = check_install(&in_force, &fills).expect("an install is not refused for a pack that is not here");
+    assert_eq!(waits.iter().map(|u| u.name.clone()).collect::<Vec<_>>(), vec![n("calendar.slot")]);
     fills.ports_filled = vec![n("calendar.slots")];
     refused_with(put_together(&core(), &[fills, calendar]), words::UNKNOWN_REFERENCE);
 }

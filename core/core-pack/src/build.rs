@@ -209,8 +209,10 @@ pub fn open_tables(
 /// Checks a declaration that is about to be installed while the vault runs against the tables in
 /// force: it validates, its names clash with none in force, its references resolve, and it brings
 /// values for keys that exist and no new key (DESIGN.md 3.8 and 4.5; Setting's own check). For an
-/// upgrade, the names of the version in force are left out first: a newer version is not a clash.
-pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
+/// upgrade, the names of the version in force are left out first: a newer version is not a clash. The answer is the
+/// names under a pack that is not installed: the item that uses one is not available here until that pack arrives
+/// (card T15); the install is not refused for them.
+pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
     if is_reserved(&decl.name) {
         return Err(reserved(&decl.name));
     }
@@ -336,10 +338,10 @@ impl TablesBuilder {
 
     /// As `add`, for an install while the vault runs: its keys are already in the build, so they
     /// are not declared again (Setting's `check_pack_install` checked them).
-    fn add_without_keys(&mut self, decl: &Declaration) -> Result<(), Refusal> {
+    fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
         self.add_inner(decl, false)?;
         self.check_references()?;
-        self.resolve_names().map(|_| ())
+        self.resolve_names().map(|(waiting, _)| waiting)
     }
 
     fn add_inner(&mut self, decl: &Declaration, with_keys: bool) -> Result<(), Refusal> {
