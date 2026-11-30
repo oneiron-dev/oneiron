@@ -7,7 +7,7 @@
 //! behind shows an older roster and decides nothing from it", step 3 1.10).
 
 use crate::fold::InForce;
-use crate::graph::{Link, Links, chain_from_links, walk_up};
+use crate::graph::{Link, Links, ancestors, chain_from_links};
 use crate::revision::{RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
 use core_base::fingerprint::Id;
@@ -99,22 +99,16 @@ pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, 
     chain_from_links(project, &links(view))
 }
 
-/// The ancestors of `project`, nearest first (the project itself not among them).
-fn ancestors(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
-    let mut up: Vec<(u32, ProjectId)> = walk_up(project, &links(view)).into_iter().filter(|(p, _)| *p != project).map(|(p, d)| (d, p)).collect();
-    up.sort();
-    up.into_iter().map(|(_, p)| p).collect()
-}
-
 /// For each of `parents`: who is seated on a child's board through it: its lead and board, and
 /// those of every project above it. The Owners sit on every board through the root, whose board
 /// they are (ARCH-0067 `#agents`).
 // TRIAL[project-9]: "each parent leader sits on its board" and "the Owners sit on every board through the root" are read together as: the lead and the board of every ancestor rank Board below it.
 pub fn through_parent(view: &dyn View, parents: impl IntoIterator<Item = ProjectId>) -> BTreeMap<ProjectId, BTreeSet<PersonId>> {
+    let links = links(view);
     let mut out = BTreeMap::new();
     for p in parents {
         let mut set = BTreeSet::new();
-        for a in std::iter::once(p).chain(ancestors(view, p)) {
+        for a in std::iter::once(p).chain(ancestors(&links, p)) {
             if let Some(f) = read_in_force(view, a) {
                 set.extend(f.seats.board.iter().copied());
                 set.extend(f.seats.lead);
@@ -133,7 +127,7 @@ pub fn effective_slice(view: &dyn View, project: ProjectId) -> Option<Slice> {
     let links = links(view);
     let chain = chain_from_links(project, &links).ok()?;
     let mut slice = read_in_force(view, project)?.slice;
-    for a in ancestors(view, project) {
+    for a in ancestors(&links, project) {
         slice = slice.meet(&read_in_force(view, a)?.slice, &chain);
     }
     Some(slice)
@@ -148,7 +142,7 @@ pub fn root_project(view: &dyn View) -> Option<ProjectId> {
 /// (the board seated through a parent comes from the parent's state in force).
 pub fn descendants(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
     let links = links(view);
-    links.keys().filter(|p| **p != project && ancestors(view, **p).contains(&project)).copied().collect()
+    links.keys().filter(|p| **p != project && ancestors(&links, **p).contains(&project)).copied().collect()
 }
 
 pub(crate) fn unknown_project() -> Refusal {

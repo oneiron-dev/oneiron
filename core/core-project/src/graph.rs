@@ -2,15 +2,17 @@
 //! with a slice of authority no wider than its own" (ARCH-0079 `#stacking`; ARCH-0067 `#agents`:
 //! "Projects nest by belongs_to to any depth, a DAG").
 //!
-//! The links are data ([`Links`]); a new link is checked for a cycle ([`check_no_cycle`]); the chain
-//! of parents that Setting and Grant are handed is made here ([`chain_from_links`]); and a slice is
-//! compared with its parents' along that chain ([`inside_along`], [`Slice::fits_under`]).
+//! The links are data ([`Links`]) and [`walk_up`] is the one walk of them: a new link is checked for
+//! a cycle ([`check_no_cycle`]); the chain of parents that Setting and Grant are handed is made here
+//! ([`chain_from_links`]); and a slice is compared with its parents' along that chain by Scope's one
+//! comparison (`core_scope::ancestry`), in [`Slice::fits_under`] and [`Slice::meet`].
 
 use crate::revision::Slice;
 use crate::{ProjectId, words};
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Axis, Place};
+use core_rows::scope::Place;
 use core_scope::ParentChain;
+use core_scope::ancestry::{inside_along, meet_along};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// One project's link record: where its rows sit, and its parents in force.
@@ -23,87 +25,86 @@ pub struct Link {
 /// The links of every project, as the Gate or [`crate::read::links`] reads them.
 pub type Links = BTreeMap<ProjectId, Link>;
 
-/// Every project reached from `from` by its parents, `from` itself at 0, each once at its shortest
-/// distance. A project with no link record adds no parents; a cycle ends where it closes. The one
-/// walk of the graph in Project: the cycle check, the chain, the ancestors and the descendants all
-/// read it.
-// CHOICE[T6] TRIAL[join-T6]: card T6 puts the compare of places along a project's ancestry in Scope; until Scope takes the graph as values (each project's place and parents) and walks it, this is the one walk, and `chain_from_links` hands its result over as Scope's `ParentChain`.
-pub fn walk_up(from: ProjectId, links: &Links) -> BTreeMap<ProjectId, u32> {
-    let mut distance = BTreeMap::from([(from, 0u32)]);
-    let mut queue = VecDeque::from([(from, 0u32)]);
-    while let Some((p, d)) = queue.pop_front() {
-        for parent in links.get(&p).map(|l| l.parents.as_slice()).unwrap_or_default() {
-            if !distance.contains_key(parent) {
-                distance.insert(*parent, d + 1);
-                queue.push_back((*parent, d + 1));
-            }
+/// The order in which [`walk_up`] reaches projects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkOrder {
+    /// Nearest first (a queue, each project's parents in their stored order): each project is
+    /// reached at its shortest distance. The chain and its refusals read this order.
+    Nearest,
+    /// Depth first, a project's last parent first (a stack). The cycle check and the fold of the
+    /// slices in force read this order.
+    LastParentFirst,
+}
+
+/// The one walk of the project graph: from `starts`, by parents, each project once, in `order`.
+/// `visit` sees each project when it is first reached, with its link record (`None` when there is
+/// none), and may end the walk with a refusal. Returns the projects in the order reached, each with
+/// its distance from a start; in the order [`WalkOrder::Nearest`] that distance is the shortest.
+// CHOICE[T6]: the graph is Project's data, so Project walks it, once, here; the compare of places along the chain it gives is Scope's (`core_scope::ancestry`).
+pub fn walk_up(
+    starts: &[ProjectId],
+    links: &Links,
+    order: WalkOrder,
+    mut visit: impl FnMut(ProjectId, Option<&Link>) -> Result<(), Refusal>,
+) -> Result<Vec<(ProjectId, u32)>, Refusal> {
+    let mut seen = BTreeSet::new();
+    let mut reached = Vec::new();
+    let mut pending: VecDeque<(ProjectId, u32)> = starts.iter().map(|s| (*s, 0)).collect();
+    while let Some((p, d)) = match order {
+        WalkOrder::Nearest => pending.pop_front(),
+        WalkOrder::LastParentFirst => pending.pop_back(),
+    } {
+        if !seen.insert(p) {
+            continue;
         }
+        let link = links.get(&p);
+        visit(p, link)?;
+        reached.push((p, d));
+        let parents = link.map(|l| l.parents.as_slice()).unwrap_or_default();
+        pending.extend(parents.iter().filter(|q| !seen.contains(*q)).map(|q| (*q, d + 1)));
     }
-    distance
+    Ok(reached)
 }
 
 /// Refused when giving `child` the parents `parents` would close a cycle: a parent is the child, or
-/// the child is an ancestor of a parent. "Stored parent links still pass the local ancestor walk,
-/// which refuses a cycle" (ARCH-0067 `#project-history-built`, "Parents").
+/// the child is an ancestor of a parent. One walk from all the parents, which ends at the child.
+/// "Stored parent links still pass the local ancestor walk, which refuses a cycle" (ARCH-0067
+/// `#project-history-built`, "Parents").
 pub fn check_no_cycle(links: &Links, child: ProjectId, parents: &[ProjectId]) -> Result<(), Refusal> {
-    if parents.iter().any(|p| walk_up(*p, links).contains_key(&child)) {
-        return Err(Refusal::new(words::CYCLE, "the new link would make the project its own ancestor"));
-    }
-    Ok(())
+    let refuse_child = |p: ProjectId, _: Option<&Link>| match p == child {
+        true => Err(Refusal::new(words::CYCLE, "the new link would make the project its own ancestor")),
+        false => Ok(()),
+    };
+    walk_up(parents, links, WalkOrder::LastParentFirst, refuse_child).map(drop)
 }
 
 /// The chain of parents of `project` as Scope's value: the project itself at distance 0, then every
-/// ancestor once, at its shortest distance, ordered by distance and then by place.
+/// ancestor once, at its shortest distance, ordered by distance and then by place. Refused, nearest
+/// first, for a project with no link record and for a cycle back to `project`.
 ///
 /// A graph reaches one ancestor by two paths of different length; the chain keeps the shorter, and
 /// orders equal distances by place, not by the order of reading, so two machines give the same
-/// chain (scope's point scope-10, its gaps (a) and (b), answered here).
-// TRIAL[project-5]: ParentChain holds places, not projects, and a place names one project; the shortest distance and the order by place are this build's rule.
+/// chain: Scope's rule for a chain (`ParentChain::projects`, `ParentChain::nearest_first`).
 pub fn chain_from_links(project: ProjectId, links: &Links) -> Result<ParentChain, Refusal> {
-    let distance = walk_up(project, links);
-    let mut ancestors: Vec<(u32, Place)> = Vec::with_capacity(distance.len());
-    for (p, d) in &distance {
-        let link = links.get(p).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "a project on the chain has no link record"))?;
-        if link.parents.contains(&project) {
-            return Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority"));
+    let check = |p: ProjectId, link: Option<&Link>| {
+        let missing = if p == project { "the project has no link record" } else { "a parent on the chain has no link record" };
+        let link = link.ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, missing))?;
+        match link.parents.contains(&project) {
+            true => Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority")),
+            false => Ok(()),
         }
-        ancestors.push((*d, link.place));
-    }
+    };
+    let reached = walk_up(&[project], links, WalkOrder::Nearest, check)?;
+    let mut ancestors: Vec<(u32, Place)> = reached.into_iter().filter_map(|(p, d)| links.get(&p).map(|l| (d, l.place))).collect();
     ancestors.sort();
     Ok(ParentChain { ancestors })
 }
 
-/// "Inside this sub-project and therefore inside its parent": true when `place` is inside `outer`,
-/// or would be if its project axis named one of the ancestors on `chain` instead of its own project.
-///
-/// Scope's `Place` cannot say this: its project axis is one id or the whole, so a sub-project's
-/// place is apart from its parent's (scope's test `a_sub_project_is_not_inside_its_parent_by_place`).
-// CHOICE[T6] TRIAL[project-6]: Place lacks "inside a sub-project, so inside its parents"; built here over the chain, and it belongs in Scope.
-pub fn inside_along(place: &Place, outer: &Place, chain: &ParentChain) -> bool {
-    place.is_inside(outer)
-        || chain
-            .ancestors
-            .iter()
-            .filter(|(d, _)| *d > 0)
-            .any(|(_, a)| Place { project: a.project, ..*place }.is_inside(outer))
-}
-
-/// The meet of two places along a chain: the plain meet, or, when one names an ancestor's project
-/// on the project axis, the meet of the other three keys with the narrower project kept.
-fn meet_along(a: &Place, b: &Place, chain: &ParentChain) -> Option<Place> {
-    if let Some(m) = a.stricter(b) {
-        return Some(m);
-    }
-    let is_ancestor = |axis: &Axis| chain.ancestors.iter().any(|(d, p)| *d > 0 && p.project == *axis);
-    if is_ancestor(&b.project) {
-        let m = Place { project: b.project, ..*a }.stricter(b)?;
-        return Some(Place { project: a.project, ..m });
-    }
-    if is_ancestor(&a.project) {
-        let m = Place { project: a.project, ..*b }.stricter(a)?;
-        return Some(Place { project: b.project, ..m });
-    }
-    None
+/// The ancestors of `project` in the order the fold of the slices in force reads them: depth first,
+/// a project's last parent first (the project itself not among them).
+pub fn ancestors(links: &Links, project: ProjectId) -> Vec<ProjectId> {
+    let reached = walk_up(&[project], links, WalkOrder::LastParentFirst, |_, _| Ok(())).unwrap_or_default();
+    reached.into_iter().map(|(p, _)| p).filter(|p| *p != project).collect()
 }
 
 impl Slice {
@@ -125,7 +126,8 @@ impl Slice {
     }
 
     /// The meet of two slices: what both reach, with the powers both hold. Places that share
-    /// nothing drop out, so the meet of two slices in different places reaches nothing.
+    /// nothing drop out, so the meet of two slices in different places reaches nothing. The same
+    /// both ways round, as Scope's `meet_along` is.
     pub fn meet(&self, other: &Slice, chain: &ParentChain) -> Slice {
         let places = match (&self.places, &other.places) {
             (None, x) | (x, None) => x.clone(),
