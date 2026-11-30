@@ -125,6 +125,10 @@ fn number_and_flag_are_framed_parts() {
     numbered.u64(u64::MAX).u64(0).flag(true).flag(false);
     let by_parts = Id::of(ALPHA, &[&u64::MAX.to_le_bytes(), &0_u64.to_le_bytes(), &[1], &[0]]);
     assert_eq!(numbered.finish(), by_parts);
+    // The low byte first: a number that reads differently from its two ends.
+    let mut ordered = Fingerprinter::new(ALPHA);
+    ordered.u64(0x0102_0304_0506_0708);
+    assert_eq!(ordered.finish(), Id::of(ALPHA, &[&[8, 7, 6, 5, 4, 3, 2, 1]]));
 }
 
 #[test]
