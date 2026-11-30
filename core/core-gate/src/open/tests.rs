@@ -176,7 +176,7 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert_eq!(rows["pack.catalogue"], 1);
     assert_eq!(rows["setting.default"], gate.tables.keys.iter().count());
     assert_eq!(rows["gate.receipt"], 1);
-    assert_eq!(rows["gate.local"], 1);
+    assert_eq!(rows["gate.local"], 2, "the row of this copy, and the signing key this machine made before the first commit (card T26)");
     // One line for each row of the first commit that the receipt names: every row but the head, its lines and Memory's index entries.
     let named: usize = rows.iter().filter(|(table, _)| !table.starts_with("gate.receipt") && !table.starts_with("memory.index.")).map(|(_, n)| *n).sum();
     assert_eq!(rows["gate.receipt_line"] + rows["gate.receipt_line_here"], named);
@@ -961,4 +961,16 @@ fn ga_10_b_a_copy_opened_to_join_has_not_joined_until_it_has_taken_the_log_in() 
     assert!(!again.copy.joined, "still not joined when opened again");
     // A vault made here is joined at once.
     assert!(open(Start::NoRootYet).copy.joined);
+}
+
+/// Card T26, "a machine has two names": the signing key a machine makes before its first commit is the key the
+/// rooting gives its profile, so the machine's name after a rooting is the name of the key it held from the start.
+#[test]
+fn t26_the_rooting_names_the_machine_by_the_signing_key_made_before_the_first_commit() {
+    let mut gate = open(Start::NoRootYet);
+    let made = super::read_machine_key(&gate.store.snapshot()).expect("the first commit keeps the machine's key");
+    assert!(gate.keystore.holds(&core_secret::KeyHandle(made.id())), "the keystore holds it");
+    gate.root(Start::OwnersKey, at(50)).expect("the vault is rooted");
+    assert_eq!(gate.machine, core_machine::MachineId::of_key(&made).0, "the rooting made no second key for this machine");
+    assert_eq!(gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|r| r.key), Some(made));
 }

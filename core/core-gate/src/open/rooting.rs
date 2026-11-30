@@ -90,7 +90,10 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
         (Root::OurHost, Some(_)) => return Err(no_key("the host key handed in")),
         _ => ks.generate(),
     };
-    let machine_key = ks.generate();
+    // Card T26: the machine keeps the signing key it made before its first commit; a keystore that does not hold
+    // that key (a store whose first commit made none) gets one here.
+    let kept = super::read_machine_key(view).map(|key| KeyHandle(key.id())).filter(|key| ks.holds(key));
+    let machine_key = kept.unwrap_or_else(|| ks.generate());
     // The recovery root is two real keys (card T24): the authority key, which the recovery box also holds, and
     // the kit's second key. Both are keys of the keystore: made here, or the printed kit's, put there before.
     let recovery_keys = match (root, extra.recovery_root) {

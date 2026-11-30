@@ -376,6 +376,18 @@ fn local_key() -> RowKey {
     RowKey::new(crate::kinds::TABLE_LOCAL, b"this_copy")
 }
 
+fn machine_key_row() -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LOCAL, b"machine_key")
+}
+
+/// The public half of the signing key this machine made before its first commit (card T26): the one key that
+/// names it, which the rooting gives its profile. `None` on a copy that joins later (it makes its key when it
+/// answers its pairing) and on a store whose first commit made none.
+// TRIAL[join-t26-one-name]: `read_back` and the bring-in still fold with `Folded::at_open`, which names the one machine of a vault with no root by the copy's storage id; they move to `Folded::at_open_of_key` with this key in the same change as the Gate's own name before a rooting (`first_commit::write`) and the fold from rows after a call, or the one machine has two names again.
+pub(crate) fn read_machine_key(view: &dyn View) -> Option<core_secret::PublicKey> {
+    view.get(&machine_key_row())?.read()
+}
+
 /// The Gate's row of this copy; `None` on a copy that joins later (its first commit is its store
 /// row alone).
 pub(crate) fn read_local(view: &dyn View) -> Option<LocalRow> {
