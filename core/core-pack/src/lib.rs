@@ -31,6 +31,7 @@ pub mod build;
 pub mod catalogue;
 pub mod changes;
 pub mod files;
+pub mod hooks;
 pub mod manifest;
 pub mod organ;
 pub mod outside;

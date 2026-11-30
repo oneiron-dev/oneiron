@@ -27,7 +27,7 @@ fn n(s: &'static str) -> Name {
 }
 
 /// The core's own declaration for the tests: Pack's part, a key, and a word of Setting's notion.
-fn core() -> Declaration {
+pub(crate) fn core() -> Declaration {
     let mut d = declaration_part();
     d.keys.push(KeyDecl::new(n("setting.test_cadence"), Value::Int(60_000), Value::Int(60_000), CompareRule::LargerIsStricter));
     d

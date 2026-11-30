@@ -1,0 +1,129 @@
+// PORTED FROM crates/oneiron/src/runtime_hooks/ @ fc850abbb26 (the outcome set and the step each outcome takes effect at; the runner is the Gate's)
+//! The hooks at one point of an act, as values (ARCH-0080 "Outcomes"; draft.md chapter 2, "What a pack declares").
+//!
+//! The Gate runs the hooks of [`crate::Tables::hooks_on`] in their order and hands each one's end to [`AtPoint::take`];
+//! the point answers whether the input changed (judge it again), or the act stops here. Nothing here runs a body.
+//! - A decision applies only at the step its hook is declared for, and only with an outcome its declaration names
+//!   (PK20): a before-hook's rewrite or skip takes effect before the verb's body starts; after a stop, no later hook's
+//!   end changes anything.
+//! - An after-point never changes the body's result: notes, annotations, redactions, a failure and a hook that could
+//!   not start are notices kept apart from it (PK21); a notice of a failure carries the hook's name only.
+//! - Proposals and enqueued calls are owed work the Gate composes into its own batch, never applied as they are.
+//! - The result a hook reads and the result after it are the body's whole bytes, of any size (PK22).
+use crate::build::HookEntry;
+use crate::declaration::Phase;
+use core_base::register::Name;
+use core_pack_api::{HookEnd, HookOutcome, check_outcomes};
+use core_rows::store::Batch;
+
+/// What a hook said beside the act. It never changes the result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Note { hook: Name, text: String },
+    Annotation { hook: Name, text: String },
+    /// Fields removed from this caller's view of the result; the vault keeps the result as it is.
+    Redaction { hook: Name, fields: Vec<String> },
+    /// The hook's body ran and failed, or returned an outcome it may not return here. Content-free.
+    Failed { hook: Name },
+    /// The hook's body is not here, or its runner is empty: it did not fail (step 2, D5).
+    CouldNotStart { hook: Name },
+}
+
+/// Work a hook asks for that the Gate composes into the act's own batch, judged like any other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owed {
+    Propose { hook: Name, rows: Batch },
+    Enqueue { hook: Name, verb: Name, input: Vec<u8> },
+}
+
+/// Why the act stops at a before-point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Skip { hook: Name, reason: String },
+    Ask { hook: Name, question: String },
+    /// A before-hook failed or returned what it may not: the act does not go on unguarded.
+    Failed { hook: Name },
+}
+
+/// What one hook's end did to the point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    Same,
+    /// The input was rewritten: the Gate judges it again as if the caller had sent it.
+    Rewritten,
+    Stopped,
+}
+
+/// The hooks' account at one point: the input (before) or the body's result (after), and what the hooks said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AtPoint {
+    pub phase: Phase,
+    /// Before: the arguments the verb's body is called with. After: the body's result, as the body gave it.
+    pub bytes: Vec<u8>,
+    pub stop: Option<Stop>,
+    pub notices: Vec<Notice>,
+    pub owed: Vec<Owed>,
+}
+
+impl AtPoint {
+    pub fn before(input: Vec<u8>) -> AtPoint {
+        AtPoint { phase: Phase::Before, bytes: input, stop: None, notices: Vec::new(), owed: Vec::new() }
+    }
+
+    pub fn after(result: Vec<u8>) -> AtPoint {
+        AtPoint { phase: Phase::After, bytes: result, stop: None, notices: Vec::new(), owed: Vec::new() }
+    }
+
+    /// Takes one hook's end, in running order. A hook declared for another step, or an outcome its declaration does
+    /// not name for this step, is a failure of that hook and nothing it returned applies.
+    pub fn take(&mut self, hook: &HookEntry, end: HookEnd) -> Taken {
+        if self.stop.is_some() {
+            return Taken::Stopped;
+        }
+        let name = hook.decl.name.clone();
+        let outcomes = match end {
+            HookEnd::CouldNotStart { .. } => {
+                self.notices.push(Notice::CouldNotStart { hook: name });
+                return Taken::Same;
+            }
+            HookEnd::Returned(outcomes) if hook.decl.at.phase() == self.phase && check_outcomes(&hook.decl, &outcomes).is_ok() => outcomes,
+            HookEnd::Returned(_) | HookEnd::Failed { .. } => return self.failed(name),
+        };
+        let mut taken = Taken::Same;
+        for outcome in outcomes {
+            match outcome {
+                HookOutcome::Continue => {}
+                HookOutcome::Rewrite(input) => {
+                    self.bytes = input;
+                    taken = Taken::Rewritten;
+                }
+                HookOutcome::Skip { reason } => return self.stopped(Stop::Skip { hook: name, reason }),
+                HookOutcome::Ask { question } => return self.stopped(Stop::Ask { hook: name, question }),
+                HookOutcome::AddNote(text) => self.notices.push(Notice::Note { hook: name.clone(), text }),
+                HookOutcome::Annotate(text) => self.notices.push(Notice::Annotation { hook: name.clone(), text }),
+                HookOutcome::Redact { fields } => self.notices.push(Notice::Redaction { hook: name.clone(), fields }),
+                HookOutcome::Propose(rows) => self.owed.push(Owed::Propose { hook: name.clone(), rows }),
+                HookOutcome::Enqueue { verb, input } => self.owed.push(Owed::Enqueue { hook: name.clone(), verb, input }),
+            }
+        }
+        taken
+    }
+
+    fn failed(&mut self, hook: Name) -> Taken {
+        match self.phase {
+            Phase::Before => self.stopped(Stop::Failed { hook }),
+            Phase::After => {
+                self.notices.push(Notice::Failed { hook });
+                Taken::Same
+            }
+        }
+    }
+
+    fn stopped(&mut self, stop: Stop) -> Taken {
+        self.stop = Some(stop);
+        Taken::Stopped
+    }
+}
+
+#[cfg(test)]
+mod tests;
