@@ -701,6 +701,33 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     rp_14_check(&view);
 }
 
+/// Property RP20 of brief 16: the same rows from a whole state as from its increments. Machine B
+/// takes A's rows unit by unit as they are written; machine C takes the home's fresh state once.
+/// Both hold the same rows.
+#[test]
+fn rp20_a_whole_state_and_its_increments_give_the_same_rows() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.machines.set_home(mid("a"));
+    let mut a = Copy::new("a", true, true);
+    let mut b = Copy::new("b", true, false);
+    for (n, at) in [("n1", 11u64), ("n2", 12), ("n1", 13)] {
+        a.write(at, Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &format!("{n} at {at}"))));
+        b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
+    }
+    let mut c = Copy::new("c", true, false);
+    for (go, to) in [(BehindMove::Fill, BehindState::Behind), (BehindMove::FallBehindErase, BehindState::BehindErase)] {
+        let moved = move_copy(&c.view(), mid("a"), go, to, None).unwrap();
+        c.write(1, moved);
+    }
+    let fresh = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("c")), None).unwrap();
+    let taken = take_replacement(&c.view(), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).unwrap();
+    c.handle.apply(taken.into_change(&c.stamp(20))).unwrap();
+    let table = note_key("n1").table;
+    let notes = |x: &Copy| x.view().scan(&table, b"").into_iter().map(|(k, r)| (k, r.body)).collect::<Vec<_>>();
+    assert_eq!(notes(&b).len(), 2);
+    assert_eq!(notes(&b), notes(&c), "the increments and the whole state give the same rows");
+}
+
 /// RP-14: the write that gave way is kept on the machine that made it, for its writer.
 fn rp_14_check(view: &Snapshot) {
     let conflicts: Vec<crate::behind::Conflict> = view.scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
