@@ -62,6 +62,7 @@ fn core_declaration() -> Declaration {
         core_decls::setting::KeyDecl::new(CADENCE, every(60_000), every(60_000), core_decls::setting::CompareRule::NotComparable)
             .on_change(hook),
     ];
+    d.keys.extend(core_store::setting_keys());
     d.jobs = vec![core_decls::schedule::JobDecl::new(JOB, core_decls::schedule::When::Setting(CADENCE))];
     d
 }
@@ -170,6 +171,7 @@ fn request(call: &str, input: &[u8]) -> CallReq {
 // GA-1
 // ---------------------------------------------------------------------------------------------
 
+/// GA1 (a Store effect lands with its receipt, in one commit) and GA11 (the receipt keeps ids and no content).
 #[test]
 fn ga_1_a_landed_act_has_its_receipt_in_the_same_commit() {
     let mut g = gate();
@@ -194,6 +196,7 @@ fn ga_1_a_landed_act_has_its_receipt_in_the_same_commit() {
     assert_eq!(g.writer.last_proof().map(|p| p.seq()), Some(done.committed.seq));
 }
 
+/// GA1: a refusal has a receipt of its own, and nothing the act asked for is applied.
 #[test]
 fn ga_1_a_refused_act_has_a_receipt_and_none_of_its_rows() {
     let mut g = gate();
@@ -307,6 +310,7 @@ fn ga_3_the_key_of_a_call_and_its_three_cases() {
 // GA-6
 // ---------------------------------------------------------------------------------------------
 
+/// GA6: a write whose expectations no longer match the store is refused whole; no part of it is applied or merged.
 #[test]
 fn ga_6_a_stale_batch_lands_nothing_not_even_the_receipt_of_applied() {
     let mut g = gate();
@@ -363,6 +367,32 @@ fn st_3_a_wrong_marker_token_refuses_the_whole_commit() {
     let mut worker = plan("c14", ReceiptEnd::Applied, Batch::new().put(note("done", "work")));
     worker.clear = vec![current];
     commit_at(&mut g, worker, times(43)).expect("the right token clears");
+    assert!(g.store.markers(&WORK_NOTES).is_empty());
+}
+
+/// The door by which a constraint of the Store takes effect: the risky Setting that refuses a marker cleared with a
+/// token used before is read by the Gate and handed to the Store after the commit that changes it. Switched off,
+/// the clear the Store refused goes through; nothing is relaxed before the Setting says so.
+#[test]
+fn a_constraint_of_the_store_switched_off_by_its_setting_lets_the_write_through_from_the_next_commit_on() {
+    let mut g = gate();
+    let owe = |g: &mut Gate, call: &str, at: u64| commit_at(g, plan(call, ReceiptEnd::Applied, Batch::new().owe(WORK_NOTES, b"k".to_vec())), times(at)).expect("the marker is written");
+    owe(&mut g, "c16", 40);
+    let taken = g.store.markers(&WORK_NOTES).pop().expect("one marker");
+    owe(&mut g, "c17", 41);
+    let clear_with_the_old_token = |g: &mut Gate, call: &str, at: u64| {
+        let mut p = plan(call, ReceiptEnd::Applied, Batch::new());
+        p.clear = vec![taken.clone()];
+        commit_at(g, p, times(at))
+    };
+    assert!(g.writer.handle.relaxed().is_none(), "every constraint is in force by default");
+    assert_eq!(clear_with_the_old_token(&mut g, "c18", 42).expect_err("refused").word, core_rows::store::words::MARKER_NOT_YOURS);
+
+    let key = core_store::KEY_REFUSE_A_TOKEN_USED_TWICE;
+    let off = core_setting::set(&g.store.snapshot(), &g.tables.keys, &key, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(false)).expect("a set");
+    commit_at(&mut g, plan("c19", ReceiptEnd::Applied, off), times(43)).expect("the Setting is changed");
+    assert_eq!(g.writer.handle.relaxed().keys(), vec![key], "the Store holds the one constraint relaxed, for the taint line");
+    clear_with_the_old_token(&mut g, "c20", 44).expect("the clear goes through");
     assert!(g.store.markers(&WORK_NOTES).is_empty());
 }
 
@@ -423,6 +453,7 @@ fn a_pack_writing_grant_grant_is_refused() {
     assert_eq!(refusal.word, gate_words::NOT_YOUR_TABLE);
 }
 
+/// GA21, its first half: the door classes a batch by what it does, whatever its verb declared.
 #[test]
 fn a_read_that_writes_is_refused() {
     let t = tables();
@@ -629,6 +660,8 @@ fn give_read(holder: Holder) -> (Name, Vec<u8>) {
     (core_grant::fold::act_kinds::GIVE, core_grant::fold::payload(&g))
 }
 
+/// A chain made in one plan counts whole. GA2 at its end: inside the committing write the door looks the Grants of
+/// the act up again in the folded state, and a write under a Grant that has ended is refused with nothing landed.
 #[test]
 fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_them() {
     let mut g = rooted();
@@ -660,13 +693,20 @@ fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_t
     assert_eq!(g.seq(), seq + 1, "one commit");
     assert_eq!(done.receipt.acts, acts.iter().map(|a| a.id()).collect::<Vec<_>>(), "the receipt lists the three acts appended");
     let view = g.store.snapshot();
-    for act in &acts {
-        // An end that counts is recorded as proved (card T2); every other act that counts, as counted.
-        assert!(matches!(core_vault::log::verdict(&view, &act.id()), Some(core_vault::Verdict::Counted | core_vault::Verdict::Proved)), "{}", act.body.kind);
-    }
+    // An end that counts is recorded as proved (card T2): the take-back alone. The admission and the give are counted.
+    let verdicts: Vec<_> = acts.iter().map(|act| core_vault::log::verdict(&view, &act.id())).collect();
+    assert!(matches!(verdicts[..], [Some(core_vault::Verdict::Counted), Some(core_vault::Verdict::Counted), Some(core_vault::Verdict::Proved)]), "{verdicts:?}");
     assert!(g.folded.people.is_in(&p2), "the admission counts");
     assert_eq!(g.folded.grant.grant(&given).map(|(_, s)| s), Some(core_grant::GrantState::Ended), "the give counted, then its take-back");
     assert_eq!(g.folded.store_seq, g.seq());
+
+    // GA2: a write that runs under the Grant just taken back is refused at the door, and nothing of it lands.
+    let mut late = plan("late", ReceiptEnd::Applied, Batch::new().put(note("late", "under an ended Grant")));
+    late.header.under = vec![given.0];
+    let seq = g.seq();
+    let refusal = commit_at(&mut g, late, times(51)).expect_err("the Grant has ended");
+    assert_eq!(refusal.word, gate_words::POWER_ENDED);
+    assert_eq!(g.seq(), seq, "nothing landed");
 }
 
 #[test]
@@ -710,4 +750,73 @@ fn memorys_own_erase_lands_through_the_door_and_an_emptied_body_without_its_mark
     let second = core_memory::purge(&g.store.snapshot(), &cx, &memo).expect("the purge");
     commit_at(&mut g, plan("purge", ReceiptEnd::Applied, second), times(53)).expect("the purge lands");
     assert!(g.store.snapshot().get(&memo).is_none(), "the row is gone");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Card T21: a receipt is a head and lines
+// ---------------------------------------------------------------------------------------------
+
+/// A view that gives the rows of one place and no other: what a reader whose Grant reaches that place is given.
+struct OnlyAt<'a>(&'a dyn View, Place);
+
+impl View for OnlyAt<'_> {
+    fn get(&self, key: &RowKey) -> Option<core_rows::store::Row> {
+        self.0.get(key).filter(|row| row.place == self.1)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        self.0.scan(table, prefix).into_iter().filter(|(_, row)| row.place == self.1).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+}
+
+/// Card T21, "a receipt is a head and lines" (GA22: a receipt stays in the compartment of what it names): one
+/// act writes a row at its own place and a row in another world. The head is one row at the act's place and
+/// names no changed row; each changed row has one line, a row at that row's own place, with the row's key and
+/// kind and none of its content. Read through the whole store the receipt names every row; read by a reader of
+/// the act's place it names the rows of that place, and nothing it is given counts the line it is not given.
+#[test]
+fn t21_a_receipt_is_stored_as_a_head_at_the_acts_place_and_one_line_at_the_place_of_each_changed_row() {
+    let mut g = gate();
+    let cellar = Place::whole_world(id("another world"));
+    let (here, there) = (RowKey::new(NOTES_NOTE, b"here".to_vec()), RowKey::new(NOTES_NOTE, b"there".to_vec()));
+    let hidden = Draft::of(there.clone(), NOTES_NOTE, cellar, &"kept in the cellar".to_string());
+    let done = commit_at(&mut g, plan("t21", ReceiptEnd::Applied, Batch::new().put(note("here", "seen")).put(hidden)), times(10)).expect("the act lands");
+    assert_eq!(done.receipt.changed, vec![here.clone(), there.clone()], "the receipt handed back names both rows");
+    let view = g.store.snapshot();
+
+    let head: Receipt = view.get(&receipt_key(&done.receipt.id)).expect("the head").read().expect("a head reads as a receipt");
+    assert!(head.changed.is_empty(), "the head names no changed row");
+    let lines: Vec<(Place, ReceiptLine)> =
+        view.scan(&crate::kinds::TABLE_RECEIPT_LINE, b"").into_iter().map(|(_, row)| (row.place, row.read().expect("a line reads"))).collect();
+    let mut named: Vec<(Place, RowKey, Name)> = lines.iter().map(|(place, line)| (*place, line.key.clone(), line.kind.clone())).collect();
+    named.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(named, vec![(place(), here.clone(), NOTES_NOTE), (cellar, there, NOTES_NOTE)], "one line for each row, at the row's place");
+    assert!(lines.iter().all(|(_, line)| line.receipt == done.receipt.id));
+    for (_, row) in view.scan(&crate::kinds::TABLE_RECEIPT_LINE, b"") {
+        assert!(!row.body.windows(4).any(|w| w == b"seen" || w == b"kept"), "a line holds no content");
+    }
+    assert!(view.scan(&crate::kinds::TABLE_RECEIPT_LINE_HERE, b"").is_empty(), "the rows travel, so their lines do");
+
+    assert_eq!(read_receipt(&view, &done.receipt.id), Some(done.receipt.clone()), "the whole store gives every line");
+    let reader = OnlyAt(&view, place());
+    let shown = read_receipt(&reader, &done.receipt.id).expect("the reader of the act's place is shown the head");
+    assert_eq!(shown.changed, vec![here], "and the line of the row it may read; the other is neither shown nor counted");
+    assert_eq!(Receipt { changed: Vec::new(), ..shown }, head, "the head is the same for every reader");
+    assert_eq!(read_receipt(&OnlyAt(&view, cellar), &done.receipt.id), None, "a reader who may not read the act's place is shown no head");
+}
+
+/// Card T21: a line stays on this machine where the row it names does. The key of a call is a row of a kind
+/// declared to stay on one machine; its line is of the kind that stays, and the line of the note travels.
+#[test]
+fn t21_the_line_of_a_row_that_stays_on_one_machine_stays_with_it() {
+    let mut g = gate();
+    let req = request("t21-call", b"in");
+    let p = CommitPlan { header: header("t21-call", NOTES_WRITE), ..plan("t21-call", ReceiptEnd::Applied, Batch::new().put(note("a", "first"))) };
+    commit_call_at(&mut g, p, times(10), request_digest(&req, &person("ada"))).expect("the call lands");
+    let view = g.store.snapshot();
+    let tables_named = |table: &Name| view.scan(table, b"").into_iter().filter_map(|(_, row)| row.read::<ReceiptLine>()).map(|line| line.key.table).collect::<Vec<_>>();
+    assert_eq!(tables_named(&crate::kinds::TABLE_RECEIPT_LINE), vec![NOTES_NOTE]);
+    assert_eq!(tables_named(&crate::kinds::TABLE_RECEIPT_LINE_HERE), vec![TABLE_CALL]);
 }

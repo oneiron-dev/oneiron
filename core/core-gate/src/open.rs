@@ -376,6 +376,18 @@ fn local_key() -> RowKey {
     RowKey::new(crate::kinds::TABLE_LOCAL, b"this_copy")
 }
 
+fn machine_key_row() -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LOCAL, b"machine_key")
+}
+
+/// The public half of the signing key this machine made before its first commit (card T26): the one key that
+/// names it, which the rooting gives its profile. `None` on a copy that joins later (it makes its key when it
+/// answers its pairing) and on a store whose first commit made none.
+// TRIAL[join-t26-one-name]: `read_back` and the bring-in still fold with `Folded::at_open`, which names the one machine of a vault with no root by the copy's storage id; they move to `Folded::at_open_of_key` with this key in the same change as the Gate's own name before a rooting (`first_commit::write`) and the fold from rows after a call, or the one machine has two names again.
+pub(crate) fn read_machine_key(view: &dyn View) -> Option<core_secret::PublicKey> {
+    view.get(&machine_key_row())?.read()
+}
+
 /// The Gate's row of this copy; `None` on a copy that joins later (its first commit is its store
 /// row alone).
 pub(crate) fn read_local(view: &dyn View) -> Option<LocalRow> {
@@ -519,6 +531,12 @@ impl Gate {
     /// the log in only after it) and the Gate's local row with this machine's id and the pin itself.
     /// The answer goes back to the machine that showed the link, which redeems it.
     pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin, times: Times) -> Result<PairingAnswer, Refusal> {
+        self.answer_pairing_as(offer, core_machine::DeviceClass::Computer, times)
+    }
+
+    /// [`Gate::answer_pairing`] for a host that says what device it runs on (a phone is no full copy's home): the
+    /// class is inside the statement this machine signs, so the machine that redeems the answer reads it proved.
+    pub fn answer_pairing_as(&mut self, offer: &ChallengeBoundPin, device: core_machine::DeviceClass, times: Times) -> Result<PairingAnswer, Refusal> {
         let view = self.store.snapshot();
         let local = read_local(&view);
         let joining = local.as_ref().is_none_or(|l| l.made_with == MadeWith::Joining);
@@ -533,7 +551,7 @@ impl Gate {
             self.keystore.save()?;
         }
         let public = self.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept"))?;
-        let answer = core_machine::pairing::answer_pin(&self.keystore, &key, offer)
+        let answer = core_machine::pairing::answer_pin_as(&self.keystore, &key, offer, device)
             .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the keystore did not sign the pairing's answer"))?;
         let machine = MachineId::of_key(&public);
         let storage = self.copy.storage;
@@ -580,6 +598,8 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     gate.folded = folded;
     gate.copy = copy;
     gate.machine = machine;
+    // The Store's constraints of a write, as the Settings in force say (its writer opened with every one on).
+    commit::relax_store(gate);
     Ok(())
 }
 

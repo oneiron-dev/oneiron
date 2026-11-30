@@ -90,7 +90,10 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
         (Root::OurHost, Some(_)) => return Err(no_key("the host key handed in")),
         _ => ks.generate(),
     };
-    let machine_key = ks.generate();
+    // Card T26: the machine keeps the signing key it made before its first commit; a keystore that does not hold
+    // that key (a store whose first commit made none) gets one here.
+    let kept = super::read_machine_key(view).map(|key| KeyHandle(key.id())).filter(|key| ks.holds(key));
+    let machine_key = kept.unwrap_or_else(|| ks.generate());
     // The recovery root is two real keys (card T24): the authority key, which the recovery box also holds, and
     // the kit's second key. Both are keys of the keystore: made here, or the printed kit's, put there before.
     let recovery_keys = match (root, extra.recovery_root) {
@@ -121,11 +124,7 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
             let second_pub = public_of(ks, &second, "the recovery root's second key")?;
             let message = possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot);
             let possession = ks.sign(&recovery, PURPOSE_KEY_POSSESSION, &message).ok_or_else(|| no_key("the recovery root"))?;
-            // TRIAL[join-T24-anchor]: People's start that takes both keys is not in this tree yet; its three moves are called here in its order.
-            let mut acts = core_people::start::root_hosted(&rows)?;
-            acts.push(core_people::keys::enrol_key(&rows, first, root_pub, KeyClass::Device, None)?);
-            acts.push(core_people::keys::set_recovery_root_keys(&rows, first, recovery_pub, Some(second_pub), Some(possession))?);
-            acts
+            core_people::start::root_self_hosted_with_kit(&rows, root_pub, recovery_pub, second_pub, possession)?
         }
         _ => core_people::start::root_hosted(&rows)?,
     };

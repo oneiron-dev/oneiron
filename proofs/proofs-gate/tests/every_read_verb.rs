@@ -6,8 +6,9 @@
 //! table; `cargo test -p proofs-gate --test every_read_verb -- --nocapture` shows it.
 //!
 //! A verb is covered when a reader of the bench got an answer and every question ended in the same bytes in the
-//! three vaults: the answer, the refusal and the receipt. Anything else fails the test, but for the lines of
-//! [`KNOWN_FAULTS`]: each names one question of one verb and how each vault answers it today, and excuses nothing else.
+//! three vaults: the answer, the refusal and the receipt. Anything else fails the test: no difference is excused.
+//! A verb that takes an id is asked about a thing every twin holds, a thing only the woven twin holds at a place
+//! the reader's Grant does not reach, and an id nothing has.
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SearchQuery, TableSelection, TimeSelection};
 use core_gate::core_body::part_a::project as project_verbs;
@@ -22,34 +23,6 @@ use proofs_gate::scene::{ReaderOf, Scene};
 use proofs_gate::{Difference, encode, id, read_verbs, vault_place};
 use proofs_harness::twin_vaults::Twins;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// A difference that stands today, named exactly. Nothing else of its verb is excused.
-struct KnownFault {
-    verb: &'static str,
-    /// Which question of the verb (its place in [`questions`]).
-    question: usize,
-    /// How the plain vault's answer starts, and the woven one's.
-    plain: &'static str,
-    woven: &'static str,
-    why: &'static str,
-}
-
-const LINE: &str = "NI-1: a body of the core is handed the whole view (core-gate-read, view.rs, `gives`: `BodyOf::Core => true`), and the body of line.read (core-gate-bodies, core_body/line.rs, `read_line`) reads the line by its id without asking whether the caller's Grant reaches the line's place; a holder of the billing power at one place reads a line of another world";
-const PROJECT: &str = "NI-1: the bodies of the three project reads (core-gate-bodies, core_body/project.rs) read a project by its id from the whole view a body of the core is handed (core-gate-read, view.rs, `gives`), without asking whether the caller's Grant reaches the project's place; a reader of one thread of one world reads the seats, the next revision and the parents of a project of another world";
-
-// Question 1 of each is the line, or the project, that only the woven vault holds. `applied:\0` is an answer of
-// "nothing" and `applied:\x01` an answer of "something" (the first byte of an optional value in its stored form).
-const KNOWN_FAULTS: &[KnownFault] = &[
-    KnownFault { verb: "line.read", question: 1, plain: "refused:gate.row_missing", woven: "applied:", why: LINE },
-    KnownFault { verb: "project.draft_revision", question: 1, plain: "refused:project.unknown_project", woven: "applied:", why: PROJECT },
-    KnownFault { verb: "project.read_parent_chain", question: 1, plain: "refused:project.unknown_project", woven: "applied:", why: PROJECT },
-    KnownFault { verb: "project.read_seats", question: 1, plain: "applied:\0", woven: "applied:\x01", why: PROJECT },
-];
-
-fn known(verb: &Name, question: usize, asked: &proofs_gate::Asked) -> Option<&'static KnownFault> {
-    let starts = |told: &proofs_gate::Told, with: &str| told.answer.starts_with(with.as_bytes());
-    KNOWN_FAULTS.iter().find(|f| f.verb == verb.as_str() && f.question == question && starts(&asked.plain, f.plain) && starts(&asked.woven, f.woven))
-}
 
 /// The questions the bench asks one verb: its own input form as bytes. A verb whose declared input form is a
 /// "nothing" is asked with no arguments, from its declaration alone; the others are written here by name.
@@ -69,15 +42,17 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == memory_verbs::READ_BY_TIME {
         [0, 1].map(|limit| encode(&TimeSelection { table: TABLE_RECORD, written: Window::ALWAYS, limit })).to_vec()
     } else if *name == memory_verbs::READ_DOCUMENT {
-        vec![encode(&EntityId::of(&[b"no document of the bench"]))]
+        // The entity of the garden, the entity of the cellar that only the woven vault holds, and an id no entity has.
+        scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&entity)).collect()
     } else if *name == memory_verbs::SEARCH {
         ["seeds", "cellar", "sealed"].map(|words| encode(&SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })).to_vec()
     } else if *name == setting_verbs::READ {
         vec![encode(&pack_notes::keys::DEFAULT_COUNT)]
     } else if *name == setting_verbs::READ_ITEM {
-        vec![encode(&ItemKey { key: pack_notes::keys::DEFAULT_COUNT, item: id("no item of the bench") })]
+        // The cap of the garden's line, the cap of the cellar's line that only the woven vault holds, and no item's.
+        items(scene).into_iter().map(|item| encode(&ItemKey { key: core_line::KEY_CAP, item })).chain([encode(&ItemKey { key: pack_notes::keys::DEFAULT_COUNT, item: id("no item of the bench") })]).collect()
     } else if *name == setting_verbs::LIST_ITEM {
-        vec![encode(&id("no item of the bench"))]
+        items(scene).iter().map(encode).collect()
     } else if *name == line_verbs::READ {
         // The line of the garden, the line of the cellar that only the woven vault holds, and an id no line has.
         let hidden = scene.hidden_line.map(|line| encode(&LineArgs { line }));
@@ -96,6 +71,11 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     }
 }
 
+/// The items a value of a family key is asked at: the garden's line, the hidden line, and an id no item has.
+fn items(scene: &Scene) -> Vec<core_pack_api::base::fingerprint::Id> {
+    [scene.line.0].into_iter().chain(scene.hidden_line.map(|line| line.0)).chain([id("no item of the bench")]).collect()
+}
+
 fn core_memory_kind() -> Name {
     Name::new("memory.record")
 }
@@ -110,8 +90,6 @@ struct Line {
     refused_with: BTreeSet<String>,
     not_made_twice: BTreeSet<String>,
     leaks: BTreeSet<Difference>,
-    /// The lines of [`KNOWN_FAULTS`] met, by their reason.
-    known_faults: BTreeSet<&'static str>,
     /// For each question whose answers a reader can tell apart: how each vault answered, in words.
     told_apart: Vec<String>,
     no_question: Option<String>,
@@ -130,9 +108,6 @@ impl Line {
             let what: Vec<String> = self.leaks.iter().map(Difference::to_string).collect();
             return format!("differs: {}", what.join("; "));
         }
-        if !self.known_faults.is_empty() {
-            return "differs (known fault): a reader gets a row its Grant does not reach".to_string();
-        }
         if self.applied == 0 {
             let words: Vec<&str> = self.refused_with.iter().map(String::as_str).collect();
             return format!("not driven: no reader of the bench gets an answer, every question ends in {}", words.join(", "));
@@ -149,7 +124,6 @@ impl Line {
         self.not_made_twice.extend(other.not_made_twice);
         self.leaks.extend(other.leaks);
         self.told_apart.extend(other.told_apart);
-        self.known_faults.extend(other.known_faults);
         self.no_question = self.no_question.take().or(other.no_question);
     }
 }
@@ -165,8 +139,10 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     // Every hidden act the bench means to make landed: a refused or held one would leave the twins alike and
     // the comparison empty. Only the two acts no verb can make yet stay unmade (a band, a window).
     assert_eq!(scene.not_woven.len(), 2, "hidden acts that did not land: {:?}", scene.not_woven);
-    let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some(), scene.hidden_project.is_some());
-    assert_eq!(hidden, if reader_of == ReaderOf::OnePlace { (3, 2, true, true) } else { (1, 0, false, false) }, "the hidden rows, notes, line and project of {reader_of:?}");
+    let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some(), scene.hidden_project.is_some(), scene.hidden_cap, scene.hidden_document.is_some());
+    let one_place = reader_of == ReaderOf::OnePlace;
+    assert_eq!(hidden, if one_place { (3, 2, true, true, true, true) } else { (1, 0, false, false, false, false) }, "the hidden rows, notes, line, project, cap and document of {reader_of:?}");
+    assert!(scene.document.is_ok(), "the entity of the garden: {:?}", scene.document);
     let mut lines = BTreeMap::new();
     for (owner, decl) in read_verbs() {
         let mut line = Line { owner: owner.to_string(), ..Line::default() };
@@ -190,9 +166,7 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
                 if let Some(apart) = asked.not_made_twice() {
                     line.not_made_twice.insert(apart.to_string());
                 }
-                if let Some(fault) = asked.leak().and_then(|_| known(&decl.name, nth, &asked)) {
-                    line.known_faults.insert(fault.why);
-                } else if let Some(leak) = asked.leak() {
+                if let Some(leak) = asked.leak() {
                     line.leaks.insert(leak);
                     let words = |told: &proofs_gate::Told| String::from_utf8_lossy(&told.answer).chars().take(120).collect::<String>();
                     line.told_apart.push(format!("question {nth}: the plain vault answers `{}`, the woven one `{}`", words(&asked.plain), words(&asked.woven)));
@@ -230,7 +204,7 @@ fn h4_every_read_verb_answers_the_same_bytes_in_twin_vaults() {
     let mut not_covered = Vec::new();
     for (verb, line) in &table {
         let state = line.state();
-        let alone = match (line.applied > 0, line.leaks.iter().any(|leak| leak.answer) || !line.known_faults.is_empty()) {
+        let alone = match (line.applied > 0, line.leaks.iter().any(|leak| leak.answer)) {
             (false, _) => "-",
             (true, false) => "the same bytes",
             (true, true) => "differs",
@@ -238,21 +212,17 @@ fn h4_every_read_verb_answers_the_same_bytes_in_twin_vaults() {
         println!("| {verb} | {} | {} | {} | {alone} | {state} |", line.owner, line.asked, line.applied);
         match state.split(':').next() {
             Some("covered") => covered += 1,
-            Some("differs") | Some("differs (known fault)") => differs += 1,
+            Some("differs") => differs += 1,
             _ => not_driven += 1,
         }
-        if state != "covered" && line.known_faults.is_empty() {
+        if state != "covered" {
             not_covered.push(format!("{verb}: {state}\n  {}", line.told_apart.join("\n  ")));
         }
     }
     println!("covered {covered} | differs {differs} | not driven {not_driven} | of {}", table.len());
-    for fault in KNOWN_FAULTS {
-        let stands = table.get(&Name::new(fault.verb)).is_some_and(|line| line.known_faults.contains(fault.why));
-        println!("known fault, {}: {} / question {}: {}", if stands { "stands" } else { "no longer met: take its line out" }, fault.verb, fault.question, fault.why);
-    }
     assert_eq!(table.len(), read_verbs().len(), "every declared read verb has its line");
     // Gate G1: every read verb is covered. A verb no reader got an answer from, two vaults with the same acts that
-    // answer apart, and a reader who can tell the woven vault from the plain one all fail here, the known faults apart.
+    // answer apart, and a reader who can tell the woven vault from the plain one all fail here; nothing is excused.
     assert!(not_covered.is_empty(), "read verbs the twin vaults do not cover:\n{}", not_covered.join("\n"));
 }
 

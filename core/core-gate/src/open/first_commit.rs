@@ -77,6 +77,15 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
         _ => None,
     };
 
+    // Card T26: this machine's signing key is made before the first commit. The rooting gives this key its
+    // profile, so one key names the machine before a rooting and after.
+    let machine_key = gate.keystore.generate();
+    if !gate.keystore.is_saved() {
+        gate.keystore.save()?;
+    }
+    let machine_pub = gate.keystore.public(&machine_key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key just made for this machine is not kept"))?;
+    batch = batch.put(core_rows::store::Draft::of(super::machine_key_row(), crate::kinds::KIND_LOCAL, place, &machine_pub));
+
     // Pack: the catalogue row of the core's own declaration (it owes `pack.rebuild_verb_table`).
     batch = batch.and(core_pack::first_commit(core, place)?);
 
