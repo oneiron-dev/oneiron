@@ -203,13 +203,12 @@ fn every_call_by_hand_and_a_crash_after_each_step() {
 
 // ---------------------------------------------------------------------------------------------
 // Finding PF-1, kept as regressions (PILOT.md). The second wave found them with the strict
-// comparison of the readers' copies and kept them ignored; the Store's mend (store-20) makes
-// them pass, and the comparison is now strict in every run.
+// comparison of the readers' copies and kept them ignored; card T8 decided the mend (the feed
+// tells every change of every key, whatever its kind), and the comparison is strict in every run.
 // ---------------------------------------------------------------------------------------------
 
 /// The shrunk sequence of the second wave's run: a put of a kind the machine does not know over
-/// a row of a known kind. Rule (a): the feed tells a delete under the old kind first. (The table
-/// of kinds now puts reader-a in a gap, so it takes a fresh state before the two puts.)
+/// a row of a known kind. The feed tells a removal under the old kind first, then the put (card T8).
 #[test]
 fn pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers() {
     let calls = [
@@ -222,8 +221,8 @@ fn pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers() {
 }
 
 /// The same fault by hand, with a delete: the row is deleted while its kind is not known; the
-/// kind is known again. Rule (b): each change of the kinds known puts the reader in a gap, and
-/// the fresh state it takes has no such row.
+/// kind is known again. Card T8: the delete is told whatever the kind; a change of the kinds known
+/// moves no reader, so the resyncs of a reader at its place are refused as the model says.
 #[test]
 fn pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers() {
     let calls = [
@@ -243,9 +242,10 @@ fn pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers() {
     run(&calls).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// A third shape of the same fault, closed by rule (b): a reader takes its first place from a
-/// state held from before a change of the kinds known (shown by the old table). The Store
-/// refuses it with a gap, as the model says; the fresh state then serves.
+/// A third shape of the same fault: a reader takes its first place from a state held from before
+/// a change of the kinds known. Since card T8 that state is a place like any other (the feed
+/// before it is kept), and the delete after it is told; the second resync is refused as the
+/// model says. (The name is kept from the mend it replaced.)
 #[test]
 fn pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place() {
     let calls = [

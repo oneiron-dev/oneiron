@@ -70,8 +70,7 @@ pub(crate) struct State {
 pub(crate) enum Record {
     /// A change as applied: its steps, without the expectations that were checked before it.
     Commit { seq: u64, ops: Vec<Op> },
-    /// The table of kinds handed in; `seq` is the commit number after it (one more when it
-    /// changes which kinds are known after the first commit: every reader is then in a gap).
+    /// The table of kinds handed in, at commit `seq` (the table takes no commit number of its own).
     Kinds { seq: u64, table: Vec<KindDecl> },
     /// The feed no longer keeps the entries of commits up to `through`.
     Prune { through: u64 },
@@ -129,11 +128,6 @@ fn marker_token(work: &Name, key: &[u8], seq: u64, n: u64) -> Id {
 }
 
 impl State {
-    /// True when rows of `kind` may be shown: its declaration is in the table (ST-7).
-    pub fn knows(&self, kind: &Name) -> bool {
-        self.kinds.as_ref().is_some_and(|k| k.contains_key(kind))
-    }
-
     /// Where a reader stands. A gap is not stored: a cursor is in a gap when the feed no longer
     /// keeps the commit right after it.
     pub fn place_of(&self, reader: &[u8]) -> FeedPlace {
@@ -177,11 +171,11 @@ impl State {
         for (n, op) in change.ops.iter().enumerate() {
             match op {
                 Op::Put { key, row } => {
-                    // PF-1, form 1: a reader of the old kind must hear that the row left its sight,
-                    // so the put of another kind is told as a delete under the old kind first.
-                    // TRIAL[store-20]: rule (a), the lead's mend of PF-1: a put that changes a row's kind writes a delete under the old kind, then the put.
+                    // Card T8 (PF-1, form 1, widened): a reader that was told of the row under its old kind or
+                    // place must hear that it left there, so a put that changes either is told as a removal
+                    // under the old, then the put under the new, in this one commit.
                     if let Some(old) = next.rows.get(key)
-                        && old.kind != row.kind
+                        && (old.kind != row.kind || old.place != row.place)
                     {
                         let gone = FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind.clone(), deleted: true },
@@ -361,28 +355,13 @@ impl State {
         }
     }
 
-    /// The moment with a new table of kinds (ST-7). A table that makes any kind known or unknown
-    /// changes what every reader is shown, so it is a commit of its own after which every
-    /// reader's place is a gap: the feed is no longer kept up to it, and a reader takes a fresh
-    /// state taken after it (ST-8: "a gap, never a skip"). A table that changes only the
-    /// declarations of kinds already known, or one handed to a store before its first commit
-    /// (commit 0: no row, no reader, and every moment ever taken is the empty one), is kept
-    /// without a commit.
-    // TRIAL[store-20]: rule (b), the lead's mend of PF-1: a change of which kinds are known puts every reader's place in a gap.
-    pub fn with_kinds(&self, table: BTreeMap<Name, KindDecl>) -> Result<State, Refusal> {
+    /// The moment with a new table of kinds (ST-7). The table changes which rows a shown view
+    /// holds; it moves no reader and takes no commit number (card T8: installing or removing a
+    /// pack moves no reader; the feed tells every change of every key, whatever its kind).
+    pub fn with_kinds(&self, table: BTreeMap<Name, KindDecl>) -> State {
         let mut next = self.clone();
-        let known_before: BTreeSet<&Name> = self.kinds.iter().flat_map(|k| k.keys()).collect();
-        let changes_what_is_shown = known_before != table.keys().collect::<BTreeSet<_>>();
-        if changes_what_is_shown && self.seq > 0 {
-            for reader in self.cursors.keys() {
-                FEED_PLACE_LIFE.go(self.place_of(reader), FeedMove::ChangeWhatIsShown, FeedPlace::Gap)?;
-            }
-            next.seq = self.seq + 1;
-            next.feed = Arc::new(Vec::new());
-            next.pruned_through = next.seq;
-        }
         next.kinds = Some(Arc::new(table));
-        Ok(next)
+        next
     }
 
     /// The commit up to which the feed may be dropped: every cursor moved within `retention`
@@ -430,9 +409,7 @@ impl State {
                     .map_err(|r| damaged(format!("does not apply again ({})", r.word)))
             }
             Record::Kinds { seq, table } => {
-                let next = self
-                    .with_kinds(table.into_iter().map(|k| (k.name.clone(), k)).collect())
-                    .map_err(|r| damaged(format!("does not apply again ({})", r.word)))?;
+                let next = self.with_kinds(table.into_iter().map(|k| (k.name.clone(), k)).collect());
                 if next.seq != seq {
                     return Err(damaged(format!("names commit {seq}, and gives commit {}", next.seq)));
                 }
@@ -487,10 +464,10 @@ impl State {
         })
     }
 
-    /// One reader's next page (ST-8). Entries of unknown kinds are passed over unseen (ST-7):
-    /// no row of a kind the reader was shown can leave its sight that way, because a put under
-    /// another kind is told as a delete first and a change of the kinds known is a gap
-    /// (store-20). A page ends at the end of a commit, so acknowledging it never splits a commit.
+    /// One reader's next page (ST-8). Every entry is told, whatever its kind (card T8): what
+    /// this reader may see of it is the Gate's to judge as it hands it over, and a row of a kind
+    /// this machine does not know is told too (its kind has no declaration in [`State::kinds`]).
+    /// A page ends at the end of a commit, so acknowledging it never splits a commit.
     pub fn read_feed(&self, reader: &[u8], limit: usize) -> Result<FeedPage, Refusal> {
         let Some(cursor) = self.cursors.get(reader) else {
             return Err(Refusal::new(words::NO_CURSOR, "this reader has no place in the feed; it takes a fresh state first"));
@@ -518,9 +495,7 @@ impl State {
                 }
                 last = Some(item.entry.seq);
             }
-            if self.knows(&item.entry.kind) {
-                items.push(item.clone());
-            }
+            items.push(item.clone());
         }
         Ok(FeedPage { items, through })
     }

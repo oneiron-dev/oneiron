@@ -1,5 +1,6 @@
-//! Tests of the third pass: the mend of the pilot's finding PF-1 (store-20), one test per form
-//! of it, and the crash point that goes with the call it was armed for. Tests of behaviour on
+//! Tests of the third pass: the pilot's finding PF-1, one test per form of it, held as card T8
+//! decided it (the feed tells every change of every key, whatever its kind; a put under another
+//! kind or place is a removal and a put), and the crash point that goes with the call it was armed for. Tests of behaviour on
 //! disk run against each engine of [`disks`].
 
 use crate::tests::*;
@@ -21,7 +22,8 @@ fn foreign(k: &str) -> Draft {
 }
 
 /// What a reader (an index, a hook) holds: the rows of the fresh state it resynced from, with
-/// every page it read applied in order. PF-1 was a reader holding a row that had left its sight.
+/// every page it read applied in order, each with its kind (a kind this machine does not know
+/// marks the row unknown). PF-1 was a reader holding a row that had left its sight.
 #[derive(Debug, Default, PartialEq)]
 struct ReaderCopy(BTreeMap<RowKey, Name>);
 
@@ -71,9 +73,11 @@ fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that
                 d.name
             );
             let told = copy.catch_up(&store, &mut w, b"index", 2); // 5
-            assert_eq!(told.len(), 1, "{}: the put of the unknown kind is passed over", d.name);
+            assert_eq!(told.len(), 2, "{}: the put of the unknown kind is told too (card T8)", d.name);
             assert!(told[0].entry.deleted && told[0].entry.kind == K && told[0].place == place());
-            assert_eq!(copy, ReaderCopy::of(&store.shown()), "{}: the reader no longer holds the row", d.name);
+            assert!(!told[1].entry.deleted && told[1].entry.kind == UNKNOWN);
+            assert_eq!(copy, ReaderCopy::of(&store.snapshot()), "{}: the reader holds the row as unknown", d.name);
+            assert_eq!(copy.0.get(&key("a")), Some(&UNKNOWN));
 
             // A put under the same kind is one entry, as before.
             let c = commit(&mut w, put("b", "1")); // 6
@@ -96,7 +100,17 @@ fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that
             let c = commit(&mut w, put("a", "known again")); // 9
             assert_eq!(entries(&store.feed_since(c.seq - 1)), [("a".into(), UNKNOWN, true), ("a".into(), K, false)]);
             copy.catch_up(&store, &mut w, b"index", 3);
-            assert_eq!(copy, ReaderCopy::of(&store.shown()), "{}", d.name);
+            assert_eq!(copy, ReaderCopy::of(&store.snapshot()), "{}", d.name);
+
+            // A put that moves the row to another place, kind unchanged, is a removal under the old
+            // place and a put under the new (card T8).
+            let elsewhere = Draft { key: key("b"), kind: K, place: other_place(), body: vec![3] };
+            let c = commit(&mut w, Batch::new().put(elsewhere)); // 11
+            let moved = &store.read_feed(b"index", 100).unwrap().items;
+            assert_eq!(entries(&store.feed_since(c.seq - 1)), [("b".into(), K, true), ("b".into(), K, false)]);
+            assert_eq!((moved[0].place, moved[1].place), (place(), other_place()), "{}", d.name);
+            copy.catch_up(&store, &mut w, b"index", 4);
+            assert_eq!(copy, ReaderCopy::of(&store.snapshot()), "{}", d.name);
             store.feed_since(0)
         };
         // The records replay to the same feed, and so does the image of a compaction.
@@ -109,79 +123,61 @@ fn st_8_pf_1_form_1_a_put_under_another_kind_tells_a_reader_of_the_old_kind_that
     }
 }
 
+// The condition changed with card T8 (the test keeps its name, rule 5 of the wave): a change of the
+// kinds known moves no reader and takes no commit; a row deleted while its kind is unknown is told.
 #[test]
 fn st_8_pf_1_form_2_a_change_of_the_kinds_known_puts_every_reader_in_a_gap() {
     let fk = Arc::new(FileKey::generate());
     for d in disks() {
         let dir = tempfile::tempdir().unwrap();
-        let gap_at = {
+        let feed = {
             let (store, mut w) = d.open(dir.path(), &fk);
             w.set_kinds(&known()).unwrap();
             ops(&mut w, vec![resync(b"index", 0, 0), resync(b"idle", 0, 0)]).unwrap(); // 1
             let mut copy = ReaderCopy::default();
             commit(&mut w, put("a", "1")); // 2
             copy.catch_up(&store, &mut w, b"index", 1); // 3
-            let at_last = store.cursor(b"index").unwrap().through;
-            assert_eq!(at_last, store.snapshot().seq() - 1);
 
-            // The kind is made unknown: a commit of its own, and EVERY reader is in a gap, the
-            // one that had read everything as well as the idle one.
-            let before = store.shown();
-            let c = w.set_kinds(&table_of(vec![])).unwrap(); // 4
-            assert_eq!(c.seq, before.seq() + 1, "{}", d.name);
-            for r in [&b"index"[..], b"idle"] {
-                assert_eq!(store.read_feed(r, 10).unwrap_err().word, words::FEED_GAP, "{}", d.name);
-                assert_eq!(ops(&mut w, vec![ack(r, c.seq, 2)]).unwrap_err().word, words::FEED_GAP);
-            }
-            assert_eq!(store.feed_pruned_through(), c.seq);
-            assert!(store.feed_since(0).is_empty(), "{}: the feed is not kept across the change", d.name);
-            // A state taken before the change shows by the old table: it does not mend the gap.
-            assert_eq!(ops(&mut w, vec![resync(b"index", before.seq(), 2)]).unwrap_err().word, words::FEED_GAP);
-            let fresh = store.shown();
-            assert!(fresh.get(&key("a")).is_none());
-            ops(&mut w, vec![resync(b"index", fresh.seq(), 2)]).unwrap(); // 5
-            let mut copy = ReaderCopy::of(&fresh);
+            // The kind is made unknown: no commit, no reader moved, the feed kept whole.
+            let before = store.snapshot();
+            let kept = store.feed_since(0);
+            let c = w.set_kinds(&table_of(vec![])).unwrap();
+            assert_eq!(c.seq, before.seq(), "{}: the table takes no commit number", d.name);
+            assert_eq!(store.feed_since(0), kept, "{}: registering a table does not clear the feed", d.name);
+            assert_eq!(store.feed_pruned_through(), 0);
+            assert!(store.read_feed(b"index", 10).unwrap().items.is_empty());
+            assert_eq!(store.read_feed(b"idle", 10).unwrap().items.len(), 1, "{}: the idle reader is at its place", d.name);
 
-            // The row is deleted while its kind is unknown (PF-1, form 2): the reader is told
-            // nothing, and holds nothing.
-            commit(&mut w, Batch::new().delete(key("a"))); // 6
-            assert!(copy.catch_up(&store, &mut w, b"index", 3).is_empty()); // 7
-            assert_eq!(copy, ReaderCopy::of(&store.shown()));
-
-            // The kind is known again: a gap again, and the fresh state has no row "a".
-            let c = w.set_kinds(&known()).unwrap(); // 8
-            assert_eq!(store.read_feed(b"index", 10).unwrap_err().word, words::FEED_GAP);
-            let fresh = store.shown();
-            ops(&mut w, vec![resync(b"index", fresh.seq(), 4)]).unwrap(); // 9
-            let mut copy = ReaderCopy::of(&fresh);
-            commit(&mut w, put("b", "2")); // 10
-            copy.catch_up(&store, &mut w, b"index", 5);
-            assert_eq!(copy, ReaderCopy::of(&store.shown()), "{}", d.name);
+            // The row is deleted while its kind is unknown (PF-1, form 2): the reader is told.
+            commit(&mut w, Batch::new().delete(key("a"))); // 4
+            let told = copy.catch_up(&store, &mut w, b"index", 2); // 5
+            assert_eq!(told.len(), 1, "{}", d.name);
+            assert!(told[0].entry.deleted && told[0].entry.kind == K);
             assert!(!copy.0.contains_key(&key("a")), "{}: the deleted row is not held for ever", d.name);
 
-            // A new reader takes its first place only from a state after the change.
-            assert_eq!(ops(&mut w, vec![resync(b"new", before.seq(), 6)]).unwrap_err().word, words::FEED_GAP);
-            assert_eq!(ops(&mut w, vec![resync(b"new", c.seq - 1, 6)]).unwrap_err().word, words::FEED_GAP);
-            ops(&mut w, vec![resync(b"new", c.seq, 6)]).unwrap();
-            c.seq
+            // The kind is known again: still no gap; the next put is told as usual.
+            w.set_kinds(&known()).unwrap();
+            commit(&mut w, put("b", "2")); // 6
+            copy.catch_up(&store, &mut w, b"index", 3); // 7
+            assert_eq!(copy, ReaderCopy::of(&store.snapshot()), "{}", d.name);
+            store.feed_since(0)
         };
-        // The gap is kept: the idle reader is still in it after an open and after a compaction.
+        // A store opened again with another table keeps the feed and every reader's place
+        // (the second reader's finding: a reopen with a new kind cleared it).
         let (store, mut w) = d.open(dir.path(), &fk);
-        assert_eq!(store.read_feed(b"idle", 10).unwrap_err().word, words::FEED_GAP, "{}", d.name);
-        assert!(store.feed_pruned_through() >= gap_at);
+        let more = KindDecl::new(UNKNOWN, T, Shape::Record).stays_on_one_machine("a kind that arrives at a reopen");
+        w.set_kinds(&table_of(vec![KindDecl::new(K, T, Shape::Table), more])).unwrap();
+        assert_eq!(store.feed_since(0), feed, "{}", d.name);
+        let idle = store.read_feed(b"idle", 100).unwrap();
+        assert_eq!(idle.items.len(), 3, "{}: put a, delete a, put b", d.name);
         w.compact().unwrap();
         drop((store, w));
-        let (store, mut w) = d.open(dir.path(), &fk);
-        assert_eq!(store.read_feed(b"idle", 10).unwrap_err().word, words::FEED_GAP, "{}", d.name);
-        assert_eq!(w.prune_feed(Moment(7), u64::MAX).unwrap(), store.feed_pruned_through(), "a prune never lowers it");
-        let fresh = store.shown();
-        ops(&mut w, vec![resync(b"idle", fresh.seq(), 8)]).unwrap();
-        assert!(store.read_feed(b"idle", 10).unwrap().items.is_empty());
+        let (store, _w) = d.open(dir.path(), &fk);
+        assert_eq!(store.feed_since(0), feed, "{}: from the image", d.name);
     }
-    // The table's rows: a reader at a place or in a gap is moved; a reader with no place is not.
-    assert!(FEED_PLACE_LIFE.go(FeedPlace::Place, FeedMove::ChangeWhatIsShown, FeedPlace::Gap).is_ok());
-    assert!(FEED_PLACE_LIFE.go(FeedPlace::Gap, FeedMove::ChangeWhatIsShown, FeedPlace::Gap).is_ok());
-    assert!(!FEED_PLACE_LIFE.allows(FeedPlace::NoCursor, FeedMove::ChangeWhatIsShown));
+    // The table's rows: a reader at a place stays at its place when it reads; one with no place does not read.
+    assert!(FEED_PLACE_LIFE.go(FeedPlace::Place, FeedMove::Read, FeedPlace::Place).is_ok());
+    assert!(!FEED_PLACE_LIFE.allows(FeedPlace::NoCursor, FeedMove::Read));
 }
 
 #[test]

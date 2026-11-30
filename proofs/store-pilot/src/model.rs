@@ -1,9 +1,9 @@
 //! The reference model of the Store: what the door must answer and hold, with no journal, no
 //! frame and no crash point in it. Plain maps, a token counter and a list; each rule is written
 //! from the Store's contract (`crates/store/src/lib.rs`, `door.rs` doc comments, `NOTES.md`) and
-//! from step 3, part 1.3, never from the Store's own code. Since the third pass it holds the
-//! lead's two rules that mend PF-1 (store-20, `PILOT.md`): a put under another kind is told as a
-//! delete under the old kind first, and a change of the kinds known puts every reader in a gap.
+//! from step 3, part 1.3, never from the Store's own code. It holds PF-1 as card T8 decided it: the feed
+//! tells every change of every key, whatever its kind; a put under another kind or place is told
+//! as a removal under the old first; a change of the kinds known moves no reader.
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
@@ -115,8 +115,8 @@ impl Model {
         let seq = self.seq;
         match op {
             Op::Put { key, row } => {
-                // Rule (a): a reader of the old kind is told the row left, then the put.
-                if let Some(old) = self.rows.get(key).filter(|old| old.kind != row.kind).cloned() {
+                // Card T8: a reader of the old kind or place is told the row left, then the put.
+                if let Some(old) = self.rows.get(key).filter(|old| old.kind != row.kind || old.place != row.place).cloned() {
                     self.feed.push(item(seq, key, &old, true));
                     self.kind_changes += 1;
                 }
@@ -243,18 +243,10 @@ impl Model {
         self.at_open()
     }
 
-    /// A new table of kinds (ST-7). Rule (b): a table that makes any kind known or unknown is a
-    /// commit of its own, and every reader is then in a gap: the feed is not kept up to it. Before
-    /// the first commit (commit 0) there is no reader to move, so it takes no commit; neither
-    /// does a table that leaves the kinds known as they are.
+    /// A new table of kinds (ST-7). It changes which rows the shown view holds, moves no reader
+    /// and takes no commit (card T8).
     pub fn set_kinds(&self, known: BTreeSet<Name>) -> Model {
         let mut next = self.clone();
-        let before = self.kinds.clone().unwrap_or_default();
-        if before != known && self.seq > 0 {
-            next.seq += 1;
-            next.feed.clear();
-            next.pruned_through = next.seq;
-        }
         next.kinds = Some(known);
         next
     }
@@ -270,14 +262,14 @@ impl Model {
         next
     }
 
-    /// What a reader may read next, all of it: the entries of known kinds after its cursor, in
-    /// commit order, up to the last commit (ST-8, ST-7).
+    /// What a reader may read next, all of it: every entry after its cursor, whatever its kind,
+    /// in commit order, up to the last commit (ST-8, card T8).
     pub fn read_all(&self, reader: &[u8]) -> Result<(Vec<FeedItem>, u64), Name> {
         let Some(c) = self.cursors.get(reader) else { return Err(words::NO_CURSOR) };
         if self.in_gap(reader) {
             return Err(words::FEED_GAP);
         }
-        let items = self.feed.iter().filter(|i| i.entry.seq > c.through && self.knows(&i.entry.kind)).cloned().collect();
+        let items = self.feed.iter().filter(|i| i.entry.seq > c.through).cloned().collect();
         Ok((items, self.seq))
     }
 

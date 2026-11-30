@@ -27,6 +27,9 @@ pub(crate) fn stamp() -> Stamp {
 pub(crate) fn place() -> Place {
     Place::whole_world(Id::of(P, &[b"world"]))
 }
+pub(crate) fn other_place() -> Place {
+    Place::whole_world(Id::of(P, &[b"another world"]))
+}
 pub(crate) fn key(k: &str) -> RowKey {
     RowKey::new(T, k.as_bytes())
 }
@@ -514,9 +517,9 @@ fn st_5_a_snapshot_is_one_moment() {
         assert_eq!(before.scan(&T, b"").len(), 1);
         assert_eq!(before.markers(&WORK).len(), 1);
         assert!(!before.is_known(&K));
-        // Commit 4 is the table of kinds: it made a kind known, so it is a commit of its own.
+        // The table of kinds takes no commit of its own (card T8): the moment after it is commit 3.
         let after = store.snapshot();
-        assert_eq!((after.seq(), after.markers(&WORK).len(), after.is_known(&K)), (4, 0, true));
+        assert_eq!((after.seq(), after.markers(&WORK).len(), after.is_known(&K)), (3, 0, true));
     }
 }
 
@@ -614,26 +617,23 @@ fn st_7_a_row_of_an_unknown_kind_is_kept_untouched_and_shown_to_nobody() {
             assert_eq!(raw.get(&key("u")).unwrap().body, odd, "Replica and export still carry the bytes");
             assert_eq!(raw.unknown_rows().count(), 1);
             assert_eq!(raw.raw_rows().count(), 2);
+            // The feed tells the row of the unknown kind too (card T8); its kind has no declaration here.
             let page = store.read_feed(b"hook", 10).unwrap();
-            assert_eq!(page.items.iter().map(|i| i.entry.key.clone()).collect::<Vec<_>>(), vec![key("a")]);
+            assert_eq!(page.items.iter().map(|i| i.entry.key.clone()).collect::<Vec<_>>(), vec![key("a"), key("u")]);
+            assert!(store.kind(&page.items[1].entry.kind).is_none());
+            ops(&mut w, vec![Op::Acknowledge { reader: b"hook".to_vec(), through: page.through, at: Moment(1) }]).unwrap();
         }
         // Kept untouched across a restart; the table of kinds is kept too.
         let (store, mut w) = open(dir.path(), &fk);
         assert_eq!(store.snapshot().get(&key("u")).unwrap().body, odd);
         assert!(store.shown().get(&key("u")).is_none());
-        // Its declaration arrives: the row is shown. The reader that passed it is in a gap
-        // (store-20) and finds the row in the fresh state it takes.
+        // Its declaration arrives: the row is shown. The reader was told of it already, so it
+        // stays at its place and nothing is told again (card T8: a pack's install moves no reader).
         let note = KindDecl::new(UNKNOWN, T, Shape::Record).stays_on_one_machine("a test of a kind that stays");
         let before = store.snapshot();
         let c = w.set_kinds(&table_of(vec![KindDecl::new(K, T, Shape::Table), note])).unwrap();
-        assert_eq!(c.seq, before.seq() + 1);
+        assert_eq!(c.seq, before.seq());
         assert_eq!(store.shown().get(&key("u")).unwrap().body, odd);
-        assert_eq!(store.read_feed(b"hook", 10).unwrap_err().word, words::FEED_GAP);
-        let hook = |through| vec![Op::Resync { reader: b"hook".to_vec(), through, at: Moment(2) }];
-        assert_eq!(ops(&mut w, hook(before.seq())).unwrap_err().word, words::FEED_GAP, "a state shown by the old table");
-        let fresh = store.shown();
-        assert_eq!(fresh.get(&key("u")).unwrap().body, odd);
-        ops(&mut w, hook(fresh.seq())).unwrap();
         assert!(store.read_feed(b"hook", 10).unwrap().items.is_empty());
         // The travel class is data the Store keeps for others to read.
         assert!(!store.kind(&UNKNOWN).unwrap().travels());

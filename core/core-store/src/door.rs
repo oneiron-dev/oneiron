@@ -493,13 +493,10 @@ impl WriteHandle {
     /// untouched and shown to nobody. The table is kept, so a store opened again knows what it
     /// knew.
     ///
-    /// A table that makes any kind known or unknown changes what every reader is shown: it is a
-    /// commit of its own (the answer's `seq` is one more), and after it EVERY reader's place in
-    /// the feed is a gap. Its next [`Store::read_feed`] answers [`words::FEED_GAP`]; it takes a
-    /// fresh state and resyncs ([`crate::Op::Resync`]) with a state taken after this commit, which
-    /// shows by the new table. A table that changes only declarations of kinds already known,
-    /// the same table again, or a table handed in before the first commit (commit 0) moves no
-    /// reader and takes no commit number.
+    /// The table changes which rows a shown view holds. It moves no reader and takes no commit
+    /// number (card T8): the feed tells every change of every key, whatever its kind, so a
+    /// reader that was told of a row is told when it goes, known kind or not. What a newly known
+    /// kind owes (its index) is work owed by a marker, written by whoever installs the pack.
     pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
@@ -508,7 +505,7 @@ impl WriteHandle {
         if current.kinds.as_deref() == Some(&table) {
             return Ok(Committed { seq: current.seq });
         }
-        let next = current.with_kinds(table)?;
+        let next = current.with_kinds(table);
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
         self.inner.engine.seam().reached(CommitStep::Checked)?;
