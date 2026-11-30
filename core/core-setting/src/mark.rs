@@ -24,7 +24,7 @@ use core_rows::act::{ActParts, FoldRule};
 use core_rows::form::{decode, encode};
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of signed act by which the Owner moves a key's mark in a rooted vault.
 pub const ACT_MOVE_MARK: Name = Name::new("setting.move_mark");
@@ -162,12 +162,15 @@ impl SettingPart {
     /// saw: when they agree, theirs; when two Owners' moves that did not see each other differ, the stricter, risky
     /// (SG-1: whatever the order of arrival).
     pub fn mark(&self, key: &Name) -> Option<SetBy> {
-        let acts = self.marks.get(key)?;
-        let seen: BTreeSet<&Id> = acts.values().flat_map(|a| a.seen.iter()).collect();
-        let mut heads = acts.iter().filter(|(id, _)| !seen.contains(id)).map(|(_, a)| a.to);
-        let first = heads.next().unwrap_or(SetBy::Risky);
-        Some(if heads.all(|h| h == first) { first } else { SetBy::Risky })
+        self.marks.get(key).map(mark_of_moves)
     }
+}
+
+fn mark_of_moves(acts: &BTreeMap<Id, MarkAct>) -> SetBy {
+    let seen: BTreeSet<&Id> = acts.values().flat_map(|a| a.seen.iter()).collect();
+    let mut heads = acts.iter().filter(|(id, _)| !seen.contains(id)).map(|(_, a)| a.to);
+    let first = heads.next().unwrap_or(SetBy::Risky);
+    if heads.all(|h| h == first) { first } else { SetBy::Risky }
 }
 
 /// With no root the mark rows are the state: each row is one move that counts, named by the act its row was written by.
@@ -238,10 +241,10 @@ impl FoldRule for SettingFold {
         // A key's power is its mark in force at the act (the Owner's signed moves, else the declared mark): a normal
         // key counts by the act's proofs; a risky key counts in full for the Owner or under a Grant of his that names
         // it, and is a proposal for anyone else, its own row included.
-        let marks = part.clone();
+        let marks: BTreeMap<Name, SetBy> = part.marks.iter().map(|(k, acts)| (k.clone(), mark_of_moves(acts))).collect();
         let caller = Caller { is_owner: h.signer_is_owner, owner_grants: h.owner_grants };
         let by_key = |key: &Name| {
-            let mark = marks.mark(key).or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
+            let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {
                 Ok(MayChange::Ordinary) => CountsBy::Proofs,
                 Ok(_) => CountsBy::Full,
