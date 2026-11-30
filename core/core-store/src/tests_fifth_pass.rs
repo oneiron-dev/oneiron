@@ -80,3 +80,28 @@ fn a_scrub_of_an_lmdb_file_with_no_free_page_copies_nothing() {
     assert!(!second.free_pages_copied_away, "nothing to copy away: {second:?}");
     assert!(second.compacted.is_none());
 }
+
+/// Old-fix property ST15: the bytes of a blob are checked against its hash before they are given.
+/// A file changed on the disk, or the sealed file of another blob put under its name, reads as
+/// `store.damaged` and gives no bytes.
+#[test]
+fn a_blob_changed_on_the_disk_reads_as_damaged_and_gives_no_bytes() {
+    for d in disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let fk = Arc::new(FileKey::generate());
+        let (store, mut w) = d.open(dir.path(), &fk);
+        let (one, other) = (w.stage_blob(b"the bytes of one blob").unwrap(), w.stage_blob(b"the bytes of another").unwrap());
+        ops(&mut w, vec![Op::UseBlob { hash: one }, Op::UseBlob { hash: other }]).unwrap();
+        assert_eq!(store.blob(&one).unwrap().as_deref(), Some(&b"the bytes of one blob"[..]), "{}", d.name);
+        let file = |h: &BlobHash| dir.path().join("blobs").join(h.to_hex());
+        // The sealed file of another blob under this blob's name.
+        std::fs::copy(file(&other), file(&one)).unwrap();
+        assert_eq!(store.blob(&one).unwrap_err().word, words::DAMAGED, "{}", d.name);
+        // One byte of the file changed.
+        let mut bytes = std::fs::read(file(&other)).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(file(&other), bytes).unwrap();
+        assert_eq!(store.blob(&other).unwrap_err().word, words::DAMAGED, "{}", d.name);
+    }
+}
