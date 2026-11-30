@@ -36,25 +36,21 @@ pub(super) fn invitation_end(gate: &mut Gate, item: &DueItem, times: Times) -> R
     core_people::invitation::run_out(&view, &id, times.recording, place).map(CoreMove::batch)
 }
 
-/// A way back's wait ended (card T24): People's `land_way_back`, the one end of the hold, signed by
-/// the SETTLING machine's own key and folded in the firing's commit. Only the machine the hold
-/// names settles it: on any other copy the firing writes nothing, whatever key that copy holds. A
-/// wait no longer waiting (cancelled, landed by an earlier try) needs nothing.
+/// A way back's wait ended (card T24): People's `settle_hold`, the one end of the hold. Where a
+/// request to cancel is held it is the end "cancelled"; else the end "landed", the enrolment of
+/// the new key and one removal for each lost key, each an act of its own. The SETTLING machine
+/// signs every one with its own key and they fold in the firing's ONE commit. Only the machine the
+/// hold names settles it: on any other copy the firing writes nothing, whatever key that copy
+/// holds. A hold that has its end already needs nothing.
 pub(super) fn way_back_landing(gate: &mut Gate, item: &DueItem, times: Times) -> Result<CoreMove, Refusal> {
     let hold = ActId(item.key.subject.ok_or_else(|| no_subject(&JOB_WAY_BACK_LANDING))?);
     let Some(waiting) = gate.folded.people.hold(&hold) else { return Ok(CoreMove::default()) };
-    if waiting.state != core_people::acts::WayBackState::Waiting || !settles_here(gate, waiting.settles) {
+    if waiting.state != core_people::acts::WayBackState::Waiting || waiting.settles != gate.machine {
         return Ok(CoreMove::default());
     }
-    let draft = core_people::keys::land_way_back(&gate.folded.people, hold, times.authority)?;
-    let act = super::settle::machine_act(gate, draft.kind, draft.payload, times.authority)?;
-    Ok(CoreMove { batch: Batch::new(), acts: vec![act], clear: Vec::new() })
-}
-
-/// True when this machine is the one a hold names as its settler. A hold that names none (opened
-/// before the card's `open_hold`) is settled by the machine whose tick meets its end, as before.
-pub(super) fn settles_here(gate: &Gate, settler: Option<core_base::fingerprint::Id>) -> bool {
-    settler.is_none_or(|machine| machine == gate.machine)
+    let drafts = core_people::keys::settle_hold(&gate.folded.people, hold, times.authority)?;
+    let acts = super::settle::machine_acts(gate, drafts.into_iter().map(|d| (d.kind, d.payload)).collect(), times.authority)?;
+    Ok(CoreMove { batch: Batch::new(), acts, clear: Vec::new() })
 }
 
 fn no_subject(job: &Name) -> Refusal {
