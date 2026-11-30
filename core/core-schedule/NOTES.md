@@ -1,13 +1,23 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
-Figures (core wave, third run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.27 s
-(the workspace 3.83 s); tests 1.64 s; 2,635 lines of Rust (1,768 without the tests; 2,584 before this run, 1,949 before
-the core wave). Measured on the builders' host while other builds ran, not the measuring machine.
+Figures (core wave, fourth run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.17 s
+(the workspace 1.77 s); tests 0.54 s; 2,693 lines of Rust (1,784 without `src/tests.rs`, unchanged; 2,651 before this
+run, 1,949 before the core wave).
+Measured on the builders' host while other builds ran, not the measuring machine.
 
 Where a stopwatch or counter of the engine will hang (built by none here): `due` (index entries read and items given per
 tick); `next_wake` (index entries scanned per idle call); `rebase` (rows and index entries rewritten per restore);
 `first_due_rows` and `arm_jobs_in_force` (rows armed per install and per `open`); `DueRow::from_row` (due-row bodies
 decoded per tick); `zone_of` (zone look-ups per move, and refusals for a zone not known).
+
+## Core wave, builder b15-schedule-4 (Tue 1 Dec 2026)
+
+- A zone named in `KnownZones` with no offsets has no rules and is not known: every move that reads a wall time goes
+  through `zone_of`, so arming refuses, `finish_with_zones`, `lapse_with_zones` and `rebase_with_zones` refuse with
+  `schedule.zone_not_known` and write nothing, and the key's hook leaves the row as it is. Tested on an overdue row.
+- `after_absence` hands back `Result`: a restored or overdue wall time whose zone is not known is refused, as `rebase`
+  refuses it, instead of being read as due at its stored time.
+- The tests that hold brief 15's old-fix properties name their ids; see "Old-fix properties".
 
 ## Core wave, builder b15-schedule-3 (Tue 1 Dec 2026)
 
