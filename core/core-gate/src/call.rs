@@ -1145,6 +1145,9 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
 pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
     let read = gate.read_state(times);
+    if let Err(r) = vault_serves(&read) {
+        return (unstored(r), asked);
+    }
     let Some((row, version)) = read_waiting(&read.snapshot, &inner) else {
         return (unstored(Refusal::new(crate::words::HELD_ACT_GONE, "no act waits on that inner act, or it was run again already")), asked);
     };
