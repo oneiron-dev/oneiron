@@ -361,13 +361,114 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     let (mut b64, mut forms) = forms_of(value);
     let unwrapped = strip_wrapped(answer, &b64);
     let answer = unwrapped.as_deref().unwrap_or(answer);
-    let undecoded = strip_nested(answer, value);
+    let undecoded = strip_nested(answer);
     let answer = undecoded.as_deref().unwrap_or(answer);
     let (out, _) = strip_forms_before(answer, &forms, answer.len());
     for f in forms.iter_mut().chain(b64.iter_mut()) {
         wipe_vec(f);
     }
-    out
+    strip_uncovered(out, value)
+}
+
+/// The cover check after the plain pass: each match of the value in a decoding of what is left
+/// (up to [`NESTED_DEPTH`] layers) is one the plain pass did not cover, and the runs its bytes stand
+/// in go whole. Nothing is counted. A match still found after a few rounds (only a value that
+/// [`watchable`] refuses) leaves the answer as [`STRIPPED`] alone: over-strip, never pass.
+fn strip_uncovered(mut out: Vec<u8>, value: &[u8]) -> Vec<u8> {
+    for _ in 0..4 {
+        let hits = decoded_matches(&out, value);
+        if hits.is_empty() {
+            return out;
+        }
+        let edge = |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>');
+        let mut runs: Vec<(usize, usize)> = hits
+            .iter()
+            .map(|&(start, end)| {
+                let from = out[..start].iter().rposition(|&b| edge(b)).map_or(0, |k| k + 1);
+                let to = out[end..].iter().position(|&b| edge(b)).map_or(out.len(), |k| end + k);
+                (from, to)
+            })
+            .collect();
+        runs.sort_unstable();
+        let mut next = Vec::with_capacity(out.len());
+        let mut last = 0;
+        for (from, to) in runs {
+            if to <= last {
+                continue;
+            }
+            next.extend_from_slice(&out[last..from.max(last)]);
+            next.extend_from_slice(STRIPPED);
+            last = to;
+        }
+        next.extend_from_slice(&out[last..]);
+        wipe_vec(&mut out);
+        out = next;
+    }
+    wipe_vec(&mut out);
+    STRIPPED.to_vec()
+}
+
+/// Where in `answer` each match of `value` stands, in the answer as it is and in each layer of the
+/// strip's decoding (JSON, then percent) up to [`NESTED_DEPTH`]: the span of answer bytes it is
+/// decoded from. Spans are kept only once a layer is seen to hold the value.
+fn decoded_matches(answer: &[u8], value: &[u8]) -> Vec<(usize, usize)> {
+    let holds = |hay: &[u8]| hay.windows(value.len()).any(|w| w == value);
+    let mut layer = answer.to_vec();
+    let mut held = holds(&layer);
+    for _ in 0..NESTED_DEPTH {
+        if held {
+            break;
+        }
+        let next = decoded_layer(&layer);
+        let unchanged = next == layer;
+        wipe_vec(&mut layer);
+        layer = next;
+        if unchanged {
+            break;
+        }
+        held = holds(&layer);
+    }
+    wipe_vec(&mut layer);
+    if !held {
+        return Vec::new();
+    }
+    let mut layer = answer.to_vec();
+    let mut at: Vec<(usize, usize)> = (0..answer.len()).map(|i| (i, i + 1)).collect();
+    let mut hits = Vec::new();
+    for depth in 0..=NESTED_DEPTH {
+        if depth > 0 {
+            let (json, json_at) = decoded_mapped(&layer, &at, json_escape_at);
+            let (mut next, next_at) = decoded_mapped(&json, &json_at, percent_escape_at);
+            let mut json = json;
+            wipe_vec(&mut json);
+            if next == layer {
+                wipe_vec(&mut next);
+                break;
+            }
+            wipe_vec(&mut layer);
+            (layer, at) = (next, next_at);
+        }
+        let mut from = 0;
+        while let Some(k) = layer.get(from..).and_then(|rest| rest.windows(value.len()).position(|w| w == value)) {
+            hits.push((at[from + k].0, at[from + k + value.len() - 1].1));
+            from += k + 1;
+        }
+    }
+    wipe_vec(&mut layer);
+    hits
+}
+
+/// One pass of `escape` over `bytes`; each byte out keeps the span of the answer it stands for.
+fn decoded_mapped(bytes: &[u8], at: &[(usize, usize)], escape: fn(&[u8], usize) -> Option<(u8, usize)>) -> (Vec<u8>, Vec<(usize, usize)>) {
+    let (mut out, mut out_at) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()));
+    let mut i = 0;
+    while i < bytes.len() {
+        let (b, n) = escape(bytes, i).unwrap_or((bytes[i], 1));
+        out.push(b);
+        out_at.push((at[i].0, at[i + n - 1].1));
+        i += n;
+    }
+    (out, out_at)
 }
 
 /// The forms of `value` one match finds: its base64 forms apart (the wrapped pass reads them), and
@@ -521,27 +622,12 @@ fn strip_wrapped(answer: &[u8], b64: &[Vec<u8>]) -> Option<Vec<u8>> {
 /// past them is stripped whole (over-strip, never pass).
 pub const NESTED_DEPTH: usize = 3;
 
-/// Strips each run (a stretch between blanks, quotes and angle brackets) that holds the value under
-/// one or more layers of percent and JSON escapes, or is still escaped after [`NESTED_DEPTH`] layers.
-/// `None` when there is none.
+/// Strips each run (a stretch between blanks, quotes and angle brackets) that is still escaped after
+/// [`NESTED_DEPTH`] layers of percent and JSON escapes. A run that shows the value within them is the
+/// cover check's ([`strip_uncovered`]), after the plain pass. `None` when there is none.
 // PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 8560, 11564: runs decoded through JSON and percent up to depth 3 in any order; deeper runs redacted whole).
-fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+fn strip_nested(answer: &[u8]) -> Option<Vec<u8>> {
     let edge = |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>');
-    // One layer in the usual spelling is the plain forms' work: the run around it stays.
-    let mut plain = [percent_encoded(value, b"0123456789ABCDEF"), percent_encoded(value, b"0123456789abcdef"), json_escaped(value, true), json_escaped(value, false)];
-    plain.sort();
-    let mut plain = plain.to_vec();
-    plain.dedup();
-    let count = |hay: &[u8], needle: &[u8]| {
-        let (mut n, mut at) = (0, 0);
-        while let Some(found) = hay.get(at..).and_then(|rest| rest.windows(needle.len()).position(|w| w == needle)) {
-            n += 1;
-            at += found + needle.len();
-        }
-        n
-    };
-    // What the plain pass strips of a run: the value as it stands and each plain form.
-    let plainly = |run: &[u8]| count(run, value) + plain.iter().map(|f| count(run, f)).sum::<usize>();
     let mut out: Option<Vec<u8>> = None;
     let mut last = 0;
     let mut i = 0;
@@ -559,85 +645,72 @@ fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
             continue;
         }
         let mut layer = run.to_vec();
-        let mut hit = false;
-        for depth in 0..=NESTED_DEPTH {
-            let next = percent_decoded(&json_unescaped(&layer));
+        let mut deeper = true;
+        for _ in 0..=NESTED_DEPTH {
+            let next = decoded_layer(&layer);
             let unchanged = next == layer;
             wipe_vec(&mut layer);
             layer = next;
             if unchanged {
-                break;
-            }
-            // One layer down, the run goes whole when decoding shows more of the value than the
-            // plain pass strips, so a second occurrence escaped otherwise does not stay.
-            let found = count(&layer, value) > if depth == 0 { plainly(run) } else { 0 };
-            if found || depth == NESTED_DEPTH {
-                hit = true;
+                deeper = false;
                 break;
             }
         }
         wipe_vec(&mut layer);
-        if hit {
+        if deeper {
             let o = out.get_or_insert_with(|| Vec::with_capacity(answer.len()));
             o.extend_from_slice(&answer[last..start]);
             o.extend_from_slice(STRIPPED);
             last = i;
         }
     }
-    for f in &mut plain {
-        wipe_vec(f);
-    }
     let mut o = out?;
     o.extend_from_slice(&answer[last..]);
     Some(o)
 }
 
-/// One layer of percent decoding; an escape that does not read stays as it is.
-fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
+/// One layer of the strip's decoding: JSON string unescaping, then percent decoding.
+fn decoded_layer(bytes: &[u8]) -> Vec<u8> {
+    let mut json = decoded_with(bytes, json_escape_at);
+    let out = decoded_with(&json, percent_escape_at);
+    wipe_vec(&mut json);
+    out
+}
+
+/// One pass of `escape` over `bytes`; an escape that does not read stays as it is.
+fn decoded_with(bytes: &[u8], escape: fn(&[u8], usize) -> Option<(u8, usize)>) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (core_base::hex::nibble_any_case(bytes[i + 1]), core_base::hex::nibble_any_case(bytes[i + 2])) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
+        let (b, n) = escape(bytes, i).unwrap_or((bytes[i], 1));
+        out.push(b);
+        i += n;
     }
     out
 }
 
-/// One layer of JSON string unescaping (`\"`, `\\`, `\/`, `\uXXXX` of one byte); an escape that does not
-/// read stays as it is.
-fn json_unescaped(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'"' | b'\\' | b'/' => {
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                b'u' if i + 6 <= bytes.len() => {
-                    let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)));
-                    if let Some(byte) = code.and_then(|c| u8::try_from(c).ok()) {
-                        out.push(byte);
-                        i += 6;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
+/// The byte a percent escape at `i` stands for, and its length.
+fn percent_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
+    if bytes[i] != b'%' || i + 2 >= bytes.len() {
+        return None;
     }
-    out
+    let (h, l) = (core_base::hex::nibble_any_case(bytes[i + 1])?, core_base::hex::nibble_any_case(bytes[i + 2])?);
+    Some((h << 4 | l, 3))
+}
+
+/// The byte a JSON string escape at `i` stands for (`\"`, `\\`, `\/`, `\uXXXX` of one byte), and its length.
+fn json_escape_at(bytes: &[u8], i: usize) -> Option<(u8, usize)> {
+    if bytes[i] != b'\\' || i + 1 >= bytes.len() {
+        return None;
+    }
+    match bytes[i + 1] {
+        b'"' | b'\\' | b'/' => Some((bytes[i + 1], 2)),
+        b'u' if i + 6 <= bytes.len() => {
+            let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)))?;
+            u8::try_from(code).ok().map(|byte| (byte, 6))
+        }
+        _ => None,
+    }
 }
 
 fn json_escaped(value: &[u8], escape_slash: bool) -> Vec<u8> {
@@ -753,6 +826,59 @@ mod tests {
         assert_eq!(strip_value(&answer, value), [&b"a="[..], STRIPPED, b"&b=", STRIPPED, b" done"].concat());
         // One plain form alone keeps the run around it.
         assert_eq!(strip_value(&[&b"a="[..], &once, b"&b=2 done"].concat(), value), [&b"a="[..], STRIPPED, b"&b=2 done"].concat());
+    }
+
+    /// The second reader's HIGH: no decoding of a stripped answer holds the value, however the
+    /// plain forms and the escaped occurrences overlap or repeat. Random values over the whole
+    /// watchable alphabet, random nestings of every escape the strip reads (percent in either case
+    /// of hex, every byte or only the needed ones; JSON with and without `\/`, and as `\u00XX`), up to
+    /// [`NESTED_DEPTH`] layers, side by side, overlapping and next to plain forms.
+    #[test]
+    fn no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let alphabet: Vec<u8> = (0x21..=0x7e).filter(|b| *b != b'%').collect();
+        for case in 0..4000 {
+            let value: Vec<u8> = (0..8 + next(17)).map(|_| alphabet[next(alphabet.len())]).collect();
+            assert!(watchable(&value));
+            let mut answer = b"KEEP ".to_vec();
+            for _ in 0..1 + next(3) {
+                let mut piece = match next(4) {
+                    0 => value.clone(),
+                    1 => [&value[..], &value[next(value.len())..]].concat(),
+                    2 => [&value[..next(value.len())], &value[..]].concat(),
+                    _ => base64(&value, if next(2) == 0 { B64_STANDARD } else { B64_URL }, next(2) == 0),
+                };
+                for _ in 0..next(NESTED_DEPTH + 1) {
+                    piece = match next(6) {
+                        0 => percent_encoded(&piece, b"0123456789ABCDEF"),
+                        1 => percent_encoded(&piece, b"0123456789abcdef"),
+                        2 => piece.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect(),
+                        3 => json_escaped(&piece, true),
+                        4 => json_escaped(&piece, false),
+                        _ => piece.iter().flat_map(|b| format!("\\u{b:04X}").into_bytes()).collect(),
+                    };
+                }
+                answer.extend_from_slice([&b""[..], b"&k=", b" ", b"\"", b"=", b"%20"][next(6)]);
+                answer.extend_from_slice(&piece);
+                if next(2) == 0 {
+                    answer.extend_from_slice(&value);
+                }
+            }
+            answer.extend_from_slice(b" KEEP");
+            let out = strip_value(&answer, &value);
+            let mut layer = out.clone();
+            for depth in 0..=NESTED_DEPTH {
+                assert!(!layer.windows(value.len()).any(|w| w == value), "case {case}, depth {depth}: {} -> {}", String::from_utf8_lossy(&answer), String::from_utf8_lossy(&out));
+                layer = decoded_layer(&layer);
+            }
+            assert!(out.starts_with(b"KEEP ") && out.ends_with(b" KEEP"), "case {case}: over-stripped {}", String::from_utf8_lossy(&out));
+        }
     }
 
     #[test]
