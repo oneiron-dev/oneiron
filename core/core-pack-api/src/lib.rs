@@ -2,9 +2,11 @@
 //!
 //! - [`declaration`]: the pack's declaration, one type (kinds, verbs, keys, jobs, hooks, ports, words, the Grant it
 //!   asks) and its pin.
-//! - [`body`]: the one context a body is called with, the frame around a verb's input, what a body answers with
-//!   (`Answer`: output bytes and a `Batch`), the trait a compiled body implements and what it may ask of the core
-//!   while it runs (`CoreCalls`).
+//! - [`body`]: the one context a body is called with (with the reader's scope), the frame around a verb's input
+//!   (with the recipients of a send), what a body answers with (`Answer`: output bytes and a `Batch`, or that it
+//!   waits on an inner act), the trait a compiled body implements (`call` for callers, `settle` for the answer to
+//!   an effect that left the Store) and what it may ask of the core while it runs (`CoreCalls`: another verb, a
+//!   port, a numbered send bound to its envelope, large bytes, Memory).
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
