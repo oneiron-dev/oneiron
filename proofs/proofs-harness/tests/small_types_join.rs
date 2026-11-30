@@ -157,7 +157,9 @@ struct Roster;
 impl two_copies::Apart for Roster {
     type Copy = (BTreeSet<u8>, BTreeSet<u8>);
     type Move = (bool, u8);
-    fn start() -> Self::Copy {
+    type Sent = Self::Copy;
+    type Shown = BTreeSet<u8>;
+    fn start() -> (Self::Copy, Self::Copy) {
         Default::default()
     }
     fn moves() -> BoxedStrategy<Self::Move> {
@@ -166,8 +168,15 @@ impl two_copies::Apart for Roster {
     fn make(copy: &mut Self::Copy, (add, member): &Self::Move) {
         if *add { copy.0.insert(*member) } else { copy.1.insert(*member) };
     }
-    fn take_in(mine: &Self::Copy, theirs: &Self::Copy) -> Self::Copy {
-        (mine.0.union(&theirs.0).copied().collect(), mine.1.union(&theirs.1).copied().collect())
+    fn send(copy: &Self::Copy) -> Self::Copy {
+        copy.clone()
+    }
+    fn receive(copy: &mut Self::Copy, sent: &Self::Copy) {
+        copy.0.extend(&sent.0);
+        copy.1.extend(&sent.1);
+    }
+    fn shown(copy: &Self::Copy) -> BTreeSet<u8> {
+        copy.0.difference(&copy.1).copied().collect()
     }
     fn rules(_: &Self::Copy) -> Result<(), String> {
         Ok(())
@@ -179,19 +188,27 @@ struct ArrivalStands;
 impl two_copies::Apart for ArrivalStands {
     type Copy = Option<u8>;
     type Move = u8;
-    fn start() -> Self::Copy {
-        None
+    type Sent = Option<u8>;
+    type Shown = Option<u8>;
+    fn start() -> (Option<u8>, Option<u8>) {
+        (None, None)
     }
     fn moves() -> BoxedStrategy<u8> {
         (0u8..4).boxed()
     }
-    fn make(copy: &mut Self::Copy, by: &u8) {
+    fn make(copy: &mut Option<u8>, by: &u8) {
         *copy = Some(*by);
     }
-    fn take_in(mine: &Self::Copy, theirs: &Self::Copy) -> Self::Copy {
-        theirs.or(*mine)
+    fn send(copy: &Option<u8>) -> Option<u8> {
+        *copy
     }
-    fn rules(_: &Self::Copy) -> Result<(), String> {
+    fn receive(copy: &mut Option<u8>, sent: &Option<u8>) {
+        *copy = sent.or(*copy);
+    }
+    fn shown(copy: &Option<u8>) -> Option<u8> {
+        *copy
+    }
+    fn rules(_: &Option<u8>) -> Result<(), String> {
         Ok(())
     }
 }
@@ -391,88 +408,46 @@ impl ReadVerb for HiddenOrAbsent {
 // H5 fold equals stored
 // ---------------------------------------------------------------------------------------------
 
-/// One act on a table of lengths: a row put with a length, or a row deleted.
-type LengthAct = (u8, Option<u32>);
-
-/// The total length of a field over all rows, kept in the commit (a count of the word index).
-struct TotalLength;
-impl fold_stored::KeptView for TotalLength {
-    type Ground = BTreeMap<u8, u32>;
+/// The total length of a field over all rows, kept in the commit (a count of the word index). The state is
+/// the rows by key, each with its length, and the total kept of them. `SUBTRACTS`: whether a row that is put
+/// again gives up its old length. `MADE_AGAIN`: whether a way back in makes the total again.
+struct TotalLength<const SUBTRACTS: bool, const MADE_AGAIN: bool>;
+impl<const SUBTRACTS: bool, const MADE_AGAIN: bool> fold_stored::KeptView for TotalLength<SUBTRACTS, MADE_AGAIN> {
+    type State = (BTreeMap<u8, u32>, u64);
     type Kept = u64;
-    type Act = LengthAct;
-    fn start() -> (Self::Ground, u64) {
-        (BTreeMap::new(), 0)
+    /// A row put with a length, or a row deleted.
+    type Act = (u8, Option<u32>);
+    fn start() -> Self::State {
+        Default::default()
     }
-    fn acts() -> BoxedStrategy<LengthAct> {
+    fn acts() -> BoxedStrategy<Self::Act> {
         (0u8..5, prop::option::of(0u32..100)).boxed()
     }
-    fn apply(ground: &mut Self::Ground, kept: &mut u64, (key, length): &LengthAct) {
+    fn apply((rows, total): &mut Self::State, (key, length): &Self::Act) {
         let before = match length {
-            Some(length) => ground.insert(*key, *length),
-            None => ground.remove(key),
+            Some(length) => rows.insert(*key, *length).filter(|_| SUBTRACTS),
+            None => rows.remove(key),
         };
-        *kept = *kept - u64::from(before.unwrap_or(0)) + u64::from(length.unwrap_or(0));
+        *total = *total - u64::from(before.unwrap_or(0)) + u64::from(length.unwrap_or(0));
     }
-    fn fold(ground: &Self::Ground) -> u64 {
-        ground.values().map(|length| u64::from(*length)).sum()
+    fn stored(state: &Self::State) -> u64 {
+        state.1
     }
-}
-
-/// A fault: a row that is put again keeps its old length in the total.
-struct TotalLengthThatForgets;
-impl fold_stored::KeptView for TotalLengthThatForgets {
-    type Ground = BTreeMap<u8, u32>;
-    type Kept = u64;
-    type Act = LengthAct;
-    fn start() -> (Self::Ground, u64) {
-        TotalLength::start()
+    fn fold((rows, _): &Self::State) -> u64 {
+        rows.values().map(|length| u64::from(*length)).sum()
     }
-    fn acts() -> BoxedStrategy<LengthAct> {
-        TotalLength::acts()
-    }
-    fn apply(ground: &mut Self::Ground, kept: &mut u64, (key, length): &LengthAct) {
-        match length {
-            Some(length) => {
-                ground.insert(*key, *length);
-                *kept += u64::from(*length);
-            }
-            None => *kept -= u64::from(ground.remove(key).unwrap_or(0)),
-        }
-    }
-    fn fold(ground: &Self::Ground) -> u64 {
-        TotalLength::fold(ground)
+    fn back_in((rows, _): Self::State) -> Self::State {
+        let total = if MADE_AGAIN { rows.values().map(|length| u64::from(*length)).sum() } else { 0 };
+        (rows, total)
     }
 }
 
-/// A fault: a way back in that lands the rows and leaves the total at nothing.
-struct TotalLengthNotMadeAgain;
-impl fold_stored::KeptView for TotalLengthNotMadeAgain {
-    type Ground = BTreeMap<u8, u32>;
-    type Kept = u64;
-    type Act = LengthAct;
-    fn start() -> (Self::Ground, u64) {
-        TotalLength::start()
-    }
-    fn acts() -> BoxedStrategy<LengthAct> {
-        TotalLength::acts()
-    }
-    fn apply(ground: &mut Self::Ground, kept: &mut u64, act: &LengthAct) {
-        TotalLength::apply(ground, kept, act)
-    }
-    fn fold(ground: &Self::Ground) -> u64 {
-        TotalLength::fold(ground)
-    }
-    fn back_in(ground: &Self::Ground) -> (Self::Ground, u64) {
-        (ground.clone(), 0)
-    }
-}
-
-join!(h5_total_length: fold_stored::equals::<TotalLength>());
+join!(h5_total_length: fold_stored::equals::<TotalLength<true, true>>());
 
 #[test]
 fn h5_finds_planted_faults() {
-    found(fold_stored::equals::<TotalLengthThatForgets>(), "differs from the fold of the ground rows");
-    found(fold_stored::equals::<TotalLengthNotMadeAgain>(), "after a way back in");
+    found(fold_stored::equals::<TotalLength<false, true>>(), "differs from the fold of the ground rows");
+    found(fold_stored::equals::<TotalLength<true, false>>(), "after a way back in");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -480,7 +455,6 @@ fn h5_finds_planted_faults() {
 // ---------------------------------------------------------------------------------------------
 
 /// A list of receipts a reader may read, sent as the whole or as a change from the whole the reader holds.
-#[derive(Debug)]
 enum ListMessage {
     Whole(BTreeSet<u8>),
     Change { from: BTreeSet<u8>, put: Vec<u8>, removed: Vec<u8> },
@@ -490,6 +464,7 @@ enum ListMessage {
 /// change tells the receipts that left the reader's list (erased, or moved out of the reader's sight).
 struct ReceiptList<const CHECKS_FROM: bool, const TELLS_LEAVES: bool>;
 impl<const CHECKS_FROM: bool, const TELLS_LEAVES: bool> change_whole::Sent for ReceiptList<CHECKS_FROM, TELLS_LEAVES> {
+    type Source = BTreeSet<u8>;
     type Whole = BTreeSet<u8>;
     type Step = (bool, u8);
     type Message = ListMessage;
@@ -500,17 +475,17 @@ impl<const CHECKS_FROM: bool, const TELLS_LEAVES: bool> change_whole::Sent for R
     fn steps() -> BoxedStrategy<(bool, u8)> {
         (any::<bool>(), 0u8..5).boxed()
     }
-    fn step(whole: &BTreeSet<u8>, (put, receipt): &(bool, u8)) -> BTreeSet<u8> {
-        let mut next = whole.clone();
-        if *put { next.insert(*receipt) } else { next.remove(receipt) };
-        next
+    fn step(list: &mut BTreeSet<u8>, (put, receipt): &(bool, u8)) -> Option<ListMessage> {
+        let from = list.clone();
+        let changed = if *put { list.insert(*receipt) } else { list.remove(receipt) };
+        let removed = if TELLS_LEAVES { from.difference(list).copied().collect() } else { Vec::new() };
+        changed.then(|| ListMessage::Change { put: list.difference(&from).copied().collect(), removed, from })
     }
-    fn whole(now: &BTreeSet<u8>) -> ListMessage {
-        ListMessage::Whole(now.clone())
+    fn now(list: &BTreeSet<u8>) -> BTreeSet<u8> {
+        list.clone()
     }
-    fn change(from: &BTreeSet<u8>, to: &BTreeSet<u8>) -> ListMessage {
-        let removed = if TELLS_LEAVES { from.difference(to).copied().collect() } else { Vec::new() };
-        ListMessage::Change { from: from.clone(), put: to.difference(from).copied().collect(), removed }
+    fn whole(list: &BTreeSet<u8>) -> ListMessage {
+        ListMessage::Whole(list.clone())
     }
     fn reader() -> Option<BTreeSet<u8>> {
         None
