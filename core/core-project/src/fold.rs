@@ -60,10 +60,10 @@ impl<'a> Handed<'a> {
         Handed::new(people, core_grant::owners(grant, people), rooted)
     }
 
-    /// The values with the vault's root handed in: the one value the Gate hands at the rooting
-    /// and at every fold after it (the same `Rooting` People, Grant and Machine are handed).
+    /// The values with the vault's root key handed in: the one value the Gate hands at the
+    /// rooting and at every fold after it (the same `Rooting` People, Grant and Machine are
+    /// handed). Whether the vault is rooted stays as handed.
     pub fn rooted_by(mut self, rooting: &Rooting) -> Handed<'a> {
-        self.rooted = rooting.root_key().is_some();
         self.owners.root_key = rooting.root_key();
         self
     }
@@ -120,7 +120,7 @@ pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId,
 }
 
 /// Whether a revision signed by `key` is the vault's root sealing for an Owner: a seal, signed by
-/// the key that signed the vault's first act, naming an Owner as its signer. It closes TRIAL[project-2]
+/// the key that signed the vault's first act, naming an Owner as its signer. It closes the trial point project-2
 /// in start B, where our host's key speaks for no person and the first Owner holds no key.
 pub fn root_seals_for_owner(revision: &SignedRevision, key: &PublicKey, owners: &Owners) -> bool {
     matches!(revision.body.kind, RevisionKind::Seal { .. }) && owners.root_key.as_ref() == Some(key) && owners.contains(&revision.signer)

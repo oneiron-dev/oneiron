@@ -1,5 +1,19 @@
 # core-project: notes of the builder (notion 12, Project)
 
+NUMBERS_PLACEHOLDER
+
+## Core wave, builder b13 (1 Dec 2026)
+
+One line per point: `id | kind | weight | one line`.
+
+- project-2 | CONTRACT-GAP | heavy | Start B: the key that signed the vault's first act seals a project for an Owner (`fold::root_seals_for_owner`), so the root project of a hosted vault can stand. The value the Gate hands is the vault's `core_people::Rooting` (the one People, Grant and Machine get), as `Handed::rooted_by(&rooting)`, at the rooting and at every fold after it (else a later fold drops the seal). A seal only: the root key makes no other revision count. Draft ch 1, Vault: "one fixed first act that needs no Grant: the id, the first Owner, the root project, the first way back in".
+- T6 | CROSS-NOTION | medium | One walk of the project graph (`graph::walk_up`) serves the cycle check, the chain of parents, the ancestors and the descendants; the trial had three. The walk and the compare of places along the chain (`inside_along`, the meet along it) belong to Scope (card T6); they move when Scope takes the graph as values (each project's place and parents). Marked `TRIAL[join-T6]`.
+- last-lead | SILENT | light | The design names "one lead or nobody" (draft ch 1, Project; ch 8, the tables: Project) and a tie of two leads leaves nobody (PJ-1); it names no rule that keeps a last lead or a last board member, so none is added. Two board members who remove each other from the board meet to the seats both keep, which can be none; the Owners still rank Board on every project (ARCH-0067: "the Owners sit on every board through the root"), so someone can always name a lead and a board. The Owners' own ruling (the holder of the root stays) is Grant's and People's.
+- PJ3 | DOCS-DIFFER | light | Property PJ3 (revision hashes as arrays of 32 numbers in JSON) falls away: a revision id is core-base's one stored id of 33 bytes.
+- PJ8 | DOCS-DIFFER | light | Property PJ8 (a flat root-first anchor chain, empty at creation) falls away: a revision names the one revision it follows and a birth follows none; the order is that tree.
+- decode | ORDER | light | Rows are decoded in 7 places, each through `core_rows` `Row::read`; this crate calls no `postcard::from_bytes` or `rmp_serde::from_slice` on a stored form.
+
+
 Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read with the head of `src/lib.rs`.
 
 ## Built

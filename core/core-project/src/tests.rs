@@ -580,7 +580,7 @@ fn the_home_rooms_roster_is_the_projects_seats() {
     assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
 }
 
-/// The door of start B's rooting (TRIAL[project-2], gate-g6-16): the key that signed the vault's
+/// The door of start B's rooting (the trial points project-2 and gate-g6-16): the key that signed the vault's
 /// first act seals the root project for its first Owner, who holds no key yet; the same key does
 /// not seal for someone who is not an Owner, and makes no other revision count.
 #[test]
