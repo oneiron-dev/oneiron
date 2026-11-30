@@ -764,9 +764,10 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
             pass.drained(1);
         }
         CallAnswer::Refused { refusal, .. } => {
-            let batch = core_run::end(&gate.store.snapshot(), &here, at, &holder, core_run::EndHow::Failed { cause: refusal.word.clone() })?;
-            pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch), pass.times)?);
+            let cause = refusal.word.clone();
             pass.refuse(refusal);
+            let batch = core_run::end(&gate.store.snapshot(), &here, at, &holder, core_run::EndHow::Failed { cause })?;
+            pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch), pass.times)?);
         }
         // The entry is held for an ask: its try stays running until the ask settles or its lease runs out.
         CallAnswer::Held { receipt, .. } => pass.receipt(receipt),

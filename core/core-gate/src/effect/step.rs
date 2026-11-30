@@ -654,7 +654,12 @@ pub(super) fn record(
             // TRIAL[join-T12-pack-grant]: Run's record of the owed work names no Grant: the entry is an act of the pack's own and `call` judges the pack's own Grant as it runs, so a Grant taken back refuses the telling there; the tick's recheck of open tries does not end an owed outcome.
             started_under: core_run::StartedUnder { act: row.key.call.0, grant: None },
         };
-        batch = batch.and(core_run::owe_outcome(&view, &here, owed, crate::tick::lease_ms(gate)?)?.1);
+        // The record of an outcome never waits (GA-1), also not for its own mark: where Run
+        // refuses the owed work the outcome is recorded without it, and the report says why.
+        match crate::tick::lease_ms(gate).and_then(|lease_ms| core_run::owe_outcome(&view, &here, owed, lease_ms)) {
+            Ok((_, owing)) => batch = batch.and(owing),
+            Err(refusal) => report.refused.push(refusal),
+        }
     }
     row.outcome = Some(outcome);
     batch = batch.and(put_intent(gate, &row)?);

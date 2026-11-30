@@ -263,7 +263,7 @@ included); tests 707 lines (`tick/tests.rs`, 19 tests). Last `nice -n 10 cargo c
 
 ## The third round: the tick and the effects (Tue 1 Dec 2026)
 
-Three numbers at the end of the run: `cargo check -p core-gate` after a warm one-line edit 0.48 s | `cargo test -p core-gate` 11.48 s | 24,701 lines of Rust in the crate (tests in).
+Three numbers at the end of the run: `cargo check -p core-gate` after a warm one-line edit 0.48 s | `cargo test -p core-gate` 11.48 s | 24,707 lines of Rust in the crate, tests in (the seconds were measured at 24,701).
 
 What changed, by card:
 
