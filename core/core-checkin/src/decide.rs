@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/check_in/resolve.rs @ fc850abbb26
 //! The decision "does this act wait": a pure function from what the Gate found to go, ask (with
 //! which proof, of whom, and what silence does) or refuse (DESIGN.md 3.7; ARCH-0082 `#modes-title`,
 //! `#ladder-title`, `#no-answer-title`, `#catastrophe-floor`).
@@ -29,10 +30,21 @@ pub enum GoBasis {
     /// One of the Owner's two acts that skip the guarded ask, with a receipt and an undo where one
     /// exists (ARCH-0082 `#owner-own-acts`).
     OwnerOwnAct(OwnerOwnAct),
-    /// The Owner on a guarded act other than erase: "own: it acts on its own proof". The Gate takes
-    /// the caller's proof only at owner grade, and the strongest available. An Owner's erase is
-    /// held for his one confirm instead ([`AskTo::OwnProof`]).
-    OwnersOwnProof,
+    /// The Owner switched these guards off (each a risky Setting, [`crate::act::GuardedEffect::switch_key`]):
+    /// his own act on them goes, with a receipt (card T10).
+    GuardOff(Vec<GuardedEffect>),
+    /// A Grant of the Owner's names these guards for the actor: another actor's act on them goes with
+    /// no ask (card T10).
+    GuardGranted(Vec<GuardedEffect>),
+}
+
+/// The guards as risky Settings, read by the Gate in force for this act (card T10): values in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Guards {
+    /// The guards whose switch reads "off" ([`crate::guards_off`]).
+    pub off: BTreeSet<GuardedEffect>,
+    /// The guards a Grant of the Owner's names for this actor.
+    pub granted: BTreeSet<GuardedEffect>,
 }
 
 /// Whom an ask goes to.
@@ -46,10 +58,11 @@ pub enum AskTo {
     Affected,
     /// The other Owners, who may object inside the veto window.
     OtherOwners,
-    /// The actor himself, an Owner, for the one confirm on his own proof over the exact effect
-    /// ("An Owner erases with one confirm on its own proof: H, or K when the Owner is an agent",
-    /// DEC-0006 `#ladder-grants`). Only he settles it; the other Owners are told and, inside a veto
-    /// window, may object.
+    /// The actor himself, an Owner, for the one confirm on his own proof over the exact effect of any
+    /// guarded act he calls (card T10: "An Owner erases with one confirm on its own proof: H, or K
+    /// when the Owner is an agent", DEC-0006 `#ladder-grants`, read for all nine). Only he settles
+    /// it; no ladder, no wait; with two or more Owners the others may object inside the veto window
+    /// of a vault delete or an erase.
     OwnProof(PersonId),
 }
 
@@ -138,9 +151,29 @@ fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) ->
     (by_effect || by_class) && input.live_owners >= 2 && !skipped
 }
 
-/// Does this act wait? In order: the power; a read; a person's own data; the guarded acts and the
-/// Owner's carve-outs; then the mode with rung 0 and rung 1 of the ladder.
+/// The Gate's call until it joins card T10: [`decide_with_guards`] with every guard but erase read
+/// as switched off for the Owner, which is the trial's reading (his erase held for his confirm, his
+/// other guarded acts on his own proof at the call).
+// TRIAL[join-checkin-guards]: the Gate (`core-gate-read` `does_it_wait`) calls this until it reads the guard switches (`guards_off`) and the Owner's Grants that name a guard, binds each act's effects to what the call does (`row_change_reaches`, `setting_change_reaches`), confirms an Owner's own act on his proof, and calls `decide_with_guards`; the walk's Owner acts on guarded effects (`people.enrol_key`, `checkin.write_mode_row`) would be held for that confirm today.
 pub fn decide(input: &DecideIn<'_>) -> Decision {
+    let off = GuardedEffect::ALL.into_iter().filter(|g| *g != GuardedEffect::Erase).collect();
+    decide_with_guards(input, &Guards { off, granted: BTreeSet::new() })
+}
+
+fn window_only(ms: u64, mode: Mode, bypassed_by: Vec<ModeRowId>) -> Decision {
+    Decision::Ask(AskPlan {
+        to: AskTo::OtherOwners,
+        proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
+        silence: Silence::Hold,
+        mode,
+        bypassed_by,
+    })
+}
+
+/// Does this act wait? In order: the power; a read; a person's own data; an agent's widening; the
+/// guarded acts (the Owner's own confirm, his two exempt acts, the switches and Grants of card T10);
+/// then the mode with rung 0 and rung 1 of the ladder.
+pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     // CHOICE[C17]: the power is judged by Grant apart from the ask; Check-in takes the verdict as a value.
     // CK-7: "A missing power is a missing verb": an ask never supplies it; asking for a Grant is
     // another act.
@@ -184,6 +217,10 @@ pub fn decide(input: &DecideIn<'_>) -> Decision {
         });
     }
 
+    // CHOICE[T10]: one rule for the nine. The Owner's own act is held for one confirm on his own
+    // proof under the plain warning; his two exempt acts go; each guard is a risky Setting he may
+    // switch off, and a Grant of his that names a guard covers another actor. The veto window with
+    // two or more Owners is a Setting of its own: neither a switch nor a Grant skips it.
     if actor.is_owner && !guarded.is_empty() {
         // TRIAL[checkin-29]: "The ask stays for everyone else and for agents" may mean an AI Owner's own two acts ask; built: any Owner's skip, since "The table and the ladder do not change" for an AI Owner.
         if let Some(own) = act.owner_own {
@@ -195,12 +232,7 @@ pub fn decide(input: &DecideIn<'_>) -> Decision {
                 return Decision::Go(GoBasis::OwnerOwnAct(own));
             }
         }
-        // An Owner's own erase is held for his one confirm on his own proof over the exact effect,
-        // with the veto window when there are two or more Owners ("own, plus veto window"). No row
-        // of his loosens it: "No standing grant, bypass grant or approve once covers it" (DEC-0006).
-        // TRIAL[checkin-19]: the Owner settles the hold of his own erase, which CK-2 forbids for an answer; built as an ask of its own kind (`AskTo::OwnProof`) that only the actor settles, by his confirm, while CK-2 holds for every other ask.
-        // TRIAL[checkin-20]: the page's "On C rows, K is the 'one confirm by hand'" covers every C row; changed here for erase only, the other C rows still go on the Owner's own proof.
-        if guarded.contains(&GuardedEffect::Erase) {
+        if !guarded.is_subset(&guards.off) {
             return Decision::Ask(AskPlan {
                 to: AskTo::OwnProof(actor.person),
                 proof: ProofWanted { answer: Some(own_proofs(actor.kind)), quorum: None, window_ms: window },
@@ -209,17 +241,16 @@ pub fn decide(input: &DecideIn<'_>) -> Decision {
                 bypassed_by: Vec::new(),
             });
         }
-        // "own, plus veto window": with two or more Owners the others may object inside it.
         if let Some(ms) = window {
-            return Decision::Ask(AskPlan {
-                to: AskTo::OtherOwners,
-                proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            });
+            return window_only(ms, Mode::AlwaysAsk, Vec::new());
         }
-        return Decision::Go(GoBasis::OwnersOwnProof);
+        return Decision::Go(GoBasis::GuardOff(guarded.into_iter().collect()));
+    }
+    if !guarded.is_empty() && guarded.is_subset(&guards.granted) {
+        if let Some(ms) = window {
+            return window_only(ms, Mode::AlwaysAsk, Vec::new());
+        }
+        return Decision::Go(GoBasis::GuardGranted(guarded.into_iter().collect()));
     }
 
     let mut mode = input.mode.mode;
@@ -243,13 +274,7 @@ pub fn decide(input: &DecideIn<'_>) -> Decision {
     // TRIAL[checkin-11]: the page does not say whether a loosened erase or vault delete still asks the ladder inside the window; built: NeverAsk waits out the window only, any other mode asks and waits.
     if let Some(ms) = window {
         if mode == Mode::NeverAsk {
-            return Decision::Ask(AskPlan {
-                to: AskTo::OtherOwners,
-                proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
-                silence: Silence::Hold,
-                mode,
-                bypassed_by: input.mode.bypassed_by.clone(),
-            });
+            return window_only(ms, mode, input.mode.bypassed_by.clone());
         }
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }

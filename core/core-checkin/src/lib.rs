@@ -39,21 +39,23 @@ pub use act::{
     classes, effects, setting_change_reaches, undeclared_guarded,
 };
 pub use ask::{
-    ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskRow, AskState, Asker, GateWithdrawReason, Here,
+    ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskReceipt, AskRow, AskState, Asker, GateWithdrawReason, Here,
     JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Reply, SettledBy, SettledGo,
     Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
-    ask_of_due, ask_key, bind, end_objection, give_more_time, jobs, notice, object, on_due, open, open_asks, owed_markers,
+    ask_of_due, ask_key, bind, end_objection, erase_person, erased, give_more_time, receipt_of, jobs, notice, object, on_due, open,
+    open_asks, owed_markers,
     pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
 };
-pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, ProofWanted, Silence, decide, own_proofs};
+pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, decide, decide_with_guards, own_proofs};
 pub use ladder::{
     Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder, ladder_with_waits, may_answer,
+    payer_to_ask,
 };
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
     RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_row_id, mode_row_key,
-    read_mode_rows, shipped_role_defaults, standing_row, write_row,
+    read_mode_rows, row_change_reaches, shipped_role_defaults, standing_row, write_row,
 };
 
 use core_base::register::{Invariant, Name};
@@ -186,7 +188,17 @@ pub mod keys {
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
 }
 
-pub const DAY_MS: i64 = 86_400_000;
+/// The day's length, the Schedule's (`core_decls::schedule::DAY_MS`), as the signed milliseconds of a key's value.
+pub const DAY_MS: i64 = core_decls::schedule::DAY_MS as i64;
+
+/// The guards the Owner switched off, from the values in force of their switches (card T10): a guard
+/// is off when its key reads `false`; an absent or unreadable value reads as the default, on.
+pub fn guards_off(in_force: &dyn Fn(&Name) -> Option<Value>) -> std::collections::BTreeSet<GuardedEffect> {
+    GuardedEffect::ALL
+        .into_iter()
+        .filter(|g| g.switch_key().is_some_and(|key| in_force(&key).and_then(|v| v.as_bool()) == Some(false)))
+        .collect()
+}
 
 /// The quorum a value of `checkin.quorum_holders` asks for, for [`ProofWanted::quorum`]: `None`
 /// below two (one answer is no quorum), else the number of distinct live holders.
@@ -200,18 +212,23 @@ pub fn quorum_of(value: &Value) -> Option<u32> {
 /// silence, and is never sure.
 pub fn setting_keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Project];
-    vec![
+    let mut keys = vec![
         KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
-        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(7 * DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10).
+        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(7 * DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
         KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at),
         KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
         // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
         KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
-    ]
+    ];
+    // Card T10: each guard is a risky Setting, on by default.
+    let switches = GuardedEffect::ALL.into_iter().filter_map(GuardedEffect::switch_key);
+    keys.extend(switches.map(|key| KeyDecl::new(key, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&at).risky()));
+    keys
 }
 
 /// The purposes Check-in declares, for the build's check that none is declared twice.
 pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
-    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT)]
+    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT), ("checkin", ask::PURPOSE_ERASED)]
 }

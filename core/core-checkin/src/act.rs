@@ -10,48 +10,15 @@ use core_base::fingerprint::Id;
 use core_grant::Reach;
 use core_people::{PersonId, PersonKind};
 use core_base::register::Name;
+use core_decls::setting::SetBy;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The core's act classes, one per row of ARCH-0082 `#act-table`. A pack declares its own classes
-/// under its own prefix in the same form ([`ActClassDecl`]).
-pub mod classes {
-    use core_base::register::Name;
-    pub const REVERSIBLE_WORK: Name = Name::new("checkin.class.reversible_work");
-    pub const SPEND_ABOVE_CAP: Name = Name::new("checkin.class.spend_above_cap");
-    /// An outbound send under a delegated identity (a send from one's own identity is go).
-    pub const OUTBOUND_SEND: Name = Name::new("checkin.class.outbound_send");
-    pub const MEMBER_ADD: Name = Name::new("checkin.class.member_add");
-    pub const MEMBER_REMOVE: Name = Name::new("checkin.class.member_remove");
-    pub const LEGAL_SEND: Name = Name::new("checkin.class.legal_send");
-    pub const SIGN_AS_VAULT: Name = Name::new("checkin.class.sign_as_vault");
-    pub const BILLING: Name = Name::new("checkin.class.billing");
-    pub const DELETE_ITEMS: Name = Name::new("checkin.class.delete_items");
-    pub const VAULT_DELETE: Name = Name::new("checkin.class.vault_delete");
-    pub const ERASE: Name = Name::new("checkin.class.erase");
-    pub const OWNERSHIP_TRANSFER: Name = Name::new("checkin.class.ownership_transfer");
-    pub const WIDEN_OTHERS_GRANT: Name = Name::new("checkin.class.widen_others_grant");
-
-    pub const ALL: &[Name] = &[
-        REVERSIBLE_WORK, SPEND_ABOVE_CAP, OUTBOUND_SEND, MEMBER_ADD, MEMBER_REMOVE, LEGAL_SEND, SIGN_AS_VAULT,
-        BILLING, DELETE_ITEMS, VAULT_DELETE, ERASE, OWNERSHIP_TRANSFER, WIDEN_OTHERS_GRANT,
-    ];
-}
-
-/// The declared names of the nine guarded effects (the floor's C rows).
-pub mod effects {
-    use core_base::register::Name;
-    pub const SIGN_AS_VAULT: Name = Name::new("checkin.effect.sign_as_vault");
-    pub const VAULT_DELETE: Name = Name::new("checkin.effect.vault_delete");
-    pub const ERASE: Name = Name::new("checkin.effect.erase");
-    pub const OWNERSHIP_TRANSFER: Name = Name::new("checkin.effect.ownership_transfer");
-    pub const KEYS_OR_RECOVERY_CHANGE: Name = Name::new("checkin.effect.keys_or_recovery_change");
-    pub const SECURITY_CONTROL_OFF: Name = Name::new("checkin.effect.security_control_off");
-    pub const SECRETS_OUT_IN_BULK: Name = Name::new("checkin.effect.secrets_out_in_bulk");
-    pub const PROTECTED_REF_MOVE_OR_DELETE: Name = Name::new("checkin.effect.protected_ref_move_or_delete");
-    pub const WORLD_WIDENING: Name = Name::new("checkin.effect.world_widening");
-}
+// PORTED FROM crates/oneiron-records/src/check_in/act_class.rs @ fc850abbb26
+/// The core's act classes and the names of the nine guarded effects. The names are constants of the seam crate
+/// (`core_decls::checkin`, card T15), so that no crate spells them as strings; this table gives each its row.
+pub use core_decls::checkin::{classes, effects};
 
 /// The version of the floor's list: "The floor ships as policy data, a default policy row with a
 /// versioned list, not an engine constant" (ARCH-0082 `#catastrophe-floor`). A new member is a new
@@ -114,6 +81,23 @@ impl GuardedEffect {
         matches!(self, GuardedEffect::SignAsVault | GuardedEffect::ProtectedRefMoveOrDelete)
     }
 
+    /// The risky Setting that switches this guard (card T10): `true`, the default, asks; the Owner
+    /// may switch it off, and only he (or a Grant of his that names the key) moves it. An agent's
+    /// widening of a world has none: it asks the people it affects, for whom no Owner's switch speaks.
+    pub fn switch_key(self) -> Option<Name> {
+        Some(match self {
+            GuardedEffect::SignAsVault => Name::new("checkin.guard.sign_as_vault"),
+            GuardedEffect::VaultDelete => Name::new("checkin.guard.vault_delete"),
+            GuardedEffect::Erase => Name::new("checkin.guard.erase"),
+            GuardedEffect::OwnershipTransfer => Name::new("checkin.guard.ownership_transfer"),
+            GuardedEffect::KeysOrRecoveryChange => Name::new("checkin.guard.keys_or_recovery_change"),
+            GuardedEffect::SecurityControlOff => Name::new("checkin.guard.security_control_off"),
+            GuardedEffect::SecretsOutInBulk => Name::new("checkin.guard.secrets_out_in_bulk"),
+            GuardedEffect::ProtectedRefMoveOrDelete => Name::new("checkin.guard.protected_ref_move_or_delete"),
+            GuardedEffect::WorldWideningByAgent => return None,
+        })
+    }
+
     /// The effects an Owner's explicit row can never loosen.
     pub fn never_loosened(self) -> bool {
         matches!(self, GuardedEffect::WorldWideningByAgent)
@@ -129,17 +113,13 @@ pub fn undeclared_guarded(declared: &BTreeSet<Name>, reached: &BTreeSet<Name>) -
     reached.iter().filter(|n| !declared.contains(*n)).filter_map(GuardedEffect::of_name).collect()
 }
 
-/// The guarded effects one change of a Setting reaches, for the Gate to add to the act's
-/// `reaches` before [`crate::decide`] (verbs-a-15). "Security-control disable" is a C row
-/// (ARCH-0082 `#catastrophe-floor`); a change reaches it when its key is a security control and
-/// the change loosens it, "cannot tell" included ("Anything else is loose", ARCH-0086 1.5). A
-/// tightening reaches nothing, so it lands as before.
-///
-/// Which keys are security controls Check-in cannot know: the key's declaration can, and Setting's
-/// `KeyDecl` has no field for it. The list is handed in, from the declarations of the keys.
-// TRIAL[checkin-28]: no declaration says which Setting keys are security controls (a field of Setting's `KeyDecl` that does not exist); the Gate hands the list in, and until a declaration carries it the list is empty and the floor is not met through `setting.set`.
-pub fn setting_change_reaches(key: &Name, direction: core_setting::Direction, security_controls: &BTreeSet<Name>) -> BTreeSet<Name> {
-    if direction.is_loose() && security_controls.contains(key) {
+/// The guarded effects one change of a Setting reaches: Setting's side of the Gate's `reaches(input,
+/// state)` (card T15), values in. "Switching a security control off" is the loosening of a risky
+/// Setting, "cannot tell" included ("Anything else is loose", ARCH-0086 1.5); the mark is the one in
+/// force for the key (`core_setting` reads it, the Owner moves it). A tightening, or any change of a
+/// normal key, reaches nothing, so it lands as before.
+pub fn setting_change_reaches(mark: SetBy, direction: core_setting::Direction) -> BTreeSet<Name> {
+    if direction.is_loose() && mark == SetBy::Risky {
         [effects::SECURITY_CONTROL_OFF].into_iter().collect()
     } else {
         BTreeSet::new()

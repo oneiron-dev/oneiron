@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-records/src/check_in/mode.rs @ fc850abbb26 (the brief's COPY: the meet is core_scope's, see NOTES.md mode-copy)
 //! The three modes and the rows that say which holds (ARCH-0082 `#modes-title`,
 //! `#composing-title`, `#changing-title`, `#role-defaults-title`, `#bypass-grant-row`).
 //!
@@ -6,7 +7,7 @@
 //! cannot carry is the rest of the page's rule, said in `NOTES.md` under the first trial point.
 // TRIAL[checkin-1]: the page keeps the check_in rows as one Setting; built as Check-in's own rows, because Setting's read cannot hold a mode per role, a row at a thread, an Owner's loosening below the vault, or who wrote the row.
 
-use crate::act::{Act, Actor, GuardedEffect, classes};
+use crate::act::{Act, Actor, GuardedEffect, classes, effects};
 use crate::words;
 use core_decls::grant::roles;
 use core_grant::Reach;
@@ -18,7 +19,7 @@ use core_scope::ParentChain;
 use core_decls::setting::Value;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The three modes (ARCH-0082 `#modes-title`). Declared from the least strict to the strictest:
 /// "AlwaysAsk beats AskWhenUnsure beats NeverAsk".
@@ -364,6 +365,23 @@ pub struct Changer {
 pub enum RowChange {
     Put(ModeRow),
     Clear(ModeRowId),
+}
+
+/// The guarded effects one change of a mode row reaches: Check-in's side of the Gate's `reaches(input,
+/// state)` (card T15), bound to what the change does and not to the verb that carries it. An Owner's
+/// row that loosens a guarded effect switches a security control off for its project or thread; a
+/// row that narrows, any clear (it only tightens or returns to the default) and a row about a class
+/// reach nothing.
+pub fn row_change_reaches(change: &RowChange) -> BTreeSet<Name> {
+    match change {
+        RowChange::Put(row) => match (&row.about, row.author, row.mode) {
+            (Subject::Effect(e), Author::OwnerLoosening(_), mode) if mode != Mode::AlwaysAsk && GuardedEffect::of_name(e).is_some() => {
+                [effects::SECURITY_CONTROL_OFF].into_iter().collect()
+            }
+            _ => BTreeSet::new(),
+        },
+        RowChange::Clear(_) => BTreeSet::new(),
+    }
 }
 
 /// The judgement of a change of a row.

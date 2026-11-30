@@ -61,8 +61,10 @@ pub fn jobs() -> Vec<JobDecl> {
     [JOB_RUNG_WAIT, JOB_CUTOFF, JOB_WINDOW].into_iter().map(job_decl).collect()
 }
 
+/// Card T5: an ask's wait is about the ask, so each of the three jobs fires at the ask's place; the
+/// declaration says so, and the armed rows agree with it.
 fn job_decl(name: Name) -> JobDecl {
-    JobDecl::new(name, When::Deadline).may_be_taken_again()
+    JobDecl::new(name, When::Deadline).may_be_taken_again().at_its_subject()
 }
 
 /// The states of an ask (step 3, 1.15), with the three a go passes through at the Gate.
@@ -331,8 +333,7 @@ pub fn ask_of_due(view: &dyn View, key: &DueKey) -> Option<AskId> {
 }
 
 fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) -> Result<Batch, Refusal> {
-    // Card T5: an ask's wait is about the ask, so its firing is judged at the ask's place.
-    let job = job_decl(key.job.clone()).at_its_subject();
+    let job = job_decl(key.job.clone());
     let arming = Arming { now: here.now, place, this_copy: here.copy, armed_by: None };
     core_schedule::arm(view, &job, key.subject, Some(Trigger::At(at)), &core_schedule::InForce::new(), &arming)
 }
@@ -364,6 +365,105 @@ fn put_ask(ask: &AskRow, prior: Option<&Row>) -> Batch {
 
 fn marker_key(id: AskId) -> Vec<u8> {
     id.0.to_stored().to_vec()
+}
+
+/// What the Gate writes in a receipt about an ask (CK19, CK24): the rungs as fixed at opening and
+/// those skipped, how far it climbed, the outcome and the proof as they were observed, and the rung
+/// of whoever settled it; roles and kinds, never a person's id. An ask closed with no answer has no
+/// reply and no proof: nothing is invented for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskReceipt {
+    pub ask: AskId,
+    pub kind: crate::silence::AskKind,
+    pub class: Name,
+    pub rungs: Vec<RungKind>,
+    pub skipped: Vec<RungKind>,
+    /// The rung the ask had reached.
+    pub reached: u32,
+    pub state: AskState,
+    pub reply: Option<Reply>,
+    pub proof: Option<ProofKind>,
+    pub how: Option<SettledBy>,
+    /// The rungs of those who settled it, one per answerer, in the settlement's order.
+    pub answered_on: Vec<RungKind>,
+    pub closed: Option<Name>,
+    pub floor_version: u32,
+    pub opened_at: Moment,
+    pub settled_at: Option<Moment>,
+}
+
+/// The receipt's facts of one ask, read from its row.
+pub fn receipt_of(ask: &AskRow) -> AskReceipt {
+    let rung_of = |p: &PersonId| ask.rungs.iter().find(|r| r.people.contains(p)).map(|r| r.kind);
+    let s = ask.settlement.as_ref();
+    AskReceipt {
+        ask: ask.id,
+        kind: crate::silence::kind_of(ask),
+        class: ask.act.class.clone(),
+        rungs: ask.rungs.iter().map(|r| r.kind).collect(),
+        skipped: ask.skipped.clone(),
+        reached: ask.rung,
+        state: ask.state,
+        reply: s.map(|s| s.reply),
+        proof: s.and_then(|s| s.proof),
+        how: s.map(|s| s.how),
+        answered_on: s.map(|s| s.by.iter().filter_map(rung_of).collect()).unwrap_or_default(),
+        closed: ask.closed.clone(),
+        floor_version: crate::act::FLOOR_VERSION,
+        opened_at: ask.opened_at,
+        settled_at: s.map(|s| s.at),
+    }
+}
+
+pub(crate) const PURPOSE_ERASED: Purpose = Purpose::new("checkin.erased");
+
+/// The one id that stands in an ask where an erased person stood: the same for every erased person,
+/// so that nothing links two erases.
+pub fn erased() -> PersonId {
+    PersonId(Id::of(PURPOSE_ERASED, &[]))
+}
+
+/// CK23: what an erase of a person changes in the asks of this machine, for the erase's batch. Every
+/// place the person's id stood (the asker, who never answers, the rungs, the votes, the objections,
+/// the settlement's answerers, the person whose data it is, the actor of an own-proof ask) takes
+/// [`erased`]; the decisions, the times, the rungs' kinds and waits and the states stay as they were.
+pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
+    let gone = erased();
+    let swap = |p: &mut PersonId| {
+        if *p == person {
+            *p = gone;
+        }
+    };
+    let mut batch = Batch::new();
+    for (_, stored) in view.scan(&TABLE_ASK, &[]) {
+        let Some(mut ask) = stored.read::<AskRow>() else { continue };
+        let before = ask.clone();
+        swap(&mut ask.asker);
+        if ask.never_answers.remove(&person.0) {
+            ask.never_answers.insert(gone.0);
+        }
+        ask.rungs.iter_mut().flat_map(|r| r.people.iter_mut()).for_each(swap);
+        if ask.objections.remove(&person) {
+            ask.objections.insert(gone);
+        }
+        if let Some(reply) = ask.votes.remove(&person) {
+            ask.votes.insert(gone, reply);
+        }
+        if let Some(s) = ask.settlement.as_mut() {
+            s.by.iter_mut().for_each(swap);
+        }
+        if let Some(own) = ask.act.own_data.as_mut() {
+            swap(&mut own.about);
+        }
+        match &mut ask.to {
+            AskTo::OwnData(p) | AskTo::OwnProof(p) => swap(p),
+            AskTo::Ladder | AskTo::Affected | AskTo::OtherOwners => {}
+        }
+        if ask != before {
+            batch = batch.and(put_ask(&ask, Some(&stored)));
+        }
+    }
+    batch
 }
 
 /// Reads an ask and the stored row it came from (its version is what a move expects).
@@ -437,6 +537,15 @@ pub fn open(view: &dyn View, plan: &AskPlan, act: &Act, asker: &Asker, ladder: L
         opened_at: now,
     };
     let mut batch = Batch::new();
+
+    // CK17: the caller's cutoff is checked at admission. An ask whose cutoff has already come is let
+    // go at once: nobody is asked, nothing is armed, and an open ask of the same slot stays as it is.
+    if ask.cutoff.is_some_and(|cutoff| cutoff <= now) {
+        ask.state = ASK_LIFE.go(ask.state, AskMove::LetGo, AskState::LetGo)?;
+        ask.closed = Some(words::LET_GO);
+        ask.rung_ends = None;
+        return Ok((ask.clone(), batch.owe(WORK_SETTLED, marker_key(id)).and(put_ask(&ask, None))));
+    }
 
     if let Some(slot) = asker.slot {
         for (_, stored) in view.scan(&TABLE_ASK, &[]) {

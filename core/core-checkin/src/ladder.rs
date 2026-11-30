@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/check_in/chain.rs @ fc850abbb26
 //! The ladder: who is asked, in what order (ARCH-0082 `#ladder-title`), from values the Gate hands
 //! in: a spawned agent's proved parent (Run), the project's seats (Project), who pays (Line), the
 //! holders of the power (Grant), the Owners (Grant with People).
@@ -13,7 +14,6 @@ use crate::decide::AskTo;
 use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force};
 use core_base::fingerprint::Id;
 use core_grant::{GrantPart, GrantState, Reach, RoleTable, is_owner, judge_with};
-use core_line::HoldSummary;
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_project::Seats;
 use core_base::register::Name;
@@ -66,6 +66,14 @@ pub struct Candidate {
     pub holds_power: bool,
 }
 
+/// The payer Line says must be asked, if any (`line.payer_must_be_asked`): the payer's rung of the ladder.
+pub fn payer_to_ask(verdict: &core_line::PayerVerdict) -> Option<PersonId> {
+    match verdict {
+        core_line::PayerVerdict::AskPayer { payer } => Some(PersonId(*payer)),
+        core_line::PayerVerdict::OwnLine { .. } | core_line::PayerVerdict::Granted { .. } => None,
+    }
+}
+
 /// The values the ladder is made from.
 pub struct LadderValues<'a> {
     /// A spawned agent's proved parent, as its run keeps it.
@@ -73,8 +81,10 @@ pub struct LadderValues<'a> {
     /// The person behind a companion, or the binder of an org's companion.
     pub companion_of: Option<PersonId>,
     pub seats: Option<&'a Seats>,
-    /// The hold of an act that may spend money: its payer is asked.
-    pub pays: Option<&'a HoldSummary>,
+    /// For an act that spends from another payer's line: the payer Line names to ask
+    /// (`core_line::PayerVerdict::AskPayer`, from the proved caller and the payers' permission), before
+    /// any hold exists. The answer is for the exact pending hold, which the act's effect binds (CK-4).
+    pub pays: Option<PersonId>,
     /// The holders of the act's power ([`holders_of_power`]).
     pub holders: Vec<PersonId>,
     /// The Owners in id order (`core_grant::owners`).
@@ -180,7 +190,7 @@ pub fn ladder_with_waits(
     let grantor: Vec<PersonId> =
         values.spawn_parent.map(|s| PersonId(s.parent)).into_iter().chain(values.companion_of).collect();
     // TRIAL[checkin-5]: a hold's payer is a plain Id (a person, an org, another vault?); read here as a person of this vault.
-    let payer: Vec<PersonId> = values.pays.map(|h| PersonId(h.payer)).into_iter().collect();
+    let payer: Vec<PersonId> = values.pays.into_iter().collect();
     let lead: Vec<PersonId> = values.seats.and_then(|s| s.lead).into_iter().collect();
     let board: Vec<PersonId> = values.seats.map(|s| s.board.clone()).unwrap_or_default();
     let plan: [(RungKind, Vec<PersonId>); 6] = [
