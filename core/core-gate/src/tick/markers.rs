@@ -630,9 +630,8 @@ fn open_intents(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// `gate.outcome_owed` (card T12): each recorded outcome is told to the pack that sent, once, as an
 /// act of the pack's own at the entry its verb declared, under the pack's own Grant, at the act's
 /// place. The act's id is made from the intent's key, so a tick after a crash or a reopen finds the
-/// act it already applied and tells nothing twice; then the mark is cleared. A pack that is off, a
-/// body that is not here, a refused batch: the outcome stands and the mark waits.
-// TRIAL[join-T12-clear]: the card clears the mark in the entry's own commit; built: the commit after it (the act's id makes the second telling a repeat, so it is still told once).
+/// act it already applied and tells nothing twice. The mark is cleared in the entry's own commit. A
+/// pack that is off, a body that is not here, an entry that refuses: the outcome stands and the mark waits.
 fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
     let work = crate::kinds::WORK_OUTCOME_OWED;
     for marker in gate.store.markers(&work) {

@@ -19,13 +19,19 @@ fn end_tag(end: ReceiptEnd) -> u8 {
     }
 }
 
-/// The id of a receipt, minted over the machine that writes it and the number of its commit there
-/// (card T21), with the call and how it ended. Receipts travel: two machines that make the same core
-/// commit at the same commit number (the answer to one due row, the test run of one pack) write two
-/// receipts, and neither meets the other's as a row that is "no longer as expected".
-// TRIAL[gate-g5-3]: the brief makes the id from the call and the end; a retried refusal and a second intent of one call end alike, so the commit's number is added to keep every receipt.
-pub(super) fn receipt_id(machine: &core_base::fingerprint::Id, call: &CallId, end: ReceiptEnd, seq: u64) -> ReceiptId {
-    ReceiptId::of(&[&machine.to_stored(), &call.0.to_stored(), &[end_tag(end)], &seq.to_le_bytes()])
+/// The id of a receipt (card T21, its last pass): minted from the machine that writes it, the call, how
+/// it ended, and which receipt of that call with that end it is on this machine. Nothing a reader may
+/// not see is in it: not the Store's commit number, so two vaults that differ by a hidden write give
+/// the same ids. Receipts travel: two machines that make the same core commit write two receipts, and
+/// neither meets the other's as a row that is "no longer as expected".
+// TRIAL[gate-g5-3]: a retried refusal and a second intent of one call end alike; they are told apart by their number among the receipts of that call and end that `before` holds, where the trial used the commit's number.
+pub(super) fn receipt_id(before: &dyn View, machine: &core_base::fingerprint::Id, call: &CallId, end: ReceiptEnd) -> ReceiptId {
+    let nth = |n: u32| ReceiptId::of(&[&machine.to_stored(), &call.0.to_stored(), &[end_tag(end)], &n.to_le_bytes()]);
+    let mut n = 0;
+    while before.get(&receipt_key(&nth(n))).is_some() {
+        n += 1;
+    }
+    nth(n)
 }
 
 pub fn receipt_key(id: &ReceiptId) -> RowKey {
@@ -73,4 +79,45 @@ pub(super) fn changed_keys(before: &dyn View, ops: &[Op]) -> Vec<RowKey> {
         }
     }
     changed.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::Name;
+    use core_rows::scope::{Moment, Place};
+
+    /// A view that holds the receipts named and nothing else, at any commit number.
+    struct Holding(Vec<ReceiptId>, u64);
+
+    impl View for Holding {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            let id = Id::of(Purpose::new("test.gate.receipt"), &[b"x"]);
+            let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
+            self.0.iter().any(|r| &receipt_key(r) == key).then(|| Row { kind: KIND_RECEIPT, place: Place::whole_world(id), stamp, body: Vec::new() })
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            self.1
+        }
+    }
+
+    /// Card T21: a receipt's id names nothing a reader may not see. The same call ending the same way on
+    /// the same machine has the same id whatever the Store's commit number is; a second receipt of that
+    /// call and end is told apart from the first; another machine's receipt of the same call is another id.
+    #[test]
+    fn t21_a_receipts_id_does_not_count_the_stores_commits() {
+        let machine = Id::of(Purpose::new("test.gate.receipt"), &[b"a machine"]);
+        let other = Id::of(Purpose::new("test.gate.receipt"), &[b"another machine"]);
+        let call = CallId::of(&[b"a call"]);
+        let first = receipt_id(&Holding(Vec::new(), 3), &machine, &call, ReceiptEnd::Refused);
+        assert_eq!(first, receipt_id(&Holding(Vec::new(), 900), &machine, &call, ReceiptEnd::Refused), "a hidden commit changes no id");
+        let second = receipt_id(&Holding(vec![first], 3), &machine, &call, ReceiptEnd::Refused);
+        assert_ne!(first, second, "a retried refusal leaves a receipt of its own");
+        assert_ne!(first, receipt_id(&Holding(Vec::new(), 3), &other, &call, ReceiptEnd::Refused), "two machines' receipts of one core commit do not meet");
+        assert_ne!(first, receipt_id(&Holding(Vec::new(), 3), &machine, &call, ReceiptEnd::Applied));
+    }
 }
