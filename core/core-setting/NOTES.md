@@ -1,17 +1,27 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.43 s. Tests (`cargo test -p core-setting`): 2.31 s. Lines of Rust: 3,700 (code 2,530 outside `tests.rs`, tests 1,170). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 4.44 s.
+Check after a warm one-line edit: 0.50 s. Tests (`cargo test -p core-setting`): 1.54 s. Lines of Rust: 3,866 (code 2,596 outside `tests.rs`, tests 1,270). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 4.47 s.
+
+## The core wave, run 3 (brief 10; fixed form `id | kind | weight | one line`)
+
+B10s3-1 | FAULT | heavy | A conflict in a slot whose heads share no earlier value read as the empty slot, so the projection wrote no row and the read fell to the default (a cap switched on twice read as no cap). `agreed` now gives the key's strictest at the vault's slot: the row stays, its standing reads `Conflict`. Below the vault such a conflict still gives the empty slot, so the read walks on to the value above, which both heads replaced (Machine's test `machine_14_*` holds that).
+B10s3-2 | CONTRACT-GAP | medium | A risky key with no order stands relaxed only by its mark: `relaxation` reads no value of such a key as looser. A change of its value is `Direction::Changed` in the list of changes (`value_change`); the Gate judges `Changed` as it judges `CannotCompare` (`is_loose`).
+B10s3-3 | CONTRACT-GAP | medium | Card T30: a rule across keys is core-decls' form (`AcrossKeys`, `RuleAcrossKeys`; the keys it reads are data); its repair is a rule here (`AcrossKeysRules`). `values_under_rules` judges the rules again against the repaired values until none moves a value (A <= B <= C with 8, 10, 5 reads 5, 5, 5); past a bound every key of a broken rule reads its strictest.
+B10s3-4 | CROSS-NOTION | heavy | Card T2 (a Setting is never an end): a write is judged against each key's mark among the act's own ancestors (`SettingPart::mark_among`), never against a move of the mark made at the same moment elsewhere, so the order of the fold changes nothing. The Gate hands the ancestry as `SettingHanded.ancestor`. A move of a mark saw the held moves of its key among its ancestors; `MarkMove` no longer carries a `seen` list of its own (no act of that kind was ever wired).
+B10s3-5 | CONTRACT-GAP | light | Who accepts a pack's default is judged from the mark as a value (`may_accept_default`); the acceptance's batch expects the mark's row it was judged on.
+B10s3-6 | CONTRACT-GAP | light | `purposes()` lists the purposes of the ids Setting fingerprints (`setting.change`, `setting.vault_place`), for the Gate's list.
+B10s3-7 | TYPE-GAP | medium | Card T30, "absent" (no cap): not built. It needs a value or a declared end that `Value` and `KeyDecl` (core-decls) do not have; the old code declared which end an absent part stands at (`AbsentEnd::{Loosest, Strictest}` in `crates/oneiron-setting-contract/src/order.rs`).
 
 ## The core wave, run 2 (brief 10; fixed form `id | kind | weight | one line`)
 
 B10s2-1 | CONTRACT-GAP | medium | Card T28, the family of keys: `PlaceKind::Item` (core-decls), `SettingPlace::Item(Id)` and `ReadAt.item`; an item's row sits at `Location::Vault` and meets the vault's row as a machine's does; on the walk an item is narrowest (TRIAL[setting-3], re-argued).
-B10s2-2 | CONTRACT-GAP | heavy | The Owner's move of a mark in a rooted vault is a signed act, `setting.move_mark` with `MarkMove { key, to, seen }`; Setting's one fold rule `SettingFold` implements `core_rows::act::FoldRule` over `ActParts` for every kind of `ACT_KINDS`; two Owners' moves that did not see each other read risky. The mark's row is a view of the fold (stays on one machine). TRIAL[setting-10] retired.
+B10s2-2 | CONTRACT-GAP | heavy | The Owner's move of a mark in a rooted vault is a signed act, `setting.move_mark` with `MarkMove { key, to }` (run 3: the moves it saw are its ancestry, B10s3-4); Setting's one fold rule `SettingFold` implements `core_rows::act::FoldRule` over `ActParts` for every kind of `ACT_KINDS`; two Owners' moves that did not see each other read risky. The mark's row is a view of the fold (stays on one machine). TRIAL[setting-10] retired.
 B10s2-3 | CONTRACT-GAP | medium | `relaxed_risky` (the read, in `read.rs`) is a read over `relaxation(decl, mark, value)`, a classification from values alone.
 B10s2-4 | CROSS-NOTION | medium | `may_change` names the first Grant by id among those that name the key, whatever order they are handed in (old FIX 8268).
 B10s2-5 | CONTRACT-GAP | medium | The list of changes (draft.md chapter 2, item 4): `ChangeRow { key, of: ChangeOf, under }` in `setting.change`; who and when are the commit's stamp; `record_change` adds it to the change's own batch, keyed by what it changes, from which row and to what. `move_mark` writes its own; the Gate adds it to a `set` or `clear`.
 B10s2-6 | CONTRACT-GAP | medium | A pack's proposed default (`setting.proposed`) waits until the Owner, or a pack-trust Grant with `setting.default.normal` or `setting.default.risky` for the key's mark in force, accepts it; accepting writes the accepted default alone, never the vault's own row; a default that moved since the proposal refuses it. The old pack door, layer read and loosen-every-default door are not brought (DROP).
 B10s2-7 | CONTRACT-GAP | light | A value fitted from runs (`setting.fit`, a cache that stays on one machine) is kept per slot, keyed as the slot's value row, so a project's fit is its own; a fit with no runs is no fit; it never widens the value in force.
-B10s2-8 | TYPE-GAP | medium | Card T30: "class" is the mark; "a key's power" is the mark read key by key in Setting's fold (`SettingFold`: a risky key counts in full for the Owner or under his Grant that names it, a proposal for anyone else); "a rule across keys" is built against a local form (`AcrossKeys`, `TRIAL[seam-B10s2-a]`): a broken combination reads as its repair, the strictest; "absent" (no cap) has no form, since `Value` is a seam (asked of the lead).
+B10s2-8 | TYPE-GAP | medium | Card T30: "class" is the mark; "a key's power" is the mark read key by key in Setting's fold (`SettingFold`: a risky key counts in full for the Owner or under his Grant that names it, a proposal for anyone else); "a rule across keys" is built against a local form (`AcrossKeys`, a local stand-in (in core-decls since run 3, B10s3-3)): a broken combination reads as its repair, the strictest; "absent" (no cap) has no form, since `Value` is a seam (asked of the lead).
 B10s2-9 | CONTRACT-GAP | light | SG14: `crossing(decl, bound, observed)`: a key whose default refuses no work, or names no carrier, is advisory: its crossing is reported and refuses nothing.
 B10s2-10 | SILENT | light | Meter places (named, not built): `value_in_force` (reads per act, rows walked); `relaxed_risky` (keys scanned per taint line); `SettingFold::fold_act` (acts folded per slot and per mark); `record_change` (entries per commit); `fitted_value` (fits used against the value in force).
 
@@ -92,9 +102,8 @@ B10-14 | SILENT | light | Meter places (named, not built): `value_in_force` (rea
   order (a meet has no order). Built: machine, person, projects by distance, vault.
 - **TRIAL[setting-4]** A `ParentChain` holds four-axis Places; Setting reads only the project axis of each ancestor, at its
   smallest distance. An ancestor whose project axis is `Whole` adds nothing.
-- **TRIAL[setting-5]** Two parents at the same distance that disagree, on a key with no order, read the strictest with
-  `Source::Conflict`. Nothing in the design says what they read. Built as ARCH-0086 1.6 reads a `custom` key whose heads
-  have no value no wider than every other.
+- **setting-5 (resolved in run 3)** Two parents at the same distance that disagree, on a key with no order, read the
+  strictest with `Source::Conflict`, as a conflict in a slot whose heads share no earlier value now reads.
 - **TRIAL[setting-6]** A rule for a Map. The brief's closed set (smaller, larger, false, subset, not comparable) has none;
   ARCH-0093 gives `grant.role_scope` the order `each`. Built `SubsetPerEntryIsStricter` for the shape the fixed `Value`
   names (a Map of Lists of powers): entry by entry a subset is stricter, an absent role permits nothing, so a new role is a
@@ -125,11 +134,12 @@ B10-14 | SILENT | light | Meter places (named, not built): `value_in_force` (rea
   with the pack's body notices. (2) A batch over rows of several keys can land in part: in `fold_act` an agent's batch over
   its own row and a vault row lands the first and proposes the second. (3) The projection writes each slot when its own
   heads settle, so a reader can see one key changed and its partner not yet. Nothing in the core can hold the pair back or
-  read a broken combination as the strictest.
+  read a broken combination as the strictest. Since runs 2 and 3 it reads one: the rules have a declared form in
+  core-decls and `values_under_rules` reads a broken combination as its repair (B10s3-3); the Gate's join reads with it.
 - **"Strictest along a chain" with two parents.** Well defined for a key with a meet: the meet is the same in any order and
   grouping, so the value is the meet of every row on every parent line (tested, and the Gate's listing order does not
   matter). Not defined for a key with no order: "the narrowest row decides" has no answer for two parents at one distance
-  (built: the strictest, TRIAL[setting-5]), and at two distances the nearer decides although the farther line is as much a
+  (built: the strictest, as a slot's conflict with no common value), and at two distances the nearer decides although the farther line is as much a
   parent. ARCH-0086 1.5 itself says "I did not trace how today's chain reads that case".
 - **The role table's compare rule.** In the brief's closed set it has none: it would be "not comparable", so every change of
   a role needs a holder and two concurrent acts conflict. The accepted page says `each` (ARCH-0093, the class key table).
