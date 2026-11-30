@@ -81,7 +81,7 @@ impl Bench {
         assert!(faults.is_empty(), "SC-1 broken: {faults:?}");
     }
     fn row(&self, key: &DueKey) -> Option<DueRow> {
-        self.view().get(&key.row_key()).and_then(|r| r.read())
+        self.view().get(&key.row_key()).and_then(|r| DueRow::from_row(&r))
     }
     fn rows(&self) -> usize {
         self.view().scan(&TABLE_DUE, &[]).len()
@@ -150,7 +150,7 @@ fn sc_2_a_repeating_job_that_missed_five_periods_runs_once_then_counts_on_from_n
     // The vault was down from 1 to 55: the occurrences 10, 20, 30, 40 and 50 were missed.
     let row = b.row(&key).unwrap();
     assert_eq!(
-        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here()),
+        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here(), &KnownZones::NONE),
         AfterAbsence::RunsOnceThenCountsOn { missed: 5, next_after_run: m(60) }
     );
     assert_eq!(b.tick(55, &here()).len(), 1);
@@ -172,7 +172,7 @@ fn sc_3_a_one_time_deadline_in_the_past_still_fires_late_in_due_order() {
     assert_eq!(order, [(second, m(50), Verdict::Start), (first, m(100), Verdict::Start)]);
     let row = b.row(&DueKey::new(job.name.clone(), first)).unwrap();
     assert_eq!(
-        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here()),
+        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here(), &KnownZones::NONE),
         AfterAbsence::FiresLate { late_by_ms: 400 }
     );
     assert_eq!(b.tick(500, &here()).len(), 2);
@@ -193,7 +193,7 @@ fn sc_3_an_occurrence_past_its_window_lapses_and_never_runs() {
     assert_eq!(start(&b.view(), &key, m(200), &here()).unwrap_err().word, words::PAST_ITS_WINDOW);
     assert_eq!(lapse(&b.view(), &key, m(140)).unwrap_err().word, words::WITHIN_ITS_WINDOW);
     let row = b.row(&key).unwrap();
-    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here()), AfterAbsence::Lapses { late_by_ms: 100 });
+    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here(), &KnownZones::NONE), AfterAbsence::Lapses { late_by_ms: 100 });
     assert!(b.tick(200, &here()).is_empty(), "a lapsed occurrence never runs");
     assert_eq!(b.rows(), 0, "a one-time row that lapsed is removed");
 
@@ -223,7 +223,7 @@ fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     b.apply_unchecked(drop_index);
     assert!(!index_faults(&b.view()).is_empty());
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here()), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
+    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here(), &KnownZones::NONE), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
     b.apply(rebase(&b.view(), m(1000)));
     assert_eq!(b.row(&sweep_key).unwrap().next_due(), m(1010));
     let items = due(&b.view(), m(1000), &here());
@@ -240,7 +240,7 @@ fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     assert!(due(&b.view(), m(0), &restored()).is_empty());
     assert_eq!(start(&b.view(), &sweep_key, m(0), &restored()).unwrap_err().word, words::WAITS_FOR_JOIN);
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored()), AfterAbsence::WaitsForJoin);
+    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored(), &KnownZones::NONE), AfterAbsence::WaitsForJoin);
     // The join's own work, armed on the copy after it landed, runs.
     let retry = deadline("replica.retry_exchange");
     let on_copy_b = Arming { this_copy: restored().id, ..arming(0) };
@@ -486,10 +486,10 @@ fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
     b.apply(arm(&b.view(), &job, None, None, &none(), &arming(0)));
     b.tick(0, &here());
     let row = b.row(&key).unwrap();
-    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here());
-    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here());
+    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here(), &KnownZones::NONE);
+    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here(), &KnownZones::NONE);
     assert_eq!(short, long);
-    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here()), AfterAbsence::NotDue { due_at: m(10) });
+    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here(), &KnownZones::NONE), AfterAbsence::NotDue { due_at: m(10) });
 }
 
 #[test]
@@ -608,9 +608,8 @@ fn t5_a_due_row_keeps_its_jobs_location_the_vault_or_its_subject_through_every_m
 }
 
 #[test]
-fn a_due_row_is_stored_by_name_and_its_one_reader_and_the_positional_call_read_the_same_row() {
-    // The body is the stored form (version byte, fields by name), so a field added with a default reads old bytes;
-    // `Row::read::<DueRow>()`, still called outside the crate, reads the same row until those callers move.
+fn a_due_row_is_stored_by_name_and_read_by_its_one_reader() {
+    // The body is the stored form (version byte, fields by name), so a field added with a default reads old bytes.
     let mut b = Bench::new();
     let job = every("core.compact", 100).under_power(Name::new("core.compact.run"));
     let by_agent = Arming { armed_by: Some(ArmedBy { who: id("agent"), grant: Some(id("grant")) }), ..arming(0) };
@@ -623,11 +622,25 @@ fn a_due_row_is_stored_by_name_and_its_one_reader_and_the_positional_call_read_t
     assert!(stored.body.windows(b"next_due".len()).any(|w| w == b"next_due"), "fields by name");
     assert!(!stored.body.windows(b"paid".len()).any(|w| w == b"paid"), "a field at its default is not written");
     let read = DueRow::from_row(&stored).expect("the one reader");
-    assert_eq!(stored.read::<DueRow>(), Some(read.clone()));
+    // The bytes the crate wrote for this row while its ids went through a 33-byte adapter of its own: an `Id` writes
+    // itself so now, so the same row is written to the same bytes and the bytes written before read back as the row.
+    let before = concat!(
+        "018da36a6f62ac636f72652e636f6d70616374a5706f776572b0636f72652e636f6d706163742e72756ea6637572736f",
+        "72c406706167652032a76261636b6f666682a66361705f6d73c0a866697273745f6d73cdea60a77375626a656374c421",
+        "01c79894c9dca865af539350a0a306ababe6f682b8edbb5293d11e532e48b41705a77472696767657281a54576657279",
+        "82a56669727374c0a9706572696f645f6d7364a861726d65645f627982a377686fc4210176b4d190f9e6a1fef7748d84",
+        "f83e1865cda84e917ba940d22bf97e93639dd663a56772616e74c42101c803d5625b566473c96668938c9f2a14cbf71f",
+        "ed382f59b1adadc046f018eb12a861726d65645f6f6ec42101b469b2b942c94bbb14b866398fe067224a76e4cb424cb1",
+        "eeb6876c4a0501116fa86661696c7572657300a86e6578745f64756500a9726573756d655f617401af7265667573616c",
+        "5f6e6f7469636564c2b377616b65735f73746f707065645f7661756c74c2",
+    );
+    assert_eq!(stored.body.iter().map(|b| format!("{b:02x}")).collect::<String>(), before, "the same bytes as before");
+    let old = core_rows::store::Row { body: (0..before.len()).step_by(2).map(|i| u8::from_str_radix(&before[i..i + 2], 16).unwrap()).collect(), ..stored.clone() };
+    assert_eq!(DueRow::from_row(&old), Some(read.clone()));
     assert_eq!((read.cursor(), read.armed_by(), read.power()), (Some(&b"page 2"[..]), by_agent.armed_by, Some(&Name::new("core.compact.run"))));
-    // A body that is not the stored form of a due row reads as none, by either.
+    // A body that is not the stored form of a due row reads as none.
     let other = core_rows::store::Row { body: vec![core_rows::form::FORM_V1, 0xc0], ..stored };
-    assert_eq!((DueRow::from_row(&other), other.read::<DueRow>()), (None, None));
+    assert_eq!(DueRow::from_row(&other), None);
 }
 
 mod install {
@@ -761,6 +774,36 @@ mod wall_time {
 
     fn at_nine(days: Vec<Weekday>) -> Trigger {
         Trigger::Civil { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
+    }
+
+    #[test]
+    fn a_stored_wall_time_whose_zone_is_not_known_here_is_refused_unchanged_by_finish_lapse_and_rebase() {
+        // The second reader's finding on the moves: a wall time with no rules of its zone was read as the end of its
+        // series, and its row deleted. Each move takes the zone rules known here as one value; a zone not among them
+        // refuses the move, so nothing is written, and with its zone the same move goes on to the next morning.
+        let mut b = Bench::new();
+        let zones = KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), tokyo())]));
+        let job = JobDecl::new(Name::new("core.morning"), When::PerArming).lapse_after(LapseAfter::Fixed { ms: 1_000 });
+        let key = DueKey::new(job.name.clone(), None);
+        let word = |batch: Result<Batch, Refusal>| batch.map(|_| ()).map_err(|r| r.word);
+        let at = arming(SUNDAY_0900_JST);
+        assert_eq!(word(arm(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at)), Err(words::NEVER_FIRES));
+        b.apply(arm_with_zones(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at, &zones));
+        assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST)));
+        b.apply(start(&b.view(), &key, m(SUNDAY_0900_JST), &here()));
+        let started = b.row(&key);
+        assert_eq!(word(finish(&b.view(), &key, m(SUNDAY_0900_JST + 10))), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(b.row(&key), started, "kept as it was");
+        b.apply(finish_with_zones(&b.view(), &key, m(SUNDAY_0900_JST + 10), &zones));
+        assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + DAY)));
+        let late = m(SUNDAY_0900_JST + DAY + 5_000);
+        assert_eq!(word(lapse(&b.view(), &key, late)), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(word(rebase(&b.view(), late)), Err(words::ZONE_NOT_KNOWN));
+        assert!(b.row(&key).is_some(), "never deleted");
+        b.apply(lapse_with_zones(&b.view(), &key, late, &zones));
+        assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 2 * DAY)));
+        b.apply(rebase_with_zones(&b.view(), m(SUNDAY_0900_JST + 3 * DAY + 5_000), &zones));
+        assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 4 * DAY)));
     }
 
     #[test]

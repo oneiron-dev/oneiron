@@ -37,12 +37,14 @@ pub use core_decls::schedule::{ArmBy, Backoff, JobDecl, JobPlace, LapseAfter, La
 pub use declaration::{BackoffRules, JobDeclRules};
 pub use due::{AfterAbsence, Away, DueItem, Verdict, after_absence, due, index_faults, next_wake, started};
 pub use moves::{
-    arm, arm_again_from_changed_key, arm_jobs_in_force, arm_retry, ask_for_run_now, disarm, fail, finish,
-    first_due_rows, lapse, rebase, refuse, start, stop_at_budget,
+    arm, arm_again_from_changed_key, arm_again_from_changed_key_with_zones, arm_jobs_in_force,
+    arm_jobs_in_force_with_zones, arm_retry, arm_with_zones, ask_for_run_now, disarm, fail, finish, finish_with_zones,
+    first_due_rows, first_due_rows_with_zones, lapse, lapse_with_zones, rebase, rebase_with_zones, refuse, start,
+    stop_at_budget,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
-pub use civil::{CivilDate, Weekday, ZoneOffsets};
-pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, retry_after};
+pub use civil::{CivilDate, KnownZones, Weekday, ZoneOffsets};
+pub use trigger::{NO_ZONE, RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, retry_after};
 
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_decls::setting::Value;
@@ -98,6 +100,8 @@ pub mod words {
     pub const RUNNING: Name = Name::new("schedule.running");
     /// A stored due row or index entry could not be read.
     pub const UNREADABLE_ROW: Name = Name::new("schedule.unreadable_row");
+    /// A stored wall time's zone has no rules here: the move leaves the row as it is.
+    pub const ZONE_NOT_KNOWN: Name = Name::new("schedule.zone_not_known");
 }
 
 /// Every word a refusal of the Schedule can end in.
@@ -117,6 +121,7 @@ pub fn words() -> Vec<Name> {
         ARMED_BY_ANOTHER,
         RUNNING,
         UNREADABLE_ROW,
+        ZONE_NOT_KNOWN,
     ]
 }
 

@@ -4,6 +4,22 @@
 //! answer in, as a value.
 
 pub use core_decls::schedule::Weekday;
+use std::collections::BTreeMap;
+
+/// The zone rules this machine knows, by a zone's name: the one value the Gate hands to every move that computes a
+/// wall time's occurrence (arming, finish, lapse, rebase, a changed key's hook). A zone not in it is not known here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownZones(pub BTreeMap<String, ZoneOffsets>);
+
+impl KnownZones {
+    /// No zone known.
+    pub const NONE: KnownZones = KnownZones(BTreeMap::new());
+
+    /// The rules of the zone named `zone`, when it is known here.
+    pub fn offsets(&self, zone: &str) -> Option<&ZoneOffsets> {
+        self.0.get(zone)
+    }
+}
 
 /// A date on the proleptic Gregorian calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

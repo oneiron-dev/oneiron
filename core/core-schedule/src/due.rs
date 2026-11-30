@@ -2,6 +2,7 @@
 //! What is due at a moment handed in, and the rule after downtime or a restore. All pure: the
 //! Schedule answers and writes nothing here (SC-6).
 
+use crate::civil::KnownZones;
 use crate::row::{ArmedBy, DueKey, DueRow, Retry, ThisCopy, parse_index_key};
 use crate::trigger::Trigger;
 use crate::{TABLE_DUE, TABLE_DUE_INDEX};
@@ -175,12 +176,13 @@ pub enum AfterAbsence {
 /// The two rules of DESIGN.md 3.14 ("After downtime or a restore") and the rule for a copy that
 /// has not joined, as one pure function. How long the vault was down changes nothing: a repeating
 /// job runs once however many occurrences it missed, and a window is measured from the due time.
-pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy) -> AfterAbsence {
+/// `zones`: the zone rules known here; a wall time whose zone is not among them is read as due at its stored time.
+pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy, zones: &KnownZones) -> AfterAbsence {
     if !row.may_start_on(copy) {
         return AfterAbsence::WaitsForJoin;
     }
     if away == Away::Restored
-        && let Some(rebased) = row.rebased(now).or_else(|| (!row.trigger.is_once()).then(|| row.clone()))
+        && let Some(rebased) = row.rebased(now, zones).ok().flatten().or_else(|| (!row.trigger.is_once()).then(|| row.clone()))
     {
         return AfterAbsence::CountsOnFromNow { next_due: rebased.next_due };
     }
@@ -197,7 +199,7 @@ pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy) -> 
         Some(period) => {
             // A run asked for now, or a resumed one, may come before the occurrence: then none was missed.
             let missed = if row.next_due > now { 0 } else { (now.0 - row.next_due.0) / period.max(1) + 1 };
-            let next_after_run = row.next_occurrence(now).unwrap_or(row.next_due);
+            let next_after_run = row.next_occurrence(now, zones).ok().flatten().unwrap_or(row.next_due);
             AfterAbsence::RunsOnceThenCountsOn { missed, next_after_run }
         }
     }
