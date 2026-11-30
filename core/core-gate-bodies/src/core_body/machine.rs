@@ -181,12 +181,15 @@ fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     if !f.machine.is_in(&a.machine) {
         return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
     }
-    let mut staying = f.machine.clone();
-    if f.machine.home().or_else(|| f.machine.first_machine()) == Some(a.machine) {
-        let has_the_rows = |m: &MachineId| last_compare(view, *m, a.machine).is_some_and(|record| judge_compare(view, &f.machine, &record).is_ok());
-        f.machine.everyone_in().iter().filter(|m| **m != a.machine && !has_the_rows(m)).for_each(|m| staying.remove(m));
-    }
-    core_machine::removal_leaves_a_full_copy(&staying, &f.grant, &f.setting, &a.machine, cx.at)?;
+    // Machine's one guard (its third run): the other machines count as full copies only on Replica's proof, here the
+    // last compare with each, judged; the proof is of the heads this removal is signed on.
+    let has_the_rows = |m: &MachineId| last_compare(view, *m, a.machine).is_some_and(|record| judge_compare(view, &f.machine, &record).is_ok());
+    let heads = core_vault::log::heads(view);
+    let copies = core_machine::ProvedFullCopies {
+        at: heads.iter().copied().collect(),
+        machines: f.machine.everyone_in().into_iter().filter(|m| *m != a.machine && has_the_rows(m)).collect(),
+    };
+    core_machine::removal_leaves_a_full_copy(&f.machine, &copies, &heads, core_machine::settings::allows_removing_last_full_copy(&f.setting), &a.machine)?;
     let drafts = core_machine::removal_plan(&f.machine, &f.grant, a.machine, RemovalReason::ByOwner)?;
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: drafts.into_iter().map(act).collect() })
 }
