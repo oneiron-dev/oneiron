@@ -28,11 +28,12 @@ use core_checkin::{classes, effects as guarded};
 use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
+use core_base::fingerprint::Purpose;
 use core_replica::copies::{
-    BringIn, BroughtIn, HandOverFacts, HandedOver, ImageForm, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, SavedImage,
-    SignedFullCopyMark, TakeOut, VaultArchive, WholeView,
+    BringIn, BroughtIn, HandOverFacts, HandOverOnCompare, HandedOver, ImageForm, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, OpenSealedHere,
+    SavedImage, SealForMachine, SignedFullCopyMark, TakeOut, VaultArchive, WholeView,
 };
-use core_secret::{FileKey, KeyHandle, Keystore, PublicKey};
+use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, ReceivingKey};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, KindDecl, View};
 use core_vault::SignedAct;
@@ -58,9 +59,17 @@ pub struct SayFollowsArgs {
     pub opened: BTreeSet<core_rows::store::RowKey>,
 }
 
-/// `replica.hand_over_home` (its declared input form `replica.hand_over_args`): the machine the
-/// owner picks as the new home, and that machine's signed mark of what its copy holds, which the
-/// home judges against its own rows (RP-8: "Replica judges that B holds a full copy").
+/// `replica.hand_over_home` by card T26 (its declared input form `replica.hand_over_args`): the owner names only the
+/// next home; the Gate runs the compare between this home, frozen, and that machine, and hands its record to
+/// [`hand_over_on_compare_outside_body`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOverTo {
+    pub to: MachineId,
+}
+
+/// The input of the hand-over before card T26: the machine the owner picks as the new home, and that machine's signed
+/// mark of what its copy holds, which the home judges against its own rows.
+// TRIAL[join-t26-gate]: kept, with `hand_over_outside_body`, while the Gate's `hand_over_step` (`core-gate/src/core_body/part_b/replica.rs`) calls them; both go when the step hands `HandOverOnCompare`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandOverArgs {
     pub to: MachineId,
@@ -162,10 +171,16 @@ pub fn export_outside_body(
 /// secrets (`BroughtIn::secrets`) go through Secret's `put`, which needs the keystore, and the
 /// attached files (`BroughtIn::attached`) are staged as the Store's large bytes. Both are given
 /// back beside the answer for the Gate to put in the same commit.
+// TRIAL[join-import-zones]: this form knows no zone, so an archive with a due row at a wall time is refused (`schedule.zone_not_known`); it goes when the Gate's two callers (`call/hands.rs`, `open/bring_in.rs`) hand the host's zones to `import_with_zones`.
 pub fn import_outside_body(whole: &dyn WholeView, input: &[u8], cx: &BringIn<'_>) -> Result<(CoreAnswer, BroughtIn), Refusal> {
+    import_with_zones(whole, input, cx, &core_schedule::NO_ZONE)
+}
+
+/// [`import_outside_body`] with the zone rules this machine knows, which Schedule's rebase of the stored wall times reads.
+pub fn import_with_zones(whole: &dyn WholeView, input: &[u8], cx: &BringIn<'_>, zones: &core_schedule::KnownZones) -> Result<(CoreAnswer, BroughtIn), Refusal> {
     let a: ImportArgs = args(&IMPORT, input)?;
     let archive = VaultArchive::from_files(a.files);
-    let brought = core_replica::copies::bring_in(whole, &archive, cx)?;
+    let brought = core_replica::copies::bring_in_with_zones(whole, &archive, cx, zones)?;
     let report = ReportSeen::of(&brought);
     let answer = CoreAnswer { output: output(&report), batch: brought.batch(), acts: Vec::new() };
     Ok((answer, brought))
@@ -211,6 +226,57 @@ pub fn hand_over_outside_body(
     Ok((answer, handed))
 }
 
+/// The purpose of Secret's seal of a hand-over's image for the next home.
+// TRIAL[join-t26-seal-purpose]: Replica keeps the purposes of its hand-over private (`copies::home`) and names none for the seal; until it does, the seal's purpose is declared here.
+pub const PURPOSE_IMAGE_FOR_NEXT_HOME: Purpose = Purpose::new("gate.image_for_next_home");
+
+/// Secret's seal for a machine, as Replica's hand-over asks for it (card T26): under the receiving key the machine's
+/// SIGNED profile names, read from Machine's part. The seal is a fresh key wrapped for that one reader: no key of this
+/// machine is used and no file key travels. A machine whose profile names no receiving key is sealed nothing.
+pub struct SealedForItsProfile<'a>(pub &'a core_machine::MachinePart);
+
+impl SealForMachine for SealedForItsProfile<'_> {
+    fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let no_key = || Refusal::new(core_machine::words::NO_RECEIVING_KEY, "the machine's signed profile names no receiving key: nothing is sealed for it");
+        seal_under(self.0.receiving_key(&to).ok_or_else(no_key)?, binding, plain)
+    }
+}
+
+fn seal_under(key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+    Ok(core_secret::seal_for_machine(key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.into_bytes())
+}
+
+/// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's `adopt`).
+pub struct OpenedByThisMachine<'a>(pub &'a Keystore);
+
+impl OpenSealedHere for OpenedByThisMachine<'_> {
+    fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let envelope = core_secret::Envelope::from_bytes(sealed.to_vec())?;
+        self.0.open_sealed_for_this_machine(PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
+    }
+}
+
+/// The hand-over of the home on the old home machine by card T26. The Gate hands the record of the compare both
+/// machines signed ([`HandOverOnCompare`]); Replica checks it, freezes this machine (its record says "sealed, not yet
+/// adopted" from this batch on) and has the image sealed for the next home's receiving key. After the batch has landed
+/// and BEFORE the image goes to the host, the Gate lands `core_replica::copies::offer_leaves` (the old home's signed
+/// word that the offer left: the next home adopts only an offer that carries it) and sends the record that gives.
+/// `held_now` is what the next home holds today, as the Gate reads it for an export: the level in force and what its
+/// Grant carries. A compare signed before its Grant narrowed no longer makes its copy full.
+pub fn hand_over_on_compare_outside_body(
+    whole: &dyn WholeView,
+    facts: &HandOverOnCompare<'_>,
+    held_now: (core_replica::Level, &core_replica::Carriage),
+    keystore: &Keystore,
+    key: &KeyHandle,
+    cx: &ActContext,
+) -> Result<(CoreAnswer, HandedOver), Refusal> {
+    core_replica::copies::judge_compare_as_held_now(whole, facts.machines, facts.compare, held_now.0, held_now.1)?;
+    let handed = core_replica::copies::hand_over_on_compare(whole, facts, &SealedForItsProfile(facts.machines), keystore, key, cx.at)?;
+    let answer = CoreAnswer { output: Vec::new(), batch: handed.batch.clone(), acts: Vec::new() };
+    Ok((answer, handed))
+}
+
 /// The owner's word: the draft of `replica.no_other_machine_left`, naming this copy. The row that
 /// says "joined" needs the SIGNED act (`join_on_owners_word` checks its signer among the owner's
 /// keys), so the Gate signs and folds the draft, then calls [`joined_after_signing`] in the same
@@ -252,6 +318,30 @@ mod tests {
         let w: NoOtherMachineLeft = postcard::from_bytes(&a.acts[0].payload).unwrap();
         assert_eq!(w.storage, bed.facts().copy.storage);
         assert_eq!(w.vault, chain.vault());
+    }
+
+    /// Card T26: the hand-over's image is sealed for the NEXT home's receiving key and for nothing else. A machine
+    /// whose signed profile names no receiving key is sealed nothing; what is sealed under a machine's receiving key
+    /// opens with that machine's keystore, for that hand-over only, and with no other machine's.
+    #[test]
+    fn the_image_of_a_hand_over_is_sealed_for_the_next_homes_receiving_key_alone() {
+        use core_machine::{MachineClass, MachineRecord, MachineStanding, Residence};
+        let mut bed = Bed::with_owner("ann");
+        let mut next = Keystore::in_memory();
+        let handle = next.generate();
+        let key = next.public(&handle).unwrap();
+        let m = MachineId::of_key(&key);
+        bed.folded.machine.admit(MachineRecord { id: m, key, class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
+        // Admitted by hand: no signed profile of this machine names a receiving key.
+        assert_eq!(word(SealedForItsProfile(&bed.folded.machine).seal_for(m, b"this hand-over", b"the image")), core_machine::words::NO_RECEIVING_KEY);
+        let receives = next.receiving_key().expect("the next home's receiving key");
+        let sealed = seal_under(&receives, b"this hand-over", b"the image").expect("sealed for the next home");
+        assert!(!sealed.windows(9).any(|w| w == b"the image"));
+        assert_eq!(OpenedByThisMachine(&next).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
+        assert_eq!(OpenedByThisMachine(&next).open_sealed(b"another hand-over", &sealed), None);
+        let mut other = Keystore::in_memory();
+        other.receiving_key().expect("another machine's receiving key");
+        assert_eq!(OpenedByThisMachine(&other).open_sealed(b"this hand-over", &sealed), None);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! new row lands at the act's place, which its verb reads from the frame; a move on a row that is
 //! there names a row inside that place.
 
-use super::{answer, args, inside_act_place, kind_decl, read_answer, reader_scope, write_context};
+use super::{answer, args, inside_act_place, kind_decl, read_answer, write_context};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
@@ -414,35 +414,35 @@ fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFa
 
 fn read_row(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&read_row_decl(), cx, input)?;
-    let row = core_memory::read_row(view, &reader_scope(cx), &key);
+    let row = core_memory::read_row(view, &cx.scope, &key);
     Ok(read_answer(&row.map(|row| SeenRow { key, row })))
 }
 
 fn read_by_kind(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: KindSelection = args(&read_by_kind_decl(), cx, input)?;
     let kind = kind_decl(facts, &a.kind)?;
-    Ok(read_answer(&seen(core_memory::read_by_kind(view, &reader_scope(cx), kind, limit(a.limit)))))
+    Ok(read_answer(&seen(core_memory::read_by_kind(view, &cx.scope, kind, limit(a.limit)))))
 }
 
 fn read_by_place(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: TableSelection = args(&read_by_place_decl(), cx, input)?;
-    Ok(read_answer(&seen(core_memory::read_by_place(view, &reader_scope(cx), &a.table, cx.place, limit(a.limit)))))
+    Ok(read_answer(&seen(core_memory::read_by_place(view, &cx.scope, &a.table, cx.place, limit(a.limit)))))
 }
 
 fn read_by_time(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: TimeSelection = args(&read_by_time_decl(), cx, input)?;
-    Ok(read_answer(&seen(core_memory::read_by_time(view, &reader_scope(cx), &a.table, a.written, limit(a.limit)))))
+    Ok(read_answer(&seen(core_memory::read_by_time(view, &cx.scope, &a.table, a.written, limit(a.limit)))))
 }
 
 fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let entity: EntityId = args(&read_document_decl(), cx, input)?;
-    Ok(read_answer(&core_memory::read_document(view, &reader_scope(cx), entity)))
+    Ok(read_answer(&core_memory::read_document(view, &cx.scope, entity)))
 }
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SearchQuery = args(&search_decl(), cx, input)?;
     let query = Query { words: a.words, vector: a.vector, vector_space: None, tables: a.tables, limit: limit(a.limit) };
-    let hits: Vec<SearchHit> = core_memory::plain_search(view, &reader_scope(cx), &query)
+    let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
         .map(|f| SearchHit { key: f.hit.row, score: f.hit.score, row: f.row })
         .collect();
@@ -767,7 +767,8 @@ mod tests {
         let sensitive: RowKey = output(&b.call(&PUT_RECORD, reader, world(), &input).unwrap());
         let query = SearchQuery { words: Some("tomatoes".into()), vector: None, tables: Vec::new(), limit: 0 };
         let mut found = |up_to: Option<u8>| -> Vec<RowKey> {
-            b.scope = up_to.map(|floor| ScopeValue { reader: reader.id, at: b.now(), sights: vec![Sight { place: world(), window: Window::ALWAYS, floor }] });
+            let sights = up_to.map(|floor| Sight { place: world(), window: Window::ALWAYS, floor }).into_iter().collect();
+            b.scope = Some(ScopeValue { reader: reader.id, at: b.now(), sights });
             let mut keys: Vec<RowKey> = output::<Vec<SearchHit>>(&b.call(&SEARCH, reader, world(), &query).unwrap()).into_iter().map(|h| h.key).collect();
             keys.sort();
             keys
@@ -777,7 +778,6 @@ mod tests {
         assert_eq!(found(Some(level::SEALED)), both, "the Owner's scope opens the sealed row");
         assert_eq!(found(Some(level::SENSITIVE)), vec![sensitive.clone()]);
         assert!(found(Some(level::PRIVATE)).is_empty(), "a sight that ends below the row's level shows nothing");
-        // TRIAL[join-T13]: a context with no sight still reads under the stand-in, which ends at the restricted level.
-        assert_eq!(found(None), vec![sensitive]);
+        assert!(found(None).is_empty(), "a scope with no sight reads nothing: the body widens no scope");
     }
 }

@@ -18,6 +18,7 @@ use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, Tempor
 use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
 use core_pack_api::{ActContext, Undo};
 use core_people::PersonId;
+use core_replica::copies::{judge_compare, last_compare};
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Loss;
 use core_setting::SettingPlace;
@@ -167,13 +168,26 @@ fn answer(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(KIND_PROFILE, &profile)] })
 }
 
-fn remove(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// A removal by the Owner: Machine's checked plan (the removal and the take-back of every Grant the machine holds), after
+/// Machine's guard before a removal that can leave data with no other copy (`machine.last_full_copy`; the risky Setting
+/// `machine.remove_last_full_copy` lets it through). When the machine that leaves is the home, a machine that stays
+/// counts as keeping everything only with Replica's proof that it has the rows: a compare with that home which Replica
+/// kept and judges full. The level in force says what a machine is to hold, not what it holds.
+// TRIAL[join-machine-home-now]: "the home, at first the machine that made the vault" is read here as Machine's guard reads it (`home`, else `first_machine`); Machine gives no one function for it, and its guard takes no proof of the rows.
+fn remove(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&REMOVE, facts)?;
     let a: MachineArgs = args(&REMOVE, input)?;
-    if !facts.folded.machine.is_in(&a.machine) {
+    let f = facts.folded;
+    if !f.machine.is_in(&a.machine) {
         return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
     }
-    let drafts = core_machine::pairing::removal_drafts(&facts.folded.grant, a.machine, RemovalReason::ByOwner);
+    let mut staying = f.machine.clone();
+    if f.machine.home().or_else(|| f.machine.first_machine()) == Some(a.machine) {
+        let has_the_rows = |m: &MachineId| last_compare(view, *m, a.machine).is_some_and(|record| judge_compare(view, &f.machine, &record).is_ok());
+        f.machine.everyone_in().iter().filter(|m| **m != a.machine && !has_the_rows(m)).for_each(|m| staying.remove(m));
+    }
+    core_machine::removal_leaves_a_full_copy(&staying, &f.grant, &f.setting, &a.machine, cx.at)?;
+    let drafts = core_machine::removal_plan(&f.machine, &f.grant, a.machine, RemovalReason::ByOwner)?;
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: drafts.into_iter().map(act).collect() })
 }
 
@@ -286,6 +300,40 @@ mod tests {
         let a = bed.run(&verb("machine.remove"), person("ann"), "rm", &MachineArgs { machine: m }).expect("the removal");
         let kinds: Vec<Name> = a.acts.iter().map(|d| d.kind.clone()).collect();
         assert_eq!(kinds, vec![core_machine::acts::KIND_REMOVED, core_grant::act_kinds::TAKE_BACK]);
+    }
+
+    /// A guard before a loss that cannot be undone (Machine's last full copy, with Replica's proof of the rows): the
+    /// home does not leave while no machine that stays has compared full with it, whatever level that machine is set
+    /// to hold; with the compare both signed and this copy kept, it does. A machine that is not the home leaves freely.
+    #[test]
+    fn the_home_leaves_only_when_a_machine_that_stays_has_compared_full_with_it() {
+        use core_replica::copies::{compare_with_home, countersign_compare, keep_compare, point_at_home};
+        fn full_copy(bed: &mut Bed, ks: &mut core_secret::Keystore, act: &str) -> (MachineId, core_secret::KeyHandle) {
+            let handle = ks.generate();
+            let key = ks.public(&handle).unwrap();
+            let m = MachineId::of_key(&key);
+            let everything = Residence(ResidenceLevel::FullCopy.value().as_int().expect("a level is a number") as u8);
+            bed.folded.machine.admit(MachineRecord { id: m, key, class: MachineClass::Yours, residence: everything, standing: MachineStanding::In });
+            pairing_grant(bed, m, act);
+            (m, handle)
+        }
+        let mut bed = Bed::with_owner("ann");
+        bed.folded.rooted = true;
+        let mut ks = core_secret::Keystore::in_memory();
+        let (home, home_key) = full_copy(&mut bed, &mut ks, "the home's Grant");
+        let (copy, copy_key) = full_copy(&mut bed, &mut ks, "the copy's Grant");
+        bed.folded.machine.set_home(home);
+        let remove = |bed: &Bed, m: MachineId| bed.run(&verb("machine.remove"), person("ann"), "rm", &MachineArgs { machine: m });
+        assert_eq!(word(remove(&bed, home)), core_machine::words::LAST_FULL_COPY, "set to hold everything is no proof of the rows");
+        remove(&bed, copy).expect("a machine that is not the home leaves: the home keeps everything");
+
+        let whole = bed.store.snapshot();
+        let point = point_at_home(&whole, &[], home, core_rows::scope::Moment(bed.at));
+        let by_copy = compare_with_home(&whole, &[], &point, copy, &ks, &copy_key).expect("the copy lacks no row of the point");
+        let by_both = countersign_compare(&point, &by_copy, &bed.folded.machine, &ks, &home_key).expect("the home signs too");
+        bed.apply(keep_compare(&by_both));
+        let a = remove(&bed, home).expect("a machine that stays has the rows");
+        assert_eq!(a.acts.first().map(|d| d.kind.clone()), Some(core_machine::acts::KIND_REMOVED));
     }
 
     #[test]

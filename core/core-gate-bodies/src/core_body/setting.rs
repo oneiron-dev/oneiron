@@ -146,7 +146,7 @@ fn in_force(key: Name, f: InForce) -> ValueInForce {
 
 /// Where a value is read for this act: along the chain of the act's project (Project's links), for
 /// the person the act is for, on this machine.
-fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
+pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
     let chain = match cx.place.project {
         Axis::One(project) => core_project::parent_chain(view, ProjectId(project))?,
         Axis::Whole => ParentChain::alone(cx.place),
@@ -238,22 +238,28 @@ fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
     batch.expect(key, is)
 }
 
-/// The Grant of an Owner's that lets the actor change `key`, if one stands now: Grant's own judgement says whether the
-/// actor holds the key's name as a power at the act's place at this moment (an end by time, a narrowing, a Delegate's
-/// parent, a Grant taken back), and the Grant it stands on must be an Owner's give whose own powers name the key.
-// TRIAL[join-mark-1]: Grant's judgement names the first Grant that gives a power; a holder with an earlier Grant of the same key from someone who is no Owner is refused here although an Owner's Grant stands behind it.
-fn owner_grant_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Option<OwnerGrant>, Refusal> {
+/// Every Grant of an Owner's the actor holds here that names a Setting key, each with the keys it names: Grant's own
+/// answer over ALL of the actor's standing Grants an Owner gave (`core_grant::owner_grants_naming_keys`). A Grant names
+/// a key by the power `setting.key.<key>` (`core_grant::setting_key_power`); one that ran out, is narrowed away here or
+/// was taken back names nothing. Setting picks the Grant a change stands on (`core_setting::may_change`).
+// TRIAL[join-setting-key-power]: a Grant whose power is the BARE key is still read beside it, by the first Grant that gives the power (a give of that form is in `core-gate/src/tables/joins_bodies.rs`); this second reading goes, with the second loop of the fold's `fold_setting`, when that give names `setting_key_power(&key)`.
+fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Vec<OwnerGrant>, Refusal> {
     let (grant, people) = (&facts.folded.grant, &facts.folded.people);
-    let chain = read_at(view, cx, facts)?.chain;
-    let verdict = core_grant::judge_with(&cx.actor, key, &Reach::At(cx.place), grant, facts.folded.role_table(), people, &chain, facts.times.authority);
-    let Ok(allowed) = verdict.into_result() else { return Ok(None) };
-    Ok(allowed
-        .under
-        .iter()
-        .filter_map(|u| u.basis.grant())
-        .filter_map(|id| grant.grant(&id))
-        .find(|(g, _)| g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
-        .map(|(g, _)| OwnerGrant { grant: g.id.0, keys: vec![key.clone()] }))
+    let (chain, at) = (read_at(view, cx, facts)?.chain, Reach::At(cx.place));
+    let mut named: Vec<OwnerGrant> = core_grant::owner_grants_naming_keys(&cx.actor, &at, grant, people, &chain, facts.times.authority)
+        .into_iter()
+        .map(|(id, keys)| OwnerGrant { grant: id.0, keys })
+        .collect();
+    let bare = core_grant::judge_with(&cx.actor, key, &at, grant, facts.folded.role_table(), people, &chain, facts.times.authority).into_result().ok();
+    named.extend(
+        bare.iter()
+            .flat_map(|allowed| &allowed.under)
+            .filter_map(|u| u.basis.grant())
+            .filter_map(|id| grant.grant(&id))
+            .find(|(g, _)| g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
+            .map(|(g, _)| OwnerGrant { grant: g.id.0, keys: vec![key.clone()] }),
+    );
+    Ok(named)
 }
 
 /// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
@@ -263,7 +269,7 @@ fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Nam
     let mark = mark_now(view, facts, key)?;
     let is_owner = actor_is_owner(cx, facts);
     let owner_grants: Vec<OwnerGrant> = match mark {
-        SetBy::Risky if !is_owner => owner_grant_naming(cx, view, facts, key)?.into_iter().collect(),
+        SetBy::Risky if !is_owner => owner_grants_naming(cx, view, facts, key)?,
         _ => Vec::new(),
     };
     let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
@@ -509,6 +515,7 @@ mod tests {
 
     /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that
     /// Grant's row as the judgement saw them, so a mark moved or a Grant taken back before the commit lands refuses it.
+    /// The Grant names the key by Grant's own power for it, `setting.key.<key>` (card T15).
     #[test]
     fn a_change_of_a_risky_key_expects_its_mark_and_the_owners_grant_it_stands_on() {
         let mut b = Bench::new();
@@ -525,7 +532,7 @@ mod tests {
         let give = core_grant::fold::Give {
             holder: member,
             role: None,
-            powers: [KEY_CAP].into_iter().collect(),
+            powers: [core_grant::setting_key_power(&KEY_CAP).expect("the key's power")].into_iter().collect(),
             reach: Reach::Vault,
             kind: core_grant::GrantKind::Ordinary,
             line_maxima: Default::default(),

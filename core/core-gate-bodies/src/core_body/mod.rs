@@ -36,6 +36,52 @@ pub fn reaches(
     }
 }
 
+/// The rows a read by id may answer from: those within the caller's reach. A row is within reach when it sits inside
+/// the place the call was judged at (there the Gate proved the caller's power), or when Grant says the caller holds
+/// the verb's power at the row's own place now. A body of the core is handed the whole view, so a read that names a
+/// thing by its id (a line, a project, its seats, its parents) reads through this: a thing beyond the caller's reach
+/// is, for the notion's reader, not there, and the answer is the same word and the same bytes as for a thing that
+/// does not exist. The reach is judged from the row's own place, the context and the folded Grants, with no second
+/// read that could differ.
+pub(crate) struct WithinReach<'a> {
+    view: &'a dyn core_rows::store::View,
+    cx: &'a core_pack_api::ActContext,
+    facts: &'a crate::types::CoreFacts<'a>,
+    power: core_base::register::Name,
+}
+
+pub(crate) fn within_reach<'a>(
+    cx: &'a core_pack_api::ActContext,
+    view: &'a dyn core_rows::store::View,
+    facts: &'a crate::types::CoreFacts<'a>,
+    power: core_base::register::Name,
+) -> WithinReach<'a> {
+    WithinReach { view, cx, facts, power }
+}
+
+impl WithinReach<'_> {
+    fn covers(&self, place: &core_rows::scope::Place) -> bool {
+        let f = self.facts.folded;
+        let chain = core_scope::ParentChain::alone(*place);
+        place.is_inside(&self.cx.place)
+            || core_grant::judge_with(&self.cx.actor, &self.power, &core_grant::Reach::At(*place), &f.grant, f.role_table(), &f.people, &chain, self.facts.times.authority)
+                .into_result()
+                .is_ok()
+    }
+}
+
+impl core_rows::store::View for WithinReach<'_> {
+    fn get(&self, key: &core_rows::store::RowKey) -> Option<core_rows::store::Row> {
+        self.view.get(key).filter(|row| self.covers(&row.place))
+    }
+    fn scan(&self, table: &core_base::register::Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        self.view.scan(table, prefix).into_iter().filter(|(_, row)| self.covers(&row.place)).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+}
+
 #[cfg(test)]
 mod count {
     /// Every verb of the core has one body and one name. The count is printed for the report:

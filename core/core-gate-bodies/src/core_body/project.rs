@@ -131,7 +131,8 @@ pub enum Revised {
 
 /// The values Project's fold is handed: People's part, the Owners by Grant's answer, the root.
 fn handed<'f>(facts: &CoreFacts<'f>) -> Handed<'f> {
-    Handed::from_grant(&facts.folded.people, &facts.folded.grant, facts.folded.rooted)
+    // The rooting and People's first admission, as the fold hands them: People's answer of whom a key proves needs both.
+    Handed::from_grant(&facts.folded.people, &facts.folded.grant, facts.folded.rooted).with_rooting(facts.folded.rooting(), facts.folded.people.first_admission())
 }
 
 /// The revision as the move takes it: an unsigned one is the actor's; a signed one must name the actor.
@@ -185,10 +186,11 @@ fn start(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
 }
 
 /// The body of the next change, from the revision in force: the caller edits it, signs it on its
-/// own device in a rooted vault, and sends it to `project.revise`.
-fn draft_revision(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// own device in a rooted vault, and sends it to `project.revise`. As the two reads below, it reads
+/// within the caller's reach: a project beyond it is answered exactly as one that is not there.
+fn draft_revision(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&draft_revision_decl(), cx, input)?;
-    Ok(read_answer(&core_project::moves::draft_change(view, project, cx.at)?))
+    Ok(read_answer(&core_project::moves::draft_change(&crate::core_body::within_reach(cx, view, facts, draft_revision_decl().power), project, cx.at)?))
 }
 
 fn revise(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -201,14 +203,14 @@ fn revise(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     Ok(answer(&id, batch))
 }
 
-fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_seats_decl(), cx, input)?;
-    Ok(read_answer(&core_project::read_seats(view, &project)))
+    Ok(read_answer(&core_project::read_seats(&crate::core_body::within_reach(cx, view, facts, read_seats_decl().power), &project)))
 }
 
-fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_parent_chain_decl(), cx, input)?;
-    Ok(read_answer(&core_project::parent_chain(view, project)?))
+    Ok(read_answer(&core_project::parent_chain(&crate::core_body::within_reach(cx, view, facts, read_parent_chain_decl().power), project)?))
 }
 
 #[cfg(test)]
@@ -241,6 +243,32 @@ mod tests {
             parents: vec![root],
             world: id("world"),
             slice: Slice::default(),
+        }
+    }
+
+    /// A read door of the core (gate G1, the twin vaults): a project that the caller's reach does not cover is
+    /// answered EXACTLY as a project that is not there, the same word and the same bytes, by the draft of a revision,
+    /// by the seats (a project's seats are not for everyone in the vault) and by the chain of parents. Within reach
+    /// each of the three answers.
+    #[test]
+    fn a_project_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
+        let (mut b, ana, root) = with_root();
+        let person = ana.as_person().unwrap();
+        let proposal = CardProposal { card: card(root, person), shown_to: person };
+        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
+        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
+        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
+        let no_such = ProjectId(id("no such project"));
+        // A person of the vault with no Grant that reaches the project's place, calling from another world.
+        let reader = b.person("reader", PersonKind::Human);
+        for verb in [DRAFT_REVISION, READ_SEATS, READ_PARENT_CHAIN] {
+            let within = b.call(&verb, ana, world(), &started.project).map(|a| a.output);
+            let by_the_owner = b.call(&verb, ana, elsewhere, &started.project).map(|a| a.output);
+            assert!(by_the_owner.is_ok() && by_the_owner != b.call(&verb, ana, elsewhere, &no_such).map(|a| a.output), "{verb}: the Owner's Grant reaches it from anywhere");
+            let out_of_reach = b.call(&verb, reader, elsewhere, &started.project).map(|a| a.output);
+            let not_there = b.call(&verb, reader, elsewhere, &no_such).map(|a| a.output);
+            assert_eq!(out_of_reach, not_there, "{verb}");
+            assert!(within.is_ok() && within != out_of_reach, "{verb} answers within reach");
         }
     }
 

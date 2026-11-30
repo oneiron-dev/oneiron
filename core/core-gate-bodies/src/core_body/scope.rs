@@ -243,7 +243,7 @@ fn read_room(view: &dyn View, cx: &ActContext, room: Id) -> Result<(Row, RoomRos
 
 fn read_thread(view: &dyn View, cx: &ActContext, thread: Id) -> Result<(Row, PrivateThread), Refusal> {
     let row = view.get(&thread_key(thread)).ok_or_else(|| no_roster("private thread"))?;
-    let roster = PrivateThread::from_bytes(&row.body)?;
+    let roster = PrivateThread::of_thread(&thread, &row.body)?;
     inside_act_place(cx, roster.place())?;
     Ok((row, roster))
 }
