@@ -8,7 +8,7 @@ use crate::Gate;
 use core_grant::{GrantId, GrantState};
 use core_machine::MachineId;
 use core_run::{TryId, TryRow, TryState};
-use core_rows::store::{Batch, Op, View};
+use core_rows::store::{Batch, Op};
 use core_store::FeedPage;
 
 /// The Gate's own reader of the Store's feed, for the waits (ST-8: a cursor per reader).
