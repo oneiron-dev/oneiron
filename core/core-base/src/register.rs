@@ -403,6 +403,12 @@ mod tests {
         let text: String = Name::new("store.stale").into();
         assert_eq!(Name::try_from(text).unwrap(), Name::new("store.stale"));
         assert!(Name::try_from("Not A Name".to_string()).is_err());
+        // The same through stored bytes: a name inside a record reads back, a bad one does not.
+        let held = Holder { n: Name::new("store.stale") };
+        let stored = crate::fingerprint::canonical_bytes(&held).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Holder>(&stored).unwrap(), held);
+        let bad = crate::fingerprint::canonical_bytes(&BTreeMap::from([("n", "Not A Name")])).unwrap();
+        assert!(rmp_serde::from_slice::<Holder>(&bad).is_err());
     }
 
     #[test]
