@@ -1228,6 +1228,7 @@ fn a_go_does_not_resume_a_parked_firing_whose_armers_grant_was_taken_back_before
 
 /// The revoke itself: the tick that closes a parked firing's try as revoked drops the held act the
 /// try waited on and withdraws its ask, so a go that comes later finds nothing to allow.
+/// Old-fix property GA17: a held act is parked with its own wait, and the wait is closed when the act is dropped.
 #[test]
 fn a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused() {
     let d = disk();
@@ -1252,6 +1253,7 @@ fn a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused() {
 /// armer's Grant is taken back before the tick that would run the body again: the tick checks the
 /// revocation first, so the body does not run, the waiting row and the key of its call leave with
 /// the marker, and the firing's try is closed.
+/// Old-fix property GA17: a parked act is resumed only when its wait allows it.
 #[test]
 fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant_was_taken_back() {
     let d = disk();

@@ -437,6 +437,7 @@ fn ln_4_a_failed_send_gives_the_hold_back() {
 // Unknown: look it up; send again only what is idempotent; else ask once
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property GA5: an uncertain send is retried only with proof that it was not delivered, declared idempotence, or one decision of the owner.
 #[test]
 fn ga_5_an_unknown_send_that_cannot_be_told_is_not_sent_again_and_the_owner_is_asked_once() {
     let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::CannotTell]);
@@ -477,6 +478,7 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
     assert_eq!(intent(&g, key("act", 0)).tries, 2);
 }
 
+/// Old-fix property GA5: an uncertain send is looked up by the id of its act.
 #[test]
 fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
     let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: b"found 42".to_vec() }]);
@@ -494,6 +496,7 @@ fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
 // A crash after the intent (GA-9)
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property GA7: the intent is journalled before the dispatch, and a missing outcome is never read as "not executed".
 #[test]
 fn ga_9_an_intent_found_after_a_crash_is_unknown_and_never_sent_by_itself() {
     let script = Script::new();
@@ -525,6 +528,7 @@ fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
     assert_eq!(work.tries(), 2, "the crashed try closed by the check, a next try for the send");
 }
 
+/// Old-fix property GA19: a retry carries the binding the send was first made under, the same id and request.
 #[test]
 fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
     let script = Script::new();
@@ -715,6 +719,7 @@ fn a_secret_named_under_a_binding_that_is_not_the_values_is_refused_before_the_s
 // The bound answer; two requests of one act
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property GA9: an answer is bound and spent only for its original act.
 #[test]
 fn ga_9_the_answer_of_a_held_act_is_bound_before_the_effect_and_spent_after_it() {
     let script = Script::new();
