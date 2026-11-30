@@ -19,10 +19,13 @@ fn end_tag(end: ReceiptEnd) -> u8 {
     }
 }
 
-/// The id of a receipt: the call, how it ended, and the number of the commit it lands in.
+/// The id of a receipt, minted over the machine that writes it and the number of its commit there
+/// (card T21), with the call and how it ended. Receipts travel: two machines that make the same core
+/// commit at the same commit number (the answer to one due row, the test run of one pack) write two
+/// receipts, and neither meets the other's as a row that is "no longer as expected".
 // TRIAL[gate-g5-3]: the brief makes the id from the call and the end; a retried refusal and a second intent of one call end alike, so the commit's number is added to keep every receipt.
-pub(super) fn receipt_id(call: &CallId, end: ReceiptEnd, seq: u64) -> ReceiptId {
-    ReceiptId::of(&[&call.0.to_stored(), &[end_tag(end)], &seq.to_le_bytes()])
+pub(super) fn receipt_id(machine: &core_base::fingerprint::Id, call: &CallId, end: ReceiptEnd, seq: u64) -> ReceiptId {
+    ReceiptId::of(&[&machine.to_stored(), &call.0.to_stored(), &[end_tag(end)], &seq.to_le_bytes()])
 }
 
 pub fn receipt_key(id: &ReceiptId) -> RowKey {

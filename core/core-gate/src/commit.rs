@@ -240,7 +240,7 @@ fn land_with_outcomes(
     // a. The stamp. The Gate is the one writer and holds `&mut Gate`, so the next commit's number
     // is known before the commit; the receipt's id is made from it.
     let seq = before.seq() + 1;
-    let receipt_id = receipt::receipt_id(&plan.header.call, plan.end, seq);
+    let receipt_id = receipt::receipt_id(&gate.machine, &plan.header.call, plan.end, seq);
     let stamp = Stamp { who: plan.header.actor.id, when: times.recording, basis: receipt_id.0, machine: gate.machine };
 
     // c. The signed acts, folded as ONE run in the plan's order: each on the log and the state the
