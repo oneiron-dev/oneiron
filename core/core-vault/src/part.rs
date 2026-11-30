@@ -97,7 +97,7 @@ pub struct VaultPart {
 }
 
 /// What the Gate hands to Vault's rule (step 2, 4.1 rule 2).
-// TRIAL[vault-10]: the frame cannot judge the signer's standing; the Gate hands this ancestry to People, Machine and Grant for VA-11.
+// CHOICE[T2]: the frame judges no standing; the Gate proves each end on its own branch (`Ancestry::branch_of`) and judges every other act against the proved ends (`Ancestry::reaches`), with the ancestry of the whole log.
 #[derive(Clone, Copy, Debug)]
 pub struct Handed<'a> {
     /// The ancestry of the WHOLE log this machine holds, not only of the acts folded so far:
