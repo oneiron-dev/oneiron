@@ -195,14 +195,32 @@ pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -
         return (SlotRead::NoRow, SlotStanding::Empty);
     };
     match row.read::<ValueRow>() {
-        Some(body) if body.key == decl.name && body.place == *place => match body.value {
-            // A stored value whose standing says it cannot be read reads as one that cannot (SG-2).
-            RowValue::Set(v) if value_fits(decl, &v) && body.standing != SlotStanding::Unreadable => {
-                (SlotRead::Value(v), body.standing)
+        Some(body) => {
+            let standing = body.standing;
+            match stored_value(body, &decl.name, place, Some(decl)) {
+                Some(v) => (SlotRead::Value(v), standing),
+                None => (SlotRead::Unreadable, SlotStanding::Unreadable),
             }
-            _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
-        },
-        _ => (SlotRead::Unreadable, SlotStanding::Unreadable),
+        }
+        None => (SlotRead::Unreadable, SlotStanding::Unreadable),
+    }
+}
+
+/// The value a stored row of `setting.value` gives, or `None` when it cannot be read: it names another slot, holds
+/// no value, holds a value that does not fit the key (when the key is known), or its standing says it cannot be read.
+/// Every reader of a stored row goes through here (the ordered read, the fold of a vault with no root, the rooting's
+/// batch act), so a row unreadable for one is unreadable for all (SG-2, SG4).
+pub(crate) fn stored_value(body: ValueRow, key: &Name, place: &SettingPlace, decl: Option<&KeyDecl>) -> Option<Value> {
+    match body.value {
+        RowValue::Set(v)
+            if body.key == *key
+                && body.place == *place
+                && body.standing != SlotStanding::Unreadable
+                && decl.is_none_or(|d| value_fits(d, &v)) =>
+        {
+            Some(v)
+        }
+        _ => None,
     }
 }
 

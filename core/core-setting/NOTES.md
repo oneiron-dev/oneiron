@@ -1,6 +1,50 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.41 s. Tests (`cargo test -p core-setting`): 0.93 s. Lines of Rust: 4,015 (code 2,670 outside `tests.rs`, tests 1,345). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.14 s.
+Check after a warm one-line edit: 0.36 s. Tests (`cargo test -p core-setting`): 1.29 s. Lines of Rust: 4,099 (code 2,693; tests 1,406 in `tests.rs`, `tests/` and the test module of `key.rs`). From `tools/crate_seconds.sh core-setting` on a shared 32-thread host, 4 jobs; the same edit across the workspace 3.06 s.
+
+## The core wave, run 5 (brief 10; fixed form `id | kind | weight | one line`)
+
+B10s5-1 | FAULT | heavy | A row whose value is set and whose standing says it cannot be read was unreadable for the ordered read only: the fold of a vault with no root (`SettingPart::from_rows`) imported its bytes as usable (the Gate's role table could then be a raw table where the empty map belongs), and the rooting's batch act (`rooting_payload`) signed its raw value (a cap that reads zero became a settled loose cap). Every reader of a stored row now goes through one check, `row::stored_value`: the fold imports such a row as unreadable, the rooting signs the key's strictest. Tests `with_no_root_a_row_flagged_unreadable_folds_as_unreadable`, `the_rooting_signs_a_row_flagged_unreadable_as_the_strictest` (both failed before).
+B10s5-2 | FAULT | medium | A key with no order could declare an absent value: `direction_of` ranks it but the read of such a key takes no meet, so a lower "no cap" could mask a cap above it. `KeyDeclRules::check` refuses an absent value on a key with no order.
+B10s5-3 | FAULT | medium | A key could declare its strictest as the absent value at the loosest end: a lost default or an unreadable row then read as "no cap". `KeyDeclRules::check` refuses it. Test `an_absent_value_needs_an_order_and_is_never_a_loosest_strictest` (beside `key.rs`).
+B10s5-4 | SILENT | light | `direction` and `direction_of` share one mapping from the two "no wider" answers (`direction_from`), so the two entry points cannot drift.
+B10s5-5 | CROSS-NOTION | heavy | What the Gate hands Setting's fold must be read at the act's parents, not now: whether the signer is an Owner, the Owner's Grants that name a key, whether the power to set is live, and the moment a Grant's lifetime is judged at; the ancestry already is. The table of keys and the view the projection writes against are now. The full list of the Gate's calls is in the section below.
+
+### What the Gate calls in Setting, and which values are "now" or "at the act's parents"
+A call that judges a new act (a body, the judge, the tick) reads now: a new act's parents are the heads it sees, so now and its parents agree. The fold judges an act that was signed earlier, so every fact that decides what it counts for is at the act's parents.
+- Before `set` and `clear`: `classify_change(view, keys, &Actor, &Kin, key, place, Option<&Value>) -> Result<MoveClass, Refusal>`, then `set(view, keys, key, place, Value)` / `clear(view, keys, key, place) -> Result<Batch, Refusal>`, then `may_change(key, SetBy, &Caller { is_owner, owner_grants }) -> Result<MayChange, Refusal>` with the mark from `mark_in_force(view, keys, key)` (no root) or `SettingPart::mark(key)` (rooted). All now.
+- The move of the mark: `move_mark(view, keys, key, SetBy, &Caller) -> Result<Batch, Refusal>` (no root: the row and the entry in the list); rooted, the signed act `ACT_MOVE_MARK` with `MarkMove { key, to }`. Now.
+- The fold's one call: `SettingFold.fold_act(&mut SettingPart, &ActParts, &SettingHanded { keys, proofs, signer_is_owner, owner_grants, ancestors })`. `keys` is now (the build's table). At the act's parents: `signer_is_owner` (an Owner among the act's ancestors), `owner_grants` (the Owner's Grants that name the key, as the act knew the Grants, judged at the act's own moment), `proofs.power_live` (the power to set held at the act's parents, at the act's own moment), `ancestors` (the act's ancestry). Then `projection(view, &SettingPart, keys) -> Batch` against the view now.
+- The list of changes: `record_change(view, keys, Batch, key, ChangeOf, under: Option<Id>) -> Result<Batch, Refusal>` with `value_change(view, keys, key, place, Option<&Value>) -> Result<ChangeOf, Refusal>` or `ChangeOf::Mark { from, to }`. Now.
+- The taint read: `relaxed_risky(view, keys) -> Vec<RelaxedRisky>`. Now.
+- The rooting's moves of the marks and its batch: `rooting_mark_moves(view, keys) -> Vec<MarkMove>`, then `rooting_payload(view, keys) -> SettingActPayload`. Now (the rooting is the vault's first act).
+- The accepted default (whether it fits its key): `read_default(view, &KeyDecl) -> DefaultRead`. Now.
+- A value fitted from runs: `fitted_value(view, keys, key, place, &ReadAt) -> Result<InForce, Refusal>`; `record_fit(view, keys, SlotId, Value, runs) -> Result<Batch, Refusal>`. Now.
+- The undo-send window: `value_in_force(view, keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt { person, .. }) -> Result<InForce, Refusal>`; its key `undo_send_window_key() -> KeyDecl`. Now.
+- A family's item: `value_in_force(view, keys, key, &ReadAt { item: Some(id), .. })`. Now.
+- Keys bound by a rule across keys: `values_under_rules(view, keys, &ReadAt, &[RuleAcrossKeys]) -> Result<(BTreeMap<Name, InForce>, Vec<Name>), Refusal>`. Now.
+
+### The old-fix properties of brief 10 (SG1 to SG18): held by
+| id | held by |
+|---|---|
+| SG1 | Fell away as a test here: Setting has one read, `value_in_force`, and every value it gives comes through it; a consumer's private copy is outside this crate. |
+| SG2 | `sg_2_a_missing_row_below_the_vault_is_no_bound_of_its_own`, `a_person_and_a_machine_row_narrow_too`, `a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults` |
+| SG3 | `sg3_sg13_the_vaults_row_replaces_the_default_and_rows_below_only_tighten`, `sg_2_a_missing_row_reads_as_the_accepted_default_at_the_vault` |
+| SG4 | `sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit`, `sg_2_a_lost_default_reads_as_the_strictest`, `a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain`, `with_no_root_a_row_flagged_unreadable_folds_as_unreadable`, `the_rooting_signs_a_row_flagged_unreadable_as_the_strictest`, `an_absent_value_needs_an_order_and_is_never_a_loosest_strictest` |
+| SG5 | `sg_3_an_act_is_judged_on_the_settings_as_read_at_one_moment` |
+| SG6 | `sg_1_two_machines_read_the_same_value_whatever_order_the_acts_arrived`, `a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_the_fold` |
+| SG7 | `sg_3_an_act_is_judged_on_the_settings_as_read_at_one_moment` (a change judged on one moment is refused when its row moved) |
+| SG8 | `a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes`, `sg_4_no_code_of_a_pack_runs_inside_the_write_the_hook_is_data` |
+| SG9 | `a_proposal_changes_nothing_until_its_proof_arrives`, `a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_class_and_sets_no_vault_value` |
+| SG10 | `a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes` (the entry names from, to, direction and the Grant), `sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit` (the read names its `Source`) |
+| SG11 | Fell away as a test here: the refusal is the Gate's (its judge reads every key bound to the act); Setting's part, a crossing that refuses, is `sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing`. |
+| SG12 | `sg12_a_set_is_refused_for_a_repeated_entry_never_for_its_length` |
+| SG13 | `sg13_sg17_a_meet_only_tightens_and_the_same_input_again_changes_nothing`, `every_meet_is_lawful`, `a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force` |
+| SG14 | `sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing` |
+| SG15 | Fell away as a test here (H4): the read door is the Gate's; Setting reads only its own tables at the place it is handed. |
+| SG16 | `a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_class_and_sets_no_vault_value`, `an_agent_on_its_own_row_makes_a_safe_move_and_elsewhere_proposes` |
+| SG17 | `sg13_sg17_a_meet_only_tightens_and_the_same_input_again_changes_nothing`, `a_replayed_act_changes_nothing`, `the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list_of_changes` |
+| SG18 | `a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_that_names_it`, `a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_the_fold`; the typed verb itself is the Gate's. |
 
 ## The core wave, run 4 (brief 10; fixed form `id | kind | weight | one line`)
 

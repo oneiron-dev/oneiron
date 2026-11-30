@@ -99,7 +99,12 @@ impl Direction {
 
 /// The direction of a change from `from` to `to`, by the rule.
 pub fn direction(rule: CompareRule, from: &Value, to: &Value) -> Direction {
-    match (no_wider(rule, to, from), no_wider(rule, from, to)) {
+    direction_from(no_wider(rule, to, from), no_wider(rule, from, to))
+}
+
+/// The direction from the two "no wider" answers: the new value no wider than the old, the old no wider than the new.
+fn direction_from(to_no_wider: bool, from_no_wider: bool) -> Direction {
+    match (to_no_wider, from_no_wider) {
         (true, true) => Direction::Same,
         (true, false) => Direction::Tightens,
         (false, true) => Direction::Loosens,
@@ -130,12 +135,7 @@ pub fn no_wider_of(decl: &KeyDecl, a: &Value, b: &Value) -> bool {
 
 /// The direction of a change of a key's value, its absent value included.
 pub fn direction_of(decl: &KeyDecl, from: &Value, to: &Value) -> Direction {
-    match (no_wider_of(decl, to, from), no_wider_of(decl, from, to)) {
-        (true, true) => Direction::Same,
-        (true, false) => Direction::Tightens,
-        (false, true) => Direction::Loosens,
-        (false, false) => Direction::CannotCompare,
-    }
+    direction_from(no_wider_of(decl, to, from), no_wider_of(decl, from, to))
 }
 
 /// The meet of many values of a key (none: `None`). Used by the read and by the fold.
