@@ -16,6 +16,14 @@
 //! goes), an open act still names it (it waits), or neither (its key, its sealed value and its
 //! entry of the known-value index are dropped).
 
+// PORTED FROM crates/oneiron/src/secret_custody/storage_seal.rs (651 lines), the value at rest, FIX by FIX:
+// - KS-6 / FIX-LIST 5687: each generation sealed under its own erasable key -> `deposit_for` makes one wrapping key per version.
+// - the associated data binds the credential, its generation and its role -> `seal_binding` binds the value's id and the version's own key.
+// - every write seals before the row is put, in the writer that minted the key -> the deposit is saved before any row names it (SC22).
+// - an empty (revoked) value is stored empty, under no key -> `prepare_erase` drops every sealed version.
+// - a read that needs no value never opens one -> a record's fields are plain; only a lend, a reveal, a use or the archive opens.
+// - FIX-LIST 10671, a restore checks that a row opens before landing it -> fell away: nothing lands by itself; a row whose key is retired opens nothing and stays masked.
+// - the stored and the plain DTO forms of one record -> one stored form (`row_body`), the value only ever as an `Envelope`.
 use super::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, Kept, KeptVersion, PURPOSE_KEPT_VALUE_SEAL, PutAsk, SecretValue, ValueMove, ValueState, must_be_kept, seal_binding};
 use crate::envelope::{Envelope, ReceivingKey, seal_for_machine};
 use crate::{Handle, Keystore, SecretId, WrapKeyHandle, words};

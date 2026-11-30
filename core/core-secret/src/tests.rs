@@ -74,6 +74,8 @@ mod keystore_file;
 mod second_reading;
 /// The guards before a secret leaves, Secret's Settings.
 mod leaving_guards;
+/// The broker's outside request, a port the host fills.
+mod broker_port;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

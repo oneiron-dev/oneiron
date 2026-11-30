@@ -280,6 +280,38 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
     Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value })
 }
 
+/// The host's door to the outside world: it sends one placed request and gives back the answer's
+/// bytes. The core holds no network (the move's rule: no network below the host); the host fills
+/// this port, and only [`use_through`] hands it a placed request.
+pub trait OutsideSend {
+    fn send(&mut self, request: &PlacedRequest) -> Result<Vec<u8>, Refusal>;
+}
+
+/// One use, from the admission to the answer the caller may see: the value is placed, the host's
+/// port sends the request, and every form of the placed value is stripped from the answer AND
+/// from a refusal of the port, then every value this keystore knows (each version of each kept
+/// value, so also one rotated away) is masked by its handle (SC12). Nothing of the value goes back.
+// PORTED FROM crates/oneiron-broker/src/ (the rule: the broker places the key on the request,
+// sends it itself and gives back a stripped answer; the outside request is a port the host fills).
+pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, port: &mut dyn OutsideSend) -> Result<Vec<u8>, Refusal> {
+    let placed = place(keystore, record, admitted)?;
+    let released = |bytes: &[u8]| {
+        let stripped = placed.strip_answer(bytes);
+        match String::from_utf8(stripped) {
+            Ok(text) => keystore.mask_known_values(&text).into_bytes(),
+            Err(not_text) => not_text.into_bytes(),
+        }
+    };
+    match port.send(&placed) {
+        Ok(mut answer) => {
+            let out = released(&answer);
+            wipe_vec(&mut answer);
+            Ok(out)
+        }
+        Err(refused) => Err(Refusal::new(refused.word, String::from_utf8_lossy(&released(refused.why.as_bytes())).into_owned())),
+    }
+}
+
 /// The replacement for a stripped value.
 pub const STRIPPED: &[u8] = b"[redacted]";
 
