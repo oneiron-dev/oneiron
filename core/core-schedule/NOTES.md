@@ -1,13 +1,23 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
-Figures (core wave, third run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.27 s
-(the workspace 3.83 s); tests 1.64 s; 2,635 lines of Rust (1,768 without the tests; 2,584 before this run, 1,949 before
-the core wave). Measured on the builders' host while other builds ran, not the measuring machine.
+Figures (core wave, fourth run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.17 s
+(the workspace 1.77 s); tests 0.54 s; 2,693 lines of Rust (1,784 without `src/tests.rs`, unchanged; 2,651 before this
+run, 1,949 before the core wave).
+Measured on the builders' host while other builds ran, not the measuring machine.
 
 Where a stopwatch or counter of the engine will hang (built by none here): `due` (index entries read and items given per
 tick); `next_wake` (index entries scanned per idle call); `rebase` (rows and index entries rewritten per restore);
 `first_due_rows` and `arm_jobs_in_force` (rows armed per install and per `open`); `DueRow::from_row` (due-row bodies
 decoded per tick); `zone_of` (zone look-ups per move, and refusals for a zone not known).
+
+## Core wave, builder b15-schedule-4 (Tue 1 Dec 2026)
+
+- A zone named in `KnownZones` with no offsets has no rules and is not known: every move that reads a wall time goes
+  through `zone_of`, so arming refuses, `finish_with_zones`, `lapse_with_zones` and `rebase_with_zones` refuse with
+  `schedule.zone_not_known` and write nothing, and the key's hook leaves the row as it is. Tested on an overdue row.
+- `after_absence` hands back `Result`: a restored or overdue wall time whose zone is not known is refused, as `rebase`
+  refuses it, instead of being read as due at its stored time.
+- The tests that hold brief 15's old-fix properties name their ids; see "Old-fix properties".
 
 ## Core wave, builder b15-schedule-3 (Tue 1 Dec 2026)
 
@@ -152,6 +162,21 @@ join" would be where such a list goes; not built, since the design adds no excep
 
 `OPEN[B2-02]` (lib.rs, `kinds`); `CHOICE[C12]` (declaration.rs `check`; moves.rs `start`); `CHOICE[C35]` (moves.rs
 `refuse`); `CHOICE[C55]` (row.rs `floor`). TRIAL ids schedule-1 to schedule-10 as above.
+
+## Old-fix properties
+
+The ids of brief 15's table (the formal pass), not the design's SC-1 to SC-9. A test that holds one names it in its doc
+comment: SC2, SC3, SC4, SC6, SC9, SC10, SC12 and SC13 (`src/tests.rs`). These fell away from this crate:
+- SC1 (passes rotate among ready sources): held by the Gate's tick (`core-gate`, `src/tick/`); the Schedule hands back
+  `due` in due order and nothing about sources.
+- SC5 (a drain commits nonempty bounded batches): held by the Gate's tick (`core-gate`, `src/tick/`); each move here
+  returns one batch for one row.
+- SC7 (a firing uses the Settings in force at its start): held by Run (`core-run`), which resolves Settings when a run
+  starts; the Schedule copies only the cadence and the lapse window into the row at arming.
+- SC8 (a trigger is satisfied by a durably queued Run): held by Run (`core-run`) and the Gate's tick, which queue the
+  Run; the Schedule gives one `work_key` per occurrence.
+- SC11 (a paused or stopping host starts nothing new): held by the Gate's tick (`core-gate`), which owns the host's
+  state; the Schedule has none.
 
 ## Invariants not tested here
 

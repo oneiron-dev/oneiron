@@ -6,7 +6,7 @@ use crate::civil::KnownZones;
 use crate::row::{ArmedBy, DueKey, DueRow, Retry, ThisCopy, parse_index_key};
 use crate::trigger::Trigger;
 use crate::{TABLE_DUE, TABLE_DUE_INDEX};
-use core_base::register::Name;
+use core_base::register::{Name, Refusal};
 use core_rows::scope::{Location, Moment, Place};
 use core_rows::store::View;
 use std::collections::BTreeSet;
@@ -176,31 +176,31 @@ pub enum AfterAbsence {
 /// The two rules of DESIGN.md 3.14 ("After downtime or a restore") and the rule for a copy that
 /// has not joined, as one pure function. How long the vault was down changes nothing: a repeating
 /// job runs once however many occurrences it missed, and a window is measured from the due time.
-/// `zones`: the zone rules known here; a wall time whose zone is not among them is read as due at its stored time.
-pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy, zones: &KnownZones) -> AfterAbsence {
+/// `zones`: the zone rules known here; a wall time whose zone is not among them is refused, as `rebase` refuses it.
+pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy, zones: &KnownZones) -> Result<AfterAbsence, Refusal> {
     if !row.may_start_on(copy) {
-        return AfterAbsence::WaitsForJoin;
+        return Ok(AfterAbsence::WaitsForJoin);
     }
     if away == Away::Restored
-        && let Some(rebased) = row.rebased(now, zones).ok().flatten().or_else(|| (!row.trigger.is_once()).then(|| row.clone()))
+        && let Some(rebased) = row.rebased(now, zones)?.or_else(|| (!row.trigger.is_once()).then(|| row.clone()))
     {
-        return AfterAbsence::CountsOnFromNow { next_due: rebased.next_due };
+        return Ok(AfterAbsence::CountsOnFromNow { next_due: rebased.next_due });
     }
     let due_at = row.due_at();
     if due_at > now {
-        return AfterAbsence::NotDue { due_at };
+        return Ok(AfterAbsence::NotDue { due_at });
     }
     let late_by_ms = now.0 - due_at.0;
     if row.past_its_window(now) {
-        return AfterAbsence::Lapses { late_by_ms };
+        return Ok(AfterAbsence::Lapses { late_by_ms });
     }
-    match row.trigger.period_ms() {
+    Ok(match row.trigger.period_ms() {
         None => AfterAbsence::FiresLate { late_by_ms },
         Some(period) => {
             // A run asked for now, or a resumed one, may come before the occurrence: then none was missed.
             let missed = if row.next_due > now { 0 } else { (now.0 - row.next_due.0) / period.max(1) + 1 };
-            let next_after_run = row.next_occurrence(now, zones).ok().flatten().unwrap_or(row.next_due);
+            let next_after_run = row.next_occurrence(now, zones)?.unwrap_or(row.next_due);
             AfterAbsence::RunsOnceThenCountsOn { missed, next_after_run }
         }
-    }
+    })
 }

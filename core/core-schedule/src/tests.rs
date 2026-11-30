@@ -113,6 +113,7 @@ fn the_table_of_1_12_has_no_faults_and_names_every_invariant() {
     assert_eq!(ids, ["SC-1", "SC-2", "SC-3", "SC-4", "SC-5", "SC-6", "SC-7", "SC-8", "SC-9"]);
 }
 
+/// SC3 (brief 15): a due row and its place in the due index are written in the one batch of the move that changes its trigger state.
 #[test]
 fn sc_1_a_row_and_its_place_in_the_due_index_change_together() {
     let mut b = Bench::new();
@@ -150,7 +151,7 @@ fn sc_2_a_repeating_job_that_missed_five_periods_runs_once_then_counts_on_from_n
     // The vault was down from 1 to 55: the occurrences 10, 20, 30, 40 and 50 were missed.
     let row = b.row(&key).unwrap();
     assert_eq!(
-        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here(), &KnownZones::NONE),
+        after_absence(&row, m(55), Away::Down { for_ms: 54 }, &here(), &KnownZones::NONE).expect("no wall time here"),
         AfterAbsence::RunsOnceThenCountsOn { missed: 5, next_after_run: m(60) }
     );
     assert_eq!(b.tick(55, &here()).len(), 1);
@@ -160,6 +161,7 @@ fn sc_2_a_repeating_job_that_missed_five_periods_runs_once_then_counts_on_from_n
     assert_eq!(b.tick(60, &here()).len(), 1);
 }
 
+/// SC13 (brief 15): an occurrence keeps the deadline of its recorded trigger however late it is processed.
 #[test]
 fn sc_3_a_one_time_deadline_in_the_past_still_fires_late_in_due_order() {
     let mut b = Bench::new();
@@ -172,7 +174,7 @@ fn sc_3_a_one_time_deadline_in_the_past_still_fires_late_in_due_order() {
     assert_eq!(order, [(second, m(50), Verdict::Start), (first, m(100), Verdict::Start)]);
     let row = b.row(&DueKey::new(job.name.clone(), first)).unwrap();
     assert_eq!(
-        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here(), &KnownZones::NONE),
+        after_absence(&row, m(500), Away::Down { for_ms: 450 }, &here(), &KnownZones::NONE).expect("no wall time here"),
         AfterAbsence::FiresLate { late_by_ms: 400 }
     );
     assert_eq!(b.tick(500, &here()).len(), 2);
@@ -193,7 +195,7 @@ fn sc_3_an_occurrence_past_its_window_lapses_and_never_runs() {
     assert_eq!(start(&b.view(), &key, m(200), &here()).unwrap_err().word, words::PAST_ITS_WINDOW);
     assert_eq!(lapse(&b.view(), &key, m(140)).unwrap_err().word, words::WITHIN_ITS_WINDOW);
     let row = b.row(&key).unwrap();
-    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here(), &KnownZones::NONE), AfterAbsence::Lapses { late_by_ms: 100 });
+    assert_eq!(after_absence(&row, m(200), Away::Down { for_ms: 150 }, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::Lapses { late_by_ms: 100 });
     assert!(b.tick(200, &here()).is_empty(), "a lapsed occurrence never runs");
     assert_eq!(b.rows(), 0, "a one-time row that lapsed is removed");
 
@@ -205,6 +207,7 @@ fn sc_3_an_occurrence_past_its_window_lapses_and_never_runs() {
     assert_eq!(b.row(&sweep_key).unwrap().next_due(), m(40));
 }
 
+/// SC4 (brief 15): after a restore the next wake is the earliest committed due time: no missed repeat run, the deadline stands.
 #[test]
 fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     let mut b = Bench::new();
@@ -223,7 +226,7 @@ fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     b.apply_unchecked(drop_index);
     assert!(!index_faults(&b.view()).is_empty());
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here(), &KnownZones::NONE), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
+    assert_eq!(after_absence(&row, m(1000), Away::Restored, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::CountsOnFromNow { next_due: m(1010) });
     b.apply(rebase(&b.view(), m(1000)));
     assert_eq!(b.row(&sweep_key).unwrap().next_due(), m(1010));
     let items = due(&b.view(), m(1000), &here());
@@ -231,6 +234,7 @@ fn sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands() {
     assert_eq!(items[0].key.job, rung.name, "the deadline stands, and fires late");
 }
 
+/// SC10 (brief 15): a due row starts only on the machine that armed it; a copy that has not joined starts none from the image.
 #[test]
 fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     let mut b = Bench::new();
@@ -240,7 +244,7 @@ fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     assert!(due(&b.view(), m(0), &restored()).is_empty());
     assert_eq!(start(&b.view(), &sweep_key, m(0), &restored()).unwrap_err().word, words::WAITS_FOR_JOIN);
     let row = b.row(&sweep_key).unwrap();
-    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored(), &KnownZones::NONE), AfterAbsence::WaitsForJoin);
+    assert_eq!(after_absence(&row, m(0), Away::Restored, &restored(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::WaitsForJoin);
     // The join's own work, armed on the copy after it landed, runs.
     let retry = deadline("replica.retry_exchange");
     let on_copy_b = Arming { this_copy: restored().id, ..arming(0) };
@@ -253,6 +257,7 @@ fn sc_5_on_a_copy_that_has_not_joined_no_due_row_from_the_image_starts() {
     assert_eq!(due(&b.view(), m(60_000), &joined).len(), 2);
 }
 
+/// SC6 (brief 15): an armed deadline stays in `due` from its due time on, with no hook or traffic, until it is started or lapses.
 #[test]
 fn sc_6_the_schedule_starts_nothing_due_is_an_answer_that_writes_nothing() {
     let mut b = Bench::new();
@@ -268,6 +273,7 @@ fn sc_6_the_schedule_starts_nothing_due_is_an_answer_that_writes_nothing() {
     assert_eq!(first[0].work_key(), due(&view, m(0), &here())[0].work_key(), "one occurrence, one piece of work");
 }
 
+/// SC2 (brief 15): a firing carries the recorded armer to the tick; one whose armer lost the power is refused and the row stays.
 #[test]
 fn sc_7_a_firing_whose_armer_lost_the_power_is_refused_noticed_once_and_the_row_stays() {
     let mut b = Bench::new();
@@ -296,6 +302,7 @@ fn sc_7_a_firing_whose_armer_lost_the_power_is_refused_noticed_once_and_the_row_
     assert_eq!(b.row(&key).unwrap().failures(), 3);
 }
 
+/// SC9 (brief 15): nothing is due before its due time, a retry's included, and a clock set back starts nothing again.
 #[test]
 fn sc_8_nothing_fires_before_its_due_time_and_a_clock_set_back_fires_nothing_again() {
     let mut b = Bench::new();
@@ -319,6 +326,7 @@ fn sc_8_nothing_fires_before_its_due_time_and_a_clock_set_back_fires_nothing_aga
     assert!(due(&b.view(), m(109), &here()).is_empty());
 }
 
+/// SC12 (brief 15): a failed firing stays pending at its own later due time, counted by the back-off from when the failure is seen.
 #[test]
 fn sc_9_a_failure_or_a_start_cut_short_makes_the_next_due_time_later() {
     let mut b = Bench::new();
@@ -410,6 +418,7 @@ fn a_cadence_changed_while_the_vault_was_down_runs_once_whichever_comes_first() 
     assert_eq!(first_change.row(&key).unwrap().next_due(), m(120));
 }
 
+/// SC12 (brief 15): a retry stays pending as one row at its own later due time, each failure later by the back-off from when it is seen.
 #[test]
 fn a_retry_is_a_one_time_due_row_with_its_reason_and_count_of_tries() {
     let mut b = Bench::new();
@@ -478,6 +487,7 @@ fn a_row_armed_by_one_armer_is_not_armed_again_by_another() {
     assert_eq!(err.word, words::ARMED_BY_ANOTHER);
 }
 
+/// SC13 (brief 15): the deadline after downtime is derived from the recorded trigger, not from how long the vault was down.
 #[test]
 fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
     let mut b = Bench::new();
@@ -486,10 +496,10 @@ fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
     b.apply(arm(&b.view(), &job, None, None, &none(), &arming(0)));
     b.tick(0, &here());
     let row = b.row(&key).unwrap();
-    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here(), &KnownZones::NONE);
-    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here(), &KnownZones::NONE);
+    let short = after_absence(&row, m(55), Away::Down { for_ms: 1 }, &here(), &KnownZones::NONE).expect("no wall time here");
+    let long = after_absence(&row, m(55), Away::Down { for_ms: 30 * 86_400_000 }, &here(), &KnownZones::NONE).expect("no wall time here");
     assert_eq!(short, long);
-    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here(), &KnownZones::NONE), AfterAbsence::NotDue { due_at: m(10) });
+    assert_eq!(after_absence(&row, m(5), Away::Down { for_ms: 5 }, &here(), &KnownZones::NONE).expect("no wall time here"), AfterAbsence::NotDue { due_at: m(10) });
 }
 
 #[test]
@@ -507,6 +517,7 @@ fn a_job_wanted_once_in_the_vault_is_armed_on_the_home_machine_only_and_may_be_t
     assert_eq!(b.rows(), 2);
 }
 
+/// SC4 (brief 15): the published next wake of a stopped vault is the earliest due row of a job that wakes it.
 #[test]
 fn a_stopped_vault_is_woken_only_for_a_job_that_wakes_it() {
     let mut b = Bench::new();
@@ -536,6 +547,7 @@ fn a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused() {
     }
 }
 
+/// SC10 (brief 15): neither the due row nor its index entry travels, so a row fires only on the machine that armed it.
 #[test]
 fn the_due_row_stays_on_one_machine() {
     let kinds = kinds();
@@ -804,6 +816,36 @@ mod wall_time {
         assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 2 * DAY)));
         b.apply(rebase_with_zones(&b.view(), m(SUNDAY_0900_JST + 3 * DAY + 5_000), &zones));
         assert_eq!(b.row(&key).map(|row| row.next_due()), Some(m(SUNDAY_0900_JST + 4 * DAY)));
+    }
+
+    /// SC13: an overdue wall time keeps the occurrence of its recorded trigger when its zone is named in the table but
+    /// carries no offsets. No offsets means no rules, so the zone is not known here: arming refuses, and finish, lapse,
+    /// rebase and the answer after a restore refuse the row as it is; none reads it as the end of its series and deletes it.
+    #[test]
+    fn an_overdue_wall_time_whose_zone_is_named_with_no_offsets_is_refused_unchanged_and_never_deleted() {
+        let mut b = Bench::new();
+        let known = KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), tokyo())]));
+        let no_rules = KnownZones(BTreeMap::from([("Asia/Tokyo".to_owned(), ZoneOffsets { offsets: Vec::new() })]));
+        let job = JobDecl::new(Name::new("core.morning"), When::PerArming).lapse_after(LapseAfter::Fixed { ms: 1_000 });
+        let key = DueKey::new(job.name.clone(), None);
+        let word = |batch: Result<Batch, Refusal>| batch.map(|_| ()).map_err(|r| r.word);
+        let at = arming(SUNDAY_0900_JST);
+        assert_eq!(word(arm_with_zones(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at, &no_rules)), Err(words::NEVER_FIRES));
+        b.apply(arm_with_zones(&b.view(), &job, None, Some(at_nine(Vec::new())), &none(), &at, &known));
+        b.apply(start(&b.view(), &key, m(SUNDAY_0900_JST), &here()));
+        let started = b.row(&key);
+        let overdue = m(SUNDAY_0900_JST + 10);
+        assert_eq!(word(finish_with_zones(&b.view(), &key, overdue, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(b.row(&key), started, "finish keeps the row as it was");
+        b.apply(finish_with_zones(&b.view(), &key, overdue, &known));
+        let armed = b.row(&key);
+        let late = m(SUNDAY_0900_JST + DAY + 5_000);
+        assert_eq!(word(lapse_with_zones(&b.view(), &key, late, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(word(rebase_with_zones(&b.view(), late, &no_rules)), Err(words::ZONE_NOT_KNOWN));
+        let row = armed.clone().expect("armed for the next morning");
+        assert_eq!(after_absence(&row, late, Away::Restored, &here(), &no_rules).map_err(|r| r.word), Err(words::ZONE_NOT_KNOWN));
+        assert_eq!(b.row(&key), armed, "lapse and rebase keep the row as it was");
+        assert_eq!(b.rows(), 1, "never deleted");
     }
 
     #[test]
