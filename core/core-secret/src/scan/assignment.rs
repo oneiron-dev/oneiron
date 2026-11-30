@@ -163,13 +163,13 @@ mod tests {
         let text = format!("authorization: Bearer {bearer}");
         assert_eq!(found(&text), [bearer.as_str()]);
         for stand_in in [
-            "password=example-key-0123456789".to_string(),
+            format!("password=example-key-{}", made("", "01234")),
             "API_KEY=$API_KEY".into(),
             "token: <your-token>".into(),
             "secret=xxxxxxxx".into(),
             "api_key: your_api_key_here".into(),
             "token = this.config.token".into(),
-            "password: [secret:ab12cd34]".into(),
+            format!("password: [secret:{}]", made("ab", "12")),
             "the token is fine".into(),
             format!("name={token}"),
         ] {

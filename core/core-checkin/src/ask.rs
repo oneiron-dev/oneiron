@@ -11,7 +11,7 @@
 use crate::act::{Act, ProofKind};
 use crate::decide::{AskPlan, AskTo, ProofWanted, Silence};
 use crate::ladder::{Ladder, Rung, RungKind};
-use crate::mode::{Author, KIND_MODE_ROW, Mode, ModeRow, Subject, Whom, erase_person_from_rows, mode_row_id, mode_row_key};
+use crate::mode::{Author, Mode, ModeRow, RowChange, Subject, Whom, erase_person_from_rows, mode_row_id, write_row};
 use crate::port::Notice;
 use crate::silence::{AtTop, End, end_of_silence};
 use crate::words;
@@ -943,9 +943,7 @@ fn write_standing_row(view: &dyn View, ask: &AskRow, by: PersonId) -> Result<Bat
     let author = Author::StopAsking(by);
     let id = mode_row_id(&about, &ask.act.reach, &whom, &author);
     let row = ModeRow { id, about, at: ask.act.reach, whom, mode: Mode::NeverAsk, author };
-    let key = mode_row_key(id);
-    let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Ok(Batch::new().expect(key.clone(), expected).put(Draft::of(key, KIND_MODE_ROW, ask.act.place, &row)))
+    write_row(view, &RowChange::Put(row), ask.act.place)
 }
 
 /// Why the core withdraws an ask.
