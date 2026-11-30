@@ -7,7 +7,7 @@ use crate::trigger::TriggerRules;
 use crate::trigger::{NO_ZONE, RETRY_CAP_MS, Trigger, retry_after};
 use crate::{InForce, words};
 use core_base::register::{Name, Refusal};
-use core_decls::schedule::{Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
+use core_decls::schedule::{Backoff, JobDecl, JobPlace, LapseAfter, Late, RunsOn, When};
 use core_decls::setting::Value;
 
 /// The wait a back-off gives.
@@ -38,6 +38,10 @@ impl JobDeclRules for JobDecl {
         // CHOICE[C12]: a job wanted once in the vault starts on the home machine and must allow automatic takeover.
         if self.runs_on == RunsOn::HomeMachine && !self.may_be_taken_again {
             return bad("a job wanted once in the vault is declared \"may be taken again\"");
+        }
+        // TRIAL[schedule-11]: the core arms such a job about nothing (`first_due_rows`, `arm_jobs_in_force`), so it has no subject and no subject's place to fire at; refused until those callers can hand a real subject and its place.
+        if self.repeats_by_itself() && self.place == JobPlace::Subject {
+            return bad("a job the core arms by itself is about nothing, so it fires at the vault's level, not at its subject");
         }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {

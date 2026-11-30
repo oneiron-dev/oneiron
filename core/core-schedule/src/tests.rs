@@ -496,6 +496,8 @@ fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
 fn a_job_wanted_once_in_the_vault_is_armed_on_the_home_machine_only_and_may_be_taken_again() {
     let once = every("core.digest", 10).on_the_home_machine();
     assert_eq!(once.check().unwrap_err().word, words::BAD_DECLARATION, "CHOICE C12");
+    // The core arms a job that repeats by itself about nothing: declared at its subject, it is refused.
+    assert_eq!(every("core.digest", 10).at_its_subject().check().unwrap_err().word, words::BAD_DECLARATION);
     let jobs = table(vec![once.may_be_taken_again(), every("core.compact", 10), deadline("checkin.rung")]);
     let mut b = Bench::new();
     b.apply(arm_jobs_in_force(&b.view(), &jobs, &none(), &arming(0), false));
@@ -641,9 +643,10 @@ mod install {
         /// A property of the batch part (the install commit that applies it and the first tick that runs the job
         /// are the Gate's, tested there): every job the core arms by itself gets one due row, due at the first
         /// occurrence its declaration gives (the install's moment for an interval with no first moment), armed by
-        /// the core whatever armer is handed in, at its declared location, with its declared power and "paid"; a
-        /// deadline, a job armed per arming, and a home-only job off the home machine get none; and the part
-        /// applied again over its own rows is refused as a stale write.
+        /// the core whatever armer is handed in, at the vault's level, with its declared power and "paid"; a
+        /// deadline, a job armed per arming, and a home-only job off the home machine get none; such a job declared
+        /// at its subject refuses the part (it has no subject); and the part applied again over its own rows is
+        /// refused as a stale write.
         #[test]
         fn t17_the_install_part_holds_a_first_due_row_for_each_job_the_core_arms_by_itself(
             jobs in declared(), now in 10_000u64..1_000_000, home in any::<bool>(),
@@ -688,6 +691,10 @@ mod install {
 
             let mut b = Bench::new();
             let part = first_due_rows(&jobs_only, &in_force, &at_install, home);
+            if decls.iter().any(|(job, first)| first.is_some() && job.place == JobPlace::Subject) {
+                prop_assert_eq!(part.map(|_| ()).map_err(|r| r.word), Err(words::BAD_DECLARATION));
+                return Ok(());
+            }
             b.apply(part.clone());
 
             let armed: Vec<(&JobDecl, Moment)> = decls.iter().filter_map(|(job, first)| first.map(|f| (job, f))).collect();
@@ -702,7 +709,7 @@ mod install {
                 prop_assert_eq!(item.occurrence, *first);
                 prop_assert_eq!(item.verdict, Verdict::Start);
                 prop_assert_eq!(item.armed_by, None);
-                prop_assert_eq!(item.location, if job.place == JobPlace::Subject { Location::At(place()) } else { Location::Vault });
+                prop_assert_eq!(item.location, Location::Vault);
                 prop_assert_eq!(&item.power, &job.power);
                 prop_assert_eq!(item.paid, job.paid);
             }
