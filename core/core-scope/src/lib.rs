@@ -132,6 +132,15 @@ pub struct Actor {
     pub kind: ActorKind,
 }
 
+/// A mover's standing in the vault, as the Gate proved it (Grant and People sit above Scope, so
+/// their answer is handed in as a value).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultStanding {
+    Owner,
+    Admin,
+    Other,
+}
+
 /// Step 3's invariants of Scope (part 1.1).
 pub const INVARIANTS: &[core_base::register::Invariant] = &[
     core_base::register::Invariant {
@@ -172,6 +181,8 @@ pub mod words {
     pub const ROUTE_LEVEL: Name = Name::new("scope.route.level");
     pub const NOT_THE_OWNER: Name = Name::new("scope.not_the_owner");
     pub const NOT_NARROWER: Name = Name::new("scope.not_narrower");
+    /// Someone who is not in a private thread and is no Owner gives "from now" only.
+    pub const FULL_HISTORY_FROM_OUTSIDE: Name = Name::new("scope.full_history_from_outside");
     /// The person named was erased from the vault and is added to no roster again.
     pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
 }
@@ -199,6 +210,7 @@ pub fn words() -> Vec<Name> {
         ROUTE_LEVEL,
         NOT_THE_OWNER,
         NOT_NARROWER,
+        FULL_HISTORY_FROM_OUTSIDE,
         PERSON_ERASED,
     ]
 }

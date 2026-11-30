@@ -1,6 +1,8 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.52 s | `cargo test -p core-scope`: 0.89 s | lines of Rust: 2,720 (code 1,782, tests 938)
+`cargo check -p core-scope` after a warm one-line edit: 0.21 s | `cargo test -p core-scope`: 0.63 s | lines of Rust: 2,821 (code 1,857, tests 964)
+
+(Measured on a shared build machine at 4 jobs; an earlier measurement of the same hour gave 0.52 s and 0.89 s.)
 
 ## Core wave, first run: what was added, and the points found
 
@@ -25,6 +27,11 @@ kind in `log.rs`.
 - **Card T6, one comparison along a project's ancestry** (`ancestry.rs`): `relation_along(a, b, chain)`, its halves
   `inside_along` and `meet_along`, and `ParentChain::projects()` (each project once, at its shortest distance, nearest first and
   then by id). `ParentChain::nearest_first` now gives each place once and orders equal distances by place.
+- **Who changes a private thread's audience, and what is seen of it from outside** (`thread.rs`): `add_by` and `remove_by` take
+  the mover's standing in the vault (`VaultStanding`, a value from the Gate) and follow the design's "Private threads and who
+  sees them": anyone in the thread, the Owner or an Admin, at any time. An Admin who is not in the thread gives "from now" only
+  (`scope.full_history_from_outside`); the Owner gives either. `facts(standing)` gives the Owner and Admins the five facts of the
+  declared release (id, starter, started, last change of the audience, members now) and gives anyone else nothing.
 - **An erased person** (`log.rs`, `ChangeWhat::Erase`; `RoomRoster::erase`, `PrivateThread::erase`): the fold says nothing of them
   on any machine, and an add of them is refused (`scope.person_erased`).
 
@@ -37,6 +44,8 @@ Points, in the fixed form `id | kind | weight | one line`:
 - core-scope-w1-5 | CONTRACT-GAP | medium | `inside_along` reads a place along a chain only when the place sits in the chain's own project (distance 0). A chain proves the descent of its own project and of no other; an empty chain (a failed read) proves nothing.
 - core-scope-w1-6 | TABLE-GAP | medium | Step 3's table 1.1 has no row for a person erased from the vault; the erase is a line of the log that passes no row of the table (`TRIAL[scope-11]`). The lines of the log still name the erased person's id.
 - core-scope-w1-7 | CROSS-NOTION | medium | Which tier a row has (tier A: rows about other people's standing, rows the Owner marked, rows of an unreadable band) is said by the notion that owns the row; Scope takes the tier as a value.
+- core-scope-w1-11 | CONTRACT-GAP | medium | `TRIAL[scope-4]` is resolved as the design text has it, in `add_by` and `remove_by`. The old `add` and `remove` keep the starter-only rule under `TRIAL[join-scope-4]`, because the Gate's body calls them and holds a test on that refusal; they go when the body hands in the mover's standing.
+- core-scope-w1-12 | DOCS-DIFFER | light | The design says the Owner and Admins see a private thread's "id, creator, dates and member count". Built as two dates of the roster (started, audience last changed); the date of the last message is Memory's and is not here.
 - core-scope-w1-8 | SILENT | light | `met_into_one` grows as the product of the sights of every reader before the sights inside another are dropped; a room of many members each with many sights is the case to measure.
 - core-scope-w1-9 | ORDER | light | For the Gate's notes: a narrowed view that gives the Store's own commit number tells a reader of hidden commits (NI-12). Nothing of Scope's carries a commit number.
 - core-scope-w1-10 | DOCS-DIFFER | light | `TRIAL[scope-10]` is resolved by `ancestry.rs`; trial point 2 below (gaps a and b) is answered by `ParentChain::projects()` and the new order of `nearest_first`; gap (c) by `relation_along`.
@@ -50,6 +59,7 @@ Properties of the brief, and the test that holds each (others are not held yet, 
 - SC20 and the sealed ruling: `a_sealed_row_is_sealed_from_everyone_else_and_the_owner_opens_it`.
 - SC21, SC23, card T6: `t6_a_place_compares_along_the_chain_of_its_own_project_and_of_no_other`, `t6_an_ancestor_reached_by_two_paths_stands_once_and_the_order_is_the_same_on_every_machine`.
 - SC5: `sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round`.
+- SC3 (live standing for the privileged exception) and the release "that a private thread exists": `anyone_in_the_thread_the_owner_or_an_admin_adds_and_removes_and_from_outside_five_facts_show`.
 - a14, the laws of the stricter of two: `the_stricter_of_two_sights_is_inside_both_the_same_both_ways_round_and_the_widest_such`.
 
 Where a stopwatch or a counter of the engine will hang: `reader::reader_scope` (sights in, sights kept, per reader);
@@ -97,8 +107,8 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
   `strictest` (an empty family gives `None`: it adds no term, ILDF2 pin P1), `stricter_by` (for a type that serves both ends,
   such as a band), `strictest_along(ParentChain, value_at)`, and trait `Meet` for Place, Window, Sight.
 - **Bands** (`lib.rs`, `level`): public 0, private 1, sensitive 2, restricted 3, unstamped = 2.
-- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words), table names, `kinds()` (as `ScopeKind`, below).
-- Tests: 26 in the trial, 36 after the first run of the core wave; all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
+- `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words in the trial, 21 now), table names, `kinds()` (as `ScopeKind`, below).
+- Tests: 26 in the trial, 37 after the first run of the core wave; all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
   `sp_4_holds_for_a_private_thread_too`.
 
 ## Not built as designed
@@ -116,7 +126,7 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
 - **TRIAL[scope-3] Making a room is not in the table.** Built: `RoomRoster::make` writes the maker's add as the first add,
   with the first role of the room's roles and the full history. Starting a private thread does the same for the starter. Who
   may make a room is not Scope's (Grant judges it).
-- **TRIAL[scope-4] Who adds to a private thread.** Step 3 1.1 says "the thread's starter, at any time" and quotes his words
+- **scope-4 (resolved in the core wave, see `add_by`) Who adds to a private thread.** Step 3 1.1 says "the thread's starter, at any time" and quotes his words
   "you can add and remove ppl anytime". The accepted page says "Anyone in the thread, and the vault's owner or admin, can add
   or remove people at any time", and RT-ADD refines who chooses the history (an Admin from outside adds from now, the Owner
   from outside may give full history, logged and told). Built as step 3 (step 3 wins). Step 3 reads his words narrower than
@@ -200,8 +210,9 @@ Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `li
 
 ## Left to build
 
-- What Owners and Admins see and do of a private thread (N22, ARCH-0006a `#private-thread-oversight`): the five metadata fields,
-  ask to join, walk in from now with a notice, delete, the Owner's open of the full history; and agents by role.
+- Of what Owners and Admins see and do of a private thread (N22, ARCH-0006a `#private-thread-oversight`), the five facts and the
+  walk in from now are built (`thread.rs`). Left: ask to join, the notice to the thread, delete, the log and the telling when the
+  Owner opens the full history; and agents by role.
 - The vault owner as the implicit owner of every room (today's code), and a room's facet that limits what agents read there
   and never the Owner (N23); a shared world keeping the privacy settings of the vault that owns it (N24).
 - (Built in the core wave: the read side of a room is `audience::audience_scope`, and by presence `disclosure::Clamp`.)
@@ -230,4 +241,4 @@ shipped room policy (`crates/oneiron/src/gate/room_policy.rs:221-245`), the memb
 ## Size
 
 The trial: code 1,606 lines, tests 638 lines. After wave 0's cut: 2,090 lines (code 1,452, tests 638). After the first run of the
-core wave: 2,720 lines (code 1,782, tests 938); the figures of the check and the tests are at the top.
+core wave: 2,821 lines (code 1,857, tests 964); the figures of the check and the tests are at the top.
