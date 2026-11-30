@@ -125,7 +125,7 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
 
 ## Lifted
 
-Nothing copied. Taken as rules from today's engine (`/home/lexi/orchestrator-rack/work/engine-limits-audit-neon/repo`):
+Nothing copied. Taken as rules from today's engine (the old repository at the commit the files below are cited from):
 - BM25's k1 1.2, b 0.75 and its IDF form: `crates/oneiron-store/src/config/bm25.rs`, `crates/oneiron/src/bm25/scoring.rs`.
 - One posting per (term, row) and a per-row list read to delete exactly those: `crates/oneiron/src/store/text_index/index.rs`
   (`deindex_text`).

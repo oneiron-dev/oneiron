@@ -316,6 +316,22 @@ fn me_29_a_vector_is_kept_only_in_the_embedding_space_it_was_made_in() {
     assert!(store.markers(&WORK_VECTOR).is_empty());
 }
 
+/// The guard of the old score (`crates/oneiron/src/bm25/scoring.rs`, RT22): a term found in more
+/// rows than the corpus counts (a word document was lost) still scores above zero, so a damaged
+/// count never turns a hit into no hit.
+#[test]
+fn rt_22_a_term_found_in_more_rows_than_the_corpus_counts_still_scores_above_zero() {
+    let (store, mut w) = Store::open_in_memory();
+    let (a, b) = (key(&NOTE, "a"), key(&NOTE, "b"));
+    let first = doc(&a, room("a"), 100, 0, "river stones", &[]);
+    index(&store, &mut w, &first);
+    index(&store, &mut w, &doc(&b, room("a"), 101, 0, "river reeds", &[]));
+    apply(&mut w, Batch::new().delete(document_key(&IndexedRow::of(&first), &encode_row_key(&a)))).expect("a word document is lost");
+    let hits = search(&store.snapshot(), &sees_all(), &Query { words: Some("river".into()), limit: 10, ..Query::default() });
+    assert_eq!(hits.len(), 2, "both rows are still found");
+    assert!(hits.iter().all(|h| h.score > 0.0 && h.score.is_finite()));
+}
+
 #[test]
 fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let (store, mut w) = Store::open_in_memory();

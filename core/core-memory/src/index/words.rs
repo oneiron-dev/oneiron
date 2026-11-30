@@ -248,6 +248,9 @@ pub(super) fn score(
             continue;
         }
         let df = postings.len() as f64;
+        // PORTED FROM crates/oneiron/src/bm25/scoring.rs @ fc850abbb26: the corpus is never taken as smaller than the
+        // rows a term is found in, so a count that fell behind its postings gives a low weight, never one below zero.
+        let n = n.max(df);
         let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
         for p in postings {
             let tf = f64::from(p.frequency);
