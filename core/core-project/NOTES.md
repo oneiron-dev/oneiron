@@ -1,6 +1,6 @@
 # core-project: notes of the builder (notion 12, Project)
 
-Check after a one-line edit: 0.31 s. Tests (`cargo test -p core-project`, build and run): 1.53 s. Lines of Rust: 2818 (tests 931, code 1887). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026 (run 3); not the measuring machine.
+Check after a one-line edit: 0.31 s. Tests (`cargo test -p core-project`, build and run): 2.10 s. Lines of Rust: 2,824 (tests 937, code 1,887). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026 (run 3); not the measuring machine.
 
 ## Core wave, builder b13, runs 1 to 3 (1 Dec 2026)
 
