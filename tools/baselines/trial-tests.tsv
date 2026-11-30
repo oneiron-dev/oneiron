@@ -363,7 +363,7 @@ core_gate	walk::ga_across_entries::ga_8_a_read_never_waits_while_a_write_of_the_
 core_gate	walk::ga_across_entries::ga_1_every_row_written_by_open_call_and_tick_is_stamped_with_a_receipt_of_its_own_commit	ok	
 core_gate	walk::item_04_machines::item_4_a_machine_is_paired_on_the_owners_yes_in_a_hosted_vault	ok	
 core_gate	receive::tests::st_7_pk_1_a_row_of_a_kind_b_does_not_know_is_carried_untouched_shown_to_nobody_and_travels_on	ok	
-core_gate	walk::item_08_settings_and_schedule::item_8_a_job_wanted_once_follows_the_home_machine	ignored	JOIN commit/receipt x tick x kinds: receipt ids name no machine and receipts travel, so B's answer to the Schedule collides with A's travelled receipt (gate.stale) and the due row stays started (gate-jb-8)
+core_gate	walk::item_08_settings_and_schedule::item_8_a_job_wanted_once_follows_the_home_machine	ok	
 core_gate	walk::item_04_machines::item_4_the_machine_that_made_the_vault_is_picked_as_home	ok	
 core_gate	receive::tests::rank_1_late_arrivals_against_erase_when_b_does_not_know_the_kind_and_holds_no_index	ok	
 core_gate	receive::tests::rank_1_late_arrivals_against_delete_and_erase_on_two_machines_not_alike	ok	
@@ -1004,7 +1004,7 @@ pack_notes	tests::the_job_keeps_one_digest_per_place	ok
 pack_notes	tests::the_pack_goes_into_a_build_beside_the_core_with_no_change_to_it	ok	
 pack_notes	tests::the_job_counts_the_notes_written_since_the_last_digest	ok	
 pack_notes	tests::put_refuses_an_empty_note_and_a_note_over_the_cap_in_force	ok	
-real_vault[tests/real_vault.rs]	installed_code_becomes_active_when_its_test_passes	ignored	GAP core_body/pack.rs: no verb runs the core's test of installed code or records its verdict (gate-j2-12); the pack stays a candidate until the Owner's pack.lift_hold
+real_vault[tests/real_vault.rs]	installed_code_becomes_active_when_its_test_passes	ok	
 real_vault[tests/real_vault.rs]	the_hook_after_put_annotates_the_receipt	ignored	GAP types.rs Receipt and CallAnswer: no field for a hook's annotation; call.rs write drops it (gate-g6-7)
 real_vault[tests/real_vault.rs]	the_job_fires_at_tick_with_no_step_of_the_host_after_the_install	ignored	JOIN run is_home x tick arm_jobs_in_force (no home picked: armed, never claimed, silent); GAP install gives no Grant (gate-j2-13); DESIGN a pack's act always asks (gate-j2-14)
 real_vault[tests/real_vault.rs]	the_packs_verbs_are_not_callable_before_it_is_installed	ok	

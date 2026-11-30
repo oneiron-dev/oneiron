@@ -422,7 +422,6 @@ fn it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_
 /// run); `core_pack::record_verdict` has no verb (TRIAL[gate-j2-12]).
 /// KIND: GAP.
 #[test]
-#[ignore = "GAP core_body/pack.rs: no verb runs the core's test of installed code or records its verdict (gate-j2-12); the pack stays a candidate until the Owner's pack.lift_hold"]
 fn installed_code_becomes_active_when_its_test_passes() {
     let mut h = Host::open();
     h.install();

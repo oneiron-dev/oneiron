@@ -168,7 +168,6 @@ fn item_8_a_due_row_fires_once_on_one_machine_of_two() {
 /// a core commit's call) x `kinds.rs` (receipts travel).
 /// WHOSE: JOIN of the commit door (G5), `tick` and the lead's kinds: TRIAL[gate-jb-8].
 #[test]
-#[ignore = "JOIN commit/receipt x tick x kinds: receipt ids name no machine and receipts travel, so B's answer to the Schedule collides with A's travelled receipt (gate.stale) and the due row stays started (gate-jb-8)"]
 fn item_8_a_job_wanted_once_follows_the_home_machine() {
     use super::item_04_machines::bench_b::*;
     let f = Folders::new();
