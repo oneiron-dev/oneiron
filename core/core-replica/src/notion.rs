@@ -10,7 +10,7 @@
 use crate::copies;
 use core_base::fingerprint::Purpose;
 use core_base::register::{Invariant, Name};
-use core_schedule::JobDecl;
+use core_decls::schedule::JobDecl;
 use core_rows::store::KindDecl;
 
 /// Every kind of row of Replica: the live part's, then the copies part's.

@@ -7,7 +7,7 @@
 use crate::words;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::{Name, Refusal};
-use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 
 /// How long a claim's lease and the executor's lease run from a claim or a renewal, in
 /// milliseconds (step 3 1.14; one key for both leases, as one renewal moves both: run-11).

@@ -1,10 +1,10 @@
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_schedule::{JobDecl, When};
+use core_decls::schedule::{JobDecl, When};
 use core_rows::scope::{Moment, Place};
-use core_secret::broker::{RequestClass, RequestShape};
-use core_setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
+use core_decls::secret::{RequestClass, RequestShape};
+use core_decls::setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
 use core_rows::store::{Batch, Change, KindDecl, Shape, Stamp, View};
 use core_store::{Store, WriteHandle};
 use serde::{Deserialize, Serialize};
@@ -677,7 +677,7 @@ impl CoreCalls for FakeGate {
 fn a_compiled_body_answers_with_bytes_and_a_batch_and_writes_nothing() {
     let (store, _w) = store_with_core();
     let before = store.snapshot().seq();
-    let who = core_grant::Holder { kind: core_grant::HolderKind::Person, id: Id::of(WORLD, &[b"alice"]) };
+    let who = core_decls::grant::Holder { kind: core_decls::grant::HolderKind::Person, id: Id::of(WORLD, &[b"alice"]) };
     let cx = ActContext { actor: who, for_whom: who, place: place(), settings: Default::default(), at: Moment(5), act: Id::of(WORLD, &[b"act"]) };
     let body = MailBody;
     let answer = body.call(&n("mail.message.send"), &cx, &store.snapshot(), b"hi", &FakeGate).expect("answers");

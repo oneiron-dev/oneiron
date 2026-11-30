@@ -6,7 +6,8 @@
 //! `schedule.due_index`: the due time as 8 bytes big-endian, then the row's key; so key order is
 //! due order and "what is due" is a scan of the index from its start.
 
-use crate::declaration::{Backoff, JobDecl};
+use crate::declaration::BackoffRules;
+use core_decls::schedule::{Backoff, JobDecl};
 use crate::trigger::Trigger;
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
 use core_base::fingerprint::Id;

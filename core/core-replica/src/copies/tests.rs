@@ -125,7 +125,7 @@ fn source() -> Source {
     put(&mut wh, Draft::of(edge_key(ea, eb, &Name::new("test.knows")), KIND_EDGE, place(), &edge(eb)));
     let nobody = EntityId::of(&[b"nobody"]);
     put(&mut wh, Draft::of(edge_key(ea, nobody, &Name::new("test.knows")), KIND_EDGE, place(), &edge(nobody)));
-    let job = core_schedule::JobDecl::new(Name::new("test.job"), core_schedule::When::Every { period_ms: 1_000 });
+    let job = core_decls::schedule::JobDecl::new(Name::new("test.job"), core_decls::schedule::When::Every { period_ms: 1_000 });
     let arming = core_schedule::Arming { now: Moment(0), place: place(), this_copy: id("source"), armed_by: None };
     let armed = core_schedule::arm(&store.snapshot(), &job, None, None, &BTreeMap::new(), &arming).expect("arm");
     apply(&mut wh, armed);

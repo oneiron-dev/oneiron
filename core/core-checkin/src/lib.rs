@@ -57,7 +57,7 @@ pub use mode::{
 };
 
 use core_base::register::{Invariant, Name};
-use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_rows::store::{KindDecl, OverLive, Shape};
 
 /// The words a refusal of Check-in can end in. A missing power ends in Grant's own word.

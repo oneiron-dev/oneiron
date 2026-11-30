@@ -12,7 +12,7 @@ use core_people::{PeoplePart, PersonId};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

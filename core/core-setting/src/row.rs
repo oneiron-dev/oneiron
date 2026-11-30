@@ -3,7 +3,8 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use crate::key::{KeyDecl, KeyTable, PlaceKind, Restore};
+use core_decls::setting::{KeyDecl, PlaceKind, Restore};
+use crate::key::KeyTable;
 use crate::slot::SlotStanding;
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
 use crate::{Value, words};

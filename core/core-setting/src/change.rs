@@ -6,7 +6,8 @@
 //! that is the actor's own, its child's or its own layer.
 
 use crate::compare::{Direction, direction};
-use crate::key::{KeyDecl, KeyTable};
+use core_decls::setting::KeyDecl;
+use crate::key::KeyTable;
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
 use crate::Value;
 use core_base::fingerprint::Id;

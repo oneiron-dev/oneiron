@@ -13,14 +13,13 @@ use crate::tests::{PLAIN, World, apply, word};
 use crate::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::act_kinds as grant_kinds;
-use core_grant::{Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::Reach;
 use core_people::{ActDraft, PersonKind};
 use core_base::register::Name;
 use core_rows::scope::Moment;
-use core_setting::{
-    ActProofs, Actor, CompareRule, Doubt, KeyDecl, KeyTable, PlaceKind, ReadAt, SettingAct, SettingActPayload, SettingPart,
-    SlotStanding, SlotWrite, Value, value_in_force,
-};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_setting::{ActProofs, Actor, Doubt, KeyTable, ReadAt, SettingAct, SettingActPayload, SettingPart, SlotStanding, SlotWrite, value_in_force};
 use core_vault::{Ancestry, SignedAct};
 
 fn keys() -> KeyTable {

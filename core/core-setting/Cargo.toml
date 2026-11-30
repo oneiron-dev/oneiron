@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 core-base = { workspace = true }
+core-decls = { workspace = true }
 core-rows = { workspace = true }
 core-scope = { workspace = true }
 serde = { workspace = true }

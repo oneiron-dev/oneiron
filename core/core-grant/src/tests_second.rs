@@ -14,7 +14,7 @@ use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore, PublicKey};
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::{Batch, Change, Stamp, View};
 use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, ActId, Ancestry, SignedAct, VaultId};

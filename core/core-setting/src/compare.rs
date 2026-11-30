@@ -4,7 +4,7 @@
 //! however three values are grouped, because the read and the fold combine rows in no fixed order.
 
 use crate::Value;
-use crate::key::{CompareRule, KeyDecl, ValueType};
+use core_decls::setting::{CompareRule, KeyDecl, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

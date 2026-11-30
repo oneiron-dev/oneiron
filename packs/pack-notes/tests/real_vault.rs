@@ -8,6 +8,7 @@
 //! steps the host had to take between the install and the first call are in `NOTES.md`, part
 //! "In a real vault".
 
+use core_grant::HolderPerson;
 use core_base::fingerprint::{Id, Purpose};
 use core_gate::core_body::part_a::memory::{self as memory_verbs, EraseReport, SearchHit, SearchQuery, SeenRow};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing};

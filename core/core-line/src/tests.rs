@@ -1,11 +1,13 @@
 //! Tests of Line: step 3's invariants LN-1 to LN-7 by id, and each move, on a Store in memory.
 
+use core_setting::KeyDeclRules;
 use super::*;
 use core_base::fingerprint::Purpose;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
-use core_setting::{KeyTable, ReadAt, SettingPlace, Value, first_commit, set, value_in_force};
+use core_decls::setting::Value;
+use core_setting::{KeyTable, ReadAt, SettingPlace, first_commit, set, value_in_force};
 use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 

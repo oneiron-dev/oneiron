@@ -9,6 +9,7 @@
 //! hook's ask (it needs an `AskPlan`, which only Check-in's `decide` makes), a redaction of the
 //! result (the output is the pack's opaque bytes), a proposal and an enqueued call.
 
+use core_grant::HolderPerson;
 use super::{Flight, judge_flight};
 use crate::judge::Judged;
 use crate::types::ReadState;

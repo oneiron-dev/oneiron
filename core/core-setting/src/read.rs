@@ -3,7 +3,8 @@
 //! the key's own compare rule.
 
 use crate::compare::meet_many;
-use crate::key::{KeyDecl, KeyTable, PlaceKind};
+use core_decls::setting::{KeyDecl, PlaceKind};
+use crate::key::KeyTable;
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
 use crate::slot::SlotStanding;
 use crate::Value;

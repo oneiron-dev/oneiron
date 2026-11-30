@@ -5,12 +5,11 @@
 use crate::words;
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
-use core_setting::Value;
+use core_decls::setting::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The first retry after a failure, by default (ARCH-0086 1.3, "Backoff": 60 s).
-pub const RETRY_FIRST_MS: u64 = 60_000;
+pub use core_decls::schedule::RETRY_FIRST_MS;
 /// The longest wait between retries, by default, unless the cadence is shorter (one hour).
 pub const RETRY_CAP_MS: u64 = 3_600_000;
 

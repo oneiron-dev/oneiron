@@ -11,7 +11,7 @@ use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_vault::{ActId, Ancestry};
 use std::borrow::Cow;
 use std::collections::BTreeMap;

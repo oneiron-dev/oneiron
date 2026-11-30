@@ -9,6 +9,19 @@ use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use core_decls::grant::{Holder, HolderKind};
+
+/// The typed id of the person who holds a Grant.
+pub trait HolderPerson {
+    fn as_person(&self) -> Option<PersonId>;
+}
+
+impl HolderPerson for Holder {
+    fn as_person(&self) -> Option<PersonId> {
+        self.person_id().map(PersonId)
+    }
+}
+
 core_base::typed_id!(
     /// The id of a Grant: the fingerprint of the act that gave it. A widening keeps the id
     /// (step 3, 1.8: "the wider Grant replaces the earlier row").
@@ -19,37 +32,6 @@ core_base::typed_id!(
     /// The id of a pact with another vault, under which guest Grants are given.
     pub PactId, "grant.pact"
 );
-
-/// What sort of thing holds a Grant (DESIGN.md 3.6: "a person or a machine or an installed pack").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum HolderKind {
-    Person,
-    Machine,
-    Pack,
-}
-
-/// Who holds a Grant.
-// TRIAL[grant-1]: Machine and Pack sit above Grant, so a holder is a plain Id with a kind; Grant cannot tell a paired machine or an installed pack from a gone one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Holder {
-    pub kind: HolderKind,
-    pub id: Id,
-}
-
-impl Holder {
-    pub fn person(person: PersonId) -> Holder {
-        Holder { kind: HolderKind::Person, id: person.0 }
-    }
-    pub fn machine(machine: Id) -> Holder {
-        Holder { kind: HolderKind::Machine, id: machine }
-    }
-    pub fn pack(pack: Id) -> Holder {
-        Holder { kind: HolderKind::Pack, id: pack }
-    }
-    pub fn as_person(&self) -> Option<PersonId> {
-        (self.kind == HolderKind::Person).then_some(PersonId(self.id))
-    }
-}
 
 /// Where a Grant reaches: the whole vault, or one place and what lies under it.
 // OPEN[C-07]: world against vault is his; a `Place` names exactly one world, so "the whole vault" is a reach of its own here.

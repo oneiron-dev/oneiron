@@ -14,7 +14,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
 use core_secret::PublicKey;
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_vault::{ActId, Ancestry, SignedAct};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

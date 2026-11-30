@@ -24,6 +24,7 @@
 //! - [`kinds`]: Scope's three kinds as the Store's `KindDecl` (Scope cannot name the Store);
 //! - [`words`] and [`purposes`]: the words a body of part A ends in, and the purposes of the ids it makes.
 
+use core_grant::HolderPerson;
 #[path = "memory.rs"]
 pub mod memory;
 #[path = "pack.rs"]
@@ -228,6 +229,7 @@ pub(crate) mod testing {
     //! declaration put together as `tables.rs` would, and a call that frames the input, runs the
     //! body and applies its batch as the commit door would (`Change::from_batch`).
 
+    use core_grant::HolderPerson;
     use crate::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, Times};
     use core_checkin::GuardedEffect;

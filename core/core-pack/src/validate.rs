@@ -2,6 +2,8 @@
 //! that need the other declarations of a build (a name declared by two packs, a reference that
 //! does not resolve) are in `build`.
 
+use core_schedule::JobDeclRules;
+use core_setting::KeyDeclRules;
 use crate::declaration::{Access, BodyForm, Declaration, HookAt, HostMoment, OutcomeKind, Phase};
 use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal};

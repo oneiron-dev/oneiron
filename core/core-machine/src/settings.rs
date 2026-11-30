@@ -1,19 +1,18 @@
 //! The home pick and the residence level: "Settings on a Machine, capped by its Grant" (DESIGN.md
 //! 3.4; step 2, 4.2). Machine declares the two keys at the place "a machine"
-//! (`core_setting::PlaceKind::Machine`), and the pure check that a residence level is within what
+//! (`core_decls::setting::PlaceKind::Machine`), and the pure check that a residence level is within what
 //! the machine's Grant admits. Whether a machine may become the home machine is Replica's, at the
 //! hand-over; Machine gives the pick and the value Replica needs ([`HomeCandidate`]).
 
 use crate::{MachineId, MachinePart, MachineState, Residence, powers, words};
-use core_grant::{GrantPart, Holder, Reach, Verdict, judge_with};
+use core_decls::grant::Holder;
+use core_grant::{GrantPart, Reach, Verdict, judge_with};
 use core_people::{ActDraft, PeoplePart};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_scope::ParentChain;
-use core_setting::{
-    ACT_SET, CompareRule, KeyDecl, KeyTable, PlaceKind, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead,
-    SlotWrite, Sync, Value,
-};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
+use core_setting::{ACT_SET, KeyTable, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead, SlotWrite};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
 

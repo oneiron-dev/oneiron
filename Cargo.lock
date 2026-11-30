@@ -221,6 +221,7 @@ name = "core-checkin"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-grant",
  "core-line",
  "core-people",
@@ -234,6 +235,14 @@ dependencies = [
  "postcard",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "core-decls"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "serde",
 ]
 
 [[package]]
@@ -267,11 +276,11 @@ name = "core-grant"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-people",
  "core-rows",
  "core-scope",
  "core-secret",
- "core-setting",
  "core-store",
  "core-vault",
  "postcard",
@@ -284,6 +293,7 @@ name = "core-line"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-machine",
  "core-rows",
  "core-secret",
@@ -299,6 +309,7 @@ name = "core-machine"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-grant",
  "core-people",
  "core-rows",
@@ -330,11 +341,10 @@ name = "core-pack"
 version = "0.0.1"
 dependencies = [
  "core-base",
- "core-grant",
+ "core-decls",
  "core-memory",
  "core-rows",
  "core-schedule",
- "core-secret",
  "core-setting",
  "core-store",
  "postcard",
@@ -362,6 +372,7 @@ name = "core-project"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-grant",
  "core-memory",
  "core-people",
@@ -379,6 +390,7 @@ name = "core-replica"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-grant",
  "core-machine",
  "core-memory",
@@ -408,6 +420,7 @@ name = "core-run"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-line",
  "core-machine",
  "core-replica",
@@ -426,8 +439,8 @@ name = "core-schedule"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-rows",
- "core-setting",
  "core-store",
  "postcard",
  "serde",
@@ -450,6 +463,7 @@ version = "0.0.1"
 dependencies = [
  "chacha20poly1305",
  "core-base",
+ "core-decls",
  "core-rows",
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -464,6 +478,7 @@ name = "core-setting"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-rows",
  "core-scope",
  "core-store",

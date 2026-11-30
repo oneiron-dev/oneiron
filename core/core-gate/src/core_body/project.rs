@@ -212,6 +212,7 @@ fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &Co
 
 #[cfg(test)]
 mod tests {
+    use core_grant::HolderPerson;
     use super::super::testing::{Bench, id, output, world};
     use super::*;
     use core_people::PersonKind;

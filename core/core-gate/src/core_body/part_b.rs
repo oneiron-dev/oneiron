@@ -28,6 +28,7 @@
     reason = "reached only through `verbs()`, `words()` and `effect_decls()`, which G2's tables call at the merge, and the functions for G6 and G7 above"
 )]
 
+use core_grant::HolderPerson;
 use crate::types::{ActDraft, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_pack::{Access, ActContext, ActInput, EffectDecl, Undo, VerbDecl};

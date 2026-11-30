@@ -32,7 +32,8 @@ mod trigger;
 #[cfg(test)]
 mod tests;
 
-pub use declaration::{ArmBy, Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
+pub use core_decls::schedule::{ArmBy, Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
+pub use declaration::{BackoffRules, JobDeclRules};
 pub use due::{AfterAbsence, Away, DueItem, Verdict, after_absence, due, index_faults, next_wake, started};
 pub use moves::{
     arm, arm_again_from_changed_key, arm_jobs_in_force, arm_retry, ask_for_run_now, disarm, fail, finish, lapse,
@@ -42,7 +43,7 @@ pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
 pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, retry_after};
 
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::KindDecl;
 use core_rows::store::kinds::{OverLive, Shape};
 use std::collections::BTreeMap;

@@ -1,0 +1,266 @@
+//! Setting's declared forms: a value, and the declaration of a key (the pack contract's handle D3).
+//!
+//! Owner: Setting (`core-setting`). Data and its own readers only. Whether a declaration holds together
+//! (`KeyDeclRules::check`), the table of keys in force, comparing two values and every read of a value in force
+//! are rules, and stay in `core-setting`.
+
+use core_base::register::Name;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The value of a Setting: a small closed data model, the same on every machine.
+///
+/// The role table (the key `grant.role_scope`) is a `Map` from a role's name to a `List` of
+/// `Name`s (the powers of that role); Grant reads it as a value handed down (step 2, 4.1).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Name(Name),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+}
+
+impl Value {
+    pub fn as_bool(&self) -> Option<bool> {
+        if let Value::Bool(b) = self { Some(*b) } else { None }
+    }
+    pub fn as_int(&self) -> Option<i64> {
+        if let Value::Int(i) = self { Some(*i) } else { None }
+    }
+    pub fn as_text(&self) -> Option<&str> {
+        if let Value::Text(t) = self { Some(t) } else { None }
+    }
+    pub fn as_name(&self) -> Option<&Name> {
+        if let Value::Name(n) = self { Some(n) } else { None }
+    }
+    pub fn as_list(&self) -> Option<&[Value]> {
+        if let Value::List(l) = self { Some(l) } else { None }
+    }
+    pub fn as_map(&self) -> Option<&BTreeMap<String, Value>> {
+        if let Value::Map(m) = self { Some(m) } else { None }
+    }
+}
+
+/// The type of a key's value: one variant of [`Value`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ValueType {
+    Bool,
+    Int,
+    Text,
+    Name,
+    List,
+    Map,
+}
+
+impl ValueType {
+    pub fn of(value: &Value) -> ValueType {
+        match value {
+            Value::Bool(_) => ValueType::Bool,
+            Value::Int(_) => ValueType::Int,
+            Value::Text(_) => ValueType::Text,
+            Value::Name(_) => ValueType::Name,
+            Value::List(_) => ValueType::List,
+            Value::Map(_) => ValueType::Map,
+        }
+    }
+}
+
+/// The places a value of a key may sit (DESIGN.md 3.8: "the vault, a project, a person, a machine").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PlaceKind {
+    Vault,
+    Project,
+    Person,
+    Machine,
+}
+
+/// The key's own rule for comparing two values: which of two is stricter. A closed list
+/// (ARCH-0086 1.5, "The order"); every rule that has a meet has a lawful one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompareRule {
+    /// An `Int`: the smaller is stricter (a cap, a lifetime, a threshold). The docs' `lower`.
+    SmallerIsStricter,
+    /// An `Int`: the larger is stricter (a wait, a rest, a count of agreeing rulings). `higher`.
+    LargerIsStricter,
+    /// A `Bool` whose `false` refuses (a capability switched off).
+    FalseIsStricter,
+    /// A `Bool` whose `true` refuses (ask first, the secret scan on).
+    TrueIsStricter,
+    /// A `List` read as a set, a permit list: the subset is stricter; the meet is the intersection.
+    SubsetIsStricter,
+    /// A `List` read as a set, a protect list: the superset is stricter; the meet is the union.
+    SupersetIsStricter,
+    // TRIAL[setting-6]: the brief's closed set has no rule for a Map; ARCH-0093 gives `grant.role_scope` the order `each`.
+    /// A `Map` whose entries are `List`s: entry by entry the subset is stricter, and an entry that
+    /// is absent permits nothing (ARCH-0086 1.5: "an absent entry of a map ... permits nothing").
+    SubsetPerEntryIsStricter,
+    /// No value is stricter than another: a move is safe only when it changes nothing (`none`).
+    NotComparable,
+}
+
+impl CompareRule {
+    /// True when rows of the key combine by their meet: only then does "the strictest wins".
+    pub fn has_meet(self) -> bool {
+        !matches!(self, CompareRule::NotComparable)
+    }
+
+    /// The type of value the rule compares; `None` when it takes any type.
+    pub fn takes(self) -> Option<ValueType> {
+        use CompareRule::*;
+        match self {
+            SmallerIsStricter | LargerIsStricter => Some(ValueType::Int),
+            FalseIsStricter | TrueIsStricter => Some(ValueType::Bool),
+            SubsetIsStricter | SupersetIsStricter => Some(ValueType::List),
+            SubsetPerEntryIsStricter => Some(ValueType::Map),
+            NotComparable => None,
+        }
+    }
+}
+
+/// What a key's rows do when a saved image is restored over a live vault (ARCH-0086 1.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Restore {
+    /// The live vault's choice stands; the default.
+    Live,
+    /// The choice is part of what records mean and comes back with them.
+    Content,
+}
+
+/// Whether a key's value holds on every machine of the vault or is a choice about one machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sync {
+    /// The owner's choice holds on every machine: in a rooted vault each change is a signed act.
+    Vault,
+    /// A choice about this machine: it never travels and is never a signed act.
+    Install,
+}
+
+/// The key's ONE hook, as data (ARCH-0086 1.2: "re-arm a schedule, clear parks that wait on the
+/// key"; step 2, seam 9). Names only: the Gate writes the due rows and clears the waits in the
+/// commit of the change, and no code of a pack runs inside the write (SG-4).
+// CHOICE[C72]: D3 declares only the accepted page's one hook, as data; a connection's state stays the pack's row.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChangeHook {
+    /// The declared jobs (Schedule's names) that are armed again from the new value in force.
+    pub jobs_armed_again: Vec<Name>,
+    /// The kinds of wait (Run's names) on this key that are cleared.
+    pub waits_cleared: Vec<Name>,
+}
+
+impl ChangeHook {
+    pub fn is_empty(&self) -> bool {
+        self.jobs_armed_again.is_empty() && self.waits_cleared.is_empty()
+    }
+}
+
+/// What a default that refuses work bounds (DESIGN.md 3.8: "a cap, a count, an expiry").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkBound {
+    Cap,
+    Count,
+    Expiry,
+}
+
+/// The four losses a limit may stand before (DESIGN.md part 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Loss {
+    DataWithNoCopy,
+    MoneyLeaving,
+    SecretLeaving,
+    OwnerLockedOut,
+}
+
+/// What carries a default that refuses work (DESIGN.md part 5, "Carrier"): one of the four
+/// losses, an accepted page, his own words, or a proof or a physical fact that is not a quota
+/// (DESIGN.md part 5, "Not limits": a one-time challenge, a vendor's own expiry, a parser's bound).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Carrier {
+    Loss(Loss),
+    AcceptedPage { page: String, anchor: String },
+    OwnerWords { words: String, said_on: String },
+    ProofOrFact { what: String },
+}
+
+impl Carrier {
+    /// True when the carrier names something: a text carrier with an empty text names nothing.
+    pub fn is_named(&self) -> bool {
+        match self {
+            Carrier::Loss(_) => true,
+            Carrier::AcceptedPage { page, anchor } => !page.trim().is_empty() && !anchor.trim().is_empty(),
+            Carrier::OwnerWords { words, said_on } => !words.trim().is_empty() && !said_on.trim().is_empty(),
+            Carrier::ProofOrFact { what } => !what.trim().is_empty(),
+        }
+    }
+}
+
+/// Said by a key whose default refuses work. The carrier is optional in the data so that a
+/// declaration that arrives without one can be refused by name when the table is put together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusesWork {
+    pub bound: WorkBound,
+    pub carrier: Option<Carrier>,
+}
+
+/// The declaration of one setting key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyDecl {
+    pub name: Name,
+    pub value_type: ValueType,
+    /// The good default, "today's value" for an existing choice (DESIGN.md 3.8).
+    pub default: Value,
+    /// The value an unreadable row or a lost default reads as (SG-2). For a key with a meet it
+    /// must be no wider than the default; for a key with no order nothing can check it.
+    pub strictest: Value,
+    pub places: Vec<PlaceKind>,
+    pub rule: CompareRule,
+    pub restore: Restore,
+    pub sync: Sync,
+    pub on_change: ChangeHook,
+    pub refuses_work: Option<RefusesWork>,
+}
+
+impl KeyDecl {
+    /// A key at the vault only, `restore: live`, `sync: vault`, with no hook, whose default
+    /// refuses no work. The type is the default's.
+    pub fn new(name: Name, default: Value, strictest: Value, rule: CompareRule) -> KeyDecl {
+        KeyDecl {
+            name,
+            value_type: ValueType::of(&default),
+            default,
+            strictest,
+            places: vec![PlaceKind::Vault],
+            rule,
+            restore: Restore::Live,
+            sync: Sync::Vault,
+            on_change: ChangeHook::default(),
+            refuses_work: None,
+        }
+    }
+    pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
+        self.places = places.to_vec();
+        self
+    }
+    pub fn restore(mut self, restore: Restore) -> KeyDecl {
+        self.restore = restore;
+        self
+    }
+    pub fn sync(mut self, sync: Sync) -> KeyDecl {
+        self.sync = sync;
+        self
+    }
+    pub fn on_change(mut self, hook: ChangeHook) -> KeyDecl {
+        self.on_change = hook;
+        self
+    }
+    pub fn refuses_work(mut self, bound: WorkBound, carrier: Option<Carrier>) -> KeyDecl {
+        self.refuses_work = Some(RefusesWork { bound, carrier });
+        self
+    }
+
+    pub fn admits(&self, kind: PlaceKind) -> bool {
+        self.places.contains(&kind)
+    }
+
+}

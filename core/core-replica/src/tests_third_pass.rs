@@ -4,6 +4,7 @@
 //! protected tables, the cut of a removed machine by the log's ancestry, the switch of
 //! replica-19, and the archive's fullness, files and secrets.
 
+use core_schedule::JobDeclRules;
 use crate::behind::{Level, PeerWants, exchanged, move_copy, units_for_peer};
 use crate::copies::{
     BringIn, CarriedSecret, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut, attached_files, bring_in, export_fullness,
@@ -17,7 +18,8 @@ use crate::tests::*;
 use crate::unit::{CarriedRow, Unit, mark_key_in};
 use crate::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, POWER_CARRY, POWER_HOLD, PROTECTED_TABLES, RESIDENCE_LEVELS, TABLE_DELETE_MARK, notion, protected_tables, words};
 use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
-use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Holder, Narrowing, Reach};
+use core_decls::grant::Holder;
+use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Narrowing, Reach};
 use core_machine::MachineId;
 use core_memory::shapes::KIND_EDGE;
 use core_memory::{

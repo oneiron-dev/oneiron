@@ -9,13 +9,15 @@ use crate::settings::*;
 use crate::*;
 use core_base::fingerprint::{Id, check_purposes_distinct};
 use core_grant::fold::{FirstGrants, Give, act_kinds as grant_kinds};
-use core_grant::{GrantPart, Holder, Reach, Verdict, default_role_table, judge, lapse_due};
+use core_decls::grant::Holder;
+use core_grant::{GrantPart, Reach, Verdict, default_role_table, judge, lapse_due};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Power, Rooting};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore, PublicKey};
-use core_setting::{KeyTable, ReadAt, SettingPlace, Value, value_in_force};
+use core_decls::setting::Value;
+use core_setting::{KeyTable, ReadAt, SettingPlace, value_in_force};
 use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Store, WriteHandle};
 use core_vault::checkpoint::{PairingPin, QuorumPolicy};
@@ -529,8 +531,8 @@ fn the_two_keys_are_settings_at_a_machine() {
     assert!(at_vault.is_err());
     // The finding of machine-14: with an order, the machine's row meets the vault's default.
     let ordered = KeyTable::build(
-        [core_setting::KeyDecl::new(KEY_RESIDENCE, Value::Int(2), Value::Int(1), core_setting::CompareRule::SmallerIsStricter)
-            .at(&[core_setting::PlaceKind::Machine])]
+        [core_decls::setting::KeyDecl::new(KEY_RESIDENCE, Value::Int(2), Value::Int(1), core_decls::setting::CompareRule::SmallerIsStricter)
+            .at(&[core_decls::setting::PlaceKind::Machine])]
         .into_iter()
         .map(|k| (Name::new("machine"), k)),
     )
@@ -701,7 +703,7 @@ fn words_kinds_and_purposes_are_declared_once() {
     }
     check_purposes_distinct(&purposes()).unwrap();
     let keys = setting_keys();
-    assert!(keys.iter().all(|k| k.places == vec![core_setting::PlaceKind::Machine]));
+    assert!(keys.iter().all(|k| k.places == vec![core_decls::setting::PlaceKind::Machine]));
     KeyTable::build(keys.into_iter().map(|k| (Name::new("machine"), k))).unwrap();
 }
 

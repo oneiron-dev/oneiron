@@ -1,3 +1,5 @@
+use core_schedule::JobDeclRules;
+use core_setting::KeyDeclRules;
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::{Allowed, Reach, Verdict, roles};
@@ -176,11 +178,11 @@ fn modes_as_a_setting_meet_at_the_stricter() {
     for a in all {
         assert_eq!(Mode::from_value(&a.to_value()), Some(a));
         for b in all {
-            let met = core_setting::meet(core_setting::CompareRule::LargerIsStricter, &a.to_value(), &b.to_value());
+            let met = core_setting::meet(core_decls::setting::CompareRule::LargerIsStricter, &a.to_value(), &b.to_value());
             assert_eq!(met, Some(stricter(a, b).to_value()), "the Setting's meet is the page's strictest for {a:?}, {b:?}");
         }
     }
-    assert_eq!(Mode::from_value(&core_setting::Value::Int(7)), None);
+    assert_eq!(Mode::from_value(&core_decls::setting::Value::Int(7)), None);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@
 //! judged with the same composition as the asker ([`may_answer`]); a rung left with nobody is
 //! skipped at once, and the skip is kept on the ask for its receipt.
 
+use core_grant::HolderPerson;
 use crate::act::{Act, Actor};
 use crate::decide::AskTo;
 use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force};
@@ -19,7 +20,7 @@ use core_base::register::Name;
 use core_run::SpawnParent;
 use core_rows::scope::Moment;
 use core_scope::ParentChain;
-use core_setting::Value;
+use core_decls::setting::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

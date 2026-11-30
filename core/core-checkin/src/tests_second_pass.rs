@@ -1,8 +1,10 @@
 //! The second pass: an Owner's erase held for his own confirm, the markers an ask owes cleared in
 //! the act's commit, the end of silence for every kind of ask, and the Gate's small asks.
 
+use core_schedule::JobDeclRules;
 use super::*;
-use core_setting::{Direction, Value};
+use core_decls::setting::Value;
+use core_setting::Direction;
 use core_rows::store::Op;
 
 fn owners_values<'a>(owners: &[&str], candidates: &'a BTreeMap<PersonId, Candidate>) -> LadderValues<'a> {

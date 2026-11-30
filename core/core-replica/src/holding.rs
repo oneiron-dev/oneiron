@@ -11,7 +11,8 @@ use crate::{
     TABLE_FOLLOWS, TABLE_HOLDING, words,
 };
 use core_base::fingerprint::Id;
-use core_grant::{GrantPart, Holder, Reach};
+use core_decls::grant::Holder;
+use core_grant::{GrantPart, Reach};
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::marks::erase_case;
 use core_memory::{HolderFacts, PresenceState, WriteContext, Writer, WriterClass, confirm_erase, mark_key_of, row_of_erase_marker};

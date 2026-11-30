@@ -33,10 +33,10 @@ pub use change::{
     classify_move, relation,
 };
 pub use compare::{Direction, direction, meet, no_wider, value_fits};
-pub use key::{
-    Carrier, ChangeHook, CompareRule, KeyDecl, KeyTable, Loss, PlaceKind, RefusesWork, Restore, Sync, ValueType,
-    WorkBound,
+pub use core_decls::setting::{
+    Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, Sync, Value, ValueType, WorkBound,
 };
+pub use key::{KeyDeclRules, KeyTable};
 pub use read::{InForce, ReadAt, Source, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
@@ -51,43 +51,6 @@ pub use slot::{
 
 use core_base::register::{Invariant, Name};
 use core_rows::store::{KindDecl, OverLive, Shape};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-/// The value of a Setting: a small closed data model, the same on every machine.
-///
-/// The role table (the key `grant.role_scope`) is a `Map` from a role's name to a `List` of
-/// `Name`s (the powers of that role); Grant reads it as a value handed down (step 2, 4.1).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Value {
-    Bool(bool),
-    Int(i64),
-    Text(String),
-    Name(Name),
-    List(Vec<Value>),
-    Map(BTreeMap<String, Value>),
-}
-
-impl Value {
-    pub fn as_bool(&self) -> Option<bool> {
-        if let Value::Bool(b) = self { Some(*b) } else { None }
-    }
-    pub fn as_int(&self) -> Option<i64> {
-        if let Value::Int(i) = self { Some(*i) } else { None }
-    }
-    pub fn as_text(&self) -> Option<&str> {
-        if let Value::Text(t) = self { Some(t) } else { None }
-    }
-    pub fn as_name(&self) -> Option<&Name> {
-        if let Value::Name(n) = self { Some(n) } else { None }
-    }
-    pub fn as_list(&self) -> Option<&[Value]> {
-        if let Value::List(l) = self { Some(l) } else { None }
-    }
-    pub fn as_map(&self) -> Option<&BTreeMap<String, Value>> {
-        if let Value::Map(m) = self { Some(m) } else { None }
-    }
-}
 
 /// The table of values of keys at places. It holds rows of two kinds, one per restore class.
 pub const TABLE_VALUE: Name = Name::new("setting.value");

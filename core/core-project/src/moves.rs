@@ -17,7 +17,8 @@ use crate::revision::{
 };
 use crate::{KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD, TABLE_REVISION, normalized, powers, project_kind, words};
 use core_base::fingerprint::Id;
-use core_grant::{Holder, Reach, RoleTable};
+use core_decls::grant::Holder;
+use core_grant::{Reach, RoleTable};
 use core_memory::{DeleteCause, EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;

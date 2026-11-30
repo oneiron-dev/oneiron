@@ -29,6 +29,7 @@
 // else in the crate calls them.
 #![allow(dead_code)]
 
+use core_grant::HolderPerson;
 use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};

@@ -7,7 +7,7 @@ use core_base::register::{Refusal, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
 use core_scope::ParentChain;
 use core_secret::{KeyHandle, Keystore};
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::{Change, Stamp, words as store_words};
 use core_store::Store;
 use core_vault::{ActBody, ActId, SignedAct};

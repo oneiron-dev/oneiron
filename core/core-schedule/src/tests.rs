@@ -49,7 +49,7 @@ fn table(jobs: Vec<JobDecl>) -> Register<JobDecl> {
     }
     b.close()
 }
-fn cadence(period_ms: u64) -> core_setting::Value {
+fn cadence(period_ms: u64) -> core_decls::setting::Value {
     Trigger::Every { period_ms, first: None }.to_value()
 }
 fn owes(batch: &Batch) -> usize {
@@ -355,7 +355,7 @@ fn a_job_armed_again_by_a_changed_key_keeps_one_due_row_not_two() {
     assert_eq!((b.rows(), b.index_entries()), (1, 1), "one due row, not two");
     assert_eq!(b.row(&key).unwrap().trigger(), &Trigger::Every { period_ms: 40, first: None });
     assert!(arm_again_from_changed_key(&b.view(), &jobs, &cadence_key, &cadence(40), m(11)).unwrap().is_empty());
-    let not_a_cadence = core_setting::Value::Text("hourly".to_string());
+    let not_a_cadence = core_decls::setting::Value::Text("hourly".to_string());
     let err = arm_again_from_changed_key(&b.view(), &jobs, &cadence_key, &not_a_cadence, m(12)).unwrap_err();
     assert_eq!(err.word, words::NOT_A_CADENCE, "a value that is not a cadence refuses the change");
     // `open` arms from the value in force again: nothing changes.
@@ -373,10 +373,10 @@ fn a_lapse_window_that_is_a_setting_is_copied_into_the_row_and_armed_again_by_it
     let given = Some(Trigger::At(m(100)));
     let err = arm(&b.view(), &job, key.subject, given.clone(), &none(), &arming(0)).unwrap_err();
     assert_eq!(err.word, words::NO_VALUE_IN_FORCE);
-    let in_force = BTreeMap::from([(window_key.clone(), core_setting::Value::Int(50))]);
+    let in_force = BTreeMap::from([(window_key.clone(), core_decls::setting::Value::Int(50))]);
     b.apply(arm(&b.view(), &job, key.subject, given, &in_force, &arming(0)));
     assert_eq!(due(&b.view(), m(200), &here())[0].verdict, Verdict::Lapse, "firing reads the copy, not the Setting");
-    b.apply(arm_again_from_changed_key(&b.view(), &jobs, &window_key, &core_setting::Value::Int(500), m(1)));
+    b.apply(arm_again_from_changed_key(&b.view(), &jobs, &window_key, &core_decls::setting::Value::Int(500), m(1)));
     assert_eq!(due(&b.view(), m(200), &here())[0].verdict, Verdict::Start);
     assert_eq!(b.row(&key).unwrap().trigger(), &Trigger::At(m(100)), "the trigger's copy is kept");
 }
@@ -517,7 +517,7 @@ fn a_stopped_vault_is_woken_only_for_a_job_that_wakes_it() {
 
 #[test]
 fn a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused() {
-    use core_setting::Value;
+    use core_decls::setting::Value;
     for trigger in [Trigger::Every { period_ms: 10, first: Some(m(5)) }, Trigger::Every { period_ms: 3, first: None }, Trigger::At(m(7))] {
         assert_eq!(Trigger::from_value(&trigger.to_value()).unwrap(), trigger);
     }

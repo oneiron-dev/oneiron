@@ -2,14 +2,18 @@
 //! moment, and gives a `Batch`; none writes (step 2, 4.1 rule 1). Each checks its row of
 //! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.
 
-use crate::declaration::{JobDecl, LapseAfter, Late, RunsOn, When, window_from_value};
+use crate::declaration::BackoffRules;
+use crate::declaration::JobDeclArming;
+use crate::declaration::JobDeclRules;
+use core_decls::schedule::{JobDecl, LapseAfter, Late, RunsOn, When};
+use crate::declaration::window_from_value;
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
 use crate::trigger::Trigger;
 use crate::{InForce, KIND_DUE, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 

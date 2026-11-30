@@ -5,7 +5,7 @@
 
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_setting::Value;
+use core_decls::setting::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The Setting key whose value is the role table: a `Value::Map` from a role's name to a

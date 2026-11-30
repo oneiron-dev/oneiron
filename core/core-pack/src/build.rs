@@ -10,8 +10,8 @@ use crate::declaration::{Declaration, EffectDecl, HookAt, HookDecl, PortDecl, Pi
 use crate::validate::{is_reserved, validate};
 use crate::{CORE, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
-use core_schedule::JobDecl;
-use core_secret::broker::RequestTable;
+use core_decls::schedule::JobDecl;
+use core_decls::secret::RequestTable;
 use core_setting::KeyTable;
 use core_rows::store::KindDecl;
 use std::collections::BTreeMap;
@@ -139,7 +139,7 @@ fn reserved(name: &Name) -> Refusal {
 struct TablesBuilder {
     owners: Vec<Name>,
     kinds: BTreeMap<Name, (Name, KindDecl)>,
-    keys: BTreeMap<Name, (Name, core_setting::KeyDecl)>,
+    keys: BTreeMap<Name, (Name, core_decls::setting::KeyDecl)>,
     jobs: BTreeMap<Name, (Name, JobDecl)>,
     verbs: BTreeMap<Name, (Name, VerbEntry)>,
     effects: BTreeMap<Name, (Name, EffectDecl)>,
@@ -152,7 +152,7 @@ struct TablesBuilder {
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// Values for keys, checked against the table of keys at the end.
-    values: Vec<(Name, Name, core_setting::Value)>,
+    values: Vec<(Name, Name, core_decls::setting::Value)>,
 }
 
 fn twice(sort: &str, name: &Name, first: &Name, second: &Name) -> Refusal {

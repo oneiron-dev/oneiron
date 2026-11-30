@@ -279,10 +279,10 @@ fn work_of_occurrence_is_the_rule_of_work_of_due_and_started_work_names_it() {
 fn runs_keys_are_valid_declarations_that_refuse_no_work_and_the_home_goes_first() {
     let table = KeyTable::build(keys().into_iter().map(|k| (NOTION, k))).expect("Run's keys are valid declarations");
     let lease = table.get(&KEY_LEASE_MS).expect("declared");
-    assert!(lease.refuses_work.is_none() && lease.admits(core_setting::PlaceKind::Machine));
+    assert!(lease.refuses_work.is_none() && lease.admits(core_decls::setting::PlaceKind::Machine));
     assert_eq!(lease_ms_of(&lease.default).unwrap(), LEASE_MS_DEFAULT as u64);
-    assert_eq!(word(lease_ms_of(&core_setting::Value::Int(0))), words::NOT_A_DURATION);
-    assert_eq!(word(lease_ms_of(&core_setting::Value::Text("soon".into()))), words::NOT_A_DURATION);
+    assert_eq!(word(lease_ms_of(&core_decls::setting::Value::Int(0))), words::NOT_A_DURATION);
+    assert_eq!(word(lease_ms_of(&core_decls::setting::Value::Text("soon".into()))), words::NOT_A_DURATION);
     let wait = table.get(&KEY_TAKE_OVER_WAIT_MS).expect("declared");
     assert_eq!(take_over_wait_ms_of(&wait.default).unwrap(), TAKE_OVER_WAIT_MS_DEFAULT as u64);
     let machines = machines_with_home(ma());

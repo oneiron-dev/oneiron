@@ -9,7 +9,8 @@
 
 use crate::change::{Actor, Kin, RowRelation, SlotRef, relation};
 use crate::compare::{meet_many, value_fits};
-use crate::key::{KeyDecl, KeyTable, Sync};
+use core_decls::setting::{KeyDecl, Sync};
+use crate::key::KeyTable;
 use crate::row::{
     DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, slot_of_row_key,
     value_draft, value_row_key,

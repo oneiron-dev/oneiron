@@ -13,10 +13,10 @@
 use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Quote, ShownTo, VerbDecl};
 use crate::words;
 use core_base::fingerprint::Id;
-use core_grant::Holder;
+use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_setting::Value;
+use core_decls::setting::Value;
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

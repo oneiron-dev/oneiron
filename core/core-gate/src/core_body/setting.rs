@@ -8,6 +8,7 @@
 //! carries Setting's classification of the change (tightens or loosens, and whose row it is), so the
 //! Gate can ask before an agent's loosening (ARCH-0086 1.5).
 
+use core_grant::HolderPerson;
 use super::{answer, args, encode, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
