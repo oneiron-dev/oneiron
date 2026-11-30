@@ -89,7 +89,7 @@ pub(crate) fn answer_of(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
 /// fall between them (gate-g7-tick's trial point 4, "after the end, before the answer"). With
 /// `signed`, the end is checked against the Gate's verdict of this machine's signature and carries
 /// it, as [`end_signed`](crate::end_signed) does (RN-6).
-// TRIAL[run-12]: the close of a try and the Schedule's next due time in one commit; step 3's tables have them as two moves of two notions, and neither asks for two commits.
+// CHOICE[T19]: the close of a try and the Schedule's next due time in one commit; step 3's tables have them as two moves of two notions, and neither asks for two commits.
 pub fn close_and_answer(
     view: &dyn View,
     here: &Here,

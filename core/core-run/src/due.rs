@@ -150,7 +150,7 @@ pub fn claim_due(
 /// Grant (SC-7, RN-10): a Grant that is gone refuses the claim with `run.grant_gone`, and the Gate
 /// answers the due row with `core_schedule::refuse` (the row "due, the armer no longer holds the
 /// power | refuse", CHOICE C35) instead of a try closed as revoked.
-// TRIAL[run-12]: Schedule's start marker, Run's claim and Run's "started" in one commit; step 3 1.12 says the marker is "a transaction of its own, before the work".
+// CHOICE[T19]: Schedule's start marker, Run's claim and Run's "started" in one commit; step 3 1.12 says the marker is "a transaction of its own, before the work".
 pub fn claim_due_and_start(
     view: &dyn View,
     here: &Here,
@@ -251,7 +251,7 @@ fn fired_again(
     let latest = row.latest().cloned().ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, "the work has no try"))?;
     // A try that never started did nothing, so firing again is not taking the work again; the
     // Schedule's back-off (SC-9: "also a start that was cut short") brought it here.
-    // TRIAL[run-20]: RN-5 is read as asking for a person only after a try that started; a firing again after a claim with no "started" entry needs none.
+    // CHOICE[T7]: RN-5 is read as asking for a person only after a try that started; a firing again after a claim with no "started" entry needs none.
     if !row.kind().may_be_taken_again && !never_started(view, &latest) {
         return Err(Refusal::new(words::NEEDS_A_PERSON, "this job is not taken again without a person (RN-5)"));
     }

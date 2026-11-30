@@ -49,7 +49,7 @@ pub enum AfterUnknown {
 /// kind may be taken again (none for scheduled work: the Schedule's back-off fires it), else
 /// unconfirmed, which blocks the next try (RN-4). Never "failed": unknown is never read as stopped.
 /// Gives the next try, if one was made.
-// TRIAL[run-13]: step 3 marks a try unconfirmed only when its lease is over; a live holder that knows its outcome is unknown says so at once (gate-g7-16), by the same rows.
+// CHOICE[T7]: step 3 marks a try unconfirmed only when its lease is over; a live holder that knows its outcome is unknown says so at once (gate-g7-16), by the same rows of the table.
 pub fn outcome_unknown(view: &dyn View, here: &Here, at: TryRef, holder: &Holder) -> Result<(Option<TryId>, Batch), Refusal> {
     let loaded = crate::rows::Loaded::read(view, at.try_id)?;
     holder_moves(&loaded, at, holder, here)?;
@@ -154,7 +154,7 @@ pub fn next_try_after_unknown(
         batch = found.expect_unchanged(batch);
         batch = match basis {
             AfterUnknown::MayBeTakenAgain => {
-                // TRIAL[run-21]: an unconfirmed try of a kind that may be taken again ends as RN-9 says for that kind.
+                // CHOICE[T7]: an unconfirmed try of a kind that may be taken again ends as RN-9 says for that kind.
                 TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;
                 close_try(view, &mut tr, ClosedAs::Lapsed, batch)?
             }

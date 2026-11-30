@@ -450,6 +450,13 @@ pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value
     Draft::in_form(key, kind, place, value).expect("a row of the Run has canonical bytes")
 }
 
+/// The stored bytes of a work's row, for the Gate's `receive`: it writes the row that
+/// [`settle`](crate::settle) gives in the place of Replica's merge, and compares it with the two
+/// copies byte for byte. One value has one run of bytes, so equal rows are equal bytes.
+pub fn work_body(row: &WorkRow) -> Vec<u8> {
+    core_rows::form::encode(row).expect("a row of the Run has canonical bytes")
+}
+
 /// The one reader of a stored row of the Run. `None`: the body does not read as `T`.
 pub(crate) fn read_row<T: Serialize + DeserializeOwned>(row: &Row) -> Option<T> {
     row.read_in_form().ok()

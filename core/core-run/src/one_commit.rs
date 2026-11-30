@@ -11,7 +11,7 @@
 //! never written. The table asks for "one transaction" for the claim (RN-2) and for "started"
 //! before the work (RN-1, RN-9); it never asks for the claim and the start to be two commits.
 //!
-//! What this changes, said plainly (TRIAL run-12): the claim's look-up of the Grant and the
+//! What this changes, said plainly (card T19, one act costs many commits): the claim's look-up of the Grant and the
 //! start's look-up again are one look-up at one moment, so RN-10's "live at the claim and at the
 //! start" is met by one fact; and step 3's crash case "a crash between claim and start" has no
 //! window left: a crash before the commit leaves the try ready, a crash after it leaves it started.
@@ -36,7 +36,7 @@ use core_rows::store::{Batch, Expected, View};
 /// expected as read); RN-9 ("started" names this boot); RN-10 (`grant_live` is the Gate's look-up
 /// inside this commit; a Grant that is gone refuses the claim, so nothing starts); RN-13 (the
 /// Gate's `fence_check` before the effect is unchanged); LN-4 (`may_claim_paid`).
-// TRIAL[run-12]: the claim and the start, two rows of step 3's table, written in one commit; the claim's and the start's look-up of the Grant are one look-up.
+// CHOICE[T19]: the claim and the start, two rows of step 3's table, written in one commit; the claim's and the start's look-up of the Grant are one look-up.
 pub fn claim_and_start(
     view: &dyn View,
     here: &Here,
@@ -67,7 +67,7 @@ pub fn claim_and_start(
 /// executor named at fence 1, try 1 claimed by `holder`, and "started". No ready entry is ever
 /// written. With it a send costs two commits: this one before the send, and its outcome after.
 /// Work that exists is refused (`run.work_exists`): its ready try goes through [`claim_and_start`].
-// TRIAL[run-12]: enqueue, claim and start, three rows of step 3's table, written in one commit.
+// CHOICE[T19]: enqueue, claim and start, three rows of step 3's table, written in one commit.
 pub fn enqueue_and_start(
     view: &dyn View,
     here: &Here,

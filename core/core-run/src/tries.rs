@@ -662,7 +662,7 @@ pub(crate) fn lapse(view: &dyn View, loaded: &Loaded, here: &Here) -> Result<(Op
             batch
         }
         TryState::Claimed | TryState::Running if work.kind.may_be_taken_again || !started => {
-            // TRIAL[run-2]: a claimed try whose "started" is not in this machine's journal never began; it lapses, and only RN-5 makes its next try.
+            // CHOICE[T7]: a claimed try whose "started" is not in this machine's journal never began; it lapses, and only RN-5 makes its next try (chapter 8, "A run survives a cut": only a call that may have run is not run again by itself).
             TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;
             let mut batch = close_try(view, &mut tr, ClosedAs::Lapsed, batch)?;
             after_close(&mut work, &tr);

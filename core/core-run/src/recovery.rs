@@ -27,7 +27,7 @@ use core_rows::store::{Batch, View};
 /// whose journal holds no "started". It is closed as lapsed, and its work goes back to ready: the
 /// next try is made at once, of any kind, unless the work is scheduled (the Schedule fires it), was
 /// cancelled or has an outcome. A person's claim has no lease and never lapses. Gives the next try.
-// TRIAL[run-20]: the table reclaims only a kind that may be taken again and marks any other unconfirmed; a claim with no "started" entry did nothing, so every kind goes back to ready, as the row "give back" does.
+// CHOICE[T7]: the table reclaims only a kind that may be taken again and marks any other unconfirmed; a claim with no "started" entry did nothing, so every kind goes back to ready, as the row "give back" does. The design tells a lease that never started from an unconfirmed start (chapter 8, "A run survives a cut").
 pub fn reclaim_unstarted(view: &dyn View, here: &Here, try_id: TryId, boot: Id) -> Result<(Option<TryId>, Batch), Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     let executor = fence_stands(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here.machine)?;
@@ -68,7 +68,7 @@ pub fn reclaim_unstarted(view: &dyn View, here: &Here, try_id: TryId, boot: Id) 
 /// the kind becomes the declaration in force. Scheduled work makes no next try here: the
 /// Schedule's back-off fires it, and `claim_due` makes it. Never after a cancel (RN-14). Gives the
 /// next try.
-// TRIAL[run-21]: RN-4 says an unconfirmed try blocks until a receipt or an Owner's write-off; for a kind declared "may be taken again" RN-9 says the try is lapsed, not unconfirmed, so the declaration in force ends it without either.
+// CHOICE[T7]: RN-4 says an unconfirmed try blocks until a receipt or an Owner's write-off; for a kind declared "may be taken again" RN-9 says the try is lapsed, not unconfirmed, so the declaration in force ends it without either.
 pub fn take_again_unconfirmed(
     view: &dyn View,
     here: &Here,

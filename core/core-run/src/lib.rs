@@ -92,7 +92,7 @@ pub use record::{
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
-    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_key,
+    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_body, work_key,
 };
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
@@ -464,7 +464,7 @@ pub enum TryMove {
 }
 
 /// Step 3's table 1.14 "One try", row by row, in the table's order; then the rows the table
-/// lacks, marked.
+/// lacks, each marked `CHOICE[T7]` (card T7: the tables lack rows the code needs; nine rows added).
 ///
 /// For "next try" (and the next try a reclaim or a give-back makes) `from` is the state of try n
 /// and `to` the state of try n+1, which is a row of its own; try n is not written again.
@@ -501,18 +501,18 @@ pub static TRY_LIFE: Life<TryState, TryMove> = Life {
         LifeRow { from: TryState::Running, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Parked, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Closed, by: TryMove::LandTheResult, to: TryState::Closed, keeps: &["RN-16"] },
-        // TRIAL[run-3]: step 3 closes the loser's open try in the first table's "settle" row; the second table has no row for it.
+        // CHOICE[T7]: step 3 closes the loser's open try in the first table's "settle" row; the second table has no row for it. Added: stand down, five rows.
         LifeRow { from: TryState::Ready, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Claimed, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Running, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-13"] },
         LifeRow { from: TryState::Parked, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Stopping, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-14"] },
-        // TRIAL[run-4]: the executor's own "take again" closes its old try as lapsed; a ready or parked try is closed so too (RN-15 keeps its own machine from a reclaim, not from this).
+        // CHOICE[T7]: the executor's own "take again" closes its old try as lapsed; a ready or parked try is closed so too (RN-15 keeps its own machine from a reclaim, not from this). Added: two rows.
         LifeRow { from: TryState::Ready, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5"] },
         LifeRow { from: TryState::Parked, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5", "RN-15"] },
-        // TRIAL[run-5]: "give up" closes the executor's try first; a try still ready has no holder to give it back, so the executor closes it.
+        // CHOICE[T7]: "give up" closes the executor's try first; a try still ready has no holder to give it back, so the executor closes it. Added: one row.
         LifeRow { from: TryState::Ready, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
-        // TRIAL[run-21]: an unconfirmed try of a kind declared "may be taken again" ends as RN-9 says for that kind: closed as lapsed.
+        // CHOICE[T7]: an unconfirmed try of a kind declared "may be taken again" ends as RN-9 says for that kind: closed as lapsed. Added: one row.
         LifeRow { from: TryState::Unconfirmed, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-4", "RN-5", "RN-9"] },
     ],
 };
