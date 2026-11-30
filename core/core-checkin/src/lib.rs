@@ -48,6 +48,7 @@ pub use ask::{
 pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, decide, decide_with_guards, own_proofs};
 pub use ladder::{
     Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder, ladder_with_waits, may_answer,
+    payer_to_ask,
 };
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
 pub use mode::{

@@ -500,3 +500,20 @@ fn a_mode_row_reaches_the_guard_only_when_it_loosens_a_guarded_effect() {
     assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(olga), Mode::AlwaysAsk))).is_empty(), "a tightening is free");
     assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(olga), Mode::NeverAsk).id)).is_empty());
 }
+
+/// The payer join (Line's `line.payer_must_be_asked`): the payer's rung takes the payer Line proved
+/// to ask, before any hold exists; the caller's own line or a payer's permission asks no payer.
+#[test]
+fn the_payers_rung_asks_the_payer_line_names() {
+    use core_line::PayerVerdict;
+    let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::OneWay);
+    let pam = person("pam");
+    assert_eq!(payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), Some(pam));
+    assert_eq!(payer_to_ask(&PayerVerdict::OwnLine { maximum: None }), None);
+    assert_eq!(payer_to_ask(&PayerVerdict::Granted { maximum: Some(5) }), None);
+    // The Gate judges the payer as every person it names (checkin-16): here one who could pay without asking.
+    let facts: BTreeMap<PersonId, Candidate> = [(pam, Candidate { actor: actor("pam", PersonKind::Human, roles::OWNER), holds_power: true })].into_iter().collect();
+    let values = LadderValues { pays: payer_to_ask(&PayerVerdict::AskPayer { payer: pam.0 }), ..owners_values(&["olga"], &facts) };
+    let l = ladder(AskTo::Ladder, &values, &a, &asker("ag").never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
+    assert_eq!(l.rungs.first().map(|r| (r.kind, r.people.clone())), Some((RungKind::Payer, vec![pam])));
+}

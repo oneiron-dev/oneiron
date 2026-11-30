@@ -61,8 +61,10 @@ pub fn jobs() -> Vec<JobDecl> {
     [JOB_RUNG_WAIT, JOB_CUTOFF, JOB_WINDOW].into_iter().map(job_decl).collect()
 }
 
+/// Card T5: an ask's wait is about the ask, so each of the three jobs fires at the ask's place; the
+/// declaration says so, and the armed rows agree with it.
 fn job_decl(name: Name) -> JobDecl {
-    JobDecl::new(name, When::Deadline).may_be_taken_again()
+    JobDecl::new(name, When::Deadline).may_be_taken_again().at_its_subject()
 }
 
 /// The states of an ask (step 3, 1.15), with the three a go passes through at the Gate.
@@ -331,8 +333,7 @@ pub fn ask_of_due(view: &dyn View, key: &DueKey) -> Option<AskId> {
 }
 
 fn arm_at(view: &dyn View, key: &DueKey, at: Moment, place: Place, here: &Here) -> Result<Batch, Refusal> {
-    // Card T5: an ask's wait is about the ask, so its firing is judged at the ask's place.
-    let job = job_decl(key.job.clone()).at_its_subject();
+    let job = job_decl(key.job.clone());
     let arming = Arming { now: here.now, place, this_copy: here.copy, armed_by: None };
     core_schedule::arm(view, &job, key.subject, Some(Trigger::At(at)), &core_schedule::InForce::new(), &arming)
 }
