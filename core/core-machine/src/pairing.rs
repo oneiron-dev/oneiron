@@ -141,6 +141,21 @@ impl ChallengeBoundPin {
     }
 }
 
+/// The public half of the key a machine receives sealed things with (card T26: "two keys from its
+/// first commit, one to sign and one to receive what is sealed for it"). The old home seals what
+/// the next home lacks under a fresh key wrapped for this key, read from the next home's signed
+/// profile ([`MachinePart::receiving_key`]); a file key never travels (SE-10).
+// TRIAL[join-seal-key]: the key-agreement suite is Secret's and is not in this tree: these are the public key's bytes as Secret will write them, and Machine reads none of them. Secret's seal takes this value for `to`; its type replaces this one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivingKey(#[serde(with = "core_rows::form::bytes")] pub Vec<u8>);
+
+/// The draft of `machine.receiving_key`: the machine states its receiving key. The Gate signs it
+/// with the machine's own signing key, which is the proof; the keystore holds both keys before
+/// the first commit.
+pub fn receiving_key_draft(machine: MachineId, key: ReceivingKey) -> ActDraft {
+    ActDraft::of(crate::acts::KIND_RECEIVING_KEY, &crate::acts::ReceivingKeyStated { machine, key })
+}
+
 /// The joining machine's answer: its own key, and its signature over the link, the challenge, the
 /// pin's fingerprint and that key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

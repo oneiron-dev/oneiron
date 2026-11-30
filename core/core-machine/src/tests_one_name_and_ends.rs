@@ -198,3 +198,23 @@ fn a_machines_statement_is_signed_and_checked_through_one_key_path() {
     w.fold(&end, PLAIN).unwrap();
     assert_eq!(word(check_statement(&w.part, &laptop, receipt, b"the job ended", &signature)), words::REMOVED);
 }
+
+#[test]
+fn a_machine_states_its_receiving_key_itself_and_it_is_never_replaced() {
+    let mut w = World::start_a();
+    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let key = ReceivingKey(vec![7; 48]);
+    // The Owner cannot say which key a machine receives with: the machine's signing key binds it.
+    let by_owner = w.sign_next(&w.owner_key.clone(), receiving_key_draft(laptop, key.clone()));
+    assert_eq!(word(w.fold(&by_owner, PLAIN)), words::SIGNER_NOT_ALLOWED);
+    let stated = w.sign_next(&laptop_key, receiving_key_draft(laptop, key.clone()));
+    w.fold(&stated, PLAIN).unwrap();
+    assert_eq!(w.part.receiving_key(&laptop), Some(&key), "what a hand-over seals for");
+    let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, ReceivingKey(vec![8; 48])));
+    assert_eq!(word(w.fold(&other, PLAIN)), words::KNOWN_KEY);
+    assert_eq!(w.part.receiving_key(&laptop), Some(&key));
+    // A removed machine is sealed nothing.
+    let end = w.sign_next(&w.owner_key.clone(), removal(laptop, RemovalReason::ByOwner));
+    w.fold(&end, PLAIN).unwrap();
+    assert_eq!(w.part.receiving_key(&laptop), None);
+}

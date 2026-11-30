@@ -55,7 +55,7 @@ pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
 pub use pairing::{
     ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
-    PairingLinkId, Redeemed, TemporaryUse,
+    PairingLinkId, ReceivingKey, Redeemed, TemporaryUse, receiving_key_draft,
 };
 pub use removal::{grants_ended_by_removal, job_end_drafts, removal_plan};
 pub use signature::{check_statement, sign_statement};
@@ -229,14 +229,17 @@ pub(crate) struct Facts {
     pub(crate) temporary: Option<TemporaryUse>,
     /// The end of a temporary machine's job, when `machine.job_ended` removed it.
     pub(crate) job_ended: Option<JobEnded>,
+    /// The key the machine receives sealed things with, as the machine itself stated it.
+    #[serde(default)]
+    pub(crate) receives: Option<pairing::ReceivingKey>,
 }
 
 impl Facts {
     pub(crate) fn admitted(admission: Admission, started_by: ActId, answers: Vec<Answer>, temporary: Option<TemporaryUse>) -> Facts {
-        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None }
+        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None }
     }
     pub(crate) fn by_hand() -> Facts {
-        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None }
+        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None }
     }
 }
 
@@ -350,6 +353,12 @@ impl MachinePart {
     pub fn level_in_force(&self, machine: &MachineId, grants: &GrantPart, now: Moment) -> Option<ResidenceLevel> {
         let record = self.record(machine)?;
         settings::residence_in_force(&Value::Int(i64::from(record.residence.0)), grants, machine, now)
+    }
+
+    /// The key to seal for a machine: the receiving key in its signed profile, while it is in (card
+    /// T26). A removed machine is sealed nothing.
+    pub fn receiving_key(&self, machine: &MachineId) -> Option<&pairing::ReceivingKey> {
+        self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref())
     }
 
     /// The end of a temporary machine's job, as the log says it (`machine.job_ended`).

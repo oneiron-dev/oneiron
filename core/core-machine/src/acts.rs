@@ -49,6 +49,9 @@ pub const KIND_AGENT_NAMED: Name = Name::new("machine.agent_named");
 /// Machine whose Grant ends with its job"): table 1.9 "remove", with the job and the try named.
 pub const KIND_JOB_ENDED: Name = Name::new("machine.job_ended");
 
+/// A machine states the key it receives sealed things with (card T26).
+pub const KIND_RECEIVING_KEY: Name = Name::new("machine.receiving_key");
+
 /// Machine's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
     KIND_FIRST_MACHINE,
@@ -61,6 +64,7 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_RESTORED_COPY_JOINED,
     KIND_AGENT_NAMED,
     KIND_JOB_ENDED,
+    KIND_RECEIVING_KEY,
 ];
 
 /// Card T2: Machine's kinds that are an END: all each does is take a machine's standing away.
@@ -165,6 +169,15 @@ pub struct AgentNamed {
     pub machine: MachineId,
     /// Set for the explicit move act: the naming on that machine ends.
     pub moved_from: Option<MachineId>,
+}
+
+/// `machine.receiving_key`: signed by the machine's own signing key, which is the proof that the
+/// two keys are one machine's ("a key signs its own binding").
+// TRIAL[machine-21]: the receiving key rides an act of its own, so no payload that is signed today changes its bytes; once the signed payloads have a form with named fields it belongs in `machine.first_machine` and `machine.paired` (card T26, step 3 1.4: the first commit writes "this machine's two keys and its name"), and this kind goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivingKeyStated {
+    pub machine: MachineId,
+    pub key: pairing::ReceivingKey,
 }
 
 /// `machine.job_ended`: the end of a temporary machine's job is a fact of the log, not an end
@@ -309,6 +322,8 @@ fn fold_into(p: &mut MachinePart, act: &SignedAct, h: &Handed<'_>) -> Result<(),
         agent_named(p, act, read(act)?, h)
     } else if *k == KIND_JOB_ENDED {
         job_ended(p, act, read(act)?, h)
+    } else if *k == KIND_RECEIVING_KEY {
+        receiving_key(p, act, read(act)?, h)
     } else {
         refuse(words::NOT_MACHINE_KIND, "this kind of signed act is not Machine's")
     }
@@ -576,6 +591,23 @@ fn job_ended(p: &mut MachinePart, act: &SignedAct, x: JobEnded, h: &Handed<'_>) 
     {
         f.job_ended = Some(x);
     }
+    Ok(())
+}
+
+/// The machine's own statement of its receiving key. Only its signing key binds it, while the
+/// machine stands; "enrolment never replaces an enrolled machine's key", so a second, different
+/// key is refused.
+fn receiving_key(p: &mut MachinePart, act: &SignedAct, x: ReceivingKeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
+    live_machine(p, &x.machine)?;
+    let own = p.machine_of_key(&act.body.signer) == Some(x.machine);
+    if !own || !p.stood_for(&x.machine, &act.id(), &act.body.parents, h.ancestry) {
+        return refuse(words::SIGNER_NOT_ALLOWED, "a machine states its own receiving key, signed by its signing key");
+    }
+    let f = p.facts.get_mut(&x.machine).ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no facts for this machine"))?;
+    if f.receives.as_ref().is_some_and(|held| *held != x.key) {
+        return refuse(words::KNOWN_KEY, "a machine joins once: its receiving key is not replaced");
+    }
+    f.receives = Some(x.key);
     Ok(())
 }
 
