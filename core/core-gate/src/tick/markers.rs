@@ -34,6 +34,11 @@ pub(crate) struct MarkerDrain {
 /// copy's own index work, then what leaves for people and the far side.
 pub(crate) const MARKERS: &[MarkerDrain] = &[
     MarkerDrain {
+        work: core_pack::catalogue::WORK_TEST_RUN,
+        what: "Pack: a candidate's test run is owed; the body's test entry is run where the body is and its verdict recorded (pack.record_verdict), before the tables are built again",
+        drain: super::test_runs::test_runs_owed,
+    },
+    MarkerDrain {
         work: core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
         what: "Pack: the catalogue changed; the tables and the table of verbs are built again (open::rebuild_tables), once",
         drain: rebuild_verb_table,
@@ -47,6 +52,11 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         work: core_checkin::WORK_SETTLED,
         what: "Check-in: an ask settled or ended; call::resume_held on a go, call::drop_held otherwise",
         drain: settled_asks,
+    },
+    MarkerDrain {
+        work: crate::kinds::WORK_INNER_DECIDED,
+        what: "Gate: a held inner act is decided and an outer act waits on it; call::run_again runs the outer act's body again, cleared in that act's commit",
+        drain: inner_acts_decided,
     },
     MarkerDrain {
         work: core_memory::index::WORK_VECTOR,
@@ -268,6 +278,62 @@ fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
             Ok(true) => pass.drained(1),
             Ok(false) => {}
             Err(r) => pass.refuse(r),
+        }
+    }
+}
+
+/// `gate.inner_decided`: each outer act whose held inner act is decided runs again, in the same pass
+/// that resumed or dropped the inner act (this family follows `checkin.settled`). The act's own commit
+/// clears the marker (applied, kept waiting on another inner act, or refused with a receipt); with no
+/// commit, a marker whose waiting act is gone is cleared alone and any other stays for the next tick.
+/// An outer act that is a due job's firing has its try parked on its own held id: it ends as the act ends.
+fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let work = crate::kinds::WORK_INNER_DECIDED;
+    for marker in gate.store.markers(&work) {
+        if !pass.take() {
+            return;
+        }
+        let Some(inner) = Id::from_stored(&marker.key).map(HeldId) else {
+            pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
+            continue;
+        };
+        let firing = crate::call::read_waiting(&gate.store.snapshot(), &inner).and_then(|(row, _)| match row.origin {
+            crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
+            _ => None,
+        });
+        let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
+        let how = match answer {
+            CallAnswer::Done { receipt, .. } => {
+                pass.receipt(receipt);
+                Some(core_run::EndHow::Done)
+            }
+            CallAnswer::Held { receipt, .. } => {
+                pass.receipt(receipt);
+                None
+            }
+            CallAnswer::Refused { refusal, receipt } => {
+                let cause = refusal.word.clone();
+                let gone = receipt.is_none() && cause == crate::words::HELD_ACT_GONE;
+                let ended = receipt.is_some();
+                if let Some(receipt) = receipt {
+                    pass.receipt(receipt);
+                }
+                pass.refuse(refusal);
+                if gone {
+                    match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
+                        Ok(done) => pass.landed(done),
+                        Err(r) => pass.refuse(r),
+                    }
+                }
+                if !ended {
+                    continue;
+                }
+                Some(core_run::EndHow::Failed { cause })
+            }
+        };
+        pass.drained(1);
+        if let (Some((work, held)), Some(how)) = (firing, how) {
+            super::due::end_held_firing(gate, pass, work, held, how, &super::due::asked_of(told));
         }
     }
 }
@@ -564,9 +630,8 @@ fn open_intents(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// `gate.outcome_owed` (card T12): each recorded outcome is told to the pack that sent, once, as an
 /// act of the pack's own at the entry its verb declared, under the pack's own Grant, at the act's
 /// place. The act's id is made from the intent's key, so a tick after a crash or a reopen finds the
-/// act it already applied and tells nothing twice; then the mark is cleared. A pack that is off, a
-/// body that is not here, a refused batch: the outcome stands and the mark waits.
-// TRIAL[join-T12-clear]: the card clears the mark in the entry's own commit; built: the commit after it (the act's id makes the second telling a repeat, so it is still told once).
+/// act it already applied and tells nothing twice. The mark is cleared in the entry's own commit. A
+/// pack that is off, a body that is not here, an entry that refuses: the outcome stands and the mark waits.
 fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
     let work = crate::kinds::WORK_OUTCOME_OWED;
     for marker in gate.store.markers(&work) {
@@ -575,31 +640,39 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "an outcome is owed for an intent that is not in the store"));
             continue;
         };
-        let Some(crate::effect::IntentOutcome::Sent { answer }) = intent.outcome.clone() else { continue };
+        let outcome = match intent.outcome.clone() {
+            Some(crate::effect::IntentOutcome::Sent { answer }) => core_pack_api::OutsideOutcome::Sent { answer },
+            Some(crate::effect::IntentOutcome::Failed { word, .. }) => core_pack_api::OutsideOutcome::Failed { word },
+            Some(crate::effect::IntentOutcome::NotConfirmed) => core_pack_api::OutsideOutcome::NotConfirmed,
+            None => continue,
+        };
         let Some((owner, entry)) = gate.verbs.get(&intent.verb).and_then(|v| Some((v.owner.clone(), v.entry.decl.on_outcome.clone()?))) else { continue };
         if !pass.take() {
             return;
         }
-        // TRIAL[seam-outcome-told]: the seam's `OutsideAnswer` has no stored form, so the entry's frame carries its fields as one tuple: the act, the request's number within it, the port, the far side's answer.
-        let told = (intent.key.call.0, u32::from(intent.key.number), intent.port.clone(), answer);
+        let reads_place = gate.verbs.get(&entry).is_some_and(|v| v.entry.decl.place == core_pack_api::PlaceFrom::Input);
+        let told = core_pack_api::OutcomeTold { act: intent.key.call.0, request: u32::from(intent.key.number), port: intent.port.clone(), outcome };
         let args = postcard::to_allocvec(&told).expect("an answer encodes: plain data");
         let req = CallReq {
             call: CallId::of(&[b"outcome told".as_slice(), marker.key.as_slice()]),
             verb: entry,
-            input: core_pack_api::ActInput { args, ..Default::default() }.encode(),
+            // An entry that reads its place from its input is told at the place of the act that sent.
+            input: core_pack_api::ActInput { args, place: reads_place.then_some(intent.place), ..Default::default() }.encode(),
             presented: core_people::Presented::OneMachine,
             for_whom: None,
             place: intent.place,
         };
-        match crate::call::run_step(gate, req, Origin::Outcome { pack: owner }, pass.times).0 {
+        // The mark is cleared in the entry's own commit. An entry found applied already (its commit landed
+        // and the mark was owed again) answers by its kept call and commits nothing: the mark then goes alone.
+        match crate::call::run_clearing(gate, req, Origin::Outcome { pack: owner }, vec![marker.clone()], pass.times) {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
-                match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
-                    Ok(done) => {
-                        pass.landed(done);
-                        pass.drained(1);
+                pass.drained(1);
+                if gate.store.markers(&work).contains(&marker) {
+                    match land(gate, CoreCommit::new(gate, work.clone(), &marker.key).clear(marker), pass.times) {
+                        Ok(done) => pass.landed(done),
+                        Err(r) => pass.refuse(r),
                     }
-                    Err(r) => pass.refuse(r),
                 }
             }
             CallAnswer::Refused { refusal, .. } => pass.refuse(refusal),

@@ -627,9 +627,9 @@ pub(super) fn record(
     row.state = IntentState::Closed;
     // Card T12: the outcome and the mark that owes it to the sending pack land in this ONE commit,
     // when the verb names an entry that hears it. The record never waits for the pack.
-    // TRIAL[seam-outcome-told]: the seam has a form only for an answer that came back (`OutsideAnswer`); a failed or unconfirmed outcome is recorded and owed to nobody until the seam can say it.
+    // Every final outcome is owed: sent, failed, not confirmed (`core_pack_api::OutcomeTold`).
     let hears = gate.verbs.get(&row.verb).is_some_and(|v| v.entry.decl.on_outcome.is_some());
-    if hears && matches!(outcome, IntentOutcome::Sent { .. }) {
+    if hears {
         batch = batch.owe(crate::kinds::WORK_OUTCOME_OWED, row.key.bytes());
     }
     row.outcome = Some(outcome);

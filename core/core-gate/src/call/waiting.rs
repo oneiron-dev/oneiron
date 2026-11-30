@@ -1,0 +1,138 @@
+//! An outer act that waits on a held inner act (`core_pack_api::Answer::waits_on`; the seam's
+//! `CHOICE[inner-call]`): its row in `gate.waiting`, keyed by the INNER act's held id, the one
+//! commit that keeps it, and the mark the commit that decides the inner act leaves for `tick`.
+//!
+//! The life: a body's call of another verb is held for an ask; the body answers that it waits on
+//! that act. Nothing of that answer is applied. The outer act is kept as it was proved and called
+//! (the row below), its call stands "held", and its caller is answered `CallAnswer::Held`. The commit
+//! that ends the inner act (applied by its resume, or dropped) owes [`WORK_INNER_DECIDED`]; the tick
+//! drains it and runs the outer act's body again ([`super::run_again`]). The body's same call then
+//! finds the SAME inner act: done (the kept answer of its call, GA-3), or refused with the word it
+//! was dropped with; no second inner act is started.
+
+use super::held::{FrozenActor, FrozenOrigin};
+use super::{Flight, Stage, refuse};
+use crate::judge::{self, Judged};
+use crate::kinds::{KIND_WAITING, TABLE_WAITING, WORK_INNER_DECIDED};
+use crate::life::{ActMove, ActState, GATE_LIFE};
+use crate::types::{CallAnswer, CallId, CommitPlan, HeldId, ReceiptEnd, Times};
+use crate::Gate;
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::Holder;
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use serde::{Deserialize, Serialize};
+
+/// A row of `gate.waiting`. It stays on this machine, with the held inner act it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingAct {
+    pub call: CallId,
+    pub verb: Name,
+    /// The input bytes the body ran with and will run with again.
+    pub input: Vec<u8>,
+    /// The place the call was made at, and the place it was judged at (this row's place).
+    pub place: Place,
+    pub at: Place,
+    pub actor: FrozenActor,
+    pub for_whom: Option<Holder>,
+    pub origin: FrozenOrigin,
+    /// The digest of the request as it was called (GA-3).
+    pub request: Id,
+    /// The held inner act this act waits on.
+    pub inner: HeldId,
+    /// Set by the commit that dropped the inner act: the word it was dropped with.
+    pub inner_dropped: Option<Name>,
+}
+
+/// What a flight that is run again carries of its row: the row's key and version (its commit ends
+/// the wait, expecting the row as read), the inner act, and how that act ended when it was dropped.
+pub(crate) struct Waited {
+    pub(super) key: RowKey,
+    pub(super) version: Id,
+    pub(super) inner: HeldId,
+    pub(super) inner_dropped: Option<Name>,
+}
+
+impl Waited {
+    /// The row leaves in the commit that ends the act it kept.
+    pub(super) fn ends(&self) -> Batch {
+        Batch::new().expect(self.key.clone(), Expected::Version(self.version)).delete(self.key.clone())
+    }
+}
+
+pub fn waiting_key(inner: &HeldId) -> RowKey {
+    RowKey::by_id(TABLE_WAITING, inner.0)
+}
+
+/// The act that waits on the held act `inner`, as stored, with its row's version.
+pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)> {
+    let row = view.get(&waiting_key(inner))?;
+    Some((row.read()?, row.version()))
+}
+
+/// The body of `f` answered that it waits on `inner`: ONE commit keeps the act, with its receipt and
+/// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
+pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, times: Times) -> CallAnswer {
+    let view = gate.store.snapshot();
+    let own = super::read_held(&view, &inner)
+        .is_some_and(|(held, _)| matches!(held.origin, FrozenOrigin::Nested { outer, .. } if outer == f.call));
+    // TRIAL[join-inner-of-held]: an act that was itself held for an ask and resumed keeps its answer unspent until its write; kept waiting, it would be judged as a new act when run again. Built: such an act ends refused with this word, as before.
+    if !own || f.resumed.is_some() {
+        let verb = &judged.verb.name;
+        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or this act was held itself)", inner.0));
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    let row = WaitingAct {
+        call: f.call,
+        verb: judged.verb.name.clone(),
+        input: f.input.clone(),
+        place: f.place,
+        at: judged.input.place,
+        actor: FrozenActor::freeze(&f.actor),
+        for_whom: f.for_whom,
+        origin: FrozenOrigin::freeze(&f.origin),
+        request: f.request,
+        inner,
+        inner_dropped: None,
+    };
+    let key = waiting_key(&inner);
+    // Run again and waiting again: on the same inner act the row is written over as read; on another, the old row leaves.
+    let before = match &f.waited {
+        Some(w) if w.key == key => Batch::new().expect(key.clone(), Expected::Version(w.version)),
+        Some(w) => w.ends().expect(key.clone(), Expected::Absent),
+        None => Batch::new().expect(key.clone(), Expected::Absent),
+    };
+    let plan = CommitPlan {
+        header: f.header(row.at, judged.under()),
+        end: ReceiptEnd::Held,
+        word: None,
+        batch: before.put(Draft::of(key, KIND_WAITING, row.at, &row)),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: f.clear.clone(),
+        keep_answer: None,
+    };
+    match crate::commit::commit_call_at(gate, plan, times, f.request) {
+        Ok(done) => CallAnswer::Held { held: judge::held_of(f.call), receipt: done.receipt },
+        Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
+    }
+}
+
+/// For the commit that ends the held act `inner` (its row leaves in `batch`): when an outer act waits
+/// on it, the same commit owes the tick that act's next run, and a drop writes its word on the row.
+pub(super) fn inner_decided(view: &dyn View, inner: &HeldId, dropped: Option<&Name>, batch: Batch) -> Batch {
+    let key = waiting_key(inner);
+    let Some(row) = view.get(&key) else { return batch };
+    let batch = batch.owe(WORK_INNER_DECIDED, inner.0.to_stored());
+    match (dropped, row.read::<WaitingAct>()) {
+        (Some(word), Some(mut waiting)) => {
+            waiting.inner_dropped = Some(word.clone());
+            batch.expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_WAITING, waiting.at, &waiting))
+        }
+        _ => batch,
+    }
+}

@@ -24,6 +24,7 @@
 //!
 //! Many commits, not one: see `NOTES-G7-TICK.md`, "One tick, many commits", and `NOTES-J2.md`.
 
+pub(crate) mod deposits;
 mod due;
 mod erase;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod markers;
 mod owed;
 mod people_jobs;
 mod settle;
+mod test_runs;
 #[cfg(test)]
 mod tests;
 mod upkeep;
@@ -101,9 +103,11 @@ pub mod words {
     /// A firing was refused because its armer no longer holds the power (SC-7): the line of the
     /// report that tells the armer and the project's lead.
     pub const FIRING_REFUSED: Name = Name::new("gate.firing_refused");
+    /// A pack's own test run failed: the line of the report that says what failed. The verdict is recorded.
+    pub const TEST_RUN_FAILED: Name = Name::new("gate.test_run_failed");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED]
+        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED, TEST_RUN_FAILED]
     }
 }
 
@@ -208,6 +212,10 @@ pub(crate) fn tick_until(gate: &mut Gate, times: Times, core_jobs: &[CoreJob], s
 fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob], stop_after: Option<&'static [u8]>) -> TickReport {
     let mut report = TickReport::default();
     let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false };
+    // Secret's pending deposits are settled first (card T27): no row is written and no step is spent.
+    if let Err(r) = deposits::sweep(gate) {
+        pass.refuse(r);
+    }
     for step in STEPS {
         (step.run)(gate, &mut pass);
         if pass.stopped {

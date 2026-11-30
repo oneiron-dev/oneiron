@@ -10,6 +10,7 @@
 //! result (the output is the pack's opaque bytes), a proposal and an enqueued call.
 
 use core_grant::HolderPerson;
+use super::measurement::HookNote;
 use super::{Flight, judge_flight};
 use crate::judge::Judged;
 use crate::types::ReadState;
@@ -70,7 +71,7 @@ fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry,
 
 /// The hooks before the verb. A rewrite replaces the input and judges the act again (the digest of
 /// the request as called stays: GA-3 is about what the caller sent).
-pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, notes: &mut Vec<String>) -> Result<(), Refusal> {
+pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, notes: &mut Vec<HookNote>) -> Result<(), Refusal> {
     let verb = judged.verb.name.clone();
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::Before).cloned().collect();
     let class = actor_class(read, judged);
@@ -80,7 +81,7 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
         for outcome in outcomes {
             match outcome {
                 HookOutcome::Continue => {}
-                HookOutcome::AddNote(note) => notes.push(note),
+                HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
                 HookOutcome::Rewrite(input) => {
                     f.input = input;
                     *judged = judge_flight(gate, read, f, true)?;
@@ -96,7 +97,7 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
 }
 
 /// The hooks after the verb, before the commit: they see the result; their notes join the act.
-pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, notes: &mut Vec<String>) -> Result<Vec<u8>, Refusal> {
+pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, notes: &mut Vec<HookNote>) -> Result<Vec<u8>, Refusal> {
     let verb = judged.verb.name.clone();
     let read = gate.read_state(judged.times);
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::After).cloned().collect();
@@ -107,7 +108,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
         for outcome in outcomes {
             match outcome {
                 HookOutcome::Continue => {}
-                HookOutcome::AddNote(note) | HookOutcome::Annotate(note) => notes.push(note),
+                HookOutcome::AddNote(note) | HookOutcome::Annotate(note) => notes.push(HookNote::of(&hook.decl.name, note)),
                 HookOutcome::Redact { .. } => return Err(not_built("a redaction of an opaque result")),
                 HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
                 HookOutcome::Rewrite(_) | HookOutcome::Skip { .. } | HookOutcome::Ask { .. } => {}

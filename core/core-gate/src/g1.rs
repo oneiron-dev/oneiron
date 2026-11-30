@@ -47,6 +47,7 @@ const OUTCOME: Name = Name::new("gatecase.outcome");
 const WIRE: Name = Name::new("gatecase.wire");
 const KEEP: Name = Name::new("gatecase.keep");
 const FORM: Name = Name::new("gatecase.form");
+const NOTED: Name = Name::new("gatecase.noted");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -87,6 +88,14 @@ fn declaration() -> Declaration {
     d.grant_asked.powers.insert(OUTCOME);
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
     d.grant_asked.powers.insert(WRITE);
+    // A hook after the plain write, which adds a note to the act.
+    d.hooks = vec![core_pack_api::HookDecl {
+        name: NOTED,
+        at: core_pack_api::HookAt::After(core_pack_api::VerbSelector { verbs: vec![core_pack_api::VerbPattern::Exact(WRITE)], keys: Vec::new() }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![core_pack_api::OutcomeKind::AddNote],
+    }];
     d
 }
 
@@ -143,15 +152,23 @@ impl CompiledBody for Body {
                 Ok(Answer { output: postcard::to_allocvec(&number).expect("a number encodes"), ..Answer::default() })
             }
             "gatecase.outcome" => {
-                let (_act, number, _port, answer): (Id, u32, Name, Vec<u8>) = read(input)?;
-                wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(number, answer))))
+                let told: core_pack_api::OutcomeTold = read(input)?;
+                let heard = match told.outcome {
+                    core_pack_api::OutsideOutcome::Sent { answer } => answer,
+                    core_pack_api::OutsideOutcome::Failed { word } => word.as_str().as_bytes().to_vec(),
+                    core_pack_api::OutsideOutcome::NotConfirmed => b"not confirmed".to_vec(),
+                };
+                wrote(Batch::new().put(Draft::of(mark_key("outcome"), MARK, cx.place, &(told.request, heard))))
             }
             "gatecase.sweep" => wrote(Batch::new().put(Draft::of(mark_key("swept"), MARK, cx.place, &cx.actor.id))),
             "gatecase.buy" => wrote(Batch::new().put(Draft::of(mark_key(&read::<String>(input)?), MARK, cx.place, &cx.actor.id))),
             _ => Err(Refusal::new(Name::new("gatecase.no_such_verb"), "not a verb of gatecase")),
         }
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook == &NOTED {
+            return Ok(vec![HookOutcome::AddNote(format!("an input of {} bytes", point.args.len()))]);
+        }
         Ok(Vec::new())
     }
 }
@@ -219,17 +236,29 @@ fn refused(answer: CallAnswer) -> Refusal {
     }
 }
 
-/// The pack installed by the Owner and its candidate's hold lifted: two calls, nothing else.
+/// The pack installed by the Owner and brought into force by the tick's own test run: one call, one tick.
 fn installed(dir: &tempfile::TempDir) -> Gate {
     installed_with(dir, Ports::default())
 }
 
-fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
+/// The pack installed and nothing else: a candidate, its test run owed.
+fn candidate(dir: &tempfile::TempDir, ports: Ports) -> Gate {
     let mut gate = open(dir, at(1_000), ports);
     let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
     done(call_framed(&mut gate, "install", &Name::new("pack.install"), frame, crate::open::vault_place(), at(1_100)));
-    done(call(&mut gate, "lift", "pack.lift_hold", &PACK, crate::open::vault_place(), at(1_110)));
     gate
+}
+
+fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
+    let mut gate = candidate(dir, ports);
+    // Nothing by hand (card T13): the tick runs the candidate's owed test run and records its verdict.
+    let report = gate.tick(at(1_110), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    gate
+}
+
+fn due_key() -> core_schedule::DueKey {
+    core_schedule::DueKey::new(SWEEP, None)
 }
 
 fn receipts(gate: &Gate) -> Vec<Receipt> {
@@ -254,8 +283,9 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
     let own: Vec<_> = shown.grants.iter().filter(|(g, s)| g.holder == pack && *s == GrantState::Standing).collect();
     assert_eq!(own.len(), 1, "the install gave the pack one Grant of its own: {:?}", shown.grants);
     assert_eq!(own[0].0.powers, declaration().grant_asked.powers, "exactly what it asked, which the Owner holds");
-    let due = core_schedule::DueKey::new(SWEEP, None);
-    assert!(gate.store.snapshot().get(&due.row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
+    assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
+    assert!(!receipts(&gate).iter().any(|r| r.verb.as_str() == "pack.lift_hold"), "nobody lifted a hold: the tick ran the owed test run");
+    assert!(gate.store.markers(&core_pack::WORK_TEST_RUN).is_empty(), "and the mark of the owed test run is cleared");
 
     let report = gate.tick(at(2_000), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -270,14 +300,36 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
 #[test]
 fn g1_1_a_pack_whose_grant_was_taken_back_does_not_run_its_job() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
+    let mut gate = candidate(&dir, Ports::default());
     let pack = judge::pack_holder(&PACK);
     let shown: Shown = done_as(call(&mut gate, "show", "grant.show", &(), crate::open::vault_place(), at(1_200)));
     let (grant, _) = shown.grants.into_iter().find(|(g, _)| g.holder == pack).expect("the pack's own Grant");
     let back = core_grant::fold::TakeBack { grant: grant.id };
     done(call(&mut gate, "take back", "grant.take_back", &back, crate::open::vault_place(), at(1_300)));
-    let _ = gate.tick(at(2_000), TickBudget::default());
+    // The tick's test run brings the pack into force and its job falls due: the firing is tried and refused.
+    let report = gate.tick(at(2_000), TickBudget::default());
+    assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the pack is in force and its job is armed");
+    assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "the firing reached Grant and was refused: {:?}", report.refused);
     assert!(gate.store.snapshot().get(&mark_key("swept")).is_none(), "no power, no run");
+}
+
+/// Card T13, the hook's note: what a hook adds to an act is kept on the act's measurement row, written
+/// in the act's own commit beside its receipt, with the hook's name; the receipt holds no note. No
+/// steady clock is handed in, so the hook's length reads "not measured", never zero.
+#[test]
+fn t13_a_hooks_note_is_kept_on_the_acts_measurement_row_and_not_on_its_receipt() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (_, receipt) = done(call(&mut gate, "noted", WRITE.as_str(), &"north harbor".to_string(), home(), at(2_000)));
+    let row = crate::call::read_measurement(&gate.store.snapshot(), &receipt.call).expect("the act has a measurement row");
+    assert_eq!(row.hooks.len(), 1, "{row:?}");
+    assert_eq!(row.hooks[0].hook, NOTED);
+    assert!(row.hooks[0].note.starts_with("an input of "), "{:?}", row.hooks[0].note);
+    assert_eq!(row.hooks[0].took.micros(), None, "not measured");
+    assert!(receipt.changed.contains(&crate::call::measurement_key(&receipt.call)), "the row landed in the act's own commit");
+    assert!(!format!("{receipt:?}").contains("an input of "), "the receipt holds no note");
+    let (_, plain) = done(call(&mut gate, "counted", COUNT.as_str(), &"harbor".to_string(), home(), at(2_100)));
+    assert!(crate::call::read_measurement(&gate.store.snapshot(), &plain.call).is_none(), "an act no hook noted writes no row");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -434,6 +486,8 @@ fn g1_4_a_callers_own_maximum_binds_and_another_payers_line_does_not_slip_it() {
 #[derive(Default)]
 struct Wire {
     sends: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// The far side says every request failed.
+    fails: bool,
 }
 
 impl Wire {
@@ -446,6 +500,9 @@ impl crate::effect::OutsidePort for Wire {
     fn send(&self, _act: Id, request: &[u8]) -> crate::effect::SendOutcome {
         if let Ok(mut sends) = self.sends.lock() {
             sends.push(request.to_vec());
+        }
+        if self.fails {
+            return crate::effect::SendOutcome::Failed { why: "the far side refused it".into() };
         }
         crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
     }
@@ -498,8 +555,32 @@ fn g1_3_the_pack_hears_one_outside_answer_once_across_a_reopen() {
     let _ = call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(3_400));
     let _ = gate.tick(at(3_500), TickBudget::default());
     assert_eq!(wire.sends() + after.sends(), 1, "a repeat of the act sends nothing");
-    let claim = (Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), 0u32, WIRE, b"sent".to_vec());
+    let claim = core_pack_api::OutcomeTold { act: Id::of(Purpose::new("test.gate.g1"), &[b"an act"]), request: 0, port: WIRE, outcome: core_pack_api::OutsideOutcome::Sent { answer: b"sent".to_vec() } };
     assert_eq!(refused(call(&mut gate, "claim sent", OUTCOME.as_str(), &claim, home(), at(3_600))).word, crate::words::NO_SUCH_VERB, "no caller can claim an outcome");
+}
+
+/// Card T12, the other outcomes: a request the far side refused is recorded as failed and owed to the
+/// pack as a sent one is; the pack hears it once, with the word it failed with, and the mark leaves in
+/// the entry's own commit (the tick makes no commit of its own to clear it).
+#[test]
+fn g1_3_the_pack_hears_a_failed_outcome_once_and_the_mark_leaves_with_the_entrys_commit() {
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire { fails: true, ..Wire::default() });
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "ask", ASK_OUT.as_str(), &"hello".to_string(), home(), at(2_000)));
+    for t in [2_100, 2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 1, "sent once");
+    let heard: (u32, Vec<u8>) = gate.store.snapshot().get(&mark_key("outcome")).and_then(|r| r.read()).expect("the pack heard the failed outcome");
+    assert_eq!(heard, (0, crate::effect::words::SEND_FAILED.as_str().as_bytes().to_vec()), "the request's number and the word it failed with");
+    let all = receipts(&gate);
+    let told: Vec<&Receipt> = all.iter().filter(|r| r.verb == OUTCOME).collect();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!(told[0].end, ReceiptEnd::Applied);
+    assert!(gate.store.markers(&crate::kinds::WORK_OUTCOME_OWED).is_empty(), "the mark is cleared");
+    assert!(!all.iter().any(|r| r.verb == crate::kinds::WORK_OUTCOME_OWED), "by the entry's own commit: the tick made none of its own to clear it");
 }
 
 /// The vault of the held call: a second person, Bob, calls the outer act; its inner act is held for
@@ -524,11 +605,12 @@ fn inner_act_held_then_resumed(dir: &tempfile::TempDir) -> (Gate, Keystore, core
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
     never_asks(&mut gate, bob, core_checkin::classes::OUTBOUND_SEND, at(1_510));
 
-    let waiting = refused(outer_as(&mut gate, &device, &key, at(2_100)));
+    let CallAnswer::Held { receipt: outer, .. } = outer_as(&mut gate, &device, &key, at(2_100)) else { panic!("the outer act is kept waiting, not refused") };
     let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).collect();
-    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {waiting:?}");
+    assert_eq!(held.len(), 1, "the inner act is held for its ask, once: {held:?}");
     let inner = held[0].call;
-    assert!(waiting.why.contains(&judge::held_of(inner).0.to_string()), "the outer act names the held inner act: {}", waiting.why);
+    let (waiting, _) = crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).expect("the outer act is a row that waits on the held inner act");
+    assert_eq!((waiting.call, outer.end), (outer.call, ReceiptEnd::Held), "the row is the outer act, and its receipt says it is held");
     assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing is written while it waits");
 
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
@@ -569,11 +651,54 @@ fn g1_3_a_held_inner_call_is_the_same_act_when_its_caller_runs_again_after_the_a
 /// G1 case 3, the held call, the Gate's own half: the outer act is kept waiting on its inner act, and
 /// the tick that resumes the inner act runs the outer act's body again, with no second call of the host.
 #[test]
-#[ignore = "core-gate/src/call.rs:584 (TRIAL[seam-inner-call]): a body that answers waits_on ends refused gate.nested_act_held; the Gate must keep the outer act waiting on the held inner act and run its body again when that act is decided"]
 fn g1_3_a_held_inner_call_resumes_as_the_same_act() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (gate, _, _, inner) = inner_act_held_then_resumed(&dir);
     let outer = receipts(&gate).into_iter().filter(|r| r.verb == OUTER && r.end == crate::types::ReceiptEnd::Applied).count();
     assert_eq!(outer, 1, "the tick ran the outer act's body again and it is done");
     one_inner_act_applied_once(&gate, inner);
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the row that kept the outer act left with its commit");
+    assert!(gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "and so did the tick's mark");
+}
+
+/// The other end of the held call: the Owner denies the inner act. The tick drops it and runs the outer
+/// act's body again; the body is refused that same inner act with the word of the denial, the outer act
+/// ends refused, and nothing waits. No second inner act is started and nothing is written.
+#[test]
+fn g1_3_a_denied_inner_call_ends_the_outer_act_that_waited_on_it() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    use crate::types::ReceiptEnd;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let vault = crate::open::vault_place();
+    let (second, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(second),
+        role: None,
+        powers: [OUTER, WRITE].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give second", "grant.give", &give, vault, at(1_500)));
+    never_asks(&mut gate, second, core_checkin::classes::OUTBOUND_SEND, at(1_510));
+    assert!(matches!(outer_as(&mut gate, &device, &key, at(2_100)), CallAnswer::Held { .. }), "the outer act waits");
+    let inner = receipts(&gate).into_iter().find(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).expect("the inner act is held").call;
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");
+    let deny = AnswerArgs { ask: row.ask, reply: core_checkin::Reply::Deny, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "deny", "checkin.answer", &deny, vault, at(2_300)));
+    let _ = gate.tick(at(2_400), TickBudget::default());
+
+    let all = receipts(&gate);
+    let ends = |verb: &Name| all.iter().filter(|r| &r.verb == verb).map(|r| r.end).collect::<Vec<_>>();
+    let is = |ends: Vec<ReceiptEnd>, last: ReceiptEnd| ends.len() == 2 && ends.contains(&ReceiptEnd::Held) && ends.contains(&last);
+    assert!(is(ends(&WRITE), ReceiptEnd::Dropped), "one inner act, held and dropped; none started again: {:?}", ends(&WRITE));
+    assert!(is(ends(&OUTER), ReceiptEnd::Refused), "the outer act was run again by the tick and ended refused: {:?}", ends(&OUTER));
+    let dropped_with = all.iter().find(|r| r.verb == WRITE && r.end == ReceiptEnd::Dropped).and_then(|r| r.word.clone());
+    let refused_with = all.iter().find(|r| r.verb == OUTER && r.end == ReceiptEnd::Refused).and_then(|r| r.word.clone());
+    assert_eq!(refused_with, dropped_with, "the body was refused its inner act with the word that act was dropped with");
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "nothing waits");
+    assert!(gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).is_empty(), "the tick's mark is cleared");
+    assert!(!gate.store.snapshot().scan(&TABLE_RECORD, b"").into_iter().any(|(_, row)| row.kind == NOTE), "nothing was written");
 }

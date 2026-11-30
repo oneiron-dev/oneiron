@@ -30,6 +30,8 @@ pub enum ActState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActMove {
     ProveAndJudge,
+    /// The body answered that it waits on a held inner act (`core_pack_api::Answer::waits_on`).
+    WaitOnInner,
     Resume,
     Drop,
     ApplyBatch,
@@ -65,6 +67,7 @@ pub static GATE_LIFE: Life<ActState, ActMove> = Life {
         Row { from: S::Called, by: M::ProveAndJudge, to: S::Refused, keeps: &["GA-1"] },
         Row { from: S::Called, by: M::ProveAndJudge, to: S::Go, keeps: &["GA-8", "GA-10"] },
         Row { from: S::Called, by: M::ProveAndJudge, to: S::Held, keeps: &["GA-1"] },
+        Row { from: S::Go, by: M::WaitOnInner, to: S::Held, keeps: &["GA-1"] },
         Row { from: S::Held, by: M::Resume, to: S::Go, keeps: &["GA-4"] },
         Row { from: S::Held, by: M::Drop, to: S::Dropped, keeps: &["GA-1"] },
         Row { from: S::Go, by: M::ApplyBatch, to: S::Applied, keeps: &["GA-1", "GA-2", "GA-3", "GA-4"] },

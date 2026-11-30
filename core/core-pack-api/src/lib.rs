@@ -25,8 +25,8 @@ pub use core_rows as rows;
 
 pub use body::{
     ActContext, ActInput, Amount, Answer, AnswerSource, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
-    HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutsideAnswer, Recipient,
-    RecipientRole, SettingsInForce, check_outcomes, read_input,
+    HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideAnswer, OutsideOutcome, Recipient,
+    RecipientRole, SettingsInForce, TestRun, check_outcomes, read_input,
 };
 pub use declaration::{
     Access, ActorClass, AnswerOrigin, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,

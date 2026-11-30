@@ -19,7 +19,7 @@
 
 use super::run;
 use crate::effect::OutsideRequest;
-use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
+use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
 use core_decls::grant::Holder;
 use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall};
@@ -44,11 +44,13 @@ pub(crate) struct GateCalls<'g> {
     /// The number of the next verb called from this body.
     next: Cell<u32>,
     outside: RefCell<Vec<OutsideRequest>>,
+    /// The held inner act this outer act waited on, when it was dropped: the same call is refused with its word.
+    dropped: Option<(HeldId, Refusal)>,
 }
 
 impl<'g> GateCalls<'g> {
-    pub(crate) fn new(gate: &'g mut Gate, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()) }
+    pub(crate) fn new(gate: &'g mut Gate, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped }
     }
 
     /// The requests that leave the vault, collected while the body ran.
@@ -82,12 +84,18 @@ impl CoreCalls for GateCalls<'_> {
             for_whom: self.for_whom,
             place: self.place,
         };
+        if let Some((held, refusal)) = &self.dropped
+            && crate::judge::held_of(req.call) == *held
+        {
+            // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
+            return InnerCall::Refused(refusal.clone());
+        }
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
         match run(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.times) {
             CallAnswer::Done { output, .. } => InnerCall::Done(output),
-            // TRIAL[seam-inner-call]: the body is told which act waits; brief 22 keeps the outer act waiting on it and gives this same inner act when the body runs again.
+            // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
             CallAnswer::Refused { refusal, .. } => InnerCall::Refused(refusal),
         }

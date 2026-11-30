@@ -40,8 +40,10 @@ mod hands;
 mod held;
 mod hooks;
 pub(crate) mod invitee;
+mod measurement;
 mod nested;
 mod sign;
+mod waiting;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -49,6 +51,8 @@ mod tests_joins;
 
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
+pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
+pub use waiting::{WaitingAct, read_waiting, waiting_key};
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::AskedToRead;
@@ -211,9 +215,30 @@ pub(crate) struct Flight {
     pub(crate) hold: Option<HoldId>,
     /// The markers the commit that ends this act clears (a resumed act's `checkin.settled`).
     pub(crate) clear: Vec<Marker>,
+    /// An act whose body waited on a held inner act and is run again now that the act is decided.
+    pub(crate) waited: Option<waiting::Waited>,
+    /// The notes the hooks before the verb added: a refusal's commit keeps them too.
+    pub(crate) notes: Vec<HookNote>,
 }
 
 impl Flight {
+    /// True for an act that was judged and went on before: a held act resumed, or an act run again
+    /// after the inner act it waited on. Its hooks before the verb ran, and it asks nobody again.
+    fn went_on_before(&self) -> bool {
+        self.resumed.is_some() || self.waited.is_some()
+    }
+
+    /// The rows that leave with the commit that ends this act: the row that kept it waiting.
+    fn ends_the_wait(&self) -> Batch {
+        self.waited.as_ref().map(waiting::Waited::ends).unwrap_or_default()
+    }
+
+    /// A resumed act refused with a receipt is over: its settled marker goes with the receipt. An outcome
+    /// its pack's entry refused stays owed.
+    fn cleared_by_a_refusal(&self) -> Vec<Marker> {
+        if matches!(self.origin, Origin::Outcome { .. }) { Vec::new() } else { self.clear.clone() }
+    }
+
     fn as_request(&self) -> CallReq {
         CallReq {
             call: self.call,
@@ -273,6 +298,19 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     (answer, asked)
 }
 
+/// [`run`] for an act the tick starts from a marker (an outcome told to its pack, card T12): the commit
+/// that ends the act clears `clear` with it, so a stop between the two cannot tell the pack twice. A
+/// refusal clears nothing ([`Flight::cleared_by_a_refusal`]): what is owed stays owed.
+pub(crate) fn run_clearing(gate: &mut Gate, req: CallReq, origin: Origin, clear: Vec<Marker>, times: Times) -> CallAnswer {
+    match admit(gate, req, origin, times) {
+        Ok(mut flight) => {
+            flight.clear = clear;
+            go_on(gate, flight, times, &mut Vec::new())
+        }
+        Err(answer) => answer,
+    }
+}
+
 /// A refusal that writes nothing: no proved actor to name, or nothing changed (GA-3).
 fn unstored(refusal: Refusal) -> CallAnswer {
     CallAnswer::Refused { refusal, receipt: None }
@@ -325,6 +363,8 @@ fn admit(gate: &Gate, mut req: CallReq, origin: Origin, times: Times) -> Result<
         resumed: None,
         hold: None,
         clear: Vec::new(),
+        waited: None,
+        notes: Vec::new(),
     })
 }
 
@@ -425,17 +465,19 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 /// From the judgement to the end: hooks, the wait, the hold, the body, the write.
 fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
-    let mut judged = match judge_flight(gate, &read, &f, f.resumed.is_none()) {
+    let mut judged = match judge_flight(gate, &read, &f, !f.went_on_before()) {
         Ok(j) => j,
         Err(r) => {
-            let stage = if f.resumed.is_some() { Stage::Write } else { Stage::Judging };
+            let stage = if f.went_on_before() { Stage::Write } else { Stage::Judging };
             return refuse(gate, &f, None, r, stage, times);
         }
     };
     let mut notes = Vec::new();
-    if f.resumed.is_none() {
+    if !f.went_on_before() {
         // The hooks ran before the act was held; a resumed act runs the frozen (rewritten) input.
-        if let Err(r) = hooks::before(gate, &read, &mut f, &mut judged, &mut notes) {
+        let hooked = hooks::before(gate, &read, &mut f, &mut judged, &mut notes);
+        f.notes = notes.clone();
+        if let Err(r) = hooked {
             return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
         }
         if let Waits::Ask { plan, ladder } = &judged.wait {
@@ -458,13 +500,14 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
     if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {
         return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
     }
-    if f.resumed.is_none()
+    if !f.went_on_before()
         && let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Go)
     {
         return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
     }
     let mut out = match run_body(gate, &f, &judged, times) {
-        Ok(out) => out,
+        Ok(Ran::Answered(out)) => out,
+        Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
     let told = std::mem::take(&mut out.asked);
@@ -544,9 +587,16 @@ pub(crate) struct BodyOut {
     after: hands::After,
 }
 
+/// How a body's run ended, when it did not refuse.
+enum Ran {
+    Answered(BodyOut),
+    /// The body cannot finish before the held inner act is decided (`Answer::waits_on`).
+    WaitsOn(HeldId),
+}
+
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
 /// that a pack's body can enter `call` again through its `CoreCalls`.
-fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<BodyOut, Refusal> {
+fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
     let read = gate.read_state(times);
     let view = judged.view(&read);
     let cx = judged.context();
@@ -559,13 +609,13 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
         )),
         VerbBody::Core(body) => {
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
-                return hands::run(gate, route, *body, &read, judged, f, times);
+                return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
             let answer = body(&cx, &view, &f.input, &facts)?;
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing })
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), asked: Vec::new(), after: hands::After::Nothing }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -575,15 +625,21 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if !chain.contains(&this_pack) {
                 chain.push(this_pack);
             }
-            let calls = nested::GateCalls::new(gate, f.call, chain, f.for_whom, f.place, times);
+            // An inner act this act waited on and that was dropped is refused to the body with its word; one that
+            // was applied is found done by the key of its call (GA-3). Neither starts a second act.
+            let dropped = f.waited.as_ref().and_then(|w| {
+                let word = w.inner_dropped.clone()?;
+                Some((w.inner, Refusal::new(word, "the inner act this act waited on was dropped; its receipt says why")))
+            });
+            let calls = nested::GateCalls::new(gate, f.call, chain, f.for_whom, f.place, times, dropped);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let outside = calls.finish();
             let answer = answer?;
-            // TRIAL[seam-inner-call]: brief 22 keeps the outer act waiting on the held inner act and runs the body again when it is decided; until then a body that waits ends as in the trial, refused with this word.
+            // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
-                return Err(Refusal::new(words::NESTED_ACT_HELD, format!("an inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0)));
+                return Ok(Ran::WaitsOn(HeldId(held.0)));
             }
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing })
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), asked: answer.asked, after: hands::After::Nothing }))
         }
     }
 }
@@ -627,7 +683,7 @@ fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate:
 }
 
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
-fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: Vec<String>, times: Times) -> CallAnswer {
+fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
     let place = judged.input.place;
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
@@ -647,8 +703,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(output) => output,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
-    // TRIAL[gate-g6-7]: neither the fixed `Receipt` nor `CallAnswer` has a field for a note or an annotation, so what the hooks added is not kept.
-    drop(notes);
+    // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
+    // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
     // GA-2: a NEW read state, judged again; nothing can land between it and the commit, because
     // every entry holds `&mut Gate` and the commit door is the one writer.
@@ -662,7 +718,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
-    let mut batch = out.batch.and(pins(&read, &allowed)).and(served);
+    let mut batch = out.batch.and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -677,7 +733,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
                 Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
             }
         }
-        batch = batch.expect(key.clone(), Expected::Version(*version)).delete(key);
+        batch = waiting::inner_decided(&read.snapshot, &held.id, None, batch.expect(key.clone(), Expected::Version(*version)).delete(key));
     }
     // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
     // so its hold is settled in it (Line: "settle in the commit of the outcome"); an effect that
@@ -728,7 +784,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     };
     let after = out.after;
     let plan = CommitPlan { header, end, word: None, batch, arrived: Vec::new(), acts: out.acts, clear: f.clear.clone(), keep_answer };
-    let committed = if read_only && f.resumed.is_none() {
+    let committed = if read_only && !f.went_on_before() {
         commit::commit_at(gate, plan.clone(), times)
     } else {
         commit::commit_call_at(gate, plan.clone(), times, f.request)
@@ -754,8 +810,8 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
     let refusal = Refusal::new(crate::words::STALE, format!("the vault changed under the act; call it again ({})", refusal.why));
     let receipt = match commit::receipt_only(plan, crate::words::STALE) {
         Ok(mut only) => {
-            only.batch = give_back(gate, f, times);
-            only.clear = f.clear.clone();
+            only.batch = give_back(gate, f, times).and(f.ends_the_wait());
+            only.clear = f.cleared_by_a_refusal();
             land_refusal(gate, f, only, times)
         }
         Err(_) => None,
@@ -785,11 +841,10 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
         header: f.header(place, under),
         end: ReceiptEnd::Refused,
         word: Some(refusal.word.clone()),
-        batch: give_back(gate, f, times),
+        batch: give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[])),
         arrived: Vec::new(),
         acts: Vec::new(),
-        // A resumed act refused with a receipt is over: its settled marker goes with the receipt.
-        clear: f.clear.clone(),
+        clear: f.cleared_by_a_refusal(),
         keep_answer: None,
     };
     let receipt = land_refusal(gate, f, plan, times);
@@ -882,8 +937,45 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         resumed: Some((row, version)),
         hold: None,
         clear,
+        waited: None,
+        notes: Vec::new(),
     };
     go_on(gate, flight, times, asked)
+}
+
+/// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as
+/// the act that was proved and called, judged again on today's state (its Grant is live; it asks
+/// nobody again). The commit that ends it removes its row and clears `clear` (the tick's marker).
+/// With what the body said its try was asked to read, as [`run_step`].
+pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+    let mut asked = Vec::new();
+    let read = gate.read_state(times);
+    let Some((row, version)) = read_waiting(&read.snapshot, &inner) else {
+        return (unstored(Refusal::new(crate::words::HELD_ACT_GONE, "no act waits on that inner act, or it was run again already")), asked);
+    };
+    let Some(verb) = read.verbs.get(&row.verb).cloned() else {
+        return (unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("the waiting act's verb {} is no longer in the table of verbs", row.verb))), asked);
+    };
+    if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
+        return (unstored(r), asked);
+    }
+    let flight = Flight {
+        call: row.call,
+        row: verb,
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input,
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: None,
+        hold: None,
+        clear,
+        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped }),
+        notes: Vec::new(),
+    };
+    let answer = go_on(gate, flight, times, &mut asked);
+    (answer, asked)
 }
 
 /// A held act whose ask ended without a go (a deny, a let go, a withdrawal, a replacement; its
@@ -914,8 +1006,8 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
     let plan = CommitPlan {
         header,
         end: ReceiptEnd::Dropped,
-        word: Some(word),
-        batch: close.expect(key.clone(), Expected::Version(version)).delete(key),
+        word: Some(word.clone()),
+        batch: waiting::inner_decided(&read.snapshot, &row.id, Some(&word), close.expect(key.clone(), Expected::Version(version)).delete(key)),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear,
