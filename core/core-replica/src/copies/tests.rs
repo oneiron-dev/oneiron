@@ -784,6 +784,9 @@ fn the_home_goes_from_a_to_b_and_back() {
         let opener = OpenHere(if to == t.ma { &t.ea } else { &t.eb });
         let (adopted, restored) = adopt(&copy.snapshot(), &handed.record, &handed.image, &opener, &rf, &t.machines, to, &t.ks, t.key_of(to)).expect("adopts");
         assert_eq!(adopted.state, HomeState::HomeIsB);
+        let choice = RowKey::new(INSTALL_CHOICE, b"c".to_vec());
+        let takes_a_choice = restored.steps.iter().any(|(_, b)| b.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == choice)));
+        assert!(!takes_a_choice, "the next home takes no choice of the old home's install (RP12)");
         let record_row = restored.steps.last().expect("the record").1.clone();
         let (home_wh, copy_wh) = if from == t.ma { (&mut t.awh, &mut t.bwh) } else { (&mut t.bwh, &mut t.awh) };
         apply(copy_wh, restored.batch());
