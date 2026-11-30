@@ -148,11 +148,16 @@ impl Slice {
     /// but a fold of three is not when an ancestor's slice names the chain's own project: the own
     /// slice at a parent's place meets that place down to the chain's own, which then sits inside
     /// a second parent, while met with the second parent first it reaches nothing. So the
-    /// ancestors whose slices name the chain's own project are met first, then the others.
+    /// ancestors are met in ONE order that their values alone decide: those whose slices name the
+    /// chain's own project first, then the others, each group sorted by value. Every order gives
+    /// a slice no wider than each ancestor's (a meet only narrows); this one is the same on every
+    /// machine, whatever order the caller read the ancestors in.
     // CHOICE[T6]: "A parent's narrowing can remove the child's authority. It never widens the child" (ARCH-0067 `#project-history-built`, "Parents"), and PJ-3 "a sub-project's slice of authority is no wider than each parent's": each parent's slice is met, and two parents narrowed to their own places, which are apart, leave a child of both no place (Scope's meet of two places apart is nothing; the trial gave one parent's place, by the order of the walk). Whether such a child keeps its own place is a question for the design (NOTES.md, T6-TWO-PARENTS).
     pub fn meet_in_force(&self, ancestors: &[Slice], chain: &ParentChain) -> Slice {
         let names_own = |s: &Slice| s.places.as_ref().is_some_and(|ps| ps.iter().any(|p| chain.ancestors.iter().any(|(d, own)| *d == 0 && own.project == p.project)));
-        let (first, rest): (Vec<&Slice>, Vec<&Slice>) = ancestors.iter().partition(|s| names_own(s));
+        let mut by_value: Vec<&Slice> = ancestors.iter().collect();
+        by_value.sort_by(|a, b| (&a.places, &a.powers).cmp(&(&b.places, &b.powers)));
+        let (first, rest): (Vec<&Slice>, Vec<&Slice>) = by_value.into_iter().partition(|s| names_own(s));
         first.into_iter().chain(rest).fold(self.clone(), |slice, a| slice.meet(a, chain))
     }
 
