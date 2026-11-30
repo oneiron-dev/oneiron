@@ -8,9 +8,9 @@
 //! order, by its direction (card T27, SE-7): what ADDS is saved in the keystore first, as pending,
 //! and the commit then names it ([`deposit`], then [`put_deposited`] or [`rotate_deposited`]); what
 //! DESTROYS commits its intent first and destroys after it ([`prepare_erase`], then
-//! [`finish_erase`]); what LETS BYTES OUT commits its record and receipt first and hands the bytes
+//! [`finish_erase`]; [`take_back`] or a rotation, then [`retire_after`]); what LETS BYTES OUT commits its record and receipt first and hands the bytes
 //! to a port after it ([`hand_over_to`], [`hand_reveal_to`], [`write_custody_section`]). A step cut
-//! between its two phases is finished at `open` ([`resume_erases`], [`sweep_deposits`]). Neither
+//! between its two phases is finished at `open` ([`resume_retires`], [`sweep_deposits`]). Neither
 //! phase needs the Store's writer held: the first is done before the commit, the second after it.
 //!
 //! The bytes of a kept value leave custody in three ways only, each against a value the caller
@@ -39,7 +39,7 @@ pub use deposit::{
     DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, deposit, deposit_travelled, put_deposited, rotate_deposited,
     seal_value_for_custody, sweep_deposits,
 };
-pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases};
+pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
 pub use export::{
     ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,
     SealedValues, export_values, import_kept_value, import_values, prepare_export, write_custody_handles, write_custody_section,

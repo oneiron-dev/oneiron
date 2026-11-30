@@ -4,7 +4,7 @@
 
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
-use crate::custody::{CarriedCustody, CustodySection, ExportAsk, ExportBasis, deposit, deposit_travelled, seal_value_for_custody, import_kept_value, prepare_export, put_deposited, rotate_deposited, sweep_deposits, write_custody_handles, write_custody_section};
+use crate::custody::{resume_retires, retire_after, CarriedCustody, CustodySection, ExportAsk, ExportBasis, deposit, deposit_travelled, seal_value_for_custody, import_kept_value, prepare_export, put_deposited, rotate_deposited, sweep_deposits, write_custody_handles, write_custody_section};
 use core_base::register::Refusal;
 
 fn put_ask() -> PutAsk {
@@ -125,6 +125,48 @@ fn t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody()
     let kept = put_deposited(&custody_machine, pending, put_ask()).unwrap();
     assert_eq!(open_version(&custody_machine, &kept.record, 1).unwrap(), value.as_bytes());
     assert_eq!(custody_machine.mask_known_values(&value), kept.handle.text());
+}
+
+// ---- a move that destroys: the intent commits first, the keys go after it -------------------------
+
+#[test]
+fn t27_a_take_back_retires_its_keys_only_after_its_commit_and_an_older_record_then_opens_nothing() {
+    let mut ks = Keystore::in_memory();
+    let mut writer = WitnessingWriter::open(&mut ks);
+    let value = fake_openai_key('x');
+    let kept = keep(&mut ks, &value, false);
+    let closed = take_back(&kept, &[], id("owner")).unwrap();
+    // The take-back's commit is refused: nothing was destroyed, the value is usable.
+    let other = writer.commit(&[digest(&kept)]);
+    assert_eq!(retire_after(&mut ks, &closed.record, &other).unwrap_err().word, words::NOT_COMMITTED);
+    assert_eq!(retire_after(&mut ks, &closed.record, &super::second_pass::SaysYes).unwrap_err().word, words::WITNESS_MISSING);
+    assert_eq!(open_version(&ks, &kept, 1).unwrap(), value.as_bytes());
+
+    // It commits; the keys go after it.
+    let commit = writer.commit(&[digest(&closed.record)]);
+    assert_eq!(retire_after(&mut ks, &closed.record, &commit).unwrap().retired, 1);
+    assert_eq!(open_version(&ks, &kept, 1).unwrap_err().word, words::CANNOT_OPEN, "the record of an older image opens nothing");
+    assert_eq!(ks.mask_known_values(&value), kept.handle().text(), "and the value stays masked (SE-4)");
+    assert_eq!(retire_after(&mut ks, &closed.record, &commit).unwrap().retired, 0, "done once");
+}
+
+#[test]
+fn t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_step() {
+    let mut ks = Keystore::in_memory();
+    let (old, new) = (fake_openai_key('y'), fake_openai_key('z'));
+    let kept = keep(&mut ks, &old, false);
+    let pending = deposit(&mut ks, SecretValue::from_text(&new), Some(kept.id)).unwrap();
+    let (rotated, _) = rotate_deposited(&ks, &kept, pending, id("owner"), Moment(30)).unwrap();
+    // A stop after the commit and before the step: nothing is lost, the step is owed.
+    assert_eq!(open_version(&ks, &kept, 1).unwrap(), old.as_bytes());
+    // At the next open the record of an older image asks for no live key; the committed one retires the old key.
+    assert_eq!(resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired, 0);
+    assert_eq!(resume_retires(&mut ks, std::slice::from_ref(&rotated)).unwrap()[0].retired, 1);
+    assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes(), "the newest version opens");
+    assert_eq!(open_version(&ks, &kept, 1).unwrap_err().word, words::CANNOT_OPEN, "no check-out of the old value through an old record");
+    assert_eq!(ks.mask_known_values(&old), kept.handle().text(), "the rotated value stays masked (SE-4)");
+    assert_eq!(resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired, 0, "an older record never retires the newest key");
+    assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes());
 }
 
 // ---- a move that lets bytes out: the Owner's archive --------------------------------------------

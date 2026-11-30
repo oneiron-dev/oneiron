@@ -84,7 +84,8 @@ pub fn prepare_erase(record: &CustodyRecord, open_lends: &[LendRecord]) -> Resul
 // CHOICE[C30]: in an erase Secret retires the keys; Memory, the Store, Replica and the Gate do the rest.
 pub fn finish_erase(keystore: &mut Keystore, ticket: EraseTicket, proof: &dyn CommitProof) -> Result<KeysRetired, Refusal> {
     ticket.digest.witnessed(keystore, proof)?;
-    let retired = retire_unsaved(keystore, ticket.secret, &ticket.wraps);
+    let retired = retire_unsaved(keystore, &ticket.wraps);
+    keystore.forget_values_of(&ticket.secret);
     // A failed save leaves the keys retired in memory and the change unsaved: the marker stays, and
     // `resume_erases` saves it at the next `tick`.
     keystore
@@ -101,21 +102,58 @@ pub fn finish_erase(keystore: &mut Keystore, ticket: EraseTicket, proof: &dyn Co
 /// The records are the Gate's to read from its view: the record of each `WORK_RETIRE_KEYS` marker.
 /// TRIAL[secret-12]: no proof outlives the process that committed, so Secret cannot check that a record handed here was committed; only a record that reads erased is ever acted on.
 pub fn resume_erases(keystore: &mut Keystore, records: &[CustodyRecord]) -> Result<Vec<KeysRetired>, Refusal> {
+    let erased: Vec<CustodyRecord> = records.iter().filter(|r| reads_erased(r)).cloned().collect();
+    resume_retires(keystore, &erased)
+}
+
+fn reads_erased(record: &CustodyRecord) -> bool {
+    record.state == ValueState::Erased && record.versions.iter().all(|v| v.sealed.is_none())
+}
+
+/// The keys a committed record no longer needs: every version's when it reads erased or taken
+/// back; every version's but the newest when it reads kept (the old key of a rotation).
+// CHOICE[T27]: the card names "the old key of a rotation" and "a take-back" among the moves that destroy after their commit; read here as: the wrapping keys go, the sealed bytes stay in the record until an erase, and the index of known values stays so the values stay masked (SE-4).
+fn no_longer_needed(record: &CustodyRecord) -> Vec<WrapKeyHandle> {
+    let newest = record.version();
+    let keeps_newest = record.state == ValueState::Kept;
+    record.versions.iter().filter(|v| !(keeps_newest && v.number == newest)).map(|v| v.wrap).collect()
+}
+
+/// The second phase of a take-back and of a rotation (card T27, SE-7): against the WITNESSED proof
+/// of the commit that put `committed` (the record reading "taken back", or the record with its new
+/// version), the keys it no longer needs are retired. From then on a custody record from an older
+/// image opens nothing of a taken-back value and no old version of a rotated one (SE-4 "also after
+/// a restore"). A take-back or a rotation whose commit is refused retired nothing. The Gate owes
+/// the step with `Batch::owe(WORK_RETIRE_KEYS, <the value's id, stored>)`, as an erase does.
+pub fn retire_after(keystore: &mut Keystore, committed: &CustodyRecord, proof: &dyn CommitProof) -> Result<KeysRetired, Refusal> {
+    body_digest(committed).witnessed(keystore, proof)?;
+    let retired = retire_unsaved(keystore, &no_longer_needed(committed));
+    keystore
+        .save_changes()
+        .map_err(|r| Refusal::new(words::KEYSTORE_IO, format!("{}; the keys are retired here and their save is owed", r.why)))?;
+    Ok(KeysRetired { secret: committed.id, retired })
+}
+
+/// Finishes every retirement a stop left half done, at `open` or `tick`: for each committed record
+/// handed in (the record of each `WORK_RETIRE_KEYS` marker), the keys it no longer needs are
+/// retired, and the index entries too when it reads erased. Idempotent. A record older than the
+/// committed one asks for no key that the newer one still needs (versions only grow, and a state
+/// never goes back), so it cannot destroy a live key.
+pub fn resume_retires(keystore: &mut Keystore, records: &[CustodyRecord]) -> Result<Vec<KeysRetired>, Refusal> {
     let mut done = Vec::new();
     for record in records {
-        if record.state != ValueState::Erased || record.versions.iter().any(|v| v.sealed.is_some()) {
-            continue;
+        let retired = retire_unsaved(keystore, &no_longer_needed(record));
+        if reads_erased(record) {
+            keystore.forget_values_of(&record.id);
         }
-        let wraps: Vec<WrapKeyHandle> = record.versions.iter().map(|v| v.wrap).collect();
-        let retired = retire_unsaved(keystore, record.id, &wraps);
         done.push(KeysRetired { secret: record.id, retired });
     }
     keystore.save_changes()?;
     Ok(done)
 }
 
-/// Retires the keys still kept and drops the index entries, in memory; the caller saves.
-fn retire_unsaved(keystore: &mut Keystore, secret: SecretId, wraps: &[WrapKeyHandle]) -> u32 {
+/// Retires the keys still kept, in memory; the caller saves.
+fn retire_unsaved(keystore: &mut Keystore, wraps: &[WrapKeyHandle]) -> u32 {
     let mut retired = 0;
     for w in wraps {
         if keystore.holds_wrapping_key(w) {
@@ -123,6 +161,5 @@ fn retire_unsaved(keystore: &mut Keystore, secret: SecretId, wraps: &[WrapKeyHan
             retired += 1;
         }
     }
-    keystore.forget_values_of(&secret);
     retired
 }

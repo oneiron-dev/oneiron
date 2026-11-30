@@ -49,7 +49,7 @@ impl CommitProof for WitnessedTestCommit {
 }
 
 /// A liar without the witness key: it says yes to every body (store-15).
-struct SaysYes;
+pub(super) struct SaysYes;
 
 impl CommitProof for SaysYes {
     fn holds_body(&self, _digest: &Id) -> bool {
