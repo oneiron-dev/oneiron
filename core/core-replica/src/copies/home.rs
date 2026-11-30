@@ -28,7 +28,7 @@ use super::rows::{
 };
 use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
 use core_base::fingerprint::{Id, Purpose};
-use core_machine::{MachineId, MachinePart};
+use core_machine::{MachineId, MachinePart, Residence};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
@@ -168,7 +168,7 @@ pub fn compare_with_home(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Result<CompareRecord, Refusal> {
-    level_may_become_home(view, me)?;
+    level_may_become_home(crate::holding::holding_of(view, me).map(|h| h.level))?;
     let here = point_at_home(view, kinds, me, point.at).rows;
     let lacks: Vec<&RowKey> = point.rows.iter().filter(|(k, v)| here.get(*k) != Some(*v)).map(|(k, _)| k).collect();
     if let Some(first) = lacks.first() {
@@ -182,11 +182,17 @@ pub fn compare_with_home(
     Ok(CompareRecord { compared, by_copy, by_home: None })
 }
 
-fn level_may_become_home(view: &dyn View, machine: MachineId) -> Result<(), Refusal> {
-    match crate::holding::holding_of(view, machine) {
-        Some(h) if !crate::residence_level(h.level).may_become_home => Err(refuse(
+/// The level a machine holds at, for the judgement: its own holding row, else the level Machine's
+/// record of it names. A view that does not show the row never lets a machine through unjudged.
+fn level_of(view: &dyn View, machines: &MachinePart, machine: MachineId) -> Option<Residence> {
+    crate::holding::holding_of(view, machine).map(|h| h.level).or_else(|| machines.record(&machine).map(|r| r.residence))
+}
+
+fn level_may_become_home(level: Option<Residence>) -> Result<(), Refusal> {
+    match level {
+        Some(l) if !crate::residence_level(l).may_become_home => Err(refuse(
             words::NOT_A_FULL_COPY,
-            format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(h.level).name),
+            format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(l).name),
         )),
         _ => Ok(()),
     }
@@ -211,7 +217,8 @@ pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: 
 }
 
 /// The judgement of RP-8 from a record of the compare: the copy is still in (Machine's part), both
-/// machines signed by the keys Machine's records name, and the copy's level keeps everything.
+/// machines signed by the keys Machine's records name, and the copy's level keeps everything (its
+/// holding row, else Machine's record of it).
 pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRecord) -> Result<(), Refusal> {
     let c = &record.compared;
     if !machines.is_in(&c.copy) {
@@ -222,7 +229,7 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
     if !by_home || !signed_by(machines, c.copy, &statement, &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
     }
-    level_may_become_home(view, c.copy)
+    level_may_become_home(level_of(view, machines, c.copy))
 }
 
 fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
@@ -320,7 +327,7 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
     if record.key != mark.signer || !core_secret::verify(&mark.signer, PURPOSE_FULL_COPY_MARK, &bytes, &mark.signature) {
         return Err(refuse(words::MARK_NOT_SIGNED, "the mark is not signed by the machine it names"));
     }
-    level_may_become_home(view, mark.mark.machine)?;
+    level_may_become_home(level_of(view, machines, mark.mark.machine))?;
     for (table, print) in what_the_vault_holds(view, kinds) {
         if mark.mark.tables.get(&table) != Some(&print) {
             return Err(refuse(words::NOT_A_FULL_COPY, format!("the copy does not hold what the home holds of {table}")));

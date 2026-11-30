@@ -170,3 +170,21 @@ fn the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_han
     assert!(!home_work_allowed(&a.store.snapshot(), &machines, a.machine), "frozen");
     assert_eq!(hand_over(&a.store.snapshot(), &facts, &file_key, &ks, &a.key, Moment(11)).unwrap_err().word, words::HANDOVER_STATE);
 }
+
+/// The second reader on `judge_compare`: the level is judged though the view shows no holding row
+/// of the copy: Machine's record of it then names the level, and a level that does not become the
+/// home is refused.
+#[test]
+fn a_copy_with_no_holding_row_is_judged_at_the_level_machines_record_names() {
+    let mut ks = Keystore::in_memory();
+    let (a, b, mut machines) = two_in_step(&mut ks);
+    let k = kinds();
+    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
+    let signed = compare_with_home(&b.store.snapshot(), &k, &point, b.machine, &ks, &b.key).expect("b holds it");
+    let both = countersign_compare(&point, &signed, &machines, &ks, &a.key).expect("both sign");
+    assert!(crate::holding::holding_of(&a.store.snapshot(), b.machine).is_none(), "no holding row of b here");
+    judge_compare(&a.store.snapshot(), &machines, &both).expect("b's record keeps everything");
+    let thin = MachineRecord { residence: Residence(1), ..*machines.record(&b.machine).expect("b is in") };
+    machines.admit(thin);
+    assert_eq!(judge_compare(&a.store.snapshot(), &machines, &both).unwrap_err().word, words::NOT_A_FULL_COPY);
+}
