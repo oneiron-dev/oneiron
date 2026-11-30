@@ -238,6 +238,10 @@ pub struct Handed<'a> {
     /// Setting's: the vault's risky `machine.remove_last_full_copy` at the act's parents. Read only
     /// by the ends, as `full_copies`.
     pub last_copy_allowed: bool,
+    /// Setting's verdict for this act's signer on the risky key `machine.home_pick` at the act's
+    /// parents (a Grant of the Owner's that names it, or the mark the Owner moved to normal). Read
+    /// only by `machine.home_picked`; an Owner picks whatever it says.
+    pub home_pick_allowed: bool,
 }
 
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
@@ -258,7 +262,7 @@ pub enum SignerProves {
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false, home_pick_allowed: false }
     }
 }
 
@@ -708,8 +712,14 @@ fn receiving_key(p: &mut MachinePart, act: &Seen<'_>, x: ReceivingKeyStated, h: 
 /// so only such a machine can ever hold a full copy). Whether it holds one is Replica's, at the
 /// hand-over (RP-8).
 // TRIAL[machine-5]: two picks made apart: the later in the fold's order stands on every machine; the design says only that two can act until they meet (RP-9), not which pick stands after.
+/// The home pick is the act of the risky Setting `machine.home_pick`: an Owner's, or a person's whom
+/// Setting lets change that key ([`Handed::home_pick_allowed`]). A machine's key never picks.
 fn home_picked(p: &mut MachinePart, act: &Seen<'_>, x: HomePick, h: &Handed<'_>) -> Result<(), Refusal> {
-    require_owner(p, act, h)?;
+    match signer_of(p, act, h) {
+        Signer::Owner(_) => {}
+        Signer::Person(_) if h.home_pick_allowed => {}
+        _ => return refuse(words::NOT_AN_OWNER, "the home is picked by an Owner, or by a person the risky Setting machine.home_pick lets change it"),
+    }
     live_machine(p, &x.machine)?;
     if p.state(&x.machine) != MachineState::Answered {
         return refuse(words::NO_CLASS, "only a machine with a class can be picked as the home machine");

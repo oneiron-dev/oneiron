@@ -6,7 +6,7 @@ use crate::pairing::*;
 use crate::tests::{PLAIN, World, word};
 use crate::*;
 use core_grant::Reach;
-use core_people::ActDraft;
+use core_people::{ActDraft, PersonKind};
 use core_rows::act::FoldRule;
 
 /// The door of the pairing proof: the device class the joining host declares is signed with its
@@ -39,4 +39,22 @@ fn a_removal_and_a_jobs_end_end_a_machines_standing_and_a_pairing_does_not() {
     assert_eq!(MachineFold.ends(&KIND_JOB_ENDED), Some(STANDING_MACHINE));
     assert_eq!(MachineFold.ends(&KIND_PAIRED), None);
     assert_eq!(MachineFold.ends(&KIND_PROFILE), None);
+}
+
+/// The door of the home pick: the act that moves the home follows the risky mark of
+/// `machine.home_pick`. A member's pick counts only when Setting's verdict for that key is handed in
+/// (a Grant of the Owner's that names it, or the mark moved to normal); an Owner's always does.
+#[test]
+fn the_home_pick_is_an_owners_or_a_persons_whom_the_risky_setting_lets_change_it() {
+    let mut w = World::start_a();
+    let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
+    let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let (_, member_key) = w.member(b"member", PersonKind::Human);
+    let pick = w.sign_next(&member_key, ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: laptop }));
+    assert_eq!(word(w.fold(&pick, PLAIN)), words::NOT_AN_OWNER);
+    let ancestry = w.ancestry_with(&pick);
+    let allowed = Handed { home_pick_allowed: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    fold_act(&mut w.part, &pick, &allowed).unwrap();
+    assert_eq!(w.part.home(), Some(laptop));
 }
