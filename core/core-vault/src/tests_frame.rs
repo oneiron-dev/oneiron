@@ -611,9 +611,10 @@ fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
     let handed = Handed { ancestry: &ancestry, kit_anchor: None };
     let mut by_parts = VaultPart::made();
     for a in &acts {
-        fold_frame(&mut by_parts, a).unwrap();
+        let parts = fold_frame(&mut by_parts, a).unwrap();
+        assert_eq!(Some(&parts), a.parts().as_ref(), "the frame hands on the parts it verified");
         assert!(VaultRule.kinds().contains(&a.body.kind));
-        VaultRule.fold_act(&mut by_parts, &a.parts().unwrap(), &handed).unwrap();
+        VaultRule.fold_act(&mut by_parts, &parts, &handed).unwrap();
     }
     assert_eq!(by_parts.root_key(), Some(part::RootKey { key: lp.id(), since: h.id() }));
     assert_eq!(by_parts.root().map(|r| r.key), Some(lp), "the join still gives the Gate the root's public key");

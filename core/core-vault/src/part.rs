@@ -212,8 +212,10 @@ impl VaultPart {
 }
 
 /// The frame against the folded state, for every act of every kind, in fold order: the vault's
-/// id and the signer's sequence. The Gate calls it before the standing and the kind's rule.
-pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> {
+/// id and the signer's sequence. The Gate calls it before the standing and the kind's rule. It
+/// answers with the act's parts, verified here, for every notion's `FoldRule` (card T2: each
+/// signature is checked once in the fold).
+pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<ActParts, Refusal> {
     if !act.verify() {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
     }
@@ -238,7 +240,7 @@ pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> 
         return Err(Refusal::new(word, format!("the signer's next number is {expected}, not {}", act.body.seq)));
     }
     part.seqs.insert(act.body.signer, (act.body.seq, act.id()));
-    Ok(())
+    Ok(act.parts_as_framed())
 }
 
 /// Vault's rule for its own kinds, in the one form of a notion's rule (card T1). `Err` means the act counts for
