@@ -496,6 +496,8 @@ fn the_answer_after_downtime_does_not_depend_on_how_long_the_vault_was_down() {
 fn a_job_wanted_once_in_the_vault_is_armed_on_the_home_machine_only_and_may_be_taken_again() {
     let once = every("core.digest", 10).on_the_home_machine();
     assert_eq!(once.check().unwrap_err().word, words::BAD_DECLARATION, "CHOICE C12");
+    // The core arms a job that repeats by itself about nothing: declared at its subject, it is refused.
+    assert_eq!(every("core.digest", 10).at_its_subject().check().unwrap_err().word, words::BAD_DECLARATION);
     let jobs = table(vec![once.may_be_taken_again(), every("core.compact", 10), deadline("checkin.rung")]);
     let mut b = Bench::new();
     b.apply(arm_jobs_in_force(&b.view(), &jobs, &none(), &arming(0), false));
@@ -557,10 +559,10 @@ fn the_words_are_declared_once_under_the_notion() {
 #[test]
 fn the_catch_up_rule_and_the_back_off_as_lifted() {
     let every = Trigger::Every { period_ms: 3_600, first: None };
-    assert_eq!(every.first_due(m(1_000)), m(1_000));
-    assert_eq!(every.next_after(m(1_000), m(1_000)), Some(m(4_600)));
-    assert_eq!(every.next_after(m(1_000), m(1_000 + 5 * 3_600 + 10)), Some(m(1_000 + 6 * 3_600)));
-    assert_eq!(Trigger::At(m(50)).next_after(m(50), m(1_000)), None);
+    assert_eq!(every.first_due(m(1_000), None), Some(m(1_000)));
+    assert_eq!(every.next_after(m(1_000), m(1_000), None), Some(m(4_600)));
+    assert_eq!(every.next_after(m(1_000), m(1_000 + 5 * 3_600 + 10), None), Some(m(1_000 + 6 * 3_600)));
+    assert_eq!(Trigger::At(m(50)).next_after(m(50), m(1_000), None), None);
     assert_eq!(retry_after(1, RETRY_FIRST_MS, RETRY_CAP_MS), 60_000);
     assert_eq!(retry_after(2, RETRY_FIRST_MS, RETRY_CAP_MS), 120_000);
     assert_eq!(retry_after(7, RETRY_FIRST_MS, RETRY_CAP_MS), RETRY_CAP_MS);
@@ -568,26 +570,64 @@ fn the_catch_up_rule_and_the_back_off_as_lifted() {
 }
 
 #[test]
-fn t5_a_firing_is_judged_at_the_jobs_location_the_vault_or_its_subject() {
-    // The row of a vault-level job is kept at the Gate's place of the vault's own rows; it fires at the vault's level,
-    // which names no world. A job declared at its subject fires at the place its arming gives.
+fn t5_a_due_row_keeps_its_jobs_location_the_vault_or_its_subject_through_every_move() {
+    // The row of a vault-level job is kept at the Gate's place of the vault's own rows and names the vault's level,
+    // no world; a job declared at its subject names the place its arming gives. Where the Gate judges a firing from
+    // it is the Gate's, tested there.
+    use core_rows::scope::Location;
     let mut b = Bench::new();
     let upkeep = every("pack.upkeep", 100);
     let per_subject = deadline("pack.remind").at_its_subject();
     let subject_place = Place::whole_world(id("subject's world"));
     b.apply(arm(&b.view(), &upkeep, None, None, &none(), &arming(0)));
     let at_subject = Arming { place: subject_place, ..arming(0) };
-    b.apply(arm(&b.view(), &per_subject, Some(id("ask")), Some(Trigger::At(m(0))), &none(), &at_subject));
+    let remind = DueKey::new(per_subject.name.clone(), Some(id("ask")));
+    b.apply(arm(&b.view(), &per_subject, remind.subject, Some(Trigger::At(m(0))), &none(), &at_subject));
     let items = due(&b.view(), m(0), &here());
     let location = |job: &str| items.iter().find(|i| i.key.job.as_str() == job).map(|i| i.location);
-    assert_eq!(location("pack.upkeep"), Some(core_rows::scope::Location::Vault));
-    assert_eq!(location("pack.remind"), Some(core_rows::scope::Location::At(subject_place)));
-    // Every move keeps it: a failure, a finish, a restore.
+    assert_eq!(location("pack.upkeep"), Some(Location::Vault));
+    assert_eq!(location("pack.remind"), Some(Location::At(subject_place)));
+    // Every move keeps it: a start, a stop at the budget, a failure, a run asked for now, a finish, a restore.
     let key = DueKey::new(upkeep.name.clone(), None);
+    let kept = |b: &Bench, key: &DueKey| b.row(key).map(|r| r.location());
     b.apply(start(&b.view(), &key, m(0), &here()));
-    b.apply(fail(&b.view(), &key, m(1)));
+    b.apply(stop_at_budget(&b.view(), &key, m(1), b"page 2".to_vec()));
+    assert_eq!(kept(&b, &key), Some(Location::Vault));
+    b.apply(start(&b.view(), &key, m(1), &here()));
+    b.apply(fail(&b.view(), &key, m(2)));
+    assert_eq!(kept(&b, &key), Some(Location::Vault));
+    b.apply(ask_for_run_now(&b.view(), &key, m(3)));
+    b.apply(start(&b.view(), &key, m(3), &here()));
+    b.apply(finish(&b.view(), &key, m(4)));
+    assert_eq!(kept(&b, &key), Some(Location::Vault));
     b.apply(rebase(&b.view(), m(500)));
-    assert_eq!(b.row(&key).map(|r| r.location()), Some(core_rows::scope::Location::Vault));
+    assert_eq!(kept(&b, &key), Some(Location::Vault));
+    b.apply(start(&b.view(), &remind, m(0), &here()));
+    b.apply(fail(&b.view(), &remind, m(1)));
+    assert_eq!(kept(&b, &remind), Some(Location::At(subject_place)));
+}
+
+#[test]
+fn a_due_row_is_stored_by_name_and_its_one_reader_and_the_positional_call_read_the_same_row() {
+    // The body is the stored form (version byte, fields by name), so a field added with a default reads old bytes;
+    // `Row::read::<DueRow>()`, still called outside the crate, reads the same row until those callers move.
+    let mut b = Bench::new();
+    let job = every("core.compact", 100).under_power(Name::new("core.compact.run"));
+    let by_agent = Arming { armed_by: Some(ArmedBy { who: id("agent"), grant: Some(id("grant")) }), ..arming(0) };
+    b.apply(arm(&b.view(), &job, Some(id("subject")), None, &none(), &by_agent));
+    let key = DueKey::new(job.name.clone(), Some(id("subject")));
+    b.apply(start(&b.view(), &key, m(0), &here()));
+    b.apply(stop_at_budget(&b.view(), &key, m(1), b"page 2".to_vec()));
+    let stored = b.view().get(&key.row_key()).expect("armed");
+    assert_eq!(stored.body[0], core_rows::form::FORM_V1);
+    assert!(stored.body.windows(b"next_due".len()).any(|w| w == b"next_due"), "fields by name");
+    assert!(!stored.body.windows(b"paid".len()).any(|w| w == b"paid"), "a field at its default is not written");
+    let read = DueRow::from_row(&stored).expect("the one reader");
+    assert_eq!(stored.read::<DueRow>(), Some(read.clone()));
+    assert_eq!((read.cursor(), read.armed_by(), read.power()), (Some(&b"page 2"[..]), by_agent.armed_by, Some(&Name::new("core.compact.run"))));
+    // A body that is not the stored form of a due row reads as none, by either.
+    let other = core_rows::store::Row { body: vec![core_rows::form::FORM_V1, 0xc0], ..stored };
+    assert_eq!((DueRow::from_row(&other), other.read::<DueRow>()), (None, None));
 }
 
 mod install {
@@ -623,143 +663,162 @@ mod install {
     const KEYS: [&str; 6] = ["pack.k0", "pack.k1", "pack.k2", "pack.k3", "pack.k4", "pack.k5"];
 
     proptest! {
-        /// The promise: every job a pack declares that the core arms by itself is due at the first tick at or after
-        /// its first occurrence (the first tick after the install for an interval with no first moment), with no
-        /// Grant given by hand and no reopen; it fires at its declared location under its declared power and "paid";
-        /// a deadline, a job armed per arming, and a home-only job off the home machine get no row.
+        /// A property of the batch part (the install commit that applies it and the first tick that runs the job
+        /// are the Gate's, tested there): every job the core arms by itself gets one due row, due at the first
+        /// occurrence its declaration gives (the install's moment for an interval with no first moment), armed by
+        /// the core whatever armer is handed in, at the vault's level, with its declared power and "paid"; a
+        /// deadline, a job armed per arming, and a home-only job off the home machine get none; such a job declared
+        /// at its subject refuses the part (it has no subject); and the part applied again over its own rows is
+        /// refused as a stale write.
         #[test]
-        fn t17_a_packs_declared_jobs_are_due_at_the_first_tick_after_install_with_no_grant_by_hand(
+        fn t17_the_install_part_holds_a_first_due_row_for_each_job_the_core_arms_by_itself(
             jobs in declared(), now in 10_000u64..1_000_000, home in any::<bool>(),
         ) {
             let mut in_force = none();
-            let decls: Vec<JobDecl> = jobs.iter().enumerate().map(|(i, (shape, power, at_subject, paid, home_only))| {
+            // Each job, with the first occurrence its declaration gives when the core arms it by itself.
+            let decls: Vec<(JobDecl, Option<Moment>)> = jobs.iter().enumerate().map(|(i, (shape, power, at_subject, paid, home_only))| {
                 let name = Name::new(NAMES[i]);
-                let mut job = match shape {
+                let (mut job, first) = match shape {
                     Shape::Every { period_ms, first } => {
                         let first = first.map(|d| m(now.saturating_add_signed(d)));
                         // A first moment is said by a cadence key; a fixed interval has none.
                         if first.is_some() {
                             in_force.insert(Name::new(KEYS[i]), Trigger::Every { period_ms: *period_ms, first }.to_value());
-                            JobDecl::new(name, When::Setting(Name::new(KEYS[i])))
+                            (JobDecl::new(name, When::Setting(Name::new(KEYS[i]))), first)
                         } else {
-                            JobDecl::new(name, When::Every { period_ms: *period_ms })
+                            (JobDecl::new(name, When::Every { period_ms: *period_ms }), Some(m(now)))
                         }
                     }
                     Shape::Cadence { period_ms } => {
                         in_force.insert(Name::new(KEYS[i]), cadence(*period_ms));
-                        JobDecl::new(name, When::Setting(Name::new(KEYS[i])))
+                        (JobDecl::new(name, When::Setting(Name::new(KEYS[i]))), Some(m(now)))
                     }
-                    Shape::Deadline => JobDecl::new(name, When::Deadline),
-                    Shape::PerArming => JobDecl::new(name, When::PerArming),
+                    Shape::Deadline => (JobDecl::new(name, When::Deadline), None),
+                    Shape::PerArming => (JobDecl::new(name, When::PerArming), None),
                 };
                 if *power { job = job.under_power(Name::new("pack.jobs.run")); }
                 if *at_subject { job = job.at_its_subject(); }
                 if *paid { job = job.paid(); }
-                if *home_only { job = job.on_the_home_machine().may_be_taken_again(); }
-                job
+                let first = if *home_only {
+                    job = job.on_the_home_machine().may_be_taken_again();
+                    first.filter(|_| home)
+                } else {
+                    first
+                };
+                (job, first)
             }).collect();
+            let jobs_only: Vec<JobDecl> = decls.iter().map(|(job, _)| job.clone()).collect();
             // An installer's Grant handed in is not the row's: the core arms the pack's jobs.
             let installer = ArmedBy { who: id("installer"), grant: Some(id("installer's grant")) };
             let at_install = Arming { armed_by: Some(installer), ..arming(now) };
 
             let mut b = Bench::new();
-            b.apply(first_due_rows(&decls, &in_force, &at_install, home));
+            let part = first_due_rows(&jobs_only, &in_force, &at_install, home);
+            if decls.iter().any(|(job, first)| first.is_some() && job.place == JobPlace::Subject) {
+                prop_assert_eq!(part.map(|_| ()).map_err(|r| r.word), Err(words::BAD_DECLARATION));
+                return Ok(());
+            }
+            b.apply(part.clone());
 
-            let armed: Vec<&JobDecl> = decls.iter()
-                .filter(|j| j.repeats_by_itself() && (j.runs_on != RunsOn::HomeMachine || home))
-                .collect();
+            let armed: Vec<(&JobDecl, Moment)> = decls.iter().filter_map(|(job, first)| first.map(|f| (job, f))).collect();
             prop_assert_eq!(b.rows(), armed.len());
-            let first_due = |job: &JobDecl| -> Moment {
-                let trigger = match &job.when {
-                    When::Every { period_ms } => Trigger::Every { period_ms: *period_ms, first: None },
-                    When::Setting(key) => Trigger::from_value(&in_force[key]).expect("a cadence"),
-                    _ => unreachable!("only repeating jobs are armed"),
-                };
-                trigger.first_due(m(now))
-            };
-            for job in &armed {
-                let at = first_due(job).max(m(now));
-                if at.0 > now {
+            for (job, first) in &armed {
+                let at = (*first).max(m(now));
+                if first.0 > now {
                     prop_assert!(due(&b.view(), m(at.0 - 1), &here()).iter().all(|i| i.key.job != job.name), "not due early");
                 }
                 let item = due(&b.view(), at, &here()).into_iter().find(|i| i.key.job == job.name);
                 let item = item.expect("due at its first occurrence");
+                prop_assert_eq!(item.occurrence, *first);
                 prop_assert_eq!(item.verdict, Verdict::Start);
                 prop_assert_eq!(item.armed_by, None);
-                prop_assert_eq!(item.location, if job.place == JobPlace::Subject { Location::At(place()) } else { Location::Vault });
+                prop_assert_eq!(item.location, Location::Vault);
                 prop_assert_eq!(&item.power, &job.power);
                 prop_assert_eq!(item.paid, job.paid);
             }
-            // The first tick after the install runs exactly the jobs whose first occurrence has come.
-            let ran: BTreeSet<Name> = b.tick(now, &here()).into_iter().map(|k| k.job).collect();
-            let owed: BTreeSet<Name> = armed.iter().filter(|j| first_due(j) <= m(now)).map(|j| j.name.clone()).collect();
-            prop_assert_eq!(ran, owed);
-            // Installed again over its own rows, the part is refused as stale by its expectations.
-            if let Some(job) = armed.first() {
-                let again = first_due_rows(std::slice::from_ref(*job), &in_force, &at_install, home).expect("the part is made");
-                prop_assert!(again.expects.iter().all(|e| e.is == core_rows::store::Expected::Absent));
+            // Applied again over its own rows, the part is refused as a stale write.
+            if !armed.is_empty() {
+                let stamp = core_rows::store::Stamp { who: id("gate"), when: m(now), basis: id("act"), machine: copy_a() };
+                let again = b.write.apply(Change::from_batch(part.expect("the part is made"), &stamp));
+                prop_assert_eq!(again.map(|_| ()).map_err(|r| r.word), Err(core_rows::store::words::STALE));
             }
         }
     }
 }
 
 mod wall_time {
-    //! The civil-time vectors of `crates/oneiron-schedule-contract/src/trigger.rs`, in milliseconds.
+    //! The civil-time vectors of `crates/oneiron-schedule-contract/src/trigger.rs`, in milliseconds, with the zone's
+    //! rules handed in as values.
     use super::*;
 
-    /// A zone at a fixed offset from UTC, as a test's whole time-zone database.
-    struct Fixed {
-        name: &'static str,
-        offset_secs: i64,
+    /// Tokyo: one offset, nine hours east of UTC.
+    fn tokyo() -> ZoneOffsets {
+        ZoneOffsets::fixed(9 * 3_600)
     }
-
-    impl ZoneRules for Fixed {
-        fn knows(&self, zone: &str) -> bool {
-            zone == self.name
-        }
-        fn wall_to_utc(&self, zone: &str, date: CivilDate, hour: u8, minute: u8) -> Option<u64> {
-            if !self.knows(zone) {
-                return None;
-            }
-            let local = date.days_since_epoch() * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60;
-            u64::try_from(local - self.offset_secs).ok()
-        }
-        fn date_of(&self, zone: &str, utc: u64) -> Option<CivilDate> {
-            if !self.knows(zone) {
-                return None;
-            }
-            let local = i64::try_from(utc).ok()? + self.offset_secs;
-            CivilDate::from_days_since_epoch(local.div_euclid(86_400))
-        }
-    }
-
-    const TOKYO: Fixed = Fixed { name: "Asia/Tokyo", offset_secs: 9 * 3_600 };
     /// 2026-11-15 00:00:00 UTC, a Sunday: 09:00 in Tokyo.
     const SUNDAY_0900_JST: u64 = 1_794_700_800_000;
     const DAY: u64 = 86_400_000;
 
-    fn at_nine(days: Vec<Weekday>) -> WallTime {
-        WallTime { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
+    fn at_nine(days: Vec<Weekday>) -> Trigger {
+        Trigger::Civil { hour: 9, minute: 0, zone: "Asia/Tokyo".to_owned(), days }
     }
 
     #[test]
     fn a_wall_time_fires_at_its_next_occurrence_on_its_days() {
+        let zone = tokyo();
+        let zone = Some(&zone);
         let daily = at_nine(Vec::new());
-        assert_eq!(daily.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST)));
-        assert_eq!(daily.first_due(m(SUNDAY_0900_JST + 1), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST), zone), Some(m(SUNDAY_0900_JST)));
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST + 1), zone), Some(m(SUNDAY_0900_JST + DAY)));
         // A week missed: one run, then the next morning.
-        assert_eq!(daily.next_after(m(SUNDAY_0900_JST + 7 * DAY + 5_000), &TOKYO), Some(m(SUNDAY_0900_JST + 8 * DAY)));
+        let late = m(SUNDAY_0900_JST + 7 * DAY + 5_000);
+        assert_eq!(daily.next_after(m(SUNDAY_0900_JST), late, zone), Some(m(SUNDAY_0900_JST + 8 * DAY)));
         let weekdays = at_nine(vec![Weekday::Monday, Weekday::Friday]);
-        assert_eq!(weekdays.first_due(m(SUNDAY_0900_JST), &TOKYO), Some(m(SUNDAY_0900_JST + DAY)));
-        assert_eq!(weekdays.next_after(m(SUNDAY_0900_JST + DAY), &TOKYO), Some(m(SUNDAY_0900_JST + 5 * DAY)));
+        assert_eq!(weekdays.first_due(m(SUNDAY_0900_JST), zone), Some(m(SUNDAY_0900_JST + DAY)));
+        let monday = m(SUNDAY_0900_JST + DAY);
+        assert_eq!(weekdays.next_after(monday, monday, zone), Some(m(SUNDAY_0900_JST + 5 * DAY)));
+        // With no rules of its zone handed in, a wall time has no due time.
+        assert_eq!(daily.first_due(m(SUNDAY_0900_JST), None), None);
     }
 
     #[test]
     fn a_wall_time_that_can_never_fire_is_refused() {
-        let civil = |hour, zone: &str, days| WallTime { hour, minute: 0, zone: zone.to_owned(), days };
-        assert!(civil(24, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_some());
-        assert!(civil(9, "Mars/Olympus", Vec::new()).refusal(&TOKYO).is_some());
-        assert!(civil(9, "Asia/Tokyo", vec![Weekday::Monday, Weekday::Monday]).refusal(&TOKYO).is_some());
-        assert!(civil(9, "Asia/Tokyo", Vec::new()).refusal(&TOKYO).is_none());
+        let civil = |hour, days| Trigger::Civil { hour, minute: 0, zone: "Asia/Tokyo".to_owned(), days };
+        assert!(civil(24, Vec::new()).refusal(true).is_some());
+        assert!(civil(9, Vec::new()).refusal(false).is_some(), "a zone the look-up does not know");
+        assert!(civil(9, vec![Weekday::Monday, Weekday::Monday]).refusal(true).is_some());
+        assert!(civil(9, Vec::new()).refusal(true).is_none());
+        // Its value in a Setting reads back; the zone is judged at arming, and no zone's rules reach an arming yet.
+        assert_eq!(Trigger::from_value(&civil(9, vec![Weekday::Friday]).to_value()), Ok(civil(9, vec![Weekday::Friday])));
+        let mut b = Bench::new();
+        let own_timer = JobDecl::new(Name::new("agent.timer"), When::PerArming);
+        let refused = arm(&b.view(), &own_timer, None, Some(civil(9, Vec::new())), &none(), &arming(0)).unwrap_err();
+        assert_eq!(refused.word, words::NEVER_FIRES);
+        // A cadence key changed to a wall time is refused the same way, not left on its old trigger in silence.
+        let key = Name::new("core.digest.cadence");
+        let digest = JobDecl::new(Name::new("core.digest"), When::Setting(key.clone()));
+        b.apply(arm(&b.view(), &digest, None, None, &BTreeMap::from([(key.clone(), cadence(100))]), &arming(0)));
+        let changed = arm_again_from_changed_key(&b.view(), &table(vec![digest]), &key, &civil(9, Vec::new()).to_value(), m(1));
+        assert_eq!(changed.unwrap_err().word, words::NEVER_FIRES);
+    }
+
+    #[test]
+    fn a_wall_time_a_change_of_offset_skips_fires_after_the_gap_and_one_it_repeats_fires_once_at_the_earlier() {
+        // A zone one hour east of UTC that moves to two hours at 01:00 UTC on day 0 and back at 01:00 UTC on day 1.
+        let (spring, autumn) = (3_600, 86_400 + 3_600);
+        let zone = ZoneOffsets { offsets: vec![(i64::MIN, 3_600), (spring, 7_200), (autumn, 3_600)] };
+        let day0 = CivilDate::from_days_since_epoch(0).unwrap();
+        // 02:30 on day 0 is skipped (02:00 became 03:00): it falls on the first instant after the gap.
+        assert_eq!(zone.wall_to_utc(day0, 2, 30), Some(spring as u64));
+        // 02:30 on day 1 comes twice (03:00 became 02:00): the earlier instant.
+        let day1 = day0.plus_days(1).unwrap();
+        assert_eq!(zone.wall_to_utc(day1, 2, 30), Some(86_400 + 1_800));
+        assert_eq!(zone.date_of(86_400 - 1), Some(day1), "23:59:59 UTC is past midnight two hours east");
+        // A daily 02:30 fires once on the day it comes twice: at the earlier instant, then on the next day.
+        let half_past_two = Trigger::Civil { hour: 2, minute: 30, zone: "Test/Shift".to_owned(), days: Vec::new() };
+        let first = half_past_two.first_due(m(86_400_000), Some(&zone));
+        assert_eq!(first, Some(m((86_400 + 1_800) * 1_000)));
+        let after = first.unwrap();
+        assert_eq!(half_past_two.next_after(after, after, Some(&zone)), Some(m((2 * 86_400 + 9_000 - 3_600) * 1_000)));
     }
 }

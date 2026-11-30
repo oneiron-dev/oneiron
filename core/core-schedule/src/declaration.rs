@@ -4,10 +4,10 @@
 //! (step 2, 4.4).
 
 use crate::trigger::TriggerRules;
-use crate::trigger::{RETRY_CAP_MS, Trigger, retry_after};
+use crate::trigger::{NO_ZONE, RETRY_CAP_MS, Trigger, retry_after};
 use crate::{InForce, words};
 use core_base::register::{Name, Refusal};
-use core_decls::schedule::{Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
+use core_decls::schedule::{Backoff, JobDecl, JobPlace, LapseAfter, Late, RunsOn, When};
 use core_decls::setting::Value;
 
 /// The wait a back-off gives.
@@ -39,6 +39,10 @@ impl JobDeclRules for JobDecl {
         if self.runs_on == RunsOn::HomeMachine && !self.may_be_taken_again {
             return bad("a job wanted once in the vault is declared \"may be taken again\"");
         }
+        // TRIAL[schedule-11]: the core arms such a job about nothing (`first_due_rows`, `arm_jobs_in_force`), so it has no subject and no subject's place to fire at; refused until those callers can hand a real subject and its place.
+        if self.repeats_by_itself() && self.place == JobPlace::Subject {
+            return bad("a job the core arms by itself is about nothing, so it fires at the vault's level, not at its subject");
+        }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {
             return bad("a back-off waits at least one millisecond");
@@ -69,19 +73,24 @@ impl JobDeclArming for JobDecl {
                 ));
             }
         };
-        match trigger.refusal() {
-            Some(refusal) => Err(refusal),
-            None => Ok(trigger),
-        }
+        armable(trigger)
     }
 
-    /// TRIAL[schedule-6]: a window that is a Setting is copied into the row like the trigger, since firing reads no Setting.
+    /// A window that is a Setting is copied into the row like the trigger: firing reads no Setting (ARCH-0086 1.3, 1.4).
     fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal> {
         match &self.late {
             Late::Run => Ok(None),
             Late::Lapse(LapseAfter::Fixed { ms }) => Ok(Some(*ms)),
             Late::Lapse(LapseAfter::Setting(key)) => window_from_value(value_in_force(in_force, key)?).map(Some),
         }
+    }
+}
+
+/// The trigger, when an arming can keep it: one that can fire, with the zone's rules an arming has.
+pub(crate) fn armable(trigger: Trigger) -> Result<Trigger, Refusal> {
+    match trigger.refusal(NO_ZONE.is_some()) {
+        Some(refusal) => Err(refusal),
+        None => Ok(trigger),
     }
 }
 

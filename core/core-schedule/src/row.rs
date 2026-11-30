@@ -10,13 +10,17 @@
 use crate::trigger::TriggerRules;
 use crate::declaration::BackoffRules;
 use core_decls::schedule::{Backoff, JobDecl, JobPlace};
-use crate::trigger::Trigger;
+use crate::trigger::{NO_ZONE, Trigger};
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Location, Moment, Place};
+use core_rows::form::{self, FormError};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::ops::{Deref, DerefMut};
 
 /// The key of a due row: the job and what it is about (ARCH-0086 1.3, "Key: (job code, subject)").
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,8 +85,39 @@ pub(crate) fn parse_index_key(bytes: &[u8]) -> Option<(Moment, DueKey)> {
 /// firing (SC-7). `None` on a row: the core armed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArmedBy {
+    #[serde(with = "form::id33")]
     pub who: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "stored::some_id")]
     pub grant: Option<Id>,
+}
+
+/// The stored form of an optional id and an optional run of bytes: absent when none, else one binary
+/// (`core_rows::form::id33`, `core_rows::form::bytes`).
+mod stored {
+    use super::*;
+    #[derive(Serialize, Deserialize)]
+    struct Id33(#[serde(with = "form::id33")] Id);
+    #[derive(Serialize, Deserialize)]
+    struct Binary(#[serde(with = "form::bytes")] Vec<u8>);
+
+    pub(crate) mod some_id {
+        use super::*;
+        pub(crate) fn serialize<S: serde::Serializer>(id: &Option<Id>, to: S) -> Result<S::Ok, S::Error> {
+            id.map(Id33).serialize(to)
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Id>, D::Error> {
+            Ok(Option::<Id33>::deserialize(from)?.map(|id| id.0))
+        }
+    }
+    pub(crate) mod some_bytes {
+        use super::*;
+        pub(crate) fn serialize<S: serde::Serializer>(bytes: &Option<Vec<u8>>, to: S) -> Result<S::Ok, S::Error> {
+            bytes.clone().map(Binary).serialize(to)
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<u8>>, D::Error> {
+            Ok(Option::<Binary>::deserialize(from)?.map(|bytes| bytes.0))
+        }
+    }
 }
 
 /// A retry asked for by another notion (Replica's exchange, Memory's sweep): a one-time due row
@@ -112,7 +147,7 @@ pub struct Arming {
     /// The recording clock, read by the Gate inside the write.
     pub now: Moment,
     /// The place the Store keeps the row at, and, for a job declared at its subject, the place of what the job is
-    /// about (TRIAL[schedule-9]). Where the firing is judged is [`Arming::location_of`].
+    /// about. Where the firing is judged is [`Arming::location_of`].
     // TRIAL[seam-T5]: a stored row still names a world (`core_rows::store::Row::place`), so a job of the vault's level is kept at the Gate's place of the vault's own rows.
     pub place: Place,
     /// The copy that arms the row ([`ThisCopy::id`]).
@@ -133,15 +168,18 @@ impl Arming {
     }
 }
 
-/// One armed job, as stored. Every field a move needs is a copy taken at arming, so that firing
-/// reads no Setting and no declaration (ARCH-0086 1.4).
+/// One armed job, as stored: its fields by name in the stored form (`Draft::in_form`), read by [`DueRow::from_row`].
+/// Every field a move needs is a copy taken at arming, so that firing reads no Setting and no declaration
+/// (ARCH-0086 1.4). A field added later carries `serde(default, skip_serializing_if)`, so a row written before it reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DueRow {
+pub struct DueRowFields {
     pub(crate) job: Name,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "stored::some_id")]
     pub(crate) subject: Option<Id>,
     /// A copy of the trigger it was armed with.
     pub(crate) trigger: Trigger,
     /// A copy of the lapse window in force at arming; `None`: it never lapses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) lapse_after_ms: Option<u64>,
     pub(crate) backoff: Backoff,
     pub(crate) wakes_stopped_vault: bool,
@@ -149,36 +187,96 @@ pub struct DueRow {
     /// it, so the trigger's grid never moves.
     pub(crate) next_due: Moment,
     /// While set, the due time in place of `next_due`: after a failure, or a stop at the budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resume_at: Option<Moment>,
     /// "Ask for a run now": due from then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) requested_at: Option<Moment>,
     /// The start marker (step 3 1.12, the row "start").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) started_at: Option<Moment>,
     /// When its last run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_at: Option<Moment>,
     /// Failures in a row (SC-9).
     pub(crate) failures: u32,
     /// Where a run that stopped at its budget goes on from.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "stored::some_bytes")]
     pub(crate) cursor: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) armed_by: Option<ArmedBy>,
     /// The copy that armed it. TRIAL[schedule-3]: a row armed on another copy can only have come with an image (it never travels).
+    #[serde(with = "form::id33")]
     pub(crate) armed_on: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry: Option<Retry>,
     /// The notice of a refused firing was owed once already (CHOICE C35); cleared by a firing that runs.
     pub(crate) refusal_noticed: bool,
     /// Where the firing is judged (card T5): [`Arming::location_of`] at arming, kept by every move.
+    #[serde(default = "the_vault", skip_serializing_if = "is_the_vault")]
     pub(crate) location: Location,
     /// A copy of the power the job's run needs from its pack's own Grant (card T17); `None`: a job of the core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) power: Option<Name>,
     /// A copy of the declaration's "paid": a run can make money leave, so the Gate holds the amount first (card T17).
+    #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) paid: bool,
 }
 
+fn the_vault() -> Location {
+    Location::Vault
+}
+fn is_the_vault(location: &Location) -> bool {
+    *location == Location::Vault
+}
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
+/// One armed job: its stored fields, read through [`DueRow::from_row`] and the accessors below.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueRow(DueRowFields);
+
+impl Deref for DueRow {
+    type Target = DueRowFields;
+    fn deref(&self) -> &DueRowFields {
+        &self.0
+    }
+}
+impl DerefMut for DueRow {
+    fn deref_mut(&mut self) -> &mut DueRowFields {
+        &mut self.0
+    }
+}
+
+// TRIAL[join-T16]: readers outside the crate still call `Row::read::<DueRow>()`, which reads a body by position. Under it every byte of the body is one element of an open tuple, and the stored form is read from those bytes; it goes when they call `DueRow::from_row` (LEAD b15-2-2).
+impl<'de> Deserialize<'de> for DueRow {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<DueRow, D::Error> {
+        struct Body;
+        impl<'de> Visitor<'de> for Body {
+            type Value = Vec<u8>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the bytes of a due row's stored form")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut bytes: A) -> Result<Vec<u8>, A::Error> {
+                let mut body = Vec::new();
+                // The positional reader ends the open tuple with an error at the body's end.
+                while let Ok(Some(byte)) = bytes.next_element::<u8>() {
+                    body.push(byte);
+                }
+                Ok(body)
+            }
+        }
+        let body = from.deserialize_tuple(usize::MAX, Body)?;
+        DueRow::from_body(&body).map_err(D::Error::custom)
+    }
+}
+
 impl DueRow {
-    /// A new arming with `trigger` at `arming.now`: due at its first occurrence.
-    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming) -> DueRow {
-        let next_due = trigger.first_due(arming.now);
-        DueRow {
+    /// A new arming with `trigger` at `arming.now`: due at its first occurrence; `None` for a trigger with no due time.
+    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming) -> Option<DueRow> {
+        let next_due = trigger.first_due(arming.now, NO_ZONE)?;
+        Some(DueRow(DueRowFields {
             job: key.job.clone(),
             subject: key.subject,
             trigger,
@@ -199,17 +297,26 @@ impl DueRow {
             location: arming.location_of(job),
             power: job.power.clone(),
             paid: job.paid,
-        }
+        }))
     }
 
     /// Reads a due row from its stored row: the one reader of the form, for this crate and the crates that read
-    /// a due row. `None`: the body does not read as a due row.
-    // TRIAL[seam-T16]: the body is still positional (`Draft::of`, `Row::read`); moving it to the stored form (`Draft::in_form`) changes this reader alone.
+    /// a due row. `None`: the body is not the stored form of a due row.
     pub fn from_row(stored: &Row) -> Option<DueRow> {
-        stored.read::<DueRow>()
+        stored.read_in_form().ok().map(DueRow)
     }
 
-    /// The row armed again with a new trigger or a new window, or `None` when nothing changes.
+    fn from_body(body: &[u8]) -> Result<DueRow, FormError> {
+        form::decode(body).map(DueRow)
+    }
+
+    /// The draft that stores it under `key` at `place`.
+    pub(crate) fn draft(&self, key: &DueKey, place: Place) -> Draft {
+        Draft::in_form(key.row_key(), KIND_DUE, place, &self.0).expect("a due row is plain data: names, ids, numbers and bytes")
+    }
+
+    /// The row armed again with a new trigger or a new window, or `None` when nothing changes (or the new trigger has
+    /// no due time, which its arming refused before).
     /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
     /// not two. A changed trigger is due at its first occurrence after the last run, so that a
     /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
@@ -232,9 +339,9 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             row.next_due = match self.finished_at {
-                Some(last) => trigger.first_due_after_run(last),
-                None => trigger.first_due(now),
-            };
+                Some(last) => trigger.first_due_after_run(last, NO_ZONE),
+                None => trigger.first_due(now, NO_ZONE),
+            }?;
             row.trigger = trigger;
             if row.started_at.is_none() {
                 row.failures = 0;
@@ -323,7 +430,7 @@ impl DueRow {
     /// the same one while it is still ahead, else the grid's first after `now` (lifted from the
     /// engine's `next_occurrence`, `crates/oneiron/src/schedule/run.rs`).
     pub(crate) fn next_occurrence(&self, now: Moment) -> Option<Moment> {
-        if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now) }
+        if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now, NO_ZONE) }
     }
 
     /// The count the back-off doubles from: the tries of a retry, else the failures in a row.
@@ -412,8 +519,9 @@ pub(crate) fn find_armed(view: &dyn View, key: &DueKey) -> Result<Found, Refusal
     find(view, key)?.ok_or_else(|| Refusal::new(words::NOT_ARMED, format!("no due row for {}", key.job)))
 }
 
+/// An entry of the due index: its key is all it holds.
 pub(crate) fn index_draft(key: RowKey, place: Place) -> Draft {
-    Draft::of(key, KIND_DUE_INDEX, place, &())
+    Draft { key, kind: KIND_DUE_INDEX, place, body: Vec::new() }
 }
 
 /// The batch that writes `new` in place of `prior` under `key`, and moves its entry in the due
@@ -433,7 +541,7 @@ pub(crate) fn write(prior: Option<&Found>, key: &DueKey, new: Option<&DueRow>, p
     }
     match new {
         Some(row) => {
-            batch = batch.put(Draft::of(key.row_key(), KIND_DUE, place, row));
+            batch = batch.put(row.draft(key, place));
             if old_at != Some(row.due_at()) {
                 batch = batch.put(index_draft(key.index_key(row.due_at()), place));
             }

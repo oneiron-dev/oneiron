@@ -8,15 +8,15 @@ use crate::declaration::BackoffRules;
 use crate::declaration::JobDeclArming;
 use crate::declaration::JobDeclRules;
 use core_decls::schedule::{JobDecl, LapseAfter, Late, RunsOn, When};
-use crate::declaration::window_from_value;
+use crate::declaration::{armable, window_from_value};
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
-use crate::trigger::Trigger;
-use crate::{InForce, KIND_DUE, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
+use crate::trigger::{NO_ZONE, Trigger};
+use crate::{InForce, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_decls::setting::Value;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Arms `job` about `subject`, or arms it again (the row "arm"). `given` is the trigger an arming
@@ -70,7 +70,8 @@ fn arm_new(
     retry: Option<Retry>,
 ) -> Result<Batch, Refusal> {
     crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
-    let mut row = DueRow::armed(key, job, trigger, lapse, arming);
+    let mut row = DueRow::armed(key, job, trigger, lapse, arming)
+        .ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
     row.retry = retry;
     Ok(write(None, key, Some(&row), arming.place))
 }
@@ -151,7 +152,7 @@ pub fn arm_again_from_changed_key(
         if !cadence && !window {
             continue;
         }
-        let new_trigger = if cadence { Some(Trigger::from_value(value)?) } else { None };
+        let new_trigger = if cadence { Some(armable(Trigger::from_value(value)?)?) } else { None };
         let new_window = if window { Some(window_from_value(value)?) } else { None };
         for (bytes, stored) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
             let row_key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
@@ -328,7 +329,7 @@ pub fn lapse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusa
     if !found.due.past_its_window(now) {
         return Err(Refusal::new(words::WITHIN_ITS_WINDOW, format!("{} is still inside its window", key.job)));
     }
-    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now) else {
+    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now, NO_ZONE) else {
         found.go(now, Move::Lapse, State::Absent)?;
         return Ok(write(Some(&found), key, None, found.stored.place));
     };
@@ -355,7 +356,7 @@ pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
                 found.go(now, Move::Rebase, State::Armed)?;
                 batch = batch
                     .expect(key.row_key(), Expected::Version(found.stored.version()))
-                    .put(Draft::of(key.row_key(), KIND_DUE, found.stored.place, &row));
+                    .put(row.draft(&key, found.stored.place));
                 row
             }
             None => found.due.clone(),
