@@ -247,7 +247,12 @@ impl NarrowedView {
                 },
                 Reader::Value(_) => BTreeSet::new(),
             };
-            return core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
+            // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
+            // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
+            // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
+            let lineage_reads_now = core_memory::index::entry_of(key, row)
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&self.base, &of.row), core_memory::Held::Unreadable));
+            return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
     }
@@ -413,7 +418,7 @@ mod tests {
     use core_pack::put_together;
     use core_base::register::Refusal;
     use core_rows::replica::CopyState;
-    use core_rows::store::{Change, Indexed, KindDecl, Shape, Stamp};
+    use core_rows::store::{Batch, Change, Draft, Indexed, KindDecl, Shape, Stamp};
     use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.view");
@@ -583,6 +588,27 @@ mod tests {
         assert!(with.store.snapshot().scan(&ix::TABLE_COUNT, b"").is_empty(), "no shared count row");
         assert_eq!(search(&view(&with, owner()), "harbour").len(), 5, "the Owner counts every row");
         assert!(search(&view(&with, owner()), "harbour").iter().any(|(k, _)| *k == other));
+    }
+
+    /// A door: an index entry keeps the marks of its write, and the view judges it against the row's lineage as it
+    /// stands now. A row whose lineage stopped reading after its entries were written is admitted to no one by the
+    /// scoped read, so a pack's body is given no entry of it and its search does not score it, the Owner's included.
+    #[test]
+    fn a_body_is_given_no_index_entry_of_a_row_whose_lineage_no_longer_reads() {
+        let mut v = vault();
+        let stale = put(&mut v, owner(), world("a"), level::PRIVATE, "harbour with a lineage that broke", "a1").expect("the first note");
+        let kept = put(&mut v, owner(), world("a"), level::PRIVATE, "harbour that still reads", "a2").expect("the second note");
+        let encoded = ix::encode_row_key(&stale);
+        assert!(view(&v, owner()).get(&ix::posting_key(&ix::term_id("harbour"), &encoded)).is_some(), "given while the lineage reads");
+        let unreadable = Draft::new(core_memory::lineage_key(&stale), core_rows::memory::KIND_LINEAGE, world("a"), vec![0xff; 3]);
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(unreadable), &stamp)).expect("the lineage row is overwritten");
+        let after = view(&v, owner());
+        assert_eq!(after.get(&ix::posting_key(&ix::term_id("harbour"), &encoded)), None, "no posting of it");
+        for (table, key, _) in index_given(&after) {
+            assert!(!key.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{table} gave an entry of the row");
+        }
+        assert_eq!(search(&after, "harbour").into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![kept], "only the row that reads is found");
     }
 
     #[test]
