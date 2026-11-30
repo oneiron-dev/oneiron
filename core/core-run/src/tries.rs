@@ -180,6 +180,18 @@ pub fn open_tries(view: &dyn View) -> Vec<TryRow> {
         .collect()
 }
 
+/// Every try in this machine's Store that carries a hold, the closed ones too, in key order: what the
+/// late settlement of a hold reads (a hold still held whose try ended done). One scan of `run.try`.
+// TRIAL[join-settle-scan]: this scan grows with the vault's age (old-fix property RN12); it wants an
+// index of the tries that closed done with their hold still held, written at the close.
+pub fn tries_with_a_hold(view: &dyn View) -> Vec<TryRow> {
+    view.scan(&crate::TABLE_TRY, &[])
+        .into_iter()
+        .filter_map(|(_, row)| read_row::<TryRow>(&row))
+        .filter(|tr| tr.record().hold.is_some())
+        .collect()
+}
+
 /// The work's row and its first try, in memory, with the expectations and the spawn row. A root's
 /// executor is named here, at fence 1: a try is named by its fence number, so the machine that
 /// makes the first try is the one that first claims it.

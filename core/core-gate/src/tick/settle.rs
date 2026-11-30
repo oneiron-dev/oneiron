@@ -1,7 +1,6 @@
 //! Step 6 of the tick: Line, Grant and Secret, each by its own move (step 2, 4.4: "Line (settle a
 //! hold whose effect is confirmed)"; Grant's `lapse_due`, grant-10; Secret's cutoff of a lend).
 
-use super::waits::tries_here;
 use super::{CoreCommit, Pass, land};
 use crate::Gate;
 use core_grant::{GrantId, GrantState};
@@ -22,8 +21,10 @@ use core_vault::{ActBody, SignedAct};
 // TRIAL[gate-g7-tick-12]: nothing records that a try's effect was unknown before it was confirmed, so the late settle cannot be told from the plain one; built: `settle_late` (the brief's) for every held hold whose try ended done.
 pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
-    let holds: Vec<HoldId> = tries_here(gate)
+    let me = MachineId(gate.machine);
+    let holds: Vec<HoldId> = core_run::tries_with_a_hold(&view)
         .into_iter()
+        .filter(|tr| tr.machine() == me)
         .filter(|tr| tr.closed_as() == Some(&ClosedAs::Ended(EndHow::Done)))
         .filter_map(|tr| tr.record().hold)
         .filter(|h| core_line::read_hold_row(&view, h).is_some_and(|row| row.stage == HoldStage::Held))

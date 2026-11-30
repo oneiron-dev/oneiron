@@ -102,7 +102,7 @@ pub use rows::{
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
     Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm, end, enqueue, give_back,
-    grant_rechecked, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed,
+    grant_rechecked, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed, tries_with_a_hold,
     wake, wake_held_by, write_off,
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
