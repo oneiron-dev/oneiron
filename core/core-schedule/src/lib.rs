@@ -41,8 +41,8 @@ pub use moves::{
     first_due_rows, lapse, rebase, refuse, start, stop_at_budget,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
-pub use civil::{CivilDate, Weekday, ZoneRules};
-pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, WallTime, retry_after};
+pub use civil::{CivilDate, Weekday, ZoneOffsets};
+pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, retry_after};
 
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_decls::setting::Value;

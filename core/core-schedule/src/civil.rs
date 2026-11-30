@@ -1,44 +1,9 @@
-// COPIED FROM crates/oneiron-schedule-contract/src/civil.rs @ fc850abbb26
-//! Civil dates and the zone rules a wall-clock trigger reads through.
+// PORTED FROM crates/oneiron-schedule-contract/src/civil.rs @ fc850abbb26
+//! Civil dates, and one zone's rules as values: what a wall-time trigger reads. The day of the week is data in
+//! `core_decls::schedule`. The look-up of a zone's rules (the time-zone database) stays outside: the Gate hands its
+//! answer in, as a value.
 
-use serde::{Deserialize, Serialize};
-
-/// A day of the week.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Weekday {
-    Monday,
-    Tuesday,
-    Wednesday,
-    Thursday,
-    Friday,
-    Saturday,
-    Sunday,
-}
-
-impl Weekday {
-    /// Monday first.
-    pub const ALL: [Self; 7] = [
-        Self::Monday,
-        Self::Tuesday,
-        Self::Wednesday,
-        Self::Thursday,
-        Self::Friday,
-        Self::Saturday,
-        Self::Sunday,
-    ];
-}
+pub use core_decls::schedule::Weekday;
 
 /// A date on the proleptic Gregorian calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -49,7 +14,8 @@ pub struct CivilDate {
 }
 
 impl CivilDate {
-    /// Days since 1970-01-01 (H. Hinnant's `days_from_civil`).
+    /// Days since 1970-01-01 (the algorithm `days_from_civil` of the public page "chrono-Compatible Low-Level Date
+    /// Algorithms").
     #[must_use]
     pub fn days_since_epoch(self) -> i64 {
         let month = i64::from(self.month);
@@ -62,29 +28,20 @@ impl CivilDate {
         era * 146_097 + day_of_era - 719_468
     }
 
-    /// The date `days` days after 1970-01-01 (H. Hinnant's `civil_from_days`); `None` past the
+    /// The date `days` days after 1970-01-01 (the algorithm `civil_from_days` of the same page); `None` past the
     /// years an `i32` holds.
     #[must_use]
     pub fn from_days_since_epoch(days: i64) -> Option<Self> {
         let days = days.checked_add(719_468)?;
         let era = days.div_euclid(146_097);
         let day_of_era = days - era * 146_097;
-        let year_of_era =
-            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
         let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
         let month_from_march = (5 * day_of_year + 2) / 153;
         let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-        let month = if month_from_march < 10 {
-            month_from_march + 3
-        } else {
-            month_from_march - 9
-        };
+        let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
         let year = year_of_era + era * 400 + i64::from(month <= 2);
-        Some(Self {
-            year: i32::try_from(year).ok()?,
-            month: u8::try_from(month).ok()?,
-            day: u8::try_from(day).ok()?,
-        })
+        Some(Self { year: i32::try_from(year).ok()?, month: u8::try_from(month).ok()?, day: u8::try_from(day).ok()? })
     }
 
     /// The date `days` later; `None` out of range.
@@ -101,19 +58,56 @@ impl CivilDate {
     }
 }
 
-/// The wall-clock arithmetic of IANA zones, which the engine owns. Seconds are vault-clock Unix
-/// seconds.
-pub trait ZoneRules {
-    /// Whether `zone` names a zone these rules know.
-    fn knows(&self, zone: &str) -> bool;
+const SECS_PER_DAY: i64 = 86_400;
 
-    /// The second the wall time `hour:minute` on `date` falls on in `zone`. A wall time a
-    /// transition skips takes the first instant after the gap; one a transition repeats takes
-    /// the earlier instant. `None` for an unknown zone or a date out of range.
-    fn wall_to_utc(&self, zone: &str, date: CivilDate, hour: u8, minute: u8) -> Option<u64>;
+/// One zone's rules, as values: its offsets from UTC, each in force from its instant on. The old contract read them
+/// through a handle (`ZoneRules`); here the Gate looks the zone up and hands this in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneOffsets {
+    /// `(from, offset)`: from this Unix second on, the wall clock is UTC plus `offset` seconds. Ascending by `from`;
+    /// the first offset also holds before its instant. Empty: no rules, and no wall time falls anywhere.
+    pub offsets: Vec<(i64, i32)>,
+}
 
-    /// The date `utc` falls on in `zone`.
-    fn date_of(&self, zone: &str, utc: u64) -> Option<CivilDate>;
+impl ZoneOffsets {
+    /// A zone at one offset from UTC at all times.
+    pub fn fixed(offset_secs: i32) -> ZoneOffsets {
+        ZoneOffsets { offsets: vec![(i64::MIN, offset_secs)] }
+    }
+
+    fn offset_at(&self, utc: i64) -> Option<i64> {
+        let first = self.offsets.first()?;
+        let at = self.offsets.iter().take_while(|(from, _)| *from <= utc).last().unwrap_or(first);
+        Some(i64::from(at.1))
+    }
+
+    /// The date the Unix second `utc` falls on.
+    pub fn date_of(&self, utc: u64) -> Option<CivilDate> {
+        let utc = i64::try_from(utc).ok()?;
+        CivilDate::from_days_since_epoch(utc.checked_add(self.offset_at(utc)?)?.div_euclid(SECS_PER_DAY))
+    }
+
+    /// The Unix second the wall time `hour:minute` on `date` falls on. A wall time a change of offset repeats takes
+    /// the earlier instant; one a change skips takes the first instant after the gap. `None`: no rules, or out of range.
+    pub fn wall_to_utc(&self, date: CivilDate, hour: u8, minute: u8) -> Option<u64> {
+        let local = date
+            .days_since_epoch()
+            .checked_mul(SECS_PER_DAY)?
+            .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60)?;
+        let fits = self
+            .offsets
+            .iter()
+            .map(|(_, offset)| local - i64::from(*offset))
+            .filter(|utc| self.offset_at(*utc) == Some(local - utc))
+            .min();
+        let gap_end = || {
+            self.offsets.windows(2).find_map(|pair| {
+                let ((_, before), (from, after)) = (pair[0], pair[1]);
+                (local - i64::from(after) < from && from <= local - i64::from(before)).then_some(from)
+            })
+        };
+        u64::try_from(fits.or_else(gap_end)?).ok()
+    }
 }
 
 #[cfg(test)]
@@ -122,42 +116,16 @@ mod tests {
 
     #[test]
     fn dates_round_trip_through_their_day_count() {
-        let epoch = CivilDate {
-            year: 1970,
-            month: 1,
-            day: 1,
-        };
+        let epoch = CivilDate { year: 1970, month: 1, day: 1 };
         assert_eq!(epoch.days_since_epoch(), 0);
         assert_eq!(epoch.weekday(), Weekday::Thursday);
-        let leap = CivilDate {
-            year: 2028,
-            month: 2,
-            day: 29,
-        };
-        assert_eq!(
-            CivilDate::from_days_since_epoch(leap.days_since_epoch()),
-            Some(leap)
-        );
-        assert_eq!(
-            leap.plus_days(1),
-            Some(CivilDate {
-                year: 2028,
-                month: 3,
-                day: 1
-            })
-        );
+        let leap = CivilDate { year: 2028, month: 2, day: 29 };
+        assert_eq!(CivilDate::from_days_since_epoch(leap.days_since_epoch()), Some(leap));
+        assert_eq!(leap.plus_days(1), Some(CivilDate { year: 2028, month: 3, day: 1 }));
         for days in [-800_000_i64, -1, 0, 59, 365, 20_000, 2_000_000] {
             let date = CivilDate::from_days_since_epoch(days).expect("in range");
             assert_eq!(date.days_since_epoch(), days);
         }
-        assert_eq!(
-            CivilDate {
-                year: 2026,
-                month: 11,
-                day: 15
-            }
-            .weekday(),
-            Weekday::Sunday
-        );
+        assert_eq!(CivilDate { year: 2026, month: 11, day: 15 }.weekday(), Weekday::Sunday);
     }
 }

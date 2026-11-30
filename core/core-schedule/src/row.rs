@@ -10,7 +10,7 @@
 use crate::trigger::TriggerRules;
 use crate::declaration::BackoffRules;
 use core_decls::schedule::{Backoff, JobDecl, JobPlace};
-use crate::trigger::Trigger;
+use crate::trigger::{NO_ZONE, Trigger};
 use crate::{DUE_ROW_LIFE, KIND_DUE, KIND_DUE_INDEX, Move, State, TABLE_DUE, TABLE_DUE_INDEX, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -175,10 +175,10 @@ pub struct DueRow {
 }
 
 impl DueRow {
-    /// A new arming with `trigger` at `arming.now`: due at its first occurrence.
-    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming) -> DueRow {
-        let next_due = trigger.first_due(arming.now);
-        DueRow {
+    /// A new arming with `trigger` at `arming.now`: due at its first occurrence; `None` for a trigger with no due time.
+    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming) -> Option<DueRow> {
+        let next_due = trigger.first_due(arming.now, NO_ZONE)?;
+        Some(DueRow {
             job: key.job.clone(),
             subject: key.subject,
             trigger,
@@ -199,7 +199,7 @@ impl DueRow {
             location: arming.location_of(job),
             power: job.power.clone(),
             paid: job.paid,
-        }
+        })
     }
 
     /// Reads a due row from its stored row: the one reader of the form, for this crate and the crates that read
@@ -209,7 +209,8 @@ impl DueRow {
         stored.read::<DueRow>()
     }
 
-    /// The row armed again with a new trigger or a new window, or `None` when nothing changes.
+    /// The row armed again with a new trigger or a new window, or `None` when nothing changes (or the new trigger has
+    /// no due time, which its arming refused before).
     /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
     /// not two. A changed trigger is due at its first occurrence after the last run, so that a
     /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
@@ -232,9 +233,9 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             row.next_due = match self.finished_at {
-                Some(last) => trigger.first_due_after_run(last),
-                None => trigger.first_due(now),
-            };
+                Some(last) => trigger.first_due_after_run(last, NO_ZONE),
+                None => trigger.first_due(now, NO_ZONE),
+            }?;
             row.trigger = trigger;
             if row.started_at.is_none() {
                 row.failures = 0;
@@ -323,7 +324,7 @@ impl DueRow {
     /// the same one while it is still ahead, else the grid's first after `now` (lifted from the
     /// engine's `next_occurrence`, `crates/oneiron/src/schedule/run.rs`).
     pub(crate) fn next_occurrence(&self, now: Moment) -> Option<Moment> {
-        if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now) }
+        if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now, NO_ZONE) }
     }
 
     /// The count the back-off doubles from: the tries of a retry, else the failures in a row.

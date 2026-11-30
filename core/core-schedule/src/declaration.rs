@@ -4,7 +4,7 @@
 //! (step 2, 4.4).
 
 use crate::trigger::TriggerRules;
-use crate::trigger::{RETRY_CAP_MS, Trigger, retry_after};
+use crate::trigger::{NO_ZONE, RETRY_CAP_MS, Trigger, retry_after};
 use crate::{InForce, words};
 use core_base::register::{Name, Refusal};
 use core_decls::schedule::{Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
@@ -69,7 +69,7 @@ impl JobDeclArming for JobDecl {
                 ));
             }
         };
-        match trigger.refusal() {
+        match trigger.refusal(NO_ZONE.is_some()) {
             Some(refusal) => Err(refusal),
             None => Ok(trigger),
         }
