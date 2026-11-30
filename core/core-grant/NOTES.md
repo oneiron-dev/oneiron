@@ -1,6 +1,6 @@
 # core-grant: notes of the builder (notion 10, Grant)
 
-Check after a warm one-line edit: 0.36 s. Tests (`cargo test -p core-grant`): 0.95 s. Lines of Rust: 5,576 (code 3,580 outside the eight test files, tests 1,996). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.39 s. Before the second run: 4,964 lines (code 3,251, tests 1,713).
+Check after a warm one-line edit: 0.31 s. Tests (`cargo test -p core-grant`): 0.87 s. Lines of Rust: 5,732 (code 3,646 outside the eleven test files, tests 2,086). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.25 s. Before the second run: 4,964 lines (code 3,251, tests 1,713).
 
 ## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
 
