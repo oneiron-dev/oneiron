@@ -9,6 +9,7 @@ use crate::*;
 use core_grant::Reach;
 use core_people::ActDraft;
 use core_vault::{Ancestry, SignedAct};
+use crate::removal::removal_leaves_a_full_copy;
 use std::collections::BTreeSet;
 
 /// Three machines in: the home and two paired with a Grant on the vault.
@@ -59,6 +60,18 @@ fn every_order(n: usize) -> Vec<Vec<usize>> {
         2 => vec![vec![0, 1], vec![1, 0]],
         _ => vec![vec![0, 1, 2], vec![0, 2, 1], vec![1, 0, 2], vec![1, 2, 0], vec![2, 0, 1], vec![2, 1, 0]],
     }
+}
+
+/// Replica's proof judged at other parents counts for nothing, either way (second reader, MED on
+/// run 3): it does not make a machine that is not the home a full copy whose removal is refused.
+#[test]
+fn a_proof_judged_at_other_parents_does_not_make_the_removed_machine_a_full_copy() {
+    let (w, [_, one, _]) = three_machines();
+    let heads = vec![w.head.unwrap()];
+    let elsewhere = ProvedFullCopies { at: [w.acts[0].id()].into(), machines: [one].into() };
+    removal_leaves_a_full_copy(&w.part, &elsewhere, &heads, false, &one).unwrap();
+    let here = ProvedFullCopies { at: heads.iter().copied().collect(), machines: [one].into() };
+    assert_eq!(removal_leaves_a_full_copy(&w.part, &here, &heads, false, &one).unwrap_err().word, words::LAST_FULL_COPY);
 }
 
 /// Card T2 with the lead's rule: when the ends of one moment would leave no machine that is proved

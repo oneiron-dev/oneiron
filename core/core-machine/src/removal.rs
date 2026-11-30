@@ -114,8 +114,8 @@ pub struct ProvedFullCopies {
 /// parents, [`crate::settings::allows_removing_last_full_copy`]). A proof judged at other parents
 /// counts for nothing.
 pub fn removal_leaves_a_full_copy(part: &MachinePart, copies: &ProvedFullCopies, parents: &[ActId], allowed: bool, machine: &MachineId) -> Result<(), Refusal> {
-    let keeps = part.is_in(machine) && (part.effective_home() == Some(*machine) || copies.machines.contains(machine));
     let judged_here = copies.at == parents.iter().copied().collect::<BTreeSet<_>>();
+    let keeps = part.is_in(machine) && (part.effective_home() == Some(*machine) || judged_here && copies.machines.contains(machine));
     let another = judged_here && copies.machines.iter().any(|m| m != machine && part.is_in(m));
     if !keeps || another || allowed {
         return Ok(());

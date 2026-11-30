@@ -56,6 +56,8 @@ mod tests_second_run;
 mod tests_third_run;
 #[cfg(test)]
 mod tests_moment;
+#[cfg(test)]
+mod tests_home;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
