@@ -5,7 +5,7 @@ from the other builders):
 
 - `cargo check -p core-base` after a warm one-line edit: **0.25 s** (the derive: 0.32 s)
 - `cargo test -p core-base` after a one-line edit, build and run: **2.90 s** (76 tests; the derive: 0.40 s)
-- lines of Rust: **2,791** (source 1,503; tests 1,288), and 411 in `core-base-derive`. Budget 40,000 lines and 10 s: far under both.
+- lines of Rust: **2,794** (source 1,503; tests 1,291), and 411 in `core-base-derive`. Budget 40,000 lines and 10 s: far under both.
 
 Wave 0 measured 0.22 s, 1.92 s and 2,565 lines (371 in the derive). The whole workspace checks again in 14.4 s after a
 one-line edit here, at that load.
