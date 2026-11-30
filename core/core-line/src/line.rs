@@ -6,7 +6,7 @@ use crate::LineId;
 use crate::rows::{LineRow, UnitClass};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_setting::{KeyTable, ReadAt, SettingPlace, SlotStanding, Source, value_in_force};
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
@@ -16,16 +16,19 @@ use serde::{Deserialize, Serialize};
 /// somebody writes one, caps every line: it meets each line's own row, so it only tightens.
 pub const KEY_CAP: Name = Name::new("line.cap");
 
-/// "No cap": the default of [`KEY_CAP`], the widest `Int`. A line with no row of its own reads it, so in the key's order
-/// no cap is wider than any number: switching a cap on, or lowering it, is a tightening; raising or clearing it loosens.
+// TRIAL[join-no-cap]: Line no longer reads or writes it; core-gate `tables/joins_bodies.rs` still names it. It goes when that test reads `Value::Absent` (LEAD.md `no-cap-absent`).
+#[doc(hidden)]
 pub const NO_CAP: i64 = i64::MAX;
 
 /// Line's one setting key (handle D3). No line has a cap until somebody switches one on ("you should be able to set up
 /// some rationing regime if you wanted to but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the
-/// default refuses no work. The strictest, what a row that cannot be read or a lost default reads, is zero. The key is
-/// RISKY: it guards money leaving, so only the Owner, or a Grant of the Owner's that names it, changes it.
+/// default is the key's absent value (card T30), which stands at the loosest end of the order: switching a cap on, or
+/// lowering it, is a tightening; raising or clearing it loosens. Every number, the largest too, is a finite cap. The
+/// strictest, what a row that cannot be read or a lost default reads, is zero. The key is RISKY: it guards money
+/// leaving, so only the Owner, or a Grant of the Owner's that names it, changes it.
 pub fn cap_key() -> KeyDecl {
-    KeyDecl::new(KEY_CAP, Value::Int(NO_CAP), Value::Int(0), CompareRule::SmallerIsStricter)
+    KeyDecl::new(KEY_CAP, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
+        .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&[PlaceKind::Vault, PlaceKind::Item])
         .risky()
 }
@@ -44,17 +47,19 @@ pub enum Cap {
     AtMost(u64),
 }
 
-/// Reads the cap in force on `line` from the Setting, at the line's item (Line reads Setting itself: step 2, 4.3). No
-/// row is no cap. Two caps switched on at once read the stricter (the key's order). What cannot be read is zero: a row
-/// that cannot be read, a lost default, a negative value, a slot Setting reports in conflict. A cap somebody switched on
-/// is never read as off.
+/// Reads the cap in force on `line` from the Setting, at the line's item (Line reads Setting itself: step 2, 4.3). The
+/// absent value is no cap. Two caps switched on at once read the stricter (the key's order). What cannot be read is
+/// zero: a row that cannot be read, a lost default, a negative value, and any row of the chain, the item's or the
+/// vault's, that Setting reports in conflict or unreadable (its read gives the worst standing of the rows that took
+/// part). A cap somebody switched on is never read as off.
 pub fn cap_in_force(view: &dyn View, keys: &KeyTable, line: &LineRow) -> Result<Cap, Refusal> {
     let in_force = value_in_force(view, keys, &KEY_CAP, &ReadAt::item(line.line.0))?;
     let cannot_say = matches!(in_force.source, Source::Unreadable(_) | Source::Conflict | Source::DefaultLost)
         || matches!(in_force.standing, SlotStanding::Conflict | SlotStanding::Unreadable);
-    Ok(match in_force.value.as_int() {
-        Some(NO_CAP) if !cannot_say => Cap::Uncapped,
-        Some(n) if !cannot_say => Cap::AtMost(u64::try_from(n).unwrap_or(0)),
+    Ok(match in_force.value {
+        _ if cannot_say => Cap::AtMost(0),
+        Value::Absent => Cap::Uncapped,
+        Value::Int(n) => Cap::AtMost(u64::try_from(n).unwrap_or(0)),
         _ => Cap::AtMost(0),
     })
 }
