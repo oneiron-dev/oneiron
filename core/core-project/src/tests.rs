@@ -593,6 +593,12 @@ mod slice_meet_properties {
         fn t6_the_meet_of_two_slices_is_the_same_both_ways_round(a in slice_at(vec![0, 1, 2, 3, 4]), b in slice_at(vec![0, 1, 2, 3, 4])) {
             prop_assert_eq!(a.meet(&b, &chain()), b.meet(&a, &chain()));
         }
+    }
+
+    proptest! {
+        // The case that broke the order (own at a parent, one ancestor at the chain's own project,
+        // another apart) is rare among these slices: 4,096 draws find it.
+        #![proptest_config(ProptestConfig::with_cases(4096))]
 
         /// The slice in force (`effective_slice`: the project's own, met with each ancestor's) is
         /// the same whatever order the ancestors are met in, so a child of two parents has one
