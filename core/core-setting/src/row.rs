@@ -237,7 +237,7 @@ fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
     }
 }
 
-fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
+pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
     if value_fits(decl, value) {
         Ok(())
     } else {

@@ -941,6 +941,37 @@ fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one
     assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }]);
 }
 
+/// A pack's proposed default is kept and changes nothing until accepted; the Owner accepts it, or a pack-trust Grant
+/// with the power for the key's class; accepting writes the default alone, never the vault's own row; a proposal made
+/// against a default that moved since is refused (SG7, SG16).
+#[test]
+fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_class_and_sets_no_vault_value() {
+    let (store, mut w, keys) = marked();
+    let mail = Name::new("mail");
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &CAP, Value::Int(20)).unwrap(), "proposed");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(10), "a proposal changes nothing");
+    let wrong = [POWER_ACCEPT_DEFAULT_RISKY];
+    let refused = accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &Acceptor::PackTrust { grant: id("trust"), powers: &wrong }).unwrap_err();
+    assert_eq!(refused.word, words::DEFAULT_NEEDS_OWNER);
+    let normal = [POWER_ACCEPT_DEFAULT_NORMAL];
+    let trust = Acceptor::PackTrust { grant: id("trust"), powers: &normal };
+    apply(&mut w, accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &trust).unwrap(), "accepted under the Grant");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(20));
+    assert_eq!(accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &trust).unwrap_err().word, words::NO_PROPOSAL, "accepted once");
+    // The vault's own row stands over any accepted default.
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(5));
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &CAP, Value::Int(30)).unwrap(), "proposed again");
+    apply(&mut w, accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &Acceptor::Owner).unwrap(), "the owner accepts");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(5), "no second way to set the vault's value");
+    // A risky key needs the risky power; a default that moved since the proposal refuses it.
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &GUARD, Value::Bool(false)).unwrap(), "loosen the guard");
+    assert_eq!(accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &trust).unwrap_err().word, words::DEFAULT_NEEDS_OWNER);
+    apply(&mut w, accept_default(&store.snapshot(), &keys, &GUARD, Value::Bool(true)).unwrap(), "the default moves");
+    let risky = [POWER_ACCEPT_DEFAULT_RISKY];
+    let moved = accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &Acceptor::PackTrust { grant: id("trust"), powers: &risky });
+    assert_eq!(moved.unwrap_err().word, words::PROPOSAL_MOVED);
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");
