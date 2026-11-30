@@ -13,6 +13,8 @@
 //!   `Batch`: [`set`], [`clear`], [`accept_default`], [`first_commit`], [`keys_new_in_build`];
 //! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
 //! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`];
+//! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
+//!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
 //!   [`fold_act`], the rooting batch act ([`rooting_payload`]) and the rows as a view of the
 //!   fold ([`projection`]).
@@ -24,6 +26,7 @@
 mod change;
 mod compare;
 mod key;
+mod mark;
 mod read;
 mod row;
 mod slot;
@@ -34,9 +37,11 @@ pub use change::{
 };
 pub use compare::{Direction, direction, meet, no_wider, value_fits};
 pub use core_decls::setting::{
-    Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, Sync, Value, ValueType, WorkBound,
+    Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, SetBy, Sync, Value, ValueType,
+    WorkBound,
 };
 pub use key::{KeyDeclRules, KeyTable};
+pub use mark::{Caller, MarkRow, MayChange, OwnerGrant, RelaxedRisky, mark_in_force, mark_row_key, may_change, move_mark, relaxed_risky};
 pub use read::{InForce, ReadAt, Source, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
@@ -64,9 +69,23 @@ pub const KIND_DEFAULT: Name = Name::new("setting.default");
 /// The table of the one list of keys whose default the vault accepted.
 pub const TABLE_ACCEPTED: Name = Name::new("setting.accepted");
 pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
+/// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
+pub const TABLE_MARK: Name = Name::new("setting.mark");
+pub const KIND_MARK: Name = Name::new("setting.mark");
 
 const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels and each machine writes this row from its own \
      fold (ARCH-0086 1.6); with no root the vault is this one machine; a sync: install value is a choice about this machine";
+
+/// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
+/// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
+pub const KEY_UNDO_SEND_WINDOW_MS: Name = Name::new("gate.undo_send_window_ms");
+
+// CHOICE[PQ6]: off is a window of 0 ms; an unreadable row reads off as well, since the longest window would hold every send.
+/// The declaration of [`KEY_UNDO_SEND_WINDOW_MS`]: a longer window is stricter; the default, 0, is off.
+pub fn undo_send_window_key() -> KeyDecl {
+    KeyDecl::new(KEY_UNDO_SEND_WINDOW_MS, Value::Int(0), Value::Int(0), CompareRule::LargerIsStricter)
+        .at(&[PlaceKind::Vault, PlaceKind::Person])
+}
 
 /// Setting's kinds of row.
 pub fn kinds() -> Vec<KindDecl> {
@@ -75,11 +94,14 @@ pub fn kinds() -> Vec<KindDecl> {
     // TRIAL[setting-9]: the accepted defaults travel as rows; ARCH-0086 1.6 carries the default layer as one signed head act per pack, not built here.
     let default = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_DEFAULT, TABLE_DEFAULT, Shape::Table) };
     let accepted = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_ACCEPTED, TABLE_ACCEPTED, Shape::Table) };
+    // TRIAL[setting-10]: the Owner's move of a mark travels as a row, as the accepted defaults do; in a rooted vault it is the Owner's signed act, not built here.
+    let mark = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MARK, TABLE_MARK, Shape::Table) };
     vec![
         value.stays_on_one_machine(VALUE_ROWS_STAY),
         content.stays_on_one_machine(VALUE_ROWS_STAY),
         default,
         accepted,
+        mark,
     ]
 }
 
@@ -130,6 +152,10 @@ pub mod words {
     pub const INSTALL_KEY_DOES_NOT_TRAVEL: Name = Name::new("setting.install_key_does_not_travel");
     /// A recount names an act no slot holds.
     pub const ACT_NOT_HELD: Name = Name::new("setting.act_not_held");
+    /// A risky key is changed by one who is not the Owner and holds no Grant of the Owner's that names it.
+    pub const RISKY_NEEDS_OWNER: Name = Name::new("setting.risky_needs_owner");
+    /// A key's mark is moved by one who is not the Owner.
+    pub const MARK_NEEDS_OWNER: Name = Name::new("setting.mark_needs_owner");
 }
 
 /// Every word a refusal of Setting can end in.
@@ -148,6 +174,8 @@ pub fn words() -> Vec<Name> {
         ACT_UNREADABLE,
         INSTALL_KEY_DOES_NOT_TRAVEL,
         ACT_NOT_HELD,
+        RISKY_NEEDS_OWNER,
+        MARK_NEEDS_OWNER,
     ]
 }
 

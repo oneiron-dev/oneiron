@@ -158,9 +158,10 @@ fn a_declaration_that_does_not_hold_together_is_refused() {
 
 #[test]
 fn a_declaration_is_data_that_a_pack_holds() {
-    for (_, decl) in decls() {
-        let bytes = postcard::to_allocvec(&decl).unwrap();
-        assert_eq!(postcard::from_bytes::<KeyDecl>(&bytes).unwrap(), decl);
+    // A pack holds its declaration in the stored form, version 1 (fields by name), so a key that gains the mark reads back.
+    for decl in decls().into_iter().map(|(_, d)| d).chain([confirmation_key()]) {
+        let bytes = core_rows::form::encode(&decl).unwrap();
+        assert_eq!(core_rows::form::decode::<KeyDecl>(&bytes).unwrap(), decl);
     }
 }
 
@@ -705,4 +706,169 @@ fn sg_4_no_code_of_a_pack_runs_inside_the_write_the_hook_is_data() {
     let batch = set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(3)).unwrap();
     assert!(batch.wants.iter().all(|w| matches!(w, Want::Put(d) if d.key.table == TABLE_VALUE)));
     assert!(KeyTable::empty().is_empty());
+}
+
+// --- the ONE mark of a key: risky or normal --------------------------------------------------------
+
+const GUARD: Name = Name::new("test.guard_before_a_loss");
+const CONFIRMED: Name = Name::new("voice.clone.confirmed");
+
+/// The test keys, one guard declared risky, and a confirmation key spelled as a pack would declare it.
+fn marked() -> (Store, WriteHandle, KeyTable) {
+    let mut all = decls();
+    all.push((CORE, KeyDecl::new(GUARD, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky()));
+    all.push((Name::new("voice"), confirmation_key()));
+    let keys = KeyTable::build(all).expect("the marked keys hold together");
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    (store, w, keys)
+}
+
+/// A confirmation key with the fields of a declaration: Bool, false is stricter, default and strictest false, at the
+/// vault, `sync: vault`, `restore: live`, risky from the start.
+fn confirmation_key() -> KeyDecl {
+    KeyDecl::new(CONFIRMED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)
+        .at(&[PlaceKind::Vault])
+        .sync(Sync::Vault)
+        .restore(Restore::Live)
+        .risky()
+}
+
+fn owner() -> Caller<'static> {
+    Caller { is_owner: true, owner_grants: &[] }
+}
+
+#[test]
+fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirmed() {
+    let (store, mut w, keys) = marked();
+    assert_eq!(keys.require(&CONFIRMED).unwrap().set_by, SetBy::Risky);
+    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false));
+    let garbage = Draft { key: value_row_key(&CONFIRMED, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
+    apply(&mut w, Batch::new().put(garbage).delete(default_row_key(&CONFIRMED)), "a bad row and a lost default");
+    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false), "not confirmed");
+}
+
+#[test]
+fn a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_that_names_it() {
+    let (store, _w, keys) = marked();
+    let mark = mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap();
+    assert_eq!(mark, SetBy::Risky);
+    assert_eq!(may_change(&GUARD, mark, &owner()), Ok(MayChange::Owner));
+    let names_it = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
+    let agent = Caller { is_owner: false, owner_grants: &names_it };
+    assert_eq!(may_change(&GUARD, mark, &agent), Ok(MayChange::UnderOwnerGrant(id("grant for the guard"))));
+    // A Grant of the Owner's that names another key, or none (a Grant taken back is not handed in): refused, naming the key.
+    let other = [OwnerGrant { grant: id("grant for the cap"), keys: vec![CAP] }];
+    for grants in [&other[..], &[][..]] {
+        let refused = may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: grants }).unwrap_err();
+        assert_eq!(refused.word, words::RISKY_NEEDS_OWNER);
+        assert!(refused.why.contains(GUARD.as_str()), "the refusal names the Setting that would let it through");
+    }
+    // A normal key: the ordinary check of the Gate decides.
+    let normal = mark_in_force(&store.snapshot(), &keys, &CAP).unwrap();
+    assert_eq!(may_change(&CAP, normal, &Caller { is_owner: false, owner_grants: &[] }), Ok(MayChange::Ordinary));
+}
+
+#[test]
+fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list_of_changes() {
+    let (store, mut w, keys) = marked();
+    let names_it = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
+    let refused = move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &Caller { is_owner: false, owner_grants: &names_it }).unwrap_err();
+    assert_eq!(refused.word, words::MARK_NEEDS_OWNER);
+    // Risky to normal: one row of `setting.mark`; whoever holds the ordinary Grant now changes the key.
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap(), "the owner relaxes the mark");
+    assert!(store.snapshot().get(&mark_row_key(&GUARD)).is_some());
+    let mark = mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap();
+    assert_eq!(may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: &[] }), Ok(MayChange::Ordinary));
+    // The same move again writes nothing (SG17); and back to risky.
+    assert!(move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap().is_empty());
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Risky, &owner()).unwrap(), "the owner makes it risky again");
+    assert_eq!(mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap(), SetBy::Risky);
+    // A normal key made risky by the Owner; a mark row that cannot be read reads risky.
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &CAP, SetBy::Risky, &owner()).unwrap(), "the owner makes the cap risky");
+    assert_eq!(mark_in_force(&store.snapshot(), &keys, &CAP).unwrap(), SetBy::Risky);
+    let bad = Draft { key: mark_row_key(&WAIT), kind: KIND_MARK, place: store_place(&SettingPlace::Vault), body: vec![7] };
+    apply(&mut w, Batch::new().put(bad), "a bad mark row");
+    assert_eq!(mark_in_force(&store.snapshot(), &keys, &WAIT).unwrap(), SetBy::Risky);
+}
+
+#[test]
+fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
+    let (store, mut w, keys) = marked();
+    assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
+    // A normal key loosened is a row in the list of changes, not taint.
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(1_000));
+    assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
+    // The Owner switches the guard off: the risky key stands relaxed by its value.
+    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(false));
+    let relaxed = relaxed_risky(&store.snapshot(), &keys);
+    assert_eq!(relaxed.len(), 1);
+    assert_eq!((relaxed[0].key.clone(), relaxed[0].value_looser, relaxed[0].mark_now_normal), (GUARD, true, false));
+    // The Owner moves the confirmation key's mark to normal: relaxed by its mark, its value still the default.
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &CONFIRMED, SetBy::Normal, &owner()).unwrap(), "relax the mark");
+    let relaxed = relaxed_risky(&store.snapshot(), &keys);
+    let confirmed = relaxed.iter().find(|r| r.key == CONFIRMED).expect("the moved mark shows");
+    assert_eq!((confirmed.mark_now_normal, confirmed.value_looser), (true, false));
+    // The guard on again: it leaves the line.
+    set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
+    assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
+}
+
+#[test]
+fn undo_send_is_one_core_key_off_by_default() {
+    let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(0), "off by default");
+    set_now(&store, &mut w, &keys, &KEY_UNDO_SEND_WINDOW_MS, SettingPlace::Vault, Value::Int(10_000));
+    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(10_000));
+}
+
+// --- the properties of the order (SG12, SG13, SG17) ------------------------------------------------
+
+mod order_properties {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    fn set_of(members: &BTreeSet<String>) -> Value {
+        Value::List(members.iter().map(|m| text(m)).collect())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        /// SG12: a set of any length fits its key; the same set with one entry repeated does not.
+        #[test]
+        fn sg12_a_set_is_refused_for_a_repeated_entry_never_for_its_length(
+            members in prop::collection::btree_set("[a-z]{1,4}", 1..400),
+        ) {
+            let decl = KeyDecl::new(PATHS, list(&[]), list(&[]), CompareRule::SubsetIsStricter);
+            prop_assert!(value_fits(&decl, &set_of(&members)));
+            let mut repeated: Vec<Value> = members.iter().map(|m| text(m)).collect();
+            repeated.push(repeated[0].clone());
+            prop_assert!(!value_fits(&decl, &Value::List(repeated)));
+        }
+
+        /// SG13 and SG17: whatever the rows, their meet is no wider than any of them, and meeting the same row
+        /// again leaves the value as it was.
+        #[test]
+        fn sg13_sg17_a_meet_only_tightens_and_the_same_input_again_changes_nothing(
+            a in prop::collection::btree_set("[a-c]", 0..4),
+            b in prop::collection::btree_set("[a-c]", 0..4),
+            x in any::<i64>(),
+            y in any::<i64>(),
+        ) {
+            let cases = [
+                (CompareRule::SubsetIsStricter, set_of(&a), set_of(&b)),
+                (CompareRule::SupersetIsStricter, set_of(&a), set_of(&b)),
+                (CompareRule::SmallerIsStricter, Value::Int(x), Value::Int(y)),
+                (CompareRule::LargerIsStricter, Value::Int(x), Value::Int(y)),
+            ];
+            for (rule, a, b) in cases {
+                let m = meet(rule, &a, &b).expect("a rule with a meet");
+                prop_assert!(no_wider(rule, &m, &a) && no_wider(rule, &m, &b));
+                prop_assert_eq!(meet(rule, &m, &b), Some(m.clone()));
+            }
+        }
+    }
 }

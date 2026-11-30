@@ -204,6 +204,24 @@ pub struct RefusesWork {
     pub carrier: Option<Carrier>,
 }
 
+/// Who may change a key: the catalogue's `set_by` class, the ONE mark of a Setting (the owner's ruling of 1 Dec 2026,
+/// draft.md chapter 2, "Unsafe switches and the list of changes", read as "a risky Setting"). A key declares the mark it
+/// starts with; the Owner moves it, both ways, and the move is a row in the list of changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SetBy {
+    /// Changed by whoever holds the ordinary Grant for Settings.
+    #[default]
+    Normal,
+    /// Changed only by the Owner, or under a Grant of the Owner's that names the key.
+    Risky,
+}
+
+impl SetBy {
+    pub fn is_normal(&self) -> bool {
+        matches!(self, SetBy::Normal)
+    }
+}
+
 /// The declaration of one setting key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDecl {
@@ -220,6 +238,10 @@ pub struct KeyDecl {
     pub sync: Sync,
     pub on_change: ChangeHook,
     pub refuses_work: Option<RefusesWork>,
+    /// The mark the key starts with. Left out of the bytes when normal, so a declaration written before the mark keeps
+    /// its bytes and its pin.
+    #[serde(default, skip_serializing_if = "SetBy::is_normal")]
+    pub set_by: SetBy,
 }
 
 impl KeyDecl {
@@ -237,6 +259,7 @@ impl KeyDecl {
             sync: Sync::Vault,
             on_change: ChangeHook::default(),
             refuses_work: None,
+            set_by: SetBy::Normal,
         }
     }
     pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
@@ -260,8 +283,33 @@ impl KeyDecl {
         self
     }
 
+    /// The key starts risky: changed only by the Owner or under a Grant of the Owner's that names it.
+    pub fn risky(mut self) -> KeyDecl {
+        self.set_by = SetBy::Risky;
+        self
+    }
+
     pub fn admits(&self, kind: PlaceKind) -> bool {
         self.places.contains(&kind)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::form::{decode, encode};
+
+    /// The door: the mark travels in a declaration's stored form, and a normal key's bytes are the bytes written
+    /// before the mark existed (no `set_by` in them), so every older pin still opens them.
+    #[test]
+    fn the_mark_is_in_the_bytes_only_when_risky_and_reads_back() {
+        let normal = KeyDecl::new(Name::new("mail.fetch.every_ms"), Value::Int(300_000), Value::Int(3_600_000), CompareRule::LargerIsStricter);
+        let bytes = encode(&normal).unwrap();
+        assert!(!bytes.windows(6).any(|w| w == b"set_by"), "a normal key's bytes do not name the mark");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), normal);
+        let risky = normal.clone().risky();
+        let bytes = encode(&risky).unwrap();
+        assert!(bytes.windows(6).any(|w| w == b"set_by"));
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap().set_by, SetBy::Risky);
+    }
 }

@@ -776,6 +776,7 @@ dependencies = [
  "core-scope",
  "core-store",
  "postcard",
+ "proptest",
  "serde",
  "tempfile",
 ]
