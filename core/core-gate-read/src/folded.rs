@@ -248,13 +248,15 @@ impl Folded {
     }
 
     /// The role table in force: Setting's part at the vault's slot, over the accepted default
-    /// the first commit wrote; a lost default reads as the strictest (SG-2).
+    /// the first commit wrote; a lost default reads as the strictest (SG-2), and so does a stored
+    /// default that does not fit the key (Setting's `value_fits`: a role's power named twice).
+    // TRIAL[join-setting-default]: Setting's own reader of a fitted default (`row::read_default`) is not public; the same condition is asked here through `value_fits`.
     pub(crate) fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),
             Some(decl) => {
                 let empty = match view.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).and_then(|r| r.read::<DefaultRow>()) {
-                    Some(d) if d.key == KEY_ROLE_TABLE => SlotRead::Value(d.value),
+                    Some(d) if d.key == KEY_ROLE_TABLE && core_setting::value_fits(decl, &d.value) => SlotRead::Value(d.value),
                     _ => SlotRead::Unreadable,
                 };
                 let slot = SlotId { key: KEY_ROLE_TABLE, place: SettingPlace::Vault };
