@@ -497,7 +497,6 @@ dependencies = [
  "core-decls",
  "core-line",
  "core-machine",
- "core-replica",
  "core-rows",
  "core-schedule",
  "core-secret",

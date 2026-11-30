@@ -385,12 +385,12 @@ pub(crate) fn read_local(view: &dyn View) -> Option<LocalRow> {
 /// Replica's own "not joined" is a restored image's row; a plain joining copy has no row, which
 /// Replica reads as joined.
 // TRIAL[gate-b2-1]: Replica gives no public draft of its copy-state row for a plain joining copy (`copy_state_draft` is crate-private, and `CopyStateRow` names an image), so the Gate reads "not joined" from its own local row and the absent log instead of writing Replica's row.
-pub(crate) fn copy_state_here(view: &dyn View) -> core_replica::CopyState {
+pub(crate) fn copy_state_here(view: &dyn View) -> core_rows::replica::CopyState {
     let copy = core_replica::copies::copy_state(view);
     let joining = read_local(view).is_none_or(|l| l.made_with == MadeWith::Joining);
     let no_row = core_replica::copies::copy_state_row(view).is_none();
     if no_row && joining && core_vault::log::identity(view).is_none() {
-        core_replica::CopyState { joined: false, ..copy }
+        core_rows::replica::CopyState { joined: false, ..copy }
     } else {
         copy
     }

@@ -813,7 +813,7 @@ mod tests {
         Admitted, KIND_KEY_ENROLLED, KIND_KEY_REMOVED, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KeyClass, KeyEnrolment,
         KeyRemoval, PURPOSE_KEY_POSSESSION, PutOut, PutOutHow, possession_message,
     };
-    use core_replica::CopyState;
+    use core_rows::replica::CopyState;
     use core_rows::scope::Place;
     use core_secret::{KeyHandle, Keystore};
     use core_rows::store::{Change, Marker, Op};

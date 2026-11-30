@@ -44,10 +44,9 @@
 //! FIXED SURFACE (other crates are built against it; extend, do not break): [`CopyState`]; and,
 //! since the Gate is built against them, every public name of both halves.
 
-use core_base::fingerprint::{Id, Purpose};
+use core_base::fingerprint::Purpose;
 use core_base::register::Name;
 use core_rows::store::{KindDecl, OverLive, Shape};
-use serde::{Deserialize, Serialize};
 
 pub mod behind;
 pub mod copies;
@@ -84,17 +83,9 @@ pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
 pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_cuts, relink, retry_held};
 pub use unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, decode, encode};
 
-/// What Run and the Gate must know of this copy, as a value (seam 11): on a copy that has not
-/// joined a live machine, `tick` claims no work that came with the image and `call` lets no send
-/// leave.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CopyState {
-    /// The storage id of this copy (made in the first commit; it is not the vault's id).
-    pub storage: Id,
-    /// True when this copy is a machine of the vault that has joined a live machine, or is the
-    /// one machine of a vault that was made here.
-    pub joined: bool,
-}
+// What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
+// that hold Replica's rules.
+pub use core_rows::replica::CopyState;
 
 // ---------------------------------------------------------------------------------------------
 // Replica's own tables and kinds

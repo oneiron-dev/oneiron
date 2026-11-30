@@ -140,7 +140,7 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
     let view = gate.store.snapshot();
     if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
-        gate.copy = core_replica::CopyState { storage: row.storage, joined: row.joined };
+        gate.copy = core_rows::replica::CopyState { storage: row.storage, joined: row.joined };
     }
     let n = markers.len();
     let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");

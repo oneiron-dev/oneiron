@@ -378,7 +378,7 @@ mod tests {
     use core_pack_api::{BodyForm, Declaration, Version};
     use core_pack::put_together;
     use core_base::register::Refusal;
-    use core_replica::CopyState;
+    use core_rows::replica::CopyState;
     use core_rows::store::{Change, Indexed, KindDecl, Shape, Stamp};
     use core_store::{Store, WriteHandle};
 

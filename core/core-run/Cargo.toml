@@ -14,7 +14,6 @@ core-base = { workspace = true }
 core-decls = { workspace = true }
 core-line = { workspace = true }
 core-machine = { workspace = true }
-core-replica = { workspace = true }
 core-rows = { workspace = true }
 core-schedule = { workspace = true }
 serde = { workspace = true }

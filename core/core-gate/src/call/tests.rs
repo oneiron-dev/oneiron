@@ -20,7 +20,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use core_pack::{PackState, Verdict};
 use core_people::person::{PersonRow, first_person, part_from_rows, person_draft};
 use core_people::{PersonId, PersonKind, Presented, Standing};
-use core_replica::CopyState;
+use core_rows::replica::CopyState;
 use core_rows::scope::Moment;
 use core_rows::scope::level;
 use core_rows::store::{Change, Draft, KindDecl, Shape, Stamp};

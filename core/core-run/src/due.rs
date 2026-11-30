@@ -24,7 +24,7 @@ use core_base::fingerprint::Id;
 use core_line::HoldSummary;
 use core_machine::{MachineId, MachinePart};
 use core_base::register::{Refusal, Register};
-use core_replica::CopyState;
+use core_rows::replica::CopyState;
 use core_decls::schedule::{JobDecl, RunsOn};
 use core_schedule::{DueItem, DueKey, DueRow, Verdict};
 use core_rows::scope::{Moment, Place};

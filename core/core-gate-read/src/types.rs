@@ -88,7 +88,7 @@ pub struct CoreFacts<'a> {
     pub tables: &'a Tables,
     /// This machine's id (the storage id of this copy while the vault has no root).
     pub machine: Id,
-    pub copy: core_replica::CopyState,
+    pub copy: core_rows::replica::CopyState,
     pub times: Times,
     /// The public key the Gate will sign this act's drafts with, if it holds one for the actor.
     pub signer: Option<core_secret::PublicKey>,
@@ -202,7 +202,7 @@ pub struct ReadState {
     pub folded: crate::folded::Folded,
     pub tables: Arc<Tables>,
     pub verbs: Arc<crate::verbs::VerbTable>,
-    pub copy: core_replica::CopyState,
+    pub copy: core_rows::replica::CopyState,
     pub machine: Id,
     pub times: Times,
 }

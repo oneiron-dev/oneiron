@@ -117,7 +117,7 @@ fn gate() -> Gate {
         Arc::new(tables()),
         Arc::new(VerbTable::default()),
         id("machine"),
-        core_replica::CopyState { storage: id("copy"), joined: true },
+        core_rows::replica::CopyState { storage: id("copy"), joined: true },
         Ports::default(),
     )
 }

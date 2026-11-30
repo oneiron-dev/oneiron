@@ -80,7 +80,7 @@ pub struct Gate {
     pub(crate) verbs: Arc<verbs::VerbTable>,
     /// The machine's id when it has a profile; before that the storage id of this copy.
     pub(crate) machine: core_base::fingerprint::Id,
-    pub(crate) copy: core_replica::CopyState,
+    pub(crate) copy: core_rows::replica::CopyState,
     pub(crate) ports: Ports,
 
     /// The compiled packs of this build: their declarations and their bodies (the bodies this
@@ -110,7 +110,7 @@ impl Gate {
         tables: Arc<core_pack::Tables>,
         verbs: Arc<verbs::VerbTable>,
         machine: core_base::fingerprint::Id,
-        copy: core_replica::CopyState,
+        copy: core_rows::replica::CopyState,
         ports: Ports,
     ) -> Gate {
         Gate {

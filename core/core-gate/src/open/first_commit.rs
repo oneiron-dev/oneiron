@@ -53,7 +53,7 @@ pub(super) fn write(gate: &mut Gate, core: &Declaration, start: &Start, label: &
     gate.machine = storage;
     // GA-10b: a copy that joins later has not joined until its pairing is answered and it has
     // taken the log in (`super::copy_state_here` reads it back so at every open).
-    gate.copy = core_replica::CopyState { storage, joined: !matches!(start, Start::Joining) };
+    gate.copy = core_rows::replica::CopyState { storage, joined: !matches!(start, Start::Joining) };
     let call = CallId::of(&[b"first commit", &storage.to_stored()]);
 
     // Store: a storage id of this copy. It is not the vault's id.

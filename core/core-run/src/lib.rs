@@ -39,7 +39,7 @@
 use core_base::fingerprint::Id;
 use core_machine::MachineId;
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
-use core_replica::CopyState;
+use core_rows::replica::CopyState;
 use core_rows::scope::Moment;
 use core_rows::store::KindDecl;
 use core_rows::store::kinds::{OverLive, Shape};

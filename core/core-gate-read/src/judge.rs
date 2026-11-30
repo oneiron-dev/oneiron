@@ -1001,7 +1001,7 @@ mod tests {
     use core_pack_api::{ActInput, Declaration, Undo, Version};
     use core_pack::{Tables, put_together};
     use core_people::PeoplePart;
-    use core_replica::CopyState;
+    use core_rows::replica::CopyState;
     use core_secret::{KeyHandle, Keystore};
     use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
     use core_rows::store::{Batch, Change, Draft, KindDecl, Shape, Stamp};

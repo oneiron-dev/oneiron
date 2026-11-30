@@ -375,7 +375,7 @@ pub(crate) mod testing {
                     folded: &self.folded,
                     tables: &self.tables,
                     machine: self.machine,
-                    copy: core_replica::CopyState { storage: self.copy, joined: true },
+                    copy: core_rows::replica::CopyState { storage: self.copy, joined: true },
                     times: Times { recording: Moment(self.n), authority: Moment(self.n) },
                     signer: self.signer,
                 };

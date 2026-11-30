@@ -21,7 +21,7 @@ use core_grant::{KEY_ROLE_TABLE, RoleTable};
 use core_pack::Tables;
 use core_people::{PersonId, Rooting};
 use core_base::register::{Name, Refusal};
-use core_replica::CopyState;
+use core_rows::replica::CopyState;
 use core_secret::PublicKey;
 use core_decls::setting::Value;
 use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};

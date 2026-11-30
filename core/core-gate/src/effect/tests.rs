@@ -152,7 +152,7 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
         Arc::new(tables()),
         Arc::new(VerbTable::default()),
         id("machine"),
-        core_replica::CopyState { storage: id("copy"), joined },
+        core_rows::replica::CopyState { storage: id("copy"), joined },
         ports,
     );
     g.boot = id("boot now");
