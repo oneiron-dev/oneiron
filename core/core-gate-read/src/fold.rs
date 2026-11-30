@@ -1760,6 +1760,11 @@ mod tests {
     /// what it held; every machine ends in the same folded state, with the same verdicts, equal to
     /// the log folded again at `open`. Gives one of the machines.
     fn every_arrival_order(base: &[SignedAct], late: &[SignedAct]) -> TestMachine {
+        every_arrival_order_on(&tables(), base, late)
+    }
+
+    /// [`every_arrival_order`] on machines of a build with these tables.
+    fn every_arrival_order_on(tables: &Arc<Tables>, base: &[SignedAct], late: &[SignedAct]) -> TestMachine {
         let mut orders: Vec<Vec<usize>> = vec![vec![]];
         for _ in 0..late.len() {
             orders = orders
@@ -1771,7 +1776,7 @@ mod tests {
         }
         let mut first: Option<TestMachine> = None;
         for order in orders {
-            let mut m = TestMachine::new(&tables(), false);
+            let mut m = TestMachine::new(tables, false);
             m.take_all(base);
             for i in &order {
                 m.take(&late[*i]);
@@ -1886,6 +1891,57 @@ mod tests {
             assert!(matches!(log::verdict(&m.view(), &admit.id()), Some(Verdict::CountsForNothing(_))), "round {round}");
             assert!(!m.folded.people.is_in(&p3), "round {round}");
             assert!(log::in_log(&m.view(), &admit.id()), "kept in the log as a proposal");
+        }
+    }
+
+    /// Setting's values at the act's parents (the second reader's HIGH finding: "a concurrent Owner
+    /// give folded first lets a mark move count"). The mark of a key is moved by a person whom the
+    /// Owner makes an Owner at the same moment: the move had not seen the give, so it counts for
+    /// nothing in both arrival orders and whichever id sorts first (four rounds with new keys). A
+    /// move written after the give counts, and so does the first Owner's own.
+    #[test]
+    fn a_mark_moved_by_a_person_made_an_owner_at_the_same_moment_counts_for_nothing_in_every_arrival_order() {
+        use core_decls::setting::SetBy;
+        use core_setting::MarkMove;
+        let mut d = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let key = core_setting::undo_send_window_key();
+        let to = if key.set_by == SetBy::Risky { SetBy::Normal } else { SetBy::Risky };
+        let mv = MarkMove { key: key.name.clone(), to }.encode();
+        d.keys.push(key);
+        let t = Arc::new(put_together(&d, &[]).expect("a core declaration with one key"));
+        for round in 0..4 {
+            let Second { mut a, p2, k2, acts, .. } = second();
+            let mut m = TestMachine::new(&t, false);
+            m.take_all(&acts);
+            let heads = log::heads(&m.view());
+            let seqs = a.s.seq.clone();
+            // The first Owner's own move of the mark counts.
+            let by_owner = a.s.sign(&a.owner, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), heads.clone());
+            assert_eq!(m.take(&by_owner), FoldOutcome::Counted, "the Owner moves the mark");
+            a.s.seq = seqs.clone();
+            let make_owner = Give {
+                holder: Holder::person(p2),
+                role: Some(core_grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let give = a.s.sign(&a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner), heads.clone());
+            // Written after the give, the new Owner's move counts.
+            let mut after = TestMachine::new(&t, false);
+            after.take_all(&acts);
+            assert_eq!(after.take(&give), FoldOutcome::Counted);
+            let seen = a.s.sign(&k2, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), vec![give.id()]);
+            assert_eq!(after.take(&seen), FoldOutcome::Counted, "an Owner by a give the move had seen");
+            a.s.seq = seqs.clone();
+            a.s.seq.insert(a.owner_pub, seqs.get(&a.owner_pub).copied().unwrap_or(0) + 1);
+            // At the same moment as the give, it counts for nothing.
+            let unseen = a.s.sign(&k2, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), heads);
+            let m = every_arrival_order_on(&t, &acts, &[give.clone(), unseen.clone()]);
+            assert_eq!(log::verdict(&m.view(), &give.id()), Some(Verdict::Counted));
+            assert!(matches!(log::verdict(&m.view(), &unseen.id()), Some(Verdict::CountsForNothing(_))), "round {round}");
         }
     }
 
