@@ -26,6 +26,9 @@ fn gr14_standing_is_judged_at_the_deciding_moment_by_the_one_clock_handed_in_nev
 /// stays is the act met first today; one answer for both orders is a line for the lead.)
 #[test]
 fn gr18_two_owners_who_remove_each_other_at_one_moment_leave_one_owner_in_both_orders() {
+    // The owner's ruling and ruling 8 of the flags (lead's word b11-3-1): the holder of the root
+    // always stays; with no root holder handed, the take-back first in the order of the acts' ids
+    // stands. The same part in both orders, with and without a root holder.
     let mut v = Log::new(&["alice", "bob"]);
     let (alice, bob) = (v.holder("alice"), v.holder("bob"));
     let alices = v.part.standing_of(&alice)[0].id;
@@ -34,13 +37,24 @@ fn gr18_two_owners_who_remove_each_other_at_one_moment_leave_one_owner_in_both_o
     let b_removes_a = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: alices }), vec![bobs.id()]);
     v.ancestry.add(&a_removes_b);
     v.ancestry.add(&b_removes_a);
-    for order in [[&a_removes_b, &b_removes_a], [&b_removes_a, &a_removes_b]] {
-        let mut part = v.part.clone();
-        let said: Vec<Result<(), Name>> = order
+    let first_in_order = if a_removes_b.id() < b_removes_a.id() { "alice" } else { "bob" };
+    for (root, stays) in [(None, first_in_order), (Some("alice"), "alice"), (Some("bob"), "bob")] {
+        let root_holder = root.map(|n| v.person(n));
+        let parts: Vec<GrantPart> = [[&a_removes_b, &b_removes_a], [&b_removes_a, &a_removes_b]]
             .iter()
-            .map(|act| fold_act(&mut part, act, &v.people, &v.table, &no_chain(), &v.ancestry.ancestors(&act.id())).map_err(|r| r.word))
+            .map(|order| {
+                let mut part = v.part.clone();
+                for act in order {
+                    let history = v.ancestry.ancestors(&act.id());
+                    let handed = Handed { people: &v.people, role_table: &v.table, chain: &no_chain(), history: &history, rooting: Rooting::None };
+                    let actor = v.people.person_of_key(&act.body.signer).expect("a signer who is in");
+                    let proves = SignerProves::Person { actor, by: ProvedBy::OwnKey };
+                    let _ = fold_act_proved_rooted(&mut part, act, &proves, &handed, root_holder);
+                }
+                part
+            })
             .collect();
-        assert_eq!(said, vec![Ok(()), Err(words::LAST_OWNER)], "the removal that would leave no Owner counts for nothing");
-        assert_eq!(owners(&part, &v.people).len(), 1, "one Owner stays");
+        assert_eq!(parts[0], parts[1], "root {root:?}: one state in both orders");
+        assert_eq!(owners(&parts[0], &v.people), vec![v.person(stays)], "root {root:?}: {stays} stays");
     }
 }

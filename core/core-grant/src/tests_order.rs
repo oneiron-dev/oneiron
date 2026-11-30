@@ -60,14 +60,14 @@ fn t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orde
                 }
                 None => {
                     met_reached = true;
-                    assert_eq!(end_said[1], Err(words::CONCURRENT_TAKE_BACK), "met after the end, a give under the Grant taken back counts for nothing");
-                    // What each order keeps of the give. Met first, it counted and the end then
-                    // reached it: an ended entry that names the end. Met after the end, it never
-                    // counted: no entry. Nothing stands under it either way, and no later act
-                    // revives it.
-                    let reached = give_first.end_of(&grant_of(&give)).expect("an ended entry");
-                    assert_eq!((reached.by, reached.cause), (Some(take.id()), EndCause::ReachedByEnd));
-                    assert!(end_first.grant(&grant_of(&give)).is_none(), "refused, the give leaves no entry");
+                    // Lead's word b11-3-2: in both orders the give folds into an entry that the end
+                    // reaches (ended by that take-back), and writes nothing else: one state.
+                    assert_eq!(end_said[1], Ok(()), "met after the end, the give folds into an ended entry");
+                    for part in [&end_first, &give_first] {
+                        let reached = part.end_of(&grant_of(&give)).expect("an ended entry");
+                        assert_eq!((reached.by, reached.cause), (Some(take.id()), EndCause::ReachedByEnd));
+                    }
+                    assert_eq!(end_first, give_first, "one state in both orders");
                     for part in [&end_first, &give_first] {
                         assert!(part.standing_of(&carol).is_empty(), "Carol holds nothing in either order");
                     }
@@ -118,9 +118,12 @@ fn t2_a_delegation_under_a_grant_taken_back_at_its_moment_counts_for_nothing_in_
     v.ancestry.add(&delegation);
     let (end_said, end_first) = fold_in(&v, [&take, &delegation]);
     let (give_said, give_first) = fold_in(&v, [&delegation, &take]);
-    assert_eq!(end_said[1], Err(words::CONCURRENT_TAKE_BACK), "met after the end, the delegation counts for nothing");
+    assert_eq!(end_said[1], Ok(()), "met after the end, the delegation folds into an entry the end reaches (lead's word b11-3-2)");
     assert_eq!(give_said[0], Ok(()), "met first, it counts on what Bob held at its parents");
-    assert_eq!(give_first.end_of(&grant_of(&delegation)).map(|e| e.cause), Some(EndCause::ReachedByEnd), "and the end then reaches it");
+    for part in [&end_first, &give_first] {
+        assert_eq!(part.end_of(&grant_of(&delegation)).map(|e| (e.by, e.cause)), Some((Some(take.id()), EndCause::ReachedByEnd)), "the end reaches it");
+    }
+    assert_eq!(end_first, give_first, "one state in both orders");
     assert_eq!(standing(&end_first, &v), standing(&give_first, &v), "the same Grants stand in both orders");
 }
 

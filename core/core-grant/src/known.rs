@@ -39,7 +39,13 @@ impl GrantPart {
                 let kept: Vec<_> = e.grant.narrowings.drain(..).zip(acts.iter().copied().chain(std::iter::repeat(None))).filter(|(_, by)| !unseen(by)).collect();
                 (e.grant.narrowings, e.narrowed_by) = kept.into_iter().unzip();
             }
-            if e.state == GrantState::Ended && unseen(&e.ended_by) {
+            if e.state == GrantState::Ended && !e.ends.is_empty() {
+                e.ends.retain(|act, _| known.contains(act));
+                match e.ends.first_key_value().map(|(a, c)| (*a, *c)) {
+                    Some((first, how)) => (e.ended_by, e.cause) = (Some(first), Some(how)),
+                    None => (e.state, e.ended_by, e.cause) = (GrantState::Standing, None, None),
+                }
+            } else if e.state == GrantState::Ended && unseen(&e.ended_by) {
                 e.state = GrantState::Standing;
                 e.ended_by = None;
                 e.cause = None;
