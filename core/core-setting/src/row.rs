@@ -10,7 +10,7 @@ use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_A
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Axis, Place};
+use core_rows::scope::{Axis, Location, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -31,6 +31,14 @@ impl SettingPlace {
             SettingPlace::Project(_) => PlaceKind::Project,
             SettingPlace::Person(_) => PlaceKind::Person,
             SettingPlace::Machine(_) => PlaceKind::Machine,
+        }
+    }
+    // CHOICE[T5]: the vault's row, a person's and a machine's sit at `Location::Vault`, the one vault-level place; a project's inside a world.
+    /// Where the row sits: a project's row inside a world, every other row at the level of the whole vault.
+    pub fn location(&self, world: Id) -> Location {
+        match self {
+            SettingPlace::Project(p) => Location::At(Place { project: Axis::One(*p), ..Place::whole_world(world) }),
+            _ => Location::Vault,
         }
     }
     fn tag(&self) -> u8 {
@@ -109,13 +117,13 @@ pub enum DefaultRead {
 
 const PURPOSE_VAULT_PLACE: Purpose = Purpose::new("setting.vault_place");
 
-/// The `core_rows::scope::Place` a Setting row carries in the Store.
-// TRIAL[setting-2]: Scope's Place has no axis for the vault, a person or a machine; rows carry a stand-in world.
+/// The `core_rows::scope::Place` a Setting row carries in the Store: its [`SettingPlace::location`].
+// TRIAL[setting-2]: a project's world is not handed in, and a Draft takes a Place, not a Location: a vault-level row carries a stand-in world until the Draft carries a Location (seam T5).
 pub fn store_place(place: &SettingPlace) -> Place {
-    let whole = Place::whole_world(Id::of(PURPOSE_VAULT_PLACE, &[b"vault"]));
-    match place {
-        SettingPlace::Project(p) => Place { project: Axis::One(*p), ..whole },
-        _ => whole,
+    let stand_in = Id::of(PURPOSE_VAULT_PLACE, &[b"vault"]);
+    match place.location(stand_in) {
+        Location::At(inside) => inside,
+        Location::Vault => Place::whole_world(stand_in),
     }
 }
 
