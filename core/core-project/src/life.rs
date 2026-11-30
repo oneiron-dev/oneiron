@@ -41,6 +41,7 @@ use ProjectMove as M;
 use ProjectState as S;
 
 /// Table 1.10, row by row in the table's order, then the rows this build adds.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/mod.rs, read/, proposal.rs and roster.rs @ fc850abbb26: the row, its lead and its life, rewritten on the new table. PJ1 (FIX 700, the root's setup never replaces a lead the board chose): tests `pj1_the_rootings_seal_keeps_the_lead_the_board_named`, `pj_1_a_project_has_one_lead_or_nobody_yet`. PJ2 (FIX 1163, a roster read files nothing): `read::roster` returns a value, never a batch, test `the_home_rooms_roster_is_the_projects_seats`. PJ5 (FIX 5174, each entry once): `normalized` and `check_form`, same test. PJ4 on a card (FIX 4229, 4977, 3520, a proposal naming someone out never becomes live): test `pj4_a_card_that_names_a_person_put_out_cannot_become_a_project`. FIX 1794 (an invitation reaches the live window of its room) falls away: Project files no invitation, and Replica carries every row.
 pub static PROJECT_LIFE: Life<ProjectState, ProjectMove> = Life {
     of: "Project, step 3 1.10",
     rows: &[

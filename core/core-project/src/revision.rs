@@ -36,6 +36,7 @@ pub const PURPOSE_HOME_ROOM: Purpose = Purpose::new("project.home_room");
 /// The goal record: "the goal field is optional. It can be vague" [his, 28 Nov 2026]. Data the lead
 /// reads; never its prompt (ARCH-0067 `#agents`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// PORTED FROM crates/oneiron/src/workspace_roster/project/goal.rs and goal/ (proposals.rs, interview.rs, admission.rs, limits.rs) @ fc850abbb26: the goal as a claim of the lead's, optional and free text (W3); the interview and a pack's own fields are a pack's rows, not built here. Held by the walk's item 3 (an empty goal and a vague one).
 pub struct GoalRecord {
     pub goal: String,
     pub why: Option<String>,
@@ -101,12 +102,13 @@ pub enum Proof {
     Signed { key: PublicKey, signature: Signature },
     /// Not signed: counts only in a vault with no root, where the one machine's rows stand in for
     /// the fold (step 2, 4.5 start C). The first commit's root birth is one.
-    // TRIAL[project-2]: on a bare node nobody holds a key, so a signed history cannot start there; unsigned revisions count only while the vault has no root, and the rooting seals each project: by the Owner's key in start A, by the vault's root key for an Owner in start B (`fold::root_seals_for_owner`), once the Gate hands the rooting (`Handed::rooted_by`).
+    // TRIAL[project-2]: on a bare node nobody holds a key, so a signed history cannot start there; unsigned revisions count only while the vault has no root, and the rooting seals each project: by the Owner's key in start A, by the vault's root key for the first Owner in start B (`fold::root_seals_for_owner`, not wired: `OPEN[rooting-proof]`).
     Unsigned,
 }
 
 /// A revision with its signer and proof: the row body of `project.revision`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// PORTED FROM crates/oneiron/src/workspace_roster/project/revision.rs and crates/oneiron-records/src/workspace_roster/project/revision.rs @ fc850abbb26: the content-addressed signed revision (the id covers body, signer and proof). PJ3 (FIX 3296, ids as 32 numbers in JSON) falls away: the id is core-base's one stored id of 33 bytes. PJ8 (FIX 11119, a flat root-first anchor chain) falls away: a revision names the one revision it follows, so no chain is carried.
 pub struct SignedRevision {
     pub body: Revision,
     /// The person who signed. The fold checks that the key speaks for this person.

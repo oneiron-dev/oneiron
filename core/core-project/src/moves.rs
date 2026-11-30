@@ -5,7 +5,7 @@
 //! gives the body ([`draft_change`], [`draft_resolution`], [`draft_seal`], [`birth_of`]), the
 //! signer's device signs it ([`SignedRevision::sign`]), and the move checks and records it.
 
-use crate::fold::{Handed, InForce, counts_after, in_force, moves_between, signer_of};
+use crate::fold::{Handed, InForce, counts_after, in_force, may, moves_between, signer_of};
 use crate::graph::{Link, check_no_cycle, chain_from_links};
 use crate::life::{PROJECT_LIFE, ProjectMove, ProjectState};
 use crate::read::{
@@ -353,6 +353,7 @@ pub fn draft_resolution(view: &dyn View, project: ProjectId, at: Moment) -> Resu
 /// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it
 /// names the fork's anchor and every branch, and unless it becomes the revision in force
 /// (ARCH-0067 `#project-history-built`, "Board resolution").
+// PORTED FROM crates/oneiron-records/src/workspace_roster/project/resolution.rs, crates/oneiron/src/workspace_roster/project/fork_evidence.rs and owner_signer.rs @ fc850abbb26: the board's resolution names the anchor and every branch it saw, and the Owner's seal names every seal it supersedes; both new moves. Tests `pj_4_the_boards_revision_outranks_the_leads_and_a_tie_widens_nothing`, `pj_4_two_revisions_made_at_once_on_two_machines_give_the_same_revision_in_force_on_both`.
 pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
     let project = signed.body.project;
     let f = read_in_force(view, project).ok_or_else(unknown_project)?;
@@ -424,9 +425,7 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     };
     signed.check_form()?;
     let signer = signer_of(signed, handed)?;
-    if !handed.owners.contains(&signer) {
-        return Err(Refusal::new(words::SEAL_OWNER_ONLY, "only an Owner seals a project's history"));
-    }
+    may(ProjectMove::Seal, None, handed.owners.contains(&signer))?;
     let seals: BTreeSet<RevisionId> = held.iter().filter(|r| matches!(r.body.kind, RevisionKind::Seal { .. })).map(|r| r.id()).collect();
     if !seals.is_subset(seen) {
         return Err(Refusal::new(words::SEAL_MUST_SEE_EVERY_SEAL, "a seal names every seal it supersedes"));

@@ -1,18 +1,21 @@
 # core-project: notes of the builder (notion 12, Project)
 
-Check after a one-line edit: 0.20 s. Tests (`cargo test -p core-project`, build and run): 0.88 s. Lines of Rust: 2,483 (tests 679, code 1,804). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026; not the measuring machine.
+Check after a one-line edit: 0.52 s. Tests (`cargo test -p core-project`, build and run): 2.12 s. Lines of Rust: 2,673 (tests 811, code 1,862). From `tools/crate_seconds.sh core-project` on a shared builder machine with 4 jobs, 1 Dec 2026; not the measuring machine.
 
-## Core wave, builder b13 (1 Dec 2026)
+## Core wave, builder b13, runs 1 and 2 (1 Dec 2026)
 
 One line per point: `id | kind | weight | one line`.
 
-- project-2 | CONTRACT-GAP | heavy | Start B: the key that signed the vault's first act seals a project for an Owner (`fold::root_seals_for_owner`), so the root project of a hosted vault can stand. The value the Gate hands is the vault's `core_people::Rooting` (the one People, Grant and Machine get), as `Handed::rooted_by(&rooting)`, at the rooting and at every fold after it (else a later fold drops the seal). A seal only: the root key makes no other revision count. Draft ch 1, Vault: "one fixed first act that needs no Grant: the id, the first Owner, the root project, the first way back in".
-- T6 | CROSS-NOTION | medium | One walk of the project graph (`graph::walk_up`) serves the cycle check, the chain of parents, the ancestors and the descendants; the trial had three. The walk and the compare of places along the chain (`inside_along`, the meet along it) belong to Scope (card T6); they move when Scope takes the graph as values (each project's place and parents). Marked `TRIAL[join-T6]`.
+- rooting-proof | OPEN | heavy | Start B: `fold::root_seals_for_owner` lets the key handed as the vault's root seal a project for the first Owner, who holds no key. It is NOT WIRED and must not be as it stands (`OPEN[rooting-proof]`): (1) a root key handed in speaks for the first Owner for as long as it is handed, also after that Owner's own key ended our host's stand-in; (2) the value the Gate would hand, the vault's rooting, is the current custody key, so a hand-over of the home would drop the first seal and accept the new key's. The answer (a proof of the first seal that outlives custody) waits for cards T23 and T26. Narrowed in run 2 as far as needs no design decision: only a seal that names no earlier seal, only for the Owner the rooting names (`Handed::rooted_by(&rooting, first_owner)`).
+- T6 | CROSS-NOTION | medium | Resolved. The compare of places along a project's ancestry is Scope's (`core_scope::ancestry::{inside_along, meet_along}`); `Slice::fits_under` and `Slice::meet` call it, and a place of an unrelated project is not read along another project's chain. Project keeps the one walk of its graph (`graph::walk_up`), which gives Scope the chain (`chain_from_links`). `CHOICE[T6]` marks the walk.
+- walk-order | ORDER | medium | The one walk has two orders: nearest first for the chain (its refusals come nearest first, with the trial's words) and depth first, last parent first, for the cycle check and for the fold of the slices in force (`read::effective_slice` meets the ancestors in the trial's order). The meet of two slices is the same both ways round, and the slice in force does not depend on the order the ancestors are met in (two properties in `tests::slice_meet_properties`). With Scope's meet, an unrestricted child of two parents that narrow to their own places reaches nothing: the two parents' places are apart, as in trial point 2 below.
+- who-may-revise | PORT | medium | The seat rules are one declaration, `WHO_MAY_REVISE` (a move, who may make it, the refusal), read by a change, a resolution, a seal and the fold; the Gate reads the same. The design makes PJ-2 a default (draft, the list of guards: "a project's board adds its members"); no Setting names it yet.
 - last-lead | SILENT | light | The design names "one lead or nobody" (draft ch 1, Project; ch 8, the tables: Project) and a tie of two leads leaves nobody (PJ-1); it names no rule that keeps a last lead or a last board member, so none is added. Two board members who remove each other from the board meet to the seats both keep, which can be none; the Owners still rank Board on every project (ARCH-0067: "the Owners sit on every board through the root"), so someone can always name a lead and a board. The Owners' own ruling (the holder of the root stays) is Grant's and People's.
 - PJ3 | DOCS-DIFFER | light | Property PJ3 (revision hashes as arrays of 32 numbers in JSON) falls away: a revision id is core-base's one stored id of 33 bytes.
 - PJ8 | DOCS-DIFFER | light | Property PJ8 (a flat root-first anchor chain, empty at creation) falls away: a revision names the one revision it follows and a birth follows none; the order is that tree.
 - decode | ORDER | light | Rows are decoded in 7 places, each through `core_rows` `Row::read`; this crate calls no `postcard::from_bytes` or `rmp_serde::from_slice` on a stored form.
-
+- marks | TRIAL | light | Of the trial's stand-in marks, project-5 and project-6 are resolved by card T6, and run 1's join-T6 with them; the other twelve ids (project-1 to -4, -7 to -14; 13 marks) stay, each with its one line under "Not built as designed": each waits on the design or on another notion, none on Project alone.
+- ported | PORT | light | Each piece built in the trial carries a `PORTED FROM` line naming its old files, the old fixes it holds and the test per property: `revision.rs` (the signed revision, the goal), `fold.rs` (the fold in force, who may revise what), `life.rs` (row, lead, life), `moves.rs` (resolution and seal), `graph.rs` (the graph).
 
 Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read with the head of `src/lib.rs`.
 
@@ -40,7 +43,7 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
      (anchor, branches) is kept for a resolution to name.
   3. Seals by an Owner restart the fold; a seal supersedes the seals it names or follows; two births or two unsuperseded seals
      tie and meet with no anchor.
-- **Who may revise what** (`counts_after`, `may_make`, `moves_between`): only the board adds a member (PJ-2,
+- **Who may revise what** (one declaration, `WHO_MAY_REVISE`, read by `may`, `may_make`, `counts_after` and the seal; `moves_between`): only the board adds a member (PJ-2,
   `project.only_board_adds`); the lead may only remove one; a change of the lead, the board, the goal, the links or the slice
   is the board's; the home room and the place are fixed at birth; a resolution is the board's, a seal an Owner's. The goal
   record (`GoalRecord { goal, why }`) is optional and free text. One lead or nobody is the type (`Option<PersonId>`), and a
@@ -55,9 +58,9 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
   (Memory's delete or erase of the entity; every revision row expected as held and left), `admit_peer_delete` (refuses a
   peer's delete of a revision), and `first_commit`. Drafts: `birth_of`, `draft_change`, `draft_resolution`, `draft_seal`.
   A move that puts a revision rewrites this machine's state in force (`project.in_force`) in the same batch.
-- **The graph** (`src/graph.rs`): `Link`/`Links` as data; `check_no_cycle`; `chain_from_links` makes Scope's `ParentChain`
-  (the project at 0, every ancestor once at its shortest distance, ordered by distance then place, refused on a cycle or an
-  unknown parent); `inside_along` and the meet along a chain; `Slice::fits_under` (PJ-3) and `Slice::meet`.
+- **The graph** (`src/graph.rs`): `Link`/`Links` as data; `walk_up`, the one walk; `check_no_cycle`; `chain_from_links` makes
+  Scope's `ParentChain` (the project at 0, every ancestor once at its shortest distance, ordered by distance then place,
+  refused on a cycle or an unknown parent); `Slice::fits_under` (PJ-3) and `Slice::meet`, over Scope's compare along a chain.
 - **Reads** (`src/read.rs`): `read_seats(view, &ProjectId) -> Option<Seats>`, `read_in_force` (refused when a revision is held
   that the row did not fold), `roster` (Scope's `Roster` for the home room: `of` is the home room id; lead, board and members
   once each with a role `project.seat.*`), `links`, `parent_chain`, `through_parent`, `effective_slice` (the own slice met with
@@ -88,23 +91,18 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
 - **TRIAL[project-2] No signed history can start on a bare node.** Start C has no keys, and the first commit is not signed.
   Built: `Proof::Unsigned`, counted only while the vault has no root; the root's birth is one. At the rooting the Gate must
   have an Owner `seal` every project (`draft_seal` drafts from the unsigned history even after it stopped counting); until
-  then a rooted vault's projects serve no authority. Added the row `started --seal--> started`.
+  then a rooted vault's projects serve no authority. Added the row `started --seal--> started`. In start B the first Owner
+  holds no key; the root key's seal for them is built and not wired (`OPEN[rooting-proof]`, cards T23 and T26).
 - **TRIAL[project-3]** Table 1.10 has no row for the root's birth and none into the fork state. Added `none --first commit-->
   started`, `started --meet--> forked`, `forked --meet--> forked`. The fold sets the state; only the local moves call `go`
   (an arrival is not judged again). Read literally, the table lets a forked project take no change and no tear-down until it
   is resolved or sealed; built so (`project.forked`).
 - **TRIAL[project-4]** The table names add a member, remove a member and change the lead. Who changes the board, the goal, the
   links and the slice is not said. Built as the board's, one move `revise`.
-- **TRIAL[project-5] ParentChain and a graph** (scope's point scope-10). (a) An ancestor reached by two paths: the shortest
-  distance is kept. (b) Equal distances: ordered by place, not by reading order, so two machines agree. (c) The chain holds
-  places, not projects; a reader recovers the project only from the place's project axis, and the root's place (the vault
-  place, project axis whole) names no project at all.
-- **TRIAL[project-6] What Scope's `Place` lacks.** The project axis is one id or the whole, so a sub-project's place is apart
-  from its parent's, and a slice written at the child's place never fits under the parent's. Built here: `inside_along`
-  (inside if the place, with its project axis set to an ancestor's on the chain, is inside) and a meet along the chain. It
-  belongs in Scope (choice C3 puts the rules of where in Scope), as a compare that takes a `ParentChain`, or a project axis
-  that holds a path. Grant already has its own variant (`Reach::reaches`: reached when any ancestor's whole place is inside),
-  which ignores the inner place's facet: two answers to one question.
+- **project-5, resolved (card T6).** An ancestor reached by two paths keeps its shortest distance; equal distances are ordered
+  by place, so two machines agree; a reader recovers the projects with Scope's `ParentChain::projects`. Scope's rule now.
+- **project-6, resolved (card T6).** "Inside this sub-project and therefore inside its parent" is Scope's
+  `ancestry::inside_along`, and the meet along a chain is Scope's `ancestry::meet_along`; Project's own copies are gone.
 - **TRIAL[project-7]** The docs' meet names seats, slices and depths. For the parents and the goal, built: they change in a tie
   only when every branch agrees, else they stay as at the anchor. Depths (the engine's spawn depth) are not built: nothing in
   the design asks for them.
@@ -138,7 +136,7 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
    is meant to act in either parent's part, the rule is "no wider than the union", which PJ-3 does not say.
 3. **What `Place` lacks to say "inside this sub-project and therefore inside its parent".** A project axis that can name a
    path (or a compare that takes the `ParentChain`): today it is one id or the whole, so a sub-project's place is apart from its
-   parent's (TRIAL[project-6]). Built in Project as `inside_along`; Grant has another variant; it belongs in Scope.
+   parent's. Now Scope's `ancestry::inside_along` (card T6), which Project calls; Grant has another variant.
 
 ## Open questions and choices marked
 
@@ -167,7 +165,7 @@ Nothing as code. Read and followed: the rank and the meet of `crates/oneiron/src
   every project (TRIAL[project-2]); make the home room with Scope's `RoomRoster::make` under `Confirmed::home_room`, with
   `read::roster` as its roster, and the project's Grants, in the confirm's commit; hand `parent_chain(view, project)` to
   Setting and Grant; call `admit_peer_delete` for every delete that arrives; declare `kinds()`, `words()`, `purposes()`.
-- Scope: a compare of places along a `ParentChain` (TRIAL[project-6]), so that Project, Grant and Setting use one rule.
+- Scope's compare of places along a `ParentChain` is merged (card T6); Project calls it. Grant's `Reach::reaches` is still a second answer.
 - Grant's role table names no Project power; `project.start` is held by Owners only until a role lists it (grant-5).
 - Vault or People: a way for a revision to cite the standing it was signed under (TRIAL[project-1]).
 - Outside crates added: none.

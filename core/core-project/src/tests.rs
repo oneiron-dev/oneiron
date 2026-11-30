@@ -2,7 +2,8 @@
 //! testable here (PJ-1 to PJ-7), the graph, and the trial points.
 
 use crate::fold::Handed;
-use crate::graph::{Link, Links, chain_from_links, check_no_cycle, inside_along};
+use crate::graph::{Link, Links, chain_from_links, check_no_cycle};
+use core_scope::ancestry::inside_along;
 use crate::moves::*;
 use crate::read::*;
 use crate::revision::*;
@@ -519,6 +520,90 @@ fn a_sub_project_is_inside_its_parent_only_along_the_chain() {
     assert!(!inside_along(&in_c, &Place { facet: Axis::One(id("f2")), ..a }, &chain));
 }
 
+/// Card T6 at the slice boundary: a chain proves the descent of its own project and of no other. A
+/// slice of an unrelated project does not fit under a parent's along a child's chain, and meets
+/// the parent's slice in no place; the child's own slice does.
+#[test]
+fn t6_an_unrelated_project_cannot_borrow_a_chain() {
+    let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
+    let slice = |proj: &str| Slice { places: Some([place_of(p(proj), world())].into_iter().collect()), powers: None };
+    let chain = ParentChain { ancestors: vec![(0, place_of(p("c"), world())), (1, place_of(p("a"), world()))] };
+    let parent = slice("a");
+    assert!(slice("c").fits_under(&parent, &chain), "the chain's own project is inside its parent");
+    assert!(!slice("stranger").fits_under(&parent, &chain), "an unrelated project borrows nothing");
+    assert!(!slice("c").meet(&parent, &chain).is_empty());
+    assert!(slice("stranger").meet(&parent, &chain).is_empty());
+    assert!(parent.meet(&slice("stranger"), &chain).is_empty());
+}
+
+/// The second reader's finding on the chain: its refusals come nearest first, as before the one
+/// walk, with the same words. A link back to the project itself is a cycle even when a parent
+/// listed beside it has no link record.
+#[test]
+fn the_chain_refuses_nearest_first_a_cycle_before_a_missing_parent() {
+    let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
+    let link = |s: &str, parents: &[&str]| (p(s), Link { place: place_of(p(s), world()), parents: parents.iter().map(|q| p(q)).collect() });
+    let self_linked: Links = [link("d", &["missing", "d"])].into_iter().collect();
+    assert_eq!(chain_from_links(p("d"), &self_linked).unwrap_err().word, words::CYCLE);
+    let missing: Links = [link("d", &["missing"])].into_iter().collect();
+    assert_eq!(chain_from_links(p("d"), &missing).unwrap_err().why, "a parent on the chain has no link record");
+    assert_eq!(chain_from_links(p("nobody"), &missing).unwrap_err().why, "the project has no link record");
+}
+
+mod slice_meet_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn project(n: u8) -> ProjectId {
+        ProjectId::of(&[b"slice-meet", &[n]])
+    }
+    /// A place in the world of the tests: on the project axis one of the projects 0 to 4 (0 is the
+    /// chain's own, 1 to 3 its ancestors, 4 a stranger) or the whole; one of two facets or the whole.
+    fn place(project_axis: Option<u8>, facet: Option<u8>) -> Place {
+        let mut at = Place::whole_world(world());
+        at.project = project_axis.map_or(Axis::Whole, |n| Axis::One(project(n).0));
+        at.facet = facet.map_or(Axis::Whole, |f| Axis::One(id(if f == 0 { "f1" } else { "f2" })));
+        at
+    }
+    fn chain() -> ParentChain {
+        ParentChain { ancestors: (0..4u8).map(|n| (u32::from(n.min(2)), place(Some(n), None))).collect() }
+    }
+    fn power(n: u8) -> Name {
+        [Name::new("project.power_a"), Name::new("project.power_b"), Name::new("project.power_c")][usize::from(n % 3)].clone()
+    }
+    /// A slice whose places sit on one of `projects` or on the whole project axis.
+    fn slice_at(projects: Vec<u8>) -> impl Strategy<Value = Slice> {
+        let at = (proptest::sample::select(projects).prop_map(Some).boxed().prop_union(Just(None).boxed()), proptest::option::of(0u8..2));
+        let places = proptest::option::of(proptest::collection::btree_set(at.prop_map(|(p, f)| place(p, f)), 0..3));
+        let powers = proptest::option::of(proptest::collection::btree_set((0u8..3).prop_map(power), 0..3));
+        (places, powers).prop_map(|(places, powers)| Slice { places, powers })
+    }
+
+    proptest! {
+        /// The meet of two slices along a chain is the same both ways round, whatever projects
+        /// their places name (the second reader's finding: the meet kept the first axis).
+        #[test]
+        fn t6_the_meet_of_two_slices_is_the_same_both_ways_round(a in slice_at(vec![0, 1, 2, 3, 4]), b in slice_at(vec![0, 1, 2, 3, 4])) {
+            prop_assert_eq!(a.meet(&b, &chain()), b.meet(&a, &chain()));
+        }
+
+        /// The slice in force (`effective_slice`: the project's own, met with each ancestor's) is
+        /// the same whatever order the ancestors are met in, so a child of two parents has one
+        /// effective axis on every machine.
+        #[test]
+        fn t6_the_slice_in_force_is_the_same_whatever_order_the_ancestors_are_met_in(
+            own in slice_at(vec![0]),
+            (ancestors, shuffled) in (slice_at(vec![1]), slice_at(vec![2]), slice_at(vec![3])).prop_flat_map(|(x, y, z)| {
+                let all = vec![x, y, z];
+                (Just(all.clone()), Just(all).prop_shuffle())
+            }),
+        ) {
+            let fold = |list: &[Slice]| list.iter().fold(own.clone(), |s, a| s.meet(a, &chain()));
+            prop_assert_eq!(fold(&ancestors), fold(&shuffled));
+        }
+    }
+}
+
 #[test]
 fn two_parents_in_different_places_leave_the_child_no_place_that_fits_both() {
     let p = |s: &str| ProjectId::of(&[s.as_bytes()]);
@@ -580,17 +665,21 @@ fn the_home_rooms_roster_is_the_projects_seats() {
     assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
 }
 
-/// The door of start B's rooting (the trial points project-2 and gate-g6-16): the key that signed the vault's
-/// first act seals the root project for its first Owner, who holds no key yet; the same key does
-/// not seal for someone who is not an Owner, and makes no other revision count.
+/// The door of start B's rooting (the trial points project-2 and gate-g6-16), narrowed and not
+/// wired (`OPEN[rooting-proof]`): the key handed as the vault's root seals the root project for the
+/// Owner the rooting names, who holds no key yet, once, at the rooting; the same key does not seal
+/// for anyone else, seals no second time, and makes no other revision count.
 #[test]
 fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_key() {
     let mut v = Vault::new();
     let ann = person("ann");
     let ann_key = v.keys.public(&v.handles[&ann]).expect("ann's key");
     v.people.unbind_key(&ann_key);
-    let host = v.keys.generate();
-    let rooting = core_people::Rooting::Hosted { host: v.keys.public(&host).expect("our host's key") };
+    // Our host's key: a fixture key, unbound from its person, so it speaks for nobody.
+    let host = v.handles[&person("nia")].clone();
+    let host_key = v.keys.public(&host).expect("our host's key");
+    v.people.unbind_key(&host_key);
+    let rooting = core_people::Rooting::Hosted { host: host_key };
     let mut m = Machine::new("one");
     let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
     m.apply(batch);
@@ -600,14 +689,21 @@ fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_
     let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the root handed in, the key speaks for nobody");
     assert_eq!(refused.word, words::KEY_NOT_SIGNERS);
     let for_bob = SignedRevision::sign(body, person("bob"), &v.keys, &host).expect("signed");
-    let handed = v.handed().rooted_by(&rooting);
+    let handed = v.handed().rooted_by(&rooting, ann);
     assert_eq!(seal(&m.view(), &for_bob, &handed).expect_err("bob is no Owner").word, words::KEY_NOT_SIGNERS);
+    let mut for_another_owner = v.handed().rooted_by(&rooting, ann);
+    for_another_owner.owners.persons.insert(person("bob"));
+    assert_eq!(seal(&m.view(), &for_bob, &for_another_owner).expect_err("bob is an Owner the rooting does not name").word, words::KEY_NOT_SIGNERS);
 
     m.apply(seal(&m.view(), &by_root, &handed).expect("the root seals for the Owner"));
     let f = read_in_force(&m.view(), root).expect("the root project stands");
     assert!(f.seats.board.contains(&ann) && f.seats.parents.is_empty());
     m.apply(refresh(&m.view(), root, &handed).expect("folded again"));
     assert!(read_in_force(&m.view(), root).is_some(), "a later fold handed the same root keeps it");
+    let again = draft_seal(&m.view(), root, Moment(3), &handed).expect("a second seal's draft");
+    assert!(matches!(&again.kind, RevisionKind::Seal { seen } if seen.contains(&by_root.id())));
+    let second = SignedRevision::sign(again, ann, &v.keys, &host).expect("signed");
+    assert_eq!(seal(&m.view(), &second, &handed).expect_err("the root seals once, at the rooting").word, words::KEY_NOT_SIGNERS);
 
     let mut next = draft_change(&m.view(), root, Moment(3)).expect("a change's draft");
     next.seats.members.push(person("bob"));
@@ -635,6 +731,45 @@ fn pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history
     assert!(!f.seats.members.contains(&person("eve")), "what the put-out signer changed falls with them");
     assert!(f.quarantined.iter().any(|(id, _)| *id == add_eve.id()), "the revision is listed with its word");
     assert!(history(&a.view(), x).iter().any(|r| r.id() == add_eve.id()), "the row stays as history");
+}
+
+/// Property PJ4 (H2), the card's side (old fixes 4229 and 4977): a proposal cannot become live once
+/// a person it names is out. The confirm is refused with the word that names it, and the card stays
+/// as it was, open, as history.
+#[test]
+fn pj4_a_card_that_names_a_person_put_out_cannot_become_a_project() {
+    let mut v = Vault::new();
+    let mut a = Machine::new("a");
+    let root = rooted(&v, &mut [&mut a]);
+    let (card_id, batch) = propose(&a.view(), plan("x", &[root], None, &["ann"], &["mia"]), person("ann"), person("ann"), false, &v.people, Moment(3))
+        .expect("ann proposes");
+    a.apply(batch);
+    v.people.put_out(&person("mia"));
+    let birth = v.sign(birth_of(&card(&a.view(), card_id).expect("the card")), "ann");
+    let refused = confirm(&a.view(), card_id, &birth, &v.start_values(), &v.handed()).expect_err("mia is out");
+    assert_eq!(refused.word, words::NOT_IN_VAULT);
+    assert_eq!(read_seats(&a.view(), &project_of_card(card_id)), None, "no project");
+    assert!(card(&a.view(), card_id).is_some(), "the card stays as history");
+}
+
+/// Property PJ9 (H8, old fix 11122): parents are settled before their descendants, and a child's
+/// fold reads their settled state in force; it folds no parent again. Who sits on the child's board
+/// through a parent follows the parent's revision in force: its new lead ranks Board on the child,
+/// its old lead no longer does.
+#[test]
+fn pj9_a_childs_fold_reads_its_parents_settled_state_in_force() {
+    let v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let a = start(&v, &mut [&mut m], plan("a", &[root], Some("lou"), &["bob"], &[]));
+    let c = start(&v, &mut [&mut m], plan("c", &[a], None, &["cat"], &["mia"]));
+    let new_lead = change(&v, &m, a, "bob", |r| r.seats.lead = Some(person("dan")));
+    m.apply(revise(&m.view(), &new_lead, &v.handed()).expect("a's board names a new lead"));
+    let by_old_lead = change(&v, &m, c, "lou", |r| r.seats.members.push(person("eve")));
+    assert_eq!(revise(&m.view(), &by_old_lead, &v.handed()).unwrap_err().word, words::HOLDS_NO_SEAT);
+    let by_new_lead = change(&v, &m, c, "dan", |r| r.seats.members.push(person("eve")));
+    m.apply(revise(&m.view(), &by_new_lead, &v.handed()).expect("a's lead in force ranks Board on c"));
+    assert!(read_seats(&m.view(), &c).expect("c").members.contains(&person("eve")));
 }
 
 /// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision

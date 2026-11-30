@@ -60,11 +60,12 @@ impl<'a> Handed<'a> {
         Handed::new(people, core_grant::owners(grant, people), rooted)
     }
 
-    /// The values with the vault's root key handed in: the one value the Gate hands at the
-    /// rooting and at every fold after it (the same `Rooting` People, Grant and Machine are
-    /// handed). Whether the vault is rooted stays as handed.
-    pub fn rooted_by(mut self, rooting: &Rooting) -> Handed<'a> {
+    /// The values with the vault's root key and the Owner its rooting names handed in. Whether
+    /// the vault is rooted stays as handed. Not called by the Gate: see `OPEN[rooting-proof]` at
+    /// [`root_seals_for_owner`].
+    pub fn rooted_by(mut self, rooting: &Rooting, first_owner: PersonId) -> Handed<'a> {
         self.owners.root_key = rooting.root_key();
+        self.owners.first_owner = Some(first_owner);
         self
     }
 }
@@ -79,6 +80,8 @@ pub struct Owners {
     pub persons: BTreeSet<PersonId>,
     /// The key that signed the vault's first act; `None` before the rooting.
     pub root_key: Option<PublicKey>,
+    /// The Owner the vault's first act names; `None` before the rooting.
+    pub first_owner: Option<PersonId>,
 }
 
 impl Owners {
@@ -89,7 +92,7 @@ impl Owners {
 
 impl FromIterator<PersonId> for Owners {
     fn from_iter<I: IntoIterator<Item = PersonId>>(persons: I) -> Owners {
-        Owners { persons: persons.into_iter().collect(), root_key: None }
+        Owners { persons: persons.into_iter().collect(), root_key: None, first_owner: None }
     }
 }
 
@@ -119,11 +122,16 @@ pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId,
     }
 }
 
-/// Whether a revision signed by `key` is the vault's root sealing for an Owner: a seal, signed by
-/// the key that signed the vault's first act, naming an Owner as its signer. It closes the trial point project-2
-/// in start B, where our host's key speaks for no person and the first Owner holds no key.
+/// Whether a revision signed by `key` is the vault's root sealing at the rooting: a seal that
+/// supersedes no earlier seal (the seal made at the rooting), signed by the key handed as the
+/// vault's root, naming as its signer the Owner the rooting names, who is still an Owner. It is
+/// meant for start B, where our host's key speaks for no person and the first Owner holds no key.
+// OPEN[rooting-proof]: NOT WIRED, and must not be wired as it stands; the Gate hands no root key, so this is false today. Two faults found by the second reader of the first run: (1) a root key handed in speaks for the first Owner for as long as it is handed, also after that Owner's own key has ended our host's stand-in, so our host could seal again; (2) the value the Gate would hand, the vault's rooting (`Folded::rooting()`), is the CURRENT custody key, so a hand-over of the home would make the next fold drop the first seal and accept the new key's. The design's answer (a proof of the first seal that outlives custody) waits for cards T23 and T26. Narrowed here as far as needs no design decision: only a seal naming no earlier seal, only for the Owner the rooting names.
 pub fn root_seals_for_owner(revision: &SignedRevision, key: &PublicKey, owners: &Owners) -> bool {
-    matches!(revision.body.kind, RevisionKind::Seal { .. }) && owners.root_key.as_ref() == Some(key) && owners.contains(&revision.signer)
+    matches!(&revision.body.kind, RevisionKind::Seal { seen } if seen.is_empty())
+        && owners.root_key.as_ref() == Some(key)
+        && owners.first_owner == Some(revision.signer)
+        && owners.contains(&revision.signer)
 }
 
 /// The signer's rank at `followed`: Board for its board, the Owners and everyone seated through
@@ -158,19 +166,63 @@ pub fn moves_between(followed: &Revision, next: &Revision) -> Vec<ProjectMove> {
     moves
 }
 
-/// Who may make which moves: the board all of them; the lead only the removal of a member, "as a
-/// narrowing" (ARCH-0067 `#roster-built`; PJ-2).
+/// Who may make a move: a lead or the board (by rank at the revision followed), the board only,
+/// or an Owner only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Lead,
+    Board,
+    Owner,
+}
+
+/// One row of [`WHO_MAY_REVISE`]: a move, who may make it, and the refusal anyone else gets.
+#[derive(Clone, Debug)]
+pub struct MayRevise {
+    pub by: ProjectMove,
+    pub who: Who,
+    pub refused: Name,
+    pub why: &'static str,
+}
+
+/// Who may revise what: the seat rules of a project, ONE declaration that the fold, the moves and
+/// the Gate read. "Only the board adds a member"; the lead may remove one, "as a narrowing";
+/// everything else is the board's; only the board resolves a fork; only an Owner seals (ARCH-0067
+/// `#roster-built`; PJ-2). A move no row names is the board's. The rows are read in this order, so
+/// a lead's revision that adds a member is refused with the first row's word.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/validity.rs, validity/settle.rs and roster.rs @ fc850abbb26: the seat rules (board adds, lead removes, board changes), as data.
+pub const WHO_MAY_REVISE: &[MayRevise] = &[
+    MayRevise { by: ProjectMove::AddMember, who: Who::Board, refused: words::ONLY_BOARD_ADDS, why: "only the board adds a member" },
+    MayRevise { by: ProjectMove::RemoveMember, who: Who::Lead, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::ChangeLead, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::Revise, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
+    MayRevise { by: ProjectMove::Resolve, who: Who::Board, refused: words::RESOLUTION_BOARD_ONLY, why: "only the board resolves a fork" },
+    MayRevise { by: ProjectMove::Seal, who: Who::Owner, refused: words::SEAL_OWNER_ONLY, why: "only an Owner seals a project's history" },
+];
+
+/// The row of [`WHO_MAY_REVISE`] for `by`; a move no row names is the board's.
+pub fn who_may_revise(by: ProjectMove) -> MayRevise {
+    let board = MayRevise { by, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "every change no row names is the board's" };
+    WHO_MAY_REVISE.iter().find(|r| r.by == by).cloned().unwrap_or(board)
+}
+
+/// Whether someone of `rank` at the revision followed (`None`: no seat), who is or is not an
+/// Owner, may make `by`; refused with the declared word.
+pub fn may(by: ProjectMove, rank: Option<Rank>, owner: bool) -> Result<(), Refusal> {
+    let rule = who_may_revise(by);
+    let admitted = match rule.who {
+        Who::Lead => rank.is_some(),
+        Who::Board => rank == Some(Rank::Board),
+        Who::Owner => owner,
+    };
+    if admitted { Ok(()) } else { Err(Refusal::new(rule.refused, rule.why)) }
+}
+
+/// Whether someone of `rank` may make every one of `moves`, read from [`WHO_MAY_REVISE`] in its
+/// order.
 pub fn may_make(rank: Rank, moves: &[ProjectMove]) -> Result<(), Refusal> {
-    if rank == Rank::Board {
-        return Ok(());
-    }
-    if moves.contains(&ProjectMove::AddMember) {
-        return Err(Refusal::new(words::ONLY_BOARD_ADDS, "only the board adds a member"));
-    }
-    if moves.iter().any(|m| *m != ProjectMove::RemoveMember) {
-        return Err(Refusal::new(words::LEAD_MAY_ONLY_REMOVE, "the lead may remove a member; every other change is the board's"));
-    }
-    Ok(())
+    let declared = WHO_MAY_REVISE.iter().map(|r| r.by).filter(|m| moves.contains(m));
+    let undeclared = moves.iter().copied().filter(|m| WHO_MAY_REVISE.iter().all(|r| r.by != *m));
+    declared.chain(undeclared).try_for_each(|m| may(m, Some(rank), false))
 }
 
 /// Whether `next` counts as a child of `followed`, and at which rank.
@@ -189,8 +241,7 @@ pub fn counts_after(followed: &Revision, next: &SignedRevision, signer: PersonId
         .ok_or_else(|| Refusal::new(words::HOLDS_NO_SEAT, "the signer held no seat at the revision it follows"))?;
     match &b.kind {
         RevisionKind::Change => may_make(rank, &moves_between(followed, b))?,
-        RevisionKind::Resolution { .. } if rank == Rank::Board => {}
-        RevisionKind::Resolution { .. } => return Err(Refusal::new(words::RESOLUTION_BOARD_ONLY, "only the board resolves a fork")),
+        RevisionKind::Resolution { .. } => may(ProjectMove::Resolve, Some(rank), false)?,
         RevisionKind::Birth | RevisionKind::Seal { .. } => {
             return Err(Refusal::new(words::MALFORMED, "a birth and a seal start a fold; they follow no branch"));
         }
@@ -366,6 +417,7 @@ fn fold_from(
 
 /// The state in force of `project` from the revisions held (any order, repeats allowed). `None`
 /// when no birth and no seal counts: then the project serves no authority.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/fold.rs, fold/ancestry.rs and crates/oneiron/src/authority/fold_project.rs @ fc850abbb26: the pure fold (any order, repeats), rank then meet. PJ4 (FIX 4229, 4977): test `pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history`. PJ6 (FIX 9436, 11121, a link not held is reported): `held_aside`, test `pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives`. PJ9 (FIX 11122, parents settled first, no fold nested per ancestor): this fold is not recursive and reads the parents' settled rows through `Handed::through_parent`, test `pj9_a_childs_fold_reads_its_parents_settled_state_in_force`.
 pub fn in_force(project: ProjectId, history: &[SignedRevision], handed: &Handed) -> Option<InForce> {
     let mut quarantined: BTreeMap<RevisionId, Name> = BTreeMap::new();
     let mut nodes: Nodes = BTreeMap::new();
@@ -393,10 +445,13 @@ pub fn in_force(project: ProjectId, history: &[SignedRevision], handed: &Handed)
     let mut seals = BTreeSet::new();
     for (id, (sr, signer)) in &nodes {
         if matches!(sr.body.kind, RevisionKind::Seal { .. }) {
-            if handed.owners.contains(signer) {
-                seals.insert(*id);
-            } else {
-                quarantined.insert(*id, words::SEAL_OWNER_ONLY);
+            match may(ProjectMove::Seal, None, handed.owners.contains(signer)) {
+                Ok(()) => {
+                    seals.insert(*id);
+                }
+                Err(r) => {
+                    quarantined.insert(*id, r.word);
+                }
             }
         }
     }
