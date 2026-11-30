@@ -5,8 +5,7 @@
 //!
 //! The hold is bound to the try once, at its claim, in the try's record (R7: "the hold it
 //! carries on a line"); the start, and every later look, finds that one hold and refuses another.
-//! Whether a firing of a job is paid is the Gate's value `DueStart::paid`: `JobDecl` has no field
-//! that says so (`NOTES.md`, second pass, run-18).
+//! Whether a firing of a job is paid is said by the job's declaration (`JobDecl.paid`, card T17).
 
 use crate::rows::{TryRow, WorkRow};
 use crate::{TryId, WorkId, words};

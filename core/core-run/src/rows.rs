@@ -3,13 +3,17 @@
 //! Keys. Every table but the journal, the wait index and the two per-try lists is keyed by the
 //! stored id (33 bytes) of its work, try or agent. `run.journal`: the try's stored id, then the
 //! entry's number as 4 bytes big-endian, so a try's journal is one prefix in order.
+//!
+//! Every row of the Run is written in the stored form (`core_rows::form`: one version byte, then
+//! the fields by name), by [`in_form`], and read back by [`read_row`]: a field added later leaves
+//! the older bytes readable.
 
 use crate::signed::SignedEnd;
 use crate::unknown::AfterUnknown;
 use crate::wait::WaitFor;
 use crate::{
-    ExecutorState, KIND_READY, KIND_TRY, KIND_WORK, SpawnParent, TABLE_JOURNAL, TABLE_READY, TABLE_TRY, TABLE_WORK,
-    TryId, TryState, WorkId, words,
+    ExecutorState, KIND_OPEN_TRY, KIND_READY, KIND_TRY, KIND_WORK, SpawnParent, TABLE_JOURNAL, TABLE_OPEN_TRY, TABLE_READY,
+    TABLE_TRY, TABLE_WORK, TryId, TryState, WorkId, words,
 };
 use core_base::fingerprint::Id;
 use core_line::HoldId;
@@ -17,6 +21,8 @@ use core_machine::MachineId;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_rows::time::Measured;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -86,7 +92,8 @@ pub struct StartedUnder {
 pub struct NewWork {
     pub work: WorkId,
     pub kind: WorkKind,
-    /// The place of the work's rows: where the act that starts it is judged.
+    /// The place the Store keeps the work's rows at. Where a firing is judged is the due row's
+    /// location, which the Gate reads; Run judges nothing by this place.
     pub place: Place,
     /// Money may leave for it: every claim and start needs a hold that is held (step 2, seam 1).
     pub paid: bool,
@@ -311,6 +318,13 @@ pub struct TryRow {
     pub(crate) again: Option<AfterUnknown>,
     /// The id of the signed act or receipt that carries its end (RN-6).
     pub(crate) end_act: Option<Id>,
+    /// How long the try took and how long it waited for its start, as the Gate measured them and
+    /// handed them in at the close ([`close_timed`](crate::close_timed)). `None`: nothing was
+    /// handed in. Never worked out from two moments of this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) took: Option<Measured>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) waited: Option<Measured>,
 }
 
 impl TryRow {
@@ -358,6 +372,12 @@ impl TryRow {
     }
     pub fn end_act(&self) -> Option<Id> {
         self.end_act
+    }
+    pub fn took(&self) -> Option<Measured> {
+        self.took
+    }
+    pub fn waited(&self) -> Option<Measured> {
+        self.waited
     }
     /// The fields a holder's move names (RN-3).
     pub fn reference(&self) -> TryRef {
@@ -410,6 +430,9 @@ pub fn try_key(try_id: TryId) -> RowKey {
 pub(crate) fn ready_key(try_id: TryId) -> RowKey {
     RowKey::by_id(TABLE_READY, try_id.0)
 }
+pub(crate) fn open_key(try_id: TryId) -> RowKey {
+    RowKey::by_id(TABLE_OPEN_TRY, try_id.0)
+}
 pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
     let mut key = try_id.0.to_stored().to_vec();
     key.extend_from_slice(&entry.to_be_bytes());
@@ -420,11 +443,30 @@ pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
 // Reading and drafting
 // ---------------------------------------------------------------------------------------------
 
+/// A row of the Run as a draft in the stored form. Run's rows are ids, numbers, names and lists of
+/// them, with no map, so each has canonical bytes.
+// CHOICE[T16]: every row of the Run is one version byte and the fields by name; no row of the Run is positional.
+pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    Draft::in_form(key, kind, place, value).expect("a row of the Run has canonical bytes")
+}
+
+/// The stored bytes of a work's row, for the Gate's `receive`: it writes the row that
+/// [`settle`](crate::settle) gives in the place of Replica's merge, and compares it with the two
+/// copies byte for byte. One value has one run of bytes, so equal rows are equal bytes.
+pub fn work_body(row: &WorkRow) -> Vec<u8> {
+    core_rows::form::encode(row).expect("a row of the Run has canonical bytes")
+}
+
+/// The one reader of a stored row of the Run. `None`: the body does not read as `T`.
+pub(crate) fn read_row<T: Serialize + DeserializeOwned>(row: &Row) -> Option<T> {
+    row.read_in_form().ok()
+}
+
 pub fn read_work(view: &dyn View, work: WorkId) -> Option<WorkRow> {
-    view.get(&work_key(work))?.read()
+    read_row(&view.get(&work_key(work))?)
 }
 pub fn read_try(view: &dyn View, try_id: TryId) -> Option<TryRow> {
-    view.get(&try_key(try_id))?.read()
+    read_row(&view.get(&try_key(try_id))?)
 }
 
 /// A row as read, with the value it holds: its version goes into the batch's expectation.
@@ -452,25 +494,30 @@ fn unreadable(what: &str) -> Refusal {
 pub(crate) fn load_work(view: &dyn View, work: WorkId) -> Result<Stored<WorkRow>, Refusal> {
     let key = work_key(work);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {work}")))?;
-    let value = row.read().ok_or_else(|| unreadable("work row"))?;
+    let value = read_row(&row).ok_or_else(|| unreadable("work row"))?;
     Ok(Stored { key, row, value })
 }
 
 pub(crate) fn load_try(view: &dyn View, try_id: TryId) -> Result<Stored<TryRow>, Refusal> {
     let key = try_key(try_id);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, format!("no try {try_id} on this machine")))?;
-    let value = row.read().ok_or_else(|| unreadable("try"))?;
+    let value = read_row(&row).ok_or_else(|| unreadable("try"))?;
     Ok(Stored { key, row, value })
 }
 
 pub(crate) fn work_draft(place: Place, row: &WorkRow) -> Draft {
-    Draft::of(work_key(row.work), KIND_WORK, place, row)
+    in_form(work_key(row.work), KIND_WORK, place, row)
 }
 pub(crate) fn try_draft(place: Place, row: &TryRow) -> Draft {
-    Draft::of(try_key(row.id), KIND_TRY, place, row)
+    in_form(try_key(row.id), KIND_TRY, place, row)
 }
 pub(crate) fn ready_draft(place: Place, try_id: TryId) -> Draft {
-    Draft::of(ready_key(try_id), KIND_READY, place, &try_id)
+    in_form(ready_key(try_id), KIND_READY, place, &try_id)
+}
+/// The entry of a try in the index of the tries that are not closed: written with the try, removed
+/// in the commit that closes it.
+pub(crate) fn open_draft(place: Place, try_id: TryId) -> Draft {
+    in_form(open_key(try_id), KIND_OPEN_TRY, place, &try_id)
 }
 
 /// A try, its work, and the root whose executor it runs under when it is a child: everything a

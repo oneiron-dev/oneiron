@@ -13,11 +13,11 @@
 //!    without a person.
 
 use crate::record::journal_says_started;
-use crate::rows::{ClosedAs, Loaded, TryRow, WorkKind, try_draft, work_draft};
-use crate::tries::{after_close, close_try, lapse, new_try, put_new_try};
+use crate::rows::{ClosedAs, Loaded, WorkKind, try_draft, work_draft};
+use crate::tries::{after_close, close_try, lapse, new_try, of_an_earlier_boot, put_new_try};
 use crate::unknown::executor_for_next;
 use crate::executor::fence_stands;
-use crate::{Here, TABLE_TRY, TRY_LIFE, TryId, TryMove, TryState, words};
+use crate::{Here, TRY_LIFE, TryId, TryMove, TryState, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_rows::store::{Batch, View};
@@ -27,7 +27,7 @@ use core_rows::store::{Batch, View};
 /// whose journal holds no "started". It is closed as lapsed, and its work goes back to ready: the
 /// next try is made at once, of any kind, unless the work is scheduled (the Schedule fires it), was
 /// cancelled or has an outcome. A person's claim has no lease and never lapses. Gives the next try.
-// TRIAL[run-20]: the table reclaims only a kind that may be taken again and marks any other unconfirmed; a claim with no "started" entry did nothing, so every kind goes back to ready, as the row "give back" does.
+// CHOICE[T7]: the table reclaims only a kind that may be taken again and marks any other unconfirmed; a claim with no "started" entry did nothing, so every kind goes back to ready, as the row "give back" does. The design tells a lease that never started from an unconfirmed start (chapter 8, "A run survives a cut").
 pub fn reclaim_unstarted(view: &dyn View, here: &Here, try_id: TryId, boot: Id) -> Result<(Option<TryId>, Batch), Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     let executor = fence_stands(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here.machine)?;
@@ -68,7 +68,7 @@ pub fn reclaim_unstarted(view: &dyn View, here: &Here, try_id: TryId, boot: Id) 
 /// the kind becomes the declaration in force. Scheduled work makes no next try here: the
 /// Schedule's back-off fires it, and `claim_due` makes it. Never after a cancel (RN-14). Gives the
 /// next try.
-// TRIAL[run-21]: RN-4 says an unconfirmed try blocks until a receipt or an Owner's write-off; for a kind declared "may be taken again" RN-9 says the try is lapsed, not unconfirmed, so the declaration in force ends it without either.
+// CHOICE[T7]: RN-4 says an unconfirmed try blocks until a receipt or an Owner's write-off; for a kind declared "may be taken again" RN-9 says the try is lapsed, not unconfirmed, so the declaration in force ends it without either.
 pub fn take_again_unconfirmed(
     view: &dyn View,
     here: &Here,
@@ -114,12 +114,7 @@ pub fn take_again_unconfirmed(
 /// goes back to ready through [`reclaim_unstarted`] instead of lapsing with no next try (run-2).
 /// A try that started and has no end is handled as `after_restart` handles it (RN-9).
 pub fn recover_after_restart(view: &dyn View, here: &Here, boot: Id) -> Vec<(TryId, Result<(Option<TryId>, Batch), Refusal>)> {
-    view.scan(&TABLE_TRY, &[])
-        .into_iter()
-        .filter_map(|(_, row)| row.read::<TryRow>())
-        .filter(|tr| tr.machine == here.machine)
-        .filter(|tr| matches!(tr.state, TryState::Claimed | TryState::Running | TryState::Stopping))
-        .filter(|tr| tr.holder.is_some_and(|h| !h.person && h.boot != boot))
+    of_an_earlier_boot(view, here, boot)
         .map(|tr| {
             let answer = if tr.state == TryState::Claimed && !tr.started && !journal_says_started(view, tr.id) {
                 reclaim_unstarted(view, here, tr.id, boot)

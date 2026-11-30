@@ -11,12 +11,12 @@ use crate::executor::fence_stands;
 use crate::record::{end_owned, journal_says_started, spawn_key};
 use crate::rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, TryRef, TryRow, WorkOutcome, WorkRow,
-    governing, journal_key, load_root, load_try, load_work, read_work, ready_draft, ready_key, state_of, try_draft,
-    try_id_of, try_key, work_draft, work_key,
+    governing, in_form, journal_key, load_root, load_try, load_work, open_draft, open_key, read_row, read_try, read_work,
+    ready_draft, ready_key, state_of, try_draft, try_id_of, try_key, work_draft, work_key,
 };
 use crate::wait::{WaitFor, drop_wait, load_wait, put_wait, use_wait};
 use crate::{
-    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, KIND_SPAWN, TABLE_READY, TABLE_TRY, TRY_LIFE, TryId,
+    EXECUTOR_LIFE, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, KIND_SPAWN, TABLE_OPEN_TRY, TABLE_READY, TRY_LIFE, TryId,
     TryMove, TryState, WORK_ASK_STOP, WorkId, words,
 };
 use core_base::fingerprint::Id;
@@ -24,7 +24,7 @@ use crate::paid::may_claim_paid;
 use core_line::{HoldId, HoldSummary};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, Expected, View};
+use core_rows::store::{Batch, Expected, View};
 
 pub(crate) fn later(now: Moment, ms: u64) -> Moment {
     Moment(now.0.saturating_add(ms))
@@ -64,6 +64,8 @@ pub(crate) fn new_try(work: &mut WorkRow, executor: Executor, here: &Here, goes_
         },
         again: None,
         end_act: None,
+        took: None,
+        waited: None,
     };
     work.tries = number;
     work.open_try = Some(id);
@@ -71,13 +73,18 @@ pub(crate) fn new_try(work: &mut WorkRow, executor: Executor, here: &Here, goes_
     tr
 }
 
-/// The batch steps of a new ready try: the try, which must not exist, and its ready entry.
+/// The batch steps of a new ready try: the try, which must not exist, its ready entry, and its
+/// entry in the index of open tries.
 pub(crate) fn put_new_try(batch: Batch, place: Place, tr: &TryRow) -> Batch {
-    batch.expect(try_key(tr.id), Expected::Absent).put(try_draft(place, tr)).put(ready_draft(place, tr.id))
+    batch
+        .expect(try_key(tr.id), Expected::Absent)
+        .put(try_draft(place, tr))
+        .put(ready_draft(place, tr.id))
+        .put(open_draft(place, tr.id))
 }
 
 /// Closes a try in memory, and gives the batch steps that end with it in the same commit: its
-/// ready entry, its wait, its list of owned rows (RN-17).
+/// ready entry, its entry in the index of open tries, its wait, its list of owned rows (RN-17).
 pub(crate) fn close_try(view: &dyn View, tr: &mut TryRow, closed_as: ClosedAs, batch: Batch) -> Result<Batch, Refusal> {
     let batch = release(view, tr, batch)?;
     tr.state = TryState::Closed;
@@ -89,6 +96,7 @@ pub(crate) fn release(view: &dyn View, tr: &mut TryRow, mut batch: Batch) -> Res
     if tr.state == TryState::Ready {
         batch = batch.delete(ready_key(tr.id));
     }
+    batch = batch.delete(open_key(tr.id));
     if let Some(wait) = load_wait(view, tr.id)? {
         batch = drop_wait(batch, &wait);
     }
@@ -158,7 +166,18 @@ fn check_hold(work: &WorkRow, tr: &TryRow, hold: Option<&HoldSummary>) -> Result
 
 /// The tries of this machine that wait for a worker, in key order.
 pub fn ready(view: &dyn View) -> Vec<TryId> {
-    view.scan(&TABLE_READY, &[]).into_iter().filter_map(|(_, row)| row.read()).collect()
+    view.scan(&TABLE_READY, &[]).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
+}
+
+/// The tries in this machine's Store that are not closed, in key order: one scan of the index of
+/// open tries (`run.open_try`), then each of them by its key. A closed try is not read, however
+/// many the vault holds.
+pub fn open_tries(view: &dyn View) -> Vec<TryRow> {
+    view.scan(&TABLE_OPEN_TRY, &[])
+        .into_iter()
+        .filter_map(|(_, row)| read_row::<TryId>(&row))
+        .filter_map(|try_id| read_try(view, try_id))
+        .collect()
 }
 
 /// The work's row and its first try, in memory, with the expectations and the spawn row. A root's
@@ -185,7 +204,7 @@ pub(crate) fn first_try(view: &dyn View, here: &Here, new: NewWork, lease_ms: u6
                 return Err(Refusal::new(words::NOT_THE_EXECUTOR, "a child is made on its root's executor"));
             }
             lease_live(executor, here)?;
-            batch = stored.expect_unchanged(batch);
+            batch = stored.expect_unchanged(batch).put(crate::tree::child_draft(new.place, root, new.work));
             (None, executor)
         }
     };
@@ -208,7 +227,7 @@ pub(crate) fn first_try(view: &dyn View, here: &Here, new: NewWork, lease_ms: u6
     };
     let tr = new_try(&mut work, governs, here, None);
     if let Some(parent) = new.parent {
-        batch = batch.put(Draft::of(spawn_key(parent.agent), KIND_SPAWN, new.place, &parent));
+        batch = batch.put(in_form(spawn_key(parent.agent), KIND_SPAWN, new.place, &parent));
     }
     Ok((work, tr, batch))
 }
@@ -229,8 +248,10 @@ pub fn enqueue(view: &dyn View, here: &Here, new: NewWork, lease_ms: u64) -> Res
 }
 
 /// The claim, judged in memory: on the executor's machine, under the fence that stands, not for
-/// work that came with an image on a copy that has not joined (RP-12), and for paid work only with
-/// a hold that is held.
+/// work that came with an image on a copy that has not joined (RP-12), for paid work only with a
+/// hold that is held, and only while the Grant the work started under stands (`grant_stands`, the
+/// Gate's look-up; RN-10: "a yes that is live at the claim"). The one place of that rule: every
+/// claim passes here.
 pub(crate) fn claim_in_memory(
     work: &mut WorkRow,
     root: Option<&WorkRow>,
@@ -238,6 +259,7 @@ pub(crate) fn claim_in_memory(
     here: &Here,
     holder: Holder,
     lease_ms: u64,
+    grant_stands: bool,
     hold: Option<&HoldSummary>,
 ) -> Result<Executor, Refusal> {
     // OPEN[B2-01]: a cutoff per attempt would be one more field of the claim, armed before the start; no RN invariant needs it.
@@ -255,6 +277,9 @@ pub(crate) fn claim_in_memory(
     lease_live(executor, here)?;
     let hold = check_hold(work, tr, hold)?;
     TRY_LIFE.go(tr.state, TryMove::Claim, TryState::Claimed)?;
+    if !grant_stands {
+        return Err(Refusal::new(words::GRANT_GONE, "the Grant the work started under does not stand at its claim (RN-10)"));
+    }
     tr.state = TryState::Claimed;
     tr.holder = Some(holder);
     // A try that a human does has a claim with no lease (step 3 1.14).
@@ -265,7 +290,33 @@ pub(crate) fn claim_in_memory(
 }
 
 /// Claim: the holder and the lease end; the ready entry removed; one transaction. Of two claims
-/// built from one view exactly one lands: both expect the try as it was read (RN-2).
+/// built from one view exactly one lands: both expect the try as it was read (RN-2). The Gate
+/// looks up the Grant the work started under and hands in whether it stands; a claim under a
+/// Grant that does not stand is refused (`run.grant_gone`) and the try stays ready.
+pub fn claim_under_grant(
+    view: &dyn View,
+    here: &Here,
+    try_id: TryId,
+    holder: Holder,
+    lease_ms: u64,
+    grant_stands: bool,
+    hold: Option<&HoldSummary>,
+) -> Result<Batch, Refusal> {
+    let loaded = Loaded::read(view, try_id)?;
+    let mut work = loaded.work.value.clone();
+    let mut tr = loaded.tr.value.clone();
+    let root = loaded.root.as_ref().map(|r| &r.value);
+    claim_in_memory(&mut work, root, &mut tr, here, holder, lease_ms, grant_stands, hold)?;
+    Ok(loaded
+        .expect_unchanged(Batch::new())
+        .expect(ready_key(try_id), Expected::Present)
+        .put(try_draft(loaded.tr.place(), &tr))
+        .delete(ready_key(try_id))
+        .put(work_draft(loaded.work.place(), &work)))
+}
+
+/// The claim with no value for the Grant: it stands.
+// TRIAL[join-run-26]: the signature the Gate's five calls use today, which judge the Grant before they call. They become `claim_under_grant` with the Gate's look-up; then this one goes.
 pub fn claim(
     view: &dyn View,
     here: &Here,
@@ -274,16 +325,7 @@ pub fn claim(
     lease_ms: u64,
     hold: Option<&HoldSummary>,
 ) -> Result<Batch, Refusal> {
-    let loaded = Loaded::read(view, try_id)?;
-    let mut work = loaded.work.value.clone();
-    let mut tr = loaded.tr.value.clone();
-    claim_in_memory(&mut work, loaded.root.as_ref().map(|r| &r.value), &mut tr, here, holder, lease_ms, hold)?;
-    Ok(loaded
-        .expect_unchanged(Batch::new())
-        .expect(ready_key(try_id), Expected::Present)
-        .put(try_draft(loaded.tr.place(), &tr))
-        .delete(ready_key(try_id))
-        .put(work_draft(loaded.work.place(), &work)))
+    claim_under_grant(view, here, try_id, holder, lease_ms, true, hold)
 }
 
 /// What a start gives.
@@ -325,7 +367,7 @@ pub fn start(
     Ok(Started::Running(
         batch
             .expect(key.clone(), Expected::Absent)
-            .put(Draft::of(key, KIND_JOURNAL, loaded.tr.place(), &entry))
+            .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &entry))
             .put(try_draft(loaded.tr.place(), &tr))
             .put(work_draft(loaded.work.place(), &work)),
     ))
@@ -389,7 +431,7 @@ pub fn renew(view: &dyn View, here: &Here, at: TryRef, holder: &Holder, lease_ms
     Ok(loaded
         .expect_unchanged(Batch::new())
         .expect(key.clone(), Expected::Absent)
-        .put(Draft::of(key, KIND_JOURNAL, loaded.tr.place(), &JournalEntry::Renewed { at: here.now, lease_end }))
+        .put(in_form(key, KIND_JOURNAL, loaded.tr.place(), &JournalEntry::Renewed { at: here.now, lease_end }))
         .put(try_draft(loaded.tr.place(), &tr))
         .put(work_draft(loaded.work.place(), &work)))
 }
@@ -412,7 +454,7 @@ pub fn park(view: &dyn View, here: &Here, at: TryRef, waits_for: WaitFor) -> Res
         Some(old) => old.expect_unchanged(batch),
         None => batch.expect(crate::wait::wait_key(tr.id), Expected::Absent),
     };
-    Ok(put_wait(batch, loaded.tr.place(), tr.id, &waits_for)
+    Ok(put_wait(batch, loaded.tr.place(), tr.id, &waits_for, view.seq())
         .put(try_draft(loaded.tr.place(), &tr))
         .put(work_draft(loaded.work.place(), &work)))
 }
@@ -620,7 +662,7 @@ pub(crate) fn lapse(view: &dyn View, loaded: &Loaded, here: &Here) -> Result<(Op
             batch
         }
         TryState::Claimed | TryState::Running if work.kind.may_be_taken_again || !started => {
-            // TRIAL[run-2]: a claimed try whose "started" is not in this machine's journal never began; it lapses, and only RN-5 makes its next try.
+            // CHOICE[T7]: a claimed try whose "started" is not in this machine's journal never began; it lapses, and only RN-5 makes its next try (chapter 8, "A run survives a cut": only a call that may have run is not run again by itself).
             TRY_LIFE.go(tr.state, TryMove::Reclaim, TryState::Closed)?;
             let mut batch = close_try(view, &mut tr, ClosedAs::Lapsed, batch)?;
             after_close(&mut work, &tr);
@@ -647,16 +689,22 @@ pub(crate) fn lapse(view: &dyn View, loaded: &Loaded, here: &Here) -> Result<(Op
 /// After a restart (`open`, with this boot's id): every try of this machine that a worker of an
 /// earlier boot held and that has no end is not started again (RN-9). The same boot's tries go
 /// on. Each is handled as a lease that is over, whatever its lease end says. A person's claim
-/// is kept. One answer per try: a batch, or why not.
+/// is kept. One answer per try: a batch, or why not. Only the open tries are read.
 pub fn after_restart(view: &dyn View, here: &Here, boot: Id) -> Vec<(TryId, Result<(Option<TryId>, Batch), Refusal>)> {
-    view.scan(&TABLE_TRY, &[])
-        .into_iter()
-        .filter_map(|(_, row)| row.read::<TryRow>())
-        .filter(|tr| tr.machine == here.machine)
-        .filter(|tr| matches!(tr.state, TryState::Claimed | TryState::Running | TryState::Stopping))
-        .filter(|tr| tr.holder.is_some_and(|h| !h.person && h.boot != boot))
+    of_an_earlier_boot(view, here, boot)
         .map(|tr| (tr.id, Loaded::read(view, tr.id).and_then(|loaded| lapse(view, &loaded, here))))
         .collect()
+}
+
+/// The open tries of this machine that a worker of an earlier boot than `boot` claimed, runs or is
+/// stopping: what a restart finds (`after_restart`, `recover_after_restart`).
+pub(crate) fn of_an_earlier_boot(view: &dyn View, here: &Here, boot: Id) -> impl Iterator<Item = TryRow> {
+    let machine = here.machine;
+    open_tries(view)
+        .into_iter()
+        .filter(move |tr| tr.machine == machine)
+        .filter(|tr| matches!(tr.state, TryState::Claimed | TryState::Running | TryState::Stopping))
+        .filter(move |tr| tr.holder.is_some_and(|h| !h.person && h.boot != boot))
 }
 
 /// A late receipt, or a check of the far side (GA-5), says how an unconfirmed try ended: it is

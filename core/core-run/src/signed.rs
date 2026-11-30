@@ -39,15 +39,16 @@ impl EndClaim {
     pub fn of(tr: &TryRow, how: EndHow) -> EndClaim {
         EndClaim { work: tr.work(), try_id: tr.id(), fence: tr.fence(), machine: tr.machine(), how }
     }
-    /// The bytes the machine signs with its own key.
+    /// The bytes the machine signs with its own key: the prefix, then the claim in the stored form
+    /// (one version byte, the fields by name), so one claim has one run of bytes.
     pub fn signed_bytes(&self) -> Vec<u8> {
         let mut out = SIGNED_PREFIX.to_vec();
-        out.extend(postcard::to_allocvec(self).expect("an EndClaim of ids, numbers and names always encodes"));
+        out.extend(core_rows::form::encode(self).expect("an EndClaim of ids, numbers and names has canonical bytes"));
         out
     }
     /// The claim back from its signed bytes.
     pub fn from_signed_bytes(bytes: &[u8]) -> Option<EndClaim> {
-        postcard::from_bytes(bytes.strip_prefix(SIGNED_PREFIX)?).ok()
+        core_rows::form::decode(bytes.strip_prefix(SIGNED_PREFIX)?).ok()
     }
 }
 

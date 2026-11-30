@@ -43,6 +43,12 @@ fn a_journal_entry_is_written_once_of_two_renewals_built_from_one_view_only_one_
     a.apply(Ok(first), 10);
     assert!(a.try_apply(second, 11).is_err(), "the entry's number is taken: the later renewal does not land");
     assert_eq!(renewals(&a.view(), t).len(), 1);
+    // The journal's own guard: the next entry's key is taken while the try and its work stand as read.
+    let third = renew(&a.view(), &a.here(12), a.tr(t).reference(), &holder, LEASE).unwrap();
+    let taken = crate::rows::JournalEntry::Renewed { at: Moment(12), lease_end: Moment(12) };
+    let entry_2 = crate::rows::in_form(crate::rows::journal_key(t, 2), KIND_JOURNAL, place(), &taken);
+    a.try_apply(Batch::new().put(entry_2), 12).unwrap();
+    assert!(a.try_apply(third, 12).is_err(), "only the entry's key refuses this renewal");
 }
 
 #[test]

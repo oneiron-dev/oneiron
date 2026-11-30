@@ -12,8 +12,8 @@
 use crate::executor::machine_in;
 use crate::record::journal_says_started;
 use crate::rows::{
-    Executor, Holder, NewWork, StartedUnder, TriedAgain, TryRow, TryStatus, WorkKind, WorkOutcome, WorkRow,
-    journal_key, load_work, read_try, read_work, state_of, try_draft, try_key, work_draft,
+    Executor, Holder, NewWork, StartedUnder, TriedAgain, TryRow, TryStatus, WorkKind, WorkOutcome, WorkRow, in_form,
+    journal_key, load_work, open_draft, read_try, read_work, state_of, try_draft, try_key, work_draft,
 };
 use crate::tries::{claim_in_memory, first_try, new_try, start_in_memory};
 use crate::{
@@ -28,7 +28,7 @@ use core_rows::replica::CopyState;
 use core_decls::schedule::{JobDecl, RunsOn};
 use core_schedule::{DueItem, DueKey, DueRow, Verdict};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, Expected, View};
+use core_rows::store::{Batch, Expected, View};
 use std::collections::BTreeSet;
 
 /// The piece of work of one occurrence of a due row: the Schedule's work key, so the same
@@ -70,7 +70,7 @@ pub fn may_claim_here(
         let schedule_copy = this_copy(copy);
         let row_came_with_image = view
             .get(&item.key.row_key())
-            .and_then(|r| r.read::<DueRow>())
+            .and_then(|r| DueRow::from_row(&r))
             .is_none_or(|row| row.came_with_image(&schedule_copy));
         let try_came_with_image = read_work(view, work_of_due(item))
             .and_then(|work| work.latest().map(|s| s.id))
@@ -136,7 +136,8 @@ pub fn claim_due(
     machines: &MachinePart,
     start: DueStart<'_>,
 ) -> Result<DueClaim, Refusal> {
-    let rows = claimed_due(view, here, item, job, machines, &start)?;
+    // The Gate judged the armer's Grant when it admitted the firing, and `call` looks it up again at the start (SC-7).
+    let rows = claimed_due(view, here, item, job, machines, &start, true)?;
     let batch = rows.steps.put(try_draft(rows.place, &rows.tr)).put(work_draft(rows.place, &rows.row));
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
 }
@@ -149,7 +150,7 @@ pub fn claim_due(
 /// Grant (SC-7, RN-10): a Grant that is gone refuses the claim with `run.grant_gone`, and the Gate
 /// answers the due row with `core_schedule::refuse` (the row "due, the armer no longer holds the
 /// power | refuse", CHOICE C35) instead of a try closed as revoked.
-// TRIAL[run-12]: Schedule's start marker, Run's claim and Run's "started" in one commit; step 3 1.12 says the marker is "a transaction of its own, before the work".
+// CHOICE[T19]: Schedule's start marker, Run's claim and Run's "started" in one commit; step 3 1.12 says the marker is "a transaction of its own, before the work".
 pub fn claim_due_and_start(
     view: &dyn View,
     here: &Here,
@@ -159,16 +160,13 @@ pub fn claim_due_and_start(
     start: DueStart<'_>,
     grant_live: bool,
 ) -> Result<DueClaim, Refusal> {
-    let mut rows = claimed_due(view, here, item, job, machines, &start)?;
-    if !grant_live {
-        return Err(Refusal::new(words::GRANT_GONE, "the armer's Grant is gone as the job fires (SC-7, RN-10)"));
-    }
+    let mut rows = claimed_due(view, here, item, job, machines, &start, grant_live)?;
     let entry = start_in_memory(&mut rows.row, &mut rows.tr, rows.executor, here, &start.holder, start.hold)?;
     let journal = journal_key(rows.tr.id, 0);
     let batch = rows
         .steps
         .expect(journal.clone(), Expected::Absent)
-        .put(Draft::of(journal, KIND_JOURNAL, rows.place, &entry))
+        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry))
         .put(try_draft(rows.place, &rows.tr))
         .put(work_draft(rows.place, &rows.row));
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
@@ -192,10 +190,12 @@ fn claimed_due(
     job: &JobDecl,
     machines: &MachinePart,
     start: &DueStart<'_>,
+    grant_stands: bool,
 ) -> Result<ClaimedDue, Refusal> {
     may_claim_here(view, item, job, here.machine, here.copy, machines)?;
     let schedule = core_schedule::start(view, &item.key, here.now, &this_copy(here.copy))?;
     let work = work_of_due(item);
+    // Where the Store keeps the run's rows. The firing is judged at `item.location`, by the Gate.
     let place = item.place;
     match read_work(view, work) {
         None => {
@@ -216,12 +216,13 @@ fn claimed_due(
                 parent: None,
             };
             let (mut row, mut tr, batch) = first_try(view, here, new, start.lease_ms)?;
-            let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, start.hold)?;
-            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent));
+            let executor =
+                claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
+            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)));
             Ok(ClaimedDue { work, row, tr, executor, place, steps })
         }
         Some(_) => {
-            let again = fired_again(view, here, work, start)?;
+            let again = fired_again(view, here, work, start, grant_stands)?;
             Ok(ClaimedDue { steps: schedule.and(again.steps), ..again })
         }
     }
@@ -230,7 +231,13 @@ fn claimed_due(
 /// The firing of an occurrence whose work exists: the Schedule backed off after a failure and
 /// fires it again. The executor here renews its lease, or takes the work again when it ran out
 /// between firings, then makes and claims the next try.
-fn fired_again(view: &dyn View, here: &Here, work: WorkId, start: &DueStart<'_>) -> Result<ClaimedDue, Refusal> {
+fn fired_again(
+    view: &dyn View,
+    here: &Here,
+    work: WorkId,
+    start: &DueStart<'_>,
+    grant_stands: bool,
+) -> Result<ClaimedDue, Refusal> {
     let stored = load_work(view, work)?;
     let mut row = stored.value.clone();
     if row.open_try.is_some() {
@@ -244,7 +251,7 @@ fn fired_again(view: &dyn View, here: &Here, work: WorkId, start: &DueStart<'_>)
     let latest = row.latest().cloned().ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, "the work has no try"))?;
     // A try that never started did nothing, so firing again is not taking the work again; the
     // Schedule's back-off (SC-9: "also a start that was cut short") brought it here.
-    // TRIAL[run-20]: RN-5 is read as asking for a person only after a try that started; a firing again after a claim with no "started" entry needs none.
+    // CHOICE[T7]: RN-5 is read as asking for a person only after a try that started; a firing again after a claim with no "started" entry needs none.
     if !row.kind().may_be_taken_again && !never_started(view, &latest) {
         return Err(Refusal::new(words::NEEDS_A_PERSON, "this job is not taken again without a person (RN-5)"));
     }
@@ -267,9 +274,10 @@ fn fired_again(view: &dyn View, here: &Here, work: WorkId, start: &DueStart<'_>)
     let mut tr = new_try(&mut row, executor, here, Some(latest.id));
     // The act is this firing's; the Grant stays the one the work started under (RN-10).
     tr.record.act = start.act;
-    let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, start.hold)?;
+    let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
     let place = stored.place();
-    let steps = stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent);
+    let steps =
+        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id));
     Ok(ClaimedDue { work, row, tr, executor, place, steps })
 }
 

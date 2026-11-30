@@ -34,6 +34,11 @@
 //! [`may_claim_paid`]); the signed end (`signed.rs`: [`check_signed_end`], [`end_signed`]); the two
 //! crash cases by the table (`recovery.rs`); dropping what a try was served ([`drop_served`]).
 //!
+//! Core wave: read coverage (`read_coverage.rs`); what the Gate hands in at a close
+//! (`closing.rs`: [`close_read`], [`close_timed`]); the index of open tries ([`open_tries`]); the
+//! run tree (`tree.rs`: [`run_tree`], [`children_of`]). Every row is written in the stored form
+//! (`rows.rs`: one writer, one reader).
+//!
 //! Not here (packs): what a job is (workloads, work orders), agents' turns, budget.
 
 use core_base::fingerprint::Id;
@@ -45,6 +50,7 @@ use core_rows::store::KindDecl;
 use core_rows::store::kinds::{OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
+mod closing;
 mod due;
 mod executor;
 mod occurrence;
@@ -56,6 +62,7 @@ mod recovery;
 mod rows;
 mod settings;
 mod signed;
+mod tree;
 mod tries;
 mod unknown;
 mod wait;
@@ -63,6 +70,7 @@ mod wait;
 #[cfg(test)]
 mod tests;
 
+pub use closing::close_timed;
 pub use due::{
     DueClaim, DueStart, ScheduleAnswer, answer_for_schedule, claim_due, claim_due_and_start, claimable_here,
     may_claim_here, schedule_answer_batch, work_of_due,
@@ -89,11 +97,13 @@ pub use record::{
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
-    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_key,
+    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_body, work_key,
 };
+pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
-    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, confirm, end, enqueue, give_back, grant_rechecked,
-    lease_over, next_try, park, ready, renew, result_lands, revoke, start, stop_confirmed, wake, wake_held_by, write_off,
+    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm, end, enqueue, give_back,
+    grant_rechecked, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed,
+    wake, wake_held_by, write_off,
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
 
@@ -154,6 +164,12 @@ pub const TABLE_OWNED: Name = Name::new("run.owned");
 /// The read coverage of each source by each try that was asked to read it. It travels. Key: the
 /// source, its version, the try.
 pub const TABLE_READ_COVERAGE: Name = Name::new("run.read_coverage");
+/// The index of the tries that are not closed, so that a restart, the recheck of Grants and the
+/// tick read the open tries and never the closed ones. Key: try id.
+pub const TABLE_OPEN_TRY: Name = Name::new("run.open_try");
+/// The index from a root to the work its tries started. It travels with the child's row. Key: the
+/// root's id, then the child's.
+pub const TABLE_CHILD: Name = Name::new("run.child");
 
 pub const KIND_WORK: Name = Name::new("run.work");
 pub const KIND_TRY: Name = Name::new("run.try");
@@ -165,6 +181,8 @@ pub const KIND_SERVED: Name = Name::new("run.served");
 pub const KIND_SPAWN: Name = Name::new("run.spawn");
 pub const KIND_OWNED: Name = Name::new("run.owned");
 pub const KIND_READ_COVERAGE: Name = Name::new("run.read_coverage");
+pub const KIND_OPEN_TRY: Name = Name::new("run.open_try");
+pub const KIND_CHILD: Name = Name::new("run.child");
 
 /// Work owed when a running try must be asked to stop (a cancel, a take-back). The marker's key
 /// is the try's stored id; `tick` sends the stop to the holder.
@@ -316,10 +334,15 @@ pub fn kinds() -> Vec<KindDecl> {
     // any machine sums it by source. Written once, so a restore over a live vault keeps the live row.
     let mut read_coverage = KindDecl::new(KIND_READ_COVERAGE, TABLE_READ_COVERAGE, Shape::Table);
     read_coverage.over_live = OverLive::Live;
+    // Which work a root's tries started is part of who is doing what: it travels with the child's row.
+    let mut child = KindDecl::new(KIND_CHILD, TABLE_CHILD, Shape::Table);
+    child.over_live = OverLive::Live;
     vec![
         work,
         spawn,
         read_coverage,
+        child,
+        one(KIND_OPEN_TRY, TABLE_OPEN_TRY, "derived from this machine's tries, in the commit that makes or closes each"),
         one(
             KIND_TRY,
             TABLE_TRY,
@@ -446,10 +469,11 @@ pub enum TryMove {
 }
 
 /// Step 3's table 1.14 "One try", row by row, in the table's order; then the rows the table
-/// lacks, marked.
+/// lacks, each marked `CHOICE[T7]` (card T7: the tables lack rows the code needs; nine rows added).
 ///
 /// For "next try" (and the next try a reclaim or a give-back makes) `from` is the state of try n
 /// and `to` the state of try n+1, which is a row of its own; try n is not written again.
+// OPEN[B18]: the tries gain "interrupted" and "steered" (chapter 8, "What the tables still owe, by your later words": designed, not built). A pause at the boundary of a unit with a grace window waits for those states; here a pause parks the try.
 pub static TRY_LIFE: Life<TryState, TryMove> = Life {
     of: "Run, step 3 1.14, one try",
     rows: &[
@@ -483,18 +507,18 @@ pub static TRY_LIFE: Life<TryState, TryMove> = Life {
         LifeRow { from: TryState::Running, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Parked, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Closed, by: TryMove::LandTheResult, to: TryState::Closed, keeps: &["RN-16"] },
-        // TRIAL[run-3]: step 3 closes the loser's open try in the first table's "settle" row; the second table has no row for it.
+        // CHOICE[T7]: step 3 closes the loser's open try in the first table's "settle" row; the second table has no row for it. Added: stand down, five rows.
         LifeRow { from: TryState::Ready, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Claimed, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Running, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-13"] },
         LifeRow { from: TryState::Parked, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12"] },
         LifeRow { from: TryState::Stopping, by: TryMove::StandDown, to: TryState::Closed, keeps: &["RN-12", "RN-14"] },
-        // TRIAL[run-4]: the executor's own "take again" closes its old try as lapsed; a ready or parked try is closed so too (RN-15 keeps its own machine from a reclaim, not from this).
+        // CHOICE[T7]: the executor's own "take again" closes its old try as lapsed; a ready or parked try is closed so too (RN-15 keeps its own machine from a reclaim, not from this). Added: two rows.
         LifeRow { from: TryState::Ready, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5"] },
         LifeRow { from: TryState::Parked, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-1", "RN-5", "RN-15"] },
-        // TRIAL[run-5]: "give up" closes the executor's try first; a try still ready has no holder to give it back, so the executor closes it.
+        // CHOICE[T7]: "give up" closes the executor's try first; a try still ready has no holder to give it back, so the executor closes it. Added: one row.
         LifeRow { from: TryState::Ready, by: TryMove::GiveBack, to: TryState::Closed, keeps: &["RN-1", "RN-2"] },
-        // TRIAL[run-21]: an unconfirmed try of a kind declared "may be taken again" ends as RN-9 says for that kind: closed as lapsed.
+        // CHOICE[T7]: an unconfirmed try of a kind declared "may be taken again" ends as RN-9 says for that kind: closed as lapsed. Added: one row.
         LifeRow { from: TryState::Unconfirmed, by: TryMove::Reclaim, to: TryState::Closed, keeps: &["RN-4", "RN-5", "RN-9"] },
     ],
 };

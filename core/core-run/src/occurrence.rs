@@ -16,7 +16,6 @@ use core_rows::store::{Batch, View};
 /// Run's rule for the piece of work of one occurrence of a due row: the row's key and the
 /// occurrence it serves, so the same occurrence fired twice is one piece of work (step 3 1.14,
 /// "enqueue"; schedule-10). [`work_of_due`](crate::work_of_due) is this rule for a `DueItem`.
-// TRIAL[run-16]: the name `work_of_due` is taken by the first pass with a `DueItem`; the rule on a key and an occurrence is `work_of_occurrence`.
 pub fn work_of_occurrence(key: &DueKey, occurrence: Moment) -> WorkId {
     let mut work_key = key.bytes();
     work_key.extend_from_slice(&occurrence.0.to_be_bytes());
@@ -37,7 +36,7 @@ pub struct StartedOccurrence {
 
 /// The started occurrence of one due row, or `None` when it is not started (or not here).
 pub fn started_occurrence(view: &dyn View, key: &DueKey) -> Option<StartedOccurrence> {
-    let row = view.get(&key.row_key())?.read::<DueRow>()?;
+    let row = DueRow::from_row(&view.get(&key.row_key())?)?;
     let started_at = row.started_at()?;
     // TRIAL[run-16]: a row armed again while started keeps its marker and moves `next_due` (schedule-5); its work is then not found. The Schedule's marker should keep the occurrence it started.
     let occurrence = row.next_due();
@@ -89,7 +88,7 @@ pub(crate) fn answer_of(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
 /// fall between them (gate-g7-tick's trial point 4, "after the end, before the answer"). With
 /// `signed`, the end is checked against the Gate's verdict of this machine's signature and carries
 /// it, as [`end_signed`](crate::end_signed) does (RN-6).
-// TRIAL[run-12]: the close of a try and the Schedule's next due time in one commit; step 3's tables have them as two moves of two notions, and neither asks for two commits.
+// CHOICE[T19]: the close of a try and the Schedule's next due time in one commit; step 3's tables have them as two moves of two notions, and neither asks for two commits.
 pub fn close_and_answer(
     view: &dyn View,
     here: &Here,
