@@ -224,7 +224,7 @@ impl Framed {
         let poss = f.v.w.possession(&rh, f.v.first, KeyClass::RecoveryRoot);
         let rows = std::mem::take(&mut f.v.part);
         let h = f.v.as_owner();
-        for d in root_self_hosted(&rows, ok, rk, poss).unwrap() {
+        for d in root_self_hosted_with_kit(&rows, ok, rk, f.v.w.kit(rk), poss).unwrap() {
             f.act(&oh, d, &h).unwrap();
         }
         (f, oh, rh)
@@ -511,7 +511,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let (mut v, oh, rh) = start_a();
         let (nrh, nrk) = v.w.key();
         let poss = v.w.possession(&nrh, v.first, KeyClass::RecoveryRoot);
-        let draft = set_recovery_root(&v.part, v.first, nrk, Some(poss)).unwrap();
+        let draft = set_recovery_root_keys(&v.part, v.first, nrk, Some(v.w.kit(nrk)), Some(poss)).unwrap();
         let by = match s {
             ActingKey => oh,
             Kit => rh,
@@ -696,7 +696,7 @@ fn the_first_person_may_be_an_agent() {
     let poss = w.possession(&rh, agent, KeyClass::RecoveryRoot);
     let h = Handed { person_is_owner: true, ..Handed::new(rooting, Moment(0)) };
     let mut part = PeoplePart::default();
-    for d in root_self_hosted(&rows, ak, rk, poss).unwrap() {
+    for d in root_self_hosted_with_kit(&rows, ak, rk, w.kit(rk), poss).unwrap() {
         fold_act(&mut part, &w.sign(&ah, d, 0), &h).unwrap();
     }
     check_commit(&part, &rooting, &[agent]).unwrap();

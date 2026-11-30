@@ -83,17 +83,11 @@ impl World {
         kit_add_second(&mut body, &second);
         SignedAct::sign(body, &self.ks, h).unwrap()
     }
-    /// Names the kit's own second key in the draft of a recovery root, in place of the key nobody
-    /// holds that the one-key starts name until the Gate hands both (TRIAL[join-T24-anchor]).
-    fn with_kit(&mut self, d: ActDraft) -> ActDraft {
-        if d.kind != KIND_RECOVERY_ROOT_SET {
-            return d;
-        }
-        let mut set: RecoveryRootSet = postcard::from_bytes(&d.payload).unwrap();
+    /// The kit's second key of the recovery root `root`: made here, held by this world.
+    fn kit(&mut self, root: PublicKey) -> PublicKey {
         let (ah, ak) = self.key();
-        set.anchor = ak;
-        self.kits.insert(set.root, ah);
-        ActDraft::of(KIND_RECOVERY_ROOT_SET, &set)
+        self.kits.insert(root, ah);
+        ak
     }
     fn possession(&self, h: &KeyHandle, person: PersonId, class: KeyClass) -> Signature {
         let key = self.ks.public(h).unwrap();
@@ -194,8 +188,7 @@ fn start_a() -> (Vault, KeyHandle, KeyHandle) {
     let poss = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
     let h = v.as_owner();
     let rows = std::mem::take(&mut v.part);
-    for d in root_self_hosted(&rows, ok, rk, poss).unwrap() {
-        let d = v.w.with_kit(d);
+    for d in root_self_hosted_with_kit(&rows, ok, rk, v.w.kit(rk), poss).unwrap() {
         v.fold(&oh, d, &h).unwrap();
     }
     check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
@@ -223,12 +216,11 @@ fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHa
     let (rh, rk) = v.w.key();
     let poss = v.w.possession(&dh, v.first, KeyClass::Device);
     let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    let f = first_owner_key_hosted(&v.part, v.first, dk, poss, rk, rposs).unwrap();
+    let f = first_owner_key_hosted_with_kit(&v.part, v.first, dk, poss, (rk, v.w.kit(rk)), rposs).unwrap();
     let h = v.as_owner();
     v.fold(host, f.enrol, &h).unwrap();
     v.fold(&dh, f.bind, &h).unwrap();
-    let root = v.w.with_kit(f.recovery_root);
-    v.fold(&dh, root, &h).unwrap();
+    v.fold(&dh, f.recovery_root, &h).unwrap();
     check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
     (dh, rh)
 }
@@ -428,7 +420,7 @@ fn pe_8_the_first_owner_key_makes_the_recovery_root_in_the_same_commit() {
     let (rh, rk) = v.w.key();
     let poss = v.w.possession(&dh, v.first, KeyClass::Device);
     let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    let f = first_owner_key_hosted(&v.part, v.first, dk, poss, rk, rposs).unwrap();
+    let f = first_owner_key_hosted_with_kit(&v.part, v.first, dk, poss, (rk, v.w.kit(rk)), rposs).unwrap();
     let h = v.as_owner();
     v.fold(&hh, f.enrol, &h).unwrap();
     v.fold(&dh, f.bind, &h).unwrap();
@@ -467,7 +459,8 @@ fn pe_10_a_passkey_is_limited() {
     assert_eq!(word(v.fold(&ph, remove_key(&v.part, v.first, owner_key).unwrap(), &h)), words::LIMITED_KEY);
     let (rh, rk) = v.w.key();
     let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    assert_eq!(word(v.fold(&ph, set_recovery_root(&v.part, v.first, rk, Some(rposs)).unwrap(), &h)), words::LIMITED_KEY);
+    let rkit = v.w.kit(rk);
+    assert_eq!(word(v.fold(&ph, set_recovery_root_keys(&v.part, v.first, rk, Some(rkit), Some(rposs)).unwrap(), &h)), words::LIMITED_KEY);
     let ch = challenge(5);
     let proved = prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&ph, &ch)).unwrap();
     assert_eq!(proved.strength, Strength::LimitedKey);
@@ -559,7 +552,8 @@ fn va_7_no_staff_override() {
     assert_eq!(word(v.fold(&hh, enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap(), &h)), words::HOST_ALONE);
     let (rh, rk) = v.w.key();
     let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    assert_eq!(word(v.fold(&hh, set_recovery_root(&v.part, v.first, rk, Some(rposs)).unwrap(), &h)), words::NO_VOUCHER);
+    let rkit = v.w.kit(rk);
+    assert_eq!(word(v.fold(&hh, set_recovery_root_keys(&v.part, v.first, rk, Some(rkit), Some(rposs)).unwrap(), &h)), words::NO_VOUCHER);
     let someone = PersonId::of(&[b"someone"]);
     let admit = ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person: someone, kind: PersonKind::Human, invitation: None, rooting: true, first: false });
     assert_eq!(word(v.fold(&hh, admit, &h)), words::NOT_THE_ROOTING);
@@ -650,7 +644,7 @@ fn start_c_one_machine_owner_proves_from_rows_and_the_rooting_signs_the_rows() {
     let rows = Vault::first_commit_part(&v);
     v.part = PeoplePart::default();
     let h = v.as_owner();
-    for d in root_self_hosted(&rows, ok, rk, poss).unwrap() {
+    for d in root_self_hosted_with_kit(&rows, ok, rk, v.w.kit(rk), poss).unwrap() {
         let act = v.w.sign(&oh, d, 0);
         fold_act(&mut v.part, &act, &h).unwrap();
     }

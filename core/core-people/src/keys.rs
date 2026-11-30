@@ -99,8 +99,18 @@ pub fn set_recovery_root_keys(
     Ok(ActDraft::of(KIND_RECOVERY_ROOT_SET, &RecoveryRootSet { person, root, possession, anchor }))
 }
 
-// TRIAL[join-T24-anchor]: the Gate's rooting and its verb `people.set_recovery_root` hand ONE key. Until they hand the kit's second key, this form names a second key that nobody holds (the authority key's bytes, each inverted), so the root it sets has NO kit: its one key is the box's and only opens a hold. It goes when the Gate calls `set_recovery_root_keys` with both keys.
+/// The one-key form of [`set_recovery_root_keys`]: refused. A recovery root names both of its
+/// public keys (card T24); with one key no kit can be given, so there is nothing to set.
+// TRIAL[join-T24-anchor]: the Gate's rooting (`root_self_hosted`) and its verb `people.set_recovery_root` still call this form with ONE key; they move to `set_recovery_root_keys` / `start::root_self_hosted_with_kit` with the kit's second key.
 pub fn set_recovery_root(part: &PeoplePart, person: PersonId, root: PublicKey, possession: Option<Signature>) -> Result<ActDraft, Refusal> {
+    let _ = (part, person, root, possession);
+    Err(Refusal::new(words::RECOVERY_ROOT_ONE_KEY, "a recovery root names both of its public keys: the authority key and the kit's second key"))
+}
+
+/// FOR TESTS ONLY: a recovery root with ONE real key. It names as second key one that nobody
+/// holds (the authority key's bytes, each inverted), so the root it sets has NO kit: its one key
+/// is the box's and only opens a hold. For tests of the box's key alone; no setup calls it.
+pub fn set_recovery_root_unheld_anchor_for_tests(part: &PeoplePart, person: PersonId, root: PublicKey, possession: Option<Signature>) -> Result<ActDraft, Refusal> {
     let mut stored = root.to_stored();
     stored[1..].iter_mut().for_each(|b| *b = !*b);
     set_recovery_root_keys(part, person, root, PublicKey::from_stored(&stored), possession)

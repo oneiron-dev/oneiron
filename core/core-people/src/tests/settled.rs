@@ -31,8 +31,9 @@ fn t24_a_recovery_root_names_both_of_its_keys_or_is_refused() {
 
 #[test]
 fn t24_a_root_set_with_one_key_by_the_old_door_has_no_kit_and_only_opens_a_hold() {
-    // The one-key door the Gate's rooting still calls: the root it makes names a second key that
-    // nobody holds, so nothing is its kit and its one key has the box's power alone.
+    // The one-key door of the verb is refused. The door kept for tests alone (and, until it hands
+    // both keys, the Gate's rooting) names a second key that nobody holds: nothing is its kit, and
+    // its one key has the box's power alone.
     let mut v = Vault::first_commit();
     let (oh, ok) = v.w.key();
     let (rh, rk) = v.w.key();
@@ -40,7 +41,11 @@ fn t24_a_root_set_with_one_key_by_the_old_door_has_no_kit_and_only_opens_a_hold(
     let poss = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
     let h = v.as_owner();
     let rows = std::mem::take(&mut v.part);
-    for d in root_self_hosted(&rows, ok, rk, poss).unwrap() {
+    assert_eq!(word(set_recovery_root(&rows, v.first, rk, Some(poss.clone()))), words::RECOVERY_ROOT_ONE_KEY);
+    let mut acts = rooting_admissions(&rows);
+    acts.push(enrol_key(&rows, v.first, ok, KeyClass::Device, None).unwrap());
+    acts.push(set_recovery_root_unheld_anchor_for_tests(&rows, v.first, rk, Some(poss)).unwrap());
+    for d in acts {
         v.fold(&oh, d, &h).unwrap();
     }
     assert_eq!(v.part.recovery_root_of(&v.first), Some(rk));
