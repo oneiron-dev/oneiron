@@ -579,3 +579,39 @@ fn the_home_rooms_roster_is_the_projects_seats() {
     let role = |s: &str| r.member(&person(s).0).and_then(|mm| mm.role.clone());
     assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
 }
+
+/// The door of start B's rooting (TRIAL[project-2], gate-g6-16): the key that signed the vault's
+/// first act seals the root project for its first Owner, who holds no key yet; the same key does
+/// not seal for someone who is not an Owner, and makes no other revision count.
+#[test]
+fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_key() {
+    let mut v = Vault::new();
+    let ann = person("ann");
+    let ann_key = v.keys.public(&v.handles[&ann]).expect("ann's key");
+    v.people.unbind_key(&ann_key);
+    let host = v.keys.generate();
+    let rooting = core_people::Rooting::Hosted { host: v.keys.public(&host).expect("our host's key") };
+    let mut m = Machine::new("one");
+    let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
+    m.apply(batch);
+
+    let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
+    let by_root = SignedRevision::sign(body.clone(), ann, &v.keys, &host).expect("our host's key signs");
+    let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the root handed in, the key speaks for nobody");
+    assert_eq!(refused.word, words::KEY_NOT_SIGNERS);
+    let for_bob = SignedRevision::sign(body, person("bob"), &v.keys, &host).expect("signed");
+    let handed = v.handed().rooted_by(&rooting);
+    assert_eq!(seal(&m.view(), &for_bob, &handed).expect_err("bob is no Owner").word, words::KEY_NOT_SIGNERS);
+
+    m.apply(seal(&m.view(), &by_root, &handed).expect("the root seals for the Owner"));
+    let f = read_in_force(&m.view(), root).expect("the root project stands");
+    assert!(f.seats.board.contains(&ann) && f.seats.parents.is_empty());
+    m.apply(refresh(&m.view(), root, &handed).expect("folded again"));
+    assert!(read_in_force(&m.view(), root).is_some(), "a later fold handed the same root keeps it");
+
+    let mut next = draft_change(&m.view(), root, Moment(3)).expect("a change's draft");
+    next.seats.members.push(person("bob"));
+    next.seats = normalized(&next.seats);
+    let change = SignedRevision::sign(next, ann, &v.keys, &host).expect("signed");
+    assert_eq!(crate::fold::signer_of(&change, &handed).expect_err("the root seals, nothing more").word, words::KEY_NOT_SIGNERS);
+}
