@@ -638,7 +638,7 @@ Builder: Claude Fable 5.2. Five items of the lead's brief, in its order.
 
 run-46 | TYPE-GAP | light | A row does not say the number of the commit that wrote it (the stamp holds who, when, the act and the machine). `waking` finds a wait's own commit in the page, or reads from the park's view on which side of the page it lies. One case is read wrongly: a park judged on a view older than a whole capped page whose commit landed beyond that page is taken for a park before the page, and a change from before its commit wakes it. A commit number on the stamp, or a read of it from the view, makes the rule exact.
 run-47 | CROSS-NOTION | medium | Nothing calls `hold_settled` yet: the Gate's late settlement lands Line's batch alone. Until it joins the two, an entry stays in the index after its hold is settled; the Gate's own filter (Line's row says "held") keeps the answer right, and the index grows with the paid tries that ended done, not with every try.
-run-48 | TYPE-GAP | light | `work_body` answers bytes for the Gate's `receive` and still stops the process if a work's row had no canonical bytes: its signature is the Gate's to change with its call.
+run-48 | TYPE-GAP | light | Two places answer bytes and no `Result`, and still stop the process if a value had no canonical bytes: `work_body` (a work's row, for the Gate's `receive`) and `EndClaim::signed_bytes` (the bytes a machine signs for an end). Both hold ids, numbers and names only. Each changes with its caller.
 run-49 | CROSS-NOTION | medium | One call of the Gate that runs work still uses `claim`, the tests' shim (`core-gate/src/effect/step.rs`, the claim of an open try before a send): it hands no value for the Grant. It becomes `claim_under_grant` with the Gate's look-up.
 
 ### The stand-in marks
