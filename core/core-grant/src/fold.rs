@@ -580,16 +580,11 @@ fn signer_unknown() -> Refusal {
 /// T1), which Vault hands on only once it has verified the signature: the rule of
 /// [`crate::rule::GrantRule`].
 pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
-    let (signer, unsigned) = match proves {
-        SignerProves::Person { actor, .. } => (Some(*actor), None),
-        SignerProves::Nobody(why) => (None, Some(why.clone())),
+    let signer = match proves {
+        SignerProves::Person { actor, .. } => Ok(*actor),
+        SignerProves::Nobody(why) => Err(why.clone()),
     };
-    let id = ActId(act.id);
-    let decided = Decided { signer, unsigned, seed: act.id, act_id: Some(id), at: act.at, history: History::Ancestors(handed.history) };
-    let mut next = part.clone();
-    apply(&mut next, &act.kind, &act.payload, &decided, handed.people, handed.role_table, handed.chain)?;
-    *part = next;
-    Ok(())
+    fold_decided(part, &act.kind, &act.payload, ActId(act.id), act.at, signer, handed.people, handed.role_table, handed.chain, handed.history)
 }
 
 fn fold_signed(
@@ -601,14 +596,30 @@ fn fold_signed(
     parents: &ParentChain,
     history: &BTreeSet<ActId>,
 ) -> Result<(), Refusal> {
-    let id = act.id();
+    fold_decided(part, &act.body.kind, &act.body.payload, act.id(), act.body.at, signer, people, role_table, parents, history)
+}
+
+/// One signed act, from either carrier, applied on a copy of the part that replaces it only on a yes.
+#[allow(clippy::too_many_arguments)]
+fn fold_decided(
+    part: &mut GrantPart,
+    kind: &Name,
+    payload: &[u8],
+    id: ActId,
+    at: Moment,
+    signer: Result<PersonId, Refusal>,
+    people: &PeoplePart,
+    role_table: &Value,
+    chain: &ParentChain,
+    history: &BTreeSet<ActId>,
+) -> Result<(), Refusal> {
     let (signer, unsigned) = match signer {
         Ok(p) => (Some(p), None),
         Err(r) => (None, Some(r)),
     };
-    let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at: act.body.at, history: History::Ancestors(history) };
+    let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at, history: History::Ancestors(history) };
     let mut next = part.clone();
-    apply(&mut next, &act.body.kind, &act.body.payload, &decided, people, role_table, parents)?;
+    apply(&mut next, kind, payload, &decided, people, role_table, chain)?;
     *part = next;
     Ok(())
 }

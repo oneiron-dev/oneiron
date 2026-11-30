@@ -46,6 +46,10 @@ pub fn resolve_share(
     if grant.holder != *viewer || !part.standing_of(viewer).iter().any(|g| g.id == share) {
         return None;
     }
+    // The share itself gives `read` at its own place now, whatever the caller names.
+    if !judge_under(share, viewer, &powers::READ, &grant.reach, part, table, people, &ParentChain::default(), now).is_yes() {
+        return None;
+    }
     let visible = candidates
         .iter()
         .filter(|c| {
