@@ -150,6 +150,8 @@ impl PrivateThread {
     pub fn room(&self) -> Id {
         self.room
     }
+    /// Where the thread's rows are written. Never a key to find a thread by: two threads may sit
+    /// at one place ([`Self::of_thread`] reads a thread by its id).
     pub fn place(&self) -> &Place {
         &self.place
     }
