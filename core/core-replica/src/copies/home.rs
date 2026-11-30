@@ -232,6 +232,22 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
     level_may_become_home(level_of(view, machines, c.copy))
 }
 
+/// [`judge_compare`], with what the Gate knows of the copy now (card T26, "What full is"): the
+/// level in force (the Setting as its Grant caps it today, never the uncapped one of Machine's
+/// record) and what its Grant carries. A record signed before the Grant narrowed no longer makes
+/// its copy full.
+pub fn judge_compare_as_held_now(view: &dyn View, machines: &MachinePart, record: &CompareRecord, level: crate::Level, carries: &crate::Carriage) -> Result<(), Refusal> {
+    judge_compare(view, machines, record)?;
+    let row = crate::level_row(level);
+    if !row.may_become_home {
+        return Err(refuse(words::NOT_A_FULL_COPY, format!("the machine holds \"{}\" now, a level that does not become the home", row.name)));
+    }
+    if !carries.is_whole_vault() {
+        return Err(refuse(words::NOT_A_FULL_COPY, "the machine's Grant does not reach the whole vault now"));
+    }
+    Ok(())
+}
+
 fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
     RowKey::new(TABLE_COMPARE_WITH_HOME, [copy.0.to_stored(), home.0.to_stored()].concat())
 }

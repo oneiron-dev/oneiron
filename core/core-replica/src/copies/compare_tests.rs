@@ -212,3 +212,23 @@ fn a_copy_with_no_holding_row_is_judged_at_the_level_machines_record_names() {
     machines.admit(thin);
     assert_eq!(judge_compare(&a.store.snapshot(), &machines, &both).unwrap_err().word, words::NOT_A_FULL_COPY);
 }
+
+/// Card T26, "What full is": the level in force and the Grant's reach are read as they stand now,
+/// handed in by the Gate. A record both signed while the copy's Grant reached the whole vault no
+/// longer makes it full once the Grant is narrowed or the level capped.
+#[test]
+fn a_compare_signed_before_the_grant_narrowed_no_longer_makes_its_copy_full() {
+    let mut ks = Keystore::in_memory();
+    let (a, b, machines) = two_in_step(&mut ks);
+    let k = kinds();
+    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
+    let signed = compare_with_home(&b.store.snapshot(), &k, &point, b.machine, &ks, &b.key).expect("b holds it");
+    let both = countersign_compare(&point, &signed, &machines, &ks, &a.key).expect("both sign");
+    let (whole, narrowed) = (crate::Carriage::whole_vault(), crate::Carriage::at(&[place()]));
+    let everything = crate::RESIDENCE_LEVELS.iter().find(|r| r.may_become_home).expect("a level keeps everything").level;
+    let less = crate::RESIDENCE_LEVELS.iter().find(|r| !r.may_become_home).expect("a level keeps less").level;
+    let judge = |level, carries: &crate::Carriage| judge_compare_as_held_now(&a.store.snapshot(), &machines, &both, level, carries).map_err(|r| r.word);
+    assert_eq!(judge(everything, &whole), Ok(()));
+    assert_eq!(judge(everything, &narrowed), Err(words::NOT_A_FULL_COPY), "the Grant was narrowed since");
+    assert_eq!(judge(less, &whole), Err(words::NOT_A_FULL_COPY), "the level in force is capped now");
+}
