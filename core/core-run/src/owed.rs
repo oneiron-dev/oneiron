@@ -20,6 +20,7 @@
 //! receipt. Who may let an outcome go is judged by the Gate before the call.
 
 use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, WorkOutcome, in_form, load_try, read_work};
+use crate::executor::fence_check;
 use crate::tries::{cancel, end, enqueue};
 use crate::{EndHow, Here, Holder, KIND_OUTCOME_OWED, TABLE_OUTCOME_OWED, TryId, WorkId, words};
 use core_base::register::{Name, Refusal};
@@ -92,13 +93,18 @@ fn owed_entry_removed(view: &dyn View, request_key: &[u8], batch: Batch) -> Batc
 
 /// The first end: the pack's entry landed. The batch part is joined to the entry's own commit: the
 /// running try of the owed work ends done, under its fence and by its holder, and the outcome
-/// leaves the index. Refused for a try of other work, and wherever [`end`](crate::end) refuses:
-/// then the entry's batch must not land.
+/// leaves the index. Refused for a try of other work, where the fence check before an effect
+/// refuses ([`fence_check`](crate::fence_check)) and wherever [`end`](crate::end) refuses: then
+/// the entry's batch must not land.
 pub fn outcome_delivered(view: &dyn View, here: &Here, request_key: &[u8], at: TryRef, holder: &Holder) -> Result<Batch, Refusal> {
     let work = owed_work(request_key);
     if load_try(view, at.try_id)?.value.work != work {
         return Err(Refusal::new(words::NOT_THE_HOLDER, "the try is not a try of the work that owes this outcome"));
     }
+    // RN-13, as before an effect outside: this machine is the executor at the try's fence, the try
+    // runs, and neither lease has run out by this machine's clock. Without it an executor whose
+    // lease ran out, and that has not yet seen the machine that took the work over, would deliver too.
+    fence_check(view, here, at)?;
     Ok(owed_entry_removed(view, request_key, end(view, here, at, holder, EndHow::Done)?))
 }
 

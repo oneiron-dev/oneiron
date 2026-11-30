@@ -129,6 +129,31 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
 }
 
 #[test]
+fn an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_take_over() {
+    let (mut a, mut b) = (Bench::a(), Bench::b());
+    let key = b"act 1, request 0".as_slice();
+    let (t1, batch) = owe_outcome(&a.view(), &a.here(0), owed(key), LEASE).expect("the outcome is owed");
+    a.apply(Ok(batch), 0);
+    let on_a = worker(ma(), "boot 1");
+    a.claim(t1, on_a, 1);
+    a.start(t1, on_a, 1);
+    // The row travels; the first machine falls silent with its delivery running; the second takes over and delivers.
+    carry(&a, &mut b, owed_work(key), 2);
+    let (t2, batch) = take_over(&b.view(), &b.here(500), owed_work(key), &MachinePart::default(), 0, LEASE).expect("the lease is over");
+    b.apply(Ok(batch), 500);
+    let on_b = worker(mb(), "boot 1");
+    b.claim(t2, on_b, 501);
+    b.start(t2, on_b, 501);
+    b.apply(outcome_delivered(&b.view(), &b.here(502), key, b.tr(t2).reference(), &on_b), 502);
+    // The first machine has seen nothing of it: on its own rows its try runs under the fence that
+    // stands there. Its lease ran out by its own clock, and that alone stops its delivery.
+    assert_eq!(a.tr(t1).state(), TryState::Running);
+    assert_eq!(word(outcome_delivered(&a.view(), &a.here(503), key, a.tr(t1).reference(), &on_a)), words::LEASE_OVER);
+    // While its lease was live it could deliver: the refusal is the lease, not the try.
+    assert!(outcome_delivered(&a.view(), &a.here(50), key, a.tr(t1).reference(), &on_a).is_ok());
+}
+
+#[test]
 fn an_owed_outcome_ends_when_the_pack_is_removed_or_a_holder_lets_it_go_and_no_delivery_lands_after() {
     let mut a = Bench::a();
     let holder = worker(ma(), "boot 1");
