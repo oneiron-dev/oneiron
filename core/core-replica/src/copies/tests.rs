@@ -38,8 +38,12 @@ fn place() -> Place {
 fn stamp() -> Stamp {
     Stamp { who: id("owner"), when: Moment(1), basis: id("act"), machine: id("machine") }
 }
+/// Lands a batch under the stamp a machine gives it.
+pub(super) fn land(wh: &mut WriteHandle, b: Batch, stamp: &Stamp) {
+    wh.apply(Change::from_batch(b, stamp)).expect("the batch lands");
+}
 fn apply(wh: &mut WriteHandle, b: Batch) {
-    wh.apply(Change::from_batch(b, &stamp())).expect("the batch lands");
+    land(wh, b, &stamp());
 }
 fn new_store(name: &str) -> (Store, WriteHandle) {
     let (s, mut wh) = Store::open_in_memory();

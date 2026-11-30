@@ -1,12 +1,13 @@
 //! The record of the compare (card T26, RP-11) against what each machine gives a row when it lands
 //! it: two copies that hold the same travelling rows compare alike whatever their stamps are.
 
+use super::tests::land;
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Change, Draft, KindDecl, RowKey, Shape, Stamp, View};
+use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, Stamp, View};
 use core_secret::{KeyHandle, Keystore};
 use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, SignedAct, VaultId};
@@ -23,9 +24,6 @@ fn place() -> Place {
 /// The stamp a machine gives what it lands: its own commit, its own clock.
 fn stamp_of(machine: &str, when: u64) -> Stamp {
     Stamp { who: id("owner"), when: Moment(when), basis: id(&format!("commit {when} on {machine}")), machine: id(machine) }
-}
-fn land(wh: &mut WriteHandle, b: Batch, stamp: &Stamp) {
-    wh.apply(Change::from_batch(b, stamp)).expect("the batch lands");
 }
 /// The Gate's two kinds of receipt as card T21 has them: the receipt of an act travels, the receipt
 /// of an arrival stays on its machine. The compare reads that from the declarations handed in.

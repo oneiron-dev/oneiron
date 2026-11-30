@@ -68,7 +68,9 @@ Every function is pure over a view and answers with values and batches; the call
   signature over the record and the sealed image, which is returned as a value for the Gate to send after the batch lands),
   `adopt` (B checks A's seal, restores the image over its own vault, signs "adopted"; the record becomes "home is B"),
   `cancel_handover`, `pick_another` (home away), `home_work_allowed` (RP-9: the latest hand-over that names the machine
-  decides). Nothing here touches a key, the log or the root.
+  decides). Nothing here touches a key, the log or the root. Core wave, run 3: a cancel is decided by the next home
+  (`offer_leaves`, `take_cancel`, `cancel_taken`; `cancel_handover` alone only while the offer never left); the crate's
+  `NOTES.md`, "Core wave, run 3", has the steps.
 - **The sealed copy for a legal order** (`legal.rs`): `LegalOrder { order, rows, places }`, `make_sealed_copy` seals exactly
   the rows by key and the rows inside the ordered places, under the hold store's key; the batch writes only
   `replica.legal_copy` (order, count, fingerprint). The type has private fields and no reader: no way back in.
