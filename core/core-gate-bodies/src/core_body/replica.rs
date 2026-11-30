@@ -83,11 +83,11 @@ pub struct ImportArgs {
 }
 
 /// What every export reaches: Replica's record that an archive was taken, and the export itself.
-const EXPORT_EFFECTS: [Name; 2] = [effects::COPIES, effects::VAULT_EXPORT];
+const EXPORT_EFFECTS: [Name; 2] = [effects::COPIES, effects::EXPORT];
 
 /// What a call of an export reaches (`core_body::reaches`): the export itself, said for the call as its verb declares it.
 pub(crate) fn export_reaches(verb: &Name) -> Option<Name> {
-    (*verb == EXPORT || *verb == EXPORT_WITH_SECRETS).then_some(effects::VAULT_EXPORT)
+    (*verb == EXPORT || *verb == EXPORT_WITH_SECRETS).then_some(effects::EXPORT)
 }
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
@@ -101,7 +101,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 "replica.vault_archive",
                 classes::REVERSIBLE_WORK,
                 Undo::OneWay,
-                &[effects::COPIES, effects::VAULT_EXPORT, guarded::SECRETS_OUT_IN_BULK],
+                &[effects::COPIES, effects::EXPORT, guarded::SECRETS_OUT_IN_BULK],
                 &[Loss::SecretLeaving],
                 EXPORT_WITH_SECRETS,
             ),
@@ -390,12 +390,12 @@ mod tests {
         let cx = bed.cx(person("ann"), "export");
         for v in crate::core_body::all() {
             let is_export = v.decl.name == EXPORT || v.decl.name == EXPORT_WITH_SECRETS;
-            assert_eq!(v.decl.effects.contains(&effects::VAULT_EXPORT), is_export, "{}", v.decl.name);
+            assert_eq!(v.decl.effects.contains(&effects::EXPORT), is_export, "{}", v.decl.name);
             if is_export {
                 let reached = crate::core_body::reaches(&v.decl.name, &cx, &bed.store.snapshot(), &frame(&()), &bed.facts()).unwrap();
-                assert!(reached.contains(&effects::VAULT_EXPORT), "{}", v.decl.name);
+                assert!(reached.contains(&effects::EXPORT), "{}", v.decl.name);
             }
         }
-        assert!(super::super::effect_decls().iter().any(|e| e.name == effects::VAULT_EXPORT && !e.guarded), "declared, and no guard of its own");
+        assert!(super::super::effect_decls().iter().any(|e| e.name == effects::EXPORT && !e.guarded), "declared, and no guard of its own");
     }
 }
