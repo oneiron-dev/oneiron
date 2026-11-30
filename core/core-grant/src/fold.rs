@@ -494,7 +494,7 @@ pub struct Handed<'a> {
 /// person's, if that person is in and an Owner; once an owner key exists such an act is refused
 /// (`grant.owner_key_required`). See [`person_signing`]. In every other case it folds exactly as
 /// [`fold_act`].
-// TRIAL[grant-16]: Grant's own rules (the giver holds what is given, the maker of a pass holds its power) still judge on the part folded so far; `judge_at` is for the Gate's judgement of other notions' acts, and GR-3 inside the fold stays carried by `history`.
+// Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
     let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer);
     fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history)
