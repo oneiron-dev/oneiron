@@ -82,7 +82,7 @@ pub struct RoomRoster {
 impl RoomRoster {
     /// A new room: its maker is its first member, with the first role of `roles`, and sees its
     /// whole history.
-    // TRIAL[scope-3]: step 3's table has no row for making a room; the maker's add is written as the first add, by the maker.
+    // TRIAL[scope-3]: step 3's table has no row for making a room; the maker's add is written as the first add, by the maker, in an act of its own kind that the roster is bound to.
     // OPEN[C-01]: when a project carries a default world, the world of a room's place comes from its project; until then the Gate hands the place in.
     pub fn make(room: Id, place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         roles.check()?;

@@ -4,6 +4,73 @@
 
 (`tools/crate_seconds.sh core-scope` at the end of the second run of the core wave, on a shared build machine at 4 jobs; two runs earlier in the same half hour gave 0.24 and 0.41 s for the check and 1.10 and 0.72 s for the tests. The first run measured the check at 0.21 to 0.52 s and the tests at 0.63 to 1.06 s.)
 
+## Core wave, third run: what was added, and the points found
+
+- **What a line knew is what its act was written after** (`acts.rs`, `log.rs`: `ChangeLog::as_proved_for`): a line's own
+  list of the lines it knew is no longer taken as its history. The fold keeps, for every act it folded, the line that act
+  carried (`Rosters::carried`); for a new act it takes the lines of the roster carried by the act's signed parents
+  (`ActParts::parents`) and by the acts the Gate hands in as reached through acts of other notions (`Mover::before`), with
+  every line before those. The line must name exactly the heads of that log, and the move is made anew on it. A line that
+  leaves out a removal its writer's act was written after is refused (`scope.line_knew_otherwise`), and so is a line in an
+  act written after nothing of the roster.
+- **Each line records what its mover stood on** (`log.rs`, `Basis::{Roster, Outside}`, part of the line's id): the mover's
+  own place and role in the roster, or a standing proved outside it (the making, the vault's Owner or an Admin, the Setting
+  that lets an agent join by itself, People's erasure). The replay of a signed act works the basis out again, so a line
+  cannot claim one its mover did not have.
+- **GR-3's second half follows role changes too** (`log.rs`, `ChangeLog::fold`, `RoleRules`): an add or a role set that
+  stood on the roster counts only while, over the lines before it THAT COUNT, its mover is in and holds a role that may
+  write it. So an add that needed a promotion falls when the promotion falls; an add the mover's own role allowed stands. A
+  line that stood on a standing outside the roster does not fall with the mover's place in it.
+- **A roster is made by one act** (`acts.rs`): a second making of the same room or thread, by another maker or at another
+  moment, is refused (`scope.other_roster`); a replay of the first changes nothing.
+- **A private thread is started by someone in its room, at a place apart** (`thread.rs`, `PrivateThread::start_in`): the
+  fold of the starting act reads the room as that act knew it; the starter is in it there, or is the vault's Owner; and the
+  thread's place is not inside the room's (`scope.thread_place_in_room`).
+- **No key of the mail channel holds a text that is no mailbox** (`address.rs`): `AddressKey::of` gives the refusal.
+- **A kept answer is served whole or not at all** (`reader.rs`, `kept_result`): every row recorded with it, and every
+  source of each, is readable to the reader now, or the answer is absent.
+- **Who an audience names, and who an addressed row is for** (`addressed.rs`; SC25, SC27; built from the old code's cases
+  under `CHOICE[SC25]` and `CHOICE[SC27]`): `named` (a named person brings each live pen anchored to them once, under the
+  pen's own id; a pen named alone brings neither its person nor its siblings); `Addressed::is_for` (bound recipients, roles
+  held at the read, recorded exclusions first) and `readable_addressed` (the address narrows the reader rule, widens nothing).
+
+Sentences the design lacks (for the design, not decided here):
+
+- **The relationship key.** Is a row keyed "all" on the relationship axis read under every single relationship (the old
+  engine's reading: "its relationship key is all or holds the active relationship"), or only by a reader whose sight is the
+  whole axis (the reading of `Place::is_inside` today)? When that is said, the key as a set takes the place of the axis's one
+  id, and `relationship.rs` moves to the seam as it is.
+- **SC25.** "An audience that names a person names that person and each live pen anchored to them, each once under its own
+  id; an audience that names a pen names that pen alone."
+- **SC27.** "A row may be addressed: it then reaches only the readers bound to it when it was written and whoever holds a
+  role it admits at the read, never a reader it excludes, and always inside what the reader rule gives." The design must
+  also say where the address is kept (on the row beside its place, or with the pack that wrote it) and who may exclude.
+
+Points, in the fixed form `id | kind | weight | one line`:
+
+- core-scope-w3-1 | CROSS-NOTION | heavy | The fold proves what a line knew only from the acts it is told the act was written after: the act's own parents where they are Scope's acts, and `Mover::before` for Scope's acts reached through acts of other notions. The Gate must fill `before` from Vault's proved parents; an act whose Scope ancestors are not handed in is refused (`scope.log_incomplete`), never taken on its own word.
+- core-scope-w3-2 | CONTRACT-GAP | medium | A signer can still sign an act whose parents leave out an act it had seen. Scope cannot see that; it reads as "made without knowing of it", and the fold then takes the use back (SP-4, GR-3). Whether a signer's acts must name its own last act is Vault's rule.
+- core-scope-w3-3 | CONTRACT-GAP | medium | A remove still counts when its mover's footing fell (removed at the same time, or allowed only by a promotion that fell): a take-back wins. Someone removed can so take one more person out through a member they promoted first; the vault's Owner adds them again. The design should say whether a remove is a use.
+- core-scope-w3-4 | TYPE-GAP | medium | The stored form of a line gained `on` (what the mover stood on), inside the line's id. No vault holds a roster of the new format; the form of a roster has no version of its own.
+- core-scope-w3-5 | CROSS-NOTION | medium | `PrivateThread::start_in` is the start the design means; the Gate's body still calls `start` and checks the room itself. `scope.thread_place_in_room` names no Setting: a thread inside its room's place is no private thread, so there is nothing to switch.
+- core-scope-w3-6 | TABLE-GAP | medium | SC25 and SC27 are built from the old cases without a sentence of the design (above). Nothing calls them yet: the Gate hands in the anchors, the roles held now and the address of a row.
+- core-scope-w3-7 | SILENT | light | `Rosters::carried` holds one entry per folded act for as long as the part lives.
+- core-scope-w3-8 | CROSS-NOTION | medium | A kept answer is served again only through `reader::kept_result` over the rows and sources recorded with it: whole, or not at all (SC17, SC12). The Gate's replay of a kept answer must call it with what it recorded; the rule here cannot.
+
+Properties of the brief, and the test of this run that holds each:
+
+- The second reader's HIGH on what a line knew, the one making, the thread's start: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`.
+- The second reader's HIGH on GR-3 through role changes, and a standing outside the roster: `sp_4_an_add_that_needed_a_promotion_falls_with_it_and_a_standing_outside_the_room_does_not`.
+- SC17 for one kept output: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable` (the lines on `kept_result`).
+- SC25: `sc_25_a_named_person_brings_their_live_pens_once_and_a_pen_named_alone_brings_no_sibling`.
+- SC27: `sc_27_an_addressed_row_is_for_its_recipients_and_admitted_roles_and_never_for_the_excluded`.
+- b4 at the key: `two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused`.
+
+Where a stopwatch or a counter of the engine will hang, beside the earlier places: `acts::RosterActs::fold_act` (lines
+refused because they knew otherwise; entries of `Rosters::carried`); `log::ChangeLog::fold` (uses whose footing fell; it
+folds one mover's lines once more for each add and role set that stood on the roster); `addressed::readable_addressed`
+(addressed rows withheld by the address, apart from rows withheld by the reader rule). No meter is built.
+
 ## Core wave, second run: what was added, and the points found
 
 - **Unproved sources are a value of their own** (`reader.rs`, `Sources::{Proved, Unproved}` on `Asked`): a row whose sources
@@ -48,7 +115,7 @@ Points, in the fixed form `id | kind | weight | one line`:
 - core-scope-w2-13 | CROSS-NOTION | heavy | The fold of acts judges every move again from the `Mover` the Gate hands in. The rule is only as good as that value: the standing and the Setting's value must be the ones in force AT the act (Grant's and Setting's parts folded up to it), and `erased` must come from People's own act of erasure.
 - core-scope-w2-4 | CONTRACT-GAP | medium | In the roster fold a remove by someone removed at the same time still counts (as both take-backs count in Grant), and a leave is no take-back. Two members who remove each other at once are both out; the vault's Owner adds from outside. Whether a room keeps someone as a vault keeps the holder of its root is not said.
 - core-scope-w2-5 | CONTRACT-GAP | medium | `placement::restamp` refuses a later write that moves a row or lowers its band with `scope.placement.changed_in_passing`; the act that does move a row or open its band, and the Setting that names it, are the Gate's and are not built.
-- core-scope-w2-6 | TABLE-GAP | medium | SC25 (a named person and their pens) and SC27 (a row addressed to named readers) have no sentence in the design; nothing is built for them.
+- core-scope-w2-6 | TABLE-GAP | medium | SC25 (a named person and their pens) and SC27 (a row addressed to named readers) have no sentence in the design. (Third run: built from the old cases, `addressed.rs`.)
 - core-scope-w2-7 | ORDER | medium | The read frontier (SC9) is not a value of Scope: no value of the Store's snapshot sits below Scope. A body gets one view per act, and a scope value is made from values of that view; a snapshot named on `ScopeValue` would be a seam.
 - core-scope-w2-8 | CONTRACT-GAP | light | `audience_scope` meets whoever calls with the readers there; it does not ask whether the caller is on the roster (the old room ceiling gave none to a caller off the roster). Whether someone outside may act in a room is the act's judgement.
 - core-scope-w2-9 | SILENT | light | `ChangeLog::fold` now walks every line against the lines of its mover and of the person it names; with the ancestors it is quadratic in the lines of one roster, at every `roster()` and `sights_of`.
