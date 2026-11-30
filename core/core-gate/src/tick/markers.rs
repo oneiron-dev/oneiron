@@ -688,22 +688,30 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
     if gate.verbs.get(&told.entry).is_none() {
         return Ok(true);
     }
-    if !pass.take() {
-        return Ok(false);
-    }
     // The try of this delivery: Run's ready try claimed and started by this process's worker, each
-    // in its commit; after a try that ended failed, Run's next try. A try another process holds is
-    // left to Run's recovery (the tick's step "lapsed"), and the next tick goes on.
+    // in its commit; after a try that closed, Run's next try where Run's rule gives the core one
+    // (RN-5: after a lapse). A try another process holds is left to Run's recovery (the tick's
+    // step "lapsed"), and the next tick goes on.
     let here = super::due::run_here(gate, pass.now());
     let holder = super::due::worker(gate);
     let lease_ms = super::lease_ms(gate)?;
     let subject = |step: &[u8]| [request_key, step].concat();
     let mut latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
+    let closed = latest.and_then(|id| core_run::read_try(&view, id)).is_some_and(|tr| tr.state() == TryState::Closed);
+    let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
+        // A telling that the entry refused ended its try failed, and Run gives the core no next
+        // try of it: the outcome stays owed, with no step spent, until a person asks again, its
+        // pack is removed or a holder lets it go. The Gate invents no back-off and no retry.
+        Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
+        Some(Err(r)) => return Err(r),
+        Some(Ok(next)) => Some(next),
+        None => None,
+    };
     drop(view);
-    if let Some(tr) = latest.and_then(|id| core_run::read_try(&gate.store.snapshot(), id))
-        && tr.state() == TryState::Closed
-    {
-        let (next, batch) = core_run::next_try(&gate.store.snapshot(), &here, work, core_run::Asker::Core)?;
+    if !pass.take() {
+        return Ok(false);
+    }
+    if let Some((next, batch)) = next {
         pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"next try")).batch(batch), pass.times)?);
         latest = Some(next);
     }
