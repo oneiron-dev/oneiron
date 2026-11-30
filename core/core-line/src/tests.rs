@@ -13,6 +13,8 @@ use core_store::{Snapshot, Store, WriteHandle};
 
 use std::collections::BTreeMap;
 
+mod cap_standing;
+
 const P: Purpose = Purpose::new("test.line");
 fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
@@ -107,10 +109,14 @@ impl World {
     }
     /// Switches a cap on at `line`'s item (`Some`), or clears it (`None`), through Setting's own write.
     fn put_cap(&mut self, line: &LineId, cap: Option<i64>) {
+        self.put_cap_at(cap_place(line), cap);
+    }
+    /// Switches a cap on at `place` (`Some`), or clears it (`None`), through Setting's own write.
+    fn put_cap_at(&mut self, place: core_setting::SettingPlace, cap: Option<i64>) {
         let view = self.view();
         let batch = match cap {
-            Some(cap) => set(&view, &self.keys, &KEY_CAP, cap_place(line), Value::Int(cap)).expect("the cap is set"),
-            None => clear(&view, &self.keys, &KEY_CAP, cap_place(line)).expect("the cap is cleared"),
+            Some(cap) => set(&view, &self.keys, &KEY_CAP, place, Value::Int(cap)).expect("the cap is set"),
+            None => clear(&view, &self.keys, &KEY_CAP, place).expect("the cap is cleared"),
         };
         self.apply(batch, self.a).expect("the cap lands");
     }
@@ -761,16 +767,17 @@ proptest! {
         prop_assert_eq!(w.count(&line), LineCount { held, spent: 0 });
     }
 
-    /// The order of a cap (one property over the old cap and the new, `None` for no row): the smaller is stricter and
-    /// no cap is wider than any number. Switching a cap on, or lowering it, tightens and never shows as a relaxed risky
-    /// Setting; raising or clearing one loosens, and only the Owner, or a Grant of the Owner's that names the key, may
-    /// make it. The line reads the new cap.
+    /// The rule `may_change` on a cap (one property over the old cap and the new, `None` for no row; the largest number
+    /// is a finite cap like any other): the smaller is stricter and the absent value, no cap, is looser than any number.
+    /// Switching a cap on, or lowering it, tightens; raising or clearing one loosens, and the rule lets only the Owner,
+    /// or a Grant of the Owner's that names the key, make it. The line reads the new cap. The door that applies the rule
+    /// to a write is the Gate's `setting.set` and `setting.clear`, and its test is the Gate's.
     #[test]
-    fn a_cap_switched_on_or_lowered_tightens_and_only_the_owner_raises_or_clears_it(
-        old in proptest::option::of(0i64..1_000),
-        new in proptest::option::of(0i64..1_000),
+    fn the_rule_may_change_lets_only_the_owner_or_his_naming_grant_raise_or_clear_a_cap(
+        old in proptest::option::of(prop_oneof![0i64..1_000, Just(i64::MAX)]),
+        new in proptest::option::of(prop_oneof![0i64..1_000, Just(i64::MAX)]),
     ) {
-        use core_setting::{Actor, Direction, Kin, MayChange, OwnerGrant, classify_change, mark_in_force, may_change, relaxed_risky};
+        use core_setting::{Actor, Direction, Kin, MayChange, OwnerGrant, classify_change, mark_in_force, may_change};
         let mut w = World::new();
         let line = w.open(usd(), None);
         w.put_cap(&line, old);
@@ -806,7 +813,6 @@ proptest! {
         }
         w.put_cap(&line, new);
         prop_assert_eq!(w.cap(&line), new.map_or(Cap::Uncapped, |c| Cap::AtMost(c as u64)));
-        prop_assert!(relaxed_risky(&w.view(), &w.keys).is_empty(), "no cap, switched on or not, shows as a relaxed risky Setting");
     }
 }
 
@@ -854,14 +860,9 @@ fn a_cap_at_the_vault_binds_every_line_and_only_tightens() {
     let mut w = World::new();
     let (own, none) = (w.open(usd(), None), w.open(credit(), None));
     w.set_cap(&own, 50);
-    let at_vault = |w: &mut World, cap: i64| {
-        let batch = set(&w.view(), &w.keys, &KEY_CAP, core_setting::SettingPlace::Vault, Value::Int(cap)).expect("set");
-        let a = w.a;
-        w.apply(batch, a).expect("lands");
-    };
-    at_vault(&mut w, 30);
+    w.put_cap_at(core_setting::SettingPlace::Vault, Some(30));
     assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(30), Cap::AtMost(30)));
-    at_vault(&mut w, 100);
+    w.put_cap_at(core_setting::SettingPlace::Vault, Some(100));
     assert_eq!((w.cap(&own), w.cap(&none)), (Cap::AtMost(50), Cap::AtMost(100)));
     assert!(core_setting::relaxed_risky(&w.view(), &w.keys).is_empty());
 }
@@ -925,9 +926,9 @@ fn an_unreadable_row_reads_zero_never_no_cap() {
     use core_setting::{RowValue, SlotStanding, ValueRow};
     let unreadable = |value: RowValue, standing| move |line: &LineId| ValueRow { key: KEY_CAP, place: cap_place(line), value, standing };
     let rows: [(&str, Box<dyn Fn(&LineId) -> core_rows::store::Draft>); 3] = [
-        ("a row that does not decode", Box::new(|line| item_cap_row(line, &"not a row of Setting"))),
-        ("a row the fold marks unreadable", Box::new(move |line| item_cap_row(line, &unreadable(RowValue::Unreadable, SlotStanding::Unreadable)(line)))),
-        ("a row that holds no whole number", Box::new(move |line| item_cap_row(line, &unreadable(RowValue::Set(Value::Text("lots".into())), SlotStanding::Settled)(line)))),
+        ("a row that does not decode", Box::new(|line| cap_row_at(cap_place(line), &"not a row of Setting"))),
+        ("a row the fold marks unreadable", Box::new(move |line| cap_row_at(cap_place(line), &unreadable(RowValue::Unreadable, SlotStanding::Unreadable)(line)))),
+        ("a row that holds no whole number", Box::new(move |line| cap_row_at(cap_place(line), &unreadable(RowValue::Set(Value::Text("lots".into())), SlotStanding::Settled)(line)))),
     ];
     for (what, row) in rows {
         let mut w = World::new();
@@ -944,9 +945,8 @@ fn an_unreadable_row_reads_zero_never_no_cap() {
     assert_eq!(w.cap(&line), Cap::AtMost(0), "the strictest value is zero");
 }
 
-/// A row of Setting's table at `line`'s slot of the cap, with any body: only the deliberately malformed rows are made
+/// A row of Setting's table at `place`'s slot of the cap, with any body: only the deliberately malformed rows are made
 /// here; a valid row is written through Setting's `set`.
-fn item_cap_row<T: serde::Serialize>(line: &LineId, body: &T) -> core_rows::store::Draft {
-    let place = cap_place(line);
+fn cap_row_at<T: serde::Serialize>(place: core_setting::SettingPlace, body: &T) -> core_rows::store::Draft {
     core_rows::store::Draft::of(core_setting::value_row_key(&KEY_CAP, &place), core_setting::KIND_VALUE, core_setting::store_place(&place), body)
 }

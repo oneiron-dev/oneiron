@@ -231,7 +231,7 @@ fn check_room(view: &dyn View, line: &LineRow, amount: u64, cap: Cap) -> Result<
         _ => Err(Refusal::new(
             words::OVER_CAP,
             format!(
-                "held {} plus spent {} plus {amount} would pass the line's cap of {cap}; the Setting {} at the line's item {} lets it through",
+                "held {} plus spent {} plus {amount} would pass the line's cap of {cap}, the stricter of the Setting {} at the line's item {} and at the vault; raising the stricter lets it through",
                 count.held,
                 count.spent,
                 crate::KEY_CAP,
