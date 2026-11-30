@@ -288,7 +288,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
         return take_mark(view, &m, erase, h, cuts);
     }
     if c.key.table == TABLE_ACT {
-        return match c.row.read::<SignedAct>() {
+        return match core_vault::log::read_act(&c.row) {
             Some(act) => take_act(view, &act),
             None => set_aside(&c.key, &c.row, words::UNIT_UNREADABLE),
         };

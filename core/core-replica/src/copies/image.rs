@@ -258,7 +258,7 @@ fn record(view: &dyn WholeView, image: &SavedImage, facts: &RestoreFacts<'_>, ca
 }
 
 fn acts_of(rows: &[(RowKey, Row)]) -> Vec<SignedAct> {
-    let acts: Vec<SignedAct> = rows.iter().filter(|(k, _)| k.table == TABLE_ACT).filter_map(|(_, r)| r.read()).collect();
+    let acts: Vec<SignedAct> = rows.iter().filter(|(k, _)| k.table == TABLE_ACT).filter_map(|(_, r)| core_vault::log::read_act(r)).collect();
     let order = core_vault::fold_order(&acts, &BTreeSet::new());
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
     order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id).map(|a| (*a).clone())).collect()

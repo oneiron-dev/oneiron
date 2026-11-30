@@ -23,7 +23,6 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, View};
 use core_rows::store::WholeView;
-use core_vault::SignedAct;
 use core_vault::log::{TABLE_ACT, log_place};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -172,7 +171,7 @@ pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &P
             continue;
         }
         if key.table == TABLE_ACT {
-            if let Some(act) = row.read::<SignedAct>() {
+            if let Some(act) = core_vault::log::read_act(&row) {
                 out.push(Unit::Act(act));
             }
             continue;
