@@ -1005,3 +1005,23 @@ fn own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change() {
     }
     assert!(VaultPart::made().root_way_remains(None).is_ok(), "a vault not yet rooted is one machine");
 }
+
+#[test]
+fn va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_anew() {
+    let mut ks = Keystore::in_memory();
+    let (r1, p1) = key(&mut ks);
+    let (_, p2) = key(&mut ks);
+    let (_, acts) = branches();
+    let covered: BTreeSet<ActId> = acts.iter().map(|a| a.id()).collect();
+    let vault = acts[1].body.vault.unwrap();
+    let seal = |q: QuorumPolicy| checkpoint::seal(vault, vec![acts[5].id()], covered.clone(), q, b"state".to_vec());
+    let head = seal(QuorumPolicy::owner_roots([p1]));
+    // Built again over the same state and policy: the head's id, so nothing new is kept and nothing more is owed.
+    assert_eq!(seal(QuorumPolicy::owner_roots([p1])).header.id(), head.header.id());
+    let attested = [checkpoint::attest(&ks, &r1, &head.header).unwrap()];
+    assert!(head.header.quorum.is_met(&head.header, &attested));
+    // The root policy moved, the coverage did not: a new checkpoint, which the old attestations do not carry.
+    let moved = seal(QuorumPolicy::owner_roots([p1, p2]).at_least(2));
+    assert_ne!(moved.header.id(), head.header.id());
+    assert!(!moved.header.quorum.is_met(&moved.header, &attested));
+}
