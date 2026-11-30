@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Core wave, run 1 (card T26 and the joins of the move)
 
-check_s: 0.45 | test_s: 1.91 | rust_lines: 9522 (from `tools/crate_seconds.sh core-replica`, run on the build
+check_s: 0.40 | test_s: 1.48 | rust_lines: 9551 (from `tools/crate_seconds.sh core-replica`, run on the build
 machine beside other builds, not on the measuring machine)
 
 What changed, in one place each:
