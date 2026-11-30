@@ -41,6 +41,7 @@ pub enum WalkOrder {
 /// none), and may end the walk with a refusal. Returns the projects in the order reached, each with
 /// its distance from a start; in the order [`WalkOrder::Nearest`] that distance is the shortest.
 // CHOICE[T6]: the graph is Project's data, so Project walks it, once, here; the compare of places along the chain it gives is Scope's (`core_scope::ancestry`).
+// PORTED FROM crates/oneiron/src/workspace_roster/project/branch.rs, edges.rs and fold/ancestry.rs: parent links and the ancestor walk that refuses a cycle, rewritten for a graph (card T6). PJ7 (FIX 11087, 11753, a lead answers only inside its effective slice): `read::effective_slice` and `Slice::fits_under`, tests `pj_3_a_sub_projects_slice_of_authority_is_no_wider_than_each_parents`, `t6_an_unrelated_project_cannot_borrow_a_chain`.
 pub fn walk_up(
     starts: &[ProjectId],
     links: &Links,

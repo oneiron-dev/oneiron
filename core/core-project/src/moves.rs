@@ -353,6 +353,7 @@ pub fn draft_resolution(view: &dyn View, project: ProjectId, at: Moment) -> Resu
 /// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it
 /// names the fork's anchor and every branch, and unless it becomes the revision in force
 /// (ARCH-0067 `#project-history-built`, "Board resolution").
+// PORTED FROM crates/oneiron-records/src/workspace_roster/project/resolution.rs, crates/oneiron/src/workspace_roster/project/fork_evidence.rs and owner_signer.rs: the board's resolution names the anchor and every branch it saw, and the Owner's seal names every seal it supersedes; both new moves. Tests `pj_4_the_boards_revision_outranks_the_leads_and_a_tie_widens_nothing`, `pj_4_two_revisions_made_at_once_on_two_machines_give_the_same_revision_in_force_on_both`.
 pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<Batch, Refusal> {
     let project = signed.body.project;
     let f = read_in_force(view, project).ok_or_else(unknown_project)?;
