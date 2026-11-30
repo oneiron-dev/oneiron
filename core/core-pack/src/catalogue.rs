@@ -422,7 +422,7 @@ pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRo
 
 /// The batch that writes `row`, expecting the row exactly as it was read, and, when what is in
 /// force changes, the marker that has the Gate build the table of verbs again.
-fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
+pub(crate) fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
     let key = row_key(row.name());
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
@@ -611,21 +611,8 @@ pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 /// disarms its jobs from the marker); ITS DECLARATION STAYS for as long as rows of its kinds
 /// remain (PK-1).
 pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
-    let (found, mut row) = need_row(view, pack)?;
-    match row.state {
-        S::Candidate | S::RefusedCandidate => {
-            PACK_LIFE.go(row.state, M::Remove, S::Absent)?;
-            let key = row_key(pack);
-            Ok(Batch::new().expect(key.clone(), Expected::Version(found.version())).delete(key).owe(WORK_REBUILD_VERB_TABLE, pack.as_str().as_bytes()))
-        }
-        state => {
-            row.state = PACK_LIFE.go(state, M::Remove, S::Removed)?;
-            if let Some(up) = row.upgrade.take() {
-                row.held.remove(&up.pin.hash);
-            }
-            Ok(write(Some(&found), &row, place, true))
-        }
-    }
+    let (found, row) = need_row(view, pack)?;
+    crate::removal::removal(&found, row, place).map(|r| r.batch)
 }
 
 /// True when a row of a kind any held declaration of this pack declares is still in the vault.

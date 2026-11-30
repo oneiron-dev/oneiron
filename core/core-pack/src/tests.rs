@@ -12,14 +12,14 @@ use std::collections::BTreeSet;
 
 const WORLD: Purpose = Purpose::new("test.world");
 
-fn place() -> Place {
+pub(crate) fn place() -> Place {
     Place::whole_world(Id::of(WORLD, &[]))
 }
 fn stamp() -> Stamp {
     let x = Id::of(WORLD, &[b"x"]);
     Stamp { who: x, when: Moment(1), basis: x, machine: x }
 }
-fn apply(w: &mut WriteHandle, b: Batch) {
+pub(crate) fn apply(w: &mut WriteHandle, b: Batch) {
     w.apply(Change::from_batch(b, &stamp())).expect("the batch applies");
 }
 fn n(s: &'static str) -> Name {
@@ -380,7 +380,7 @@ fn an_install_while_the_vault_runs_brings_values_not_keys() {
 // The catalogue
 // ---------------------------------------------------------------------------------------------
 
-fn store_with_core() -> (Store, WriteHandle) {
+pub(crate) fn store_with_core() -> (Store, WriteHandle) {
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&core(), place()).expect("the first commit"));
     (store, w)

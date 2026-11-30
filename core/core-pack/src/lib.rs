@@ -34,6 +34,7 @@ pub mod files;
 pub mod hooks;
 pub mod manifest;
 pub mod organ;
+pub mod removal;
 pub mod outside;
 pub mod validate;
 
@@ -64,6 +65,7 @@ pub use files::{PackFile, file_in_force, serve};
 pub use manifest::Manifest;
 pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
 pub use outside::IntentOutcome;
+pub use removal::{Removal, removal, route_open};
 pub use validate::{check_format, is_reserved, own_prefixes, validate};
 
 use core_base::register::{Invariant, Name};
@@ -121,6 +123,8 @@ pub mod words {
     /// A file's path is not a plain relative path.
     pub const FILE_PATH: Name = Name::new("pack.file_path");
     pub const NOT_INSTALLED: Name = Name::new("pack.not_installed");
+    /// A route through a pack that is removed, off, or has another pin in force than the call was built from.
+    pub const ROUTE_HALTED: Name = Name::new("pack.route_halted");
     /// An install of a pack that is installed already; a newer version is an upgrade.
     pub const ALREADY_INSTALLED: Name = Name::new("pack.already_installed");
     pub const VERSION_NOT_NEWER: Name = Name::new("pack.version_not_newer");
@@ -160,7 +164,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED,
     ];
 }
 
