@@ -143,3 +143,66 @@ fn va4_a_deleted_vault_runs_no_step_of_the_tick_and_a_waiting_one_still_does() {
     assert!(report.receipts.is_empty() && report.drained == 0);
     assert_eq!(g.seq(), seq, "nothing was committed");
 }
+
+/// Card T12, a telling that the entry refuses: the tick tells an owed outcome behind a try of Run's
+/// owed work (claimed and started by this process's worker, the fence checked before the entry
+/// runs). The entry's refusal ends that try failed, with a receipt; the outcome stands and stays
+/// owed; and the Gate invents no retry: later ticks make no further try and say nothing more.
+/// The entry here is a verb of the core, which is no entry the core alone calls, so the telling is
+/// refused before any body runs.
+#[test]
+fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_more() {
+    use crate::effect::rows::{ToldTo, intent_draft, read_intent};
+    use crate::effect::{IntentKey, IntentOutcome, IntentState, OutsideRequest};
+    let mut g = start_c();
+    let _ = g.tick(at(10), TickBudget::default());
+    let entry = Name::new("people.read");
+    assert!(g.verbs.get(&entry).is_some(), "a verb of the core is in the table of verbs");
+    // An act that sent one request, as its commit and the commit of its outcome leave it.
+    let machine = Holder::machine(g.machine);
+    let header = ActHeader {
+        call: CallId::of(&[b"an act that sent"]),
+        verb: Name::new("test.send"),
+        actor: machine,
+        for_whom: machine,
+        place: crate::open::vault_place(),
+        under: Vec::new(),
+        origin: Origin::Host,
+    };
+    let key = IntentKey { call: header.call, number: 0 };
+    let request = OutsideRequest { port: Name::new("test.port"), request: b"a request".to_vec() };
+    let journalled = crate::effect::journal(&g.store.snapshot(), &header, &[request], None, at(20)).expect("the intent journals");
+    let c = CoreCommit::new(&g, VERB_TICK, b"the act").batch(journalled);
+    land(&mut g, c, at(20)).expect("the act's commit lands");
+    let view = g.store.snapshot();
+    let mut row = read_intent(&view, &key).expect("the intent reads").expect("the intent is stored");
+    row.state = IntentState::Closed;
+    row.outcome = Some(IntentOutcome::Sent { answer: b"taken".to_vec() });
+    row.told = Some(ToldTo { pack: core_pack::CORE, entry });
+    let request_key = key.bytes();
+    let owed = core_run::OwedOutcome {
+        request_key: &request_key,
+        place: row.place,
+        named: std::collections::BTreeSet::new(),
+        started_under: core_run::StartedUnder { act: header.call.0, grant: None },
+    };
+    let (first_try, owed) = core_run::owe_outcome(&view, &due::run_here(&g, Moment(30)), owed, lease_ms(&g).expect("the lease")).expect("the outcome is owed");
+    drop(view);
+    let mut c = CoreCommit::new(&g, VERB_TICK, b"the outcome").batch(Batch::new().put(intent_draft(&row)).and(owed));
+    c.clear = g.store.markers(&crate::kinds::WORK_INTENT_OPEN);
+    land(&mut g, c, at(30)).expect("the outcome's commit lands");
+
+    let report = g.tick(at(40), TickBudget::default());
+    assert_eq!(report.refused.iter().filter(|r| r.word == crate::words::NO_SUCH_VERB).count(), 1, "{:?}", report.refused);
+    let told = |r: &Receipt| r.verb.as_str() == "gate.outcome_told";
+    assert_eq!(report.receipts.iter().filter(|r| told(r)).count(), 3, "the claim, the start and the failed end, each with its receipt");
+    let tr = core_run::read_try(&g.store.snapshot(), first_try).expect("the try of the telling");
+    assert_eq!(tr.state(), core_run::TryState::Closed);
+    assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1, "the outcome stands and stays owed");
+
+    let later = g.tick(at(50), TickBudget::default());
+    assert!(later.refused.iter().all(|r| r.word != crate::words::NO_SUCH_VERB) && !later.receipts.iter().any(told), "{:?}", later.refused);
+    let work = core_run::read_work(&g.store.snapshot(), core_run::owed_work(&request_key)).expect("the owed work");
+    assert_eq!(work.latest().map(|t| t.id), Some(first_try), "no further try was made");
+    assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1);
+}
