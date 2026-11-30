@@ -13,7 +13,7 @@
 
 pub use crate::merge::{Answer, AnswerProof};
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
-use crate::removal::{ProvedFullCopies, removal_leaves_a_full_copy};
+use crate::removal::{EndTaken, ProvedFullCopies, ends_that_count_for_nothing, removal_leaves_a_full_copy};
 use crate::settings::grant_reaches_vault;
 use crate::{
     Admission, DeviceClass, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
@@ -27,7 +27,7 @@ use core_rows::scope::Moment;
 use core_secret::{PublicKey, ReceivingKey, Signature};
 use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The machine of the rooting commit (step 2, 4.5, start A or B, item 3: "this machine's profile").
 pub const KIND_FIRST_MACHINE: Name = Name::new("machine.first_machine");
@@ -318,7 +318,13 @@ pub fn fold_act(part: &mut MachinePart, act: &SignedAct, handed: &Handed<'_>) ->
 
 fn fold_seen(part: &mut MachinePart, act: &Seen<'_>, handed: &Handed<'_>) -> Result<(), Refusal> {
     let mut next = part.clone();
-    fold_into(&mut next, act, handed)?;
+    if let Err(refusal) = fold_into(&mut next, act, handed) {
+        // An end held here that counts for nothing at its moment is let go: it ends nothing.
+        if refusal.word == words::LAST_FULL_COPY {
+            part.release_end(&act.id);
+        }
+        return Err(refusal);
+    }
     *part = next;
     Ok(())
 }
@@ -614,22 +620,44 @@ fn removed(p: &mut MachinePart, act: &Seen<'_>, x: Removal, h: &Handed<'_>) -> R
     };
     if record.standing != MachineStanding::Removed {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-        last_copy_guard(p, &x.machine, act, h)?;
+        judge_the_moment(p, &x.machine, act, h)?;
     }
     end_standing(p, &x.machine, act, h);
     Ok(())
 }
 
 /// The one guard before a loss ([`removal_leaves_a_full_copy`]) for an end that arrives signed,
-/// with Replica's proof and Setting's switch as handed in at the act's parents. An end the Gate
-/// already proved and held is not judged again (card T2): the Gate asks the same guard when it
-/// proves the end on its branch.
-fn last_copy_guard(p: &MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
-    if proved_end(p, machine, act) {
-        return Ok(());
-    }
+/// with Replica's proof and Setting's switch as handed in at the act's parents, judged with the
+/// ends of its moment (the ends taken in that this act did not see) undone. An end the Gate already
+/// proved and held is not judged alone again (card T2): the Gate asks the same guard when it proves
+/// the end on its branch. Then the ends of the moment are judged together, held or not
+/// ([`ends_that_count_for_nothing`]): this end counts for nothing with `machine.last_full_copy`, or
+/// an end of the moment taken in before it is undone, so the part is the same in every order.
+fn judge_the_moment(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
     let nothing = ProvedFullCopies::default();
-    removal_leaves_a_full_copy(p, h.full_copies.unwrap_or(&nothing), act.parents, h.last_copy_allowed, machine)
+    let copies = h.full_copies.unwrap_or(&nothing);
+    let this = end_taken(machine, act, h);
+    let mut moment: BTreeMap<ActId, EndTaken> =
+        p.ends_taken().filter(|(end, _)| !saw(act.parents, h.ancestry, end)).map(|(end, t)| (*end, t.clone())).collect();
+    let mut before = p.clone();
+    moment.keys().for_each(|end| before.undo_end(end));
+    if !proved_end(p, machine, act) {
+        removal_leaves_a_full_copy(&before, copies, act.parents, h.last_copy_allowed, machine)?;
+    }
+    moment.insert(act.id, this.clone());
+    let lost = ends_that_count_for_nothing(&before, &moment);
+    if lost.contains(&act.id) {
+        return refuse(words::LAST_FULL_COPY, "an end of the same moment that comes first in the vault's order removes the other machines proved full");
+    }
+    lost.iter().for_each(|end| p.undo_end(end));
+    p.take_end(act.id, this);
+    Ok(())
+}
+
+/// The end as Machine takes it in: its machine, Replica's proof if it was judged at the act's parents, Setting's switch.
+fn end_taken(machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> EndTaken {
+    let judged_here = h.full_copies.filter(|c| c.at == act.parents.iter().copied().collect::<BTreeSet<_>>());
+    EndTaken { machine: *machine, proved_full: judged_here.map(|c| c.machines.clone()).unwrap_or_default(), allowed: h.last_copy_allowed }
 }
 
 /// Card T2: true when the Gate proved this end on its own branch and handed it in
@@ -649,6 +677,7 @@ fn end_standing(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Ha
     }
     p.remove(machine);
     p.hold_end(*machine, act.id);
+    p.take_least_end(act.id, end_taken(machine, act, h));
     let least = p.ends_held(machine).next().copied();
     if let Some(f) = p.facts.get_mut(machine) {
         f.ended_by = least;
@@ -679,7 +708,7 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
     }
     if record.standing != MachineStanding::Removed {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-        last_copy_guard(p, &x.machine, act, h)?;
+        judge_the_moment(p, &x.machine, act, h)?;
     }
     if end_standing(p, &x.machine, act, h)
         && let Some(f) = p.facts.get_mut(&x.machine)

@@ -54,6 +54,10 @@ mod tests_second_pass;
 mod tests_second_run;
 #[cfg(test)]
 mod tests_third_run;
+#[cfg(test)]
+mod tests_moment;
+#[cfg(test)]
+mod tests_home;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
@@ -304,6 +308,10 @@ pub struct MachinePart {
     /// temporary machine's job), whether or not the fold has reached them in Vault's order.
     #[serde(default)]
     proved_ends: BTreeMap<MachineId, BTreeSet<ActId>>,
+    /// The ends that removed a machine that was in, each with Replica's proof and Setting's switch
+    /// at its parents, so the ends of one moment are judged together ([`removal::ends_that_count_for_nothing`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ends_taken: BTreeMap<ActId, removal::EndTaken>,
 }
 
 impl MachinePart {
@@ -487,6 +495,47 @@ impl MachinePart {
     /// order; the fold of the end itself then takes it without judging its signer again.
     pub fn hold_end(&mut self, machine: MachineId, end: ActId) {
         self.proved_ends.entry(machine).or_default().insert(end);
+    }
+
+    /// Lets go of an end held here that counts for nothing (the moment rule of the last full copy).
+    pub(crate) fn release_end(&mut self, end: &ActId) {
+        self.proved_ends.retain(|_, ends| {
+            ends.remove(end);
+            !ends.is_empty()
+        });
+    }
+
+    /// The ends taken in that removed a machine that was in, in id order.
+    pub(crate) fn ends_taken(&self) -> impl Iterator<Item = (&ActId, &removal::EndTaken)> {
+        self.ends_taken.iter()
+    }
+
+    pub(crate) fn take_end(&mut self, end: ActId, taken: removal::EndTaken) {
+        self.ends_taken.insert(end, taken);
+    }
+
+    /// A second end of a machine already taken in: the record is the end with the least id, so two
+    /// ends of one machine leave one record in either order.
+    pub(crate) fn take_least_end(&mut self, end: ActId, taken: removal::EndTaken) {
+        let later = self.ends_taken.iter().find(|(e, t)| t.machine == taken.machine && **e > end).map(|(e, _)| *e);
+        if let Some(later) = later {
+            self.ends_taken.remove(&later);
+            self.ends_taken.insert(end, taken);
+        }
+    }
+
+    /// Undoes an end taken in that counts for nothing at its moment: its machine is in again, as
+    /// before the end, and the end is no longer held.
+    pub(crate) fn undo_end(&mut self, end: &ActId) {
+        let Some(taken) = self.ends_taken.remove(end) else { return };
+        self.release_end(end);
+        if let Some(r) = self.machines.get_mut(&taken.machine) {
+            r.standing = MachineStanding::In;
+        }
+        if let Some(f) = self.facts.get_mut(&taken.machine) {
+            f.ended_by = None;
+            f.job_ended = None;
+        }
     }
 
     /// The proved ends of a machine's standing held here, in id order.

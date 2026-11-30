@@ -19,7 +19,8 @@ use core_grant::{GrantId, GrantPart, GrantState};
 use core_people::ActDraft;
 use core_base::register::Refusal;
 use core_vault::ActId;
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The standing Grants whose holder is a machine that was removed: ended by the removal, though
 /// Grant's part still lists them as standing until take-backs count. Every reader of a machine's
@@ -113,8 +114,8 @@ pub struct ProvedFullCopies {
 /// parents, [`crate::settings::allows_removing_last_full_copy`]). A proof judged at other parents
 /// counts for nothing.
 pub fn removal_leaves_a_full_copy(part: &MachinePart, copies: &ProvedFullCopies, parents: &[ActId], allowed: bool, machine: &MachineId) -> Result<(), Refusal> {
-    let keeps = part.is_in(machine) && (part.effective_home() == Some(*machine) || copies.machines.contains(machine));
     let judged_here = copies.at == parents.iter().copied().collect::<BTreeSet<_>>();
+    let keeps = part.is_in(machine) && (part.effective_home() == Some(*machine) || judged_here && copies.machines.contains(machine));
     let another = judged_here && copies.machines.iter().any(|m| m != machine && part.is_in(m));
     if !keeps || another || allowed {
         return Ok(());
@@ -123,4 +124,40 @@ pub fn removal_leaves_a_full_copy(part: &MachinePart, copies: &ProvedFullCopies,
         words::LAST_FULL_COPY,
         "no other machine that is in is proved to keep everything: give another machine the full copy and let Replica prove it, or switch on the Setting machine.remove_last_full_copy",
     ))
+}
+
+/// An end that removed a machine that was in, as Machine took it in: the machine, Replica's proof at
+/// the end's parents (empty when the proof handed in was judged elsewhere) and Setting's switch there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndTaken {
+    pub machine: MachineId,
+    pub proved_full: BTreeSet<MachineId>,
+    pub allowed: bool,
+}
+
+/// The lead's rule for the ends of one moment, the same as Grant's for two Owners: when the ends of
+/// a moment would leave no machine that is proved full, the end that comes later in Vault's order
+/// counts for nothing with `machine.last_full_copy`. `before` is the part with the moment's ends
+/// undone. In order, an end of a machine that keeps everything (the home, or a machine a proof of the
+/// moment names full) counts for nothing when the moment's proofs name another machine that is in
+/// and every such machine is removed by an end before it that counts; its risky switch on at its
+/// parents lets it through. Gives the ends that count for nothing, the same in every order the ends
+/// are met in.
+// TRIAL[machine-33]: Vault's order of the acts of one moment is read as the order of their ids, as Grant's (grant-20).
+pub(crate) fn ends_that_count_for_nothing(before: &MachinePart, moment: &BTreeMap<ActId, EndTaken>) -> BTreeSet<ActId> {
+    let home = before.effective_home();
+    let full: BTreeSet<MachineId> = moment.values().flat_map(|t| t.proved_full.iter().copied()).filter(|m| before.is_in(m)).collect();
+    let mut gone = BTreeSet::new();
+    let mut lost = BTreeSet::new();
+    for (end, t) in moment {
+        let keeps = home == Some(t.machine) || full.contains(&t.machine);
+        let mut others = full.iter().filter(|m| **m != t.machine).peekable();
+        let none_left = others.peek().is_some() && others.all(|m| gone.contains(m));
+        if keeps && !t.allowed && none_left {
+            lost.insert(*end);
+        } else {
+            gone.insert(t.machine);
+        }
+    }
+    lost
 }
