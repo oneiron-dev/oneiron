@@ -985,17 +985,59 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     }
     let place = judged.map_or(f.place, |j| j.input.place);
     let under = judged.map(Judged::under).unwrap_or_default();
+    let batch = give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[], false));
+    let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
         end: ReceiptEnd::Refused,
         word: Some(refusal.word.clone()),
-        batch: give_back(gate, f, times).and(f.ends_the_wait()).and(measurement::row(f, place, &f.notes, &[], false)),
+        batch,
         arrived: Vec::new(),
         acts: Vec::new(),
         clear: f.cleared_by_a_refusal(),
         keep_answer: None,
     };
-    let receipt = land_refusal(gate, f, plan, times);
+    let receipt = if ends_inner { commit::commit_call_at(gate, plan, times, f.request).ok().map(|done| done.receipt) } else { land_refusal(gate, f, plan, times) };
+    CallAnswer::Refused { refusal, receipt }
+}
+
+/// A resumed act stays held when it is refused, except the inner act an outer act waits on: that
+/// pair would wait for ever. Its refusal's commit is its end: the held row leaves, its ask is
+/// closed, the key of its call ends, and the outer act's next run is owed with the refusal's word,
+/// which the outer body's same call is then refused with (`waiting::inner_decided`).
+fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: Times) -> (Batch, bool) {
+    let Some((held, version)) = &f.resumed else { return (batch, false) };
+    let read = gate.read_state(times);
+    if read_waiting(&read.snapshot, &held.id).is_none() {
+        return (batch, false);
+    }
+    let key = held_key(&held.id);
+    let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
+    let ended = batch.and(close).expect(key.clone(), Expected::Version(*version)).delete(key);
+    (waiting::inner_decided(&read.snapshot, &held.id, Some(word), ended), true)
+}
+
+/// A waiting act whose verb has left the table of verbs (its pack was removed) cannot run again. It
+/// ends dropped, from its frozen row alone: a receipt under its own call, its row gone, the key of
+/// its call ended, and the tick's marker cleared in the same commit.
+fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, clear: Vec<Marker>, times: Times) -> CallAnswer {
+    let refusal = Refusal::new(crate::words::NO_SUCH_VERB, format!("the waiting act's verb {} is no longer in the table of verbs; the act is dropped", row.verb));
+    if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped) {
+        return unstored(r);
+    }
+    let key = waiting_key(&inner);
+    let actor = row.actor.thaw().holder();
+    let plan = CommitPlan {
+        header: ActHeader { call: row.call, verb: row.verb.clone(), actor, for_whom: row.for_whom.unwrap_or(actor), place: row.at, under: Vec::new(), origin: row.origin.thaw() },
+        end: ReceiptEnd::Dropped,
+        word: Some(refusal.word.clone()),
+        batch: Batch::new().expect(key.clone(), Expected::Version(version)).delete(key),
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear,
+        keep_answer: None,
+    };
+    let receipt = commit::commit_call_at(gate, plan, times, row.request).ok().map(|done| done.receipt);
     CallAnswer::Refused { refusal, receipt }
 }
 
@@ -1105,7 +1147,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         return (unstored(Refusal::new(crate::words::HELD_ACT_GONE, "no act waits on that inner act, or it was run again already")), asked);
     };
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
-        return (unstored(Refusal::new(crate::words::NO_SUCH_VERB, format!("the waiting act's verb {} is no longer in the table of verbs", row.verb))), asked);
+        return (drop_waiting(gate, inner, row, version, clear, times), asked);
     };
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);

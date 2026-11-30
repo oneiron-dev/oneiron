@@ -183,3 +183,41 @@ fn va4_no_act_is_admitted_in_a_vault_whose_end_row_does_not_read() {
     }
     assert_eq!(gate.store.snapshot().seq(), seq, "nothing is written");
 }
+
+/// The held inner call, what round 2 left (3): a waiting act whose verb has left the table of verbs
+/// is dropped from its frozen row: a receipt under its own call ending "dropped", and its row gone,
+/// so nothing waits for ever on a pack that was removed.
+#[test]
+fn a_waiting_act_whose_verb_is_gone_is_dropped_with_a_receipt_and_its_row_leaves() {
+    let mut gate = open();
+    let inner = HeldId::of(&[b"an inner act"]);
+    let actor = ProvedActor::Machine(MachineId(gate.machine));
+    let waiting = WaitingAct {
+        call: CallId::of(&[b"the outer act"]),
+        verb: Name::new("gone.verb"),
+        input: Vec::new(),
+        place: place(),
+        at: place(),
+        actor: FrozenActor::freeze(&actor),
+        for_whom: None,
+        origin: FrozenOrigin::freeze(&Origin::Host),
+        request: Id::of(crate::judge::PURPOSE_EFFECT, &[b"the outer request"]),
+        inner,
+        inner_dropped: None,
+    };
+    let key = waiting_key(&inner);
+    set_up(&mut gate, Batch::new().put(core_rows::store::Draft::of(key.clone(), crate::kinds::KIND_WAITING, place(), &waiting)), at(2_000));
+    assert!(read_waiting(&gate.store.snapshot(), &inner).is_some());
+
+    match run_again(&mut gate, inner, Vec::new(), at(2_100)).0 {
+        CallAnswer::Refused { refusal, receipt } => {
+            assert_eq!(refusal.word, crate::words::NO_SUCH_VERB);
+            let receipt = receipt.expect("the drop leaves a receipt");
+            assert_eq!(receipt.end, ReceiptEnd::Dropped);
+            assert_eq!(receipt.call, waiting.call);
+        }
+        other => panic!("the waiting act is dropped: {other:?}"),
+    }
+    assert!(read_waiting(&gate.store.snapshot(), &inner).is_none(), "its row is gone");
+    assert!(gate.store.snapshot().get(&key).is_none());
+}

@@ -77,10 +77,13 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
     let view = gate.store.snapshot();
     let own = super::read_held(&view, &inner)
         .is_some_and(|(held, _)| matches!(held.origin, FrozenOrigin::Nested { outer, .. } if outer == f.call));
-    // TRIAL[join-inner-of-held]: an act that was itself held for an ask and resumed keeps its answer unspent until its write; kept waiting, it would be judged as a new act when run again. Built: such an act ends refused with this word, as before.
-    if !own || f.resumed.is_some() {
+    // An act that was itself held for an ask and resumed spends its answer in the commit that keeps it
+    // waiting (below): run again, it goes on as an act that asked before and asks nobody again.
+    // TRIAL[join-inner-of-held]: an act resumed from its own ask that a further outer act waits on is not kept waiting (its end would have to owe that outer act's next run from a row it no longer has); it ends refused with this word, as before. So does a read (GA-8: a read never waits).
+    let awaited_itself = f.resumed.as_ref().is_some_and(|(held, _)| read_waiting(&view, &held.id).is_some());
+    if !own || awaited_itself || !judged.verb.is_write() {
         let verb = &judged.verb.name;
-        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or this act was held itself)", inner.0));
+        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, a read, or an act another act waits on)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held) {
@@ -105,6 +108,18 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         Some(w) if w.key == key => Batch::new().expect(key.clone(), Expected::Version(w.version)),
         Some(w) => w.ends().expect(key.clone(), Expected::Absent),
         None => Batch::new().expect(key.clone(), Expected::Absent),
+    };
+    // GA-4, GA-9: the answer of an act resumed from its own ask is spent here, expecting the ask as
+    // read, and its held row leaves: of two resumes one lands, and the act is admitted once.
+    let before = match &f.resumed {
+        None => before,
+        Some((held, version)) => match core_checkin::spend(&view, held.ask, held.id.0, held.effect, &super::here(gate, times)) {
+            Ok(spent) => {
+                let own_row = super::held_key(&held.id);
+                before.and(spent).expect(own_row.clone(), Expected::Version(*version)).delete(own_row)
+            }
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+        },
     };
     let plan = CommitPlan {
         header: f.header(row.at, judged.under()),
