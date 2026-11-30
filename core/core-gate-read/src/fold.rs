@@ -2048,7 +2048,7 @@ mod tests {
         d.keys.push(key);
         let t = Arc::new(put_together(&d, &[]).expect("a core declaration with one key"));
         for round in 0..4 {
-            let Second { mut a, mut acts, .. } = second();
+            let Second { mut a, mut acts, p2: member, k2: member_key, .. } = second();
             let mut m = TestMachine::new(&t, false);
             m.take_all(&acts);
             let p2 = PersonId::of(&[b"an owner for a while"]);
@@ -2090,6 +2090,23 @@ mod tests {
             assert_eq!(after.take(&give), FoldOutcome::Counted);
             let seen = a.s.sign(&k2, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), vec![give.id()]);
             assert_eq!(after.take(&seen), FoldOutcome::Counted, "an Owner by a give the move had seen");
+            // Card T24: a key bound before its person was an Owner is of no owner grade. The second person is made
+            // an Owner and moves the mark with such a key, written after the give: it counts for nothing.
+            let member_owner = Give {
+                holder: Holder::person(member),
+                role: Some(core_grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let member_give = a.s.next(&after, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&member_owner));
+            assert_eq!(after.take(&member_give), FoldOutcome::Counted);
+            assert!(after.folded.owners().contains(&member), "the second person is an Owner");
+            let plain_key = a.s.next(&after, &member_key, a.vault, core_setting::ACT_MOVE_MARK, mv.clone());
+            assert_eq!(after.take(&plain_key), FoldOutcome::Refused, "an Owner's move signed with a key of no owner grade");
+            assert_eq!(log::verdict(&after.view(), &plain_key.id()), Some(Verdict::CountsForNothing(core_setting::words::MARK_NEEDS_OWNER)));
             a.s.seq = seqs.clone();
             a.s.seq.insert(a.owner_pub, seqs.get(&a.owner_pub).copied().unwrap_or(0) + 1);
             // At the same moment as the give, it counts for nothing.
