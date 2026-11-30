@@ -671,7 +671,7 @@ pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) 
                 kind: KIND_SIGNED_ACT,
                 place: core_vault::log::log_place(),
                 stamp,
-                body: postcard::to_allocvec(act).expect("a signed act encodes"),
+                body: core_vault::log::act_row_body(act),
             };
             b = l.retain(b, &RowKey::by_id(TABLE_ACT, act.id().0), &row, WhyRetained::ArchiveFromSomeoneElse);
         }
