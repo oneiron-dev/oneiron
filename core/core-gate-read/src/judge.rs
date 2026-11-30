@@ -1361,6 +1361,12 @@ mod tests {
     /// The test vault; `window_ms` is the undo-send window set at the vault, if any; with `source_not_held` the memo of
     /// world b was written from a record this copy does not hold.
     fn vault_made(window_ms: Option<i64>, source_not_held: bool) -> Vault {
+        let window = window_ms.map(|ms| (core_setting::KEY_UNDO_SEND_WINDOW_MS, Value::Int(ms)));
+        vault_with(window.as_slice(), source_not_held)
+    }
+
+    /// The test vault with these Settings set at the vault.
+    fn vault_with(settings: &[(Name, Value)], source_not_held: bool) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
@@ -1369,9 +1375,8 @@ mod tests {
             write.apply(Change::from_batch(b, &stamp)).expect("the test batch applies");
         };
         apply(core_setting::first_commit(&tables.keys));
-        if let Some(ms) = window_ms {
-            let key = core_setting::KEY_UNDO_SEND_WINDOW_MS;
-            apply(core_setting::set(&store.snapshot(), &tables.keys, &key, core_setting::SettingPlace::Vault, Value::Int(ms)).expect("the window is set"));
+        for (key, value) in settings {
+            apply(core_setting::set(&store.snapshot(), &tables.keys, key, core_setting::SettingPlace::Vault, value.clone()).expect("the Setting is set"));
         }
         let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
         let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
@@ -1529,6 +1534,39 @@ mod tests {
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+    }
+
+    /// A promise (card T10): each guard is a risky Setting. On, which is the default, the Owner's own guarded act is
+    /// held for ONE confirm on the Owner's own proof, and another actor's goes with no ask only under a Grant of the
+    /// Owner's that names the guard's key; switched off by the Owner, his own act goes and its basis names the guard.
+    #[test]
+    fn t10_a_guard_is_a_risky_setting_the_owner_switches_off_and_a_grant_of_the_owners_names() {
+        let guard = GuardedEffect::KeysOrRecoveryChange;
+        let key = guard.switch_key().expect("the guard has a switch");
+        let reached: BTreeSet<Name> = [guard.name()].into_iter().collect();
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let (ann, bob, cy) = (p.holder("ann"), p.holder("bob"), p.holder("cy"));
+        p.give(bob, &[n("notes.write"), core_grant::judge::setting_key_power(&key).expect("the key is named by a power")], Reach::Vault);
+        p.give(cy, &[n("notes.write")], Reach::Vault);
+        let waits = |v: &Vault, caller: &'static str| {
+            let read = read_state(v, &p, MachinePart::default(), true);
+            let req = request(&p, caller, "notes.write", ActInput::default());
+            let j = judged(&read, &req).expect("the caller holds the power");
+            // The Owner's proof is of owner grade here (the bench's keys are not); nobody else's is.
+            let ProvedActor::Person(proved) = j.actor.clone() else { panic!("a person is proved") };
+            let actor = ProvedActor::Person(Proved { owner_grade: caller == "ann", ..proved });
+            let facts = wait_facts_reaching(&read, j.call, &j.verb, &req.input, &actor, &j.power, &reached);
+            does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides")
+        };
+        let on = vault();
+        let Waits::Ask { plan, ladder } = waits(&on, "ann") else { panic!("the Owner's own guarded act is held") };
+        assert_eq!(plan.to, core_checkin::AskTo::OwnProof(PersonId(ann.id)), "for her one confirm on her own proof");
+        assert_eq!(ladder.rungs.iter().map(|r| r.people.clone()).collect::<Vec<_>>(), vec![vec![PersonId(ann.id)]], "one rung, the actor");
+        assert_eq!(waits(&on, "bob"), Waits::Go(GoBasis::GuardGranted(vec![guard])), "a Grant of the Owner's names the guard for bob");
+        assert!(matches!(waits(&on, "cy"), Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder), "no Grant names it for cy: an ask to the ladder");
+        let off = vault_with(&[(key, Value::Bool(false))], false);
+        assert_eq!(waits(&off, "ann"), Waits::Go(GoBasis::GuardOff(vec![guard])), "switched off: the Owner's own act goes");
+        assert!(matches!(waits(&off, "cy"), Waits::Ask { .. }), "the Owner's switch speaks for the Owner's own act only");
     }
 
     /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's
