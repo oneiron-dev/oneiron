@@ -224,12 +224,24 @@ fn installed(dir: &tempfile::TempDir) -> Gate {
     installed_with(dir, Ports::default())
 }
 
-fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
+/// The pack installed and nothing else: a candidate, its test run owed.
+fn candidate(dir: &tempfile::TempDir, ports: Ports) -> Gate {
     let mut gate = open(dir, at(1_000), ports);
     let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
     done(call_framed(&mut gate, "install", &Name::new("pack.install"), frame, crate::open::vault_place(), at(1_100)));
-    done(call(&mut gate, "lift", "pack.lift_hold", &PACK, crate::open::vault_place(), at(1_110)));
     gate
+}
+
+fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
+    let mut gate = candidate(dir, ports);
+    // Nothing by hand (card T13): the tick runs the candidate's owed test run and records its verdict.
+    let report = gate.tick(at(1_110), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    gate
+}
+
+fn due_key() -> core_schedule::DueKey {
+    core_schedule::DueKey::new(SWEEP, None)
 }
 
 fn receipts(gate: &Gate) -> Vec<Receipt> {
@@ -254,8 +266,9 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
     let own: Vec<_> = shown.grants.iter().filter(|(g, s)| g.holder == pack && *s == GrantState::Standing).collect();
     assert_eq!(own.len(), 1, "the install gave the pack one Grant of its own: {:?}", shown.grants);
     assert_eq!(own[0].0.powers, declaration().grant_asked.powers, "exactly what it asked, which the Owner holds");
-    let due = core_schedule::DueKey::new(SWEEP, None);
-    assert!(gate.store.snapshot().get(&due.row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
+    assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
+    assert!(!receipts(&gate).iter().any(|r| r.verb.as_str() == "pack.lift_hold"), "nobody lifted a hold: the tick ran the owed test run");
+    assert!(gate.store.markers(&core_pack::WORK_TEST_RUN).is_empty(), "and the mark of the owed test run is cleared");
 
     let report = gate.tick(at(2_000), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -270,13 +283,16 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
 #[test]
 fn g1_1_a_pack_whose_grant_was_taken_back_does_not_run_its_job() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
+    let mut gate = candidate(&dir, Ports::default());
     let pack = judge::pack_holder(&PACK);
     let shown: Shown = done_as(call(&mut gate, "show", "grant.show", &(), crate::open::vault_place(), at(1_200)));
     let (grant, _) = shown.grants.into_iter().find(|(g, _)| g.holder == pack).expect("the pack's own Grant");
     let back = core_grant::fold::TakeBack { grant: grant.id };
     done(call(&mut gate, "take back", "grant.take_back", &back, crate::open::vault_place(), at(1_300)));
-    let _ = gate.tick(at(2_000), TickBudget::default());
+    // The tick's test run brings the pack into force and its job falls due: the firing is tried and refused.
+    let report = gate.tick(at(2_000), TickBudget::default());
+    assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the pack is in force and its job is armed");
+    assert!(report.refused.iter().any(|r| r.word == core_grant::words::MISSING_POWER), "the firing reached Grant and was refused: {:?}", report.refused);
     assert!(gate.store.snapshot().get(&mark_key("swept")).is_none(), "no power, no run");
 }
 

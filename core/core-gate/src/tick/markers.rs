@@ -34,6 +34,11 @@ pub(crate) struct MarkerDrain {
 /// copy's own index work, then what leaves for people and the far side.
 pub(crate) const MARKERS: &[MarkerDrain] = &[
     MarkerDrain {
+        work: core_pack::catalogue::WORK_TEST_RUN,
+        what: "Pack: a candidate's test run is owed; the body's test entry is run where the body is and its verdict recorded (pack.record_verdict), before the tables are built again",
+        drain: super::test_runs::test_runs_owed,
+    },
+    MarkerDrain {
         work: core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
         what: "Pack: the catalogue changed; the tables and the table of verbs are built again (open::rebuild_tables), once",
         drain: rebuild_verb_table,

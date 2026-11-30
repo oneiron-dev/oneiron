@@ -32,6 +32,7 @@ mod markers;
 mod owed;
 mod people_jobs;
 mod settle;
+mod test_runs;
 #[cfg(test)]
 mod tests;
 mod upkeep;
@@ -101,9 +102,11 @@ pub mod words {
     /// A firing was refused because its armer no longer holds the power (SC-7): the line of the
     /// report that tells the armer and the project's lead.
     pub const FIRING_REFUSED: Name = Name::new("gate.firing_refused");
+    /// A pack's own test run failed: the line of the report that says what failed. The verdict is recorded.
+    pub const TEST_RUN_FAILED: Name = Name::new("gate.test_run_failed");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED]
+        vec![NO_CORE_MOVE, MARKER_UNREADABLE, ASK_DENIED, SETTING_UNREADABLE, FIRING_REFUSED, TEST_RUN_FAILED]
     }
 }
 
