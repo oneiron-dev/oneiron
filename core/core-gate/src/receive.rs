@@ -426,7 +426,7 @@ fn settle_work(view: &dyn View, unit: &Unit, mut taken: Taken, cx: &Receiving) -
     }
     let Some(local) = view.get(&c.key) else { return Ok(taken) };
     let settled = core_run::settle(&local, &c.row, cx.times.authority)?;
-    let body = postcard::to_allocvec(&settled).expect("a work row encodes: every field is plain data");
+    let body = core_run::work_body(&settled);
     if body == local.body && body == c.row.body {
         // The same work on both machines: Replica's merge (the later stamp) picks one stamp.
         return Ok(taken);

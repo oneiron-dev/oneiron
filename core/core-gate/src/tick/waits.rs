@@ -116,16 +116,10 @@ fn resync(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// The tries of this machine, as stored.
+/// The open tries of this machine, as stored: read through Run's index of open tries.
 pub(super) fn tries_here(gate: &Gate) -> Vec<TryRow> {
     let me = MachineId(gate.machine);
-    gate.store
-        .snapshot()
-        .scan(&core_run::TABLE_TRY, &[])
-        .into_iter()
-        .filter_map(|(_, row)| row.read::<TryRow>())
-        .filter(|tr| tr.machine() == me)
-        .collect()
+    core_run::open_tries(&gate.store.snapshot()).into_iter().filter(|tr| tr.machine() == me).collect()
 }
 
 /// Step 5. Run's moves for claims that lapsed: a claimed or running try whose lease ran out by
