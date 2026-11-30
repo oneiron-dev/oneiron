@@ -42,7 +42,10 @@ pub use core_decls::setting::{
     WorkBound,
 };
 pub use key::{KeyDeclRules, KeyTable};
-pub use mark::{Caller, MarkRow, MayChange, OwnerGrant, RelaxedRisky, mark_row_key, may_change, move_mark, relaxation};
+pub use mark::{
+    ACT_MOVE_MARK, Caller, MarkMove, MarkRow, MayChange, OwnerGrant, RelaxedRisky, SettingFold, SettingHanded, mark_row_key,
+    may_change, move_mark, relaxation, rooting_mark_moves,
+};
 pub use read::{InForce, ReadAt, Source, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
@@ -77,6 +80,9 @@ pub const KIND_MARK: Name = Name::new("setting.mark");
 const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels and each machine writes this row from its own \
      fold (ARCH-0086 1.6); with no root the vault is this one machine; a sync: install value is a choice about this machine";
 
+const MARK_ROWS_STAY: &str = "a view: in a rooted vault the Owner's signed move of a mark travels and each machine writes this \
+     row from its own fold; with no root the vault is this one machine";
+
 /// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
 /// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
 pub const KEY_UNDO_SEND_WINDOW_MS: Name = Name::new("gate.undo_send_window_ms");
@@ -95,8 +101,9 @@ pub fn kinds() -> Vec<KindDecl> {
     // TRIAL[setting-9]: the accepted defaults travel as rows; ARCH-0086 1.6 carries the default layer as one signed head act per pack, not built here.
     let default = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_DEFAULT, TABLE_DEFAULT, Shape::Table) };
     let accepted = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_ACCEPTED, TABLE_ACCEPTED, Shape::Table) };
-    // TRIAL[setting-10]: the Owner's move of a mark travels as a row, as the accepted defaults do; in a rooted vault it is the Owner's signed act, not built here.
-    let mark = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MARK, TABLE_MARK, Shape::Table) };
+    // The mark's row is a view: in a rooted vault the Owner's signed move travels (`setting.move_mark`) and each machine writes the row from its fold.
+    let mark = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MARK, TABLE_MARK, Shape::Table) }
+        .stays_on_one_machine(MARK_ROWS_STAY);
     vec![
         value.stays_on_one_machine(VALUE_ROWS_STAY),
         content.stays_on_one_machine(VALUE_ROWS_STAY),

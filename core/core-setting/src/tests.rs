@@ -875,6 +875,66 @@ fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     assert!(relaxation(guard, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
 }
 
+fn parts(name: &str, kind: Name, payload: Vec<u8>) -> core_rows::act::ActParts {
+    core_rows::act::ActParts {
+        id: id(name),
+        vault: None,
+        kind,
+        signer: id("key of the owner"),
+        seq: 1,
+        parents: Vec::new(),
+        at: Moment(1),
+        payload,
+    }
+}
+
+/// In a rooted vault the Owner's move of a mark is a signed act, folded by Setting's one fold rule: only an Owner's
+/// move counts; a replay changes nothing; two Owners' moves that did not see each other read risky in either order
+/// (SG-1); the mark's row is the fold's view, and with no root the rows are the state the rooting signs.
+#[test]
+fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one_fold_rule() {
+    use core_rows::act::FoldRule;
+    let (store, mut w, keys) = marked();
+    let rule = SettingFold;
+    assert_eq!(rule.kinds(), ACT_KINDS);
+    let proofs = owner_proofs();
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true };
+    let other = SettingHanded { signer_is_owner: false, ..owner };
+    let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }.encode());
+    let mut part = SettingPart::new();
+    assert_eq!(rule.fold_act(&mut part, &relax, &other).unwrap_err().word, words::MARK_NEEDS_OWNER);
+    assert_eq!(part, SettingPart::new(), "a refused move leaves the part as it was");
+    rule.fold_act(&mut part, &relax, &owner).unwrap();
+    let once = part.clone();
+    rule.fold_act(&mut part, &relax, &owner).unwrap();
+    assert_eq!(part, once, "a replay changes nothing");
+    assert_eq!(part.mark(&GUARD), Some(SetBy::Normal));
+    // The fold's view: one row of `setting.mark`, and the mark in force follows it.
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    assert_eq!(mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap(), SetBy::Normal);
+    assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the row already is what the fold gives");
+    // Two Owners' moves that did not see each other: risky, whatever the order of arrival.
+    let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![] }.encode());
+    let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky, seen: vec![] }.encode());
+    let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![id("back"), id("apart")] }.encode());
+    for order in [[&back, &apart], [&apart, &back]] {
+        let mut p = SettingPart::new();
+        order.iter().for_each(|a| rule.fold_act(&mut p, a, &owner).unwrap());
+        assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Risky));
+        rule.fold_act(&mut p, &after, &owner).unwrap();
+        assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Normal), "a move that saw both decides");
+    }
+    // A write of a value goes through the same one call.
+    let write = act("a write", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
+    rule.fold_act(&mut part, &parts("a write", write.kind, write.payload), &owner).unwrap();
+    assert_eq!(part.heads(&vault_slot(&CAP)), vec![id("a write")]);
+    // With no root the rows are the state: the moved mark reads back from its row, and the rooting signs one move for it.
+    let (store, mut w, keys) = marked();
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &self::owner()).unwrap(), "relax");
+    assert_eq!(SettingPart::from_rows(&store.snapshot()).mark(&GUARD), Some(SetBy::Normal));
+    assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }]);
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");

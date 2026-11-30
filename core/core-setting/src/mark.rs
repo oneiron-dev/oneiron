@@ -5,17 +5,28 @@
 //!
 //! Who may change a key is judged here from values the Gate hands in (is the caller the Owner; which Grants of the
 //! Owner's that name the key stand now); the Gate fetches them and applies the verdict with its ordinary checks.
+//!
+//! With no root the mark's row is the state ([`move_mark`]). In a rooted vault the Owner's move is a signed act of
+//! kind [`ACT_MOVE_MARK`], folded by Setting's one fold rule ([`SettingFold`], the form `core_rows::act::FoldRule`), and
+//! the row is a view of the fold, written by [`crate::projection`].
 
 use crate::compare::direction;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
-use crate::{KIND_MARK, TABLE_MARK, Value, words};
+use crate::slot::{ActProofs, SettingAct, SettingPart, fold_act};
+use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::{KeyDecl, SetBy};
+use core_rows::act::{ActParts, FoldRule};
+use core_rows::form::{decode, encode};
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The kind of signed act by which the Owner moves a key's mark in a rooted vault.
+pub const ACT_MOVE_MARK: Name = Name::new("setting.move_mark");
 
 /// The body of a row of `setting.mark`: the mark the Owner moved a key to. No row: the key's declared mark.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,10 +104,132 @@ pub fn move_mark(view: &dyn View, keys: &KeyTable, key: &Name, to: SetBy, caller
     if read_mark(view, decl) == to {
         return Ok(batch);
     }
-    let draft = Draft::in_form(rk, KIND_MARK, store_place(&SettingPlace::Vault), &MarkRow { key: key.clone(), set_by: to })
-        .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
-    Ok(batch.put(draft))
+    Ok(batch.put(mark_draft(&MarkRow { key: key.clone(), set_by: to })?))
 }
+
+fn mark_draft(row: &MarkRow) -> Result<Draft, Refusal> {
+    Draft::in_form(mark_row_key(&row.key), KIND_MARK, store_place(&SettingPlace::Vault), row)
+        .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))
+}
+
+/// The payload of an act of kind [`ACT_MOVE_MARK`]: the key, the mark it moves to, and the moves of that key's mark the
+/// Owner saw when signing. In the stored form (`core_rows::form`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkMove {
+    pub key: Name,
+    pub to: SetBy,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<Id>,
+}
+
+impl MarkMove {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self).expect("a move of a mark encodes")
+    }
+}
+
+/// One move of a mark held in Setting's part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MarkAct {
+    seen: Vec<Id>,
+    to: SetBy,
+}
+
+/// Folds one Owner's move of a mark into the part. `signer_is_owner` is the Gate's proof at the act's basis; a move
+/// by anyone else is refused and leaves the part as it was. A replay changes nothing; a key this build does not know
+/// is held, inert, and counts when the build learns it.
+pub(crate) fn fold_mark_act(part: &mut SettingPart, id: Id, payload: &[u8], signer_is_owner: bool) -> Result<(), Refusal> {
+    let mv: MarkMove = decode(payload).map_err(|_| Refusal::new(words::ACT_UNREADABLE, "the move of a mark does not decode"))?;
+    if !signer_is_owner {
+        return Err(Refusal::new(
+            words::MARK_NEEDS_OWNER,
+            format!("the mark of the setting key {} is moved by the Owner alone", mv.key),
+        ));
+    }
+    part.marks.entry(mv.key).or_default().entry(id).or_insert(MarkAct { seen: mv.seen, to: mv.to });
+    Ok(())
+}
+
+impl SettingPart {
+    /// The mark the Owner's signed moves give a key; `None` when no move is held. The heads are the moves no other move
+    /// saw: when they agree, theirs; when two Owners' moves that did not see each other differ, the stricter, risky
+    /// (SG-1: whatever the order of arrival).
+    pub fn mark(&self, key: &Name) -> Option<SetBy> {
+        let acts = self.marks.get(key)?;
+        let seen: BTreeSet<&Id> = acts.values().flat_map(|a| a.seen.iter()).collect();
+        let mut heads = acts.iter().filter(|(id, _)| !seen.contains(id)).map(|(_, a)| a.to);
+        let first = heads.next().unwrap_or(SetBy::Risky);
+        Some(if heads.all(|h| h == first) { first } else { SetBy::Risky })
+    }
+}
+
+/// With no root the mark rows are the state: each row is one move that counts, named by the act its row was written by.
+/// A row that cannot be read is a move to risky.
+pub(crate) fn marks_from_rows(view: &dyn View, part: &mut SettingPart) {
+    for (key, row) in view.scan(&TABLE_MARK, b"") {
+        let Ok(name) = std::str::from_utf8(&key).map_err(|_| ()).and_then(|k| Name::parse(k).map_err(|_| ())) else { continue };
+        let to = match row.read_in_form::<MarkRow>() {
+            Ok(body) if body.key == name => body.set_by,
+            _ => SetBy::Risky,
+        };
+        part.marks.entry(name).or_default().insert(row.stamp.basis, MarkAct { seen: Vec::new(), to });
+    }
+}
+
+/// The moves the rooting install signs for the marks this vault holds as rows, one act of kind [`ACT_MOVE_MARK`] each,
+/// beside [`crate::rooting_payload`]'s batch act, so the rooting changes no mark.
+pub fn rooting_mark_moves(view: &dyn View, keys: &KeyTable) -> Vec<MarkMove> {
+    keys.iter()
+        .filter(|decl| view.get(&mark_row_key(&decl.name)).is_some())
+        .map(|decl| MarkMove { key: decl.name.clone(), to: read_mark(view, decl), seen: Vec::new() })
+        .collect()
+}
+
+/// The rows of `setting.mark` as the fold gives them, for every key of this build whose mark the Owner moved.
+pub(crate) fn mark_projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch {
+    let mut batch = Batch::new();
+    for key in part.marks.keys().filter(|k| keys.get(k).is_some()) {
+        let Some(to) = part.mark(key) else { continue };
+        let rk = mark_row_key(key);
+        let now = view.get(&rk).and_then(|r| r.read_in_form::<MarkRow>().ok());
+        let want = MarkRow { key: key.clone(), set_by: to };
+        if now.as_ref() != Some(&want) {
+            if let Ok(draft) = mark_draft(&want) {
+                batch = expect_as_seen(view, &rk, batch).put(draft);
+            }
+        }
+    }
+    batch
+}
+
+/// What the Gate hands Setting's fold rule for one act: the table of keys, what the authority fold proved of the act
+/// (for a write of a value), and whether its signer is an Owner of the vault at the act's basis (for a move of a mark).
+#[derive(Clone, Copy, Debug)]
+pub struct SettingHanded<'a> {
+    pub keys: &'a KeyTable,
+    pub proofs: &'a ActProofs,
+    pub signer_is_owner: bool,
+}
+
+/// Setting's one fold rule, in the one form of every notion's (`core_rows::act::FoldRule`, card T1): the Gate makes one
+/// call for every kind of [`ACT_KINDS`], a write of values or a move of a mark.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SettingFold;
+
+impl FoldRule for SettingFold {
+    type Part = SettingPart;
+    type Handed<'a> = SettingHanded<'a>;
+    fn kinds(&self) -> &[Name] {
+        ACT_KINDS
+    }
+    fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
+        if act.kind == ACT_MOVE_MARK {
+            return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner);
+        }
+        fold_act(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.proofs, h.keys)
+    }
+}
+
 
 /// A key declared risky that stands relaxed now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

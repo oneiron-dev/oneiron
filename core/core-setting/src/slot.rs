@@ -90,7 +90,7 @@ pub const ACT_SET: Name = Name::new("setting.set");
 /// Many rows in one act: "A batch is one act" (ARCH-0086 1.6); the rooting install's batch.
 pub const ACT_BATCH: Name = Name::new("setting.batch");
 /// Setting's kinds of signed act.
-pub const ACT_KINDS: &[Name] = &[ACT_SET, ACT_BATCH];
+pub const ACT_KINDS: &[Name] = &[ACT_SET, ACT_BATCH, crate::mark::ACT_MOVE_MARK];
 
 /// What one row of a signed act writes. A value travels as its own bytes, so that one value
 /// that does not decode spoils its own slot and not the whole act.
@@ -221,6 +221,10 @@ struct Slot {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SettingPart {
     slots: BTreeMap<SlotId, Slot>,
+    /// The Owner's signed moves of a key's mark, by key, each kept by its act's id ([`crate::fold_mark_act`]). Left
+    /// out of the bytes when empty, so a part folded before the mark keeps its bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) marks: BTreeMap<Name, BTreeMap<Id, crate::mark::MarkAct>>,
 }
 
 impl SettingPart {
@@ -267,6 +271,7 @@ impl SettingPart {
             let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
+        crate::mark::marks_from_rows(view, &mut part);
         part
     }
 }
@@ -449,6 +454,10 @@ fn unreadable_act(why: &str) -> Refusal {
 /// know is stored, inert. The part changes whole or not at all.
 // CHOICE[C77]: a signed Setting of a pack's key is counted by the core's rule here, body or not; the pack's own check runs only where its body is.
 pub fn fold_act(part: &mut SettingPart, act: &SettingAct<'_>, proofs: &ActProofs, keys: &KeyTable) -> Result<(), Refusal> {
+    if *act.kind == crate::mark::ACT_MOVE_MARK {
+        // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
+        return crate::mark::fold_mark_act(part, act.id, act.payload, false);
+    }
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));
     }
@@ -547,10 +556,10 @@ pub fn rooting_payload(view: &dyn View, keys: &KeyTable) -> SettingActPayload {
 }
 
 /// The rows of `setting.value` as the fold gives them, for every slot of a `sync: vault` key the
-/// part holds: put where the row differs, deleted where the slot gives no row. Each write expects
-/// the row as this view saw it.
+/// part holds: put where the row differs, deleted where the slot gives no row; and the rows of `setting.mark` for every
+/// key whose mark the Owner moved. Each write expects the row as this view saw it.
 pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch {
-    let mut batch = Batch::new();
+    let mut batch = crate::mark::mark_projection(view, part, keys);
     for (slot_id, slot) in &part.slots {
         let Some(decl) = keys.get(&slot_id.key) else { continue };
         if decl.sync == Sync::Install {
