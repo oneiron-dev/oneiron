@@ -85,8 +85,8 @@ fn a_removal_reaches_an_act_it_had_not_seen_in_both_orders_and_spares_one_it_saw
     assert_eq!(act_first.state(&laptop), MachineState::Removed);
 
     let all = Ancestry::of(w.acts.iter().chain([&end, &unseen]));
-    assert!(act_first.stood_at(&laptop, &seen.id(), &seen.body.parents, &all));
-    assert!(!act_first.stood_at(&laptop, &unseen.id(), &unseen.body.parents, &all));
+    assert!(act_first.stood_for(&laptop, &seen.id(), &seen.body.parents, &all));
+    assert!(!act_first.stood_for(&laptop, &unseen.id(), &unseen.body.parents, &all));
     // RP-14: a write of the removed machine is taken in only when its remover had seen it.
     assert!(act_first.takes_write_of(&laptop, |_| true) && !act_first.takes_write_of(&laptop, |_| false));
     assert!(act_first.takes_write_of(&w.home, |_| false), "a machine with no end held loses no write");

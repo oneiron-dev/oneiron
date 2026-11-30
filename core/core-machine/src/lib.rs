@@ -35,6 +35,7 @@
 
 pub mod acts;
 pub mod answers;
+pub mod merge;
 pub mod naming;
 pub mod pairing;
 pub mod removal;
@@ -364,7 +365,7 @@ impl MachinePart {
         }
         match self.facts.get(machine) {
             None => MachineState::Paired,
-            Some(f) => acts::derive(&f.answers).0,
+            Some(f) => merge::derive(&f.answers).0,
         }
     }
 
@@ -373,7 +374,7 @@ impl MachinePart {
         if self.state(machine) != MachineState::Answered {
             return None;
         }
-        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.class)
+        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.class)
     }
 
     /// Whose machine it is, by the answer in force.
@@ -381,7 +382,7 @@ impl MachinePart {
         if self.state(machine) != MachineState::Answered {
             return None;
         }
-        self.facts.get(machine).and_then(|f| acts::derive(&f.answers).1).map(|a| a.owner)
+        self.facts.get(machine).and_then(|f| merge::derive(&f.answers).1).map(|a| a.owner)
     }
 
     /// The machine a key belongs to, in or removed: one key names one machine, with a root or
@@ -403,9 +404,23 @@ impl MachinePart {
     /// whichever branch wins". An act the end had seen keeps its standing when the log is folded
     /// again. The Gate fills People's `Handed::signer_is_machine` with this.
     // CHOICE[T2]: an end of a machine's standing reaches every act that the end had not seen; the Gate proves each end on its own branch and hands it to `hold_end` before it judges the other acts.
-    pub fn stood_at(&self, machine: &MachineId, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+    pub fn stood_for(&self, machine: &MachineId, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let Some(f) = self.facts.get(machine) else { return false };
         if self.ends_held(machine).any(|end| ancestry.reaches(end, act)) {
+            return false;
+        }
+        match f.started_by {
+            Some(start) => acts::saw(parents, ancestry, &start),
+            None => true,
+        }
+    }
+
+    /// The trial's form of the same question, asked without the act's id: no end of the machine's
+    /// standing is held here at all, and its start is among these parents' ancestors.
+    // TRIAL[join-ends]: kept only for the Gate's two callers in `core-gate-read` (the fold's `signer_is_machine` and its machine signer); they hand the act's id to `stood_for`, and this goes. Without the id it cannot spare an act that a held end had seen, so a fold made again after a late end would drop that act.
+    pub fn stood_at(&self, machine: &MachineId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let Some(f) = self.facts.get(machine) else { return false };
+        if self.ends_held(machine).next().is_some() || !self.is_in(machine) {
             return false;
         }
         match f.started_by {

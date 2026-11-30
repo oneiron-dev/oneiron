@@ -11,6 +11,7 @@
 // CHOICE[C7]: Machine keeps the rule of its own kinds of signed act; the Gate folds; the rule takes values.
 // CHOICE[C38]: pairing and how far a machine is trusted stay in Machine; what a copy holds and the hand-over of the home are Replica's.
 
+pub use crate::merge::{Answer, AnswerProof};
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
 use crate::settings::grant_reaches_vault;
 use crate::{
@@ -23,7 +24,7 @@ use core_base::register::{Name, Refusal};
 use core_secret::{PublicKey, Signature};
 use core_vault::{ActId, Ancestry, SignedAct};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The machine of the rooting commit (step 2, 4.5, start A or B, item 3: "this machine's profile").
 pub const KIND_FIRST_MACHINE: Name = Name::new("machine.first_machine");
@@ -178,85 +179,6 @@ pub struct JobEnded {
     pub closed_try: core_base::fingerprint::Id,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Answers and the derived state
-// ---------------------------------------------------------------------------------------------
-
-/// What proves an answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AnswerProof {
-    /// Signed by a key that speaks for an Owner.
-    Owner,
-    /// Signed by the root key in the rooting commit.
-    Root,
-    /// Carried: signed by the machine itself or by our host's key. "A carried answer that marks a
-    /// machine yours stands only when a key the vault already trusts as the owner's also signed it.
-    /// Unproven, the machine stays held until an owner device confirms it" (identity hub
-    /// `#machine-profile-built`, CARRIER-SELF-ANSWER).
-    Carried,
-}
-
-/// One answer about a machine, as the part keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answer {
-    pub act: ActId,
-    pub revision: u64,
-    pub owner: PersonId,
-    pub class: MachineClass,
-    pub proof: AnswerProof,
-    pub confirmed_by: Option<ActId>,
-    pub dropped_by: Option<ActId>,
-    /// The answers about the same machine this act was written after. Its ancestors are folded
-    /// before it, so this set is complete when it is folded.
-    pub saw: BTreeSet<ActId>,
-}
-
-impl Answer {
-    fn proved(&self) -> bool {
-        self.proof != AnswerProof::Carried || self.confirmed_by.is_some()
-    }
-}
-
-fn differ(answers: &[&Answer]) -> bool {
-    answers.windows(2).any(|w| (w[0].owner, w[0].class) != (w[1].owner, w[1].class))
-}
-
-/// The state the answers give, and the answer in force. A function of the set of answers and of
-/// what each saw, so the same in every order of folding (MA-3).
-///
-/// Two different answers at one revision are a conflict. An answer at a higher revision counts only
-/// when it saw every answer of each conflict below it ("a later act that saw both settles it").
-pub(crate) fn derive(answers: &[Answer]) -> (MachineState, Option<&Answer>) {
-    let live: Vec<&Answer> = answers.iter().filter(|a| a.dropped_by.is_none()).collect();
-    if live.is_empty() {
-        return (MachineState::Paired, None);
-    }
-    let mut by_revision: BTreeMap<u64, Vec<&Answer>> = BTreeMap::new();
-    for a in &live {
-        by_revision.entry(a.revision).or_default().push(a);
-    }
-    let conflicts: Vec<(u64, Vec<ActId>)> = by_revision
-        .iter()
-        .filter(|(_, v)| differ(v))
-        .map(|(r, v)| (*r, v.iter().map(|a| a.act).collect()))
-        .collect();
-    let counts = |a: &&Answer| {
-        conflicts.iter().filter(|(r, _)| *r < a.revision).all(|(_, acts)| acts.iter().all(|x| a.saw.contains(x)))
-    };
-    let valid: Vec<&Answer> = live.into_iter().filter(counts).collect();
-    let Some(top) = valid.iter().map(|a| a.revision).max() else {
-        return (MachineState::Paired, None);
-    };
-    let tops: Vec<&Answer> = valid.into_iter().filter(|a| a.revision == top).collect();
-    if differ(&tops) {
-        return (MachineState::Conflict, None);
-    }
-    match tops.iter().find(|a| a.proved()) {
-        Some(a) => (MachineState::Answered, Some(a)),
-        None => (MachineState::Held, tops.first().copied()),
-    }
-}
-
 /// True when `x` is among the ancestors of an act with these parents (strictly).
 pub(crate) fn saw(parents: &[ActId], ancestry: &Ancestry, x: &ActId) -> bool {
     parents.contains(x) || parents.iter().any(|p| ancestry.is_ancestor(x, p))
@@ -330,7 +252,7 @@ fn signer_of(p: &MachinePart, act: &SignedAct, h: &Handed<'_>) -> Signer {
         return if core_grant::is_owner(person, h.grants, h.people) { Signer::Owner(person) } else { Signer::Person(person) };
     }
     if let Some(m) = p.machine_of_key(key)
-        && p.stood_at(&m, &act.id(), &act.body.parents, h.ancestry)
+        && p.stood_for(&m, &act.id(), &act.body.parents, h.ancestry)
     {
         return Signer::Machine(m);
     }
