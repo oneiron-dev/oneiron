@@ -24,7 +24,7 @@
 /// use core_base::register::Words;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
-/// #[register("doc.example")]
+/// #[register("doc.example", rename_all = "snake_case")]
 /// enum Example {
 ///     First,
 ///     #[register(name = "second.row")]
@@ -33,7 +33,7 @@
 ///
 /// assert_eq!(Example::NAME, "doc.example");
 /// assert_eq!(Example::ROWS, &[Example::First, Example::Second]);
-/// assert_eq!(Example::First.as_str(), "First");
+/// assert_eq!(Example::First.as_str(), "first");
 /// assert_eq!(Example::named("second.row"), Some(Example::Second));
 /// ```
 ///
@@ -43,7 +43,7 @@
 /// use core_base::register::Words;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
-/// #[register("doc.example")]
+/// #[register("doc.example", rename_all = "snake_case")]
 /// enum Example {
 ///     First,
 ///     Second(u8),
@@ -56,10 +56,10 @@
 /// use core_base::register::Words;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
-/// #[register("doc.example")]
+/// #[register("doc.example", rename_all = "snake_case")]
 /// enum Example {
 ///     First,
-///     #[register(name = "First")]
+///     #[register(name = "first")]
 ///     Second,
 /// }
 /// ```
@@ -70,7 +70,7 @@
 /// use core_base::register::Words;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
-/// #[register("doc.example")]
+/// #[register("doc.example", rename_all = "snake_case")]
 /// enum Example {
 ///     First,
 ///     #[register(name = "")]
@@ -82,7 +82,7 @@
 /// use core_base::register::Words;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
-/// #[register("doc.example")]
+/// #[register("doc.example", rename_all = "snake_case")]
 /// enum Example {
 ///     First,
 ///     #[register(name = "second row")]
@@ -114,6 +114,19 @@
 ///     Second,
 /// }
 /// ```
+///
+/// and a row whose spelling is no [`Name`](super::Name) (here serde's default, the variant as it stands):
+///
+/// ```compile_fail
+/// use core_base::register::Words;
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, Words)]
+/// #[register("doc.example")]
+/// enum Example {
+///     First,
+///     Second,
+/// }
+/// ```
 // CHOICE[words-name]: the old trait was named `Register`. The trial's `Register<T>` (a seam) keeps
 // that name, so the trait and its derive take ARCH-0094's word for this kind of Register: words.
 pub trait Words: Copy + Eq + 'static {
@@ -124,6 +137,9 @@ pub trait Words: Copy + Eq + 'static {
 
     /// The row's name: the one token that is stored and sent.
     fn name(self) -> &'static str;
+
+    /// The row as a [`Name`](super::Name). The derive makes each row with `Name::new` while the crate is built.
+    fn as_name(self) -> super::Name;
 
     /// The row with this name. `None` for a name the Register does not declare.
     fn named(name: &str) -> Option<Self> {

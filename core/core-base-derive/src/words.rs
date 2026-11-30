@@ -2,6 +2,8 @@
 //! `#[derive(Words)]` for `core_base::register::Words`: a closed list of names is
 //! declared once, as a plain enum, and its name table follows from that declaration.
 //!
+//! Every row is a `Name`: the derive writes one `Name::new` per row, so a spelling outside a name's alphabet
+//! (serde's default `PendingReview`) fails the build, and the alphabet stays in `core-base` alone.
 //! A row's name is the one serde writes for the same enum: a variant's `#[serde(rename = "..")]`,
 //! else the enum's `#[serde(rename_all = "..")]` applied to the variant, else the variant itself.
 //! An enum whose names differ from serde's (or that has no serde derive) states its own spelling:
@@ -84,7 +86,17 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     #( Self::#variants => #names, )*
                 }
             }
+
+            /// The row as a `Name`: the same token, in the one alphabet of names.
+            #vis const fn as_name(self) -> #core_base::register::Name {
+                match self {
+                    #( Self::#variants => #core_base::register::Name::new(#names), )*
+                }
+            }
         }
+
+        // Every row is made once while the crate is built: a spelling that is no `Name` fails the build.
+        const _: () = { #( ::core::mem::forget(#ident::as_name(#ident::#variants)); )* };
 
         impl #core_base::register::Words for #ident {
             const NAME: &'static str = #register_name;
@@ -92,6 +104,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn name(self) -> &'static str {
                 Self::as_str(self)
+            }
+
+            fn as_name(self) -> #core_base::register::Name {
+                Self::as_name(self)
             }
         }
     })
