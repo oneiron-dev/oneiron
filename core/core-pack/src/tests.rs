@@ -656,7 +656,7 @@ impl CompiledBody for MailBody {
         let note = core.call_port(&n("notes.render"), input)?;
         let key = core_rows::store::RowKey::by_id(n("mail.message"), cx.act);
         let batch = Batch::new().expect(key.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(key, n("mail.message"), cx.place, &note));
-        Ok(Answer { output: vec![seen], batch, waits_on: None })
+        Ok(Answer { output: vec![seen], batch, waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(vec![HookOutcome::Annotate(format!("{} ran", point.verb))])

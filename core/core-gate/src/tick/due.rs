@@ -245,12 +245,31 @@ fn firing(gate: &Gate, item: &DueItem, step: &[u8]) -> CoreCommit {
     c
 }
 
-/// What a firing's try was asked to read, for Run's read coverage (`core_run::close_read`, joined
-/// to both closes of a firing's try). Nothing: a pack cannot yet tell the core which sources a
-/// firing was to read, so no `run.read_coverage` row is written, and a missing row means "not
-/// known", never "complete".
-// TRIAL[join-rc-asked]: the value of "asked" has no way from a pack to the Gate (no field of the body's answer carries it); built: the two closes of a firing's try join `close_read` with nothing asked, so the value is the one thing left to hand in.
-const NOTHING_ASKED: &[core_run::Asked] = &[];
+/// What a body said its try was asked to read, as Run's value for the try's close
+/// (`core_run::close_read`). The pack tells what was asked; what was read Run sums from the rows
+/// the view served the try.
+pub(super) fn asked_of(told: Vec<core_pack_api::AskedToRead>) -> Vec<core_run::Asked> {
+    told.into_iter().map(|a| core_run::Asked { source: a.source, version: a.version, parts: a.parts }).collect()
+}
+
+/// After a firing's try closed: the rows of what its view served it are dropped, in a commit of
+/// their own (Run takes them only for a closed try). Its read coverage was summed from them in the
+/// close; a send's floor is frozen in its intent's own commit and nothing replays a try, so
+/// nothing reads them any more. A try that was served nothing costs no commit.
+fn drop_served_of(gate: &mut Gate, pass: &mut Pass<'_>, try_id: core_run::TryId) {
+    let view = gate.store.snapshot();
+    if core_run::served(&view, try_id).is_empty() {
+        return;
+    }
+    let need = core_run::ServedNeed { sends_unfrozen: 0, replay_until: None };
+    let dropped = core_run::drop_served(&view, &run_here(gate, pass.now()), try_id, need);
+    drop(view);
+    let subject = [try_id.0.to_stored().as_slice(), b"served"].concat();
+    match dropped.and_then(|batch| land(gate, CoreCommit::new(gate, core_run::KIND_TRY, &subject).batch(batch), pass.times)) {
+        Ok(done) => pass.landed(done),
+        Err(r) => pass.refuse(r),
+    }
+}
 
 /// What the firing itself ended in.
 enum Fired {
@@ -323,17 +342,18 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let at = TryRef { try_id: claim.try_id, fence };
     // The firing, then commit D.
     // TRIAL[gate-g7-tick-18]: RN-6 wants the receipt of a try's end signed by the machine that ran it; the commit door's `Receipt` has no signature, so it is written unsigned.
-    let fired = fire(gate, pass, item, job, act, work);
+    let (fired, asked) = fire(gate, pass, item, job, act, work);
     if pass.stops_after(b"act") {
         return;
     }
+    let ended = matches!(fired, Fired::Ended(_));
     let view = gate.store.snapshot();
     let here = run_here(gate, pass.now());
     // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
         Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)
-            .and_then(|(_, batch)| core_run::close_read(&view, at.try_id, NOTHING_ASKED, batch)),
+            .and_then(|(_, batch)| core_run::close_read(&view, at.try_id, &asked, batch)),
         Fired::Parked(waits_for) => core_run::park(&view, &here, at, waits_for),
     };
     drop(view);
@@ -341,7 +361,12 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         Ok(batch) => {
             let c = firing(gate, item, b"end").batch(batch);
             match land(gate, c, pass.times) {
-                Ok(done) => pass.landed(done),
+                Ok(done) => {
+                    pass.landed(done);
+                    if ended {
+                        drop_served_of(gate, pass, at.try_id);
+                    }
+                }
                 Err(r) => pass.refuse(r),
             }
         }
@@ -354,7 +379,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
 /// the firing, so that Run's answer to the Schedule (`answer_started`) moves the job on. A try that
 /// is no longer parked or running (lapsed, reclaimed, ended by an earlier tick) needs nothing.
 // TRIAL[gate-j2-14]: no verb continues a woken try and the tick ended only the firings it ran to the end itself, so a held firing's try stayed running and its job never fired again; built: the tick that resumes or drops the held act wakes and ends its try. An executor's lease that ran out while the try was parked (RN-15, C52) makes Run refuse the wake: that try stays parked (the report says why).
-pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, held: crate::types::HeldId, how: EndHow) {
+pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, held: crate::types::HeldId, how: EndHow, asked: &[core_run::Asked]) {
     let lease_ms = match super::lease_ms(gate) {
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),
@@ -387,13 +412,16 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
         return;
     }
     let Some(holder) = tr.holder() else { return };
-    let ended = core_run::end(&view, &here, tr.reference(), &holder, how).and_then(|batch| core_run::close_read(&view, latest, NOTHING_ASKED, batch));
+    let ended = core_run::end(&view, &here, tr.reference(), &holder, how).and_then(|batch| core_run::close_read(&view, latest, asked, batch));
     drop(view);
     match ended {
         Ok(batch) => {
             let c = CoreCommit::new(gate, core_run::KIND_TRY, &subject(b"end")).batch(batch);
             match land(gate, c, pass.times) {
-                Ok(done) => pass.landed(done),
+                Ok(done) => {
+                    pass.landed(done);
+                    drop_served_of(gate, pass, latest);
+                }
                 Err(r) => pass.refuse(r),
             }
         }
@@ -433,23 +461,24 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
 }
 
 /// The firing as an act.
-fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> Fired {
+fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (Fired, Vec<core_run::Asked>) {
+    let nothing_asked = |fired: Fired| (fired, Vec::new());
     let owner = gate.tables.jobs.declared(&job.name).map_or(core_pack::CORE, |d| d.owner.clone());
     if owner == core_pack::CORE {
         // TRIAL[gate-g7-tick-7]: a core job that is not a verb has no verb, no Grant and no judgement of its own: "judged again as it fires" is only the armer's Grant at Run's start (none for the core).
         let Some(core) = pass.core_jobs.iter().find(|c| c.job == job.name) else {
             let r = Refusal::new(words::NO_CORE_MOVE, format!("the core declares {} and has no move for it", job.name));
             pass.refuse(r.clone());
-            return Fired::Ended(EndHow::Failed { cause: r.word });
+            return nothing_asked(Fired::Ended(EndHow::Failed { cause: r.word }));
         };
         // The move's commit carries the act's call key: found, the move landed before a crash
         // cut the try short, and the firing is done (Run's journal says "started"; the act's
         // commit says "applied": the two together tell it, which RN-4 leaves to a person).
         if crate::commit::find_call(&gate.store.snapshot(), &CallId(act)).is_some() {
-            return Fired::Ended(EndHow::Done);
+            return nothing_asked(Fired::Ended(EndHow::Done));
         }
         let run = core.run;
-        return match run(gate, item, pass.times) {
+        return nothing_asked(match run(gate, item, pass.times) {
             Ok(mv) if mv.is_empty() => Fired::Ended(EndHow::Done),
             Ok(mv) => {
                 let mut c = firing(gate, item, b"move").batch(mv.batch);
@@ -473,11 +502,18 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
                 pass.refuse(r);
                 Fired::Ended(EndHow::Failed { cause })
             }
-        };
+        });
     }
     // A pack's job: its body is called by the job's name (`CompiledBody::call`), as an act.
+    // Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
+    // place the Store keeps the due row at. A call names a place, so the vault's own level is
+    // the Gate's place of the vault's own rows. The verb the job is run as says where its place is
+    // read from: the call, or the frame of its input, which then carries the same place (a frame
+    // with no place is refused for such a verb before it is judged).
+    let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
     let input = core_pack_api::ActInput {
-        place: None,
+        place: in_frame.then_some(place),
         audience: Vec::new(),
         payer: None,
         amount: None,
@@ -492,13 +528,11 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
         // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
         presented: core_people::Presented::OneMachine,
         for_whom: None,
-        // Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
-        // place the Store keeps the due row at. A call names a place, so the vault's own level is
-        // the Gate's place of the vault's own rows.
-        place: item.location.place().copied().unwrap_or_else(crate::open::vault_place),
+        place,
     };
     let origin = Origin::Job { pack: owner, job: job.name.clone(), work: work.0 };
-    match crate::call::run(gate, req, origin, pass.times) {
+    let (answer, asked) = crate::call::run_step(gate, req, origin, pass.times);
+    let fired = match answer {
         CallAnswer::Done { receipt, .. } => {
             pass.receipt(receipt);
             Fired::Ended(EndHow::Done)
@@ -516,7 +550,8 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             pass.refuse(refusal);
             Fired::Ended(EndHow::Failed { cause })
         }
-    }
+    };
+    (fired, asked_of(asked))
 }
 
 /// Run's answer to the Schedule for every row whose start marker is written (schedule-4: a marker
@@ -524,7 +559,7 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
 /// schedule-10: "the Schedule says when, the Run says whether"), by both tables
 /// (`core_run::started_work`, `answer_for_started`). Part of the firing that started it, so it
 /// takes nothing from the budget. A firing the tick ran to its end was answered in its close.
-fn answer_started(gate: &mut Gate, pass: &mut Pass<'_>) {
+pub(super) fn answer_started(gate: &mut Gate, pass: &mut Pass<'_>) {
     let now = pass.now();
     for started in core_run::started_work(&gate.store.snapshot()) {
         let view = gate.store.snapshot();

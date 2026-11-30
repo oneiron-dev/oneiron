@@ -315,7 +315,7 @@ impl CompiledBody for NotesBody {
         } else {
             [view.scan(&NOTES, &[]).len() as u64, view.seq()].iter().flat_map(|n| n.to_be_bytes()).collect()
         };
-        Ok(Answer { output, batch: Batch::new(), waits_on: None })
+        Ok(Answer { output, batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())

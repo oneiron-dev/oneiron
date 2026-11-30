@@ -336,7 +336,7 @@ impl CompiledBody for NotesBody {
     }
     fn call(&self, _: &Name, _: &ActContext, view: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let n = view.scan(&core_rows::memory::TABLE_RECORD, b"").len() as u32;
-        Ok(Answer { output: postcard::to_allocvec(&n).expect("a count encodes"), batch: Batch::new(), waits_on: None })
+        Ok(Answer { output: postcard::to_allocvec(&n).expect("a count encodes"), batch: Batch::new(), waits_on: None, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())

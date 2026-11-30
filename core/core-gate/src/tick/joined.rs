@@ -144,17 +144,24 @@ impl CompiledBody for TrialBody {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if *name == TRIAL_SEND {
             _core.call_port(&TRIAL_OUT, b"hello")?;
-            return Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None });
+            return Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() });
         }
         if *name != TRIAL_SWEEP {
             return Err(Refusal::new(Name::new("trial.no_such_verb"), "not a verb of the trial pack"));
         }
         let key = RowKey::new(TRIAL_RAN, cx.act.to_stored().to_vec());
-        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)), waits_on: None })
+        // The sweep reads its source, when a test put one there, and says it was asked to read all of it.
+        let asked = _view.get(&trial_source()).map(|row| core_pack_api::AskedToRead::whole(trial_source(), row.version())).into_iter().collect();
+        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)), waits_on: None, asked })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+/// The row the trial pack's sweep is asked to read (read coverage), in the pack's own table.
+fn trial_source() -> RowKey {
+    RowKey::new(TRIAL_RAN, b"the source".to_vec())
 }
 
 fn ran(g: &Gate) -> usize {
@@ -377,11 +384,14 @@ fn a_held_act_answered_with_a_deny_is_dropped_by_one_tick_with_a_receipt_and_not
 /// The trial pack installed through `pack.install` by the Owner, and passed by the core's test run.
 /// The test run is not a verb of this build: its verdict is written by the test (TRIAL[gate-j2-12]).
 fn install_trial(g: &mut Gate, t: u64) {
-    let decl = trial_pack();
-    done(g.call(owner_req("install trial", core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
+    install_pack(g, trial_pack(), t);
+}
+
+fn install_pack(g: &mut Gate, decl: Declaration, t: u64) {
+    done(g.call(owner_req(&format!("install {}", decl.name), core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
     // The verdict of the test run made outside the core, recorded by the Owner (gate-j2-12 mended).
     let verdict = crate::core_body::part_a::pack::VerdictArgs { pack: decl.name.clone(), hash: decl.content_hash(), passed: true };
-    done(g.call(owner_req("the trial's test run passed", crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t + 1)));
+    done(g.call(owner_req(&format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t + 1)));
 }
 
 #[test]
@@ -414,27 +424,36 @@ fn a_pack_installed_through_pack_install_is_in_the_table_of_verbs_after_the_tick
 
 /// The trial pack's own Grant for its verb, given by the Owner (start C: Grant's rows).
 fn give_trial(g: &mut Gate, t: u64) {
+    give_pack(g, &TRIAL, TRIAL_SWEEP, t);
+}
+
+/// A pack's own Grant for one verb of its, given by the Owner.
+fn give_pack(g: &mut Gate, pack: &Name, power: Name, t: u64) {
     let give = Give {
-        holder: pack_holder(&TRIAL),
+        holder: pack_holder(pack),
         role: None,
-        powers: [TRIAL_SWEEP].into_iter().collect(),
+        powers: [power].into_iter().collect(),
         reach: Reach::At(place()),
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
         widens: None,
     };
-    done(g.call(owner_req("give trial", Name::new("grant.give"), frame(&give)), at(t)));
+    done(g.call(owner_req(&format!("give {pack}"), Name::new("grant.give"), frame(&give)), at(t)));
 }
 
 /// The Owner's policy row at the vault: the trial pack's reversible work never asks. A pack is no
 /// person and has no role, so with no row the mode in force for it is "always ask".
 fn trial_never_asks(g: &mut Gate, t: u64) {
+    pack_never_asks(g, &TRIAL, t);
+}
+
+fn pack_never_asks(g: &mut Gate, pack: &Name, t: u64) {
     let ann = g.folded.people.first_person().expect("the first person");
     let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let whom = core_checkin::Whom::Person(PersonId(pack_holder(&TRIAL).id));
+    let whom = core_checkin::Whom::Person(PersonId(pack_holder(pack).id));
     let author = core_checkin::Author::PolicyHolder(ann);
     let row = ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-    done(g.call(owner_req("trial never asks", Name::new("checkin.write_mode_row"), frame(&ModeChange::Put(row))), at(t)));
+    done(g.call(owner_req(&format!("{pack} never asks"), Name::new("checkin.write_mode_row"), frame(&ModeChange::Put(row))), at(t)));
 }
 
 fn trial_row(g: &Gate) -> DueRow {
@@ -908,8 +927,7 @@ fn after_the_owners_answer_the_host_is_told_to_tick_now_and_not_only_at_next_wak
 
 /// Start C on a folder, the trial pack compiled into the build (not installed).
 fn start_c_on_disk(d: &Disk) -> Gate {
-    let ks = Keystore::open(&d.keys).expect("the keystore opens");
-    let mut g = opened(Gate::open(open_args(StoreAt::Folder(d.store.clone()), ks, true)));
+    let mut g = reopen(d, true);
     tick_until_quiet(&mut g, 1_100, 4);
     g
 }
@@ -947,7 +965,7 @@ fn a_held_firing_parked_before_a_reopen_goes_on_after_it_and_the_same_act_ends_o
 
     let mut g = reopen(&d, true);
     let answer = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
-    done(g.call(owner_req("ann approves after the reopen", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
+    done(g.call(owner_req("the owner approves after the reopen", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
     let report = g.tick(at(1_320), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(ran(&g), 1, "the held act landed");
@@ -990,7 +1008,7 @@ fn a_try_parked_before_a_reopen_and_woken_from_the_feed_is_this_processs_and_the
     };
     let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
     core_write(&mut g, batch, place(), 1_200);
-    let batch = core_run::claim(&g.store.snapshot(), &here, try_id, holder, 1_000_000, None).expect("claimed");
+    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, None).expect("claimed");
     core_write(&mut g, batch, place(), 1_200);
     let at_try = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").reference();
     let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at_try, &holder, true, None).expect("started") else {
@@ -1031,8 +1049,24 @@ fn no_move(_g: &mut Gate, _item: &DueItem, _t: Times) -> Result<CoreMove, Refusa
 const UNDER_GRANT: &[CoreJob] =
     &[CoreJob { job: TRIAL_UNDER_GRANT, what: "a core job armed under a person's Grant", declare: Some(under_grant_decl), taken_again: false, run: no_move }];
 
+/// One firing of `decl` about `subject`, due at `t`, armed by hand under `who`'s Grant.
+fn arm_under(g: &mut Gate, decl: &JobDecl, who: PersonId, grant: core_grant::GrantId, subject: &[u8], t: u64) -> DueKey {
+    let key = DueKey::new(decl.name.clone(), Some(Id::of(PURPOSE_TICK, &[subject])));
+    let arming = core_schedule::Arming {
+        now: Moment(t),
+        place: place(),
+        this_copy: g.copy.storage,
+        armed_by: Some(core_schedule::ArmedBy { who: who.0, grant: Some(grant.0) }),
+    };
+    // A deadline is armed with its moment; a repeating job is first due as it is armed.
+    let trigger = matches!(decl.when, When::Deadline).then_some(core_decls::schedule::Trigger::At(Moment(t)));
+    let batch = core_schedule::arm(&g.store.snapshot(), decl, key.subject, trigger, &core_schedule::InForce::new(), &arming).expect("armed");
+    core_write(g, batch, place(), t);
+    key
+}
+
 /// The ruling "a Grant taken back ends a reserved job and a running job". Two firings armed under
-/// Bob's Grant: one running (claimed and started by the tick, which then died), one reserved
+/// the second person's Grant: one running (claimed and started by the tick, which then died), one reserved
 /// (claimed, not started). While the Grant stands a tick changes neither. The Owner takes the Grant
 /// back: the next tick closes both as revoked.
 #[test]
@@ -1042,19 +1076,7 @@ fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next
     let TwoPeople { mut g, bob, ann_key, .. } = two_people(StoreAt::Folder(d.store.clone()), ks);
     tick_until_quiet(&mut g, 1_600, 4);
     let grant = core_grant::grants_of_holder(&g.folded.grant, &Holder::person(bob.0))[0];
-    let arm = |g: &mut Gate, subject: &[u8], t: u64| {
-        let key = DueKey::new(TRIAL_UNDER_GRANT, Some(Id::of(PURPOSE_TICK, &[subject])));
-        let arming = core_schedule::Arming {
-            now: Moment(t),
-            place: place(),
-            this_copy: g.copy.storage,
-            armed_by: Some(core_schedule::ArmedBy { who: bob.0, grant: Some(grant.0) }),
-        };
-        let trigger = core_decls::schedule::Trigger::At(Moment(t));
-        let batch = core_schedule::arm(&g.store.snapshot(), &under_grant_decl(), key.subject, Some(trigger), &core_schedule::InForce::new(), &arming).expect("armed");
-        core_write(g, batch, place(), t);
-        key
-    };
+    let arm = |g: &mut Gate, subject: &[u8], t: u64| arm_under(g, &under_grant_decl(), bob, grant, subject, t);
     let try_of = |g: &Gate, key: &DueKey, due: u64| latest_try(g, core_run::work_of_occurrence(key, Moment(due)));
 
     // Running: the tick claims and starts it, and dies before the move.
@@ -1080,21 +1102,232 @@ fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next
     assert_eq!(states(&g), (core_run::TryState::Running, core_run::TryState::Claimed));
 
     let t = at(2_050);
-    done(g.call(key_req(&g, &ann_key, "ann takes bob's grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant }), t), t));
+    done(g.call(key_req(&g, &ann_key, "the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant }), t), t));
     tick_with(&mut g, at(2_060), TickBudget::default(), UNDER_GRANT);
     for (name, tr) in [("running", try_of(&g, &running, 2_000)), ("reserved", try_of(&g, &reserved, 2_020))] {
         assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)), "the {name} try ends with its Grant");
     }
-    // What follows by itself: the stop asked of the running try is taken, Run answers the Schedule
-    // for both rows, the armer is owed one notice for each, and then nothing is left to do.
+    // The tick that revokes answers the Schedule for both rows itself: a revoked reserved try owes
+    // no stop, so nothing else would bring the host back before its due row's answer.
+    assert!(core_schedule::started(&g.store.snapshot()).is_empty(), "no due row is left started by the tick that revoked its try");
+    // What follows by itself: the stop asked of the running try is taken, the armer is owed one
+    // notice for each firing, and then nothing is left to do.
     let report = tick_with(&mut g, at(2_070), TickBudget::default(), UNDER_GRANT);
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert!(g.store.markers(&core_run::WORK_ASK_STOP).is_empty(), "the stop asked of the running try is taken");
-    let report = tick_with(&mut g, at(2_080), TickBudget::default(), UNDER_GRANT);
     let said: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
     assert_eq!(said, [&words::FIRING_REFUSED, &words::FIRING_REFUSED], "one notice for each firing that ended with the Grant");
-    let report = tick_with(&mut g, at(2_090), TickBudget::default(), UNDER_GRANT);
+    let report = tick_with(&mut g, at(2_080), TickBudget::default(), UNDER_GRANT);
     assert!(report.refused.is_empty() && report.receipts.is_empty(), "nothing is left: {:?}", report.refused);
+}
+
+/// The same ruling across a reopen: the Grant is taken back while a try of the process that then
+/// ends is running. The next `open` rechecks the Grants BEFORE its recovery of an earlier
+/// process's tries, so the try ends as revoked, and the first tick refuses its due row; recovery
+/// first marked it unconfirmed (its kind is not taken again), which the recheck never looks at.
+#[test]
+fn a_grant_taken_back_before_a_reopen_ends_the_earlier_processs_try_as_revoked_and_not_unconfirmed() {
+    let d = disk();
+    let ks = Keystore::open(&d.keys).expect("the keystore opens");
+    let TwoPeople { mut g, bob, ann_key, .. } = two_people(StoreAt::Folder(d.store.clone()), ks);
+    g.keystore.save().expect("the keys are saved");
+    tick_until_quiet(&mut g, 1_600, 4);
+    let grant = core_grant::grants_of_holder(&g.folded.grant, &Holder::person(bob.0))[0];
+    let running = arm_under(&mut g, &under_grant_decl(), bob, grant, b"running", 2_000);
+    let report = tick_until(&mut g, at(2_010), UNDER_GRANT, b"claim");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let work = core_run::work_of_occurrence(&running, Moment(2_000));
+    assert_eq!(latest_try(&g, work).state(), core_run::TryState::Running);
+    let t = at(2_050);
+    done(g.call(key_req(&g, &ann_key, "the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant }), t), t));
+    drop(g);
+
+    let mut g = reopen(&d, false);
+    let tr = latest_try(&g, work);
+    assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)), "revoked, not left unconfirmed by the recovery");
+    tick_with(&mut g, at(2_060), TickBudget::default(), UNDER_GRANT);
+    assert!(core_schedule::started(&g.store.snapshot()).is_empty(), "and its due row is answered by the first tick");
+}
+
+/// A firing of the trial pack's job armed by hand under a second person's Grant, its act held for
+/// the Owner's ask and its try parked on the held row. Gives the Gate, the Grant, the firing's due
+/// row and work, the held act and the Owner's go for it (not yet sent). The pack's own row fired
+/// at the rebuild and is held too; nobody answers that one.
+fn held_firing_under_a_grant(d: &Disk) -> (Gate, core_grant::GrantId, DueKey, core_run::WorkId, HeldId, AnswerArgs) {
+    let mut g = start_c_on_disk(d);
+    give_trial(&mut g, 1_150);
+    let invite = InviteArgs { kind: PersonKind::Human, label: "the armer".into(), lasts: 10_000_000, by_link: false };
+    let invited: Invited = out(g.call(owner_req("invite the armer", Name::new("people.invite"), frame(&invite)), at(1_160)));
+    done(g.call(owner_req("the armer accepts", Name::new("people.accept"), frame(&InvitationArgs { invitation: invited.invitation })), at(1_170)));
+    let give = Give {
+        holder: Holder::person(invited.person.0),
+        role: None,
+        powers: [core_decls::grant::powers::WORK].into_iter().collect(),
+        reach: Reach::At(place()),
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    done(g.call(owner_req("give the armer", Name::new("grant.give"), frame(&give)), at(1_180)));
+    let grant = core_grant::grants_of_holder(&g.folded.grant, &Holder::person(invited.person.0))[0];
+    install_trial(&mut g, 1_200);
+    g.tick(at(1_210), TickBudget::default());
+    let key = arm_under(&mut g, &trial_pack().jobs.remove(0), invited.person, grant, b"armed under a grant", 1_220);
+    let report = g.tick(at(1_230), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let work = core_run::work_of_occurrence(&key, Moment(1_220));
+    let (held_id, row) = report
+        .receipts
+        .iter()
+        .filter(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Held)
+        .filter_map(|r| crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(r.call)))
+        .map(|(row, _)| (row.id, row))
+        .find(|(_, row)| matches!(row.origin, crate::call::FrozenOrigin::Job { work: w, .. } if w == work.0))
+        .expect("the firing's act is held");
+    let parked = latest_try(&g, work);
+    assert_eq!((parked.state(), parked.record().grant), (core_run::TryState::Parked, Some(grant.0)), "parked, and its record names the armer's Grant");
+    let go = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
+    (g, grant, key, work, held_id, go)
+}
+
+/// The door of the resume: a go and a take-back that land between two ticks. The tick's settled
+/// asks run before its recheck of the Grants, and the resume judges the pack, whose own Grant
+/// still stands; so the resume checks the firing's try and the Grant its record names first. The
+/// held act is dropped with Run's word and never lands; the try ends revoked in the same tick.
+#[test]
+fn a_go_does_not_resume_a_parked_firing_whose_armers_grant_was_taken_back_before_the_tick() {
+    let d = disk();
+    let (mut g, grant, key, work, held_id, go) = held_firing_under_a_grant(&d);
+    done(g.call(owner_req("the owner approves", Name::new("checkin.answer"), frame(&go)), at(1_240)));
+    done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_250)));
+    let report = g.tick(at(1_260), TickBudget::default());
+    assert_eq!(ran(&g), 0, "the held act did not land");
+    assert!(crate::call::read_held(&g.store.snapshot(), &held_id).is_none(), "the held act is dropped");
+    let dropped = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Dropped).expect("dropped with a receipt");
+    assert_eq!(dropped.word, Some(core_run::words::GRANT_GONE));
+    let tr = latest_try(&g, work);
+    assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)));
+    assert!(core_schedule::started(&g.store.snapshot()).iter().all(|(k, _)| *k != key), "its due row is answered in the tick that revoked it");
+    for t in [1_270, 1_280] {
+        g.tick(at(t), TickBudget::default());
+    }
+    assert_eq!((ran(&g), ask_now(&g, go.ask).0), (0, core_checkin::AskState::Withdrawn), "the go that was not bound is withdrawn with the act");
+    assert!(g.store.markers(&core_checkin::WORK_SETTLED).iter().all(|m| m.key.as_slice() != go.ask.0.to_stored().as_slice()), "and its settled marker is cleared");
+}
+
+/// The revoke itself: the tick that closes a parked firing's try as revoked drops the held act the
+/// try waited on and withdraws its ask, so a go that comes later finds nothing to allow.
+#[test]
+fn a_revoke_of_a_parked_firing_drops_its_held_act_and_a_later_go_is_refused() {
+    let d = disk();
+    let (mut g, grant, key, work, held_id, go) = held_firing_under_a_grant(&d);
+    done(g.call(owner_req("the owner takes the grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant })), at(1_240)));
+    g.tick(at(1_250), TickBudget::default());
+    let tr = latest_try(&g, work);
+    assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)));
+    assert!(crate::call::read_held(&g.store.snapshot(), &held_id).is_none(), "the held act went with its try");
+    assert_eq!(ask_now(&g, go.ask).0, core_checkin::AskState::Withdrawn, "nobody is asked about an act that cannot run");
+    assert!(core_schedule::started(&g.store.snapshot()).iter().all(|(k, _)| *k != key), "its due row is answered in the tick that revoked it");
+    let late = g.call(owner_req("the owner approves too late", Name::new("checkin.answer"), frame(&go)), at(1_260));
+    assert!(matches!(late, CallAnswer::Refused { .. }), "{late:?}");
+    for t in [1_270, 1_280] {
+        g.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(ran(&g), 0, "the act never landed");
+}
+
+/// Line's late settlement, the door of `settle::settle_holds`: a hold still held whose try ended
+/// done (the effect is confirmed, and no commit of an outcome settled the hold) is settled at the
+/// tick, for the whole hold when no cost was reported (LN-3), and once.
+#[test]
+fn a_hold_still_held_whose_try_ended_done_is_settled_whole_at_the_tick_and_only_once() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    let me = core_machine::MachineId(g.machine);
+    let act = Id::of(PURPOSE_TICK, &[b"a paid act"]);
+    // A line this machine issues, and the act's one hold on it.
+    let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("usd"));
+    let spec = core_line::LineSpec { payer: Id::of(PURPOSE_TICK, &[b"a payer"]), unit: unit.clone(), place: place(), issuer: None };
+    let (line, batch) = {
+        let here = core_line::ThisMachine { machine: me, machines: &g.folded.machine };
+        core_line::open_line(&g.store.snapshot(), &here, &spec, Id::of(PURPOSE_TICK, &[b"a line"])).expect("a line opens")
+    };
+    core_write(&mut g, batch, place(), 1_200);
+    let request = core_line::HoldRequest { line, amount: 500, unit, held_for: core_line::HeldFor::Act(act) };
+    let answer = {
+        let here = core_line::ThisMachine { machine: me, machines: &g.folded.machine };
+        core_line::hold(&g.store.snapshot(), &here, &request, core_line::Cap::AtMost(10_000), None).expect("a hold")
+    };
+    let core_line::HoldAnswer::Held { batch, hold } = answer else { panic!("this machine is the issuer, so the hold is written here") };
+    core_write(&mut g, batch, place(), 1_201);
+    // Paid work of this machine whose try carries the hold and ends done, through Run's own moves.
+    let here = super::due::run_here(&g, Moment(1_210));
+    let holder = super::due::worker(&g);
+    let work = core_run::WorkId(Id::of(PURPOSE_TICK, &[b"a paid work"]));
+    let new = core_run::NewWork {
+        work,
+        kind: core_run::WorkKind::new(Name::new("gate.trial_paid_work")),
+        place: place(),
+        paid: true,
+        named: [me].into_iter().collect(),
+        root: None,
+        started_under: core_run::StartedUnder { act, grant: None },
+        parent: None,
+    };
+    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
+    core_write(&mut g, batch, place(), 1_210);
+    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, Some(&hold)).expect("claimed");
+    core_write(&mut g, batch, place(), 1_210);
+    let at_try = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").reference();
+    let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at_try, &holder, true, Some(&hold)).expect("started") else {
+        panic!("no Grant to lose")
+    };
+    core_write(&mut g, batch, place(), 1_210);
+    let batch = core_run::end(&g.store.snapshot(), &here, at_try, &holder, core_run::EndHow::Done).expect("ended");
+    core_write(&mut g, batch, place(), 1_210);
+    let ended = core_run::read_try(&g.store.snapshot(), try_id).expect("the try");
+    assert_eq!((ended.closed_as(), ended.record().hold), (Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)), Some(hold.hold)));
+    let hold_row = |g: &Gate| core_line::read_hold_row(&g.store.snapshot(), &hold.hold).expect("the hold");
+    assert_eq!(hold_row(&g).stage, core_line::HoldStage::Held, "nothing settled it yet");
+
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let settled = hold_row(&g);
+    assert_eq!((settled.stage, settled.charged), (core_line::HoldStage::Spent, 500), "settled at the tick, the whole hold");
+    let report = g.tick(at(1_310), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(hold_row(&g), settled, "settled once");
+}
+
+/// Read coverage through the Gate. The trial pack's sweep reads its source through the view and
+/// says with its answer that its try was asked to read all of it. The step's commit records what
+/// the view served the try; the commit that closes the try writes one `run.read_coverage` row for
+/// the source (asked: as the pack told; read: as the core's view witnessed), and its receipt names
+/// the row; then the served rows are dropped.
+#[test]
+fn a_firing_that_reads_its_source_leaves_one_row_of_read_coverage_at_its_close_and_no_served_rows() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    give_trial(&mut g, 1_150);
+    trial_never_asks(&mut g, 1_160);
+    core_write(&mut g, Batch::new().put(Draft::of(trial_source(), TRIAL_RAN, place(), &7u64)), place(), 1_170);
+    let version = g.store.snapshot().get(&trial_source()).expect("the source").version();
+    install_trial(&mut g, 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300)));
+    assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
+    let view = g.store.snapshot();
+    let row = core_run::ReadCoverage { source: trial_source(), version, unit: core_run::ReadUnit::BytesOfOneRow, asked: None, read: None };
+    assert_eq!(core_run::read_coverage_of(&view, &trial_source()), [(tr.id(), row)], "asked whole, as the pack told; read whole, as the view witnessed");
+    let key = core_run::read_coverage_key(&trial_source(), version, tr.id());
+    let closing = report.receipts.iter().find(|r| r.changed.contains(&key)).expect("a receipt names the row of read coverage");
+    assert!(closing.changed.contains(&core_run::try_key(tr.id())), "it is the receipt of the commit that closed the try");
+    assert!(core_run::served(&view, tr.id()).is_empty(), "what the try was served is dropped after its close");
+    // The next occurrence is another try, with a row of its own.
+    drop(view);
+    let report = g.tick(at(1_400), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(core_run::read_coverage_of(&g.store.snapshot(), &trial_source()).len(), 2);
 }
 
 /// Card T5: a firing is judged where its job is declared, not at the place the Store keeps its due
@@ -1120,4 +1353,98 @@ fn a_firing_is_judged_at_its_jobs_location_and_not_at_the_place_its_due_row_is_k
     let act = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.actor == pack_holder(&TRIAL)).expect("the firing's act");
     assert_eq!((act.end, act.place), (ReceiptEnd::Applied, vault_place()), "judged and applied at the vault's level, under the pack's Grant there");
     assert_eq!(ran(&g), 1);
+}
+
+/// The other close of a firing's try: the act was held for an ask, so its body runs at the resume,
+/// while the try is parked. What the view serves it then is recorded for that same try, and the
+/// close that follows the resume (`due::end_held_firing`) writes the row of read coverage.
+#[test]
+fn a_held_firing_that_reads_its_source_at_the_resume_leaves_its_row_of_read_coverage_too() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    give_trial(&mut g, 1_150);
+    core_write(&mut g, Batch::new().put(Draft::of(trial_source(), TRIAL_RAN, place(), &7u64)), place(), 1_170);
+    let version = g.store.snapshot().get(&trial_source()).expect("the source").version();
+    install_trial(&mut g, 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    let held_receipt = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Held).expect("the firing's act is held");
+    let (row, _) = crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(held_receipt.call)).expect("the held act");
+    assert!(core_run::read_coverage_of(&g.store.snapshot(), &trial_source()).is_empty(), "the body has not run: nothing is known yet");
+    let answer = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
+    done(g.call(owner_req("the owner approves the sweep", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
+    let report = g.tick(at(1_320), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300)));
+    assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
+    let view = g.store.snapshot();
+    let read = core_run::ReadCoverage { source: trial_source(), version, unit: core_run::ReadUnit::BytesOfOneRow, asked: None, read: None };
+    assert_eq!(core_run::read_coverage_of(&view, &trial_source()), [(tr.id(), read)], "asked whole and read whole, by the try that was parked");
+    assert!(core_run::served(&view, tr.id()).is_empty(), "what the try was served is dropped after its close");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A job run as a verb that reads its place from the frame of its input
+// ---------------------------------------------------------------------------------------------
+
+const FRAMED: Name = Name::new("framed");
+const FRAMED_SWEEP: Name = Name::new("framed.sweep");
+const FRAMED_RAN: Name = Name::new("framed.ran");
+
+/// A pack whose one job is run as a verb that reads its place from the frame of its input.
+fn framed_pack() -> Declaration {
+    let mut d = Declaration::new(FRAMED, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(FRAMED_RAN, FRAMED_RAN, Shape::Table)];
+    d.effects = vec![core_pack_api::EffectDecl { name: Name::new("framed.count"), guarded: false }];
+    let mut verb = VerbDecl::write(
+        FRAMED_SWEEP,
+        Name::new("framed.nothing"),
+        Name::new("framed.done"),
+        core_checkin::classes::REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[Name::new("framed.count")],
+    );
+    verb.place = core_pack_api::PlaceFrom::Input;
+    d.verbs = vec![verb];
+    d.jobs = vec![JobDecl::new(FRAMED_SWEEP, When::Every { period_ms: 100 })];
+    d
+}
+
+struct FramedBody;
+
+impl CompiledBody for FramedBody {
+    fn pin(&self) -> core_pack_api::Pin {
+        framed_pack().pin()
+    }
+    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let key = RowKey::new(FRAMED_RAN, cx.act.to_stored().to_vec());
+        Ok(Answer { batch: Batch::new().put(Draft::of(key, FRAMED_RAN, cx.place, &cx.at.0)), ..Answer::default() })
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The door: a job's firing is run as the verb of the job's name, and a verb may read its place
+/// from the frame of its input. The firing's frame then carries the place the firing is judged at
+/// (here the vault's own level), and the act is applied there. With no place in the frame the
+/// firing was refused before it was judged, at every occurrence.
+#[test]
+fn a_job_run_as_a_verb_that_reads_its_place_from_the_inputs_frame_fires_at_the_place_it_is_judged_at() {
+    let d = disk();
+    let ks = Keystore::open(&d.keys).expect("the keystore opens");
+    let mut a = open_args(StoreAt::Folder(d.store.clone()), ks, false);
+    a.compiled = vec![framed_pack()];
+    a.bodies = vec![Arc::new(FramedBody)];
+    let mut g = opened(Gate::open(a));
+    tick_until_quiet(&mut g, 1_100, 4);
+    give_pack(&mut g, &FRAMED, FRAMED_SWEEP, 1_150);
+    pack_never_asks(&mut g, &FRAMED, 1_160);
+    install_pack(&mut g, framed_pack(), 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let act = report.receipts.iter().find(|r| r.verb == FRAMED_SWEEP && r.actor == pack_holder(&FRAMED)).expect("the firing's act");
+    assert_eq!((act.end, act.place), (ReceiptEnd::Applied, vault_place()), "judged and applied at the place its frame names");
+    let rows = g.store.snapshot().scan(&FRAMED_RAN, b"");
+    assert_eq!(rows.iter().map(|(_, row)| row.place).collect::<Vec<_>>(), [vault_place()], "the body ran once, at that place");
 }
