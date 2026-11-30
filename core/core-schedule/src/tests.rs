@@ -814,5 +814,11 @@ mod wall_time {
         let day1 = day0.plus_days(1).unwrap();
         assert_eq!(zone.wall_to_utc(day1, 2, 30), Some(86_400 + 1_800));
         assert_eq!(zone.date_of(86_400 - 1), Some(day1), "23:59:59 UTC is past midnight two hours east");
+        // A daily 02:30 fires once on the day it comes twice: at the earlier instant, then on the next day.
+        let half_past_two = Trigger::Civil { hour: 2, minute: 30, zone: "Test/Shift".to_owned(), days: Vec::new() };
+        let first = half_past_two.first_due(m(86_400_000), Some(&zone));
+        assert_eq!(first, Some(m((86_400 + 1_800) * 1_000)));
+        let after = first.unwrap();
+        assert_eq!(half_past_two.next_after(after, after, Some(&zone)), Some(m((2 * 86_400 + 9_000 - 3_600) * 1_000)));
     }
 }
