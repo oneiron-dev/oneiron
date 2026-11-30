@@ -70,6 +70,7 @@ const fn rule(pattern: Name, prefix: &'static str, body: usize, exact: bool, alp
 }
 
 /// Lifted from the engine's provider rules, in their order (the first that matches names it).
+// PORTED FROM crates/oneiron/src/batch/secret_scan/provider_tokens.rs (`PROVIDER_RULES`, `classify_token`) and crates/oneiron-store/src/batch/secret_scan/provider_tokens.rs (`key_matches`, 84 lines): checked rule by rule, the 18 rows and the two body readings (a token's start; inside a token, fixed length, a digit or a capital) are the same.
 const RULES: &[Rule] = &[
     rule(AWS_ACCESS_KEY_ID, "AKIA", 16, true, true),
     rule(AWS_ACCESS_KEY_ID, "ASIA", 16, true, true),

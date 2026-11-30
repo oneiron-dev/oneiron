@@ -1,0 +1,167 @@
+//! The key material of a world's keys: a world key wrapped for one machine, split by an erasable pad.
+// PORTED FROM crates/oneiron/src/world_keys/wrap.rs (128 lines) and crates/oneiron-store/src/key_material.rs (92 lines):
+// the rule is kept, the code around it is not.
+// - A wrap is sealed for ONE machine's receiving key (card T26, `seal_for_machine`) and bound to the
+//   world, the key's generation, the owner, the policy revision and the key's commitment: the old
+//   header-and-payload checks are one binding here, and a wrap made for any other binding fails its tag.
+// - The plain text of a wrap never holds the key whole: it holds `key XOR pad`, and the pad rides a
+//   row of its own that can be erased; erasing a world's pads leaves every wrap of it useless (old fix 7).
+// - After the open, the key is checked against its commitment: a wrong pad or other key bytes are refused.
+// Not ported, one line each: `derive_guarded` (no caller derives a subkey of a world key in NEW); `os_fill`
+// (the one draw is `Keystore::random`); `WorldKeyDestruction` and its causes (a row of the Place notion,
+// ids only, written by the Gate at an erase); `page_seal_open_error` (LMDB's page seal is the Store's);
+// crates/oneiron-records/src/world_keys/state.rs (35 lines: views of a world's recovery, no key material);
+// "base reality has no world key" (no world of NEW is keyless by kind; the caller decides which worlds are private).
+
+use crate::envelope::{Envelope, ReceivingKey, Secret32, seal_for_machine};
+use crate::{Keystore, words};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Refusal;
+
+/// The purpose a world key's wrap is sealed for.
+pub const PURPOSE_WORLD_KEY_WRAP: Purpose = Purpose::new("secret.world_key_wrap");
+/// The purpose of a world key's commitment.
+pub const PURPOSE_WORLD_KEY_COMMITMENT: Purpose = Purpose::new("secret.world_key_commitment");
+/// The purpose of a wrap's binding.
+pub const PURPOSE_WORLD_KEY_BINDING: Purpose = Purpose::new("secret.world_key_binding");
+
+/// A world's key: 32 secret bytes, wiped when dropped, never printed and never serialized.
+pub struct WorldKey(Secret32);
+
+impl std::fmt::Debug for WorldKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WorldKey({})", self.commitment().short())
+    }
+}
+
+impl WorldKey {
+    /// A new world key from the operating system's randomness.
+    pub fn fresh() -> WorldKey {
+        WorldKey(Secret32::fresh())
+    }
+    /// What the key's row names it by: the same for the same bytes, and shows nothing of them.
+    pub fn commitment(&self) -> Id {
+        Id::of(PURPOSE_WORLD_KEY_COMMITMENT, &[&self.0.0])
+    }
+}
+
+/// The pad a world key is split by. Alone it shows nothing of the key; it rides a row of its own,
+/// and erasing that row leaves every wrap of the key useless. Wiped when dropped.
+pub struct WorldKeyPad(Secret32);
+
+impl std::fmt::Debug for WorldKeyPad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorldKeyPad(..)")
+    }
+}
+
+impl WorldKeyPad {
+    pub fn fresh() -> WorldKeyPad {
+        WorldKeyPad(Secret32::fresh())
+    }
+    /// The pad as its own erasable row stores it, and back.
+    pub fn from_bytes(bytes: [u8; 32]) -> WorldKeyPad {
+        WorldKeyPad(Secret32(bytes))
+    }
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0.0
+    }
+    fn apply(&self, half: &[u8; 32]) -> Secret32 {
+        let mut out = Secret32([0u8; 32]);
+        for (o, (a, b)) in out.0.iter_mut().zip(half.iter().zip(self.0.0.iter())) {
+            *o = a ^ b;
+        }
+        out
+    }
+}
+
+/// What one wrap of a world key is made for: it opens for exactly this binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldKeyBinding {
+    pub vault: Id,
+    pub world: Id,
+    pub generation: u32,
+    pub owner: Id,
+    pub policy_revision: Id,
+    /// The key's [`WorldKey::commitment`], as its row names it.
+    pub commitment: Id,
+}
+
+impl WorldKeyBinding {
+    fn bytes(&self) -> [u8; 33] {
+        let generation = self.generation.to_le_bytes();
+        let ids = [self.vault, self.world, self.owner, self.policy_revision, self.commitment].map(|id| id.to_stored());
+        Id::of(PURPOSE_WORLD_KEY_BINDING, &[&ids[0], &ids[1], &generation, &ids[2], &ids[3], &ids[4]]).to_stored()
+    }
+}
+
+/// Wraps `key` for the machine that holds `to`'s private half, split by `pad`, under `binding`.
+/// Refused with `secret.world_key_unopened` when the binding names another key.
+pub fn seal_world_key(to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Envelope, Refusal> {
+    if binding.commitment != key.commitment() {
+        return Err(Refusal::new(words::WORLD_KEY_UNOPENED, "the binding names another key; nothing was sealed"));
+    }
+    let half = pad.apply(&key.0.0);
+    seal_for_machine(to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
+}
+
+impl Keystore {
+    /// Opens a wrap of a world key made for this machine under `binding`, and rejoins the key with
+    /// its `pad`. Refused with `secret.world_key_unopened` when the wrap is not for this machine or
+    /// this binding, or the pad or the bytes give another key than the binding's commitment.
+    pub fn open_world_key(&self, binding: &WorldKeyBinding, wrap: &Envelope, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {
+        let refused = |why: &str| Refusal::new(words::WORLD_KEY_UNOPENED, why.to_string());
+        let mut half = self.open_sealed_for_this_machine(PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap).map_err(|_| refused("the wrap does not open for this binding on this machine"))?;
+        let read: Option<[u8; 32]> = half.as_slice().try_into().ok();
+        crate::envelope::wipe_vec(&mut half);
+        let mut half = Secret32(read.ok_or_else(|| refused("the wrap's plain text is not one key"))?);
+        let key = WorldKey(pad.apply(&half.0));
+        crate::envelope::wipe(&mut half.0);
+        if key.commitment() != binding.commitment {
+            return Err(refused("the wrap and the pad give other key bytes than the binding names"));
+        }
+        Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(s: &str) -> Id {
+        Id::of(Purpose::new("test.world_key"), &[s.as_bytes()])
+    }
+
+    /// SC20: a world key opens only on the machine it was wrapped for, for its exact binding, and
+    /// only with its pad; the plain text of a wrap never holds the key whole.
+    #[test]
+    fn a_world_key_opens_only_for_its_machine_its_binding_and_its_pad() {
+        let (mut here, mut there) = (Keystore::in_memory(), Keystore::in_memory());
+        let to_here = here.receiving_key().unwrap();
+        let _ = there.receiving_key().unwrap();
+        let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
+        let binding = WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("policy 1"), commitment: key.commitment() };
+        let wrap = seal_world_key(&to_here, &binding, &key, &pad).unwrap();
+
+        let opened = here.open_world_key(&binding, &wrap, &pad).unwrap();
+        assert_eq!(opened.commitment(), key.commitment());
+        assert!(!format!("{opened:?} {pad:?} {wrap:?}").contains(&core_base::hex::encode(&key.0.0)));
+        let unopened = |r: Result<WorldKey, Refusal>| r.unwrap_err().word == words::WORLD_KEY_UNOPENED;
+        assert!(unopened(there.open_world_key(&binding, &wrap, &pad)), "another machine");
+        for other in [
+            WorldKeyBinding { generation: 2, ..binding },
+            WorldKeyBinding { owner: id("someone else"), ..binding },
+            WorldKeyBinding { policy_revision: id("policy 2"), ..binding },
+            WorldKeyBinding { world: id("another world"), ..binding },
+        ] {
+            assert!(unopened(here.open_world_key(&other, &wrap, &pad)), "{other:?}");
+        }
+        // The pad's row erased (a pad of other bytes in its place): the wrap is useless.
+        assert!(unopened(here.open_world_key(&binding, &wrap, &WorldKeyPad::fresh())));
+        // The wrap's plain text is the key XOR the pad, never the key.
+        let half = here.open_sealed_for_this_machine(PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &wrap).unwrap();
+        assert_ne!(half.as_slice(), &key.0.0[..]);
+        // A binding that names another key seals nothing.
+        assert!(seal_world_key(&to_here, &WorldKeyBinding { commitment: WorldKey::fresh().commitment(), ..binding }, &key, &pad).is_err());
+    }
+}

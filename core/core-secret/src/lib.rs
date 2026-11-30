@@ -60,6 +60,7 @@ pub mod envelope;
 mod keystore;
 pub mod scan;
 pub mod settings;
+pub mod world_key;
 
 pub use custody::{
     CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState, LentValue,
@@ -238,6 +239,9 @@ pub fn purposes() -> Vec<Purpose> {
         PURPOSE_ARCHIVE_SEAL,
         custody::PURPOSE_ARCHIVED_VALUES,
         custody::PURPOSE_TRAVELLING_VALUE,
+        world_key::PURPOSE_WORLD_KEY_WRAP,
+        world_key::PURPOSE_WORLD_KEY_COMMITMENT,
+        world_key::PURPOSE_WORLD_KEY_BINDING,
     ]
 }
 
@@ -288,6 +292,8 @@ pub mod words {
     pub const ACT_UNREADABLE: Name = Name::new("secret.act_unreadable");
     /// The signer had not the standing the kind needs, in the state before the act.
     pub const SIGNER_WITHOUT_STANDING: Name = Name::new("secret.signer_without_standing");
+    /// A world key's wrap does not open for this machine, this binding and this pad.
+    pub const WORLD_KEY_UNOPENED: Name = Name::new("secret.world_key_unopened");
     /// A wrap names a machine that may not hold the world's key.
     pub const RECIPIENT_MAY_NOT_HOLD: Name = Name::new("secret.recipient_may_not_hold");
     /// The act goes back behind what the folded state already holds; it counts for nothing.
@@ -358,6 +364,7 @@ pub fn words() -> Vec<Name> {
         ACT_KIND_UNKNOWN,
         ACT_UNREADABLE,
         SIGNER_WITHOUT_STANDING,
+        WORLD_KEY_UNOPENED,
         RECIPIENT_MAY_NOT_HOLD,
         ACT_STALE,
         ACT_REPEATED,
