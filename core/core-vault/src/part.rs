@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-authority/src/authority/root_appointment.rs @ fc850abbb26 and crates/oneiron/src/authority/host_re_root.rs @ fc850abbb26 (a root moves only from its holder, on its chain; an appointment only by the kit's anchor: tests the_root_is_handed_on_by_the_root_alone, va_11_*, va_7_*)
 //! Vault's own kinds of signed act and its part of the folded state (step 2, 3.3; step 3, 1.4:
 //! "Vault: the first act, a move of the root, an appointed root, a join of branches").
 //!

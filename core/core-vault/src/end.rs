@@ -42,9 +42,31 @@ fn end_key() -> RowKey {
     RowKey::new(TABLE_END, END_KEY)
 }
 
-/// The vault's end row, read through the one reader of its stored form.
+/// The vault's end row, read through the one reader of its stored form. `None` also when the row does not read: a
+/// caller that decides whether the vault serves uses [`read_end`] or [`serves`].
 pub fn end(view: &dyn View) -> Option<VaultEnd> {
-    view.get(&end_key())?.read_in_form().ok()
+    read_end(view).ok().flatten()
+}
+
+/// The vault's end row; a row that is there and does not read is a refusal, never "no end asked" (VA4).
+pub fn read_end(view: &dyn View) -> Result<Option<VaultEnd>, Refusal> {
+    match view.get(&end_key()) {
+        None => Ok(None),
+        Some(row) => row
+            .read_in_form()
+            .map(Some)
+            .map_err(|e| Refusal::new(words::END_UNREADABLE, format!("the vault's end row does not read: {e}"))),
+    }
+}
+
+// PORTED FROM crates/oneiron-server/src/server/deletion.rs @ fc850abbb26 (the deletion marker read before serving).
+/// VA4: whether the vault serves requests and ordinary background work. A deleted, gone or erased vault does not;
+/// an end row that cannot be read fails closed. While an end waits or is held, the vault still serves.
+pub fn serves(view: &dyn View) -> Result<(), Refusal> {
+    match read_end(view)?.map(|e| e.state) {
+        None | Some(EndState::Rooted | EndState::Waiting | EndState::Held) => Ok(()),
+        Some(state) => Err(Refusal::new(words::DELETED, format!("the vault is {state:?}: it serves nothing"))),
+    }
 }
 
 fn write(view: &dyn View, value: &VaultEnd) -> Batch {
@@ -53,16 +75,16 @@ fn write(view: &dyn View, value: &VaultEnd) -> Batch {
     Batch::new().expect(end_key(), is).put(row)
 }
 
-fn state(view: &dyn View) -> (EndState, Option<VaultEnd>) {
-    match end(view) {
+fn state(view: &dyn View) -> Result<(EndState, Option<VaultEnd>), Refusal> {
+    Ok(match read_end(view)? {
         Some(e) => (e.state, Some(e)),
         None => (EndState::Rooted, None),
-    }
+    })
 }
 
 /// An Owner asks to delete or to erase the vault.
 pub fn ask(view: &dyn View, act: EndAct, wait_ends: Moment) -> Result<Batch, Refusal> {
-    let (from, _) = state(view);
+    let (from, _) = state(view)?;
     let by = match act {
         EndAct::Delete => EndMove::AskDelete,
         EndAct::Erase => EndMove::AskErase,
@@ -73,7 +95,7 @@ pub fn ask(view: &dyn View, act: EndAct, wait_ends: Moment) -> Result<Batch, Ref
 
 /// Another Owner objects: "An objection holds it until the live Owners agree."
 pub fn object(view: &dyn View, by: Id) -> Result<Batch, Refusal> {
-    let (from, e) = state(view);
+    let (from, e) = state(view)?;
     let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
     e.objections.insert(by);
     if from == EndState::Waiting {
@@ -87,7 +109,7 @@ pub fn object(view: &dyn View, by: Id) -> Result<Batch, Refusal> {
 /// Objections end: the Owners who objected took them back or stopped being Owners, or the live
 /// Owners agreed (the Gate names them). When none is left, the wait goes on.
 pub fn objections_end(view: &dyn View, withdrawn: &[Id]) -> Result<Batch, Refusal> {
-    let (from, e) = state(view);
+    let (from, e) = state(view)?;
     let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
     for w in withdrawn {
         e.objections.remove(w);
@@ -100,7 +122,7 @@ pub fn objections_end(view: &dyn View, withdrawn: &[Id]) -> Result<Batch, Refusa
 
 /// The wait ends, at `tick`: the vault is deleted, or erased, as it was asked.
 pub fn land(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
-    let (from, e) = state(view);
+    let (from, e) = state(view)?;
     let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
     if now < e.wait_ends {
         return Err(Refusal::new(words::WAIT_NOT_OVER, "the wait has not ended"));
@@ -115,14 +137,14 @@ pub fn land(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
 
 /// A deleted vault is returned by a restore while its backups are kept (VA-13).
 pub fn return_deleted(view: &dyn View) -> Result<Batch, Refusal> {
-    let (from, _) = state(view);
+    let (from, _) = state(view)?;
     END_LIFE.go(from, EndMove::Return, EndState::Rooted)?;
     Ok(Batch::new().delete(end_key()))
 }
 
 /// The kept time of a deleted vault ends: nothing more to return.
 pub fn kept_time_ends(view: &dyn View) -> Result<Batch, Refusal> {
-    let (from, e) = state(view);
+    let (from, e) = state(view)?;
     let mut e = e.ok_or_else(|| Refusal::new(words::NO_END_ASKED, "no end of the vault was asked"))?;
     e.state = END_LIFE.go(from, EndMove::KeptTimeEnds, EndState::Gone)?;
     Ok(write(view, &e))

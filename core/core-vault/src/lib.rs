@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-authority/src/authority/crypto.rs @ fc850abbb26 (a signed act verifies through core-secret's one verifier; no second verifier here)
 //! Notion 6: **Vault** (DESIGN.md 3.1; step 2, 5.1 row 6, seam 3 and 4.5; step 3, 1.4).
 //!
 //! The one decision it hides: what roots a vault, and how every signed act hangs from that root.
@@ -173,6 +174,8 @@ pub mod words {
     pub const NO_END_ASKED: Name = Name::new("vault.no_end_asked");
     pub const WAIT_NOT_OVER: Name = Name::new("vault.wait_not_over");
     pub const ROOT_STAYS: Name = Name::new("vault.root_stays");
+    pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
+    pub const DELETED: Name = Name::new("vault.deleted");
 }
 
 /// Every word a refusal of the Vault can end in.
@@ -183,7 +186,7 @@ pub fn words() -> Vec<Name> {
         FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
         APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
-        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS,
+        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED,
     ]
 }
 

@@ -939,3 +939,19 @@ fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() 
         assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
     }
 }
+
+#[test]
+fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
+    let mut m = Machine::new();
+    assert!(end::serves(&m.view()).is_ok());
+    m.apply(end::ask(&m.view(), EndAct::Delete, Moment(10)).unwrap());
+    assert!(end::serves(&m.view()).is_ok(), "while the end waits, the vault serves");
+    m.apply(end::land(&m.view(), Moment(10)).unwrap());
+    assert_eq!(end::serves(&m.view()).unwrap_err().word, words::DELETED);
+    let mut broken = Machine::new();
+    let key = core_rows::store::RowKey::new(end::TABLE_END, b"vault".as_slice());
+    let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9] };
+    broken.apply(Batch::new().put(row));
+    assert_eq!(end::serves(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
+    assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
+}

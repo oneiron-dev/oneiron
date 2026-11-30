@@ -1,3 +1,6 @@
+// PORTED FROM crates/oneiron-authority/src/authority/log_entry_op.rs @ fc850abbb26 (the frame's shape checks; no bound on the parents beyond the act's bytes, FIX 8527: test va18)
+// PORTED FROM crates/oneiron/src/batch/authority_log.rs @ fc850abbb26 (an act's row is keyed by its id and never replaced: tests a_replay_of_an_act_in_the_log_changes_nothing, va7, va12)
+// PORTED FROM crates/oneiron/src/authority/ancestor_index.rs @ fc850abbb26 (an act waits until every parent is here, then lands in every arrival order: tests va_10_*, t2_every_arrival_order_*)
 //! The authority log as rows, and the frame's checks (step 2, 3.3: "the form every signed act has
 //! (its hash, its signer's sequence, its parents, its signatures)").
 //!
