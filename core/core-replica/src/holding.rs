@@ -15,7 +15,8 @@ use core_decls::grant::Holder;
 use core_grant::{GrantPart, Reach};
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::marks::erase_case;
-use core_memory::{HolderFacts, PresenceState, WriteContext, Writer, WriterClass, confirm_erase, mark_key_of, row_of_erase_marker};
+use core_rows::memory::{WriteContext, Writer, WriterClass};
+use core_memory::{HolderFacts, PresenceState, confirm_erase, mark_key_of, row_of_erase_marker};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
@@ -152,7 +153,7 @@ impl Follows {
     /// level, which the home machine walks ("Home seeds a machine's walk from that machine's
     /// touches", ARCH-0023b `#predicted-board-seeds`).
     pub fn seeds(&self) -> Vec<Id> {
-        self.opened.iter().filter(|k| k.table == core_memory::TABLE_ENTITY).filter_map(|k| Id::from_stored(&k.key)).collect()
+        self.opened.iter().filter(|k| k.table == core_rows::memory::TABLE_ENTITY).filter_map(|k| Id::from_stored(&k.key)).collect()
     }
 }
 

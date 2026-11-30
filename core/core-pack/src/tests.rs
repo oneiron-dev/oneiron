@@ -207,7 +207,7 @@ fn validate_refuses_a_name_not_under_the_packs_own() {
 
     // A record of a pack lives in Memory's table for its shape (TRIAL pack-6).
     let mut d = mail(Version::new(1, 0, 0));
-    d.kinds.push(KindDecl::new(n("mail.thread"), core_memory::shapes::TABLE_RECORD, Shape::Record));
+    d.kinds.push(KindDecl::new(n("mail.thread"), core_rows::memory::TABLE_RECORD, Shape::Record));
     validate(&d).expect("a pack's record kind in Memory's record table");
 }
 
@@ -670,6 +670,9 @@ impl CoreCalls for FakeGate {
     }
     fn call_port(&self, _port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         Ok(input.to_vec())
+    }
+    fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
+        &core_memory::narrowed::NarrowedMemory
     }
 }
 

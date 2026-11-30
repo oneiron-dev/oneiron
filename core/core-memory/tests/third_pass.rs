@@ -3,11 +3,10 @@
 //! Replica would send them; step 3's first proof (1.19) is shown on ONE store here.
 
 use core_base::fingerprint::{Id, Purpose};
-use core_memory::index::{self, Embedder, Query, VectorFill};
-use core_memory::shapes::{
-    KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE,
-    TABLE_MARK, TABLE_RECORD,
-};
+use core_rows::memory::Query;
+use core_memory::index::{self, Embedder, VectorFill};
+use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};

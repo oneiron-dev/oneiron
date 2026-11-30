@@ -4,11 +4,10 @@
 //! another machine's Replica would send them.
 
 use core_base::fingerprint::{Id, Purpose};
-use core_memory::index::{self, Query};
-use core_memory::shapes::{
-    KIND_ERASE_MARK, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
-    TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
-};
+use core_rows::memory::Query;
+use core_memory::index::{self};
+use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{KIND_ERASE_MARK, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::Name;

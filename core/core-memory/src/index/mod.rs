@@ -59,6 +59,8 @@ use crate::lineage::{SourceMark, canonical_marks, sources_admit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use core_rows::memory::{Hit, Query};
+
 /// The marker of vector work owed: its key is the encoded [`RowKey`] of the indexed row
 /// ([`encode_row_key`]).
 pub const WORK_VECTOR: Name = Name::new("memory.index.vector");
@@ -212,22 +214,6 @@ pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
     let mut upkeep = Upkeep::new(view);
     upkeep.remove(row);
     upkeep.finish()
-}
-
-/// A plain search.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Query {
-    pub words: Option<String>,
-    pub vector: Option<Vec<f32>>,
-    /// Only rows of these kinds' tables; empty means every table.
-    pub tables: Vec<Name>,
-    pub limit: usize,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hit {
-    pub row: RowKey,
-    pub score: f32,
 }
 
 /// One plain search over the indexes. It narrows to what `scope` admits BEFORE any cut, count or

@@ -137,3 +137,27 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
     index::graph_walk_narrowed(view, seeds, steps)
 }
+
+/// What a pack's body may ask of Memory, as the pack contract hands it over (`core_rows::memory::MemoryCalls`):
+/// the reads of this module and the two record moves a pack may propose. The rules are Memory's and run here;
+/// the body gets the batch back and answers with it.
+// CHOICE[T14]: a pack asks Memory for a record's put and its archive; Memory's own code makes the index, mark and lineage rows of the batch, never the pack's.
+pub struct NarrowedMemory;
+
+impl core_rows::memory::MemoryCalls for NarrowedMemory {
+    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewRecord) -> Result<(RecordId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::moves::put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::moves::archive(view, cx, key)
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+        read_row(view, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+        read_rows(view, table, filter, limit)
+    }
+    fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
+        plain_search(view, query)
+    }
+}

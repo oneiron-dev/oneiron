@@ -127,3 +127,19 @@ impl Window {
         from_ok && until_ok
     }
 }
+
+/// The sensitivity bands a row carries and a [`Sight::floor`] is compared with: a sight shows a
+/// row when the row's band is at or below the floor, so the stricter of two floors is the lower.
+/// Values from the accepted rule [doc, DEC-0006 `#unstamped-claims`; code
+/// `crates/oneiron-store/src/write_envelope/claim_body/source_trust.rs:116, :224-235`].
+// TRIAL[scope-8]: the docs' reader-side word is "ceiling" or "clearance"; their "floor" is a row's (the unstamped floor, band 2; the read-lineage floor, a set of sources).
+pub mod level {
+    /// Only a stored, positive public stamp reads band 0; absence never reads public.
+    pub const PUBLIC: u8 = 0;
+    /// "private" or "internal".
+    pub const PRIVATE: u8 = 1;
+    pub const SENSITIVE: u8 = 2;
+    pub const RESTRICTED: u8 = 3;
+    /// The band of a row with no stamp: "the unstamped floor, band 2" (SAFETY-PACK = A, B4).
+    pub const UNSTAMPED: u8 = SENSITIVE;
+}

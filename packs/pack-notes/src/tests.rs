@@ -7,21 +7,21 @@
 //! pack in a real vault, through the Gate, is `tests/real_vault.rs` (DESIGN.md 4.3 item 16); the
 //! four faults it found at the joins are ones this bench cannot meet (NOTES.md, "In a real vault").
 
+use core_schedule::TriggerRules;
 use crate::body::{DigestRow, day_of, digest_key};
 use crate::declaration::{DAY_MS, NO_CAP};
 use crate::forms::*;
 use crate::*;
-use core_base::fingerprint::{Id, Purpose};
-use core_grant::{Holder, HolderKind};
-use core_pack::{
-    ActContext, Answer, CORE, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, SettingsInForce, Version,
-    check_outcomes, put_together, validate,
-};
-use core_base::register::{Name, Refusal};
-use core_schedule::Trigger;
-use core_scope::{Axis, Moment, Place};
-use core_setting::{Carrier, Value, WorkBound};
-use core_store::{Batch, Change, Stamp, Store, View, WriteHandle};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::grant::{Holder, HolderKind};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, SettingsInForce, Version, check_outcomes};
+use core_pack::{CORE, put_together, validate};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::schedule::Trigger;
+use core_pack_api::rows::scope::{Axis, Moment, Place};
+use core_pack_api::decls::setting::{Carrier, Value, WorkBound};
+use core_pack_api::rows::store::{Batch, Change, Stamp, View};
+use core_store::{Store, WriteHandle};
 use serde::Serialize;
 
 const TEST: Purpose = Purpose::new("notes.test");
@@ -67,6 +67,9 @@ impl CoreCalls for NoCalls {
     fn call_port(&self, port: &Name, _input: &[u8]) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {port}")))
     }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        &core_memory::narrowed::NarrowedMemory
+    }
 }
 
 /// Stands where the Gate will stand (see the file's head).
@@ -93,7 +96,7 @@ impl Bench {
     /// verb of this pack acts at the call's place).
     fn call(&self, cx: &ActContext, entry: &Name, args: &[u8]) -> Result<Answer, Refusal> {
         let view = self.store.snapshot();
-        let input = core_pack::ActInput { args: args.to_vec(), ..core_pack::ActInput::default() }.encode();
+        let input = core_pack_api::ActInput { args: args.to_vec(), ..core_pack_api::ActInput::default() }.encode();
         self.body.call(entry, cx, &view, &input, &NoCalls)
     }
 
@@ -182,7 +185,7 @@ fn the_pack_goes_into_a_build_beside_the_core_with_no_change_to_it() {
     // TRIAL[notes-3]: a check-in class nobody declares goes into the build as well.
     let mut odd = declaration();
     for verb in &mut odd.verbs {
-        if let core_pack::Access::Write { class, .. } = &mut verb.access {
+        if let core_pack_api::Access::Write { class, .. } = &mut verb.access {
             *class = Name::new("checkin.no_such_class");
         }
     }
@@ -291,7 +294,7 @@ fn the_batches_of_put_and_archive_hold_rows_of_memorys_own_kinds() {
     let here = project("garden");
     let kinds_of = |batch: &Batch| -> Vec<Name> {
         let mut k: Vec<Name> = batch.wants.iter().filter_map(|w| match w {
-            core_store::Want::Put(d) => Some(d.kind.clone()),
+            core_pack_api::rows::store::Want::Put(d) => Some(d.kind.clone()),
             _ => None,
         }).collect();
         k.sort();
@@ -308,7 +311,7 @@ fn the_batches_of_put_and_archive_hold_rows_of_memorys_own_kinds() {
 
     let cx = b.cx(person("ana"), here, 2_000, defaults());
     let archive = b.call(&cx, &verbs::ARCHIVE, &bytes(&ArchiveArgs { note: note.note })).expect("archive");
-    assert_eq!(kinds_of(&archive.batch), [core_memory::shapes::KIND_ARCHIVE_MARK]);
+    assert_eq!(kinds_of(&archive.batch), [core_pack_api::rows::memory::KIND_ARCHIVE_MARK]);
 }
 
 #[test]
@@ -356,15 +359,15 @@ fn find_ranks_only_notes_among_the_hits_it_is_handed() {
     // A record of another kind with the same words, in the same table (Memory's own record).
     let other = core_memory::kinds().into_iter().find(|k| k.name == core_memory::shapes::KIND_RECORD).expect("Memory's record");
     let cx = b.cx(person("ana"), here, 3_000, defaults());
-    let wcx = core_memory::WriteContext {
-        writer: core_memory::Writer { id: cx.actor.id, class: core_memory::WriterClass::Agent },
+    let wcx = core_pack_api::rows::memory::WriteContext {
+        writer: core_pack_api::rows::memory::Writer { id: cx.actor.id, class: core_pack_api::rows::memory::WriterClass::Agent },
         at: cx.at,
     };
-    let record = core_memory::NewRecord {
+    let record = core_pack_api::rows::memory::NewRecord {
         place: here,
         text: "tomatoes in another kind".into(),
         fields: Default::default(),
-        source: core_memory::Source::Generated,
+        source: core_pack_api::rows::memory::Source::Generated,
         level: 1,
         written_from: Vec::new(),
         origin: b"other".to_vec(),

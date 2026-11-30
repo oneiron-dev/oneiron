@@ -5,8 +5,11 @@
 //! Whether a declaration keeps the rules, which trigger an arming gets, the wait after a failure and the lapse
 //! window are rules, and stay in `core-schedule`.
 
+use crate::setting::Value;
 use core_base::register::Name;
+use core_rows::scope::Moment;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The first wait after a failure when a job names none: one minute (ARCH-0086 1.3).
 pub const RETRY_FIRST_MS: u64 = 60_000;
@@ -154,4 +157,45 @@ impl JobDecl {
         keys
     }
 
+}
+
+/// When a job fires. A due row keeps a copy of the trigger it was armed with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Trigger {
+    /// Once, at this moment.
+    At(Moment),
+    /// Every `period_ms`, the first time at `first`, or at the arming when it is absent.
+    Every { period_ms: u64, first: Option<Moment> },
+}
+
+impl Trigger {
+    pub fn is_once(&self) -> bool {
+        matches!(self, Trigger::At(_))
+    }
+
+    /// Its interval, for the back-off cap; none for a deadline.
+    pub fn period_ms(&self) -> Option<u64> {
+        match self {
+            Trigger::At(_) => None,
+            Trigger::Every { period_ms, .. } => Some(*period_ms),
+        }
+    }
+
+    /// The Setting value of this trigger, in the form `core_schedule::TriggerRules::from_value` reads (for a key's default).
+    pub fn to_value(&self) -> Value {
+        let mut map = BTreeMap::new();
+        let int = |m: u64| Value::Int(i64::try_from(m).unwrap_or(i64::MAX));
+        match self {
+            Trigger::At(at) => {
+                map.insert("at_ms".to_string(), int(at.0));
+            }
+            Trigger::Every { period_ms, first } => {
+                map.insert("every_ms".to_string(), int(*period_ms));
+                if let Some(first) = first {
+                    map.insert("first_at_ms".to_string(), int(first.0));
+                }
+            }
+        }
+        Value::Map(map)
+    }
 }

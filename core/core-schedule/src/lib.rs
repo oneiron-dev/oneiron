@@ -40,7 +40,7 @@ pub use moves::{
     rebase, refuse, start, stop_at_budget,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
-pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, retry_after};
+pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, retry_after};
 
 use core_base::register::{Invariant, Life, Name, Row as LifeRow};
 use core_decls::setting::Value;

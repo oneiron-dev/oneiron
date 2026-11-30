@@ -2,6 +2,7 @@
 //! moment, and gives a `Batch`; none writes (step 2, 4.1 rule 1). Each checks its row of
 //! [`DUE_ROW_LIFE`](crate::DUE_ROW_LIFE) before it builds the batch.
 
+use crate::trigger::TriggerRules;
 use crate::declaration::BackoffRules;
 use crate::declaration::JobDeclArming;
 use crate::declaration::JobDeclRules;

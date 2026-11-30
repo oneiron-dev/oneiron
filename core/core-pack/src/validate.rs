@@ -186,9 +186,9 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
 
 /// Memory's tables for its shapes, where a pack's records, claims and entities live (memory-2).
 const MEMORY_SHAPE_TABLES: &[Name] = &[
-    core_memory::shapes::TABLE_RECORD,
-    core_memory::shapes::TABLE_CLAIM,
-    core_memory::TABLE_ENTITY,
+    core_rows::memory::TABLE_RECORD,
+    core_rows::memory::TABLE_CLAIM,
+    core_rows::memory::TABLE_ENTITY,
 ];
 
 fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::HookDecl) -> Result<(), Refusal> {

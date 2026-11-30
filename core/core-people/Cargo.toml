@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 core-base = { workspace = true }
-core-memory = { workspace = true }
 core-rows = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }

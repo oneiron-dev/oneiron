@@ -9,7 +9,7 @@ use crate::revision::*;
 use crate::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::{GrantPart, RoleTable};
-use core_memory::{EntityId, WriteContext, Writer, WriterClass};
+use core_rows::memory::{EntityId, WriteContext, Writer, WriterClass};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::{Name, Refusal, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
@@ -178,7 +178,7 @@ fn the_table_invariants_words_kinds_and_purposes_are_declared_once() {
     let mut k = RegisterBuilder::new("kind");
     for d in kinds() {
         assert!(d.name.is_under(&project));
-        assert!(d.table.is_under(&project) || d.table == core_memory::TABLE_ENTITY);
+        assert!(d.table.is_under(&project) || d.table == core_rows::memory::TABLE_ENTITY);
         k.declare(&project, d.name, ()).expect("each kind once");
     }
     let mut all: Vec<(&str, Purpose)> = purposes().into_iter().map(|p| ("project", p)).collect();
@@ -272,7 +272,7 @@ fn pj_2_only_the_board_adds_a_member() {
 
 #[test]
 fn pj_3_a_sub_projects_slice_of_authority_is_no_wider_than_each_parents() {
-    use core_grant::powers::{READ, WORK};
+    use core_decls::grant::powers::{READ, WORK};
     let v = Vault::new();
     let mut m = Machine::new("a");
     let root = rooted(&v, &mut [&mut m]);
@@ -452,7 +452,7 @@ fn pj_7_a_projects_signed_history_outlives_its_row() {
     let held = history(&m.view(), x).len();
     let cx = WriteContext { writer: Writer { id: person("ann").0, class: WriterClass::Human }, at: Moment(20) };
     m.apply(tear_down(&m.view(), x, TearDown::Delete, &cx).expect("torn down"));
-    assert!(core_memory::read_entity(&m.view(), &EntityId(x.0)).is_none(), "the row is gone");
+    assert!(core_rows::memory::read_entity(&m.view(), &EntityId(x.0)).is_none(), "the row is gone");
     assert_eq!(history(&m.view(), x).len(), held, "the signed history is kept");
     assert_eq!(read_seats(&m.view(), &x), None);
     assert_eq!(admit_peer_delete(&revision_key(x, r.id())).unwrap_err().word, words::HISTORY_IS_KEPT);

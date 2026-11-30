@@ -1,10 +1,11 @@
 [package]
 name = "core-decls"
-description = "The declared forms each notion owns, as data: Setting keys and values, job declarations, request classes, holders. Values only. Leans on core-base."
+description = "The declared forms each notion owns, as data: Setting keys and values, job declarations, request classes, holders. Values only. Leans on core-base and core-rows."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
 core-base = { workspace = true }
+core-rows = { workspace = true }
 serde = { workspace = true }

@@ -49,11 +49,8 @@
 //! the second pass (`NOTES.md`, "Second pass").
 
 use core_base::fingerprint::Purpose;
-use core_base::register::Name;
-use core_rows::scope::Place;
-use core_rows::store::{Draft, Row, RowKey, View};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+
+pub use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
 
 pub mod arrived;
 pub mod belief;
@@ -116,46 +113,3 @@ pub fn purposes() -> Vec<Purpose> {
     [EntityId::PURPOSE, RecordId::PURPOSE, ClaimId::PURPOSE].into_iter().chain(index::INDEX_PURPOSES.iter().copied()).collect()
 }
 
-core_base::typed_id!(
-    /// The id of an entity: durable identity.
-    pub EntityId, "memory.entity"
-);
-
-/// The table entities live in.
-pub const TABLE_ENTITY: Name = Name::new("memory.entity");
-
-/// The body of an entity row. Make one with [`EntityBody::new`] and set fields after; do not
-/// write a struct literal outside this crate (fields may be added).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntityBody {
-    /// The declared kind of entity (`people.person`, `project.project`, a pack's own).
-    pub kind: Name,
-    /// The name shown to people.
-    pub label: String,
-    /// Small named facts of the entity itself.
-    pub fields: BTreeMap<String, String>,
-    /// The sensitivity level (see `core_scope::Sight::floor`).
-    pub level: u8,
-}
-
-impl EntityBody {
-    pub fn new(kind: Name, label: impl Into<String>) -> EntityBody {
-        EntityBody { kind, label: label.into(), fields: BTreeMap::new(), level: 0 }
-    }
-    pub fn with(mut self, field: &str, value: impl Into<String>) -> EntityBody {
-        self.fields.insert(field.to_string(), value.into());
-        self
-    }
-}
-
-/// The draft of an entity row, for a body's batch.
-pub fn entity_draft(id: EntityId, place: Place, body: &EntityBody) -> Draft {
-    Draft::of(RowKey::by_id(TABLE_ENTITY, id.0), body.kind.clone(), place, body)
-}
-
-/// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
-pub fn read_entity(view: &dyn View, id: &EntityId) -> Option<(Row, EntityBody)> {
-    let row = view.get(&RowKey::by_id(TABLE_ENTITY, id.0))?;
-    let body = row.read::<EntityBody>()?;
-    Some((row, body))
-}

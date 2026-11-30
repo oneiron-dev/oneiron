@@ -2,8 +2,10 @@
 //! Gate would apply the batches (and drain the markers at `tick`).
 
 use core_base::fingerprint::{Id, Purpose, check_purposes_distinct};
-use core_memory::index::{self, Embedder, Query, VectorFill, WordCount};
-use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE_EDGE, TABLE_RECORD};
+use core_rows::memory::Query;
+use core_memory::index::{self, Embedder, VectorFill, WordCount};
+use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_EDGE};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};
@@ -418,7 +420,7 @@ fn index_arrived_makes_a_stored_rows_entries_from_its_key_alone() {
     let body = RecordBody { text: "late words".into(), fields: Default::default(), writer: agent(40).writer, source: Source::Inferred, level: 0 };
     let batch = Batch::new()
         .put(Draft::of(late_key.clone(), KIND_RECORD, whole(), &body))
-        .put(Draft::of(lineage_key(&late_key), core_memory::shapes::KIND_LINEAGE, whole(), &landed));
+        .put(Draft::of(lineage_key(&late_key), core_rows::memory::KIND_LINEAGE, whole(), &landed));
     c.apply(&agent(40), batch);
     let batch = index_arrived(&c.view(), &late_key, &register());
     assert!(batch.is_empty() && list_of(&c.view(), &late_key).is_none());

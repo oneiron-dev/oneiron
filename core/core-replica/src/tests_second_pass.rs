@@ -20,10 +20,8 @@ use crate::{RESIDENCE_LEVELS, TABLE_CONFLICT, TABLE_DELETE_MARK};
 use core_machine::{MachineClass, MachinePart, MachineRecord, MachineStanding, Residence, ResidenceLevel};
 use core_memory::index;
 use core_memory::shapes::{KIND_EDGE, KIND_RECORD, TABLE_MARK};
-use core_memory::{
-    DeleteCause, DocumentChange, EntityBody, EntityId, KIND_CONTACT, Mark, NewEdge, NewRecord, SealCause, Source, delete, edit_document,
-    erase_begin, lineage_of, mark_key_of, mark_of, purge, put_edge, put_entity, put_record, record_key, entity_key,
-};
+use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, record_key};
+use core_memory::{DeleteCause, DocumentChange, KIND_CONTACT, Mark, NewEdge, SealCause, delete, edit_document, erase_begin, lineage_of, mark_key_of, mark_of, purge, put_edge, put_entity, put_record, entity_key};
 use core_base::register::{Name, RegisterBuilder};
 use core_rows::scope::{Moment, Place};
 use core_secret::{FileKey, Keystore};

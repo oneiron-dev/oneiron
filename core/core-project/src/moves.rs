@@ -19,7 +19,8 @@ use crate::{KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, Pr
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
 use core_grant::{Reach, RoleTable};
-use core_memory::{DeleteCause, EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_memory::DeleteCause;
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};

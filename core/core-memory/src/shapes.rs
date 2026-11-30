@@ -15,21 +15,16 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Window};
 use core_rows::store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-core_base::typed_id!(
-    /// The id of a record: immutable evidence.
-    pub RecordId, "memory.record"
-);
+pub use core_rows::memory::{
+    KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key,
+};
+
 core_base::typed_id!(
     /// The id of a claim: one belief. A change of belief is a newer claim with an id of its own.
     pub ClaimId, "memory.claim"
 );
 
-/// The table records live in, whichever kind declared them.
-pub const TABLE_RECORD: Name = Name::new("memory.record");
-/// The table claims live in, keyed by their subject first.
-pub const TABLE_CLAIM: Name = Name::new("memory.claim");
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
 /// The table of edges between entities.
@@ -48,63 +43,10 @@ pub const KIND_RECORD: Name = Name::new("memory.record");
 pub const KIND_CLAIM: Name = Name::new("memory.claim");
 pub const KIND_DOCUMENT_EDIT: Name = Name::new("memory.document_edit");
 pub const KIND_EDGE: Name = Name::new("memory.edge");
-pub const KIND_LINEAGE: Name = Name::new("memory.lineage");
 pub const KIND_REDACTION_MARK: Name = Name::new("memory.redaction_mark");
 pub const KIND_DELETE_MARK: Name = Name::new("memory.delete_mark");
 pub const KIND_ERASE_MARK: Name = Name::new("memory.erase_mark");
-pub const KIND_ARCHIVE_MARK: Name = Name::new("memory.archive_mark");
 pub const KIND_ERASE_SWEPT: Name = Name::new("memory.erase_swept");
-
-/// Who wrote a row, as far as content trust needs it (DESIGN.md 3.5: "who wrote it"). The Gate
-/// makes it from the proved caller; a body never hands one in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum WriterClass {
-    /// A human of the vault.
-    Human,
-    /// An agent of the vault: what it writes is a model's output.
-    Agent,
-    /// A writer outside the vault's people: a connector, a foreign agent, a contact.
-    Outside,
-    // Added in the third pass, at the end, so the stored form of the three above stays.
-    // TRIAL[memory-22]: the design names no writer class for the core's upkeep or a machine; built: the core writes no content, a machine no claim and only a tool's output or an import.
-    /// The core's own upkeep on this machine, for no person: a purge tried again, a sweep, a
-    /// confirmation folded, an index made again (gate-g7-tick-5). It writes no content: every
-    /// move that writes words, a label, a field or an edge refuses it
-    /// (`crate::belief::writes_content`).
-    Core,
-    /// A machine of the vault acting as itself, for no person: the confirmation it sends, a row it
-    /// brings in as a connector (gate-g7r-5, verbs-a-2). A machine never states a belief: it
-    /// writes no claim (`crate::belief::states_beliefs`), and its content is a tool's output or
-    /// an import.
-    Machine,
-}
-
-/// The proved writer of a row: its id (the same as the stamp's `who`) and its class.
-// TRIAL[memory-1]: the Stamp holds only an id, so the writer's class and the source label are in the body; the Gate must check `writer.id == stamp.who`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Writer {
-    pub id: Id,
-    pub class: WriterClass,
-}
-
-/// Where the content came from: the seven labels of ARCH-0040 (`Claim.source`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Source {
-    /// A person's own statement.
-    UserStated,
-    /// Witnessed behaviour or conversation.
-    Observed,
-    /// Reasoned from evidence already in the vault.
-    Inferred,
-    /// A model's own derivation.
-    Generated,
-    /// Written by a peer agent of the vault about another resident.
-    PeerStated,
-    /// Brought in by a bulk import.
-    Imported,
-    /// The answer of something outside: the web, a connector, a tool.
-    ToolOutput,
-}
 
 /// How much hangs on a claim (ARCH-0040, axis G3). Which claims are critical is the kind's or
 /// the Setting's to say; it is handed in.
@@ -112,25 +54,6 @@ pub enum Source {
 pub enum Stake {
     Ordinary,
     Critical,
-}
-
-/// What the Gate hands every write of Memory: the proved writer and the moment of the write, which
-/// is the recording clock the stamp will carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WriteContext {
-    pub writer: Writer,
-    pub at: Moment,
-}
-
-/// The body of a record: immutable evidence. Its words change only by a redaction.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecordBody {
-    pub text: String,
-    pub fields: BTreeMap<String, String>,
-    pub writer: Writer,
-    pub source: Source,
-    /// The sensitivity level (see `core_scope::Sight::floor`).
-    pub level: u8,
 }
 
 /// The body of a claim: a belief about an entity, with two clocks. `holds` is when it is true in
@@ -187,11 +110,6 @@ pub struct EdgeBody {
     pub weight: f32,
     pub level: u8,
     pub writer: Writer,
-}
-
-/// The key of a record.
-pub fn record_key(id: RecordId) -> RowKey {
-    RowKey::by_id(TABLE_RECORD, id.0)
 }
 
 /// The key of an entity (the same key [`crate::entity_draft`] writes).

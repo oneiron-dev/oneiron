@@ -242,6 +242,7 @@ name = "core-decls"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-rows",
  "serde",
 ]
 
@@ -259,6 +260,7 @@ dependencies = [
  "core-people",
  "core-project",
  "core-replica",
+ "core-rows",
  "core-run",
  "core-schedule",
  "core-scope",
@@ -343,6 +345,7 @@ dependencies = [
  "core-base",
  "core-decls",
  "core-memory",
+ "core-pack-api",
  "core-rows",
  "core-schedule",
  "core-setting",
@@ -353,11 +356,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-pack-api"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-decls",
+ "core-rows",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "core-people"
 version = "0.0.1"
 dependencies = [
  "core-base",
- "core-memory",
  "core-rows",
  "core-secret",
  "core-store",
@@ -977,15 +990,14 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
- "core-base",
  "core-checkin",
  "core-gate",
  "core-grant",
  "core-memory",
  "core-pack",
+ "core-pack-api",
  "core-people",
  "core-schedule",
- "core-scope",
  "core-secret",
  "core-setting",
  "core-store",

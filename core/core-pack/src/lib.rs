@@ -27,15 +27,15 @@
 //! [`Tables`], [`put_together`], [`CatalogueRow`], [`PACK_LIFE`], [`here`], [`CompiledBody`],
 //! [`CoreCalls`], [`ActContext`]. The lead fixes at the merge what the Gate builds against.
 
-pub mod body;
 pub mod build;
 pub mod catalogue;
-pub mod declaration;
 pub mod validate;
 
 #[cfg(test)]
 mod tests;
 
+// The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
+pub use core_pack_api::{body, declaration};
 pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
@@ -90,6 +90,7 @@ pub const CORE_PREFIXES: &[Name] = &[
 
 /// The words a refusal of Pack can end in.
 pub mod words {
+    pub use core_pack_api::words::{DECLARATION_UNREADABLE, HOOK_OUTCOME_NOT_ALLOWED, INPUT_FRAME};
     use core_base::register::Name;
     /// A pack declares a name that does not sit under its own name.
     pub const NOT_UNDER_OWN_NAME: Name = Name::new("pack.not_under_own_name");
@@ -103,16 +104,10 @@ pub mod words {
     pub const RESERVED_NAME: Name = Name::new("pack.reserved_name");
     /// A declaration names something nobody in the build declares.
     pub const UNKNOWN_REFERENCE: Name = Name::new("pack.unknown_reference");
-    /// A hook declares or returns an outcome its point does not allow.
-    pub const HOOK_OUTCOME_NOT_ALLOWED: Name = Name::new("pack.hook_outcome_not_allowed");
     /// A pack with no body declares verbs, jobs or hooks.
     pub const NOTHING_RUNS_IT: Name = Name::new("pack.nothing_runs_it");
-    /// The bytes are not a declaration in its canonical form.
-    pub const DECLARATION_UNREADABLE: Name = Name::new("pack.declaration_unreadable");
     /// A file's path is not a plain relative path.
     pub const FILE_PATH: Name = Name::new("pack.file_path");
-    /// An input's frame does not carry what the verb's declaration reads, or carries what it does not.
-    pub const INPUT_FRAME: Name = Name::new("pack.input_frame");
     pub const NOT_INSTALLED: Name = Name::new("pack.not_installed");
     /// An install of a pack that is installed already; a newer version is an upgrade.
     pub const ALREADY_INSTALLED: Name = Name::new("pack.already_installed");

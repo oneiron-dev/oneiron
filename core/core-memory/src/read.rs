@@ -15,12 +15,7 @@ use core_rows::scope::{Place, Window};
 use core_scope::ScopeValue;
 use core_rows::store::{KindDecl, Row, RowKey, View};
 
-/// A row the reader may see.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Seen {
-    pub key: RowKey,
-    pub row: Row,
-}
+pub use core_rows::memory::{Filter, Found, Seen};
 
 /// True when `scope` may be shown this row: it is shown (not archived, deleted, erased or
 /// sealed), the row's own place, moment and level are admitted, and so is every source.
@@ -40,26 +35,6 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
 pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
     shows(view, scope, key, &row).then_some(row)
-}
-
-/// What a read by kind, place and time selects. Every part is optional; an empty filter selects
-/// every row of the table.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Filter {
-    /// Only rows of these kinds; empty means every kind.
-    pub kinds: Vec<Name>,
-    /// Only rows that sit inside this place.
-    pub inside: Option<Place>,
-    /// Only rows written in this window (the recording clock).
-    pub written: Window,
-}
-
-impl Filter {
-    pub(crate) fn selects(&self, row: &Row) -> bool {
-        (self.kinds.is_empty() || self.kinds.contains(&row.kind))
-            && self.inside.is_none_or(|p| row.place.is_inside(&p))
-            && self.written.contains(row.stamp.when)
-    }
 }
 
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`
@@ -145,13 +120,6 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
         text = splice(&text, edit.offset, edit.remove, &edit.insert);
     }
     Some(text)
-}
-
-/// A hit of the plain search, read back through the reader's scope.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Found {
-    pub hit: Hit,
-    pub row: Row,
 }
 
 /// The one plain search (DESIGN.md 3.5; ARCH-0004 `#one-search`). The index kernels narrow by

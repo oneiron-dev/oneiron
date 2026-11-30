@@ -3,14 +3,11 @@
 
 use crate::forms::names as form;
 use crate::{EFFECT_DIGEST_ROWS, EFFECT_NOTE_ROWS, HOOK_ANNOTATE_LENGTH, JOB_DIGEST_COUNT, PACK, keys, kinds, verbs, words};
-use core_pack::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl,
-    VerbPattern, VerbSelector, Version, Words,
-};
-use core_base::register::Name;
-use core_schedule::{JobDecl, Trigger, When};
-use core_setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
-use core_store::{Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -53,14 +50,14 @@ pub fn declaration() -> Declaration {
     // DESIGN.md 4.3 item 13: a Grant of its own for the work no person starts (its job).
     // TRIAL[notes-9]: a job declares no power; the Grant names the job's own name, and its reach cannot be declared (it is a vault's place).
     // TRIAL[notes-20]: the Gate shows the job only what the pack's own Grant reaches with the core's read power, so the Grant it asks names `memory.read` too; without it the job runs and counts nothing.
-    d.grant_asked = GrantAsked { powers: [JOB_DIGEST_COUNT, core_grant::powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [JOB_DIGEST_COUNT, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
 /// Item 1: the kinds.
 fn declared_kinds() -> Vec<KindDecl> {
-    use core_memory::shapes::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
+    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
     // A note is a record of Memory's shape in Memory's record table, so the core's plain search
     // finds it and an erase reaches its index entries with no body of this pack present (DESIGN.md
     // 4.1, A22). What goes with it on an erase is what goes with Memory's own record.
@@ -142,7 +139,7 @@ fn annotate_length_hook() -> HookDecl {
 
 /// Item 7: who may put and archive (a member), who may only read (a guest).
 fn role_presets() -> Vec<RolePreset> {
-    use core_grant::roles::{GUEST, MEMBER};
+    use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
     let reads = [verbs::LIST, verbs::FIND, verbs::DIGEST_READ];
     vec![
         RolePreset { role: MEMBER, powers: [verbs::PUT, verbs::ARCHIVE].into_iter().chain(reads.clone()).collect() },

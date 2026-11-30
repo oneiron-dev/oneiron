@@ -6,6 +6,7 @@
 //! `schedule.due_index`: the due time as 8 bytes big-endian, then the row's key; so key order is
 //! due order and "what is due" is a scan of the index from its start.
 
+use crate::trigger::TriggerRules;
 use crate::declaration::BackoffRules;
 use core_decls::schedule::{Backoff, JobDecl};
 use crate::trigger::Trigger;

@@ -6,37 +6,30 @@ use crate::words;
 use core_base::register::Refusal;
 use core_rows::scope::Moment;
 use core_decls::setting::Value;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-pub use core_decls::schedule::RETRY_FIRST_MS;
+pub use core_decls::schedule::{RETRY_FIRST_MS, Trigger};
 /// The longest wait between retries, by default, unless the cadence is shorter (one hour).
 pub const RETRY_CAP_MS: u64 = 3_600_000;
 
-/// When a job fires. A due row keeps a copy of the trigger it was armed with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Trigger {
-    /// Once, at this moment.
-    At(Moment),
-    /// Every `period_ms`, the first time at `first`, or at the arming when it is absent.
-    Every { period_ms: u64, first: Option<Moment> },
+/// The rules of a trigger: whether it can fire, when it is first due and due next, and how a cadence is read from
+/// a Setting's value. The trigger itself is data and lives in `core_decls::schedule`.
+pub trait TriggerRules: Sized {
+    /// Why this trigger can never fire, if it cannot.
+    fn refusal(&self) -> Option<Refusal>;
+    /// When a job armed at `now` with this trigger is first due.
+    fn first_due(&self, now: Moment) -> Moment;
+    /// The catch-up rule: the next occurrence after the one that was `due` ran, or was dropped, at `now`.
+    fn next_after(&self, due: Moment, now: Moment) -> Option<Moment>;
+    /// The first occurrence of this trigger after a run that ended at `last`.
+    fn first_due_after_run(&self, last: Moment) -> Moment;
+    /// Reads a cadence from a Setting's value.
+    fn from_value(value: &Value) -> Result<Self, Refusal>;
 }
 
-impl Trigger {
-    pub fn is_once(&self) -> bool {
-        matches!(self, Trigger::At(_))
-    }
-
-    /// Its interval, for the back-off cap; none for a deadline.
-    pub fn period_ms(&self) -> Option<u64> {
-        match self {
-            Trigger::At(_) => None,
-            Trigger::Every { period_ms, .. } => Some(*period_ms),
-        }
-    }
+impl TriggerRules for Trigger {
 
     /// Why this trigger can never fire, if it cannot.
-    pub fn refusal(&self) -> Option<Refusal> {
+    fn refusal(&self) -> Option<Refusal> {
         match self {
             Trigger::Every { period_ms: 0, .. } => {
                 Some(Refusal::new(words::NEVER_FIRES, "an interval is at least one millisecond"))
@@ -47,7 +40,7 @@ impl Trigger {
 
     /// When a job armed at `now` with this trigger is first due: a deadline at its moment (a passed
     /// one too, which then fires late: SC-3), an interval at `first` or at once.
-    pub fn first_due(&self, now: Moment) -> Moment {
+    fn first_due(&self, now: Moment) -> Moment {
         match self {
             Trigger::At(at) => *at,
             Trigger::Every { first, .. } => first.unwrap_or(now),
@@ -58,7 +51,7 @@ impl Trigger {
     /// However many occurrences were missed, it ran once; the next is the first occurrence of the
     /// trigger's own grid strictly after `now`. So "counts on from now" keeps the grid: it is not
     /// always `now` plus the interval. A deadline has no next.
-    pub fn next_after(&self, due: Moment, now: Moment) -> Option<Moment> {
+    fn next_after(&self, due: Moment, now: Moment) -> Option<Moment> {
         match self {
             Trigger::At(_) => None,
             Trigger::Every { period_ms, .. } => {
@@ -71,7 +64,7 @@ impl Trigger {
 
     /// The first occurrence of this trigger after a run that ended at `last`: where a job armed
     /// again with a new trigger is due. TRIAL[schedule-5]: the new cadence counts from the last run, not from the arming.
-    pub fn first_due_after_run(&self, last: Moment) -> Moment {
+    fn first_due_after_run(&self, last: Moment) -> Moment {
         match self {
             Trigger::At(at) => *at,
             Trigger::Every { period_ms, first: None } => Moment(last.0.saturating_add((*period_ms).max(1))),
@@ -83,7 +76,7 @@ impl Trigger {
     /// Reads a cadence from a Setting's value.
     ///
     /// TRIAL[schedule-7]: `Value` has no trigger; a cadence is a map `{every_ms, first_at_ms?}` or `{at_ms}`.
-    pub fn from_value(value: &Value) -> Result<Trigger, Refusal> {
+    fn from_value(value: &Value) -> Result<Trigger, Refusal> {
         let bad = |why: &str| Refusal::new(words::NOT_A_CADENCE, why.to_string());
         let map = value.as_map().ok_or_else(|| bad("a cadence is a map with `every_ms` or `at_ms`"))?;
         if map.keys().any(|k| !matches!(k.as_str(), "every_ms" | "first_at_ms" | "at_ms")) {
@@ -110,23 +103,6 @@ impl Trigger {
         }
     }
 
-    /// The Setting value of this trigger, in the form [`Trigger::from_value`] reads (for a key's default).
-    pub fn to_value(&self) -> Value {
-        let mut map = BTreeMap::new();
-        let int = |m: u64| Value::Int(i64::try_from(m).unwrap_or(i64::MAX));
-        match self {
-            Trigger::At(at) => {
-                map.insert("at_ms".to_string(), int(at.0));
-            }
-            Trigger::Every { period_ms, first } => {
-                map.insert("every_ms".to_string(), int(*period_ms));
-                if let Some(first) = first {
-                    map.insert("first_at_ms".to_string(), int(first.0));
-                }
-            }
-        }
-        Value::Map(map)
-    }
 }
 
 /// How long after its `failures`-th failure in a row a job is due again: `first`, doubling with

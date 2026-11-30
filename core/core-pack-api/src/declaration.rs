@@ -621,7 +621,7 @@ impl Declaration {
 }
 
 /// A fixed order of the four losses, for the canonical form (Setting's `Loss` has no `Ord`).
-pub(crate) fn loss_rank(loss: Loss) -> u8 {
+pub fn loss_rank(loss: Loss) -> u8 {
     match loss {
         Loss::DataWithNoCopy => 0,
         Loss::MoneyLeaving => 1,

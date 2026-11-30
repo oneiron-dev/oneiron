@@ -359,7 +359,7 @@ pub fn accept_by_invitee(
     let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
     let batch = Batch::new()
         .expect(row_key(&inv.id), Expected::Version(version))
-        .expect(RowKey::by_id(core_memory::TABLE_ENTITY, inv.person.0), Expected::Absent)
+        .expect(RowKey::by_id(core_rows::memory::TABLE_ENTITY, inv.person.0), Expected::Absent)
         .put(draft(&closed, place))
         .put(person_draft(&row, place));
     Ok(Accepted { person: inv.person, batch, admission: act })

@@ -4,24 +4,24 @@
 //! arguments, and answers with output bytes and a `Batch`. A read answers an empty batch. The
 //! power was judged before the body runs; the body checks none (DESIGN.md 4.3 item 2).
 //!
-//! It reads Memory through `core_memory::narrowed`, the door for a body behind the Gate's narrowed
-//! view: what the reader may see is the view's to decide; the body cuts only to the call's place.
+//! It reaches Memory through the contract (`CoreCalls::memory`): Memory's reads behind the Gate's narrowed
+//! view, and Memory's own moves for a record's put and its archive. What the reader may see is the view's to
+//! decide; the body cuts only to the call's place.
 
 use crate::declaration::{DAY_MS, DEFAULT_COUNT, declaration};
 use crate::forms::{
     ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput,
 };
 use crate::{HOOK_ANNOTATE_LENGTH, JOB_DIGEST_COUNT, keys, kinds, verbs, words};
-use core_base::fingerprint::Id;
-use core_memory::index::Query;
-// TRIAL[notes-2]: the context hands no scope value; the body reads through Memory's narrowed door, which trusts the Gate's view (memory-21), and no longer makes a stand-in scope of its own.
-use core_memory::narrowed;
-use core_memory::shapes::{RecordBody, TABLE_RECORD};
-use core_memory::{Filter, NewRecord, RecordId, Source, WriteContext, Writer, WriterClass};
-use core_pack::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin};
-use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place, Window, level};
-use core_store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+// TRIAL[notes-2]: the context hands no scope value; the body reads through Memory's narrowed door (handed over by the contract), which trusts the Gate's view (memory-21), and no longer makes a stand-in scope of its own.
+use core_pack_api::rows::memory::{
+    Filter, MemoryCalls, NewRecord, Query, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key,
+};
+use core_pack_api::rows::scope::{Moment, Place, Window, level};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -103,7 +103,7 @@ impl NotesBody {
 
     /// `notes.note.put`: a record of Memory's shape at the call's place, by Memory's own move, so
     /// its word index entries land in the same batch.
-    fn put(&self, cx: &ActContext, view: &dyn View, args: PutArgs) -> Result<Answer, Refusal> {
+    fn put(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PutArgs) -> Result<Answer, Refusal> {
         if args.text.trim().is_empty() {
             return Err(Refusal::new(words::NOTE_EMPTY, "a note has some text"));
         }
@@ -122,26 +122,26 @@ impl NotesBody {
             // One note per act: a repeat of the same act meets the note it wrote and is refused.
             origin: cx.act.to_stored().to_vec(),
         };
-        let (id, batch) = core_memory::put_record(view, self.note_kind(), &write_context(cx), new)?;
+        let (id, batch) = memory.put_record(view, self.note_kind(), &write_context(cx), new)?;
         Ok(Answer { output: encode(&PutOutput { note: id.0, bytes }), batch })
     }
 
     /// `notes.note.archive`: Memory's archive mark on a note the caller sees at the call's place.
-    fn archive(&self, cx: &ActContext, view: &dyn View, args: ArchiveArgs) -> Result<Answer, Refusal> {
-        let key = core_memory::record_key(RecordId(args.note));
+    fn archive(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ArchiveArgs) -> Result<Answer, Refusal> {
+        let key = record_key(RecordId(args.note));
         let no_such = || Refusal::new(words::NO_SUCH_NOTE, "no note with that id is shown at this place");
-        let row = narrowed::read_row(view, &key).ok_or_else(no_such)?;
+        let row = memory.read_row(view, &key).ok_or_else(no_such)?;
         if row.kind != kinds::NOTE || !row.place.is_inside(&cx.place) {
             return Err(no_such());
         }
         // TRIAL[notes-10]: Memory's archive mark stays on one machine, so the archive holds only here; on every other machine the note is still listed and found.
-        let batch = core_memory::archive(view, &write_context(cx), &key)?;
+        let batch = memory.archive(view, &write_context(cx), &key)?;
         Ok(Answer { output: encode(&ArchiveOutput { note: args.note }), batch })
     }
 
     /// `notes.note.list`: the newest notes the caller sees inside the call's place.
-    fn list(&self, cx: &ActContext, view: &dyn View, args: ListArgs) -> Result<Answer, Refusal> {
-        let mut seen = self.notes_seen(cx, view);
+    fn list(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: ListArgs) -> Result<Answer, Refusal> {
+        let mut seen = self.notes_seen(cx, view, memory);
         seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
         seen.truncate(self.count(cx, args.count));
         Ok(Answer { output: encode(&seen), batch: Batch::new() })
@@ -149,9 +149,10 @@ impl NotesBody {
 
     /// The notes inside the call's place, as the narrowed view gives them: archived, deleted,
     /// erased and sealed notes are not among them.
-    fn notes_seen(&self, cx: &ActContext, view: &dyn View) -> Vec<NoteSeen> {
+    fn notes_seen(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Vec<NoteSeen> {
         let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
-        narrowed::read_rows(view, &TABLE_RECORD, &filter, 0)
+        memory
+            .read_rows(view, &TABLE_RECORD, &filter, 0)
             .into_iter()
             .filter_map(|s| note_seen(&s.key, &s.row))
             .collect()
@@ -162,13 +163,14 @@ impl NotesBody {
     /// only those: by score, then the newest first.
     // CHOICE[C71]: the core narrows a search before any cut, count or score; the pack ranks only what it is handed.
     // TRIAL[notes-19]: the Gate's view gives a pack's body no index row (gate-g3-27), so this search finds nothing in a real vault; it is exact only once the view gives index rows by `index::entry_admitted` (memory-21).
-    fn find(&self, cx: &ActContext, view: &dyn View, args: FindArgs) -> Result<Answer, Refusal> {
+    fn find(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: FindArgs) -> Result<Answer, Refusal> {
         let n = self.count(cx, args.count);
         // Every pack's records share Memory's record table, so the query cannot name one kind: it
         // asks without a cut and the notes are picked from the hits.
         // TRIAL[notes-7]: `Query::tables` filters by table and every record kind shares `memory.record`; the cut is the body's, after the hits of other kinds are dropped.
         let query = Query { words: Some(args.words), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
-        let mut found: Vec<NoteFound> = narrowed::plain_search(view, &query)
+        let mut found: Vec<NoteFound> = memory
+            .plain_search(view, &query)
             .into_iter()
             .filter(|f| f.row.kind == kinds::NOTE && f.row.place.is_inside(&cx.place))
             .filter_map(|f| note_seen(&f.hit.row, &f.row).map(|note| NoteFound { note, score: f.hit.score }))
@@ -207,7 +209,7 @@ impl NotesBody {
     /// once, if the Gate takes the view at the run's moment and stamps every later commit no
     /// earlier (one recording clock that only goes forward).
     // TRIAL[notes-11]: the cursor is a moment of the stamps; a note that arrives from another machine with a stamp older than the cursor is never counted.
-    fn count_digest(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+    fn count_digest(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls) -> Result<Answer, Refusal> {
         let mut cursor: BTreeMap<Place, Moment> = BTreeMap::new();
         let mut held: BTreeMap<RowKey, (Row, DigestRow)> = BTreeMap::new();
         for (key, row) in view.scan(&kinds::TABLE_DIGEST, b"") {
@@ -222,7 +224,7 @@ impl NotesBody {
         // TRIAL[notes-9]: a job declares no power and no place; the Gate fires it at the vault's log place, so the count is bounded by the view (the pack's Grant), not by the context's place.
         let filter = Filter { kinds: vec![kinds::NOTE], inside: None, written: Window::ALWAYS };
         let mut counts: BTreeMap<(Place, u64), u64> = BTreeMap::new();
-        for seen in narrowed::read_rows(view, &TABLE_RECORD, &filter, 0) {
+        for seen in memory.read_rows(view, &TABLE_RECORD, &filter, 0) {
             let when = seen.row.stamp.when;
             let from = cursor.get(&seen.row.place).copied().unwrap_or(Moment(0));
             if when >= from && when < cx.at {
@@ -257,22 +259,23 @@ impl CompiledBody for NotesBody {
         self.pin.clone()
     }
 
-    // The input is the core's whole frame (`core_pack::ActInput`), as the Gate hands it: the verb's
+    // The input is the core's whole frame (`core_pack_api::ActInput`), as the Gate hands it: the verb's
     // own form is its `args`, read off the frame as the verb's declaration says.
-    // TRIAL[notes-12]: the contract does not say whether `input` is the whole frame or its `args`; the Gate hands the frame, so the body reads it with `core_pack::read_input`.
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    // TRIAL[notes-12]: the contract does not say whether `input` is the whole frame or its `args`; the Gate hands the frame, so the body reads it with `core_pack_api::read_input`.
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let memory = core.memory();
         if name == &verbs::PUT {
-            self.put(cx, view, self.args_of(name, cx, input)?)
+            self.put(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::ARCHIVE {
-            self.archive(cx, view, self.args_of(name, cx, input)?)
+            self.archive(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {
-            self.list(cx, view, self.args_of(name, cx, input)?)
+            self.list(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::FIND {
-            self.find(cx, view, self.args_of(name, cx, input)?)
+            self.find(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::DIGEST_READ {
             self.digest_read(cx, view, self.args_of(name, cx, input)?)
         } else if name == &JOB_DIGEST_COUNT {
-            self.count_digest(cx, view)
+            self.count_digest(cx, view, memory)
         } else {
             Err(no_such_entry(name))
         }
@@ -309,7 +312,7 @@ impl NotesBody {
     /// acts at the call's place is refused by the core's word), then its `args` as the form.
     fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
-        let frame = core_pack::read_input(decl, &cx.place, input)?;
+        let frame = read_input(decl, &cx.place, input)?;
         postcard::from_bytes(&frame.args)
             .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
     }

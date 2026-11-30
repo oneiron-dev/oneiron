@@ -19,7 +19,8 @@ use crate::copies::pending::Pending;
 use crate::unit::mark_key_in;
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::Upkeep;
-use core_memory::shapes::{KIND_LINEAGE, TABLE_MARK};
+use core_rows::memory::KIND_LINEAGE;
+use core_memory::shapes::TABLE_MARK;
 use core_memory::{
     Arrived, Lineage, Mark, MarkLanding, PresenceState, SealCause, WayIn, admit_way_in, archive_key_of, delete_arrived, derived_from,
     erase_arrived, lineage_key, mark_key_of, mark_of, presence,

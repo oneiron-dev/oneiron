@@ -9,7 +9,7 @@
 //! "In a real vault".
 
 use core_grant::HolderPerson;
-use core_base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_gate::core_body::part_a::memory::{self as memory_verbs, EraseReport, SearchHit, SearchQuery, SeenRow};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue, ValueInForce};
@@ -22,16 +22,20 @@ use core_gate::open::{FORMAT_STAMP, OpenArgs, Start, StoreAt};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Receipt, ReceiptEnd, Times};
 use core_grant::fold::Give;
-use core_grant::{GrantKind, Holder, Reach};
-use core_memory::RecordId;
-use core_pack::{ActInput, CompiledBody, PackState, PlaceFrom};
+use core_pack_api::decls::grant::Holder;
+use core_grant::{GrantKind, Reach};
+use core_pack_api::rows::memory::RecordId;
+use core_pack_api::{ActInput, CompiledBody, PlaceFrom};
+use core_pack::PackState;
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind, Presented};
-use core_base::register::{Name, Refusal};
-use core_scope::{Moment, Place};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::{Moment, Place};
 use core_secret::{KeyHandle, Keystore};
-use core_setting::{SettingPlace, Value};
-use core_store::{RowKey, Store};
+use core_pack_api::decls::setting::Value;
+use core_setting::SettingPlace;
+use core_pack_api::rows::store::RowKey;
+use core_store::Store;
 use pack_notes::forms::{ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput};
 use pack_notes::{JOB_DIGEST_COUNT, PACK, body, declaration, keys, kinds, verbs};
 use serde::Serialize;
@@ -265,7 +269,7 @@ impl Host {
 
     /// The core's own plain search, as the Owner.
     fn core_search(&mut self, words: &str) -> Vec<SearchHit> {
-        let query = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_memory::shapes::TABLE_RECORD], limit: 0 };
+        let query = SearchQuery { words: Some(words.into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
         done_as(self.call(Caller::Owner, &memory_verbs::SEARCH, &query, home()))
     }
 
@@ -358,7 +362,7 @@ impl Host {
 
     /// The store as it is after the Gate is closed: the host opens the folder again with the
     /// machine's keystore, under the same key the Gate asked for (no verb shows every row).
-    fn close_and_read_the_store(&mut self) -> Vec<(RowKey, core_store::Row)> {
+    fn close_and_read_the_store(&mut self) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
         drop(self.gate.take());
         let folder = Host::store_folder(&self.dir);
         let mut keystore = Keystore::open(&Host::keys_folder(&self.dir)).expect("the keystore opens again");
@@ -529,7 +533,7 @@ fn the_receipt_of_the_put_names_the_packs_verb_the_actor_and_the_place() {
     assert_eq!(receipt.place, home(), "the call's place");
     assert_eq!(receipt.end, ReceiptEnd::Applied);
     assert!(!receipt.under.is_empty(), "on the basis of the Owner's Grant");
-    assert!(receipt.changed.contains(&core_memory::record_key(RecordId(put.note))), "{:?}", receipt.changed);
+    assert!(receipt.changed.contains(&core_pack_api::rows::memory::record_key(RecordId(put.note))), "{:?}", receipt.changed);
 }
 
 /// WHAT: DESIGN.md 4.2 item 5: after a verb a hook may "annotate the receipt".
@@ -681,7 +685,7 @@ fn switched_off_its_verbs_are_gone_and_its_rows_are_still_there() {
         let (refusal, _) = refused(h.call(Caller::Owner, &verb, &ListArgs::default(), home()));
         assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "{verb}: {}", refusal.why);
     }
-    let key = core_memory::record_key(RecordId(put.note));
+    let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
     let seen = h.core_read_row(&key).expect("the note's row is still there, read through the core");
     assert_eq!(seen.row.kind, kinds::NOTE);
 }
@@ -693,7 +697,7 @@ fn the_cores_own_search_finds_the_note_with_the_packs_body_switched_off() {
     let (put, _) = h.put(Caller::Owner, SEEDS);
     done(h.by_name(&core_pack::verbs::SWITCH_OFF));
     let hits = h.core_search("tomatoes");
-    assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), [core_memory::record_key(RecordId(put.note))]);
+    assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), [core_pack_api::rows::memory::record_key(RecordId(put.note))]);
     assert_eq!(hits[0].row.kind, kinds::NOTE);
     assert!(hits[0].score > 0.0);
 }
@@ -709,7 +713,7 @@ fn the_note_is_erased_by_the_cores_erase_with_the_pack_off_and_no_row_or_index_e
     let mut h = Host::open();
     h.install_and_make_active();
     let (put, _) = h.put(Caller::Owner, SEEDS);
-    let key = core_memory::record_key(RecordId(put.note));
+    let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
     done(h.by_name(&core_pack::verbs::SWITCH_OFF));
     let reports = h.erase_confirmed_by_the_owner(&key);
     let refusals: Vec<String> = reports.iter().flat_map(|r| r.refused.iter().map(|x| x.word.to_string())).collect();
@@ -750,7 +754,7 @@ fn after_the_erase_no_row_of_the_vault_holds_the_notes_words() {
     let mut h = Host::open();
     h.install_and_make_active();
     let (put, _) = h.put(Caller::Owner, SEEDS);
-    let key = core_memory::record_key(RecordId(put.note));
+    let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
     assert_eq!(texts(&h.list(Caller::Owner, None)), [SEEDS]);
     let before = h.core_read_row(&key).expect("the note before the erase");
     assert!(contains(&before.row.body, b"tomatoes"), "the check below can see the words");
@@ -777,7 +781,7 @@ fn removed_its_declaration_stays_while_rows_of_its_kinds_remain() {
     assert_eq!(entry.pin_in_force, Some(declaration().pin()), "the declaration that explains its rows is kept");
     let row = removed.row.expect("its row");
     assert!(row.declaration(&declaration().content_hash()).is_ok(), "the declaration itself, not only its pin");
-    let seen = h.core_read_row(&core_memory::record_key(RecordId(put.note))).expect("its row is still read through the core");
+    let seen = h.core_read_row(&core_pack_api::rows::memory::record_key(RecordId(put.note))).expect("its row is still read through the core");
     assert_eq!(seen.row.kind, kinds::NOTE);
     let (refusal, _) = refused(h.call(Caller::Owner, &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "its verbs are gone");

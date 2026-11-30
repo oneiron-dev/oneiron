@@ -1032,7 +1032,7 @@ pub fn take_back_drafts(part: &GrantPart, holder: &Holder) -> Vec<ActDraft> {
 /// The give of a pack's own Grant, for its jobs and hooks: "A Grant of its own for jobs and hooks:
 /// given at install or later, shown, revocable" (DESIGN.md 4.3 item 13; 4.2 item 8; ARCH-0093 1.7,
 /// SETTING-PACK-TRUST = A). The pack is the holder; the powers are what its declaration asks for
-/// (`core_pack::GrantAsked::powers`, handed as plain values: Pack sits above Grant); the reach is
+/// (`core_pack_api::GrantAsked::powers`, handed as plain values: Pack sits above Grant); the reach is
 /// the Gate's (the install's place, or the whole vault). No role and no line maximum: a pack may
 /// ship presets for its own verbs, not a kind of Grant. `None` when the pack asks for no power.
 ///

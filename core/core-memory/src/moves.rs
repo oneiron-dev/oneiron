@@ -34,7 +34,9 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+pub use core_rows::memory::NewRecord;
 
 use PresenceMove as PM;
 use PresenceState as PS;
@@ -164,20 +166,6 @@ pub(crate) fn seal_derived_keys(
 // ---------------------------------------------------------------------------------------------
 // Records
 // ---------------------------------------------------------------------------------------------
-
-/// A record to put: immutable evidence.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewRecord {
-    pub place: Place,
-    pub text: String,
-    pub fields: BTreeMap<String, String>,
-    pub source: Source,
-    pub level: u8,
-    /// The rows its words came from; empty for ground truth.
-    pub written_from: Vec<RowKey>,
-    /// What makes this record one of its own (see [`record_id`]).
-    pub origin: Vec<u8>,
-}
 
 /// Puts a record of a kind whose shape is `Record`.
 pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {

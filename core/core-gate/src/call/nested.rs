@@ -63,6 +63,11 @@ impl<'g> GateCalls<'g> {
 }
 
 impl CoreCalls for GateCalls<'_> {
+    // CHOICE[T14]: a pack's body reaches Memory's rules through the contract; the Gate hands it Memory's own door.
+    fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
+        &core_memory::narrowed::NarrowedMemory
+    }
+
     fn call_verb(&self, verb: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         if self.chain.len() >= MAX_CHAIN {
             return Err(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a call of {verb} would carry more than {MAX_CHAIN} holders on its way")));

@@ -4,8 +4,10 @@ use super::rows::{TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retaine
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
-use core_memory::shapes::{EdgeBody, KIND_EDGE, Writer, WriterClass, edge_key};
-use core_memory::{EntityBody, EntityId, KIND_CONTACT, entity_draft};
+use core_rows::memory::{Writer, WriterClass};
+use core_memory::shapes::{EdgeBody, KIND_EDGE, edge_key};
+use core_rows::memory::{EntityBody, EntityId, entity_draft};
+use core_memory::KIND_CONTACT;
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey};
@@ -346,7 +348,7 @@ fn a_restore_over_a_live_vault_takes_content_keeps_live_and_never_brings_back_an
     let image = image_of(&store, &key);
     put(&mut wh, row(NOTE, "a", &"changed live".to_string()));
     put(&mut wh, row(LIVE_RULE, "l", &2u32));
-    let cx = core_memory::shapes::WriteContext { writer: writer(), at: Moment(4) };
+    let cx = core_rows::memory::WriteContext { writer: writer(), at: Moment(4) };
     let (_, erase) = core_memory::erase_begin(&store.snapshot(), &cx, &core_memory::shapes::entity_key(ann)).expect("erase begins");
     apply(&mut wh, erase);
     let custody = KeyCustody::default();

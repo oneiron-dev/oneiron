@@ -97,7 +97,7 @@ pub const KIND_ROOT: Name = Name::new("project.root");
 
 /// The declaration of the project's entity kind, for Memory's `put_entity`.
 pub fn project_kind() -> KindDecl {
-    let mut k = KindDecl::new(KIND_PROJECT, core_memory::TABLE_ENTITY, Shape::Entity { document: None });
+    let mut k = KindDecl::new(KIND_PROJECT, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: None });
     k.indexed.words = true;
     k.indexed.graph = true;
     k.over_live = OverLive::Live;

@@ -2,6 +2,7 @@
 //! (DESIGN.md 4.2 item 4). What runs is not here: the body is the pack's, called by the Gate through `call`
 //! (step 2, 4.4).
 
+use crate::trigger::TriggerRules;
 use crate::trigger::{RETRY_CAP_MS, Trigger, retry_after};
 use crate::{InForce, words};
 use core_base::register::{Name, Refusal};

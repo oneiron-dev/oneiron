@@ -1,8 +1,10 @@
 //! Memory's rows, through a store in memory, as the Gate would apply the batches.
 
 use core_base::fingerprint::{Id, Purpose};
-use core_memory::index::{self, Hit, Query};
-use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_MARK, TABLE_RECORD};
+use core_rows::memory::{Hit, Query};
+use core_memory::index::{self};
+use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_DOCUMENT, TABLE_MARK};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
@@ -558,7 +560,7 @@ fn the_kinds_and_words_are_declared_once() {
     let ks = kinds();
     let names: BTreeSet<Name> = ks.iter().map(|k| k.name.clone()).collect();
     assert_eq!(names.len(), ks.len());
-    let archive = ks.iter().find(|k| k.name == core_memory::shapes::KIND_ARCHIVE_MARK).unwrap();
+    let archive = ks.iter().find(|k| k.name == core_rows::memory::KIND_ARCHIVE_MARK).unwrap();
     assert!(matches!(archive.travel, Travel::StaysOnOneMachine { .. }));
     // What stays on one machine: the archive mark, the record of a sweep (third pass) and every
     // index kind but the vector.

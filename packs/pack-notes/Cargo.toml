@@ -5,29 +5,27 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack leans on the pack contract and on the types the contract hands it. It does NOT depend on
-# core-gate: the Gate is reached only at run time, through the contract. (A test of the pack in a
-# real vault takes core-gate as a dev-dependency.)
+# A pack names `core-pack-api` and nothing else of the core: the declaration, the body's contract and the values
+# they are made of. No crate that holds rules is below it, so a change of logic in the core does not check the
+# pack again (`tools/check_order.py` holds this). The Gate is reached only at run time, through the contract.
 [dependencies]
-core-pack = { workspace = true }
-core-base = { workspace = true }
-core-scope = { workspace = true }
-core-store = { workspace = true }
-core-memory = { workspace = true }
-core-setting = { workspace = true }
-core-schedule = { workspace = true }
-core-grant = { workspace = true }
+core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 
-# The pack in a real vault (`tests/real_vault.rs`, DESIGN.md 4.3 item 16): a host opens a vault through
-# the Gate in a temporary folder with the core and this pack and nothing else. Only the tests see these.
-# Beside the Gate, a host names: Secret (its keystore and a device's keys), People (a caller's proof, a
-# key's proof of possession), Check-in (a mode row), Vault (the place of the vault's own rows).
+# The pack's tests: its body on a bench (`src/tests.rs`) and the pack in a real vault (`tests/real_vault.rs`,
+# DESIGN.md 4.3 item 16), where a host opens a vault through the Gate in a temporary folder with the core and this
+# pack and nothing else. Only the tests see these crates.
 [dev-dependencies]
-core-gate = { workspace = true }
-core-secret = { workspace = true }
-core-people = { workspace = true }
 core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-people = { workspace = true }
+core-schedule = { workspace = true }
+core-secret = { workspace = true }
+core-setting = { workspace = true }
+core-store = { workspace = true }
 core-vault = { workspace = true }
 tempfile = { workspace = true }

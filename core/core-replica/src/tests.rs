@@ -9,11 +9,10 @@ use crate::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_memory::index;
-use core_memory::shapes::{TABLE_MARK, TABLE_RECORD};
-use core_memory::{
-    EntityBody, EntityId, KIND_CONTACT, NewEdge, NewRecord, PresenceState, Source, WriteContext, Writer, WriterClass, erase_begin,
-    presence, purge, put_edge, put_entity, put_record, sweep_done,
-};
+use core_rows::memory::TABLE_RECORD;
+use core_memory::shapes::TABLE_MARK;
+use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, WriteContext, Writer, WriterClass};
+use core_memory::{KIND_CONTACT, NewEdge, PresenceState, erase_begin, presence, purge, put_edge, put_entity, put_record, sweep_done};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_scope::log::History;
 use core_scope::thread::PrivateThread;
@@ -54,7 +53,7 @@ pub(crate) fn memo_kind() -> KindDecl {
 pub(crate) const PAGE: Name = Name::new("notes.page");
 
 pub(crate) fn page_kind() -> KindDecl {
-    let mut k = KindDecl::new(PAGE, core_memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
+    let mut k = KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
     k.indexed.words = true;
     k
 }
@@ -287,7 +286,7 @@ pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batc
         origin: origin.as_bytes().to_vec(),
     };
     let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(at), new).expect("the record is put");
-    (core_memory::record_key(rid), batch)
+    (core_rows::memory::record_key(rid), batch)
 }
 
 pub(crate) fn permutations(n: usize) -> Vec<Vec<usize>> {
@@ -349,7 +348,7 @@ fn the_merge_rule_is_one_small_rule_per_shape() {
     assert_eq!(rule(&RECEIPT, &RECEIPT), MergeRule::ByIdentity, "an immutable row merges by identity");
     assert_eq!(rule(&core_vault::log::KIND_SIGNED_ACT, &core_vault::log::TABLE_ACT), MergeRule::ByIdentity);
     assert_eq!(rule(&NOTE, &NOTE), MergeRule::LaterStamp, "a row written in place: the later stamp");
-    assert_eq!(rule(&core_memory::shapes::KIND_CLAIM, &core_memory::shapes::TABLE_CLAIM), MergeRule::LaterStamp);
+    assert_eq!(rule(&core_memory::shapes::KIND_CLAIM, &core_rows::memory::TABLE_CLAIM), MergeRule::LaterStamp);
     assert_eq!(rule(&MEMO, &TABLE_RECORD), MergeRule::LaterStamp, "Memory's records take a redaction in place");
     assert_eq!(rule(&Name::new("scope.thread_audience"), &TABLE_THREAD), MergeRule::ThreadAudienceUnion);
     assert_eq!(rule(&Name::new("scope.room_roster"), &core_scope::TABLE_ROOM), MergeRule::RoomRosterUnion);
@@ -1030,7 +1029,7 @@ fn me_7_a_derived_row_that_arrives_after_its_source_was_erased_here_is_sealed() 
     };
     let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(20), new).unwrap();
     c.write(20, batch);
-    let derived = core_memory::record_key(rid);
+    let derived = core_rows::memory::record_key(rid);
     // A erases the source and B takes the erase.
     let (_, first) = erase_begin(&a.view(), &a.cx(30), &source).unwrap();
     a.write(30, first);

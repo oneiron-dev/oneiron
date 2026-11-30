@@ -17,6 +17,7 @@ use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_decls::setting::Value;
+use core_rows::memory::MemoryCalls;
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -64,6 +65,10 @@ pub trait CoreCalls {
     /// Calls a port. Its context is as narrow as a verb's; the Gate checks the route it takes and
     /// takes the floor of what it may carry from what the view served (step 2, R5 and R14).
     fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
+    /// What the body may ask of Memory: its reads through the narrowed view and the record moves a pack may
+    /// propose. The rules are Memory's; the body names only this trait.
+    // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
+    fn memory(&self) -> &dyn MemoryCalls;
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).

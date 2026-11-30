@@ -15,8 +15,10 @@ use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TA
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::index;
-use core_memory::shapes::{TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD};
-use core_memory::{Mark, TABLE_ENTITY, WayIn, lineage_key, mark_of, parts_of};
+use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
+use core_rows::memory::TABLE_ENTITY;
+use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, View};

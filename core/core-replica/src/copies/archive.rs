@@ -559,7 +559,7 @@ fn bucket(key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Bucket {
     if row.kind == core_grant::rows::KIND_GRANT && standing_grant(row) {
         return Bucket::Grant;
     }
-    if row.kind == core_memory::shapes::KIND_LINEAGE {
+    if row.kind == core_rows::memory::KIND_LINEAGE {
         return Bucket::PlainLink;
     }
     if row.kind == core_memory::shapes::KIND_EDGE {

@@ -22,10 +22,8 @@ use core_decls::grant::Holder;
 use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Narrowing, Reach};
 use core_machine::MachineId;
 use core_memory::shapes::KIND_EDGE;
-use core_memory::{
-    DeleteCause, EntityBody, EntityId, KIND_CONTACT, Mark, NewEdge, NewRecord, PresenceState, Source, WriterClass, carry_step, delete,
-    edge_key, entity_key, erase_begin, mark_key_of, mark_of, presence, purge, put_edge, put_entity, put_record, record_key,
-};
+use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, WriterClass, record_key};
+use core_memory::{DeleteCause, KIND_CONTACT, Mark, NewEdge, PresenceState, carry_step, delete, edge_key, entity_key, erase_begin, mark_key_of, mark_of, presence, purge, put_edge, put_entity, put_record};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_secret::broker::{Binding, Destination, Placement};
