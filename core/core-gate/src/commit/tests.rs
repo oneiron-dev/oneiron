@@ -539,7 +539,7 @@ fn sg_4_a_changed_key_with_a_hook_arms_its_job_again_in_the_same_commit() {
     let done = commit_at(&mut g, plan("c41", ReceiptEnd::Applied, set), times(200)).expect("lands");
     let due_key = core_schedule::DueKey::new(JOB, None).row_key();
     assert!(done.receipt.changed.contains(&due_key), "the due row changed in the commit of the change");
-    let due: core_schedule::DueRow = g.store.snapshot().get(&due_key).and_then(|r| r.read()).expect("the due row");
+    let due = g.store.snapshot().get(&due_key).and_then(|r| core_schedule::DueRow::from_row(&r)).expect("the due row");
     assert_eq!(due.trigger(), &core_decls::schedule::Trigger::Every { period_ms: 5_000, first: None });
 }
 

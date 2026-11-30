@@ -231,7 +231,8 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     answer_started(gate, pass);
 }
 
-/// The commit of one firing's step: the job's name as the verb, at the row's place, by this
+/// The commit of one firing's step: the job's name as the verb, at the place the Store keeps the
+/// due row and the run's rows at (not where the firing is judged: that is `DueItem::location`), by this
 /// machine for the core. No Grant is named on it: the armer's power is judged at Run's `start`
 /// (SC-7) and, for a pack's verb, again by `call` itself, so a Grant taken back makes the try
 /// revoked instead of a claim refused at every tick.
@@ -243,6 +244,13 @@ fn firing(gate: &Gate, item: &DueItem, step: &[u8]) -> CoreCommit {
     c.place = item.place;
     c
 }
+
+/// What a firing's try was asked to read, for Run's read coverage (`core_run::close_read`, joined
+/// to both closes of a firing's try). Nothing: a pack cannot yet tell the core which sources a
+/// firing was to read, so no `run.read_coverage` row is written, and a missing row means "not
+/// known", never "complete".
+// TRIAL[join-rc-asked]: the value of "asked" has no way from a pack to the Gate (no field of the body's answer carries it); built: the two closes of a firing's try join `close_read` with nothing asked, so the value is the one thing left to hand in.
+const NOTHING_ASKED: &[core_run::Asked] = &[];
 
 /// What the firing itself ended in.
 enum Fired {
@@ -324,7 +332,8 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
-        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).map(|(_, batch)| batch),
+        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)
+            .and_then(|(_, batch)| core_run::close_read(&view, at.try_id, NOTHING_ASKED, batch)),
         Fired::Parked(waits_for) => core_run::park(&view, &here, at, waits_for),
     };
     drop(view);
@@ -357,7 +366,7 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
     let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
     if tr.state() == core_run::TryState::Parked {
         let signal = WaitFor::Row(crate::call::held_key(&held));
-        let woken = core_run::wake(&view, &here, latest, &signal, lease_ms);
+        let woken = core_run::wake_held_by(&view, &here, latest, &signal, lease_ms, worker(gate));
         drop(view);
         match woken {
             Ok(batch) => {
@@ -378,7 +387,7 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
         return;
     }
     let Some(holder) = tr.holder() else { return };
-    let ended = core_run::end(&view, &here, tr.reference(), &holder, how);
+    let ended = core_run::end(&view, &here, tr.reference(), &holder, how).and_then(|batch| core_run::close_read(&view, latest, NOTHING_ASKED, batch));
     drop(view);
     match ended {
         Ok(batch) => {
@@ -483,7 +492,10 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
         // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
         presented: core_people::Presented::OneMachine,
         for_whom: None,
-        place: item.place,
+        // Card T5: the firing is judged where its job is declared (`DueItem::location`), not at the
+        // place the Store keeps the due row at. A call names a place, so the vault's own level is
+        // the Gate's place of the vault's own rows.
+        place: item.location.place().copied().unwrap_or_else(crate::open::vault_place),
     };
     let origin = Origin::Job { pack: owner, job: job.name.clone(), work: work.0 };
     match crate::call::run(gate, req, origin, pass.times) {

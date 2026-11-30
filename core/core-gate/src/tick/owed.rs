@@ -150,7 +150,7 @@ pub(super) fn refused_firings(gate: &mut Gate, pass: &mut Pass<'_>) {
         if !pass.take() {
             return;
         }
-        let row = gate.store.snapshot().get(&key.row_key()).and_then(|r| r.read::<DueRow>());
+        let row = gate.store.snapshot().get(&key.row_key()).and_then(|r| DueRow::from_row(&r));
         let armer = row.and_then(|r| r.armed_by()).map_or_else(|| "the core".to_string(), |a| a.who.to_string());
         pass.refuse(Refusal::new(
             words::FIRING_REFUSED,

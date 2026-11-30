@@ -491,6 +491,11 @@ pub(crate) struct BodyOut {
     /// core verb made (a secret's use).
     outside: Vec<crate::effect::OutsideRequest>,
     shown: Vec<core_scope::audience::Shown>,
+    /// Every row the body's view gave out, with its version and the part served: what Run's record
+    /// of a try keeps (`core_run::record_served`) and its read coverage is summed from.
+    // TRIAL[join-rc-wire]: kept here and not yet handed on. The step of a try lands in `write`, which must hand these to `core_run::record_served` for the try the act runs for; that waits for a value of "asked" from the pack and for the Gate's word on when the rows are dropped (`core_run::drop_served`), or every firing leaves rows nothing reads.
+    #[expect(dead_code, reason = "read where the step of a try lands, once the join above is made")]
+    served: Vec<crate::types::ServedRow>,
     /// What the Gate does once the commit landed (a ticket spent against its proof).
     after: hands::After,
 }
@@ -516,7 +521,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
             let answer = body(&cx, &view, &f.input, &facts)?;
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), after: hands::After::Nothing })
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts, outside: Vec::new(), shown: view.shown(), served: view.served(), after: hands::After::Nothing })
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -534,7 +539,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Some(held) = answer.waits_on {
                 return Err(Refusal::new(words::NESTED_ACT_HELD, format!("an inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0)));
             }
-            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), after: hands::After::Nothing })
+            Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), served: view.served(), after: hands::After::Nothing })
         }
     }
 }

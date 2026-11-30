@@ -170,7 +170,7 @@ fn due_row(g: &Gate, subject: Option<Id>) -> DueRow {
     g.store
         .snapshot()
         .get(&DueKey::new(TRIAL_JOB, subject).row_key())
-        .and_then(|r| r.read::<DueRow>())
+        .and_then(|r| DueRow::from_row(&r))
         .expect("the due row is there")
 }
 
@@ -541,7 +541,7 @@ fn sc_9_a_job_taken_again_backs_off_and_its_next_firing_is_the_same_works_next_t
     let key = DueKey::new(TRIAL_RETRIED, None);
     let report = tick(&mut g, 10);
     assert_eq!(report.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![TRIAL_FAILS]);
-    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| r.read::<DueRow>()).expect("the row stays");
+    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| DueRow::from_row(&r)).expect("the row stays");
     assert_eq!(row.failures(), 1, "one failure");
     assert_eq!(row.next_due(), Moment(0), "the occurrence is kept: the grid never moves");
     let again = row.due_at();
@@ -555,7 +555,7 @@ fn sc_9_a_job_taken_again_backs_off_and_its_next_firing_is_the_same_works_next_t
     let work = core_run::read_work(&g.store.snapshot(), core_run::work_of_occurrence(&key, Moment(0))).expect("one work");
     assert_eq!(work.tries(), 2, "schedule-10 by Run's rule: the Schedule says when, the Run says whether");
     assert_eq!(work.outcome(), None, "still open: the core may try again");
-    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| r.read::<DueRow>()).expect("the row stays");
+    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| DueRow::from_row(&r)).expect("the row stays");
     assert_eq!(row.failures(), 2);
     assert!(row.due_at() > again, "and backs off again");
 }

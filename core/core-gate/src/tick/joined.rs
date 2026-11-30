@@ -403,7 +403,7 @@ fn a_pack_installed_through_pack_install_is_in_the_table_of_verbs_after_the_tick
     // `grant_asked` is given by nobody): the firing is refused with Grant's word (TRIAL[gate-j2-13]).
     let words: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
     assert_eq!(words, [&core_grant::words::MISSING_POWER], "{:?}", report.refused);
-    let row = g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| r.read::<DueRow>()).expect("armed at the rebuild");
+    let row = g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("armed at the rebuild");
     assert_eq!(row.next_due(), Moment(1_400), "fired at 1,300 and refused; a job not taken again counts on along its grid");
     assert_eq!(ran(&g), 0);
 }
@@ -438,7 +438,7 @@ fn trial_never_asks(g: &mut Gate, t: u64) {
 }
 
 fn trial_row(g: &Gate) -> DueRow {
-    g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| r.read::<DueRow>()).expect("the job's due row")
+    g.store.snapshot().get(&DueKey::new(TRIAL_SWEEP, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("the job's due row")
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn a_crash_after_the_claim_of_a_rungs_wait_loses_nothing_when_the_core_job_may_b
         if g.store.snapshot().get(&wait.row_key()).is_none() {
             break;
         }
-        let row = g.store.snapshot().get(&wait.row_key()).and_then(|r| r.read::<DueRow>()).expect("the wait's row");
+        let row = g.store.snapshot().get(&wait.row_key()).and_then(|r| DueRow::from_row(&r)).expect("the wait's row");
         t = row.due_at().0.max(t + 1);
     }
     assert!(g.store.snapshot().get(&wait.row_key()).is_none(), "the occurrence ran and its one-time row is gone");
@@ -753,7 +753,7 @@ fn a_crash_after_the_start_of_a_repeating_job_not_taken_again_stops_the_job_for_
     let mut g = reopen(&d, true);
     ticks(&mut g, EVERY_NOT_TAKEN_AGAIN, 1_201, 1_700, 50);
     assert_eq!(every_runs(&g), vec![(1_100, 1)], "nothing ran after the crash");
-    let row = g.store.snapshot().get(&DueKey::new(TRIAL_EVERY, None).row_key()).and_then(|r| r.read::<DueRow>()).expect("the row");
+    let row = g.store.snapshot().get(&DueKey::new(TRIAL_EVERY, None).row_key()).and_then(|r| DueRow::from_row(&r)).expect("the row");
     assert!(row.started_at().is_some(), "the occurrence of 1,200 is never answered");
     let work = core_run::read_work(&g.store.snapshot(), core_run::work_of_occurrence(&DueKey::new(TRIAL_EVERY, None), Moment(1_200))).expect("the work");
     let latest = work.latest().expect("a try").id;
@@ -859,7 +859,7 @@ fn an_invitations_end_is_armed_by_its_invite_and_runs_it_out_at_its_end() {
     let invited: Invited = out(g.call(owner_req("invite cleo", Name::new("people.invite"), frame(&invite)), at(1_200)));
     let state = |g: &Gate| core_people::invitation::read_invitation(&g.store.snapshot(), &invited.invitation).expect("the invitation").0.state;
     let key = DueKey::new(super::people_jobs::JOB_INVITATION_END, Some(invited.invitation.0));
-    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| r.read::<DueRow>()).expect("the invite's own commit armed its end");
+    let row = g.store.snapshot().get(&key.row_key()).and_then(|r| DueRow::from_row(&r)).expect("the invite's own commit armed its end");
     assert_eq!(row.due_at(), Moment(1_700), "at the invitation's end");
     let report = g.tick(at(1_300), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -899,4 +899,225 @@ fn after_the_owners_answer_the_host_is_told_to_tick_now_and_not_only_at_next_wak
     g.tick(at(2_101), TickBudget::default());
     assert!(crate::call::read_held(&g.store.snapshot(), &held_id).is_none(), "resumed at once");
     assert!(!g.owes_work());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 7. The joins the tick owes to Schedule and Run (a woken try across a reopen; a Grant taken back;
+//    a firing judged at its location)
+// ---------------------------------------------------------------------------------------------
+
+/// Start C on a folder, the trial pack compiled into the build (not installed).
+fn start_c_on_disk(d: &Disk) -> Gate {
+    let ks = Keystore::open(&d.keys).expect("the keystore opens");
+    let mut g = opened(Gate::open(open_args(StoreAt::Folder(d.store.clone()), ks, true)));
+    tick_until_quiet(&mut g, 1_100, 4);
+    g
+}
+
+/// The test's own rows, landed as one commit of the core's own work at `place`.
+fn core_write(g: &mut Gate, batch: Batch, place: Place, t: u64) {
+    let mut c = CoreCommit::new(g, VERB_TICK, b"the test's rows").batch(batch);
+    c.place = place;
+    land(g, c, at(t)).expect("the test's rows land");
+}
+
+fn latest_try(g: &Gate, work: core_run::WorkId) -> core_run::TryRow {
+    let view = g.store.snapshot();
+    let latest = core_run::read_work(&view, work).expect("the work").latest().expect("a try").id;
+    core_run::read_try(&view, latest).expect("the try")
+}
+
+/// Gate G1 case 3: a held act goes on across a reopen. The firing's act asks and is held, its try
+/// parked; the process ends. The next process takes the Owner's go, and its first tick resumes the
+/// act, wakes the try for its own worker and ends it: the same act lands once, as the same try.
+#[test]
+fn a_held_firing_parked_before_a_reopen_goes_on_after_it_and_the_same_act_ends_once() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    give_trial(&mut g, 1_150);
+    install_trial(&mut g, 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let held_receipt = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Held).expect("the firing's act is held");
+    let (row, _) = crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(held_receipt.call)).expect("the held act");
+    let work = core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300));
+    let parked = latest_try(&g, work);
+    assert_eq!(parked.state(), core_run::TryState::Parked);
+    drop(g);
+
+    let mut g = reopen(&d, true);
+    let answer = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
+    done(g.call(owner_req("ann approves after the reopen", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
+    let report = g.tick(at(1_320), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(ran(&g), 1, "the held act landed");
+    let ended = latest_try(&g, work);
+    assert_eq!(
+        (ended.id(), ended.closed_as()),
+        (parked.id(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done))),
+        "the try that was parked is the try that ended, as its act ended"
+    );
+    let row = core_run::read_work(&g.store.snapshot(), work).expect("the work");
+    assert_eq!((row.tries(), row.outcome()), (1, Some(&core_run::WorkOutcome::Done)), "one try: nothing was lapsed and started again");
+    let report = g.tick(at(1_330), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(ran(&g), 1, "the act of the occurrence of 1,300 ended once");
+}
+
+/// The door behind it (Run's `wake_held_by`): a try parked by an earlier process and woken from
+/// the feed is this process's worker's from the wake on, so the same tick's recovery of an earlier
+/// boot's tries (`after_restart`, the step after the wake) leaves it running, and its worker ends
+/// it. Woken with the worker that parked it, that tick marked it unconfirmed (its kind is not
+/// taken again), and the work never ended.
+#[test]
+fn a_try_parked_before_a_reopen_and_woken_from_the_feed_is_this_processs_and_the_same_tick_leaves_it() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    // A try of this machine parked on a row, through Run's own moves.
+    let here = super::due::run_here(&g, Moment(1_200));
+    let holder = super::due::worker(&g);
+    let signal = RowKey::new(TRIAL_RAN, b"the signal".to_vec());
+    let work = core_run::WorkId(Id::of(PURPOSE_TICK, &[b"a test's work"]));
+    let new = core_run::NewWork {
+        work,
+        kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
+        place: place(),
+        paid: false,
+        named: [core_machine::MachineId(g.machine)].into_iter().collect(),
+        root: None,
+        started_under: core_run::StartedUnder { act: Id::of(PURPOSE_TICK, &[b"a test's act"]), grant: None },
+        parent: None,
+    };
+    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
+    core_write(&mut g, batch, place(), 1_200);
+    let batch = core_run::claim(&g.store.snapshot(), &here, try_id, holder, 1_000_000, None).expect("claimed");
+    core_write(&mut g, batch, place(), 1_200);
+    let at_try = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").reference();
+    let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at_try, &holder, true, None).expect("started") else {
+        panic!("the Grant is live")
+    };
+    core_write(&mut g, batch, place(), 1_200);
+    let batch = core_run::park(&g.store.snapshot(), &here, at_try, core_run::WaitFor::Row(signal.clone())).expect("parked");
+    core_write(&mut g, batch, place(), 1_200);
+    tick_until_quiet(&mut g, 1_210, 4);
+    drop(g);
+
+    let mut g = reopen(&d, true);
+    core_write(&mut g, Batch::new().put(Draft::of(signal, TRIAL_RAN, place(), &1u64)), place(), 1_300);
+    let report = g.tick(at(1_310), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let woken = core_run::read_try(&g.store.snapshot(), try_id).expect("the try");
+    let worker = super::due::worker(&g);
+    assert_ne!(worker, holder, "another process, another worker");
+    assert_eq!((woken.state(), woken.holder()), (core_run::TryState::Running, Some(worker)), "woken for this process's worker, and left by its tick");
+    let here = super::due::run_here(&g, Moment(1_320));
+    let batch = core_run::end(&g.store.snapshot(), &here, woken.reference(), &worker, core_run::EndHow::Done).expect("its worker ends it");
+    core_write(&mut g, batch, place(), 1_320);
+    let row = core_run::read_work(&g.store.snapshot(), work).expect("the work");
+    assert_eq!((row.tries(), row.outcome()), (1, Some(&core_run::WorkOutcome::Done)), "the same try, ended once");
+}
+
+/// A job of the core armed by hand under a person's Grant, for the take-back.
+const TRIAL_UNDER_GRANT: Name = Name::new("gate.trial_under_grant");
+
+fn under_grant_decl() -> JobDecl {
+    JobDecl::new(TRIAL_UNDER_GRANT, When::Deadline)
+}
+
+fn no_move(_g: &mut Gate, _item: &DueItem, _t: Times) -> Result<CoreMove, Refusal> {
+    Ok(CoreMove::default())
+}
+
+const UNDER_GRANT: &[CoreJob] =
+    &[CoreJob { job: TRIAL_UNDER_GRANT, what: "a core job armed under a person's Grant", declare: Some(under_grant_decl), taken_again: false, run: no_move }];
+
+/// The ruling "a Grant taken back ends a reserved job and a running job". Two firings armed under
+/// Bob's Grant: one running (claimed and started by the tick, which then died), one reserved
+/// (claimed, not started). While the Grant stands a tick changes neither. The Owner takes the Grant
+/// back: the next tick closes both as revoked.
+#[test]
+fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next_tick() {
+    let d = disk();
+    let ks = Keystore::open(&d.keys).expect("the keystore opens");
+    let TwoPeople { mut g, bob, ann_key, .. } = two_people(StoreAt::Folder(d.store.clone()), ks);
+    tick_until_quiet(&mut g, 1_600, 4);
+    let grant = core_grant::grants_of_holder(&g.folded.grant, &Holder::person(bob.0))[0];
+    let arm = |g: &mut Gate, subject: &[u8], t: u64| {
+        let key = DueKey::new(TRIAL_UNDER_GRANT, Some(Id::of(PURPOSE_TICK, &[subject])));
+        let arming = core_schedule::Arming {
+            now: Moment(t),
+            place: place(),
+            this_copy: g.copy.storage,
+            armed_by: Some(core_schedule::ArmedBy { who: bob.0, grant: Some(grant.0) }),
+        };
+        let trigger = core_decls::schedule::Trigger::At(Moment(t));
+        let batch = core_schedule::arm(&g.store.snapshot(), &under_grant_decl(), key.subject, Some(trigger), &core_schedule::InForce::new(), &arming).expect("armed");
+        core_write(g, batch, place(), t);
+        key
+    };
+    let try_of = |g: &Gate, key: &DueKey, due: u64| latest_try(g, core_run::work_of_occurrence(key, Moment(due)));
+
+    // Running: the tick claims and starts it, and dies before the move.
+    let running = arm(&mut g, b"running", 2_000);
+    let report = tick_until(&mut g, at(2_010), UNDER_GRANT, b"claim");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    // Reserved: Run's claim of the second firing, landed without its start.
+    let reserved = arm(&mut g, b"reserved", 2_020);
+    let view = g.store.snapshot();
+    let item = core_schedule::due(&view, Moment(2_030), &super::due::this_copy(&g)).into_iter().find(|i| i.key == reserved).expect("due");
+    let start = core_run::DueStart { act: Id::of(PURPOSE_TICK, &[b"reserved act"]), holder: super::due::worker(&g), lease_ms: 1_000_000, paid: false, hold: None };
+    let here = super::due::run_here(&g, Moment(2_030));
+    let claim = core_run::claim_due(&view, &here, &item, &under_grant_decl(), &g.folded.machine, start).expect("claimed");
+    drop(view);
+    core_write(&mut g, claim.batch, place(), 2_030);
+    let states = |g: &Gate| (try_of(g, &running, 2_000).state(), try_of(g, &reserved, 2_020).state());
+    assert_eq!(states(&g), (core_run::TryState::Running, core_run::TryState::Claimed));
+    assert_eq!(try_of(&g, &running, 2_000).record().grant, Some(grant.0), "the try's record names the armer's Grant");
+
+    // The Grant stands: the tick's recheck changes nothing.
+    let report = tick_with(&mut g, at(2_040), TickBudget::default(), UNDER_GRANT);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(states(&g), (core_run::TryState::Running, core_run::TryState::Claimed));
+
+    let t = at(2_050);
+    done(g.call(key_req(&g, &ann_key, "ann takes bob's grant back", Name::new("grant.take_back"), frame(&core_grant::fold::TakeBack { grant }), t), t));
+    tick_with(&mut g, at(2_060), TickBudget::default(), UNDER_GRANT);
+    for (name, tr) in [("running", try_of(&g, &running, 2_000)), ("reserved", try_of(&g, &reserved, 2_020))] {
+        assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)), "the {name} try ends with its Grant");
+    }
+    // What follows by itself: the stop asked of the running try is taken, Run answers the Schedule
+    // for both rows, the armer is owed one notice for each, and then nothing is left to do.
+    let report = tick_with(&mut g, at(2_070), TickBudget::default(), UNDER_GRANT);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(g.store.markers(&core_run::WORK_ASK_STOP).is_empty(), "the stop asked of the running try is taken");
+    let report = tick_with(&mut g, at(2_080), TickBudget::default(), UNDER_GRANT);
+    let said: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
+    assert_eq!(said, [&words::FIRING_REFUSED, &words::FIRING_REFUSED], "one notice for each firing that ended with the Grant");
+    let report = tick_with(&mut g, at(2_090), TickBudget::default(), UNDER_GRANT);
+    assert!(report.refused.is_empty() && report.receipts.is_empty(), "nothing is left: {:?}", report.refused);
+}
+
+/// Card T5: a firing is judged where its job is declared, not at the place the Store keeps its due
+/// row at. The trial pack's job is declared at the vault; its due row is armed at a world of its
+/// own. The firing's act is judged at the vault's level, where the pack's Grant reaches, and is
+/// applied there; the due row stays where it was kept.
+#[test]
+fn a_firing_is_judged_at_its_jobs_location_and_not_at_the_place_its_due_row_is_kept() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    give_trial(&mut g, 1_150);
+    trial_never_asks(&mut g, 1_160);
+    let world = Place::whole_world(Id::of(PURPOSE_TICK, &[b"a world of the test"]));
+    let arming = core_schedule::Arming { now: Moment(1_190), place: world, this_copy: g.copy.storage, armed_by: None };
+    let job = trial_pack().jobs.remove(0);
+    let batch = core_schedule::arm(&g.store.snapshot(), &job, None, None, &core_schedule::InForce::new(), &arming).expect("armed");
+    core_write(&mut g, batch, world, 1_190);
+    install_trial(&mut g, 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let key = DueKey::new(TRIAL_SWEEP, None);
+    assert_eq!(g.store.snapshot().get(&key.row_key()).map(|r| r.place), Some(world), "the due row is kept at the world it was armed at");
+    let act = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.actor == pack_holder(&TRIAL)).expect("the firing's act");
+    assert_eq!((act.end, act.place), (ReceiptEnd::Applied, vault_place()), "judged and applied at the vault's level, under the pack's Grant there");
+    assert_eq!(ran(&g), 1);
 }

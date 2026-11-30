@@ -230,7 +230,7 @@ fn an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows() {
     assert_eq!(retained.len(), 2, "the money row and the edge without both ends");
     let due: Vec<_> = after.scan(&core_schedule::TABLE_DUE, b"");
     assert_eq!(due.len(), 1);
-    let due_row: core_schedule::DueRow = due[0].1.read().expect("a due row");
+    let due_row = core_schedule::DueRow::from_row(&due[0].1).expect("a due row");
     assert!(due_row.due_at() > Moment(10_000), "the schedule counts on from now");
     assert!(!after.markers(&WORK_INDEX_OWED).is_empty(), "the indexes are owed for what came back");
     assert!(!copy_state(&after).joined, "restored, not joined");
