@@ -104,9 +104,11 @@ pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Ve
 /// Signed acts that count only from this machine itself (card T24: the one end of a way back in,
 /// its enrolment and its removals are the settling machine's), each signed by the key of this
 /// machine's own profile, as ONE chain for one commit: the first after every head of the log, each
-/// next one after the one before it. The key this machine acts with may be the root's (the machine
-/// that rooted the vault holds both): that key names no machine, and the fold counts no end of a
-/// hold from it.
+/// next one after the one before it AND after the first. The first is the end of the hold, and
+/// People counts an enrolment or a removal of a landing only when it names that end among its own
+/// parents (each act of a landing is bound to its own end). The key this machine acts with may be
+/// the root's (the machine that rooted the vault holds both): that key names no machine, and the
+/// fold counts no end of a hold from it.
 pub(super) fn machine_acts(gate: &Gate, drafts: Vec<(core_base::register::Name, Vec<u8>)>, at: Moment) -> Result<Vec<SignedAct>, Refusal> {
     let me = MachineId(gate.machine);
     let of_profile = gate.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
@@ -114,10 +116,13 @@ pub(super) fn machine_acts(gate: &Gate, drafts: Vec<(core_base::register::Name, 
     let acting = gate.signing_key.filter(|k| gate.keystore.public(k).is_some_and(|p| MachineId::of_key(&p) == me));
     let key = of_profile.or(acting).filter(|k| gate.keystore.holds(k)).ok_or_else(no_key)?;
     let mut after = None;
-    let mut acts = Vec::with_capacity(drafts.len());
+    let mut acts: Vec<SignedAct> = Vec::with_capacity(drafts.len());
     for (kind, payload) in drafts {
         let act = signed_after(gate, key, kind, payload, at, after.take())?;
-        after = Some((act.body.seq, act.id()));
+        let mut parents = vec![acts.first().map_or(act.id(), SignedAct::id), act.id()];
+        parents.sort();
+        parents.dedup();
+        after = Some((act.body.seq, parents));
         acts.push(act);
     }
     Ok(acts)
@@ -132,22 +137,23 @@ pub(super) fn signed_by(gate: &Gate, key: KeyHandle, kind: core_base::register::
     signed_after(gate, key, kind, payload, at, None)
 }
 
-/// One act signed by `key`: after `after` (the number and the id of the signer's act before it in
-/// the same commit), or after every head of the log with the signer's next number.
+/// One act signed by `key`: after `after` (the number of the signer's act before it in the same
+/// commit, and the acts of that commit it names as its parents), or after every head of the log
+/// with the signer's next number.
 fn signed_after(
     gate: &Gate,
     key: KeyHandle,
     kind: core_base::register::Name,
     payload: Vec<u8>,
     at: Moment,
-    after: Option<(u64, core_vault::ActId)>,
+    after: Option<(u64, Vec<core_vault::ActId>)>,
 ) -> Result<SignedAct, Refusal> {
     let view = gate.store.snapshot();
     let identity = core_vault::log::identity(&view)
         .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this store holds no vault to sign an act in"))?;
     let signer = gate.keystore.public(&key).ok_or_else(no_key)?;
     let (seq, parents) = match after {
-        Some((seq, act)) => (seq + 1, vec![act]),
+        Some((seq, parents)) => (seq + 1, parents),
         None => {
             let mut heads = core_vault::log::heads(&view);
             heads.sort();

@@ -278,11 +278,17 @@ fn item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back() {
 // 2.9 Bring the Owner back in after a lost device
 // ---------------------------------------------------------------------------------------------
 
-/// 2.9 in start A: the Owner's device is lost; a new device's key comes in by the way back in
-/// (step 3, 1.4; VA-4, VA-7): the call is the recovery root's, the act is signed by it (the Gate's
-/// table of signers, `call/sign.rs`), its commit arms the landing at the end of the wait; the
-/// tick after the wait lands it: the new key speaks for the Owner, the lost one no longer does,
-/// and the Owner acts from the new device.
+/// 2.9 in start A: a device of the Owner's is lost; a new device's key comes in by the way back in
+/// (step 3, 1.4; VA-4, VA-5, VA-7; card T24): the call is the recovery root's, the act is signed by
+/// it (the Gate's table of signers, `call/sign.rs`) and names the machine at the vault's root as
+/// its settler; its commit arms the landing at the end of the wait; the tick after the wait lands
+/// it, signed by that machine's own key: the end of the hold, the enrolment of the new key and the
+/// removal of the lost one, each bound to that end, in one commit. The new key speaks for the
+/// Owner, the lost one no longer does, and the Owner acts from the new device.
+///
+/// The lost device is one the Owner enrolled, not the one whose key roots the vault: an end never
+/// takes the standing of the root's holder (`vault.root_stays`; the root is handed on, VA-6), so a
+/// way back in removes no root key.
 ///
 /// By hand: the recovery root `open` made is in the Gate's keystore (start A: `RecoveryRoot::
 /// MadeHere`); the walk signs the caller's proof with it there, as a host would with the root its
@@ -291,10 +297,18 @@ fn item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back() {
 fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     let f = Folders::new();
     let mut gate = start_a(&f);
+    let me = owner(&gate);
     let first = first_person(&gate);
     let vault = gate.folded.vault.vault();
-    let lost = gate.keystore.public(&gate.signing_key.expect("the owner's device key")).expect("held");
     let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
+    // The device that will be lost: the Owner enrols its key (card T10: held for his one confirm).
+    let lost_device = Device::new();
+    let lost = lost_device.keys.public(&lost_device.key).expect("the device's key");
+    let possession = lost_device.keys.sign(&lost_device.key, PURPOSE_KEY_POSSESSION, &possession_message(vault, first, lost, KeyClass::Device)).expect("the device's key signs its possession");
+    let enrol = EnrolKeyArgs { person: first, key: lost, class: KeyClass::Device, possession: Some(possession) };
+    let (enrolment, _) = held(call(&mut gate, me, "enrol the device", "people.enrol_key", &enrol, vault_place(), at(1_310)));
+    confirm_own(&mut gate, me, "confirm the device", &enrolment, at(1_311));
+    assert_eq!(gate.folded.people.person_of_key(&lost), Some(first), "the device's key speaks for the Owner until it is lost");
     // The new device makes its key and proves it holds it.
     let device = Device::new();
     let new_key = device.keys.public(&device.key).expect("the new key");
@@ -302,20 +316,31 @@ fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     // The call is the recovery root's (the lost device's key is not used).
     let by_root = Caller::Key(KeyHandle(root.id()));
     let way = WayBackArgs { person: first, new_key, class: KeyClass::Device, possession, remove: vec![lost] };
-    let started: WayBackStarted = done_as(call(&mut gate, by_root, "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
+    // The start is applied, or (card T10) held for one confirm on the proof that asked it.
+    let start = call(&mut gate, by_root, "way back", "people.start_way_back", &way, vault_place(), at(2_000));
+    let told: Option<WayBackStarted> = if let crate::CallAnswer::Held { held, .. } = &start {
+        let confirmed = confirm_held(&mut gate, held, at(2_010), |gate, a, t| call(gate, by_root, "the confirm of the way back", "checkin.answer", a, vault_place(), t));
+        assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
+        None
+    } else {
+        Some(done_as(start))
+    };
+    // The start's commit opens the hold and arms its landing at the hold's own end.
     let landing = core_schedule::DueKey::new(crate::tables::jobs::WAY_BACK_LANDING, None);
-    assert!(
-        core_schedule::due(&gate.store.snapshot(), core_rows::scope::Moment(u64::MAX), &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
-            .iter()
-            .any(|d| d.key.job == landing.job && d.due_at == started.due),
-        "the landing is armed in the start's commit"
-    );
+    let armed = core_schedule::due(&gate.store.snapshot(), core_rows::scope::Moment(u64::MAX), &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
+        .into_iter()
+        .find(|d| d.key.job == landing.job)
+        .expect("the landing is armed in the start's commit");
+    let hold = gate.folded.people.hold(&core_vault::ActId(armed.key.subject.expect("the landing names its hold"))).expect("the hold counts");
+    assert_eq!((hold.settles, hold.ends_at), (gate.machine, armed.due_at), "the hold names this machine, the vault's root machine, and ends when its landing is due");
+    let due = armed.due_at;
+    assert!(told.is_none_or(|started| started.due == due), "the start's answer names the hold's end");
     assert_eq!(gate.folded.people.person_of_key(&new_key), None, "nothing lands before the wait ends");
     // After the wait, the tick lands it.
-    let report = gate.tick(at(started.due.0 + 1), crate::tick::TickBudget::default());
+    let report = gate.tick(at(due.0 + 1), crate::tick::TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(gate.folded.people.person_of_key(&new_key), Some(first), "the new device's key speaks for the Owner");
     assert_eq!(gate.folded.people.person_of_key(&lost), None, "the lost device's key no longer does");
-    let w: WhoIsIn = done_as(call_from_device(&mut gate, &device, "who, from the new device", "people.read", &(), vault_place(), at(started.due.0 + 10)));
+    let w: WhoIsIn = done_as(call_from_device(&mut gate, &device, "who, from the new device", "people.read", &(), vault_place(), at(due.0 + 10)));
     assert_eq!(w.people, vec![(first, PersonKind::Human)]);
 }
