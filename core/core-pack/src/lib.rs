@@ -51,7 +51,7 @@ pub use build::{HookEntry, RoleCheck, Tables, VerbEntry, check_install, check_op
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
     TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,
-    first_commit, forget, here, install, lift_hold, live_held, meet, pick, read_body, read_catalogue, read_row, record_verdict, remove, replace,
+    first_commit, forget, grant_came_with, grant_counts, here, install, lift_hold, live_held, meet, pick, read_body, read_catalogue, read_row, record_verdict, remove, replace,
     row_key, rows_remain, switch_off, switch_on, upgrade, widening,
 };
 pub use declaration::{

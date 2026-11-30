@@ -629,8 +629,9 @@ mod tests {
         b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
         assert_eq!(row_of(&b, &tasks).gives[&tasks.content_hash()].installer, owner);
         assert!(!b.reaches(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).is_empty(), "the core's record gives by the installer");
-        let by_core: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).unwrap());
-        assert!(by_core.give_asked.is_empty(), "the Owner may give all of it");
+        let recorded = b.call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true)).unwrap();
+        assert!(recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))), "Grant's rows are in the verdict's commit");
+        assert!(output::<CatalogueAnswer>(&recorded).give_asked.is_empty(), "the Owner may give all of it");
         // A refused candidate keeps nothing: no give, and the give its install carried is gone.
         let mail = asking("mail", "mail.message", BodyForm::Compiled);
         b.call_raw(&pv::INSTALL, owner, world(), mail.encode()).unwrap();
