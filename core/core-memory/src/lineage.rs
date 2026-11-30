@@ -212,7 +212,9 @@ pub(crate) fn proved<'a>(marks: impl IntoIterator<Item = &'a SourceMark>) -> Sou
             SourceMark::Unknown => None,
         })
         .collect();
-    sources.map_or(Sources::Unproved, Sources::Proved)
+    // TRIAL[join-addressed-sources]: a source mark of Memory carries no address yet, so every proved source is handed
+    // on as addressed to nobody; Scope checks an addressed source once the mark carries whom it is addressed to.
+    sources.map_or(Sources::Unproved, Sources::unaddressed)
 }
 
 /// THE question Memory asks of who may read: one row and its sources, put to Scope's reader rule

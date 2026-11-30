@@ -147,7 +147,7 @@ impl NarrowedView {
     /// Owner included, is shown it (SC26). The sealed band is another thing: a row the Owner opens.
     pub fn sources(&self) -> Sources {
         match self.shown_and_proof() {
-            (shown, true) => Sources::Proved(shown),
+            (shown, true) => Sources::unaddressed(shown),
             (_, false) => Sources::Unproved,
         }
     }

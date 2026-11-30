@@ -578,7 +578,10 @@ impl Audience {
     /// source is bound for nobody, before any band or place is compared: the Owner's scope does not admit it either.
     pub fn bind_sources(&self, sources: &Sources, at: Moment) -> Result<AudienceBound, Refusal> {
         match sources {
-            Sources::Proved(shown) => self.bind(shown, at),
+            Sources::Proved(sources) => {
+                let shown: Vec<Shown> = sources.iter().map(|source| source.shown.clone()).collect();
+                self.bind(&shown, at)
+            }
             Sources::Unproved => Err(Refusal::new(words::SOURCE_UNPROVED, "a row that was served, or a source of its words, cannot be found; it is shown to nobody")),
         }
     }
