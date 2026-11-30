@@ -123,10 +123,13 @@ pub mod effects {
     pub const LINES: Name = Name::new("line.lines");
     pub const ASKS: Name = Name::new("checkin.asks");
     pub const COPIES: Name = Name::new("replica.copies");
+    /// The vault's rows leave as an archive. Both exports name it, so the door knows an export by what it reaches
+    /// and can hand Check-in the Owner's own export (card T10) before a mode row is read.
+    pub const VAULT_EXPORT: Name = Name::new("replica.vault_export");
     pub const END: Name = Name::new("vault.end");
     pub const ROOT: Name = Name::new("vault.root");
 
-    pub const ALL: &[Name] = &[ROSTER, KEYS, GRANTS, MACHINES, CUSTODY, OUTSIDE_USE, LINES, ASKS, COPIES, END, ROOT];
+    pub const ALL: &[Name] = &[ROSTER, KEYS, GRANTS, MACHINES, CUSTODY, OUTSIDE_USE, LINES, ASKS, COPIES, VAULT_EXPORT, END, ROOT];
 }
 
 /// Part B's own effects as declarations (none of them guarded).
