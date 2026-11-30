@@ -173,19 +173,17 @@ pub fn audience_scope(caller: &ScopeValue, destination: &Roster, contacts: &[Id]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_values::human;
     use crate::log::History;
     use crate::roles::RoomRoles;
     use crate::room::RoomRoster;
     use crate::thread::PrivateThread;
-    use crate::{Actor, ActorKind, Axis, Sight, Window, level};
+    use crate::{Axis, Sight, Window, level};
     use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.audience");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
-    }
-    fn human(s: &str) -> Actor {
-        Actor { who: id(s), kind: ActorKind::Human }
     }
     fn world() -> Place {
         Place::whole_world(id("world"))
@@ -207,11 +205,11 @@ mod tests {
     #[test]
     fn an_agent_that_reads_a_private_line_cannot_carry_it_into_a_wider_room() {
         // The room: owner, agent, second. The private thread: owner and agent.
-        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("owner"), Moment(1)).unwrap().roster;
-        let room = room.add(&human("owner"), id("agent"), History::Full, None, Moment(2)).unwrap().roster;
-        let room = room.add(&human("owner"), id("second"), History::Full, None, Moment(3)).unwrap().roster;
-        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human("owner"), Moment(4)).unwrap().roster;
-        let thread = thread.add(&human("owner"), id("agent"), History::Full, Moment(5)).unwrap().roster;
+        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human(id("owner")), Moment(1)).unwrap().roster;
+        let room = room.add(&human(id("owner")), id("agent"), History::Full, None, Moment(2)).unwrap().roster;
+        let room = room.add(&human(id("owner")), id("second"), History::Full, None, Moment(3)).unwrap().roster;
+        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human(id("owner")), Moment(4)).unwrap().roster;
+        let thread = thread.add(&human(id("owner")), id("agent"), History::Full, Moment(5)).unwrap().roster;
         let at = Moment(20);
         let value = |who: &str| {
             let mut s = room.sights_of(&id(who));
@@ -256,15 +254,15 @@ mod tests {
 
     #[test]
     fn sp_1_what_a_room_may_show_is_worked_out_from_its_roster_at_each_read() {
-        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("owner"), Moment(1)).unwrap().roster;
-        let room = room.add(&human("owner"), id("guest"), History::Full, None, Moment(2)).unwrap().roster;
+        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human(id("owner")), Moment(1)).unwrap().roster;
+        let room = room.add(&human(id("owner")), id("guest"), History::Full, None, Moment(2)).unwrap().roster;
         let at = Moment(10);
         let guest = value_from("guest", at, room.sights_of(&id("guest")));
         let values = vec![owner_value(at), guest];
         let elsewhere = Shown { row: id("vault row"), place: Place { project: Axis::One(id("p")), ..world() }, written: Moment(5), level: 1 };
         assert!(judge_audience(&[elsewhere], &room.roster(), &[], &values, at).is_err(), "the guest is on the roster");
         // The same question after the guest is removed: the answer follows the roster, nothing was kept.
-        let room = room.remove(&human("owner"), id("guest"), Moment(11)).unwrap().roster;
+        let room = room.remove(&human(id("owner")), id("guest"), Moment(11)).unwrap().roster;
         assert!(judge_audience(&[elsewhere], &room.roster(), &[], &values, Moment(12)).is_ok());
     }
 
@@ -276,7 +274,7 @@ mod tests {
         use crate::reader::{Proved, reader_scope};
         let at = Moment(20);
         let owner = reader_scope(id("owner of the vault"), at, Proved::Owner { worlds: &[id("world")] });
-        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human("starter"), Moment(4)).unwrap().roster;
+        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human(id("starter")), Moment(4)).unwrap().roster;
         let starter = reader_scope(id("starter"), at, Proved::Sights(&thread.sights_of(&id("starter"))));
         let in_thread = (thread_place(), Moment(10), level::SENSITIVE);
         let in_room = (room_place(), Moment(10), level::SENSITIVE);
@@ -284,15 +282,15 @@ mod tests {
         let with_members = audience_scope(&owner, &thread.roster(), &[], std::slice::from_ref(&starter), at);
         assert!(admits(&with_members, in_thread) && !admits(&with_members, in_room), "what the thread's member may not read is not read into the thread");
         assert!(!admits(&audience_scope(&owner, &thread.roster(), &[], &[], at), in_thread), "a member the Gate handed no value for is not dropped from the check");
-        let empty = thread.leave(&human("starter"), Moment(15)).unwrap().roster;
+        let empty = thread.leave(&human(id("starter")), Moment(15)).unwrap().roster;
         let alone = audience_scope(&owner, &empty.roster(), &[], &[], at);
         assert!(admits(&alone, in_thread) && admits(&alone, in_room), "nobody is in it: the Owner's own scope bounds the read");
     }
 
     #[test]
     fn a_reader_added_from_now_is_refused_what_was_written_before() {
-        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("owner"), Moment(1)).unwrap().roster;
-        let room = room.add(&human("owner"), id("late"), History::FromNow, None, Moment(50)).unwrap().roster;
+        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human(id("owner")), Moment(1)).unwrap().roster;
+        let room = room.add(&human(id("owner")), id("late"), History::FromNow, None, Moment(50)).unwrap().roster;
         let at = Moment(60);
         let values = vec![owner_value(at), value_from("late", at, room.sights_of(&id("late")))];
         let old = Shown { row: id("old message"), place: room_place(), written: Moment(40), level: level::UNSTAMPED };

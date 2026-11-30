@@ -361,15 +361,13 @@ impl PrivateThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActorKind, Axis, Window};
+    use crate::test_values::human;
+    use crate::{Axis, Window};
     use core_base::register::WORD_NO_SUCH_MOVE;
 
     const P: Purpose = Purpose::new("test.scope.thread");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
-    }
-    fn human(s: &str) -> Actor {
-        Actor { who: id(s), kind: ActorKind::Human }
     }
 
     #[test]
@@ -383,30 +381,30 @@ mod tests {
     fn anyone_in_the_thread_the_owner_or_an_admin_adds_and_removes_and_from_outside_five_facts_show() {
         use VaultStanding::{Admin, Other, Owner};
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
-        let t = t.add_by(&human("first"), Other, id("second"), History::Full, Moment(2)).unwrap().roster;
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human(id("first")), Moment(1)).unwrap().roster;
+        let t = t.add_by(&human(id("first")), Other, id("second"), History::Full, Moment(2)).unwrap().roster;
         // The second is in the thread and did not start it.
-        let t = t.add_by(&human("second"), Other, id("third"), History::Full, Moment(3)).unwrap().roster;
+        let t = t.add_by(&human(id("second")), Other, id("third"), History::Full, Moment(3)).unwrap().roster;
         // Someone outside with no standing in the vault changes nothing and is told nothing of it.
-        assert_eq!(t.add_by(&human("fourth"), Other, id("fourth"), History::FromNow, Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
-        assert_eq!(t.remove_by(&human("fourth"), Other, id("second"), Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.add_by(&human(id("fourth")), Other, id("fourth"), History::FromNow, Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.remove_by(&human(id("fourth")), Other, id("second"), Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
         assert_eq!(t.facts(Other), None);
         // An Admin from outside walks in from now, and hands on no history; the Owner may.
-        assert_eq!(t.add_by(&human("outsider"), Admin, id("outsider"), History::Full, Moment(5)).unwrap_err().word, words::FULL_HISTORY_FROM_OUTSIDE);
-        let t = t.add_by(&human("outsider"), Admin, id("outsider"), History::FromNow, Moment(5)).unwrap().roster;
+        assert_eq!(t.add_by(&human(id("outsider")), Admin, id("outsider"), History::Full, Moment(5)).unwrap_err().word, words::FULL_HISTORY_FROM_OUTSIDE);
+        let t = t.add_by(&human(id("outsider")), Admin, id("outsider"), History::FromNow, Moment(5)).unwrap().roster;
         assert_eq!(t.sights_of(&id("outsider"))[0].window, Window { from: Some(Moment(5)), until: None });
-        let t = t.add_by(&human("owner"), Owner, id("newcomer"), History::Full, Moment(6)).unwrap().roster;
+        let t = t.add_by(&human(id("owner")), Owner, id("newcomer"), History::Full, Moment(6)).unwrap().roster;
         assert_eq!(t.sights_of(&id("newcomer"))[0].window, Window::ALWAYS);
-        let t = t.remove_by(&human("owner"), Owner, id("second"), Moment(7)).unwrap().roster;
+        let t = t.remove_by(&human(id("owner")), Owner, id("second"), Moment(7)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::Out);
         let facts = ThreadFacts { thread: id("thread"), starter: id("first"), started: Moment(1), changed: Moment(7), members: 4 };
         assert_eq!((t.facts(Admin), t.facts(Owner)), (Some(facts), Some(facts)));
         // A later line from a machine whose clock reads earlier does not move the day it started.
-        let t = t.add_by(&human("owner"), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
+        let t = t.add_by(&human(id("owner")), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
         assert_eq!(t.facts(Owner).unwrap().started, Moment(1));
         // An Admin stands on their standing in the vault for what an Admin may do from outside the
         // thread, in it or not; handing on the full history stands on their place in the thread.
-        let by_the_admin = |history| t.add_by(&human("outsider"), Admin, id("one more"), history, Moment(8)).unwrap().line.on();
+        let by_the_admin = |history| t.add_by(&human(id("outsider")), Admin, id("one more"), history, Moment(8)).unwrap().line.on();
         assert_eq!((by_the_admin(History::FromNow), by_the_admin(History::Full)), (Basis::Outside, Basis::Roster));
     }
 
@@ -418,8 +416,8 @@ mod tests {
         use VaultStanding::{Other, Owner};
         let world = Place::whole_world(id("world"));
         let room_place = Place { relationship: Axis::One(id("the room's place")), ..world };
-        let room = RoomRoster::make_at(room_place, crate::roles::RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster;
-        let start = |place, starter: &str, standing| PrivateThread::start_in(&room, place, &human(starter), standing, Moment(2)).map(|t| t.roster);
+        let room = RoomRoster::make_at(room_place, crate::roles::RoomRoles::shipped(), &human(id("first")), Moment(1)).unwrap().roster;
+        let start = |place, starter: &str, standing| PrivateThread::start_in(&room, place, &human(id(starter)), standing, Moment(2)).map(|t| t.roster);
         let word = |r: Result<PrivateThread, Refusal>| r.unwrap_err().word;
         assert_eq!(word(start(room_place, "first", Other)), words::THREAD_PLACE_IN_ROOM);
         assert_eq!(word(start(Place { facet: Axis::One(id("a facet")), ..room_place }, "first", Other)), words::THREAD_PLACE_IN_ROOM, "inside the room's");
@@ -432,25 +430,25 @@ mod tests {
         assert_eq!(start(own, "outsider", Owner).unwrap().starter(), id("outsider"), "the vault's Owner starts one without being in the room");
         // The room as the start's act knew it holds no line: nobody starts a thread there.
         let unknown = room.as_known_by(&[]);
-        assert_eq!(PrivateThread::start_in(&unknown, own, &human("first"), Owner, Moment(2)).unwrap_err().word, words::LOG_INCOMPLETE);
+        assert_eq!(PrivateThread::start_in(&unknown, own, &human(id("first")), Owner, Moment(2)).unwrap_err().word, words::LOG_INCOMPLETE);
     }
 
     #[test]
     fn the_starter_adds_and_removes_and_a_member_leaves() {
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
-        let t = t.add(&human("first"), id("second"), History::FromNow, Moment(5)).unwrap().roster;
-        assert_eq!(t.add(&human("second"), id("third"), History::Full, Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
-        assert_eq!(t.remove(&human("second"), id("first"), Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
-        assert_eq!(t.add(&human("first"), id("second"), History::Full, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        let t = t.add(&human("first"), id("third"), History::Full, Moment(6)).unwrap().roster;
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human(id("first")), Moment(1)).unwrap().roster;
+        let t = t.add(&human(id("first")), id("second"), History::FromNow, Moment(5)).unwrap().roster;
+        assert_eq!(t.add(&human(id("second")), id("third"), History::Full, Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
+        assert_eq!(t.remove(&human(id("second")), id("first"), Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
+        assert_eq!(t.add(&human(id("first")), id("second"), History::Full, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        let t = t.add(&human(id("first")), id("third"), History::Full, Moment(6)).unwrap().roster;
         assert_eq!(t.roster().member(&id("third")).unwrap().window, Window::ALWAYS);
         assert_eq!(t.roster().member(&id("second")).unwrap().window, Window { from: Some(Moment(5)), until: None });
-        let t = t.leave(&human("third"), Moment(7)).unwrap().roster;
+        let t = t.leave(&human(id("third")), Moment(7)).unwrap().roster;
         assert_eq!(t.state_of(&id("third")), ThreadState::Out);
-        let t = t.remove(&human("first"), id("second"), Moment(8)).unwrap().roster;
+        let t = t.remove(&human(id("first")), id("second"), Moment(8)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::Out);
-        let t = t.add(&human("first"), id("second"), History::FromNow, Moment(9)).unwrap().roster;
+        let t = t.add(&human(id("first")), id("second"), History::FromNow, Moment(9)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::In);
         assert_eq!(t.state_of(&id("fourth")), ThreadState::NotIn);
         assert_eq!(PrivateThread::from_bytes(&t.to_bytes()).unwrap(), t);
