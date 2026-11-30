@@ -487,6 +487,20 @@ mod tests {
     const GOLDEN_ROW_VERSION: &str = "01b9104404a8f0ab27cc5502d06da8312f645906c7a32d1797b34243ec003be23d";
 
     #[test]
+    fn t15_t11_a_kind_that_says_neither_protected_nor_erasable_keeps_its_bytes() {
+        // Cards T15 and T11: the two marks are added with a default, so a kind declared before them keeps its bytes.
+        let plain = KindDecl::new(core_base::register::Name::new("notes.note"), core_base::register::Name::new("notes.note"), Shape::Record);
+        let bytes = crate::form::encode(&plain).unwrap();
+        for item in ["protected", "can_be_erased"] {
+            assert!(!bytes.windows(item.len()).any(|w| w == item.as_bytes()), "{item:?} is in the bytes of a kind that does not say it");
+        }
+        let marked = KindDecl { protected: true, can_be_erased: true, ..plain.clone() };
+        let back: KindDecl = crate::form::decode(&crate::form::encode(&marked).unwrap()).unwrap();
+        assert_eq!(back, marked);
+        assert_eq!(crate::form::decode::<KindDecl>(&bytes).unwrap(), plain);
+    }
+
+    #[test]
     fn t16_the_golden_row_of_version_1_keeps_its_bytes_and_its_version() {
         let row = golden_row();
         let stored = row.to_stored();
