@@ -678,7 +678,7 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
 
 /// RP-14: the write that gave way is kept on the machine that made it, for its writer.
 fn rp_14_check(view: &Snapshot) {
-    let conflicts: Vec<crate::behind::Conflict> = view.scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read()).collect();
+    let conflicts: Vec<crate::behind::Conflict> = view.scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].key, note_key("n2"));
     assert_eq!(conflicts[0].row.read::<String>().unwrap(), "n2 on b, earlier than a's");

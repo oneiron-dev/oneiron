@@ -110,11 +110,11 @@ fn holding_key(machine: MachineId) -> RowKey {
 pub fn record_holding(view: &dyn View, holding: &Holding) -> Batch {
     let key = holding_key(holding.machine);
     let is = view.get(&key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
-    Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_HOLDING, log_place(), holding))
+    Batch::new().expect(key.clone(), is).put(crate::draft_in_form(key, KIND_HOLDING, log_place(), holding))
 }
 
 pub fn holding_of(view: &dyn View, machine: MachineId) -> Option<Holding> {
-    view.get(&holding_key(machine))?.read()
+    view.get(&holding_key(machine))?.read_in_form().ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -163,7 +163,7 @@ fn follows_key(machine: MachineId) -> RowKey {
 
 /// What `machine` says it follows, as this machine holds it.
 pub fn follows_of(view: &dyn View, machine: MachineId) -> Option<Follows> {
-    view.get(&follows_key(machine))?.read()
+    view.get(&follows_key(machine))?.read_in_form().ok()
 }
 
 fn not_own() -> Refusal {
@@ -183,7 +183,7 @@ pub fn say_follows(view: &dyn View, this: MachineId, this_carries: &Carriage, fo
     }
     let key = follows_key(this);
     let is = view.get(&key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
-    Ok(Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_FOLLOWS, log_place(), follows)))
+    Ok(Batch::new().expect(key.clone(), is).put(crate::draft_in_form(key, KIND_FOLLOWS, log_place(), follows)))
 }
 
 /// A machine opened these rows (a first touch): they are added to its word, the rest stays.
@@ -202,7 +202,7 @@ pub(crate) fn follows_written_by_its_machine(key: &RowKey, row: &Row) -> Result<
     if key.table != TABLE_FOLLOWS {
         return Ok(());
     }
-    let own = row.read::<Follows>().is_some_and(|f| follows_key(f.machine) == *key && MachineId(row.stamp.machine) == f.machine);
+    let own = row.read_in_form::<Follows>().ok().is_some_and(|f| follows_key(f.machine) == *key && MachineId(row.stamp.machine) == f.machine);
     if own { Ok(()) } else { Err((words::NOT_OWN_FOLLOWS, "the row of what a machine follows was not written by that machine".into())) }
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn confirmation_key(asked: &RowKey, machine: MachineId) -> RowKey {
 }
 
 pub(crate) fn confirmation_draft(c: &EraseConfirmation) -> Draft {
-    Draft::of(confirmation_key(&c.asked, c.machine), KIND_ERASE_CONFIRMATION, log_place(), c)
+    crate::draft_in_form(confirmation_key(&c.asked, c.machine), KIND_ERASE_CONFIRMATION, log_place(), c)
 }
 
 fn carry_key(asked: &RowKey) -> RowKey {
@@ -356,7 +356,7 @@ pub fn carry_erase(view: &dyn View, marker_key: &[u8], who: &WhoHolds, this: Mac
     let key = carry_key(&asked);
     let batch = match view.get(&key) {
         Some(_) => Batch::new(),
-        None => Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, KIND_ERASE_CARRY, log_place(), &record)),
+        None => Batch::new().expect(key.clone(), Expected::Absent).put(crate::draft_in_form(key, KIND_ERASE_CARRY, log_place(), &record)),
     };
     Ok((units, batch))
 }
@@ -374,7 +374,7 @@ pub struct CarryProgress {
 pub fn confirmations(view: &dyn View, asked: &RowKey) -> BTreeSet<MachineId> {
     view.scan(&TABLE_ERASE_CONFIRMATION, &asked_prefix(asked))
         .into_iter()
-        .filter_map(|(_, r)| r.read::<EraseConfirmation>())
+        .filter_map(|(_, r)| r.read_in_form::<EraseConfirmation>().ok())
         .filter(|c| &c.asked == asked)
         .map(|c| c.machine)
         .collect()
@@ -384,7 +384,7 @@ pub fn confirmations(view: &dyn View, asked: &RowKey) -> BTreeSet<MachineId> {
 /// when it carries no such erase. Memory's [`core_memory::erase_progress`] is the other report,
 /// of the erase's own stage on this machine; the two names were one until the third pass.
 pub fn carry_progress(view: &dyn View, asked: &RowKey) -> Option<CarryProgress> {
-    let carry: EraseCarry = view.get(&carry_key(asked))?.read()?;
+    let carry: EraseCarry = view.get(&carry_key(asked))?.read_in_form().ok()?;
     let confirmed = confirmations(view, asked);
     let complete = carry.holders.iter().all(|m| confirmed.contains(m));
     Some(CarryProgress { holders: carry.holders, confirmed, complete })

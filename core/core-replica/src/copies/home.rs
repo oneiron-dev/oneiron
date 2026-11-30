@@ -210,12 +210,12 @@ fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
 /// The row that keeps a record of the compare, on either of the two machines: the latest per copy
 /// and home.
 pub fn keep_compare(record: &CompareRecord) -> Batch {
-    Batch::new().put(Draft::of(compare_key(record.compared.copy, record.compared.home), KIND_COMPARE_WITH_HOME, copies_place(), record))
+    Batch::new().put(crate::draft_in_form(compare_key(record.compared.copy, record.compared.home), KIND_COMPARE_WITH_HOME, copies_place(), record))
 }
 
 /// The last record of the compare this copy keeps of `copy` against `home`.
 pub fn last_compare(view: &dyn View, copy: MachineId, home: MachineId) -> Option<CompareRecord> {
-    view.get(&compare_key(copy, home)).and_then(|r| r.read())
+    view.get(&compare_key(copy, home)).and_then(|r| r.read_in_form().ok())
 }
 
 // TRIAL[join-t26-gate]: the full-copy mark and its table prints, which card T26 replaces by the record of the compare above. They stay only while the Gate's `hand_over_step` and `Gate::mark_full_copy` (and the walk's item 4) call them; they go when the Gate runs the compare.

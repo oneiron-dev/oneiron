@@ -191,7 +191,7 @@ fn set_aside_key(key: &RowKey, row: &Row) -> RowKey {
 }
 
 fn set_aside_draft(key: &RowKey, row: &Row, why: Name) -> Draft {
-    Draft::of(set_aside_key(key, row), KIND_SET_ASIDE, row.place, &SetAsideBody { key: key.clone(), row: row.clone(), why })
+    crate::draft_in_form(set_aside_key(key, row), KIND_SET_ASIDE, row.place, &SetAsideBody { key: key.clone(), row: row.clone(), why })
 }
 
 fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
@@ -361,7 +361,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
         lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
-        && let Some(conf) = c.row.read::<EraseConfirmation>()
+        && let Some(conf) = c.row.read_in_form::<EraseConfirmation>().ok()
     {
         taken.then.push(Then::ConfirmErase { asked: conf.asked, machine: conf.machine });
     }
@@ -638,7 +638,7 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
 fn read_set_aside(view: &dyn View, key: &RowKey) -> Result<(Row, SetAsideBody), Refusal> {
     let row = view.get(key).filter(|_| key.table == TABLE_SET_ASIDE);
     let row = row.ok_or_else(|| Refusal::new(words::NOTHING_SET_ASIDE, "no unit is set aside under this key"))?;
-    let body = row.read::<SetAsideBody>().ok_or_else(|| Refusal::new(words::NOTHING_SET_ASIDE, "the set-aside row does not read"))?;
+    let body = row.read_in_form::<SetAsideBody>().ok().ok_or_else(|| Refusal::new(words::NOTHING_SET_ASIDE, "the set-aside row does not read"))?;
     Ok((row, body))
 }
 
@@ -669,6 +669,6 @@ pub fn drop_set_aside(view: &dyn View, set_aside_key: &RowKey) -> Result<Batch, 
 pub fn set_aside_rows(view: &dyn View) -> Vec<(RowKey, SetAsideBody)> {
     view.scan(&TABLE_SET_ASIDE, b"")
         .into_iter()
-        .filter_map(|(k, r)| Some((RowKey::new(TABLE_SET_ASIDE, k), r.read::<SetAsideBody>()?)))
+        .filter_map(|(k, r)| Some((RowKey::new(TABLE_SET_ASIDE, k), r.read_in_form::<SetAsideBody>().ok()?)))
         .collect()
 }
