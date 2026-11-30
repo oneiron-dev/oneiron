@@ -1355,6 +1355,33 @@ fn a_firing_is_judged_at_its_jobs_location_and_not_at_the_place_its_due_row_is_k
     assert_eq!(ran(&g), 1);
 }
 
+/// The other close of a firing's try: the act was held for an ask, so its body runs at the resume,
+/// while the try is parked. What the view serves it then is recorded for that same try, and the
+/// close that follows the resume (`due::end_held_firing`) writes the row of read coverage.
+#[test]
+fn a_held_firing_that_reads_its_source_at_the_resume_leaves_its_row_of_read_coverage_too() {
+    let d = disk();
+    let mut g = start_c_on_disk(&d);
+    give_trial(&mut g, 1_150);
+    core_write(&mut g, Batch::new().put(Draft::of(trial_source(), TRIAL_RAN, place(), &7u64)), place(), 1_170);
+    let version = g.store.snapshot().get(&trial_source()).expect("the source").version();
+    install_trial(&mut g, 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    let held_receipt = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.end == ReceiptEnd::Held).expect("the firing's act is held");
+    let (row, _) = crate::call::read_held(&g.store.snapshot(), &crate::judge::held_of(held_receipt.call)).expect("the held act");
+    assert!(core_run::read_coverage_of(&g.store.snapshot(), &trial_source()).is_empty(), "the body has not run: nothing is known yet");
+    let answer = AnswerArgs { ask: row.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: row.effect };
+    done(g.call(owner_req("the owner approves the sweep", Name::new("checkin.answer"), frame(&answer)), at(1_310)));
+    let report = g.tick(at(1_320), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let tr = latest_try(&g, core_run::work_of_occurrence(&DueKey::new(TRIAL_SWEEP, None), Moment(1_300)));
+    assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done)));
+    let view = g.store.snapshot();
+    let read = core_run::ReadCoverage { source: trial_source(), version, unit: core_run::ReadUnit::BytesOfOneRow, asked: None, read: None };
+    assert_eq!(core_run::read_coverage_of(&view, &trial_source()), [(tr.id(), read)], "asked whole and read whole, by the try that was parked");
+    assert!(core_run::served(&view, tr.id()).is_empty(), "what the try was served is dropped after its close");
+}
+
 // ---------------------------------------------------------------------------------------------
 // A job run as a verb that reads its place from the frame of its input
 // ---------------------------------------------------------------------------------------------
