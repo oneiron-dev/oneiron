@@ -63,6 +63,21 @@ impl Tables {
     pub fn verbs_of<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbEntry> + 'a {
         self.verbs.iter().filter(move |d| &d.owner == pack).map(|d| &d.what)
     }
+    /// True when the verb declares at least one port operation that is an effect outside, and every such operation is
+    /// declared safe to send again (card T12: "An operation of a port declared safe to repeat"; GA-5).
+    pub fn safe_to_repeat(&self, verb: &Name) -> bool {
+        let Some(entry) = self.verbs.get(verb) else { return false };
+        let mut effects = entry.decl.ports.iter().filter_map(|c| self.ports.get(&c.port).and_then(|p| p.operation(&c.operation)));
+        let mut any = false;
+        let all = effects.all(|op| {
+            if op.reach != crate::declaration::Reach::EffectOutside {
+                return true;
+            }
+            any = true;
+            op.safe_to_repeat
+        });
+        any && all
+    }
     /// The hooks that run before (or after) a verb, in order.
     pub fn hooks_on<'a>(&'a self, verb: &'a Name, phase: crate::declaration::Phase) -> impl Iterator<Item = &'a HookEntry> + 'a {
         self.hooks.iter().filter(move |h| match (&h.decl.at, phase) {
