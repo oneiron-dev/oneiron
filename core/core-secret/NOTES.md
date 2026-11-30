@@ -1,5 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
+**The three numbers (core wave, first run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
+`cargo check -p core-secret` after a warm one-line edit **0.61 s**; `cargo test -p core-secret` **0.98 s**; lines of Rust **5,406**
+(the test files 1,156 of them). Before this run: 4,568 lines (tests 915).
+
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
 The second pass (wave w6, same day) is the last part of this file, "Second pass".
 
@@ -370,3 +374,62 @@ the test modules of `broker.rs` 48 and `envelope.rs` 24); 3,607 are code with co
 erase_after_commit.rs` 129, `src/custody/export.rs` 267, `src/custody/handing.rs` 136, `src/keystore/witness.rs` 170,
 `src/keystore/file_keys.rs` 153. Last `nice -n 10 cargo check -p core-secret` after a touch: 4.0 s; last `nice -n 10 cargo
 test -p core-secret` after a touch: 5.2 s; 34 tests pass in 0.07 s.
+
+## Core wave, first run (1 Dec 2026): what changed, and the points of this run
+
+Read with cards T27 and T26 and the design's step 3, part 1.2. The sections above are the trial's; where they speak of the
+order "keys retired BEFORE the row says erased", of a bare `nonce | ciphertext` envelope or of an Ed25519 signature of 64
+bytes, this section holds.
+
+**Built.**
+- *One place for each primitive.* The crate names no cipher, signature or key-agreement crate: `envelope.rs` and `lib.rs`
+  (`verify`, `sign_with`) call `leaf-crypto` only. A sealed envelope is format 2: the leaf's envelope in parts (a part cannot
+  be moved, dropped or repeated); a signature is the leaf's signature record over the same framed bytes as before
+  (`signed_bytes`); `verify` stays the one verifier. Seventeen packages left the lock file.
+- *One binary each.* `PublicKey` (33 bytes: the format, then the key), `Signature`, `Envelope` and `ReceivingKey` write
+  themselves as one binary in a binary form and as hex in a form people read (`codec::one_binary!`).
+- *The id rule of a public key* is `PublicKey::id()`: an act's signer, a `KeyHandle`, a root and a machine's name.
+- *Card T26.* `ReceivingKey` (X25519 with ML-KEM-1024), `Keystore::receiving_key` (made and saved on the first ask),
+  `seal_for_machine`, `Keystore::open_sealed_for_this_machine`.
+- *Card T27, a move that adds.* `custody::deposit` (the host, before `call`: sealed, remembered for masking, saved),
+  `put_deposited` and `rotate_deposited` (pure: they read the keystore and give rows), `sweep_deposits` (one read by key per
+  pending deposit; kept, waiting or dropped). A put's id is made from its deposit's handle.
+- *Card T27, the proof.* `Keystore::verify_commit` takes the witness's word alone; what a `CommitProof` says by itself
+  counts for nothing in `finish_erase`, `hand_over_to`, `hand_reveal_to`, `export_values`, `write_custody_section`.
+- *Card T27, the Owner's archive.* `write_custody_section` (each kept value with its handle, bindings and placement, to the
+  port `CustodySection`, after the witnessed commit), `write_custody_handles` (the box unticked), `import_kept_value`.
+- *Stored form.* `custody::row_body`, `read_custody_record`, `read_lend_record` (the stored form of `core-rows`, fields by name).
+- `INVARIANTS` holds SE-1 to SE-10 as the two cards word them; the kept value's life has the row "archive".
+
+**The points of this run** (`id | kind | weight | one line`):
+
+b05-1 | CROSS-NOTION | heavy | `custody::put` and `custody::rotate` stay as one-call forms (TRIAL[join-b05-1]) until the host deposits before `call` and `secret.put_args` carries the `PendingHandle`; until the Gate calls `sweep_deposits` at `open` and `tick`, every put leaves a pending mark in the keystore file.
+b05-2 | CROSS-NOTION | heavy | `hand_over`, `hand_reveal` (bytes to the caller, a proof with no witness taken while the keystore gave no witness key) and the erase in one call stay (TRIAL[join-b05-2]) until the Gate's `open` hands the Store's writer the witness key and its bodies call the two-phase doors.
+b05-3 | CROSS-NOTION | medium | A commit proves a row in the stored form or in the positional form (TRIAL[join-b05-3]) until the Gate writes Secret's rows with `custody::row_body`.
+b05-4 | TYPE-GAP | medium | The leaf's envelope header names a purpose from a closed list of the old engine, a key id, a recipient and a vault, and its signature record one of six purposes. Secret binds by its own purpose and binding in the extra associated data and in the signed bytes, so every header and record of this crate says the same (CHOICE[leaf-header]).
+b05-5 | CONTRACT-GAP | medium | `sweep_deposits` believes the Gate's read by key: an answer "no record" for a put that did commit drops its key. It is one read per deposit by the id the deposit names, and a failed read stops the sweep; it is not checked against a witness.
+b05-6 | SILENT | medium | A deposited value is masked from the deposit on. A value that is already known keeps its first entry of the index: a second put of the same value does not move the entry, and an erase of the first then unmasks the second.
+b05-7 | CONTRACT-GAP | medium | The machine key that seals the keystore file is still a plain file beside it. `leaf-keystore` (the platform's keystore behind one trait) is not wrapped yet; when it is, this crate's tests need a slot that lives in process memory as a plain public constructor, not behind the leaf's cargo feature `test-keystore`.
+b05-8 | SILENT | light | A signature is the leaf's record and longer than the bare 64 bytes; a sealed piece of a Store file is longer by the leaf's header and one key derivation dearer. Neither is measured yet.
+b05-9 | CONTRACT-GAP | heavy | The guard before a secret leaving is not a declared risky Setting yet: `secret.reveal_without_basis`, `secret.lend_without_basis`, `secret.no_recipient` and `secret.no_sandbox` name no Setting that would let the move through. It needs the key's name and the Gate handing its value in.
+b05-10 | TABLE-GAP | light | The Owner's archive is the move `Archive` of the kept value's life (kept to kept), as card T27 adds the row; each carried value is still counted in `reveals` and receipted as a reveal to the Owner.
+b05-11 | TYPE-GAP | light | No format for a passkey's P-256 key or signature: `SIGNATURE_FORMAT` 1 is the leaf's Ed25519 record, and the leaf has no P-256 suite.
+b05-12 | ORDER | light | Three places still read a form with `postcard::from_bytes` (`acts.rs` payloads, the sealed bundle of an export and its carried custody); left as found.
+
+**Marks.** Resolved: `secret-4` (the order is the design's now), `secret-5` (the witness alone proves; the boundary check holds
+that only the Store implements `CommitProof`), `secret-17` (the sweep). Reworded: `secret-10` (Secret can seal for a
+machine; a world's wrap is not made here yet), `secret-3` (`try_generate` reports the save). New: `join-b05-1`,
+`join-b05-2`, `join-b05-3`, each one line that says when it goes.
+
+**Where a stopwatch or a counter of the engine will hang** (none is built): `envelope::seal_parts` and `open_parts` (every
+seal and open: seconds, bytes); `Keystore::save` (the whole keystore file is written on every change: seconds, bytes);
+`Keystore::mask_known_values` (keyed hashes per text); `verify` and `sign_with` (signatures); `scan::find` and `lift`;
+`custody::sweep_deposits` and `resume_erases` (pending and owed work at `open`).
+
+**Not brought.** Nothing of the old sign-in button for a vendor's chat product and no table of a provider's terms: Oneiron
+polices no person for a third party's terms, so neither decides where a login may live.
+
+**Left for the next run, by weight.** The broker's port (requests, renewal of a login under the same handle); the scan's
+`detect` with the two rule tables copied; a world's key wrapped for a machine (`seal_for_machine` is its seal; the old
+binding, pad and commitment are not ported); the terminal pass of a take-back over every lend; `leaf-keystore` under the
+machine key; the risky Setting (b05-9).
