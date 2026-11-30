@@ -131,13 +131,17 @@ The fixed surface of `lib.rs` (ActId, VaultId, ActBody, SignedAct, vault_id_of, 
   evidence ("sequence/fork ... safety indexes", identity hub `#checkpoints`). The design must say whether the frame keeps a
   second act of one number as fork evidence (in the log, counting for nothing) so both machines hold both.
   Second run of the core wave: the case is the test `vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today`.
-  What the design must add, and nothing of it is built: (1) what the frame does with a second act of one signer's number whose
+  Two readings of VA-6 stand side by side: step 3's "install neither" and the formal pass's rewording "a copy keeps the first one
+  it settled, and the saved alarm tells the owner (it holds per copy)". Today's frame gives the second reading's first half; it
+  keeps no alarm: the refused act (`vault.sequence_reused`) leaves no row.
+  What the design must add, and nothing of it is built: (0) which reading holds; (1) what the frame does with a second act of one signer's number whose
   parents are in the log: take it in as fork evidence (a row of table 1.4, "framed, a number used again | keep | counts for
   nothing"), so both copies hold both hand-overs and VA-6 fences both; or refuse it and say how the copies learn the vault is
   split; (2) what becomes of the acts each copy already counted on its own successor once the two hand-overs meet (VA-6 says
   neither successor is installed, so they would count for nothing on both copies, against the "nothing is dropped" of card T2);
   (3) whether the split, once seen, is the move "two hand-overs fence each other" into "no root key", from which only the kit's
-  anchor appoints a root (VA-7).
+  anchor appoints a root (VA-7); (4) under the per-copy reading, where the saved alarm lives and who reads it (the refused
+  hand-over is the evidence, so it must be kept somewhere: a row of Vault's, or a receipt of the Gate's).
 - **TRIAL[vault-9]** The task's `append(view, act) -> Result<Batch, Refusal>` cannot tell the Gate whether the act was framed or
   held aside (a held act must not be folded). Built: `Result<Appended, Refusal>` with `arrival` beside the `batch`.
 - **vault-10, resolved by card T2 (1 Dec 2026): the Gate's two passes** Trial point "standing as the fold stood at the act's parents": the frame cannot check it; it cannot name
