@@ -1,8 +1,8 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.25 s | `cargo test -p core-scope`: 0.85 s | lines of Rust: 3,739 (code 2,434, tests 1,305)
+`cargo check -p core-scope` after a warm one-line edit: 0.41 s | `cargo test -p core-scope`: 1.02 s | lines of Rust: 4,051 (code 2,614, tests 1,437)
 
-(`tools/crate_seconds.sh core-scope` at the end of the second run of the core wave, on a shared build machine at 4 jobs; two runs earlier in the same half hour gave 0.24 and 0.41 s for the check and 1.10 and 0.72 s for the tests. The first run measured the check at 0.21 to 0.52 s and the tests at 0.63 to 1.06 s.)
+(`tools/crate_seconds.sh core-scope` at the end of the third run of the core wave, on a shared build machine at 4 jobs; a run ten minutes earlier gave 0.54 s for the check and 1.16 s for the tests. At the end of the second run: 0.25 s, 0.85 s, 3,739 lines.)
 
 ## Core wave, third run: what was added, and the points found
 
@@ -51,6 +51,7 @@ Points, in the fixed form `id | kind | weight | one line`:
 - core-scope-w3-1 | CROSS-NOTION | heavy | The fold proves what a line knew only from the acts it is told the act was written after: the act's own parents where they are Scope's acts, and `Mover::before` for Scope's acts reached through acts of other notions. The Gate must fill `before` from Vault's proved parents; an act whose Scope ancestors are not handed in is refused (`scope.log_incomplete`), never taken on its own word.
 - core-scope-w3-2 | CONTRACT-GAP | medium | A signer can still sign an act whose parents leave out an act it had seen. Scope cannot see that; it reads as "made without knowing of it", and the fold then takes the use back (SP-4, GR-3). Whether a signer's acts must name its own last act is Vault's rule.
 - core-scope-w3-3 | CONTRACT-GAP | medium | A remove still counts when its mover's footing fell (removed at the same time, or allowed only by a promotion that fell): a take-back wins. Someone removed can so take one more person out through a member they promoted first; the vault's Owner adds them again. The design should say whether a remove is a use.
+- core-scope-w3-9 | CONTRACT-GAP | medium | Only a removal or an erasure made at the same time takes a concurrent use back; a demotion made at the same time does not (as before this run). A rule for it must say what two members who demote each other at once are left with.
 - core-scope-w3-4 | TYPE-GAP | medium | The stored form of a line gained `on` (what the mover stood on), inside the line's id. No vault holds a roster of the new format; the form of a roster has no version of its own.
 - core-scope-w3-5 | CROSS-NOTION | medium | `PrivateThread::start_in` is the start the design means; the Gate's body still calls `start` and checks the room itself. `scope.thread_place_in_room` names no Setting: a thread inside its room's place is no private thread, so there is nothing to switch.
 - core-scope-w3-6 | TABLE-GAP | medium | SC25 and SC27 are built from the old cases without a sentence of the design (above). Nothing calls them yet: the Gate hands in the anchors, the roles held now and the address of a row.
