@@ -166,8 +166,10 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_n
     // A member, whose own work is not asked about, with the ordinary powers over Settings named beside the role.
     b.give("the ordinary powers", member, Some(roles::MEMBER), &[SET, CLEAR, MOVE_MARK], 2_100);
 
-    // The row's path: a key that never travels is a row in a rooted vault too.
+    // The row's path: a key that never travels is a row in a rooted vault too. The home pick starts risky (it can end
+    // with data that has no other copy), so the Owner first relaxes it into a normal Setting; he turns it back below.
     let key = core_machine::settings::KEY_HOME_PICK;
+    done(b.call(me, "the owner relaxes the mark", MOVE_MARK, &MarkMove { key: key.clone(), to: SetBy::Normal }, vault(), 2_150));
     let slot = SettingPlace::Machine(b.gate.machine);
     let set = SlotValue { key: key.clone(), place: slot, value: Value::Bool(false) };
     done(b.call(member_key, "member sets a normal key", SET, &set, vault(), 2_200));
