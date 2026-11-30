@@ -3,11 +3,11 @@
 Three numbers (nelly, 8 jobs, load average 3 to 5, median of 3, measured by hand with `measure_crate_seconds.py` of
 my job folder because `tools/crate_seconds.sh` is not there yet):
 
-- `cargo check -p core-pack-api` after a warm one-line edit: **0.25 s**
-- `cargo test -p core-pack-api` after a one-line edit, build and run: **0.60 s** (9 tests)
-- lines of Rust: **1,726** (source 1,271; tests 455). Budget 40,000 lines and 10 s: far under both.
+- `cargo check -p core-pack-api` after a warm one-line edit: **0.26 s**
+- `cargo test -p core-pack-api` after a one-line edit, build and run: **0.61 s** (9 tests)
+- lines of Rust: **1,728** (source 1,273; tests 455). Budget 40,000 lines and 10 s: far under both.
 
-The whole workspace checks again in 1.09 s after a one-line edit here. `cargo tree -p pack-notes -e normal` still
+The whole workspace checks again in 1.14 s after a one-line edit here. `cargo tree -p pack-notes -e normal` still
 shows no crate of the core but this one, `core-base` (with its derive), `core-rows` and `core-decls`.
 
 ## What stands for what (lines at fc850abbb26 against lines here)
@@ -19,8 +19,8 @@ shows no crate of the core but this one, `core-base` (with its derive), `core-ro
 | the body: `oneiron-organ-protocol/` (21 files), `oneiron-sandbox-contract/` (5 files) | 6,232 | `src/body.rs` | 432 |
 | the organ behind the body edge: `pack_catalog/organs.rs`, `organ-protocol/src/frame.rs`, `organ-host/src/process.rs` | 2,513 | not ported (not in my list of wave 0) | 0 |
 
-7,626 old lines stand behind 1,288 lines of source here (with the root, 51). The crate started as the trial's 951
-lines; wave 0 added 775 (320 source, 455 tests).
+7,626 old lines stand behind 1,273 lines of source here (the two files and the root). The crate started as the
+trial's 951 lines; wave 0 added 777 (322 source, 455 tests).
 
 ## Where a meter of the engine will hang (none is built)
 
