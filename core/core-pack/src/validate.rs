@@ -24,6 +24,20 @@ fn under_own(prefixes: &[Name], name: &Name) -> bool {
     prefixes.iter().any(|p| name.is_under(p))
 }
 
+/// The schema version a declaration was written for, against the build's ([`crate::DECLARATION_FORMAT`]): the
+/// build reads its own form and every earlier one it still carries; a later one is refused, naming both, so a
+/// field a later build added is never read as something else (card T16). Stored bytes carry it as their first byte
+/// (`core_rows::form`); a PACK.md as its `format` field.
+pub fn check_format(format: u8) -> Result<(), Refusal> {
+    if format == 0 || format > crate::DECLARATION_FORMAT {
+        return Err(Refusal::new(
+            words::DECLARATION_UNREADABLE,
+            format!("the declaration is written for form {format}; this build reads form {} and earlier", crate::DECLARATION_FORMAT),
+        ));
+    }
+    Ok(())
+}
+
 /// Checks one declaration (the brief's item 2):
 /// - every name it declares sits under the pack's own name;
 /// - nothing is declared twice inside it;

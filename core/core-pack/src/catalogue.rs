@@ -2,7 +2,7 @@
 //! pinned by version and content hash (DESIGN.md 3.17 and 4.5). It is not a Register: it grows
 //! while the engine runs. Step 3's table 1.16 is [`PACK_LIFE`]; its moves answer with a `Batch`.
 
-use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Version, loss_rank};
+use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Reach, Version, loss_rank};
 use crate::validate::{is_reserved, validate};
 use crate::words;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
@@ -166,7 +166,8 @@ impl CatalogueRow {
         let bytes = self.held.get(hash).ok_or_else(|| {
             Refusal::new(words::DECLARATION_UNREADABLE, format!("the catalogue row of {} holds no declaration of that hash", self.name()))
         })?;
-        Declaration::decode(bytes)
+        // FP4: the hash a row files the bytes under is used only once it is verified for those bytes.
+        Declaration::decode_pinned(bytes, hash)
     }
 }
 
@@ -308,6 +309,10 @@ pub struct Widening {
     pub port_calls: BTreeSet<(Name, Name, Name)>,
     /// Verbs whose way of saying who may call them is new or changed (card T15).
     pub callers: BTreeSet<Name>,
+    /// (port, operation, reach, safe to repeat) of its own ports: an operation that is new outside the vault, reaches
+    /// farther than before, or newly says it is safe to repeat (card T12; the second reader of brief 19's first run).
+    /// Written always: the catalogue row is still read by position (`Row::read`), where a skipped field cannot be.
+    pub reach: BTreeSet<(Name, Name, Reach, bool)>,
 }
 
 impl Widening {
@@ -323,6 +328,7 @@ impl Widening {
             && self.risky_asked.is_empty()
             && self.port_calls.is_empty()
             && self.callers.is_empty()
+            && self.reach.is_empty()
     }
 }
 
@@ -375,7 +381,21 @@ pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
             .filter(|v| old.verbs.iter().any(|o| o.name == v.name) || !v.callers.is_holders_of_power())
             .map(|v| v.name.clone())
             .collect(),
+        reach: reach_widened(old, new),
     }
+}
+
+fn reach_widened(old: &Declaration, new: &Declaration) -> BTreeSet<(Name, Name, Reach, bool)> {
+    let before = |port: &Name, op: &Name| old.ports_offered.iter().find(|p| &p.name == port).and_then(|p| p.operation(op));
+    new.ports_offered
+        .iter()
+        .flat_map(|p| p.operations.iter().map(move |o| (p, o)))
+        .filter(|(p, o)| match before(&p.name, &o.name) {
+            None => o.reach != Reach::Inside,
+            Some(was) => o.reach > was.reach || (o.safe_to_repeat && !was.safe_to_repeat),
+        })
+        .map(|(p, o)| (p.name.clone(), o.name.clone(), o.reach, o.safe_to_repeat))
+        .collect()
 }
 
 fn port_calls(d: &Declaration) -> BTreeSet<(Name, Name, Name)> {
@@ -422,7 +442,7 @@ pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRo
 
 /// The batch that writes `row`, expecting the row exactly as it was read, and, when what is in
 /// force changes, the marker that has the Gate build the table of verbs again.
-fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
+pub(crate) fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
     let key = row_key(row.name());
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
@@ -531,8 +551,11 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
     let mut held = old.held.clone();
-    held.remove(&old.choice.pin.hash);
+    if !kinds_have_rows(view, &old.declaration(&old.choice.pin.hash)?) {
+        held.remove(&old.choice.pin.hash);
+    }
     let row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
     let batch = owing_test_run(write(Some(&found), &row, place, false), decl);
     Ok((row, batch))
@@ -611,34 +634,23 @@ pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 /// disarms its jobs from the marker); ITS DECLARATION STAYS for as long as rows of its kinds
 /// remain (PK-1).
 pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
-    let (found, mut row) = need_row(view, pack)?;
-    match row.state {
-        S::Candidate | S::RefusedCandidate => {
-            PACK_LIFE.go(row.state, M::Remove, S::Absent)?;
-            let key = row_key(pack);
-            Ok(Batch::new().expect(key.clone(), Expected::Version(found.version())).delete(key).owe(WORK_REBUILD_VERB_TABLE, pack.as_str().as_bytes()))
-        }
-        state => {
-            row.state = PACK_LIFE.go(state, M::Remove, S::Removed)?;
-            if let Some(up) = row.upgrade.take() {
-                row.held.remove(&up.pin.hash);
-            }
-            Ok(write(Some(&found), &row, place, true))
-        }
-    }
+    let (found, row) = need_row(view, pack)?;
+    crate::removal::removal(&found, row, place).map(|r| r.batch)
 }
 
 /// True when a row of a kind any held declaration of this pack declares is still in the vault.
 pub fn rows_remain(view: &dyn View, row: &CatalogueRow) -> Result<bool, Refusal> {
     for hash in row.held.keys() {
-        let decl = row.declaration(hash)?;
-        for kind in &decl.kinds {
-            if view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name) {
-                return Ok(true);
-            }
+        if kinds_have_rows(view, &row.declaration(hash)?) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// True when a row of a kind this declaration declares is in the vault.
+fn kinds_have_rows(view: &dyn View, decl: &Declaration) -> bool {
+    decl.kinds.iter().any(|kind| view.scan(&kind.table, b"").iter().any(|(_, r)| r.kind == kind.name))
 }
 
 /// A removed pack's declaration goes, once no rows of its kinds remain (PK-1).
@@ -676,3 +688,6 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
         None => not("it holds no declaration for the pin the act names"),
     }
 }
+
+#[cfg(test)]
+mod tests;

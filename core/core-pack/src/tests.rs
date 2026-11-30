@@ -12,14 +12,14 @@ use std::collections::BTreeSet;
 
 const WORLD: Purpose = Purpose::new("test.world");
 
-fn place() -> Place {
+pub(crate) fn place() -> Place {
     Place::whole_world(Id::of(WORLD, &[]))
 }
-fn stamp() -> Stamp {
+pub(crate) fn stamp() -> Stamp {
     let x = Id::of(WORLD, &[b"x"]);
     Stamp { who: x, when: Moment(1), basis: x, machine: x }
 }
-fn apply(w: &mut WriteHandle, b: Batch) {
+pub(crate) fn apply(w: &mut WriteHandle, b: Batch) {
     w.apply(Change::from_batch(b, &stamp())).expect("the batch applies");
 }
 fn n(s: &'static str) -> Name {
@@ -27,14 +27,14 @@ fn n(s: &'static str) -> Name {
 }
 
 /// The core's own declaration for the tests: Pack's part, a key, and a word of Setting's notion.
-fn core() -> Declaration {
+pub(crate) fn core() -> Declaration {
     let mut d = declaration_part();
     d.keys.push(KeyDecl::new(n("setting.test_cadence"), Value::Int(60_000), Value::Int(60_000), CompareRule::LargerIsStricter));
     d
 }
 
 /// A pack that carries compiled code and declares one of everything.
-fn mail(version: Version) -> Declaration {
+pub(crate) fn mail(version: Version) -> Declaration {
     let mut d = Declaration::new(n("mail"), version);
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(n("mail.message"), n("mail.message"), Shape::Table)];
@@ -79,14 +79,14 @@ fn mail(version: Version) -> Declaration {
 }
 
 /// A pack of words and data only.
-fn notes() -> Declaration {
+pub(crate) fn notes() -> Declaration {
     let mut d = Declaration::new(n("notes"), Version::new(1, 0, 0));
     d.kinds = vec![KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table)];
     d.words.error_words = vec![n("notes.too_long")];
     d
 }
 
-fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
+pub(crate) fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
     match r {
         Err(e) => {
             assert_eq!(e.word, word, "refused with {e}");
@@ -380,7 +380,7 @@ fn an_install_while_the_vault_runs_brings_values_not_keys() {
 // The catalogue
 // ---------------------------------------------------------------------------------------------
 
-fn store_with_core() -> (Store, WriteHandle) {
+pub(crate) fn store_with_core() -> (Store, WriteHandle) {
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&core(), place()).expect("the first commit"));
     (store, w)
@@ -451,7 +451,8 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
     assert_eq!(wider.setting_classes.len(), 1);
     // Card T13: the new code owes its test run; what is in force does not change, so the verb table is not rebuilt.
-    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)), "nothing in force changes");
+    let owed: Vec<&Name> = b.wants.iter().filter_map(|x| match x { core_rows::store::Want::Owe { work, .. } => Some(work), _ => None }).collect();
+    assert_eq!(owed, vec![&WORK_TEST_RUN], "the test run of the new code is the only work owed: nothing in force changes");
     apply(&mut w, b);
     let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
     assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
@@ -832,7 +833,7 @@ fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
     let member = n("member");
     let list = n("mail.message.list");
     let check = check_role_rows(&tables, [(&member, &list)]).expect("a role holds a power a verb is guarded by");
-    assert!(check.owner_only.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
+    assert!(check.in_no_role_row.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
     let ghost = n("memory.share_own_ghost");
     refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
 }
@@ -897,15 +898,25 @@ fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_
     r.check().expect("a recipe with one plain build");
     let pinned = r.hash();
     let linux = "x86_64-unknown-linux-gnu";
-    assert!(matches!(start_organ(Some(&Runner(true)), &r, &pinned, linux), OrganStart::Started { .. }));
+    // The host's side, as a host writes it: Pack hands over the pinned build as a value; the host's runner starts it.
+    let host = |runner: Option<&dyn OrganRunner>, pinned: &ContentHash, platform: &str| match (build_to_start(&r, pinned, platform), runner) {
+        (Err(e), _) => OrganStart::NotStarted { word: e.word, why: e.why },
+        (Ok(_), None) => OrganStart::NotStarted { word: words::ORGAN_NOT_STARTED, why: "this host has no runner for organs".into() },
+        (Ok(build), Some(runner)) => match runner.start(build) {
+            Ok(()) => OrganStart::Started { platform: platform.to_string(), hash: build.hash },
+            Err(e) => OrganStart::NotStarted { word: e.word, why: e.why },
+        },
+    };
+    assert_eq!(build_to_start(&r, &pinned, linux).expect("the pinned build").hash, ContentHash::of(b"the organ"));
+    assert!(matches!(host(Some(&Runner(true)), &pinned, linux), OrganStart::Started { .. }));
     let not = |s: OrganStart| match s {
         OrganStart::NotStarted { word, .. } => word,
         OrganStart::Started { .. } => panic!("started where it must not"),
     };
-    assert_eq!(not(start_organ(None, &r, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
-    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(start_organ(Some(&Runner(false)), &r, &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
+    assert_eq!(not(host(None, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
+    assert_eq!(not(host(Some(&Runner(true)), &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(host(Some(&Runner(true)), &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(host(Some(&Runner(false)), &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
     // The old facet's checks.
     let mut twice = recipe();
     twice.builds.push(twice.builds[0].clone());
@@ -946,18 +957,18 @@ fn pk12_pk14_a_file_is_served_at_the_pin_in_force_by_its_declared_path_and_only_
     let mut v1 = notes();
     v1.files = vec![FileDecl::of("skills/notes/SKILL.md", b"# Notes v1\n")];
     apply(&mut w, install(&store.snapshot(), &v1, place()).unwrap().1);
-    let file = file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md").expect("declared at the pin in force");
+    let file = file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md").expect("declared at the pin in force");
     assert_eq!(file.pin, v1.pin(), "the reader learns which version it read (PK12)");
     assert_eq!(serve(&file, Some(b"# Notes v1\n")), Ok(&b"# Notes v1\n"[..]));
     // Bytes of another version, or none here: never served as the file.
     refused_with(serve(&file, Some(b"# Notes v2\n")), words::FILE_BYTES_NOT_PINNED);
     refused_with(serve(&file, None), words::FILE_BYTES_MISSING);
     // A path the declaration does not list, as a repository path would be (PK14), and a pack not installed.
-    refused_with(file_in_force(&store.snapshot(), &n("notes"), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
-    refused_with(file_in_force(&store.snapshot(), &n("mail"), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
+    refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "../mail/skills/mail/SKILL.md"), words::FILE_NOT_DECLARED);
+    refused_with(file_in_force(&n("mail"), read_row(&store.snapshot(), &n("mail")).unwrap().as_ref(), "skills/mail/SKILL.md"), words::NOT_INSTALLED);
     // A pack switched off serves nothing until it is on again.
     apply(&mut w, switch_off(&store.snapshot(), &n("notes"), place()).unwrap());
-    refused_with(file_in_force(&store.snapshot(), &n("notes"), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
+    refused_with(file_in_force(&n("notes"), read_row(&store.snapshot(), &n("notes")).unwrap().as_ref(), "skills/notes/SKILL.md"), words::NOT_INSTALLED);
 }
 
 #[test]
@@ -998,7 +1009,7 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
 
 #[test]
 fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refused() {
-    let shape = |path: &str, class: RequestClass| RequestShape { host: "api.example".into(), method: "POST".into(), path: path.into(), class };
+    let shape = |path: &str, class: RequestClass| RequestShape { host: "far-side".into(), method: "POST".into(), path: path.into(), class };
     let with = |shapes: Vec<RequestShape>| {
         let mut d = mail(Version::new(1, 0, 0));
         d.requests.shapes = shapes;

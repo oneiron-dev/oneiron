@@ -89,22 +89,14 @@ pub enum OrganStart {
     NotStarted { word: Name, why: String },
 }
 
-/// Starts the organ the declaration pins, on this platform, through the host's runner if there is one.
-pub fn start_organ(runner: Option<&dyn OrganRunner>, recipe: &OrganRecipe, pinned: &ContentHash, platform: &str) -> OrganStart {
-    let not = |word: Name, why: String| OrganStart::NotStarted { word, why };
+/// The build the host's runner is handed: the one the declaration pins, for this platform, as a value. Pack starts
+/// nothing (rule 3 of the architecture); the host calls its [`OrganRunner`] with this build and reports an
+/// [`OrganStart`], where no runner is `NotStarted` with [`words::ORGAN_NOT_STARTED`], never a success.
+pub fn build_to_start<'a>(recipe: &'a OrganRecipe, pinned: &ContentHash, platform: &str) -> Result<&'a OrganBuild, Refusal> {
     if recipe.hash() != *pinned {
-        return not(words::ORGAN_NOT_STARTED, "the recipe is not the one the declaration pins".into());
+        return Err(Refusal::new(words::ORGAN_NOT_STARTED, "the recipe is not the one the declaration pins"));
     }
-    let Some(build) = recipe.build(platform) else {
-        return not(words::ORGAN_NOT_STARTED, format!("the organ has no build for {platform}"));
-    };
-    let Some(runner) = runner else {
-        return not(words::ORGAN_NOT_STARTED, "this host has no runner for organs".into());
-    };
-    match runner.start(build) {
-        Ok(()) => OrganStart::Started { platform: platform.to_string(), hash: build.hash },
-        Err(r) => not(r.word, r.why),
-    }
+    recipe.build(platform).ok_or_else(|| Refusal::new(words::ORGAN_NOT_STARTED, format!("the organ has no build for {platform}")))
 }
 
 /// A frame's header: `len: u32 LE | more: u8`; `more` is 1 on every frame of a message but its last.
