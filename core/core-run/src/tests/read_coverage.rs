@@ -136,3 +136,31 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn the_same_part_served_at_two_versions_is_two_witnesses_and_each_version_keeps_what_was_read_of_it() {
+    let mut a = Bench::a();
+    let t = a.running(new_work("w", effect()), 0);
+    serve(&mut a, t, &[shown(b"text", "v1", Some((0, 10))), shown(b"whole", "v1", None)], 1);
+    serve(&mut a, t, &[shown(b"text", "v2", Some((0, 10))), shown(b"whole", "v2", None)], 2);
+    assert_eq!(served(&a.view(), t).len(), 4, "the later version did not write over the earlier witness");
+    let closing = end(&a.view(), &a.here(3), a.tr(t).reference(), &worker(ma(), "boot 1"), EndHow::Done);
+    let ask = [asked(b"text", Some(vec![(0, 10)])), asked(b"whole", None)];
+    a.apply(close_read(&a.view(), t, &ask, closing.unwrap()), 3);
+    assert_eq!(coverage(&a, b"text"), vec![(t, Some(vec![(0, 10)]), Some(vec![(0, 10)]))], "v1 was read, though v2 came after");
+    assert_eq!(coverage(&a, b"whole"), vec![(t, None, None)]);
+}
+
+#[test]
+fn read_coverage_is_refused_for_a_batch_whose_last_change_to_the_try_does_not_leave_it_closed() {
+    let mut a = Bench::a();
+    let t = a.running(new_work("w", effect()), 0);
+    let ask = [asked(b"text", None)];
+    let closing = end(&a.view(), &a.here(1), a.tr(t).reference(), &worker(ma(), "boot 1"), EndHow::Done).unwrap();
+    // The close, and after it the try's row removed, or put again as it was (running): the Store keeps the last.
+    let removed = closing.clone().delete(try_key(t));
+    assert_eq!(word(close_read(&a.view(), t, &ask, removed)), words::NOT_A_CLOSE);
+    let running_again = closing.clone().put(crate::rows::try_draft(place(), &a.tr(t)));
+    assert_eq!(word(close_read(&a.view(), t, &ask, running_again)), words::NOT_A_CLOSE);
+    assert!(close_read(&a.view(), t, &ask, closing).is_ok());
+}
