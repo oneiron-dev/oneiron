@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (core wave, second run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **1.02 s**; lines of Rust **7,092**
-(the test files 1,460 of them). Before this run: 5,548 lines (the test files 1,220). Before the core wave: 4,568.
-The second run's changes are the last two parts of this file.
+**The three numbers (core wave, third run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
+`cargo check -p core-secret` after a warm one-line edit **0.33 s**; `cargo test -p core-secret` **1.01 s**; lines of Rust **7,340**
+(the test files 1,599 of them). Before this run: 7,092 (the test files 1,460). Before the core wave: 4,568.
+The second and third runs' changes are the parts "Core wave, second run" and "Core wave, third run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
 The second pass (wave w6, same day) is the last part of this file, "Second pass".
@@ -514,6 +514,32 @@ defaults. Each refusal names the Setting that would let it through. With a guard
 `Keystore::mask_known_values`; `scan::find` (and `recovery_phrase::recovery_phrases` in it) and `lift`; `broker::use_through`
 around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keystore::open_world_key`.
 
+## Core wave, third run (1 Dec 2026): what changed
+
+- **A caller's basis never says that a guard is relaxed** (the second reader's HIGH on `custody.rs`). `RevealBasis::GuardRelaxed`
+  and `LendBasis::GuardRelaxed` stay as the variant Secret writes on a row or a receipt (`relaxed_setting()` names the Setting:
+  `secret.reveal_needs_basis`, `secret.lend_needs_basis`), but `reveal_under` and `lend_under` refuse a caller that names one as
+  its basis, whatever the guards, with `secret.reveal_without_basis` / `secret.lend_without_basis` and the Setting's key in the
+  text. Only the `LeavingGuards` the Gate hands in relax a guard, and only for a caller that names no basis. The variants could
+  not leave the type: a Gate test builds a `LendRecord` with a `LendBasis` value, and the Gate's arguments carry the same type.
+  `reveal` and `lend` stay, with every guard on. Tests: `tests/caller_basis.rs`, one per door.
+- **Equal bytes of two kept values** (the second reader's HIGH on `keystore.rs`). An entry of the index of known values holds,
+  per kept value's id, how many holders of that id need the bytes. A dropped deposit or an erase takes its own id's share; the
+  mask names the least id that still holds the bytes; the entry goes with its last id. The keystore's contents are version 3.
+  Property: `tests/equal_bytes.rs`, every order of two deposits of equal bytes, each kept, dropped or erased.
+- **The nested strip** (MED, `broker.rs`): a run whose first decoding shows more of the value than its plain forms and the
+  value itself go whole, so a second occurrence escaped otherwise does not stay. `StreamStrip` says it reads the plain forms
+  and the offset cores only. The hex digit is `core_base::hex::nibble_any_case`. `plain_path` says a trailing `/` is an empty
+  segment (refused, as the old `check_path` refused it). `watchable` is public, for a put meant for the broker.
+- **Test data** (LOW): the two BIP39 vectors are made from their entropy in the test, and the word list is pinned by the SHA-256
+  of `english.txt` as BIP39 publishes it; the broker's tests take the host from the test binding; the assignment fixtures say
+  they are made up.
+- **Not taken**, each with its reason: the three HIGH on bytes written before a change of form (`envelope.rs` format 2,
+  `keystore.rs` contents, both reopen paths): no vault holds the new format, by this run's brief. MED randomness below the
+  host (`envelope.rs`, `world_key.rs`) and MED the lend id drawn in the body (`custody.rs`): as in the second run, a seam question
+  and a field the Gate builds. MED `broker.rs:284` the eligibility at put: custody keeps any value; the check is now public for
+  the Gate. MED and HIGH lines on `core-gate`, `core-gate-bodies`: not this crate's files.
+
 ## The old-fix properties of brief 05, and the test that holds each
 
 | property | held by |
@@ -521,7 +547,7 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 | SC1 a write is scanned before it is kept; values only in custody | `a_write_is_never_refused_for_a_secret_the_value_is_lifted_and_a_handle_left`; `a_value_assigned_to_a_credentials_name_is_found_and_a_stand_in_is_not` |
 | SC2 inputs stay sealed or become handles | `t27_a_held_put_that_is_refused_leaves_no_row_and_no_key`; `a_put_and_a_rotation_take_a_deposit_resolved_before_the_body` |
 | SC3 the same value in every layout | `a_recovery_phrase_is_found_in_every_layout_and_prose_or_a_wrong_checksum_is_not`; `the_scan_finds_its_declared_patterns_and_leaves_prose_alone` |
-| SC4 masking changes only the value's spans | `se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore` |
+| SC4 masking changes only the value's spans | `se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore`; `equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order_of_deposits_keeps_drops_and_erases` |
 | SC5 streaming finds hits across chunk edges | the broker: `a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form`; the scan: fell away (a write reaches it whole) |
 | SC6 memory reserved before allocation, no whole-input assembly | `StreamStrip` holds fewer bytes than the longest form, never the whole reply; buffers that hold a value are sized once (`envelope::open_parts`) |
 | SC7 secret temporaries wiped | `debug_shows_no_key_bytes`; the wipe is by type (`Secret32`, `PlacedRequest`), not by a test |
@@ -529,13 +555,13 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 | SC9 receipts and views carry no value | `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them` |
 | SC10 each use admitted at dispatch against the live grant and exact binding | `se_3_every_use_is_judged_when_it_happens` |
 | SC11 one receipt per presentation | `se_3_every_use_is_judged_when_it_happens` (one admission, one receipt, one request) |
-| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back` |
+| SC12 every spelling of the value stripped, also after rotation | `every_form_of_the_value_is_stripped_from_an_answer`; `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back`; `a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole` |
 | SC13 a lend and its receipt commit before bytes | `se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller` |
 | SC14 a reveal delivers once | `se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit` (the ticket is consumed) |
 | SC15 lends end; records stay until clean-up | `a_lend_ends_at_its_cutoff_and_its_clean_up_is_owed_until_seen_done` |
 | SC16 rotated or taken back stay masked, no check-out through old records | `t27_a_take_back_retires_its_keys_only_after_its_commit_and_an_older_record_then_opens_nothing`; `t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_step` |
-| SC17 erasure leaves no value or fingerprint | `se_6_an_erased_secret_leaves_no_fingerprint`; `an_erase_leaves_no_fingerprint_and_no_pending_entry_of_the_value_in_the_keystore_file` |
-| SC18 a key retired only after a recheck | `se_6_a_prepared_erase_that_is_never_finished_leaves_the_value_usable`; `a_dropped_deposit_leaves_the_same_bytes_masked_for_a_deposit_that_was_kept` |
+| SC17 erasure leaves no value or fingerprint | `se_6_an_erased_secret_leaves_no_fingerprint`; `an_erase_leaves_no_fingerprint_and_no_pending_entry_of_the_value_in_the_keystore_file`; `equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order_of_deposits_keeps_drops_and_erases` (an erase takes its own id only) |
+| SC18 a key retired only after a recheck | `se_6_a_prepared_erase_that_is_never_finished_leaves_the_value_usable`; `a_dropped_deposit_leaves_the_same_bytes_masked_for_a_deposit_that_was_kept` (masked as the kept value, also after a reopen) |
 | SC19 custody rows do not travel | `se_2_custody_rows_stay_on_one_machine` |
 | SC20 shipments open only for the admitted recipient | `a_world_key_opens_only_for_its_machine_its_binding_and_its_pad`; `t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore` |
 | SC21 carrier data verifies against the exact request | `the_rules_of_secrets_signed_acts`; `t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody` |
