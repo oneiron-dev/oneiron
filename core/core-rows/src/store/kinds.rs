@@ -87,18 +87,6 @@ pub struct KindDecl {
     /// The name of its open form for export (`json` in the trial).
     pub open_form: Name,
     pub indexed: Indexed,
-    /// A row of this kind is a protected ref: its move or delete is a guarded effect the Gate sees in the batch
-    /// (card T15). Left out of the bytes when false.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub protected: bool,
-    /// A row of this kind can be erased: its id is minted or derived from where the row came from, never from its
-    /// content, and the erase's mark keeps it (card T11). Left out of the bytes when false.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub can_be_erased: bool,
-}
-
-fn is_false(flag: &bool) -> bool {
-    !*flag
 }
 
 impl KindDecl {
@@ -115,8 +103,6 @@ impl KindDecl {
             erased_with: Vec::new(),
             open_form: Name::new("json"),
             indexed: Indexed::default(),
-            protected: false,
-            can_be_erased: false,
         }
     }
     pub fn stays_on_one_machine(mut self, reason: &str) -> KindDecl {
