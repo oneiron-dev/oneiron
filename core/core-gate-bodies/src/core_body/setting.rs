@@ -330,6 +330,19 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
 }
 
+/// What THIS set or clear reaches (card T15): Check-in's rule over the key's mark in force and the
+/// direction of the change. A loosening of a risky key, or a change of one that cannot be compared,
+/// is "a security control switched off"; a tightening and a normal key's change reach nothing. The
+/// Gate asks it through [`crate::core_body::reaches`].
+pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
+    let (key, place, value) = match *verb == SET {
+        true => args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?,
+        false => args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?,
+    };
+    let class = core_setting::classify_change(view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
+}
+
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SlotValue = args(&set_decl(), cx, input)?;
     change(cx, view, facts, a.key, a.place, Some(a.value))

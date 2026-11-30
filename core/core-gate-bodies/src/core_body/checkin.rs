@@ -11,7 +11,7 @@ use super::{args, effects, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{
     Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, ModeRow, ModeRowId, ProofKind, Reply,
-    RowChange, WithdrawReason, classes, effects as guarded,
+    RowChange, WithdrawReason, classes,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;
@@ -20,6 +20,7 @@ use core_people::{PersonId, PersonKind, Strength};
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const ANSWER: Name = Name::new("checkin.answer");
 pub const LET_GO: Name = Name::new("checkin.let_go");
@@ -74,7 +75,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: write(LET_GO, "checkin.ask_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], LET_GO), run: let_go },
         CoreVerb { decl: write(WITHDRAW, "checkin.withdraw_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], WITHDRAW), run: withdraw },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
-        // Loosening a guarded act is switching off a security control for that project or thread.
+        // Card T15: the guarded effect is bound to the change and not to the verb. The verb declares no
+        // guarded effect for every call; a row that makes a guarded act looser than it stood reaches
+        // "a security control switched off", which `mode_change_reaches` says for that call.
         CoreVerb {
             decl: write(
                 WRITE_MODE_ROW,
@@ -82,7 +85,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 "checkin.nothing",
                 classes::REVERSIBLE_WORK,
                 Undo::ByVerb { verb: WRITE_MODE_ROW },
-                &[effects::ASKS, guarded::SECURITY_CONTROL_OFF],
+                &asks,
                 &[],
                 WRITE_MODE_ROW,
             ),
@@ -105,10 +108,12 @@ fn actor(person: PersonId, facts: &CoreFacts<'_>) -> Actor {
     }
 }
 
-/// An answer (step 3, 1.15 "answer"). Check-in keeps the rules: nobody settles their own ask
-/// (CK-2), the answer is for the exact effect (CK-4), the first valid answer lands (CK-10).
-// TRIAL[verbs-b-22]: `ActContext` hands no proof of the caller (People's `Proved`: its strength, owner grade) and no live values of the answerer (`AnswererNow`: Grant's verdict on the ask's power, the live holders); the ask names a class, not the power. Built: the strength is the weakest (`HostWord`), so a holder's-key proof is refused here; `may_answer` is Check-in's own rule with "holds the power" true only for an Owner; the live holders are the Owners.
-fn answer(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// An answer (step 3, 1.15 "answer"), with the strength of the proof the Gate took from the caller
+/// (People's `Proved::strength`). Check-in keeps the rules: nobody settles their own ask (CK-2), the
+/// answer is for the exact effect (CK-4), the first valid answer lands (CK-10), and an answer by a
+/// holder's key counts only with a proof of a key's strength: so an agent Owner's key is taken.
+// TRIAL[verbs-b-22]: `ActContext` hands no live values of the answerer (`AnswererNow`: Grant's verdict on the ask's power, the live holders); the ask names a class, not the power. Built: `may_answer` is Check-in's own rule with "holds the power" true only for an Owner; the live holders are the Owners.
+pub fn answer_proved(strength: Strength, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: AnswerArgs = args(&ANSWER, input)?;
     let by = person_of(cx)?;
     let (ask, _) = core_checkin::read_ask(view, a.ask)?;
@@ -122,9 +127,14 @@ fn answer(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
         may_answer: core_checkin::may_answer(&candidate, &ask.act, &rows, &defaults, &chain),
         live_holders: core_grant::owners(&f.grant, &f.people).into_iter().collect(),
     };
-    let given = AnswerGiven { ask: a.ask, by, reply: a.reply, proof: a.proof, strength: Strength::HostWord, effect: a.effect };
+    let given = AnswerGiven { ask: a.ask, by, reply: a.reply, proof: a.proof, strength, effect: a.effect };
     let outcome = core_checkin::answer(view, &given, &now, &here(cx, facts))?;
     Ok(CoreAnswer { output: output(&outcome.settlement), batch: outcome.batch, acts: Vec::new() })
+}
+
+// TRIAL[join-b18-strength]: the declared body is handed no proof, so it answers with the weakest strength (a host's word) and a holder's key is refused through it. The Gate's route of `checkin.answer` calls `answer_proved(judged.proved.strength, ..)`; then this body is that call's fallback for a caller with no proof at all.
+fn answer(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    answer_proved(Strength::HostWord, cx, view, input, facts)
 }
 
 fn let_go(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -157,18 +167,9 @@ fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts
 /// widening of a world. A change that "asks" is a proposal to a holder: the Gate opens that ask.
 // TRIAL[verbs-b-23]: the changer's policy power and the people it is parent of are the Gate's values (Grant, Run); built: an Owner is a policy holder, nobody else is, and nobody is anyone's parent.
 fn write_mode_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: ModeChange = args(&WRITE_MODE_ROW, input)?;
+    let (change, replaced) = row_change(view, input)?;
     let me = actor(person_of(cx)?, facts);
     let changer = Changer { person: me.person, kind: me.kind, is_owner: me.is_owner, policy_holder: me.is_owner, parent_of: Vec::new() };
-    let change = match a {
-        ModeChange::Put(row) => RowChange::Put(row),
-        ModeChange::Clear(id) => RowChange::Clear(id),
-    };
-    let id = match &change {
-        RowChange::Put(row) => row.id,
-        RowChange::Clear(id) => *id,
-    };
-    let replaced: Option<ModeRow> = view.get(&core_checkin::mode_row_key(id)).and_then(|r| r.read());
     match core_checkin::judge_row_change(&change, replaced.as_ref(), &changer, &core_checkin::shipped_role_defaults()) {
         ChangeVerdict::Lands => {
             let batch = core_checkin::write_row(view, &change, cx.place)?;
@@ -178,11 +179,31 @@ fn write_mode_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFa
     }
 }
 
+/// The change the input asks for, and the row as it stands under the same id.
+fn row_change(view: &dyn View, input: &[u8]) -> Result<(RowChange, Option<ModeRow>), Refusal> {
+    let change = match args(&WRITE_MODE_ROW, input)? {
+        ModeChange::Put(row) => RowChange::Put(row),
+        ModeChange::Clear(id) => RowChange::Clear(id),
+    };
+    let id = match &change {
+        RowChange::Put(row) => row.id,
+        RowChange::Clear(id) => *id,
+    };
+    Ok((change, view.get(&core_checkin::mode_row_key(id)).and_then(|r| r.read())))
+}
+
+/// What THIS change of a mode row reaches (card T15): Check-in's rule over the change and the row
+/// as it stood. The Gate asks it through [`crate::core_body::reaches`].
+pub(crate) fn mode_change_reaches(view: &dyn View, input: &[u8]) -> Result<BTreeSet<Name>, Refusal> {
+    let (change, before) = row_change(view, input)?;
+    Ok(core_checkin::row_change_reaches(&change, before.as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
     use super::*;
-    use core_checkin::{Author, Mode, Subject, Whom};
+    use core_checkin::{Author, Mode, Subject, Whom, effects as guarded};
     use core_grant::Reach;
 
     fn loosening(at: Reach, effect: Name) -> ModeRow {
@@ -235,7 +256,7 @@ mod tests {
         };
         let plan = core_checkin::AskPlan {
             to: core_checkin::AskTo::Ladder,
-            proof: core_checkin::ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
+            proof: core_checkin::ProofWanted { answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into_iter().collect()), quorum: None, window_ms: None },
             silence: core_checkin::Silence::Hold,
             mode: Mode::AlwaysAsk,
             bypassed_by: Vec::new(),
@@ -273,9 +294,14 @@ mod tests {
         assert_eq!(word(bed.run(&verb("checkin.answer"), person("scout"), "own", &mine)), core_checkin::words::OWN_ASK);
         let other = AnswerArgs { effect: id("another effect"), ..mine.clone() };
         assert_eq!(word(bed.run(&verb("checkin.answer"), person("ann"), "other", &other)), core_checkin::words::OTHER_EFFECT);
-        // TRIAL[verbs-b-22]: a holder's key cannot be shown through the body, so it is refused.
+        // A holder's key counts only with the strength of a key, which the Gate hands in from the caller's proof.
         let by_key = AnswerArgs { proof: ProofKind::HolderKey, ..mine.clone() };
-        assert!(bed.run(&verb("checkin.answer"), person("ann"), "key", &by_key).is_err());
+        assert!(bed.run(&verb("checkin.answer"), person("ann"), "key", &by_key).is_err(), "the declared body is handed no proof");
+        let cx = bed.cx(person("ann"), "key");
+        let weak = answer_proved(Strength::LimitedKey, &cx, &bed.store.snapshot(), &frame(&by_key), &bed.facts());
+        assert!(weak.is_err(), "a weaker proof is never taken for a key");
+        let taken = answer_proved(Strength::Key, &cx, &bed.store.snapshot(), &frame(&by_key), &bed.facts()).expect("the Owner's key is taken");
+        assert!(postcard::from_bytes::<Option<core_checkin::Settlement>>(&taken.output).unwrap().is_some());
 
         let a = bed.run(&verb("checkin.answer"), person("ann"), "yes", &mine).expect("the Owner's answer");
         let settled: Option<core_checkin::Settlement> = postcard::from_bytes(&a.output).unwrap();
@@ -294,5 +320,26 @@ mod tests {
         let open = bed.run(&verb("checkin.open_asks"), person("ann"), "o", &()).unwrap();
         let seen: Vec<OpenAskSeen> = postcard::from_bytes(&open.output).unwrap();
         assert!(seen.is_empty());
+    }
+
+    /// Card T15 (checkin-20): the guarded effect is bound to the change. A row that makes a guarded
+    /// act looser than it stood reaches "a security control switched off"; the same row moved back
+    /// towards asking, and a clear, reach nothing; the verb declares the guard for no call.
+    #[test]
+    fn a_mode_row_reaches_the_guard_only_when_it_is_looser_than_it_stood() {
+        let mut bed = Bed::with_owner("ann");
+        assert!(!verb("checkin.write_mode_row").decl.effects.contains(&guarded::SECURITY_CONTROL_OFF));
+        let cx = bed.cx(person("ann"), "row");
+        let reaches = |bed: &Bed, change: &ModeChange| crate::core_body::reaches(&WRITE_MODE_ROW, &cx, &bed.store.snapshot(), &frame(change), &bed.facts()).unwrap();
+        let mut row = loosening(Reach::At(place()), guarded::ERASE);
+        row.mode = Mode::NeverAsk;
+        let looser = ModeChange::Put(row.clone());
+        assert_eq!(reaches(&bed, &looser).into_iter().collect::<Vec<_>>(), vec![guarded::SECURITY_CONTROL_OFF]);
+        let landed = bed.run(&verb("checkin.write_mode_row"), person("ann"), "row", &looser).expect("the Owner's row lands");
+        bed.apply(landed.batch);
+        row.mode = Mode::AskWhenUnsure;
+        assert!(reaches(&bed, &ModeChange::Put(row.clone())).is_empty(), "back towards asking");
+        assert!(reaches(&bed, &ModeChange::Clear(row.id)).is_empty(), "a clear returns to the floor");
+        assert!(crate::core_body::reaches(&ANSWER, &cx, &bed.store.snapshot(), &[], &bed.facts()).unwrap().is_empty(), "a verb with no such effect");
     }
 }
