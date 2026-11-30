@@ -47,6 +47,7 @@ pub const PURPOSE_HANDOVER_IMAGE: Purpose = Purpose::new("replica.home_handover_
 pub const PURPOSE_WHAT_TRAVELS: Purpose = Purpose::new("replica.what_travels_of_a_row");
 pub const PURPOSE_OFFER_LEFT: Purpose = Purpose::new("replica.home_handover_left");
 pub const PURPOSE_CANCEL_TAKEN: Purpose = Purpose::new("replica.home_handover_cancel_taken");
+pub const PURPOSE_PICKED: Purpose = Purpose::new("replica.home_picked");
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -485,6 +486,7 @@ fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage
         adopted_by_to: None,
         left_by_from: None,
         cancel_taken_by_to: None,
+        picked_by_to: None,
     };
     let draft = handover_draft(&record);
     let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -675,10 +677,15 @@ fn proved_steps(machines: &MachinePart, r: &HandOverRecord) -> Result<Vec<(HomeS
         return unproved("its id is not the one its two machines and its moment give");
     }
     // A pick while the old home was away: Machine's signed act of the pick is folded into Machine's
-    // part, which then names the picked machine as the home.
+    // part, which then names the picked machine as the home; and the picked machine's signed word
+    // binds the pick's two machines, its moment and the compare it stands on.
     if r.state == HomeState::HomeIsBAndAByItsOwnCopy {
-        if machines.home() != Some(r.to) || r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() {
+        let others = r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() || r.left_by_from.is_some() || r.cancel_taken_by_to.is_some();
+        if machines.home() != Some(r.to) || others {
             return unproved("a pick that Machine's part does not name as the home");
+        }
+        if !r.picked_by_to.as_ref().is_some_and(|s| signed_by(machines, r.to, PURPOSE_PICKED, &pick_statement(r.id, r.compare), s)) {
+            return unproved("a pick without the picked machine's signed word on its machines, its moment and its compare");
         }
         return Ok(vec![(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)]);
     }
@@ -776,7 +783,21 @@ pub(crate) fn handover_that_stands(key: &RowKey, held: &Row, arriving: &Row) -> 
 /// picked copy keeps: an older record, though signed, is refused. What the old home wrote after that stays on it and joins when the two meet
 /// (RP-14). Until they meet, both act as home (step 3, choice 16); the pick itself is Machine's
 /// signed act.
-pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
+/// What the picked machine signs of a pick: its id (the two machines and the moment) and the compare.
+fn pick_statement(id: Id, compare: Id) -> Vec<u8> {
+    [id.to_stored(), compare.to_stored()].concat()
+}
+
+/// The picked machine signs the pick with `key`, its own: the record is taken by another copy only
+/// with that word ([`proved_steps`]).
+pub fn pick_another(
+    view: &dyn WholeView,
+    facts: &HandOverOnCompare<'_>,
+    unreachable: MachineId,
+    now: Moment,
+    keystore: &Keystore,
+    key: &KeyHandle,
+) -> Result<(HandOverRecord, Batch), Refusal> {
     if facts.machines.home() != Some(unreachable) {
         return Err(refuse(words::NOT_THE_HOME, "the machine that cannot be reached is not the home machine"));
     }
@@ -798,7 +819,13 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreach
         adopted_by_to: None,
         left_by_from: None,
         cancel_taken_by_to: None,
+        picked_by_to: None,
     };
+    let picked = keystore
+        .sign(key, PURPOSE_PICKED, &pick_statement(record.id, record.compare))
+        .filter(|s| signed_by(facts.machines, facts.to, PURPOSE_PICKED, &pick_statement(record.id, record.compare), s))
+        .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the picked machine's key is not here"))?;
+    let record = HandOverRecord { picked_by_to: Some(picked), ..record };
     let draft = handover_draft(&record);
     Ok((record.clone(), Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft)))
 }

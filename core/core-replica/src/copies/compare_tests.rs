@@ -204,7 +204,7 @@ fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare(
     }
     let pick = |r: &CompareRecord| {
         let facts = HandOverOnCompare { kinds: &k, local: &[], machines: &machines, me: b.machine, to: b.machine, compare: r };
-        pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30)).map(|(record, _)| record)
+        pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30), &ks, &b.key).map(|(record, _)| record)
     };
     assert_eq!(pick(&older).unwrap_err().word, words::COMPARE_NOT_SIGNED, "an older record, though both signed it");
     assert_eq!(pick(&last).expect("the last compare").compare, last.id());
