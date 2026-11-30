@@ -1068,6 +1068,26 @@ fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
     assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
     assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
     assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
+    // A chain: A <= B <= C with 8, 10, 5. B reads 5 by the second rule, and the first is judged again against it.
+    let (a, b, c) = (Name::new("test.chain.a"), Name::new("test.chain.b"), Name::new("test.chain.c"));
+    let mut all = decls();
+    for k in [&a, &b, &c] {
+        all.push((CORE, KeyDecl::new(k.clone(), Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
+    }
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    for (k, v) in [(&a, 8), (&b, 10), (&c, 5)] {
+        set_now(&store, &mut w, &keys, k, SettingPlace::Vault, Value::Int(v));
+    }
+    let chain = [
+        RuleAcrossKeys { name: Name::new("test.a_within_b"), rule: AcrossKeys::NoWiderThan { key: a.clone(), than: b.clone() } },
+        RuleAcrossKeys { name: Name::new("test.b_within_c"), rule: AcrossKeys::NoWiderThan { key: b.clone(), than: c.clone() } },
+    ];
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &chain).unwrap();
+    let read: Vec<Value> = [&a, &b, &c].iter().map(|k| values[*k].value.clone()).collect();
+    assert_eq!(read, vec![Value::Int(5), Value::Int(5), Value::Int(5)], "every rule holds on the values read");
+    assert_eq!(broken.len(), 2);
 }
 
 /// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
