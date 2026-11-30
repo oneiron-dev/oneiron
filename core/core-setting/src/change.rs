@@ -185,7 +185,7 @@ pub struct ChangeRow {
     pub under: Option<Id>,
 }
 
-const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
+pub(crate) const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
 
 /// The entry of the list of changes for a change judged on this view, added to the change's own batch so that both
 /// land in one commit (SG8). Its key is named by what it changes, from which row and to what, so the same change made

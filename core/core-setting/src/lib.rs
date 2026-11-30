@@ -228,5 +228,10 @@ pub fn words() -> Vec<Name> {
     ]
 }
 
+/// Every purpose of an id Setting fingerprints, for the Gate's list of purposes.
+pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
+    vec![change::PURPOSE_CHANGE, row::PURPOSE_VAULT_PLACE]
+}
+
 #[cfg(test)]
 mod tests;
