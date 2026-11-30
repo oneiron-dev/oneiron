@@ -1,5 +1,6 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+Three numbers now (second run of the joins with Setting and Scope, `tools/crate_seconds.sh core-gate-read`, 4 jobs, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.34 s** | `cargo test -p core-gate-read` **1.95 s** | **4,314** lines of Rust. The line below is the cut's own measurement.
 Three numbers: `cargo check -p core-gate-read` after a warm one-line edit **0.24 s** | `cargo test -p core-gate-read` **2.02 s** after an edit (1.56 s with nothing to build) | **4,141** lines of Rust (2,846 without tests).
 Measured by hand (`tools/crate_seconds.sh` is not there yet): nelly, 8 jobs, load 12 to 22 from other builders, median of 3, a private const appended to `src/judge.rs` before each run (the edit `price_cut.py` makes). `cargo check --workspace` after the same edit: 1.05 s (this crate, then `core-gate-bodies` and `core-gate`). The uncut Gate, same machine, same way, same hour: check 0.99 to 1.04 s, `cargo check --workspace` 0.96 s, `cargo test -p core-gate` 8.84 to 10.22 s (6.5 s with nothing to build).
 
