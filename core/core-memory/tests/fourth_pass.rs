@@ -457,11 +457,14 @@ fn memory_25_the_cost_per_search_of_summing_the_counts_over_10000_rows() {
 fn in_project(from: Option<u64>, floor: u8) -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: project("p"), window: Window { from: from.map(Moment), until: None }, floor }] }
 }
-/// What one body gets of Memory with the sealed scope it was handed: the hits of a search with
-/// their scores, and a count. The body is the same code for every reader.
-fn one_body(view: &dyn View, reader: &ReaderScope) -> (Vec<(RowKey, u32)>, usize) {
-    let hits = narrowed::scoped::plain_search(view, reader, &words_query("river"));
-    (hits.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect(), narrowed::scoped::count_rows(view, reader, &TABLE_RECORD, &Filter::default()))
+/// One body: it is handed Memory's calls and a view, and holds no scope. What it gets: the hits
+/// of a search with their scores, and how many records it can list.
+fn one_body(view: &dyn View, memory: &dyn core_rows::memory::MemoryCalls) -> (Vec<(RowKey, u32)>, usize) {
+    let hits = memory.plain_search(view, &words_query("river"));
+    (hits.into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect(), memory.read_rows(view, &TABLE_RECORD, &Filter::default(), 0).len())
+}
+fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory {
+    narrowed::ScopedMemory::for_reader(reader.clone())
 }
 
 /// Card T13's test on Memory's side: the promise that a body's search finds and counts only what
@@ -476,15 +479,19 @@ fn t13_two_readers_at_one_place_with_different_sight_get_different_hits_and_coun
     let view = v.view();
     let whole_history = ReaderScope::sealed(in_project(None, 9));
     let since_joining = ReaderScope::sealed(in_project(Some(50), 9));
-    let (early, late) = (one_body(&view, &whole_history), one_body(&view, &since_joining));
+    let (early, late) = (one_body(&view, &for_reader(&whole_history)), one_body(&view, &for_reader(&since_joining)));
+    assert_eq!(late.1, narrowed::scoped::count_rows(&view, &since_joining, &TABLE_RECORD, &Filter::default()), "the count is the list's length");
     assert_eq!((early.0.len(), early.1), (2, 2), "the reader of the whole history finds and counts both");
     assert_eq!((late.0.len(), late.1), (1, 1), "the reader who joined later finds and counts one");
-    assert_eq!(late, one_body(&twin.view(), &since_joining), "narrow before any count: as in a vault that never held the old letter");
+    assert_eq!(late, one_body(&twin.view(), &for_reader(&since_joining)), "narrow before any count: as in a vault that never held the old letter");
     assert_ne!(early.0.iter().find(|h| h.0 == late.0[0].0).map(|h| h.1), Some(late.0[0].1), "and the row both find is scored over two corpora");
     // A body can ask for less of its scope; asking for more changes nothing.
-    assert_eq!(one_body(&view, &whole_history.less(project("p"), Some(Moment(50)))), late);
-    assert_eq!(one_body(&view, &since_joining.less(whole(), None)), late);
-    assert_eq!(one_body(&view, &whole_history.less(project("another"), None)), (vec![], 0));
+    assert_eq!(one_body(&view, &for_reader(&whole_history.less(project("p"), Some(Moment(50))))), late);
+    assert_eq!(one_body(&view, &for_reader(&since_joining.less(whole(), None))), late);
+    assert_eq!(one_body(&view, &for_reader(&whole_history.less(project("another"), None))), (vec![], 0));
+    assert_eq!(format!("{since_joining:?}"), "ReaderScope(sealed)", "a body cannot read the scope it holds");
+    // The door that trusts the view gives the same body every row of the whole view: why it goes.
+    assert_eq!(one_body(&view, &narrowed::NarrowedMemory).1, 2);
 }
 
 /// The Owner's ruling and SC26, at Memory's read and in its index: a sealed row goes to the reader

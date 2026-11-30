@@ -44,8 +44,15 @@ use core_rows::store::{KindDecl, Row, RowKey, View};
 /// for less of it; it cannot make one, read one or widen one: the value has no public field and
 /// gives no sight out.
 // TRIAL[seam-1]: stands in for the sealed scope value that `ActContext` and `MemoryCalls` must carry (a seam of `core-rows`); a pack cannot name this crate, so the type moves there unchanged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ReaderScope(ScopeValue);
+
+/// A sealed scope prints as nothing: a body that formats it learns no sight of its reader.
+impl std::fmt::Debug for ReaderScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReaderScope(sealed)")
+    }
+}
 
 impl ReaderScope {
     /// Seals the value the Gate made (`core_scope::reader::reader_scope`, met with everyone the
@@ -192,6 +199,37 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 /// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`).
 pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
     index::graph_walk_narrowed(view, seeds, steps)
+}
+
+/// What a pack's body may ask of Memory for ONE call, by the reader's sealed scope: the Gate makes
+/// one per call (`ScopedMemory::for_reader`) and hands it to the body as `&dyn MemoryCalls`. The
+/// body holds no scope at all: every read and the search go through [`scoped`] with the value
+/// sealed in here, and the two record moves are Memory's own, as in [`NarrowedMemory`].
+// CHOICE[T13]: until `ActContext` carries the sealed value (seam-1), it travels inside the `MemoryCalls` the Gate hands over; the contract's signatures stay as they are.
+pub struct ScopedMemory(ReaderScope);
+
+impl ScopedMemory {
+    pub fn for_reader(reader: ReaderScope) -> ScopedMemory {
+        ScopedMemory(reader)
+    }
+}
+
+impl core_rows::memory::MemoryCalls for ScopedMemory {
+    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewRecord) -> Result<(RecordId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::moves::put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::moves::archive(view, cx, key)
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+        scoped::read_row(view, &self.0, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+        scoped::read_rows(view, &self.0, table, filter, limit)
+    }
+    fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
+        scoped::plain_search(view, &self.0, query)
+    }
 }
 
 /// What a pack's body may ask of Memory, as the pack contract hands it over (`core_rows::memory::MemoryCalls`):
