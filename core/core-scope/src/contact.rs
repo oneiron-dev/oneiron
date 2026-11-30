@@ -7,6 +7,7 @@
 // CHOICE[C9]: outside readers are contacts; Memory keeps them, Scope keeps the scope the owner gave them, unknown contacts see only what is public.
 // CHOICE[C26]: an outsider's link stays a pack's token, so nothing here: its holder has no Grant and is read as an unknown contact.
 
+use crate::stricter::SightRules;
 use crate::{Moment, Place, ScopeValue, Sight, Window, decode, encode, level, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -89,7 +90,7 @@ pub fn contact_scope_value(contact: Id, given: Option<&ContactScope>, at: Moment
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Axis;
+    use crate::{Axis, ScopeValueRules};
     use core_base::fingerprint::Purpose;
 
     const P: Purpose = Purpose::new("test.scope.contact");

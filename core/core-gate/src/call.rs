@@ -530,6 +530,10 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let outside = calls.finish();
             let answer = answer?;
+            // TRIAL[seam-inner-call]: brief 22 keeps the outer act waiting on the held inner act and runs the body again when it is decided; until then a body that waits ends as in the trial, refused with this word.
+            if let Some(held) = answer.waits_on {
+                return Err(Refusal::new(words::NESTED_ACT_HELD, format!("an inner act of {verb} waits for an ask (held act {}); its answer comes later", held.0)));
+            }
             Ok(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, shown: view.shown(), after: hands::After::Nothing })
         }
     }

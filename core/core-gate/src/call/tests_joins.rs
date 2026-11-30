@@ -135,7 +135,7 @@ impl CompiledBody for MailBody {
         let text: String = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("mail.bad_input"), "no text"))?;
         let request = RequestFrame { destination: "smtp.example".into(), method: "POST".into(), path: "/send".into(), secret: None, payload: text.into_bytes() };
         core.call_port(&SMTP, &request.encode())?;
-        Ok(Answer { output: b"queued".to_vec(), batch: Batch::new() })
+        Ok(Answer { output: b"queued".to_vec(), batch: Batch::new(), waits_on: None })
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())

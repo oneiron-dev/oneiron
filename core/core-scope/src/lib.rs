@@ -35,40 +35,18 @@ pub mod thread;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use serde::{Deserialize, Serialize};
-pub use core_rows::scope::{Axis, Moment, Place, Relation, Window, level};
+pub use core_rows::scope::{Axis, Moment, Place, Relation, ScopeValue, Sight, Window, level};
 
-/// One thing a reader may see: a place, for rows written inside a time window, up to a floor.
-///
-/// `floor` is the highest sensitivity level of a row that is shown through this sight (0 shows
-/// only what anyone there may see). A row's own level is kept by the notion that owns the row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sight {
-    pub place: Place,
-    pub window: Window,
-    pub floor: u8,
-}
-
-/// "A scope value" (step 2, 4.1): what one reader may see at one moment. The Gate makes it from
-/// the reader's Grants, the windows of rooms and private threads, a project's roster, and for a
-/// contact the scope the owner gave it. Memory's read and Scope's audience rule are handed it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeValue {
-    /// The person, machine, pack or contact that reads.
-    pub reader: Id,
-    /// The moment the value was made.
-    pub at: Moment,
-    pub sights: Vec<Sight>,
-}
-
-impl ScopeValue {
-    /// A reader that may see nothing.
-    pub fn nothing(reader: Id, at: Moment) -> ScopeValue {
-        ScopeValue { reader, at, sights: Vec::new() }
-    }
-
+/// The judgement over a scope value. The value itself is `core_rows::scope::ScopeValue`: data that a pack's body
+/// is handed too. What it admits is decided here, by Scope.
+pub trait ScopeValueRules {
     /// True when a row at `place`, written at `written`, of sensitivity `level`, may be shown to
     /// this reader: some sight holds the place, the moment and the level.
-    pub fn admits(&self, place: &Place, written: Moment, level: u8) -> bool {
+    fn admits(&self, place: &Place, written: Moment, level: u8) -> bool;
+}
+
+impl ScopeValueRules for ScopeValue {
+    fn admits(&self, place: &Place, written: Moment, level: u8) -> bool {
         self.sights
             .iter()
             .any(|s| place.is_inside(&s.place) && s.window.contains(written) && level <= s.floor)

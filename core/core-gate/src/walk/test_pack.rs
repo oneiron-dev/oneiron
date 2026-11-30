@@ -48,11 +48,11 @@ impl CompiledBody for Body {
                 let text = text_of(input)?;
                 let key = note_key(&text);
                 let batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, NOTE, cx.place, &text));
-                Ok(Answer { output: b"written".to_vec(), batch })
+                Ok(Answer { output: b"written".to_vec(), batch, waits_on: None })
             }
             "walknote.count" => {
                 let n = view.scan(&NOTE, b"").len() as u32;
-                Ok(Answer { output: postcard::to_allocvec(&n).expect("a count encodes"), batch: Batch::new() })
+                Ok(Answer { output: postcard::to_allocvec(&n).expect("a count encodes"), batch: Batch::new(), waits_on: None })
             }
             _ => Err(Refusal::new(Name::new("walknote.no_such_verb"), "not a verb of walknote")),
         }
@@ -100,7 +100,7 @@ impl CompiledBody for PaidBody {
         }
         let what = text_of(input)?;
         let key = RowKey::new(ORDER, what.as_bytes().to_vec());
-        Ok(Answer { output: b"ordered".to_vec(), batch: Batch::new().put(Draft::of(key, ORDER, cx.place, &what)) })
+        Ok(Answer { output: b"ordered".to_vec(), batch: Batch::new().put(Draft::of(key, ORDER, cx.place, &what)), waits_on: None })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
@@ -139,7 +139,7 @@ impl CompiledBody for SendBody {
         }
         let text = text_of(input)?;
         core.call_port(&WIRE, text.as_bytes())?;
-        Ok(Answer { output: Vec::new(), batch: Batch::new() })
+        Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())

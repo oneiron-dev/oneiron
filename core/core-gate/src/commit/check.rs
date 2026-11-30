@@ -191,10 +191,14 @@ const CONTENT_TABLES: [Name; 4] = [TABLE_RECORD, TABLE_CLAIM, TABLE_ENTITY, TABL
 ///   kind in the batch, or a row already there in a table of the pack's kinds (gate-j7c-2).
 pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables) -> Result<(), Refusal> {
     if !verb.is_write() {
-        if !batch.wants.is_empty() || !batch.expects.is_empty() {
+        if !batch.wants.is_empty() || !batch.expects.is_empty() || !batch.uses.is_empty() {
             return refuse(READ_WROTE, format!("the read {} answered with rows to change", verb.name));
         }
         return Ok(());
+    }
+    // TRIAL[seam-large-bytes]: brief 22 checks that each use names bytes this very act staged and a row its body may write; until then no body binds large bytes, as in the trial.
+    if !batch.uses.is_empty() {
+        return refuse(crate::words::NOT_AVAILABLE_HERE, format!("{} binds large bytes to a row, which no body can do on this build", verb.name));
     }
     let core = owner == &CORE;
     let side = MemorySide::of(owner, batch, tables);

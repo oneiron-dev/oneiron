@@ -19,6 +19,7 @@ pub enum HolderKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Holder {
     pub kind: HolderKind,
+    #[serde(with = "core_rows::form::id33")]
     pub id: Id,
 }
 

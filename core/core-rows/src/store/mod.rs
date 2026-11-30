@@ -3,7 +3,7 @@
 //! Owner: Store (`core-store`). Here are the values a notion, the Gate and a pack's body are built against: the key
 //! of a row, its stamp, a draft, what a body wants and expects ([`Batch`]), one moment of the vault for reading
 //! ([`View`]), a marker of work owed, the steps of a judged change ([`Op`], [`Change`]), a feed entry, the words a
-//! refusal of the Store ends in, and the declaration of a kind of row ([`kinds`]). The engines, the one write handle,
+//! refusal of the Store ends in, and the declaration of a kind of row ([`mod@kinds`]). The engines, the one write handle,
 //! snapshots, the feed's state and the life tables stay in `core-store`. A value here is not proof of standing and
 //! not a way to commit.
 
@@ -55,7 +55,7 @@ pub mod words {
     pub const RAW_VIEW_ONLY: Name = Name::new("store.raw_view_only");
 }
 
-/// Every word of [`words`], for the build's check that no word is declared twice.
+/// Every word of [`mod@words`], for the build's check that no word is declared twice.
 pub fn words() -> Vec<Name> {
     use words::*;
     vec![
@@ -87,6 +87,7 @@ pub const PURPOSE_MARKER: Purpose = Purpose::new("store.marker");
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RowKey {
     pub table: Name,
+    #[serde(with = "crate::form::bytes")]
     pub key: Vec<u8>,
 }
 
@@ -105,12 +106,15 @@ impl RowKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     /// The proved person, machine or pack that acted.
+    #[serde(with = "crate::form::id33")]
     pub who: Id,
     /// The recording clock, read inside the write.
     pub when: Moment,
     /// The act this row was written by (the id of its receipt).
+    #[serde(with = "crate::form::id33")]
     pub basis: Id,
     /// The machine the act was applied on.
+    #[serde(with = "crate::form::id33")]
     pub machine: Id,
 }
 
@@ -122,19 +126,40 @@ pub struct Row {
     /// Where the row sits. Every row carries its place.
     pub place: Place,
     pub stamp: Stamp,
+    #[serde(with = "crate::form::bytes")]
     pub body: Vec<u8>,
 }
 
 impl Row {
     /// The version of this row: an id of all its bytes. Used in an [`Expectation`].
+    // TRIAL[seam-T16]: an id of positional bytes made for the purpose; brief 06 keeps a row as `to_stored` and its version is then `version_of_stored`.
     pub fn version(&self) -> Id {
         let place = postcard::to_allocvec(&self.place).expect("a place encodes");
         let stamp = postcard::to_allocvec(&self.stamp).expect("a stamp encodes");
         Id::of(PURPOSE_ROW_VERSION, &[self.kind.as_str().as_bytes(), &place, &stamp, &self.body])
     }
     /// Reads the body as a value.
+    // TRIAL[seam-T16]: positional, and an unreadable body reads as an absent one; briefs 06 and 20 move the notions' bodies to `read_in_form`.
     pub fn read<T: for<'a> Deserialize<'a>>(&self) -> Option<T> {
         postcard::from_bytes(&self.body).ok()
+    }
+
+    // CHOICE[T16]: a row's stored bytes are the stored form, version 1, of the whole row; its version is the pin of those bytes.
+    /// The stored bytes of this row ([`crate::form`], version 1): kind, place, stamp and body, each by name.
+    pub fn to_stored(&self) -> Vec<u8> {
+        crate::form::encode(self).expect("a row is plain data: a name, ids, numbers and bytes")
+    }
+    /// Reads a row back from its stored bytes.
+    pub fn from_stored(stored: &[u8]) -> Result<Row, crate::form::FormError> {
+        crate::form::decode(stored)
+    }
+    /// The version of a row from its stored bytes: the pin of exactly those bytes.
+    pub fn version_of_stored(stored: &[u8]) -> Id {
+        crate::form::pin_of_stored(PURPOSE_ROW_VERSION, stored)
+    }
+    /// Reads a body written with [`Draft::in_form`]. A body that does not read is an error, not an absent row.
+    pub fn read_in_form<T: Serialize + serde::de::DeserializeOwned>(&self) -> Result<T, crate::form::FormError> {
+        crate::form::decode(&self.body)
     }
 }
 
@@ -144,13 +169,19 @@ pub struct Draft {
     pub key: RowKey,
     pub kind: Name,
     pub place: Place,
+    #[serde(with = "crate::form::bytes")]
     pub body: Vec<u8>,
 }
 
 impl Draft {
     /// A draft whose body is the encoding of `value`.
+    // TRIAL[seam-T16]: a positional body, which a new field of the body's type breaks; each notion's brief moves its rows to `in_form`.
     pub fn of<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
         Draft { key, kind, place, body: postcard::to_allocvec(value).expect("a row body encodes") }
+    }
+    /// A draft whose body is the stored form, version 1, of `value` ([`crate::form`]): read with [`Row::read_in_form`].
+    pub fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, crate::form::FormError> {
+        Ok(Draft { key, kind, place, body: crate::form::encode(value)? })
     }
 }
 
@@ -170,7 +201,7 @@ pub enum Expected {
     Absent,
     Present,
     /// The row is there with exactly this [`Row::version`].
-    Version(Id),
+    Version(#[serde(with = "crate::form::id33")] Id),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +216,26 @@ pub struct Expectation {
 pub struct Batch {
     pub expects: Vec<Expectation>,
     pub wants: Vec<Want>,
+    /// The rows that use large bytes the body staged ([`BlobUse`]).
+    #[serde(default)]
+    pub uses: Vec<BlobUse>,
+}
+
+// CHOICE[large-bytes]: a body binds staged bytes to one row of its batch; the hash alone opens nothing, and a read goes through a view that shows that row.
+/// A proposal that the row at `key` uses the large bytes with this hash. The bytes were staged through the
+/// pack contract, and the row is one this batch puts or one the view shows. The Gate judges it with the batch,
+/// and the Store pins the bytes for that row in the commit and drops the pin when the row goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobUse {
+    pub key: RowKey,
+    pub hash: BlobHash,
+}
+
+/// A stretch of large bytes to read: `len` bytes from `from`, or fewer at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByteRange {
+    pub from: u64,
+    pub len: u64,
 }
 
 impl Batch {
@@ -207,14 +258,20 @@ impl Batch {
         self.wants.push(Want::Owe { work, key: key.into() });
         self
     }
+    /// The row at `key` uses the staged large bytes with this hash.
+    pub fn use_blob(mut self, key: RowKey, hash: BlobHash) -> Batch {
+        self.uses.push(BlobUse { key, hash });
+        self
+    }
     /// Joins another batch onto this one (the Gate joins the body's batch with its own rows).
     pub fn and(mut self, mut other: Batch) -> Batch {
         self.expects.append(&mut other.expects);
         self.wants.append(&mut other.wants);
+        self.uses.append(&mut other.uses);
         self
     }
     pub fn is_empty(&self) -> bool {
-        self.wants.is_empty()
+        self.wants.is_empty() && self.uses.is_empty()
     }
 }
 
@@ -234,7 +291,7 @@ pub trait View {
     ///
     /// The body given here reads [`View::scan`] over the longest prefix the two ends share and
     /// cuts in memory, so every view has it; a view over a real range read replaces it
-    /// ([`Snapshot`] does).
+    /// (`core_store::Snapshot` does).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
         // Every key k with from <= k < to begins with the prefix that `from` and `to` share.
         let shared = match to {
@@ -270,13 +327,14 @@ pub trait WholeView: View {
 pub struct Marker {
     pub work: Name,
     pub key: Vec<u8>,
+    #[serde(with = "crate::form::id33")]
     pub token: Id,
 }
 
 /// The key of large bytes kept beside the rows: the plain BLAKE3 hash of the bytes
 /// (`core_base::fingerprint::file_hash`), so that two rows with the same bytes share one copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct BlobHash(pub [u8; 32]);
+pub struct BlobHash(#[serde(with = "crate::form::bytes32")] pub [u8; 32]);
 
 impl BlobHash {
     pub fn of(bytes: &[u8]) -> BlobHash {
@@ -309,8 +367,8 @@ pub enum Op {
     /// snapshot's [`View::seq`]): for a reader told [`words::FEED_GAP`], or a new reader (ST-8).
     Resync { reader: Vec<u8>, through: u64, at: Moment },
     /// One more row uses the blob with this hash; it must have been staged
-    /// ([`WriteHandle::stage_blob`]).
-    // TRIAL[store-10]: a body's Batch cannot say that a row uses large bytes (Want is fixed), so the Gate adds UseBlob and DropBlob.
+    /// (`core_store::WriteHandle::stage_blob`).
+    // TRIAL[store-10]: a use that names no row; a body's batch now names the row (`Batch::uses`) and brief 22 retires this step for a pack's bytes.
     UseBlob { hash: BlobHash },
     /// One row fewer uses it. When no row uses it, its file goes after the commit. It takes
     /// away only a use written without a row's key.
@@ -334,21 +392,19 @@ pub struct Change {
 }
 
 impl Change {
-    /// Stamps a body's batch. Called by the Gate; the stamp is the Gate's.
+    /// Stamps a body's batch. Called by the Gate; the stamp is the Gate's. The uses of large bytes come after
+    /// the rows, so that a row the batch puts stands when its use is written.
     pub fn from_batch(batch: Batch, stamp: &Stamp) -> Change {
-        let ops = batch
-            .wants
-            .into_iter()
-            .map(|w| match w {
-                Want::Put(d) => Op::Put {
-                    key: d.key,
-                    row: Row { kind: d.kind, place: d.place, stamp: *stamp, body: d.body },
-                },
-                Want::Delete(key) => Op::Delete { key },
-                Want::Owe { work, key } => Op::Owe { work, key },
-            })
-            .collect();
-        Change { expects: batch.expects, ops }
+        let rows = batch.wants.into_iter().map(|w| match w {
+            Want::Put(d) => Op::Put {
+                key: d.key,
+                row: Row { kind: d.kind, place: d.place, stamp: *stamp, body: d.body },
+            },
+            Want::Delete(key) => Op::Delete { key },
+            Want::Owe { work, key } => Op::Owe { work, key },
+        });
+        let uses = batch.uses.into_iter().map(|u| Op::UseBlobFor { key: u.key, hash: u.hash });
+        Change { expects: batch.expects, ops: rows.chain(uses).collect() }
     }
 }
 
@@ -380,7 +436,7 @@ pub const TABLE_COPY: Name = Name::new("store.copy");
 /// The storage id of this copy, written in the first commit (step 2, 4.5). It is not the vault's id.
 pub const KIND_STORAGE_ID: Name = Name::new("store.storage_id");
 /// The table of the readers' cursors (ST-8). Its rows stay on this machine and are kept beside
-/// the vault's rows, never in a [`View`] (see [`Cursor`]).
+/// the vault's rows, never in a [`View`] (see `core_store::Cursor`).
 pub const TABLE_FEED_CURSOR: Name = Name::new("store.feed_cursor");
 
 const STORAGE_ID_KEY: &[u8] = b"storage_id";
@@ -402,4 +458,86 @@ pub fn storage_id_draft(storage_id: Id, place: Place) -> Draft {
 /// The storage id of this copy, once the first commit is in.
 pub fn read_storage_id(view: &dyn View) -> Option<Id> {
     view.get(&RowKey::new(TABLE_COPY, STORAGE_ID_KEY))?.read()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::Axis;
+    use core_base::hex;
+
+    const P: Purpose = Purpose::new("test.rows.store");
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    /// The body of the golden row: a pack's own type, as a pack would declare it.
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct NoteBody {
+        title: String,
+        words: u32,
+    }
+
+    fn golden_row() -> Row {
+        let place = Place { project: Axis::One(id("project")), ..Place::whole_world(id("world")) };
+        let stamp = Stamp { who: id("ann"), when: Moment(1_764_547_200_000), basis: id("act"), machine: id("machine") };
+        let draft = Draft::in_form(RowKey::by_id(Name::new("notes.note"), id("note")), Name::new("notes.note"), place, &NoteBody { title: "tea".into(), words: 3 }).unwrap();
+        Row { kind: draft.kind, place: draft.place, stamp, body: draft.body }
+    }
+
+    /// The stored bytes of [`golden_row`], frozen on 1 Dec 2026: the stored form, version 1.
+    const GOLDEN_ROW_V1: &str = "0184a4626f6479c4130182a57469746c65a3746561a5776f72647303a46b696e64aa6e6f7465732e6e6f7465a5706c61636584a56661636574a557686f6c65a5776f726c64c42101d0778e103ec7e3fe9229ad54a3a1626a05e1ac70af308b40cb28ec5fd7b5365fa770726f6a65637481a34f6e65c42101d9658b211d596c85d55b1cead3bc2c5ea75f842b330882231150fe177e368417ac72656c6174696f6e73686970a557686f6c65a57374616d7084a377686fc42101ef56d386ccd91e3cb265363bc61034db05a93adc1a4e73979f3c64d30a11307ea47768656ecf0000019ad7358400a56261736973c42101c44f134556f92c83007fa0a6d8bf207794e3099962144b929be81d4fb37924a4a76d616368696e65c42101e4568bf82ed31ea4aa4e646619fddbd5e43df0651c5e6f9931f837d26af2b0f6";
+    /// The version of the golden row: the pin of exactly those bytes.
+    const GOLDEN_ROW_VERSION: &str = "01b9104404a8f0ab27cc5502d06da8312f645906c7a32d1797b34243ec003be23d";
+
+    #[test]
+    fn t16_the_golden_row_of_version_1_keeps_its_bytes_and_its_version() {
+        let row = golden_row();
+        let stored = row.to_stored();
+        assert_eq!(hex::encode(&stored), GOLDEN_ROW_V1, "the stored form of a row changed: that is a new version, beside this one");
+        let frozen = hex::decode_vec(GOLDEN_ROW_V1).unwrap();
+        assert_eq!(Row::from_stored(&frozen), Ok(row.clone()));
+        assert_eq!(Row::version_of_stored(&frozen).to_hex(), GOLDEN_ROW_VERSION);
+        assert_eq!(row.read_in_form::<NoteBody>(), Ok(NoteBody { title: "tea".into(), words: 3 }));
+        // A changed value is another version.
+        let mut later = row.clone();
+        later.stamp.when = Moment(1_764_547_200_001);
+        assert_ne!(Row::version_of_stored(&later.to_stored()), Row::version_of_stored(&frozen));
+    }
+
+    #[test]
+    fn t16_a_body_that_gains_a_defaulted_field_still_reads_the_golden_row() {
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        struct NoteBodyLater {
+            title: String,
+            words: u32,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            language: Option<String>,
+        }
+        let frozen = hex::decode_vec(GOLDEN_ROW_V1).unwrap();
+        let row = Row::from_stored(&frozen).unwrap();
+        let body: NoteBodyLater = row.read_in_form().expect("the later type reads the old body");
+        assert_eq!(body, NoteBodyLater { title: "tea".into(), words: 3, language: None });
+        let again = Row { body: crate::form::encode(&body).unwrap(), ..row };
+        assert_eq!(again.to_stored(), frozen, "written again by the later type, the row keeps its bytes and so its version");
+        // A body that does not read is told apart from an absent one.
+        let broken = Row { body: vec![crate::form::FORM_V1, 0x01], ..again };
+        assert!(matches!(broken.read_in_form::<NoteBodyLater>(), Err(crate::form::FormError::Unreadable(_))));
+    }
+
+    #[test]
+    fn large_bytes_are_bound_to_a_row_by_the_batch_and_the_use_follows_the_row() {
+        let key = RowKey::by_id(Name::new("mail.attachment"), id("attachment"));
+        let hash = BlobHash::of(b"a scanned page");
+        let place = Place::whole_world(id("world"));
+        let batch = Batch::new().put(Draft::of(key.clone(), Name::new("mail.attachment"), place, &"page.pdf".to_string())).use_blob(key.clone(), hash);
+        assert!(!Batch::new().use_blob(key.clone(), hash).is_empty(), "a use alone is a change");
+        let joined = Batch::new().and(batch.clone());
+        assert_eq!(joined.uses, vec![BlobUse { key: key.clone(), hash }]);
+        let stamp = Stamp { who: id("ann"), when: Moment(1), basis: id("act"), machine: id("machine") };
+        let change = Change::from_batch(batch, &stamp);
+        assert!(matches!(&change.ops[0], Op::Put { key: k, .. } if *k == key));
+        assert_eq!(change.ops[1], Op::UseBlobFor { key, hash }, "the row stands before its use is written, and the use names the row");
+        assert_eq!(ByteRange { from: 0, len: 4096 }, ByteRange { from: 0, len: 4096 });
+    }
 }

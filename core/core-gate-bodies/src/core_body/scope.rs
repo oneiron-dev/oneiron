@@ -359,7 +359,7 @@ mod tests {
     use super::*;
     use core_people::PersonKind;
     use core_rows::scope::{Axis, Place, Window};
-    use core_scope::Roster;
+    use core_scope::{Roster, ScopeValueRules};
 
     fn room_place() -> Place {
         Place { relationship: Axis::One(id("kitchen talk")), ..world() }

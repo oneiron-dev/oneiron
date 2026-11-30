@@ -70,6 +70,7 @@ impl ValueType {
 /// The places a value of a key may sit (DESIGN.md 3.8: "the vault, a project, a person, a machine").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PlaceKind {
+    /// The level of the whole vault: `core_rows::scope::Location::Vault`, the one vault-level place.
     Vault,
     Project,
     Person,

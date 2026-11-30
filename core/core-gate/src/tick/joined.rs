@@ -144,13 +144,13 @@ impl CompiledBody for TrialBody {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if *name == TRIAL_SEND {
             _core.call_port(&TRIAL_OUT, b"hello")?;
-            return Ok(Answer { output: Vec::new(), batch: Batch::new() });
+            return Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None });
         }
         if *name != TRIAL_SWEEP {
             return Err(Refusal::new(Name::new("trial.no_such_verb"), "not a verb of the trial pack"));
         }
         let key = RowKey::new(TRIAL_RAN, cx.act.to_stored().to_vec());
-        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)) })
+        Ok(Answer { output: b"swept".to_vec(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, TRIAL_RAN, cx.place, &cx.at.0)), waits_on: None })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())

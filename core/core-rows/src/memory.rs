@@ -99,6 +99,7 @@ pub enum WriterClass {
 // TRIAL[memory-1]: the Stamp holds only an id, so the writer's class and the source label are in the body; the Gate must check `writer.id == stamp.who`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Writer {
+    #[serde(with = "crate::form::id33")]
     pub id: Id,
     pub class: WriterClass,
 }
@@ -156,7 +157,7 @@ pub struct NewRecord {
     pub level: u8,
     /// The rows its words came from; empty for ground truth.
     pub written_from: Vec<RowKey>,
-    /// What makes this record one of its own (see [`record_id`]).
+    /// What makes this record one of its own (see `core_memory::record_id`).
     pub origin: Vec<u8>,
 }
 

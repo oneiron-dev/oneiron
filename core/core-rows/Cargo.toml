@@ -13,3 +13,4 @@ row = 2
 core-base = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+rmp-serde = { workspace = true }

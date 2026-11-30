@@ -90,9 +90,14 @@ impl Meet for Sight {
     }
 }
 
-impl Sight {
+/// The comparison of two sights. `Sight` is a value of `core-rows`; comparing two is Scope's.
+pub trait SightRules {
     /// True when everything this sight shows, `outer` shows too.
-    pub fn is_inside(&self, outer: &Sight) -> bool {
+    fn is_inside(&self, outer: &Sight) -> bool;
+}
+
+impl SightRules for Sight {
+    fn is_inside(&self, outer: &Sight) -> bool {
         self.place.is_inside(&outer.place) && self.window.is_inside(&outer.window) && self.floor <= outer.floor
     }
 }

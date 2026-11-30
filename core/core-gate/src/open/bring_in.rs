@@ -101,7 +101,7 @@ impl Gate {
 /// expectation stays in the batch.
 fn with_first_stamps(brought: &BroughtIn) -> (Batch, Vec<Op>) {
     let all = brought.batch();
-    let mut rest = Batch { expects: all.expects, wants: Vec::new() };
+    let mut rest = Batch { expects: all.expects, wants: Vec::new(), uses: all.uses };
     let mut arrived = Vec::new();
     for want in all.wants {
         match want {

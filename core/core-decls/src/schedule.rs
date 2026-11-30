@@ -81,6 +81,28 @@ impl Backoff {
     pub const DEFAULT: Backoff = Backoff { first_ms: RETRY_FIRST_MS, cap_ms: None };
 }
 
+// CHOICE[T17]: a job says the power its run needs, where it fires and whether a run can cost money; the vault's level is a place and gives the run no wider sight.
+/// Where a job fires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum JobPlace {
+    /// At the level of the whole vault (`core_rows::scope::Location::Vault`): a job about nothing in particular.
+    /// The run reads what the job's own Grant shows and no more.
+    #[default]
+    Vault,
+    /// At the subject each arming names (`Location::At`): a subject's job fires at its subject, under its own Grant.
+    Subject,
+}
+
+impl JobPlace {
+    fn is_vault(&self) -> bool {
+        matches!(self, JobPlace::Vault)
+    }
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// The declaration of one job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobDecl {
@@ -97,6 +119,17 @@ pub struct JobDecl {
     /// runs out and at a take-over; the Schedule only checks it against `runs_on`.
     pub may_be_taken_again: bool,
     pub arm_by: ArmBy,
+    /// The power a run of the job needs, by name: a power of the Grant its pack asks for itself. `None`: a job of
+    /// the core, which runs under no pack's Grant. Grant owns the names; the build resolves this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<Name>,
+    /// Where it fires.
+    #[serde(default, skip_serializing_if = "JobPlace::is_vault")]
+    pub place: JobPlace,
+    /// A run of the job can make money leave: the Gate holds the amount on a Line before the run, as for a verb
+    /// that can make money leave.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paid: bool,
 }
 
 impl JobDecl {
@@ -112,7 +145,25 @@ impl JobDecl {
             runs_on: RunsOn::EveryMachine,
             may_be_taken_again: false,
             arm_by: ArmBy::Core,
+            power: None,
+            place: JobPlace::Vault,
+            paid: false,
         }
+    }
+    /// A run needs this power of the pack's own Grant.
+    pub fn under_power(mut self, power: Name) -> JobDecl {
+        self.power = Some(power);
+        self
+    }
+    /// It fires at the subject each arming names.
+    pub fn at_its_subject(mut self) -> JobDecl {
+        self.place = JobPlace::Subject;
+        self
+    }
+    /// A run of it can make money leave.
+    pub fn paid(mut self) -> JobDecl {
+        self.paid = true;
+        self
     }
     pub fn lapse_after(mut self, after: LapseAfter) -> JobDecl {
         self.late = Late::Lapse(after);
@@ -197,5 +248,39 @@ impl Trigger {
             }
         }
         Value::Map(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::form;
+
+    const DIGEST: Name = Name::new("notes.digest");
+    const POWER: Name = Name::new("notes.digest.run");
+
+    #[test]
+    fn t17_a_job_declares_a_power_a_place_and_that_it_is_paid() {
+        let plain = JobDecl::new(DIGEST, When::Every { period_ms: 60_000 });
+        assert_eq!((plain.power.clone(), plain.place, plain.paid), (None, JobPlace::Vault, false));
+        let declared = plain.clone().under_power(POWER).at_its_subject().paid();
+        assert_eq!((declared.power.clone(), declared.place, declared.paid), (Some(POWER), JobPlace::Subject, true));
+        let stored = form::encode(&declared).unwrap();
+        assert_eq!(form::decode::<JobDecl>(&stored), Ok(declared));
+        // A job that says none of the three is stored without them: bytes written before the three fields read
+        // back, and are written again unchanged.
+        let old = form::encode(&plain).unwrap();
+        for field in ["power", "place", "paid"] {
+            assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes");
+        }
+        assert_eq!(form::decode::<JobDecl>(&old), Ok(plain));
+    }
+
+    #[test]
+    fn t17_the_vault_level_is_where_a_job_fires_and_names_no_world() {
+        // The declared place is a kind of location, never an id: no world's id can stand in for "the vault".
+        assert_eq!(JobPlace::default(), JobPlace::Vault);
+        assert_eq!(form::encode(&JobPlace::Vault).unwrap(), [&[form::FORM_V1, 0xa5][..], b"Vault"].concat());
+        assert_eq!(form::encode(&JobPlace::Subject).unwrap(), [&[form::FORM_V1, 0xa7][..], b"Subject"].concat());
     }
 }

@@ -163,7 +163,7 @@ pub(crate) mod walkdue {
                 return Err(Refusal::new(Name::new("walkdue.no_such_verb"), "not a verb of walkdue"));
             }
             let key = RowKey::new(RAN, cx.act.to_stored().to_vec());
-            Ok(Answer { output: Vec::new(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, RAN, cx.place, &cx.at.0)) })
+            Ok(Answer { output: Vec::new(), batch: Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, RAN, cx.place, &cx.at.0)), waits_on: None })
         }
         fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
             Ok(Vec::new())
