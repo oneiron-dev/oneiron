@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the core wave's third run (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
-`cargo check -p core-pack` after a warm one-line edit: 0.20 s; `cargo test -p core-pack`: 1.93 s (workspace check after the edit
-1.50 s); lines of Rust: 4,400 (2,687 code, 1,713 tests; 4,021 before the run: 2,613 code, 1,408 tests).
+Numbers of the join of card T13's give (1 Dec 2026, a shared build machine, `tools/crate_seconds.sh core-pack`, RUNS=1, 4 jobs):
+`cargo check -p core-pack` after a warm one-line edit: 0.20 s; `cargo test -p core-pack`: 2.23 s (workspace check after the edit
+1.30 s); lines of Rust: 4,543 (2,769 code, 1,774 tests; 4,400 before the run: 2,687 code, 1,713 tests).
 
 ## Built
 
@@ -294,6 +294,14 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw3-4 | FAULT | medium | Fixed: `file_in_force(pack, read, path)` served a file from a catalogue row of another pack than `pack`; it refuses with `pack.not_installed` (PK15).
 - cw3-5 | CONTRACT-GAP | medium | `Tables::stranded_by` strands a waiting verb when the newcomer offers the port it waits for without the operation the verb calls on it (the waiting fact of the API names only the port; the verb's own call names the operation, read from the verb table). It uses `Declaration::declares` for effects, powers and ports, and keeps only the class, key and core-power checks (`holds_name`).
 - cw3-6 | SILENT | light | `replace` judges on the same observed facts (`live_held`) as the removal; it reads them in the view it is handed, at its own door.
+
+## The join of card T13's give (1 Dec 2026): points
+
+- t13g-1 | CONTRACT-GAP | heavy | Card T13, "The Grant and the jobs": the catalogue row carries, for each hash an install, a replace or an upgrade brought, who installed it and the powers asked (`CatalogueRow.gives`, written by `carry_give`). It gives nothing by standing there; the Gate's body gives by the installer in the commit that makes the hash active. The carried give of a hash leaves with it: a new row starts with none, a failed verdict clears it, a removal clears it, an accepted upgrade drops the old pin's.
+- t13g-2 | CROSS-NOTION | heavy | In a rooted vault the installer signs the give in the install's own commit, so a candidate holds a Grant there. Pack records which Grant came with which hash (`CatalogueRow.came_with`, written by `grant_came_with`) and answers the one question of the judgement, `grant_counts`: such a Grant counts only while its hash is in force and the pack is active; a Grant the row does not record counts. The record outlives its hash on the row, so another hash under the same name never inherits; an accepted upgrade moves it to the new pin (PK-6). Neither function has a caller yet: the Grant's id is known only where the give is signed.
+- t13g-3 | TYPE-GAP | medium | The two added fields are written always and read with `#[serde(default)]`: the row is positional and also sits inside a verb's positional answer, where a skipped field breaks the read (as `Widening.reach`). Rows written before them read through `read_body`, the one place that reads a catalogue row's stored bytes (3 positional reads before, 1 now; 2 positional writes, `write` and `with_row_written`). `TRIAL[seam-T16]` on `read_body` says what goes with the named form.
+- t13g-4 | SILENT | light | A replay of an install or a replace writes no row, so it does not change who the installer of a hash is.
+- t13g-5 | SILENT | light | Meter places, none new: `read_catalogue` (a scan of every row at each call) and `live_held` (a scan per held declaration) are where a counter hangs; `carry_give` reads and writes the row once more in the install's batch.
 
 ## Old-fix properties
 
