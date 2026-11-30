@@ -128,6 +128,15 @@ impl Ancestry {
         Ancestry { acts: self.acts.iter().filter(|(id, _)| seen.contains(id)).map(|(id, n)| (*id, n.clone())).collect() }
     }
 
+    /// VA10 (card T4): true when the acts a checkpoint covers are the first acts of Vault's order over everything this
+    /// ancestry holds. Then the fold that goes on from the checkpoint places the other acts exactly as a full replay
+    /// does; when an act that arrived later sorts before a covered one, it is false and the Gate folds again from the
+    /// log. The covered acts must be in this ancestry.
+    pub fn covers_a_prefix(&self, covered: &BTreeSet<ActId>) -> bool {
+        let full = self.order(&BTreeSet::new()).acts;
+        full.len() >= covered.len() && full[..covered.len()].iter().all(|a| covered.contains(a))
+    }
+
     /// The fold order of the acts this ancestry holds (see [`fold_order`]).
     pub fn order(&self, covered: &BTreeSet<ActId>) -> Order {
         order_of(self.acts.iter().map(|(id, n)| (*id, n.parents.as_slice())), covered)

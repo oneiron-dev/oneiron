@@ -938,6 +938,19 @@ fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() 
         let covered: BTreeSet<ActId> = full[..p].iter().copied().collect();
         assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
     }
+    // Every set closed under ancestry: where Vault says it is a prefix, going on from it is the full replay's order.
+    let ancestry = Ancestry::of(&acts);
+    let ids: Vec<ActId> = acts.iter().map(|a| a.id()).collect();
+    for bits in 0u32..(1 << ids.len()) {
+        let covered: BTreeSet<ActId> = (0..ids.len()).filter(|i| bits & (1 << i) != 0).map(|i| ids[i]).collect();
+        if !covered.iter().all(|c| ancestry.ancestors(c).is_subset(&covered)) {
+            continue;
+        }
+        let tail: Vec<ActId> = full.iter().filter(|a| !covered.contains(a)).copied().collect();
+        if ancestry.covers_a_prefix(&covered) {
+            assert_eq!(fold_order(&acts, &covered).acts, tail);
+        }
+    }
 }
 
 #[test]
