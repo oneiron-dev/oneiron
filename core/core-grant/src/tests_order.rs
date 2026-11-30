@@ -114,3 +114,20 @@ fn t2_a_delegation_under_a_grant_taken_back_at_its_moment_counts_for_nothing_in_
     assert_eq!(give_first.end_of(&grant_of(&delegation)).map(|e| e.cause), Some(EndCause::ReachedByEnd), "and the end then reaches it");
     assert_eq!(standing(&end_first, &v), standing(&give_first, &v), "the same Grants stand in both orders");
 }
+
+#[test]
+fn t2_an_end_never_reaches_itself() {
+    // Vault's rule (`Ancestry::reaches`): judged with its own end proved, a give-up still stands on
+    // the Grant it gives up, as the act that ends it.
+    let mut v = Log::new(&["alice", "bob"]);
+    let bob = v.holder("bob");
+    let give = v.give("alice", bob, None, &[powers::INVITE], vec![v.root]);
+    let up = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&give) }), vec![give.id()]);
+    v.fold(&up).expect("a holder gives up its own Grant");
+    let ends = [ProvedEnd { act: up.id(), ends: crate::ends::ends_of(&up.body.kind, &up.body.payload).expect("an end") }];
+    let at = crate::ends::ActAt { act: up.id(), parents: &up.body.parents, ancestry: &v.ancestry, ends: &ends };
+    assert!(stands_for(&v.part, &grant_of(&give), &at), "the end does not reach itself");
+    let after = v.act_of_another_notion("bob", vec![up.id()]);
+    let at = crate::ends::ActAt { act: after.id(), parents: &after.body.parents, ancestry: &v.ancestry, ends: &ends };
+    assert!(!stands_for(&v.part, &grant_of(&give), &at), "and it reaches every act after it");
+}

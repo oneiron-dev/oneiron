@@ -100,6 +100,11 @@ impl Allowed {
                 .filter_map(|u| u.basis.grant())
                 .filter_map(|id| part.grant(&id).map(|(g, _)| g))
                 .find(|g| g.line_maxima.get(line) == Some(most))
+                // A maximum lowered by a proved end not folded yet differs from the folded
+                // number: the Grant under this yes that names the line set it.
+                .or_else(|| {
+                    self.under.iter().filter_map(|u| u.basis.grant()).filter_map(|id| part.grant(&id).map(|(g, _)| g)).find(|g| g.line_maxima.contains_key(line))
+                })
                 .map(|g| g.giver);
             if let Some(giver) = giver {
                 out.insert(*line, giver);
@@ -203,9 +208,10 @@ fn version_of_widenings<'p>(e: &'p crate::fold::Entry, parents: &[ActId], ancest
 /// changed only by the Owner or under a Grant of the Owner's that names it; a Grant names it by
 /// holding this power. `Allowed` says it as any power: judged for `setting_key_power(key)`, the yes
 /// is under the Grant that names the key. Who gave that Grant is a further question:
-/// [`owner_grants_naming`] answers it.
-pub fn setting_key_power(key: &Name) -> Name {
-    Name::parse(&format!("{SETTING_KEY_PREFIX}.{key}")).expect("a key's name under a fixed prefix is a name")
+/// [`owner_grants_naming`] answers it. `None` when the key's name is too long to carry the prefix
+/// as a name: no Grant names such a key, and only an Owner changes it if it is risky.
+pub fn setting_key_power(key: &Name) -> Option<Name> {
+    Name::parse(&format!("{SETTING_KEY_PREFIX}.{key}")).ok()
 }
 
 const SETTING_KEY_PREFIX: &str = "setting.key";
@@ -249,8 +255,7 @@ pub fn owner_grants_naming_keys(
             let keys: Vec<Name> = setting_keys_named(g)
                 .into_iter()
                 .filter(|k| {
-                    let power = setting_key_power(k);
-                    !g.narrowings.iter().any(|n| n.removes.contains(&power) && n.at.reaches(at, chain))
+                    setting_key_power(k).is_some_and(|power| !g.narrowings.iter().any(|n| n.removes.contains(&power) && n.at.reaches(at, chain)))
                 })
                 .collect();
             (!keys.is_empty()).then_some((g.id, keys))
@@ -530,6 +535,9 @@ impl WorkBinding {
     /// GR16: only the work's own holder, waking, rebinds it, and only to a Grant of its own that
     /// stands now; the earlier bindings are kept. A rebinding to the Grant it runs under writes
     /// nothing new.
+    ///
+    /// This takes no clock and no People state: [`WorkBinding::rebind_at`] also refuses a successor
+    /// that ran out by `now` or whose holder is out of the vault, and is the one the Gate calls.
     pub fn rebind(&self, by: &Holder, successor: GrantId, part: &GrantPart) -> Result<WorkBinding, Refusal> {
         if *by != self.holder {
             return Err(Refusal::new(words::NOT_THE_WORKS_HOLDER, "only the holder of deferred work rebinds it"));
@@ -542,6 +550,20 @@ impl WorkBinding {
             next.grants.push(successor);
         }
         Ok(next)
+    }
+}
+
+impl WorkBinding {
+    /// [`WorkBinding::rebind`] with the live facts (GR16): the successor also has not run out by the
+    /// machine's own clock `now`, and its holder is in the vault.
+    pub fn rebind_at(&self, by: &Holder, successor: GrantId, part: &GrantPart, people: &PeoplePart, now: Moment) -> Result<WorkBinding, Refusal> {
+        if by.as_person().is_some_and(|p| !people.is_in(&p)) {
+            return Err(Refusal::new(words::NOT_STANDING, "the work's holder is not in the vault"));
+        }
+        if part.grant(&successor).is_some_and(|(g, _)| g.kind.ends().is_some_and(|ends| now >= ends)) {
+            return Err(Refusal::new(words::NOT_STANDING, "the work is rebound only to a Grant that has not run out"));
+        }
+        self.rebind(by, successor, part)
     }
 }
 

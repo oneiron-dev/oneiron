@@ -33,6 +33,14 @@ pub enum GrantRow {
     OwnData { grant: OwnDataGrant, state: GrantState },
 }
 
+impl GrantRow {
+    /// The row of a Grant of the vault. Every caller outside this crate makes the row here, so the
+    /// end's cause (`crate::ends::Ended`) is one field later (NOTES, b11-2-cause).
+    pub fn vault(grant: Grant, state: GrantState) -> GrantRow {
+        GrantRow::Vault { grant, state }
+    }
+}
+
 /// The one writer of Grant's row bodies: every row of [`TABLE_GRANT`], [`TABLE_PASS`] and
 /// [`TABLE_GUEST`] is drafted here.
 // TRIAL[join-rows-in-form]: positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then this one line becomes `Draft::in_form`.

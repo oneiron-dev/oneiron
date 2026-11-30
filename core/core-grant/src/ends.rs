@@ -121,9 +121,10 @@ pub struct ActAt<'a> {
 }
 
 impl ActAt<'_> {
-    /// True when the end `end` had this act among its own ancestors.
+    /// True when the end `end` does not reach this act: it had the act among its own ancestors, or
+    /// it is the act itself (Vault's `Ancestry::reaches`: an end never reaches itself).
     fn seen_by(&self, end: &ActId) -> bool {
-        self.ancestry.is_ancestor(&self.act, end)
+        !self.ancestry.reaches(end, &self.act)
     }
 }
 

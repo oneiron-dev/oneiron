@@ -64,7 +64,7 @@ fn t15_the_grants_given_by_an_owner_that_name_a_key_are_found_among_every_candid
     let mut v = Log::new(&["alice", "bob", "dave"]);
     let (bob, dave) = (v.holder("bob"), v.holder("dave"));
     let key = Name::new("line.cap");
-    let names_key = setting_key_power(&key);
+    let names_key = setting_key_power(&key).expect("a short key is named under the prefix");
     // dave holds the naming from the Owner and passes it on: bob's Grant from dave is no Owner's.
     let to_dave = v.give_with("alice", dave, &[powers::GIVE, names_key.clone()], &[], vec![v.root]).unwrap();
     let from_dave = v.give_with("dave", bob, &[names_key.clone()], &[], vec![to_dave.id()]).unwrap();

@@ -586,3 +586,7 @@ mod tests_order;
 #[cfg(test)]
 #[path = "tests_rule.rs"]
 mod tests_rule;
+
+#[cfg(test)]
+#[path = "tests_work.rs"]
+mod tests_work;

@@ -160,6 +160,15 @@ pub struct Grant {
     pub narrowings: Vec<Narrowing>,
 }
 
+impl Grant {
+    /// A Grant as a give makes it: no line maximum and no narrowing yet. Every caller outside this
+    /// crate makes a Grant here, so a field added later (a Grant's band) is one line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(id: GrantId, holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, giver: Giver, parent: Option<GrantId>, kind: GrantKind) -> Grant {
+        Grant { id, holder, role, powers, reach, giver, parent, kind, line_maxima: BTreeMap::new(), narrowings: Vec::new() }
+    }
+}
+
 /// A Grant's standing (step 3, 1.8, the first table). `None` is "no Grant yet".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GrantState {

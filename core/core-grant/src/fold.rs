@@ -86,7 +86,7 @@ pub const PURPOSE_DEFAULT_GRANTS: core_base::fingerprint::Purpose = core_base::f
 // PORTED FROM crates/oneiron/src/gate/default_manifest.rs (the defaults as one entity proved by its digest; the old manifest's lines of other notions are theirs).
 pub fn default_grants_digest(lines: &[DefaultLine]) -> [u8; 32] {
     let stored = core_rows::form::encode(lines).expect("default lines hold holders, names, sets and reaches, which have a stored form");
-    *Id::of(PURPOSE_DEFAULT_GRANTS, &[&stored]).as_bytes()
+    *core_rows::form::pin_of_stored(PURPOSE_DEFAULT_GRANTS, &stored).as_bytes()
 }
 
 impl FirstGrants {
@@ -122,6 +122,23 @@ pub struct Give {
     /// Set when this give widens a standing Grant: the wider Grant replaces the earlier row and
     /// keeps its id.
     pub widens: Option<GrantId>,
+}
+
+impl Give {
+    /// A give of a role or powers to a holder at a reach: no maximum on a line, widening nothing.
+    /// Every caller outside this crate makes a give here, so a field added later (a Grant's band)
+    /// is one line.
+    pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
+        Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
+    }
+    /// The same give with these maxima on lines.
+    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
+        Give { line_maxima, ..self }
+    }
+    /// The same give as the widening of a standing Grant of the same holder.
+    pub fn widening(self, grant: GrantId) -> Give {
+        Give { widens: Some(grant), ..self }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1215,15 +1232,7 @@ pub fn pack_give(pack: Id, asked: &BTreeSet<Name>, reach: Reach) -> Option<Give>
     if asked.is_empty() {
         return None;
     }
-    Some(Give {
-        holder: Holder::pack(pack),
-        role: None,
-        powers: asked.clone(),
-        reach,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    })
+    Some(Give::new(Holder::pack(pack), None, asked.clone(), reach, GrantKind::Ordinary))
 }
 
 /// [`pack_give`] as a draft of a signed act of kind [`act_kinds::GIVE`].
