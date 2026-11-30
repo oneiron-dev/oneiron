@@ -151,6 +151,7 @@ pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
 /// holder's, and two different values made apart conflict until a later act settles them. The cap
 /// by the Grant is Machine's check ([`residence_within_grant`], [`residence_in_force`]): Setting
 /// sits below Grant and cannot see it. NOTES.md, "Second pass", item 2.
+// CHOICE[T25]: the trial's reading is kept: both keys are declared with no order, so a machine's own row is read as it is and every change is its holder's; what each of the six levels holds and whether the dial has an order is not decided.
 // TRIAL[machine-13]: "the home pick is a Setting" and "the pick is a signed act of Machine's kind" (step 3 1.13) cannot both carry it: a Setting has no rule that one machine only is true, so the pick is carried by `machine.home_picked` and this key is its read side, written on each machine from its own fold (`sync: install`).
 pub fn setting_keys() -> Vec<KeyDecl> {
     vec![

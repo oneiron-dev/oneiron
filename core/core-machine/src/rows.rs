@@ -72,10 +72,11 @@ pub fn machine_row(part: &MachinePart, machine: &MachineId) -> Option<MachineRow
 /// The batch that rewrites the machine rows from the part: a row is put where it differs, each put
 /// expecting the row exactly as this view saw it. Every machine the part holds has a row; a removed
 /// machine keeps its row, in the state "removed".
+// CHOICE[T5]: there is no place for the whole vault; the Gate hands in the one it uses.
 // TRIAL[machine-12]: like Grant's rows (grant-2) and the log (vault-7), a row of the whole vault has no `Place`; the Gate hands in the place it uses for the vault's own rows.
 pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) -> Batch {
     let mut batch = Batch::new();
-    for machine in part_machines(part) {
+    for machine in part.all_machines() {
         let Some(row) = machine_row(part, &machine) else { continue };
         let key = RowKey::by_id(TABLE_MACHINE, machine.0);
         let draft = Draft::in_form(key.clone(), KIND_MACHINE, *vault_place, &row).expect("a machine row is plain data: ids, a key, names and numbers");
@@ -91,8 +92,4 @@ pub fn rewrite_rows(view: &dyn View, part: &MachinePart, vault_place: &Place) ->
 /// Reads a machine row back.
 pub fn read_machine_row(view: &dyn View, machine: &MachineId) -> Option<MachineRow> {
     MachineRow::from_row(&view.get(&RowKey::by_id(TABLE_MACHINE, machine.0))?).ok()
-}
-
-fn part_machines(part: &MachinePart) -> Vec<MachineId> {
-    part.all_machines()
 }

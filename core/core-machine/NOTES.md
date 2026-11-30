@@ -1,6 +1,8 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
-CHECK_LINE
+`cargo check -p core-machine` after a warm one-line edit: **0.32 s**. `cargo test -p core-machine`: **0.98 s** (41 tests).
+Lines of Rust: **3,752** (2,348 of code, 1,404 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
+machine that other builders shared, Tue 1 Dec 2026.
 
 ## Core wave, first run (cards T26, T2, T23; the stored form)
 
@@ -50,7 +52,7 @@ join-seal-key | TYPE-GAP | medium | `ReceivingKey` is opaque bytes until Secret 
 machine-21 | CONTRADICTION | medium | card T26 writes both keys in the profile's first act; built as an act of the machine's own so that no signed payload changes its bytes; one more signed act per machine.
 join-risky-home-pick | CROSS-NOTION | medium | the risky mark is not set on `machine.home_pick`: the Gate's test of the mark takes this key as one that starts normal.
 machine-22 | TABLE-GAP | medium | property MA3 of the old fixes (the profile records the device class, computer or phone, default computer) has no field in any payload of Machine's.
-machine-23 | TABLE-GAP | medium | property MA10 (a profile revision lists every observed live act and open root request of the machine) is not built; the trial left it too.
+machine-23 | TABLE-GAP | light | property MA10 (a profile revision acknowledges every act the machine observed): an answer's parents are the acknowledgement and `saw` is derived from them, so no list is carried; "an unanswered root request" has no counterpart in this crate.
 machine-24 | CROSS-NOTION | medium | RP-14: no payload carries the point of a machine's rows that its remover held; `takes_write_of` takes Replica's fact as a value.
 machine-25 | ORDER | light | two receiving keys stated apart by one machine: the first in the fold's order stands and the other is refused; the same on every machine.
 machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerProves::NotAsked`; it goes with that variant.
@@ -74,7 +76,12 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 - Fell away with the code they guarded: MA4 (no link credential in the core: a key pairs once), MA9, MA11, MA13, MA14, MA15
   (the enrolment's network calls, its display, the link's renewal and a machine's addresses are the host's: nothing below the
   host opens a connection).
-- Not held: MA3 (machine-22), MA10 (machine-23).
+- MA10: by construction (machine-23): what an answer acknowledges is its ancestors, read from the frame; held by the two MA5 tests.
+- The pairing's own old fix ("a fresh proof over this redemption", so a proof in the log cannot be replayed with another
+  link): `tests_one_name_and_ends::a_pairing_proof_holds_for_one_redemption_only`. The old pairing's other fixes are not
+  Machine's now: the invitation's code is People's, the reach of messages is Grant's, the mesh endpoint and the link's
+  credential are the host's.
+- Not held: MA3 (machine-22).
 - The display names (the DROP of brief 12): nothing of them is in this crate; a rename cannot reach a machine's id, which is
   made from its key alone (`MachineId::of_key`).
 
@@ -89,7 +96,18 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 
 ### Size of this run
 
-SIZE_LINE
+- Before: 3,174 lines (2,079 of code, 1,095 of tests), 31 tests. After: 3,752 (2,348 of code, 1,404 of tests), 41 tests.
+- The 269 added lines of code: `merge.rs` 85 (57 of them moved out of `acts.rs`), `signature.rs` 36, the end of a
+  machine's standing about 60, the receiving key about 45, the one name about 25, People's answer about 25, the stored
+  form's two readers 14, the rest comments. About 30 of them are the two old signatures kept for the Gate
+  (`one_machine`, `stood_at`) and go with their joins.
+- Old code the ported pieces stand for: `authority/machine_profile/merge.rs` 145 lines; `machine_signature.rs` 97;
+  the pairing (`authority/slip_pairing/` 1,897, `authority/machine_enroll.rs` 173, and the two binding crates' `pairing.rs`,
+  238 and 181) is `pairing.rs`, 345 lines. `oneiron-server/src/machine.rs` (418) holds no pairing rule (it is the host's
+  disk floor and descriptor limit).
+- Outside crates added: none. Stored forms read by `postcard` or `rmp_serde` in this crate: none. `postcard` still writes
+  four runs of bytes, each one the bytes a signature or a fingerprint is made over (three possession statements, the pin).
+
 
 
 ## Second pass (wave 6)

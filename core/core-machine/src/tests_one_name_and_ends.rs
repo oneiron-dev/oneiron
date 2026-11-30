@@ -213,3 +213,29 @@ fn a_machine_states_its_receiving_key_itself_and_it_is_never_replaced() {
     w.fold(&end, PLAIN).unwrap();
     assert_eq!(w.part.receiving_key(&laptop), None);
 }
+
+#[test]
+fn a_pairing_proof_holds_for_one_redemption_only() {
+    let mut w = World::start_a();
+    let first = w.show(1, Reach::Vault, None, None);
+    let second = w.show(2, Reach::Vault, None, None);
+    let key = w.ks.generate();
+    let reply = answer_pin(&w.ks, &key, &first.offer()).unwrap();
+    // Replayed onto another link at the showing machine's door.
+    let replayed = PairingAnswer { link: second.id, ..reply.clone() };
+    assert_eq!(word(redeem(&w.store.snapshot(), w.home, &replayed)), words::BAD_POSSESSION);
+    // Replayed inside a signed act, at every machine's fold: the Owner's yes does not mend it.
+    let offer = second.offer();
+    let paired = Paired {
+        key: reply.key,
+        link: second.id,
+        challenge: second.challenge,
+        pin_print: offer.print(),
+        possession: reply.possession.clone(),
+        admitted_on: w.home,
+        temporary: None,
+    };
+    let act = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &paired));
+    assert_eq!(word(w.fold(&act, PLAIN)), words::BAD_POSSESSION);
+    assert_eq!(w.part.state(&MachineId::of_key(&reply.key)), MachineState::New);
+}

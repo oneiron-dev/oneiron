@@ -180,6 +180,7 @@ pub static MACHINE_LIFE: Life<MachineState, MachineMove> = Life {
         Row { from: MachineState::Answered, by: MachineMove::ChangeClass, to: MachineState::Answered, keeps: &["MA-1"] },
         Row { from: MachineState::Conflict, by: MachineMove::Settle, to: MachineState::Answered, keeps: &["MA-3"] },
         Row { from: MachineState::Answered, by: MachineMove::Remove, to: MachineState::Removed, keeps: &["MA-2"] },
+        // CHOICE[T7]: the rows the table lacks are added here, each marked, until the table's second pass.
         // TRIAL[machine-1]: rows the table lacks: the rooting commit's machine, a restored copy's join, an answer over a held one, a second held answer dropped, the moves INTO "two profiles at one revision", and a removal of a machine that has no class.
         Row { from: MachineState::New, by: MachineMove::FirstMachine, to: MachineState::Answered, keeps: &["MA-1"] },
         Row { from: MachineState::New, by: MachineMove::JoinRestoredCopy, to: MachineState::Paired, keeps: &["MA-1", "MA-4"] },

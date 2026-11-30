@@ -226,6 +226,7 @@ pub struct Handed<'a> {
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
 /// value the Gate hands in: a key bound to that person, or a machine that may sign people in at
 /// which the person's record binds an account.
+// CHOICE[T23]: whom a signer proves is People's one answer, handed in; Machine's own rule is only that a machine's word is never possession.
 // TRIAL[join-people-answer]: People's one answer is not in this tree; until the Gate fills it, `NotAsked` reads People's part for the signer's key and keeps the trial's rule for our host's pairing (machine-3), which goes with this variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignerProves {
