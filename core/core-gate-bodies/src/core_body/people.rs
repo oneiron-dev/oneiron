@@ -166,8 +166,12 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: write(SET_RECOVERY_ROOT, "people.recovery_root_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, SET_RECOVERY_ROOT),
             run: set_recovery_root,
         },
+        // Cards T24 (part 4) and T15: the opening of a hold declares no guarded effect, because it changes no key. The
+        // caller is proved by the recovery root's key, which has one power, to open a hold, and counts as no Owner. The
+        // guard of a way back in is the wait in force, during which any owner key cancels the hold; the keys change at
+        // the landing, the core's own commit on the machine that settles the hold.
         CoreVerb {
-            decl: write(START_WAY_BACK, "people.way_back_args", "people.way_back_started", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: CANCEL_WAY_BACK }, &keys, &locked, START_WAY_BACK),
+            decl: write(START_WAY_BACK, "people.way_back_args", "people.way_back_started", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: CANCEL_WAY_BACK }, &[effects::KEYS], &locked, START_WAY_BACK),
             run: start_way_back,
         },
         CoreVerb { decl: write(CANCEL_WAY_BACK, "people.hold_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, CANCEL_WAY_BACK), run: cancel_way_back },
@@ -522,5 +526,18 @@ mod tests {
         let d = invite_draft(&bed.cx(person("ann"), "inv"), &frame(&InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false }), &bed.facts())
             .expect("the Gate's first step");
         assert_eq!(d.admission.expect("an admission to sign").kind, core_people::acts::KIND_PERSON_ADMITTED);
+    }
+
+    /// The door of the way back in (cards T24 part 4 and T15): the opening of a hold reaches no guarded effect, by its
+    /// declaration and by `reaches`, so the door asks nobody for it; the guard is the wait, and the cancel under an
+    /// owner key still names the change of keys.
+    #[test]
+    fn the_opening_of_a_way_back_hold_reaches_no_guarded_effect() {
+        let bed = Bed::with_owner("ann");
+        let declared: std::collections::BTreeSet<Name> = verb("people.start_way_back").decl.effects.iter().cloned().collect();
+        assert!(core_checkin::undeclared_guarded(&Default::default(), &declared).is_empty(), "the declaration names no guarded effect");
+        let reached = crate::core_body::reaches(&START_WAY_BACK, &bed.cx(person("ann"), "way back"), &bed.store.snapshot(), &[], &bed.facts()).unwrap();
+        assert!(reached.is_empty(), "and this call reaches none");
+        assert!(verb("people.cancel_way_back").decl.effects.contains(&guarded::KEYS_OR_RECOVERY_CHANGE), "the cancel stays guarded");
     }
 }

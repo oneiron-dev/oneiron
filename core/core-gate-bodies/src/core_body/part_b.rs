@@ -416,7 +416,6 @@ mod tests {
             ("people.enrol_key", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.remove_key", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.set_recovery_root", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("people.start_way_back", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.cancel_way_back", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("grant.give", guarded::WORLD_WIDENING),
             ("grant.give_role", guarded::WORLD_WIDENING),
