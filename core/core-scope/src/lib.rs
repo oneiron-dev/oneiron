@@ -18,6 +18,7 @@
 //!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
 //! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
 //!   spelling of the address a contact is found by ([`address`]);
+//! - who an audience names and who an addressed row is for ([`addressed`]);
 //! - the relationship key of a row as a set, and its meet ([`relationship`]);
 //! - where a new row is born and what a later write may not do to its stamp ([`placement`]);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
@@ -33,6 +34,7 @@
 
 pub mod acts;
 pub mod address;
+pub mod addressed;
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
