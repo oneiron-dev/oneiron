@@ -1,11 +1,11 @@
 # core-run: the builder's notes (notion 16, Run)
 
-Three numbers (core wave, second run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
-other builds): `cargo check -p core-run` after a warm one-line edit 0.41 s; `cargo test -p core-run` 2.81 s (build and run);
-5,900 lines of Rust (4,147 of code, 1,753 of tests; 63 tests). Under both budgets (10 s, 40,000 lines).
+Three numbers (core wave, third run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
+other builds): `cargo check -p core-run` after a warm one-line edit 0.57 s; `cargo test -p core-run` 1.76 s (build and run);
+6,074 lines of Rust (4,218 of code, 1,856 of tests; 66 tests). Under both budgets (10 s, 40,000 lines).
 
-Four passes: the first two are the trial's (below, unchanged); the third and the fourth are the parts "Core wave" and "Core
-wave, second run" at the end.
+Five passes: the first two are the trial's (below, unchanged); the last three are the parts "Core wave", "Core wave,
+second run" and "Core wave, third run" at the end.
 
 Two passes: the first (wave 2) is the parts up to "For the lead"; the second (wave 5) is the part "Second pass".
 
@@ -625,6 +625,9 @@ Builder: Claude Fable 5.2. Five items of the lead's brief, in its order.
 - **A park and the end of the feed's page** (`wait.rs`, `waking`): each change is compared with the wait's own commit.
   The page holds that commit: the changes after it wake. The page does not hold it: the park's view says whether the
   commit landed before the page (every change wakes) or lies beyond it (none does).
+- **The rows are read by the seam's reader** (`Row::read_in_form`): the wrapper `read_row` is gone, and a refusal for a
+  row that does not read says why. **The claim of a due row is judged on values** (`due.rs`): `came_with_image` makes the
+  two reads, `may_claim` judges; `may_claim_here` is the two together, with its signature as it was.
 - **A row with no stored form is refused** (`rows.rs`, `in_form`): the one writer answers a `Result`; every draft and
   every helper that builds one hands the refusal `run.no_stored_form` to its move, and each move answered a `Result`
   already. No public signature changed.
