@@ -100,8 +100,8 @@ mod tests {
     use crate::acts::{RosterActs, head_payload};
     use crate::log::History;
     use crate::room::Changed;
-    use crate::test_values::id;
-    use crate::two_threads::{act, human, person, room_of_three, thread_with};
+    use crate::test_values::{human, id, person};
+    use crate::two_threads::{act, room_of_three, thread_with};
     use crate::{Axis, Moment, VaultStanding};
     use core_rows::act::FoldRule;
     use core_rows::store::{Row, Stamp, Want};
@@ -159,7 +159,7 @@ mod tests {
     fn graph() -> Vec<ActParts> {
         let (made, second, third) = room_of_three();
         let ((start_a, add_a), (start_b, add_b)) = (thread_with(&third.roster, 4, "second"), thread_with(&third.roster, 5, "third"));
-        let fourth: Changed<RoomRoster> = third.roster.add(&human("first"), id("fourth"), History::Full, None, Moment(6)).unwrap();
+        let fourth: Changed<RoomRoster> = third.roster.add(&human(id("first")), id("fourth"), History::Full, None, Moment(6)).unwrap();
         let by_key = |key: &str, a: ActParts| ActParts { signer: id(key), ..a };
         let r1 = act(1, "first", made.as_act(), &[]);
         let r2 = act(2, "first", second.as_act(), &[&r1]);
@@ -179,7 +179,7 @@ mod tests {
         while arrived.len() < acts.len() {
             for a in order.iter().map(|n| &acts[*n]) {
                 if !arrived.contains(&a.id) && a.parents.iter().all(|p| arrived.contains(&p.0)) {
-                    RosterActs.fold_act(&mut part, a, &person("first")).unwrap();
+                    RosterActs.fold_act(&mut part, a, &person(id("first"))).unwrap();
                     arrived.push(a.id);
                 }
             }
@@ -222,7 +222,7 @@ mod tests {
         }
         // A stale moment: one room as an earlier act left it, and a thread the state does not hold.
         let before_r4 = folded(&acts[..7], &(0..7).collect::<Vec<_>>());
-        let stray = PrivateThread::start_in(&before_r4.rooms.values().next().unwrap().clone(), Place { relationship: Axis::One(id("a stray place")), ..Place::whole_world(id("world")) }, &human("first"), VaultStanding::Other, Moment(7)).unwrap().roster;
+        let stray = PrivateThread::start_in(&before_r4.rooms.values().next().unwrap().clone(), Place { relationship: Axis::One(id("a stray place")), ..Place::whole_world(id("world")) }, &human(id("first")), VaultStanding::Other, Moment(7)).unwrap().roster;
         let mut stale = before_r4;
         stale.threads.insert(stray.thread(), stray.clone());
         let stale_rows = Rows::default().applied(rewrite_rows(&Rows::default(), &stale));

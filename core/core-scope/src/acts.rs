@@ -253,16 +253,13 @@ mod tests {
     use super::*;
     use crate::log::{Basis, History};
     use crate::roles::RoomRoles;
-    use crate::test_values::{human, id};
+    use crate::test_values::{human, id, person};
     use crate::{Axis, Moment, Place};
     use core_rows::act::{ParentRef, VaultRef};
 
     fn act(kind: Name, n: u8, payload: Vec<u8>, parents: &[&ActParts]) -> ActParts {
         let id = Id::of(core_base::fingerprint::Purpose::new("test.scope.acts"), &[&[n], &payload]);
         ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer: self::id("a key of the mover"), seq: u64::from(n), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(n)), payload }
-    }
-    fn person(who: Id) -> Mover<'static> {
-        Mover { before: &[], who, kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
     }
 
     /// Card T1 for Scope, the fold alone (the acts are made here, not signed and not handed on by

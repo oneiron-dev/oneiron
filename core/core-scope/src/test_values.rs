@@ -15,6 +15,11 @@ pub fn id(s: &str) -> Id {
 pub fn human(who: Id) -> Actor {
     Actor { who, kind: ActorKind::Human }
 }
+/// A person who moves a roster as the Gate proves them in the fold: no other standing, nothing
+/// before the act, the Setting for an agent's own join off, nobody erased.
+pub fn person(who: Id) -> crate::acts::Mover<'static> {
+    crate::acts::Mover { before: &[], who, kind: ActorKind::Human, standing: crate::VaultStanding::Other, agent_joins_by_itself: false, erased: None }
+}
 fn axis(kind: &str, n: u8) -> Axis {
     if n == 0 { Axis::Whole } else { Axis::One(id(&format!("{kind}{n}"))) }
 }
