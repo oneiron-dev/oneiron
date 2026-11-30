@@ -1,6 +1,6 @@
 # proofs-gate: notes of the build
 
-Three numbers now (third round of the Gate, `JOBS=4 tools/crate_seconds.sh proofs-gate`, other builders on the machine): `cargo check -p proofs-gate` after a warm one-line edit **0.23 s** | `cargo test -p proofs-gate` **22.95 s** after an edit (build and run; the runs alone take about 28 s of test time side by side) | **1,245** lines of Rust (761 without the tests).
+Three numbers now (third round of the Gate, `JOBS=4 tools/crate_seconds.sh proofs-gate`, other builders on the machine): `cargo check -p proofs-gate` after a warm one-line edit **0.23 s** | `cargo test -p proofs-gate` **22.95 s** after an edit (build and run) | **1,245** lines of Rust (761 without the tests).
 
 The table on 1 Dec 2026, third round: **covered 25, differs 1, not driven 0, of 26**. A receipt's id and a stamp's basis no longer count the Store's commits (card T21), so the two faults g-1 and g-2 below are mended and their tests run. The bench now opens a line of credit and starts a project signed on a device of the Owner's, so `line.read`, `project.draft_revision` and `project.read_parent_chain` are answered. The one difference left is new and real: g-12.
 
