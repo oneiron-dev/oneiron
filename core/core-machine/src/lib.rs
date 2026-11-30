@@ -501,6 +501,13 @@ impl MachinePart {
         self.ends_held(machine).all(|end| ends_that_saw.contains(end))
     }
 
+    /// The machine that made the vault: the one its rooting commit names, in or removed. It is the
+    /// home "at first, until the Owner picks another" (card T26); [`MachinePart::home`] still
+    /// gives only the pick.
+    pub fn first_machine(&self) -> Option<MachineId> {
+        self.facts.iter().find(|(_, f)| f.admission == Admission::FirstMachine).map(|(m, _)| *m)
+    }
+
     /// The pick of the home machine, with the act that made it, whether or not that machine is still in.
     pub fn home_pick(&self) -> Option<(MachineId, Option<ActId>)> {
         self.home.map(|h| (h, self.home_picked_by))

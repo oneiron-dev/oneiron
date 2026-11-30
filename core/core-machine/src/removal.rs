@@ -91,11 +91,13 @@ pub fn job_end_drafts(
     Ok(out)
 }
 
-/// True when `machine` keeps everything as far as Machine knows: it is the picked home, or its
-/// level in force is the full copy. Whether such a copy is proved full is Replica's (RP-8).
+/// True when `machine` keeps everything as far as Machine knows: it is the picked home, or with no
+/// pick that is in the machine that made the vault (card T26: "at first the machine that made the
+/// vault"), or its level in force is the full copy. Whether such a copy is proved full is
+/// Replica's (RP-8).
 fn keeps_everything(part: &MachinePart, grants: &GrantPart, machine: &MachineId, now: Moment) -> bool {
-    part.home_pick().is_some_and(|(home, _)| home == *machine && part.is_in(machine))
-        || part.level_in_force(machine, grants, now) == Some(crate::ResidenceLevel::FullCopy)
+    let home = part.home_pick().map(|(home, _)| home).filter(|home| part.is_in(home)).or_else(|| part.first_machine());
+    (home == Some(*machine) && part.is_in(machine)) || part.level_in_force(machine, grants, now) == Some(crate::ResidenceLevel::FullCopy)
 }
 
 /// The guard before a removal that can end with data that has no other copy: removing a machine

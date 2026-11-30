@@ -95,10 +95,13 @@ fn the_last_machine_that_keeps_everything_is_removed_only_with_its_risky_setting
     let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
     let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
     w.fold_grant(&signed[1]).unwrap();
-    let pick = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: w.home }));
-    w.fold(&pick, PLAIN).unwrap();
     let mut setting = SettingPart::default();
     let guard = |w: &World, setting: &SettingPart, m: &MachineId| removal_leaves_a_full_copy(&w.part, &w.grants, setting, m, Moment(1));
+    // With no pick, the machine that made the vault is the one that keeps everything.
+    assert_eq!(w.part.first_machine(), Some(w.home));
+    assert_eq!(word(guard(&w, &setting, &w.home)), words::LAST_FULL_COPY);
+    let pick = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: w.home }));
+    w.fold(&pick, PLAIN).unwrap();
     // A machine that does not keep everything is removed freely; the picked home is not.
     guard(&w, &setting, &laptop).unwrap();
     assert_eq!(word(guard(&w, &setting, &w.home)), words::LAST_FULL_COPY);
