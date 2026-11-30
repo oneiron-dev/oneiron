@@ -85,18 +85,17 @@ pub(crate) fn parse_index_key(bytes: &[u8]) -> Option<(Moment, DueKey)> {
 /// firing (SC-7). `None` on a row: the core armed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArmedBy {
-    #[serde(with = "form::id33")]
     pub who: Id,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "stored::some_id")]
     pub grant: Option<Id>,
 }
 
 /// The stored form of an optional id and an optional run of bytes: absent when none, else one binary
-/// (`core_rows::form::id33`, `core_rows::form::bytes`).
+/// (an id writes itself as one binary of 33 bytes; `core_rows::form::bytes`).
 mod stored {
     use super::*;
     #[derive(Serialize, Deserialize)]
-    struct Id33(#[serde(with = "form::id33")] Id);
+    struct Id33(Id);
     #[derive(Serialize, Deserialize)]
     struct Binary(#[serde(with = "form::bytes")] Vec<u8>);
 
@@ -206,7 +205,6 @@ pub struct DueRowFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) armed_by: Option<ArmedBy>,
     /// The copy that armed it. TRIAL[schedule-3]: a row armed on another copy can only have come with an image (it never travels).
-    #[serde(with = "form::id33")]
     pub(crate) armed_on: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry: Option<Retry>,
