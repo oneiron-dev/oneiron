@@ -46,13 +46,40 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// (0: no cut). The narrowing comes first; the cut after it.
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
 pub fn read_rows(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
-    let seen = view
+    read_page(view, scope, table, filter, None, limit).0
+}
+
+/// Where a paged read stands: the table, and the key of the last row given. The one cursor of
+/// Memory's reads. It names a row its reader was shown and nothing else, and a caller hands it
+/// back as it got it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    table: Name,
+    after: Vec<u8>,
+}
+
+/// One page of [`read_rows`]: at most `limit` rows (0: no cut) after `after` (`None`: from the
+/// start), and the cursor of the next page when this reader has a further row. The narrowing comes
+/// before the cut: a page is never short because of rows the reader may not see, and no cursor
+/// names such a row. A cursor of another table gives an empty page.
+pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter, after: Option<&Cursor>, limit: usize) -> (Vec<Seen>, Option<Cursor>) {
+    if after.is_some_and(|cursor| cursor.table != *table) {
+        return (Vec::new(), None);
+    }
+    let cut = if limit == 0 { usize::MAX } else { limit };
+    let mut seen: Vec<Seen> = view
         .scan(table, b"")
         .into_iter()
+        .filter(|(k, _)| after.is_none_or(|cursor| k.as_slice() > cursor.after.as_slice()))
         .map(|(k, row)| (RowKey::new(table.clone(), k), row))
         .filter(|(key, row)| filter.selects(row) && shows(view, scope, key, row))
-        .map(|(key, row)| Seen { key, row });
-    if limit == 0 { seen.collect() } else { seen.take(limit).collect() }
+        .map(|(key, row)| Seen { key, row })
+        .take(cut.saturating_add(1))
+        .collect();
+    let more = seen.len() > cut;
+    seen.truncate(cut);
+    let next = seen.last().filter(|_| more).map(|last| Cursor { table: table.clone(), after: last.key.key.clone() });
+    (seen, next)
 }
 
 /// How many rows of a table the filter selects and the reader may see.
