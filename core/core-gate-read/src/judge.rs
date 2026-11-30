@@ -606,10 +606,20 @@ pub fn held_of(call: CallId) -> HeldId {
 }
 
 // TRIAL[gate-g3-14]: Pack's `Undo` and Check-in's `Undo` are two types of one notion; mapped here: undone by a verb is undoable, undone within a window is one-way once that window closes.
-fn undo_of(undo: &core_pack_api::Undo) -> core_checkin::Undo {
+/// The window of an undo within a window is READ: the value in force of the Setting the verb names (the undo-send
+/// window, `core_setting::KEY_UNDO_SEND_WINDOW_MS`), for the person the act is for. While it holds a time the act is
+/// one-way only once that window closes; off (0), or a value that cannot be read as a time, there is no window and the
+/// act is one-way from the start.
+fn undo_of(read: &ReadState, person: Option<PersonId>, undo: &core_pack_api::Undo) -> core_checkin::Undo {
     match undo {
         core_pack_api::Undo::ByVerb { .. } => core_checkin::Undo::Undoable,
-        core_pack_api::Undo::ByVerbWithin { .. } => core_checkin::Undo::OneWayOnceSent,
+        core_pack_api::Undo::ByVerbWithin { window, .. } => {
+            let at = core_setting::ReadAt { person: person.map(|p| p.0), ..core_setting::ReadAt::vault() };
+            match core_setting::value_in_force(&read.snapshot, &read.tables.keys, window, &at).map(|f| f.value) {
+                Ok(Value::Int(ms)) if ms > 0 => core_checkin::Undo::OneWayOnceSent,
+                _ => core_checkin::Undo::OneWay,
+            }
+        }
         core_pack_api::Undo::OneWay => core_checkin::Undo::OneWay,
         core_pack_api::Undo::Unstated => core_checkin::Undo::Unstated,
     }
@@ -643,7 +653,7 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
     };
     let (class, undo, reads_only) = match &verb.access {
         Access::Read => (verb.name.clone(), core_checkin::Undo::Undoable, true),
-        Access::Write { class, undo } => (class.clone(), undo_of(undo), false),
+        Access::Write { class, undo } => (class.clone(), undo_of(read, person, undo), false),
     };
     let held = held_of(call);
     let act = Act {
@@ -1045,7 +1055,9 @@ mod tests {
         ];
         let write = VerbDecl::write(n("notes.write"), n("notes.text"), n("notes.done"), classes::REVERSIBLE_WORK, Undo::ByVerb { verb: n("notes.write") }, &[n("notes.keep")]);
         let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]);
-        d.verbs = vec![list, show, write, send];
+        let within = Undo::ByVerbWithin { verb: n("notes.write"), window: core_setting::KEY_UNDO_SEND_WINDOW_MS };
+        let post = VerbDecl::write(n("notes.post"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, within, &[n("notes.deliver")]);
+        d.verbs = vec![list, show, write, send, post];
         d
     }
     /// Another pack, whose plain table the notes pack's body may not read.
@@ -1065,6 +1077,7 @@ mod tests {
         );
         d.keys.extend(core_checkin::setting_keys());
         d.keys.push(core_line::cap_key());
+        d.keys.push(core_setting::undo_send_window_key());
         d
     }
 
@@ -1150,6 +1163,11 @@ mod tests {
     }
 
     fn vault() -> Vault {
+        vault_with_undo_window(None)
+    }
+
+    /// The test vault; `window_ms` is the undo-send window set at the vault, if any.
+    fn vault_with_undo_window(window_ms: Option<i64>) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
@@ -1158,6 +1176,10 @@ mod tests {
             write.apply(Change::from_batch(b, &stamp)).expect("the test batch applies");
         };
         apply(core_setting::first_commit(&tables.keys));
+        if let Some(ms) = window_ms {
+            let key = core_setting::KEY_UNDO_SEND_WINDOW_MS;
+            apply(core_setting::set(&store.snapshot(), &tables.keys, &key, core_setting::SettingPlace::Vault, Value::Int(ms)).expect("the window is set"));
+        }
         let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
         let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
         let mut memo_at = |place: Place, origin: &[u8]| {
@@ -1275,6 +1297,19 @@ mod tests {
             let actor = ProvedActor::Person(Proved { owner_grade: grade, ..proved });
             let facts = wait_facts(&read, j.call, &j.verb, &req.input, &actor, &j.power);
             assert_eq!(facts.actor.is_owner, grade, "a proof of owner grade {grade}");
+        }
+    }
+
+    /// The undo-send window is read (design `PQ6`): a send that is undone within the window is one-way from the start
+    /// while the window is off, and one-way only once the window closes while the vault's Setting holds a time.
+    #[test]
+    fn a_send_undone_within_the_window_reads_the_undo_send_window_in_force() {
+        let p = People::new(&["ann"], &[]);
+        for (window_ms, undo) in [(None, core_checkin::Undo::OneWay), (Some(10_000), core_checkin::Undo::OneWayOnceSent)] {
+            let read = read_state(&vault_with_undo_window(window_ms), &p, MachinePart::default(), true);
+            let req = request(&p, "ann", "notes.post", ActInput::default());
+            let j = judged(&read, &req).expect("the Owner is judged");
+            assert_eq!(wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power).act.undo, undo, "with the window {window_ms:?}");
         }
     }
 
