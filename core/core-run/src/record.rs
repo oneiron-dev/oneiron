@@ -11,7 +11,7 @@
 //! sync, which are the Store's log here, and the twelve event types of the old job node.
 
 use crate::executor::fence_stands;
-use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, in_form, journal_key, read_row};
+use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, in_form, journal_key};
 use crate::{KIND_OWNED, KIND_SERVED, SpawnParent, TABLE_JOURNAL, TABLE_OWNED, TABLE_SERVED, TABLE_SPAWN, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -77,21 +77,21 @@ pub fn record_served(view: &dyn View, here: &crate::Here, at: TryRef, rows: &[Se
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let place = loaded.tr.place();
-    Ok(rows.iter().fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
-        batch.put(in_form(served_key(at.try_id, served), KIND_SERVED, place, served))
-    }))
+    rows.iter().try_fold(loaded.expect_unchanged(Batch::new()), |batch, served| {
+        Ok(batch.put(in_form(served_key(at.try_id, served), KIND_SERVED, place, served)?))
+    })
 }
 
 /// What the view served the try, in key order.
 pub fn served(view: &dyn View, try_id: TryId) -> Vec<Served> {
-    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
+    view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 /// The renewals of the try's claim, as journalled (#10501), in order.
 pub fn renewals(view: &dyn View, try_id: TryId) -> Vec<JournalEntry> {
     view.scan(&TABLE_JOURNAL, &try_id.0.to_stored())
         .into_iter()
-        .filter_map(|(_, row)| read_row::<JournalEntry>(&row))
+        .filter_map(|(_, row)| row.read_in_form::<JournalEntry>().ok())
         .filter(|entry| matches!(entry, JournalEntry::Renewed { .. }))
         .collect()
 }
@@ -124,7 +124,7 @@ pub(crate) fn spawn_key(agent: Id) -> RowKey {
 
 /// The proved parent of a spawned agent, for Check-in's second rung (#8792).
 pub fn read_spawn_parent(view: &dyn View, agent: Id) -> Option<SpawnParent> {
-    read_row(&view.get(&spawn_key(agent))?)
+    view.get(&spawn_key(agent))?.read_in_form().ok()
 }
 
 /// Lists a row that a pack declared as ending with this try (RN-17; #7699, a wake's pad).
@@ -132,12 +132,12 @@ pub fn own_row(view: &dyn View, here: &crate::Here, at: TryRef, row: RowKey) -> 
     let loaded = Loaded::read(view, at.try_id)?;
     open_here(&loaded, at, here.machine)?;
     let key = listed_key(TABLE_OWNED, at.try_id, &row);
-    Ok(loaded.expect_unchanged(Batch::new()).put(in_form(key, KIND_OWNED, loaded.tr.place(), &row)))
+    Ok(loaded.expect_unchanged(Batch::new()).put(in_form(key, KIND_OWNED, loaded.tr.place(), &row)?))
 }
 
 /// The rows that end with the try, in key order.
 pub fn owned_rows(view: &dyn View, try_id: TryId) -> Vec<RowKey> {
-    view.scan(&TABLE_OWNED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
+    view.scan(&TABLE_OWNED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 /// The try's list of owned rows removed, in the batch that closes the try.

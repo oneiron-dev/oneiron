@@ -341,10 +341,10 @@ fn rn_8_a_parked_try_wakes_only_on_its_signal_and_once() {
     assert!(waking(&a.view(), &[feed(other.clone(), Name::new("other.kind"))], Moment(2)).is_empty());
     let woken = waking(&a.view(), &[feed(awaited.clone(), kind.clone())], Moment(2));
     assert_eq!(woken, vec![(t1, WaitFor::Row(awaited.clone()))]);
-    assert_eq!(word(wake(&a.view(), &a.here(2), t1, &WaitFor::Row(other), LEASE)), words::NOT_ITS_SIGNAL);
+    assert_eq!(word(wake_held_by(&a.view(), &a.here(2), t1, &WaitFor::Row(other), LEASE, worker(ma(), "boot 1"))), words::NOT_ITS_SIGNAL);
     let view = a.view();
-    let one = wake(&view, &a.here(2), t1, &woken[0].1, LEASE).unwrap();
-    let two = wake(&view, &a.here(2), t1, &woken[0].1, LEASE).unwrap();
+    let one = wake_held_by(&view, &a.here(2), t1, &woken[0].1, LEASE, worker(ma(), "boot 1")).unwrap();
+    let two = wake_held_by(&view, &a.here(2), t1, &woken[0].1, LEASE, worker(ma(), "boot 1")).unwrap();
     a.try_apply(one, 2).unwrap();
     assert_eq!(a.try_apply(two, 2).unwrap_err().word, core_rows::store::words::STALE);
     assert_eq!(a.tr(t1).state(), TryState::Running);
@@ -353,7 +353,7 @@ fn rn_8_a_parked_try_wakes_only_on_its_signal_and_once() {
     a.apply(park(&a.view(), &a.here(4), a.tr(t1).reference(), WaitFor::Person(id("owner"))), 4);
     let anything = feed(RowKey::new(Name::new("memory.row"), b"x".to_vec()), Name::new("memory.row"));
     assert!(waking(&a.view(), &[anything], Moment(5)).is_empty());
-    a.apply(wake(&a.view(), &a.here(5), t1, &WaitFor::Person(id("owner")), LEASE), 5);
+    a.apply(wake_held_by(&a.view(), &a.here(5), t1, &WaitFor::Person(id("owner")), LEASE, worker(ma(), "boot 1")), 5);
     // A due time wakes at its moment, not before.
     a.apply(park(&a.view(), &a.here(6), a.tr(t1).reference(), WaitFor::DueTime(Moment(50))), 6);
     assert!(waking(&a.view(), &[], Moment(49)).is_empty());
@@ -770,3 +770,4 @@ mod read_coverage;
 mod reopen;
 mod second_pass;
 mod second_run;
+mod third_run;

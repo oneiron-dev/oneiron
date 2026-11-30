@@ -9,7 +9,7 @@
 //! point 2).
 
 use crate::rows::{
-    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, read_row, state_of, try_draft, work_draft,
+    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, state_of, try_draft, work_draft,
 };
 use crate::tries::{after_close, close_try, new_try, open_tries, put_new_try};
 use crate::wait::read_wait;
@@ -117,7 +117,7 @@ pub fn renew_executor(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64)
     EXECUTOR_LIFE.go(state, ExecutorMove::Renew, ExecutorState::Held)?;
     executor.lease_end = executor.lease_end.max(Moment(here.now.0.saturating_add(lease_ms)));
     row.executor = Some(executor);
-    Ok(stored.expect_unchanged(Batch::new()).put(work_draft(stored.place(), &row)))
+    Ok(stored.expect_unchanged(Batch::new()).put(work_draft(stored.place(), &row)?))
 }
 
 /// Give up (the first table): the executor closes its try first, a parked one too, and sets the
@@ -148,12 +148,12 @@ pub fn give_up(view: &dyn View, here: &Here, work: WorkId) -> Result<Batch, Refu
         }
         batch = close_try(view, &mut tr, ClosedAs::GivenBack, found.expect_unchanged(batch))?;
         after_close(&mut row, &tr);
-        batch = batch.put(try_draft(found.place(), &tr));
+        batch = batch.put(try_draft(found.place(), &tr)?);
     }
     EXECUTOR_LIFE.go(state, ExecutorMove::GiveUp, ExecutorState::Free)?;
     executor.lease_end = here.now;
     row.executor = Some(executor);
-    Ok(batch.put(work_draft(stored.place(), &row)))
+    Ok(batch.put(work_draft(stored.place(), &row)?))
 }
 
 /// Take over (the first table): a machine named for the work, for a kind that may be taken again,
@@ -198,7 +198,7 @@ pub fn take_over(
     TRY_LIFE.go(TryState::None, TryMove::Enqueue, TryState::Ready)?;
     let goes_on_from = row.latest.as_ref().map(|s| s.id);
     let tr = new_try(&mut row, executor, here, goes_on_from);
-    let batch = put_new_try(stored.expect_unchanged(Batch::new()), stored.place(), &tr).put(work_draft(stored.place(), &row));
+    let batch = put_new_try(stored.expect_unchanged(Batch::new()), stored.place(), &tr)?.put(work_draft(stored.place(), &row)?);
     Ok((tr.id, batch))
 }
 
@@ -237,14 +237,14 @@ pub fn take_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> 
         }
         batch = close_try(view, &mut tr, ClosedAs::Lapsed, found.expect_unchanged(batch))?;
         after_close(&mut row, &tr);
-        batch = batch.put(try_draft(found.place(), &tr));
+        batch = batch.put(try_draft(found.place(), &tr)?);
         TRY_LIFE.go(TryState::Closed, TryMove::NextTry, TryState::Ready)?;
         let next = new_try(&mut row, executor, here, Some(tr.id));
-        batch = put_new_try(batch, stored.place(), &next);
+        batch = put_new_try(batch, stored.place(), &next)?;
         made = Some(next.id);
     }
     row.executor = Some(executor);
-    Ok((made, batch.put(work_draft(stored.place(), &row))))
+    Ok((made, batch.put(work_draft(stored.place(), &row)?)))
 }
 
 fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
@@ -263,9 +263,10 @@ fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
 // CHOICE[C50]: on sync the higher fence number wins and a tie goes to the row's own merge; only the loser's open try ends (`stand_down`).
 // TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
 pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refusal> {
-    let unreadable = || Refusal::new(words::UNREADABLE_ROW, "a work row to settle could not be read");
-    let a: WorkRow = read_row(local).ok_or_else(unreadable)?;
-    let b: WorkRow = read_row(arriving).ok_or_else(unreadable)?;
+    let unreadable =
+        |e: core_rows::form::FormError| Refusal::new(words::UNREADABLE_ROW, format!("a work row to settle could not be read: {e}"));
+    let a: WorkRow = local.read_in_form().map_err(unreadable)?;
+    let b: WorkRow = arriving.read_in_form().map_err(unreadable)?;
     if a.work != b.work {
         return Err(Refusal::new(words::UNREADABLE_ROW, "two rows of different work cannot be settled"));
     }
@@ -325,6 +326,6 @@ pub fn stand_down(view: &dyn View, here: &Here, try_id: TryId) -> Result<Batch, 
     let was_running = tr.state == TryState::Running;
     TRY_LIFE.go(tr.state, TryMove::StandDown, TryState::Closed)?;
     let batch = close_try(view, &mut tr, ClosedAs::StoodDown, loaded.expect_unchanged(Batch::new()))?;
-    let batch = batch.put(try_draft(loaded.tr.place(), &tr));
+    let batch = batch.put(try_draft(loaded.tr.place(), &tr)?);
     Ok(if was_running { batch.owe(WORK_ASK_STOP, try_id.0.to_stored().to_vec()) } else { batch })
 }

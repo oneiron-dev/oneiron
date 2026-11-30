@@ -39,6 +39,6 @@ pub fn close_timed(try_id: TryId, took: Measured, waited: Measured, mut closing:
     let (at, mut tr, place) = closed_by(&closing, try_id)?;
     tr.took = Some(took);
     tr.waited = Some(waited);
-    closing.wants[at] = Want::Put(try_draft(place, &tr));
+    closing.wants[at] = Want::Put(try_draft(place, &tr)?);
     Ok(closing)
 }

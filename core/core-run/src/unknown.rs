@@ -173,7 +173,7 @@ pub fn next_try_after_unknown(
             }
         };
         after_close(&mut row, &tr);
-        batch = batch.put(try_draft(found.place(), &tr));
+        batch = batch.put(try_draft(found.place(), &tr)?);
         from = tr.state;
     } else if matches!(basis, AfterUnknown::MayBeTakenAgain | AfterUnknown::Idempotent { .. }) {
         // A try n closed already: only its unknown outcome (or a lapse) is a ground without a person.
@@ -193,6 +193,6 @@ pub fn next_try_after_unknown(
     TRY_LIFE.go(from, TryMove::NextTry, TryState::Ready)?;
     let mut next = new_try(&mut row, executor, here, Some(latest.id));
     next.again = Some(basis);
-    let batch = put_new_try(batch, stored.place(), &next).put(work_draft(stored.place(), &row));
+    let batch = put_new_try(batch, stored.place(), &next)?.put(work_draft(stored.place(), &row)?);
     Ok((next.id, batch))
 }

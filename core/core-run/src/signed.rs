@@ -114,7 +114,7 @@ fn claim_names(tr: &TryRow, verdict: &EndVerdict, how: &EndHow) -> Result<(), Re
     Ok(())
 }
 
-fn with_signature(mut closing: Closing, verdict: &EndVerdict) -> Batch {
+fn with_signature(mut closing: Closing, verdict: &EndVerdict) -> Result<Batch, Refusal> {
     closing.tr.end_act = Some(verdict.act);
     closing.work.signed_end = Some(SignedEnd { try_id: closing.tr.id(), act: verdict.act });
     closing.batch()
@@ -146,7 +146,7 @@ pub(crate) fn signed_here(closing: Closing, here: &Here, verdict: &EndVerdict, m
         _ => return Err(unsigned("only an end is signed")),
     };
     claim_names(&closing.tr, verdict, &how)?;
-    Ok(with_signature(closing, verdict))
+    with_signature(closing, verdict)
 }
 
 /// A late receipt of an unconfirmed try (the row "unconfirmed | a late receipt | the old holder's
@@ -157,7 +157,7 @@ pub fn confirm_signed(view: &dyn View, here: &Here, try_id: TryId, verdict: &End
     let closing = confirmed(view, here, try_id, verdict.claim.how.clone())?;
     signed_by_the_runner(closing.tr.work(), verdict, machines)?;
     claim_names(&closing.tr, verdict, &verdict.claim.how)?;
-    Ok(with_signature(closing, verdict))
+    with_signature(closing, verdict)
 }
 
 /// For `receive`, before a `run.work` row from another machine is settled and written: when the

@@ -73,7 +73,7 @@ mod tests;
 pub use closing::close_timed;
 pub use due::{
     DueClaim, DueStart, ScheduleAnswer, answer_for_schedule, claim_due, claim_due_and_start, claimable_here,
-    may_claim_here, schedule_answer_batch, work_of_due,
+    came_with_image, may_claim, may_claim_here, schedule_answer_batch, work_of_due,
 };
 pub use occurrence::{
     StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work, work_of_occurrence,
@@ -102,8 +102,8 @@ pub use rows::{
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
     Asker, GrantNow, Landing, Started, after_restart, cancel, claim, claim_under_grant, confirm, end, enqueue, give_back,
-    grant_rechecked, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed, tries_with_a_hold,
-    wake, wake_held_by, write_off,
+    grant_rechecked, hold_settled, lease_over, next_try, open_tries, park, ready, renew, result_lands, revoke, start, stop_confirmed,
+    tries_with_a_hold, wake_held_by, write_off,
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
 
@@ -167,6 +167,10 @@ pub const TABLE_READ_COVERAGE: Name = Name::new("run.read_coverage");
 /// The index of the tries that are not closed, so that a restart, the recheck of Grants and the
 /// tick read the open tries and never the closed ones. Key: try id.
 pub const TABLE_OPEN_TRY: Name = Name::new("run.open_try");
+/// The index of the tries that ended done and carry a hold, so that the late settlement of a hold
+/// reads those and never every try. An entry is written in the commit of the end and removed when
+/// the hold is settled. Key: try id.
+pub const TABLE_DONE_WITH_A_HOLD: Name = Name::new("run.done_with_a_hold");
 /// The index from a root to the work its tries started. It travels with the child's row. Key: the
 /// root's id, then the child's.
 pub const TABLE_CHILD: Name = Name::new("run.child");
@@ -182,6 +186,7 @@ pub const KIND_SPAWN: Name = Name::new("run.spawn");
 pub const KIND_OWNED: Name = Name::new("run.owned");
 pub const KIND_READ_COVERAGE: Name = Name::new("run.read_coverage");
 pub const KIND_OPEN_TRY: Name = Name::new("run.open_try");
+pub const KIND_DONE_WITH_A_HOLD: Name = Name::new("run.done_with_a_hold");
 pub const KIND_CHILD: Name = Name::new("run.child");
 
 /// Work owed when a running try must be asked to stop (a cancel, a take-back). The marker's key
@@ -197,6 +202,8 @@ pub mod words {
     pub const NO_SUCH_TRY: Name = Name::new("run.no_such_try");
     /// A stored row of the Run could not be read.
     pub const UNREADABLE_ROW: Name = Name::new("run.unreadable_row");
+    /// A row of the Run has no canonical bytes: it is not written, and its move writes nothing.
+    pub const NO_STORED_FORM: Name = Name::new("run.no_stored_form");
     /// This machine is not the work's executor; the call goes to the executor's machine.
     pub const NOT_THE_EXECUTOR: Name = Name::new("run.not_the_executor");
     /// The fence number the move names no longer stands (RN-3, RN-13).
@@ -276,6 +283,7 @@ pub fn words() -> Vec<Name> {
         NO_SUCH_WORK,
         NO_SUCH_TRY,
         UNREADABLE_ROW,
+        NO_STORED_FORM,
         NOT_THE_EXECUTOR,
         FENCE_STOOD_DOWN,
         LEASE_OVER,
@@ -343,6 +351,11 @@ pub fn kinds() -> Vec<KindDecl> {
         read_coverage,
         child,
         one(KIND_OPEN_TRY, TABLE_OPEN_TRY, "derived from this machine's tries, in the commit that makes or closes each"),
+        one(
+            KIND_DONE_WITH_A_HOLD,
+            TABLE_DONE_WITH_A_HOLD,
+            "derived from this machine's tries, in the commit that ends each done; only the machine that ran a try settles its hold late",
+        ),
         one(
             KIND_TRY,
             TABLE_TRY,

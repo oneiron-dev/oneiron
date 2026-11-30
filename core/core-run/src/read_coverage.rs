@@ -11,7 +11,7 @@
 
 use crate::record::{Served, served};
 use crate::closing::closed_by;
-use crate::rows::{in_form, read_row};
+use crate::rows::in_form;
 use crate::{KIND_READ_COVERAGE, TABLE_READ_COVERAGE, TryId};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -97,7 +97,7 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
         .into_iter()
         .filter_map(|(key, row)| {
             let try_id = Id::from_stored(key.get(key.len().checked_sub(33)?..)?)?;
-            Some((TryId(try_id), read_row(&row)?))
+            Some((TryId(try_id), row.read_in_form().ok()?))
         })
         .collect()
 }
@@ -110,7 +110,7 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
 pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batch) -> Result<Batch, Refusal> {
     let (_, _, place) = closed_by(&closing, try_id)?;
     let served = served(view, try_id);
-    Ok(asked.iter().fold(closing, |batch, asked| {
+    asked.iter().try_fold(closing, |batch, asked| {
         let row = ReadCoverage {
             source: asked.source.clone(),
             version: asked.version,
@@ -119,6 +119,6 @@ pub fn close_read(view: &dyn View, try_id: TryId, asked: &[Asked], closing: Batc
             read: read_of(&served, &asked.source, asked.version),
         };
         let key = read_coverage_key(&asked.source, asked.version, try_id);
-        batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_READ_COVERAGE, place, &row))
-    }))
+        Ok(batch.expect(key.clone(), Expected::Absent).put(in_form(key, KIND_READ_COVERAGE, place, &row)?))
+    })
 }

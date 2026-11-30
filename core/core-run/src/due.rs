@@ -45,10 +45,8 @@ fn is_home(machines: &MachinePart, machine: MachineId) -> bool {
     }
 }
 
-/// May this machine claim the due item? Not past its window (that is a lapse); only on a machine
-/// that is in; a job wanted once in the vault only on the home machine (CHOICE C12); on a copy
-/// that has not joined, nothing that came with the image: neither the due row nor a try of its
-/// work (RP-12, SC-5).
+/// May this machine claim the due item? The reads ([`came_with_image`]), then the judgement on
+/// values ([`may_claim`]).
 pub fn may_claim_here(
     view: &dyn View,
     item: &DueItem,
@@ -57,6 +55,27 @@ pub fn may_claim_here(
     copy: CopyState,
     machines: &MachinePart,
 ) -> Result<(), Refusal> {
+    may_claim(item, job, here, machines, !copy.joined && came_with_image(view, item, copy))
+}
+
+/// True when the due row, or the latest try of its work, was made on another copy than this one:
+/// it came with an image. The two rows a claim on a copy that has not joined is judged by.
+pub fn came_with_image(view: &dyn View, item: &DueItem, copy: CopyState) -> bool {
+    let schedule_copy = this_copy(copy);
+    let row_came_with_image =
+        view.get(&item.key.row_key()).and_then(|r| DueRow::from_row(&r)).is_none_or(|row| row.came_with_image(&schedule_copy));
+    let try_came_with_image = read_work(view, work_of_due(item))
+        .and_then(|work| work.latest().map(|s| s.id))
+        .and_then(|latest| read_try(view, latest))
+        .is_some_and(|tr| tr.made_on != copy.storage);
+    row_came_with_image || try_came_with_image
+}
+
+/// The judgement, on values. Not past its window (that is a lapse); only on a machine that is in;
+/// a job wanted once in the vault only on the home machine (CHOICE C12); on a copy that has not
+/// joined, nothing that came with the image: neither the due row nor a try of its work
+/// (`waits_for_join`; RP-12, SC-5).
+pub fn may_claim(item: &DueItem, job: &JobDecl, here: MachineId, machines: &MachinePart, waits_for_join: bool) -> Result<(), Refusal> {
     if item.verdict != Verdict::Start {
         return Err(Refusal::new(core_schedule::words::PAST_ITS_WINDOW, "the occurrence lapses; it is not claimed"));
     }
@@ -66,19 +85,8 @@ pub fn may_claim_here(
     if job.runs_on == RunsOn::HomeMachine && !is_home(machines, here) {
         return Err(Refusal::new(words::HOME_MACHINE_ONLY, format!("{} runs only on the home machine", job.name)));
     }
-    if !copy.joined {
-        let schedule_copy = this_copy(copy);
-        let row_came_with_image = view
-            .get(&item.key.row_key())
-            .and_then(|r| DueRow::from_row(&r))
-            .is_none_or(|row| row.came_with_image(&schedule_copy));
-        let try_came_with_image = read_work(view, work_of_due(item))
-            .and_then(|work| work.latest().map(|s| s.id))
-            .and_then(|latest| read_try(view, latest))
-            .is_some_and(|tr| tr.made_on != copy.storage);
-        if row_came_with_image || try_came_with_image {
-            return Err(Refusal::new(words::WAITS_FOR_JOIN, "it came with the image and this copy has not joined (RP-12)"));
-        }
+    if waits_for_join {
+        return Err(Refusal::new(words::WAITS_FOR_JOIN, "it came with the image and this copy has not joined (RP-12)"));
     }
     Ok(())
 }
@@ -138,7 +146,7 @@ pub fn claim_due(
 ) -> Result<DueClaim, Refusal> {
     // The Gate judged the armer's Grant when it admitted the firing, and `call` looks it up again at the start (SC-7).
     let rows = claimed_due(view, here, item, job, machines, &start, true)?;
-    let batch = rows.steps.put(try_draft(rows.place, &rows.tr)).put(work_draft(rows.place, &rows.row));
+    let batch = rows.steps.put(try_draft(rows.place, &rows.tr)?).put(work_draft(rows.place, &rows.row)?);
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
 }
 
@@ -166,9 +174,9 @@ pub fn claim_due_and_start(
     let batch = rows
         .steps
         .expect(journal.clone(), Expected::Absent)
-        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry))
-        .put(try_draft(rows.place, &rows.tr))
-        .put(work_draft(rows.place, &rows.row));
+        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry)?)
+        .put(try_draft(rows.place, &rows.tr)?)
+        .put(work_draft(rows.place, &rows.row)?);
     Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
 }
 
@@ -218,7 +226,7 @@ fn claimed_due(
             let (mut row, mut tr, batch) = first_try(view, here, new, start.lease_ms)?;
             let executor =
                 claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
-            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)));
+            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?));
             Ok(ClaimedDue { work, row, tr, executor, place, steps })
         }
         Some(_) => {
@@ -277,7 +285,7 @@ fn fired_again(
     let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
     let place = stored.place();
     let steps =
-        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id));
+        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?);
     Ok(ClaimedDue { work, row, tr, executor, place, steps })
 }
 

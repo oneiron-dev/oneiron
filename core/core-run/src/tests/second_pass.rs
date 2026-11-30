@@ -71,12 +71,12 @@ fn hand_made(
         signed_end: None,
     };
     let mut batch = Batch::new()
-        .put(crate::rows::work_draft(place(), &row))
-        .put(crate::rows::try_draft(place(), &tr))
-        .put(crate::rows::open_draft(place(), try_id));
+        .put(crate::rows::work_draft(place(), &row).unwrap())
+        .put(crate::rows::try_draft(place(), &tr).unwrap())
+        .put(crate::rows::open_draft(place(), try_id).unwrap());
     if started {
         let entry = JournalEntry::Started { at: Moment(now), machine: b.machine, boot: id(boot) };
-        batch = batch.put(crate::rows::in_form(journal_key(try_id, 0), KIND_JOURNAL, place(), &entry));
+        batch = batch.put(crate::rows::in_form(journal_key(try_id, 0), KIND_JOURNAL, place(), &entry).unwrap());
     }
     b.try_apply(batch, now).expect("the hand-made rows land");
     HandMade { work, try_id }

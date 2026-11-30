@@ -7,21 +7,21 @@ use core_rows::time::{Measured, NotMeasured};
 use std::cell::RefCell;
 
 /// A view that notes every row it is asked for by key and every table it is asked to scan.
-struct Counted<'a> {
+pub(super) struct Counted<'a> {
     view: &'a Snapshot,
     got: RefCell<Vec<RowKey>>,
     scanned: RefCell<Vec<Name>>,
 }
 
 impl<'a> Counted<'a> {
-    fn new(view: &'a Snapshot) -> Counted<'a> {
+    pub(super) fn new(view: &'a Snapshot) -> Counted<'a> {
         Counted { view, got: RefCell::new(Vec::new()), scanned: RefCell::new(Vec::new()) }
     }
     /// The keys of `table` that were read.
-    fn got(&self, table: Name) -> Vec<RowKey> {
+    pub(super) fn got(&self, table: Name) -> Vec<RowKey> {
         self.got.borrow().iter().filter(|k| k.table == table).cloned().collect()
     }
-    fn scanned(&self, table: Name) -> bool {
+    pub(super) fn scanned(&self, table: Name) -> bool {
         self.scanned.borrow().contains(&table)
     }
 }

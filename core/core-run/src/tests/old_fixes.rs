@@ -46,7 +46,7 @@ fn a_journal_entry_is_written_once_of_two_renewals_built_from_one_view_only_one_
     // The journal's own guard: the next entry's key is taken while the try and its work stand as read.
     let third = renew(&a.view(), &a.here(12), a.tr(t).reference(), &holder, LEASE).unwrap();
     let taken = crate::rows::JournalEntry::Renewed { at: Moment(12), lease_end: Moment(12) };
-    let entry_2 = crate::rows::in_form(crate::rows::journal_key(t, 2), KIND_JOURNAL, place(), &taken);
+    let entry_2 = crate::rows::in_form(crate::rows::journal_key(t, 2), KIND_JOURNAL, place(), &taken).unwrap();
     a.try_apply(Batch::new().put(entry_2), 12).unwrap();
     assert!(a.try_apply(third, 12).is_err(), "only the entry's key refuses this renewal");
 }
@@ -68,6 +68,6 @@ fn rn_8_a_change_that_landed_before_the_park_does_not_wake_the_try_and_one_after
         assert_eq!(waking(&a.view(), &page, Moment(2)), vec![(t, waits_for.clone())]);
         // A page that does not hold the park: the wait is older than every entry of it.
         assert_eq!(waking(&a.view(), &[entry(9, &held, &kind)], Moment(2)), vec![(t, waits_for.clone())]);
-        a.apply(wake(&a.view(), &a.here(3), t, &waits_for, LEASE), 3);
+        a.apply(wake_held_by(&a.view(), &a.here(3), t, &waits_for, LEASE, worker(ma(), "boot 1")), 3);
     }
 }

@@ -160,7 +160,7 @@ fn read_coverage_is_refused_for_a_batch_whose_last_change_to_the_try_does_not_le
     // The close, and after it the try's row removed, or put again as it was (running): the Store keeps the last.
     let removed = closing.clone().delete(try_key(t));
     assert_eq!(word(close_read(&a.view(), t, &ask, removed)), words::NOT_A_CLOSE);
-    let running_again = closing.clone().put(crate::rows::try_draft(place(), &a.tr(t)));
+    let running_again = closing.clone().put(crate::rows::try_draft(place(), &a.tr(t)).unwrap());
     assert_eq!(word(close_read(&a.view(), t, &ask, running_again)), words::NOT_A_CLOSE);
     assert!(close_read(&a.view(), t, &ask, closing).is_ok());
 }

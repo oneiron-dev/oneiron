@@ -5,13 +5,14 @@
 //! entry's number as 4 bytes big-endian, so a try's journal is one prefix in order.
 //!
 //! Every row of the Run is written in the stored form (`core_rows::form`: one version byte, then
-//! the fields by name), by [`in_form`], and read back by [`read_row`]: a field added later leaves
+//! the fields by name), by [`in_form`], and read back by the seam's `Row::read_in_form`: a field added later leaves
 //! the older bytes readable.
 
 use crate::signed::SignedEnd;
 use crate::unknown::AfterUnknown;
 use crate::wait::WaitFor;
 use crate::{
+    KIND_DONE_WITH_A_HOLD, TABLE_DONE_WITH_A_HOLD,
     ExecutorState, KIND_OPEN_TRY, KIND_READY, KIND_TRY, KIND_WORK, SpawnParent, TABLE_JOURNAL, TABLE_OPEN_TRY, TABLE_READY,
     TABLE_TRY, TABLE_WORK, TryId, TryState, WorkId, words,
 };
@@ -22,7 +23,6 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_rows::time::Measured;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -433,6 +433,9 @@ pub(crate) fn ready_key(try_id: TryId) -> RowKey {
 pub(crate) fn open_key(try_id: TryId) -> RowKey {
     RowKey::by_id(TABLE_OPEN_TRY, try_id.0)
 }
+pub(crate) fn done_with_a_hold_key(try_id: TryId) -> RowKey {
+    RowKey::by_id(TABLE_DONE_WITH_A_HOLD, try_id.0)
+}
 pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
     let mut key = try_id.0.to_stored().to_vec();
     key.extend_from_slice(&entry.to_be_bytes());
@@ -444,10 +447,12 @@ pub(crate) fn journal_key(try_id: TryId, entry: u32) -> RowKey {
 // ---------------------------------------------------------------------------------------------
 
 /// A row of the Run as a draft in the stored form. Run's rows are ids, numbers, names and lists of
-/// them, with no map, so each has canonical bytes.
+/// them, with no map, so each has canonical bytes; a value that has none is refused
+/// (`run.no_stored_form`) and its move writes nothing.
 // CHOICE[T16]: every row of the Run is one version byte and the fields by name; no row of the Run is positional.
-pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
-    Draft::in_form(key, kind, place, value).expect("a row of the Run has canonical bytes")
+pub(crate) fn in_form<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind.clone(), place, value)
+        .map_err(|e| Refusal::new(words::NO_STORED_FORM, format!("a row of the kind {kind} has no stored form: {e}")))
 }
 
 /// The stored bytes of a work's row, for the Gate's `receive`: it writes the row that
@@ -457,16 +462,11 @@ pub fn work_body(row: &WorkRow) -> Vec<u8> {
     core_rows::form::encode(row).expect("a row of the Run has canonical bytes")
 }
 
-/// The one reader of a stored row of the Run. `None`: the body does not read as `T`.
-pub(crate) fn read_row<T: Serialize + DeserializeOwned>(row: &Row) -> Option<T> {
-    row.read_in_form().ok()
-}
-
 pub fn read_work(view: &dyn View, work: WorkId) -> Option<WorkRow> {
-    read_row(&view.get(&work_key(work))?)
+    view.get(&work_key(work))?.read_in_form().ok()
 }
 pub fn read_try(view: &dyn View, try_id: TryId) -> Option<TryRow> {
-    read_row(&view.get(&try_key(try_id))?)
+    view.get(&try_key(try_id))?.read_in_form().ok()
 }
 
 /// A row as read, with the value it holds: its version goes into the batch's expectation.
@@ -487,37 +487,42 @@ impl<T> Stored<T> {
     }
 }
 
-fn unreadable(what: &str) -> Refusal {
-    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read"))
+fn unreadable(what: &str, why: core_rows::form::FormError) -> Refusal {
+    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read: {why}"))
 }
 
 pub(crate) fn load_work(view: &dyn View, work: WorkId) -> Result<Stored<WorkRow>, Refusal> {
     let key = work_key(work);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {work}")))?;
-    let value = read_row(&row).ok_or_else(|| unreadable("work row"))?;
+    let value = row.read_in_form().map_err(|e| unreadable("work row", e))?;
     Ok(Stored { key, row, value })
 }
 
 pub(crate) fn load_try(view: &dyn View, try_id: TryId) -> Result<Stored<TryRow>, Refusal> {
     let key = try_key(try_id);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, format!("no try {try_id} on this machine")))?;
-    let value = read_row(&row).ok_or_else(|| unreadable("try"))?;
+    let value = row.read_in_form().map_err(|e| unreadable("try", e))?;
     Ok(Stored { key, row, value })
 }
 
-pub(crate) fn work_draft(place: Place, row: &WorkRow) -> Draft {
+pub(crate) fn work_draft(place: Place, row: &WorkRow) -> Result<Draft, Refusal> {
     in_form(work_key(row.work), KIND_WORK, place, row)
 }
-pub(crate) fn try_draft(place: Place, row: &TryRow) -> Draft {
+pub(crate) fn try_draft(place: Place, row: &TryRow) -> Result<Draft, Refusal> {
     in_form(try_key(row.id), KIND_TRY, place, row)
 }
-pub(crate) fn ready_draft(place: Place, try_id: TryId) -> Draft {
+pub(crate) fn ready_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
     in_form(ready_key(try_id), KIND_READY, place, &try_id)
 }
 /// The entry of a try in the index of the tries that are not closed: written with the try, removed
 /// in the commit that closes it.
-pub(crate) fn open_draft(place: Place, try_id: TryId) -> Draft {
+pub(crate) fn open_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
     in_form(open_key(try_id), KIND_OPEN_TRY, place, &try_id)
+}
+/// The entry of a try in the index of the tries that ended done and carry a hold: written in the
+/// commit of that end, removed by [`hold_settled`](crate::hold_settled).
+pub(crate) fn done_with_a_hold_draft(place: Place, try_id: TryId) -> Result<Draft, Refusal> {
+    in_form(done_with_a_hold_key(try_id), KIND_DONE_WITH_A_HOLD, place, &try_id)
 }
 
 /// A try, its work, and the root whose executor it runs under when it is a child: everything a
