@@ -189,7 +189,7 @@ pub struct MayRevise {
 /// everything else is the board's; only the board resolves a fork; only an Owner seals (ARCH-0067
 /// `#roster-built`; PJ-2). A move no row names is the board's. The rows are read in this order, so
 /// a lead's revision that adds a member is refused with the first row's word.
-// PORTED FROM crates/oneiron/src/workspace_roster/project/validity.rs, validity/settle.rs and roster.rs: the seat rules (board adds, lead removes, board changes), as data.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/validity.rs, validity/settle.rs and roster.rs @ fc850abbb26: the seat rules (board adds, lead removes, board changes), as data.
 pub const WHO_MAY_REVISE: &[MayRevise] = &[
     MayRevise { by: ProjectMove::AddMember, who: Who::Board, refused: words::ONLY_BOARD_ADDS, why: "only the board adds a member" },
     MayRevise { by: ProjectMove::RemoveMember, who: Who::Lead, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
@@ -417,7 +417,7 @@ fn fold_from(
 
 /// The state in force of `project` from the revisions held (any order, repeats allowed). `None`
 /// when no birth and no seal counts: then the project serves no authority.
-// PORTED FROM crates/oneiron/src/workspace_roster/project/fold.rs, fold/ancestry.rs and crates/oneiron/src/authority/fold_project.rs: the pure fold (any order, repeats), rank then meet. PJ4 (FIX 4229, 4977): test `pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history`. PJ6 (FIX 9436, 11121, a link not held is reported): `held_aside`, test `pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives`. PJ9 (FIX 11122, parents settled first, no fold nested per ancestor): this fold is not recursive and reads the parents' settled rows through `Handed::through_parent`, test `a_new_link_that_makes_a_cycle_is_refused_and_a_parents_lead_sits_on_the_childs_board`.
+// PORTED FROM crates/oneiron/src/workspace_roster/project/fold.rs, fold/ancestry.rs and crates/oneiron/src/authority/fold_project.rs @ fc850abbb26: the pure fold (any order, repeats), rank then meet. PJ4 (FIX 4229, 4977): test `pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history`. PJ6 (FIX 9436, 11121, a link not held is reported): `held_aside`, test `pj6_a_revision_whose_link_is_missing_is_set_aside_until_the_link_arrives`. PJ9 (FIX 11122, parents settled first, no fold nested per ancestor): this fold is not recursive and reads the parents' settled rows through `Handed::through_parent`, test `a_new_link_that_makes_a_cycle_is_refused_and_a_parents_lead_sits_on_the_childs_board`.
 pub fn in_force(project: ProjectId, history: &[SignedRevision], handed: &Handed) -> Option<InForce> {
     let mut quarantined: BTreeMap<RevisionId, Name> = BTreeMap::new();
     let mut nodes: Nodes = BTreeMap::new();

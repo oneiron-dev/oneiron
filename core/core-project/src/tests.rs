@@ -733,6 +733,25 @@ fn pj4_a_revision_stops_counting_once_its_signer_is_put_out_and_stays_as_history
     assert!(history(&a.view(), x).iter().any(|r| r.id() == add_eve.id()), "the row stays as history");
 }
 
+/// Property PJ4 (H2), the card's side (old fixes 4229 and 4977): a proposal cannot become live once
+/// a person it names is out. The confirm is refused with the word that names it, and the card stays
+/// as it was, open, as history.
+#[test]
+fn pj4_a_card_that_names_a_person_put_out_cannot_become_a_project() {
+    let mut v = Vault::new();
+    let mut a = Machine::new("a");
+    let root = rooted(&v, &mut [&mut a]);
+    let (card_id, batch) = propose(&a.view(), plan("x", &[root], None, &["ann"], &["mia"]), person("ann"), person("ann"), false, &v.people, Moment(3))
+        .expect("ann proposes");
+    a.apply(batch);
+    v.people.put_out(&person("mia"));
+    let birth = v.sign(birth_of(&card(&a.view(), card_id).expect("the card")), "ann");
+    let refused = confirm(&a.view(), card_id, &birth, &v.start_values(), &v.handed()).expect_err("mia is out");
+    assert_eq!(refused.word, words::NOT_IN_VAULT);
+    assert_eq!(read_seats(&a.view(), &project_of_card(card_id)), None, "no project");
+    assert!(card(&a.view(), card_id).is_some(), "the card stays as history");
+}
+
 /// Property PJ6 (runtime): a chain with a missing link is reported, never accepted. A revision
 /// whose predecessor is not held is set aside and changes nothing; once the link arrives, both count.
 #[test]
