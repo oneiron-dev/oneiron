@@ -1,6 +1,6 @@
 # core-people: notes of the builder
 
-check 0.57 s | tests 1.29 s | 4,927 lines of Rust (3,154 of code, 1,773 of tests)
+check 0.32 s | tests 1.20 s | 4,972 lines of Rust (3,174 of code, 1,798 of tests)
 
 (`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
