@@ -33,11 +33,13 @@ mod tests;
 
 pub use archive::{
     Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, TakeOut, VaultArchive, approve_retained,
-    attached_files, bring_in, drop_retained, export_fullness, take_out, verify_archive,
+    attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, verify_archive,
 };
 pub use home::{
-    FullCopyMark, HandOverFacts, HandedOver, SignedFullCopyMark, TablePrint, adopt, cancel_handover, hand_over, home_work_allowed,
-    judge_full_copy, mark_full_copy, pick_another, what_the_vault_holds,
+    CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, OpenSealedHere, SealForMachine,
+    SignedFullCopyMark, TablePrint, adopt, cancel_handover, compare_with_home, countersign_compare, hand_over, hand_over_on_compare,
+    home_work_allowed, judge_compare, judge_full_copy, keep_compare, last_compare, mark_full_copy, pick_another, point_at_home,
+    what_the_vault_holds,
 };
 pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep, Restored, SavedImage, land_into_empty, restore_over_live, seal_image};
 #[cfg(test)]
@@ -145,6 +147,9 @@ pub mod words {
     pub const MARK_NOT_SIGNED: Name = Name::new("replica.mark_not_signed");
     /// The copy does not hold what the home machine holds (RP-8).
     pub const NOT_A_FULL_COPY: Name = Name::new("replica.not_a_full_copy");
+    /// The record of the compare is not of the machines or the point it is used for, or not signed
+    /// by both (card T26).
+    pub const COMPARE_NOT_SIGNED: Name = Name::new("replica.compare_not_signed");
     /// The machine that judges a hand-over is not the home machine.
     pub const NOT_THE_HOME: Name = Name::new("replica.not_the_home");
     /// A hand-over is already open, or the record is not in the state the move needs.
@@ -178,6 +183,7 @@ pub fn words() -> Vec<Name> {
         MACHINE_NOT_IN,
         MARK_NOT_SIGNED,
         NOT_A_FULL_COPY,
+        COMPARE_NOT_SIGNED,
         NOT_THE_HOME,
         HANDOVER_STATE,
         ORDER_COVERS_NOTHING,
@@ -214,6 +220,9 @@ pub fn purposes() -> Vec<Purpose> {
         home::PURPOSE_HANDOVER,
         home::PURPOSE_HANDOVER_SEALED,
         home::PURPOSE_ADOPTED,
+        home::PURPOSE_HOME_POINT,
+        home::PURPOSE_COMPARE,
+        home::PURPOSE_HANDOVER_IMAGE,
         legal::PURPOSE_LEGAL_COPY,
     ]
 }
@@ -235,6 +244,10 @@ pub fn kinds() -> Vec<KindDecl> {
         // Inert copies: they travel so the owner may approve or drop them from any machine.
         live(KindDecl::new(rows::KIND_RETAINED_ROW, rows::TABLE_RETAINED, Shape::Table)),
         live(KindDecl::new(rows::KIND_HOME_HANDOVER, rows::TABLE_HOME_HANDOVER, Shape::Table)),
+        live(
+            KindDecl::new(rows::KIND_COMPARE_WITH_HOME, rows::TABLE_COMPARE_WITH_HOME, Shape::Table)
+                .stays_on_one_machine("each of the two machines keeps its own proof of the compare"),
+        ),
         live(KindDecl::new(rows::KIND_LEGAL_COPY, rows::TABLE_LEGAL_COPY, Shape::Record)),
     ]
 }

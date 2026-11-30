@@ -401,7 +401,7 @@ fn deleted_since_the_image() -> (Copy, crate::copies::SavedImage, FileKey, RowKe
 fn restore_under(b: &mut Copy, image: &crate::copies::SavedImage, key: &FileKey, reading: DeletedSinceTheCopy) -> u64 {
     let kinds = kinds_of(b);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let restored = restore_over_live_under(&b.view(), image, key, &facts, reading).expect("restores");
     let stood_out = restored.report.deleted_since.values().sum();
     let stamp = b.stamp(30);
@@ -434,7 +434,7 @@ fn replica_19_the_restore_over_a_live_vault_follows_the_one_switch() {
     let (b, image, key, _) = deleted_since_the_image();
     let kinds = kinds_of(&b);
     let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner") };
+    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
     let public = restore_over_live(&b.view(), &image, &key, &facts).expect("restores");
     let switched = restore_over_live_under(&b.view(), &image, &key, &facts, DELETED_SINCE_THE_COPY).expect("restores");
     assert_eq!(public.report, switched.report);
@@ -458,12 +458,23 @@ fn whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values() {
     assert_eq!(full(&a, &v, Level::Shallow, &whole), Fullness::ProvedFull, "only the home keeps everything");
     assert!(matches!(full(&b, &v, Level::Shallow, &whole), Fullness::NotProved(_)), "a shallow machine holds less");
     assert!(matches!(full(&b, &v, Level::FullCopy, &whole), Fullness::NotProved(_)), "not compared with the home");
+    // Card T26: "caught up" is no proof; the record of the compare with the home, signed by both, is.
     let fill = move_copy(&b.view(), a.me, BehindMove::Fill, BehindState::Behind, None).expect("filled");
     b.write(1, fill);
     let same = id("digest");
     let caught = exchanged(&b.view(), a.me, same, same, Moment(2)).expect("compared");
     b.write(2, caught);
-    assert_eq!(full(&b, &v, Level::FullCopy, &whole), Fullness::ProvedFull, "a full copy caught up with the home");
+    assert!(matches!(full(&b, &v, Level::FullCopy, &whole), Fullness::NotProved(_)), "caught up, and no record of the compare");
+    let mut ks = Keystore::in_memory();
+    let (ka, kb) = (ks.generate(), ks.generate());
+    for (m, k) in [(a.me, &ka), (b.me, &kb)] {
+        v.machines.admit(core_machine::MachineRecord { key: ks.public(k).expect("held"), ..crate::tests::record(m, 6) });
+    }
+    let point = crate::copies::point_at_home(&a.view(), &kinds_of(&a), a.me, Moment(3));
+    let signed = crate::copies::compare_with_home(&b.view(), &kinds_of(&b), &point, b.me, &ks, &kb).expect("b holds what a held");
+    let record = crate::copies::countersign_compare(&point, &signed, &v.machines, &ks, &ka).expect("a signs too");
+    b.write(3, crate::copies::keep_compare(&record));
+    assert_eq!(full(&b, &v, Level::FullCopy, &whole), Fullness::FullAsOf(record.compared.clone()), "a full copy, full as of its compare with the home");
     assert!(matches!(full(&b, &v, Level::FullCopy, &Carriage::at(&[world("w1")])), Fullness::NotProved(_)), "a Grant that is not the whole vault");
     let (unjoined, _) = Store::open_in_memory();
     assert!(matches!(export_fullness(&unjoined.snapshot(), &v.machines, a.me, Level::FullCopy, &whole), Fullness::NotProved(_)));

@@ -1,7 +1,7 @@
 //! The vault archive: taken out from a view in an open form, and brought back in as one act of
 //! the owner, in the fixed order of step 2, 3.2 item 4.
 
-use super::open_form::{
+use super::open_form::{FullAsOf, 
     ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
     hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
 };
@@ -110,10 +110,13 @@ pub fn attached_files(files: &BTreeMap<BlobHash, Vec<u8>>) -> Vec<Attached> {
     files.iter().map(|(hash, bytes)| Attached { hash: *hash, bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()) }).collect()
 }
 
-/// Whether the copy the archive is read from was proved full (see `home::judge_full_copy`).
+/// Whether the copy the archive is read from was proved full: the home now, or another copy as of
+/// its last compare with the home (card T26, `home::judge_compare`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fullness {
     ProvedFull,
+    /// Full as of the home's point named in the record of the compare, signed by both.
+    FullAsOf(super::Compared),
     NotProved(String),
 }
 
@@ -123,14 +126,13 @@ pub enum Fullness {
 ///   more until it joins, RP-12, RP-16);
 /// - the home machine: yes ("Only the home machine keeps everything", CROSS-ARCH-0024
 ///   `#path-e-residence`); so is the one machine of a vault no other machine is in;
-/// - any other machine: yes only when its level is the full copy (the one level that may become
-///   the home, [`crate::RESIDENCE_LEVELS`]), its Grant reaches the whole vault unnarrowed, and its
-///   copy against the home is "caught up", which is said only after both sides compared what they
-///   hold (RP-11); else no, with the first reason that fails.
+/// - any other machine: full AS OF its last compare with the home (card T26) when its level is the
+///   full copy (the one level that may become the home, [`crate::RESIDENCE_LEVELS`]), its Grant
+///   reaches the whole vault unnarrowed, and it keeps a record of the compare with the home signed
+///   by both (RP-11); else no, with the first reason that fails.
 ///
 /// `level` is this machine's level in force (the Setting `machine.residence`, capped by its Grant,
 /// as the Gate reads it for a peer) and `carries` its carriage now.
-// TRIAL[replica-29]: "full" for a machine that is not the home is "full as of its last compare with the home": writes the home made since are not in it; the page says only that the home keeps everything.
 pub fn export_fullness(view: &dyn WholeView, machines: &MachinePart, me: MachineId, level: Level, carries: &Carriage) -> Fullness {
     let no = |why: String| Fullness::NotProved(why);
     if !super::copy_state(view).joined {
@@ -149,9 +151,9 @@ pub fn export_fullness(view: &dyn WholeView, machines: &MachinePart, me: Machine
     if !carries.is_whole_vault() {
         return no("this machine's Grant does not reach the whole vault unnarrowed".into());
     }
-    match crate::behind::peer_copy(view, home).state {
-        crate::behind::StoredBehind::CaughtUp => Fullness::ProvedFull,
-        _ => no("this copy has not compared what it holds with the home machine and found the same (RP-11)".into()),
+    match super::last_compare(view, me, home) {
+        Some(r) if super::judge_compare(view, machines, &r).is_ok() => Fullness::FullAsOf(r.compared),
+        _ => no("this copy keeps no record of a compare with the home machine signed by both (RP-11)".into()),
     }
 }
 
@@ -291,7 +293,11 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
         at: out.at.0,
         by: id_hex(&out.by),
         made_by,
-        full_copy: out.fullness == super::Fullness::ProvedFull,
+        full_copy: !matches!(out.fullness, super::Fullness::NotProved(_)),
+        full_as_of: match &out.fullness {
+            super::Fullness::FullAsOf(c) => Some(FullAsOf { home: id_hex(&c.home.0), seq: c.seq, at: c.at.0 }),
+            _ => None,
+        },
         files: entries,
         kinds,
         attached,
@@ -637,7 +643,15 @@ impl Landing<'_> {
 /// lands only into an empty place, and the copy is then "restored, not joined". An archive from
 /// someone else is retained whole until the owner approves ([`approve_retained`]) or drops it.
 // CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
+// TRIAL[join-civil]: the Gate's three callers build `BringIn` and call this; it hands Schedule no zone rules, so an archive holding a wall-time job refuses as a whole with `schedule.zone_not_known` until the callers move to [`bring_in_with_zones`].
 pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) -> Result<BroughtIn, Refusal> {
+    bring_in_with_zones(view, archive, cx, &core_schedule::NO_ZONE)
+}
+
+/// [`bring_in`] with the zone rules this machine knows, handed to Schedule's rebase: a stored wall
+/// time whose zone is not among them refuses the whole bringing in with Schedule's word
+/// (`schedule.zone_not_known`), and nothing is written.
+pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>, zones: &core_schedule::KnownZones) -> Result<BroughtIn, Refusal> {
     let v = verify(archive)?;
     let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let here_vault = core_vault::log::identity(view).map(|i| i.vault);
@@ -748,7 +762,7 @@ pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) 
     steps.push((BringInStep::IndexMarkers, p.take(index_markers(&l.landed, cx.kinds, &v.catalogue))));
 
     // 6. Schedules counted on from now (SC-4).
-    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase(&p, cx.now)?)));
+    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, cx.now, zones)?)));
 
     // 7. The record, and the copy's state: restored, not joined (RP-12).
     let record = record_of(&l, &v, cx);

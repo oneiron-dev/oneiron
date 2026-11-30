@@ -273,7 +273,7 @@ fn peer_key(peer: MachineId) -> RowKey {
 /// This machine's copy against `peer`: "not yet filled" until a first fill.
 pub fn peer_copy(view: &dyn View, peer: MachineId) -> PeerCopy {
     view.get(&peer_key(peer))
-        .and_then(|r| r.read())
+        .and_then(|r| r.read_in_form().ok())
         .unwrap_or(PeerCopy { peer, state: StoredBehind::NotFilled, compared_at: None })
 }
 
@@ -284,7 +284,7 @@ pub fn move_copy(view: &dyn View, peer: MachineId, by: BehindMove, to: BehindSta
     let next = PeerCopy { peer, state: to.into(), compared_at: at.or(now.compared_at) };
     let key = peer_key(peer);
     let is = view.get(&key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
-    Ok(Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_PEER, log_place(), &next)))
+    Ok(Batch::new().expect(key.clone(), is).put(crate::draft_in_form(key, KIND_PEER, log_place(), &next)))
 }
 
 /// After an exchange: caught up only when both sides found the same digest (RP-11).
@@ -338,7 +338,7 @@ pub struct Conflict {
 fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
     let mut k = postcard::to_allocvec(key).expect("a row key encodes");
     k.extend_from_slice(&row.version().to_stored());
-    Draft::of(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() })
+    crate::draft_in_form(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() })
 }
 
 /// The rows a replacement brings, by key, with the marks among them.

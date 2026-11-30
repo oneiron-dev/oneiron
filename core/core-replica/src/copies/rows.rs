@@ -31,6 +31,10 @@ pub const KIND_RETAINED_ROW: Name = Name::new("replica.retained_row");
 /// One row per hand-over of the home machine.
 pub const TABLE_HOME_HANDOVER: Name = Name::new("replica.home_handover");
 pub const KIND_HOME_HANDOVER: Name = Name::new("replica.home_handover");
+/// The record of a compare with the home machine (card T26), kept by each of the two machines:
+/// keyed by the copy compared, then the home. Each machine keeps its own proof.
+pub const TABLE_COMPARE_WITH_HOME: Name = Name::new("replica.compare_with_home");
+pub const KIND_COMPARE_WITH_HOME: Name = Name::new("replica.compare_with_home");
 /// One row per sealed copy made for a legal order: what it covers, never its content.
 pub const TABLE_LEGAL_COPY: Name = Name::new("replica.legal_copy");
 pub const KIND_LEGAL_COPY: Name = Name::new("replica.legal_copy");
@@ -80,6 +84,7 @@ fn copy_state_key() -> RowKey {
 
 pub fn copy_state_row(view: &dyn View) -> Option<(Row, CopyStateRow)> {
     let row = view.get(&copy_state_key())?;
+    // TRIAL[join-copy-state-form]: positional still: a test of the Gate's tick writes this row by hand with `Draft::of`.
     let body = row.read()?;
     Some((row, body))
 }
@@ -119,7 +124,7 @@ pub struct ArchiveTaken {
 }
 
 pub(crate) fn archive_taken_draft(body: &ArchiveTaken) -> Draft {
-    Draft::of(RowKey::by_id(TABLE_ARCHIVE_TAKEN, body.manifest), KIND_ARCHIVE_TAKEN, copies_place(), body)
+    crate::draft_in_form(RowKey::by_id(TABLE_ARCHIVE_TAKEN, body.manifest), KIND_ARCHIVE_TAKEN, copies_place(), body)
 }
 
 /// What became of the rows a copy brought back holds retained.
@@ -159,12 +164,12 @@ pub(crate) fn brought_back_key(id: Id) -> RowKey {
 }
 
 pub(crate) fn brought_back_draft(body: &BroughtBack) -> Draft {
-    Draft::of(brought_back_key(body.id), KIND_BROUGHT_BACK, copies_place(), body)
+    crate::draft_in_form(brought_back_key(body.id), KIND_BROUGHT_BACK, copies_place(), body)
 }
 
 pub fn brought_back(view: &dyn View, id: Id) -> Option<(Row, BroughtBack)> {
     let row = view.get(&brought_back_key(id))?;
-    let body = row.read()?;
+    let body = row.read_in_form().ok()?;
     Some((row, body))
 }
 
@@ -199,14 +204,14 @@ pub(crate) fn retained_key(brought_back: Id, key: &RowKey) -> RowKey {
 }
 
 pub(crate) fn retained_draft(body: &RetainedRow) -> Draft {
-    Draft::of(retained_key(body.brought_back, &body.key), KIND_RETAINED_ROW, copies_place(), body)
+    crate::draft_in_form(retained_key(body.brought_back, &body.key), KIND_RETAINED_ROW, copies_place(), body)
 }
 
 /// The rows retained under one record, in key order.
 pub fn retained_rows(view: &dyn View, brought_back: Id) -> Vec<(RowKey, RetainedRow)> {
     view.scan(&TABLE_RETAINED, &brought_back.to_stored())
         .into_iter()
-        .filter_map(|(k, r)| Some((RowKey::new(TABLE_RETAINED, k), r.read()?)))
+        .filter_map(|(k, r)| Some((RowKey::new(TABLE_RETAINED, k), r.read_in_form().ok()?)))
         .collect()
 }
 
@@ -217,8 +222,8 @@ pub struct HandOverRecord {
     pub from: MachineId,
     pub to: MachineId,
     pub state: HomeState,
-    /// The fingerprint of the full-copy mark it was judged on.
-    pub mark: Id,
+    /// The fingerprint of the record of the compare it was judged on (card T26).
+    pub compare: Id,
     /// The fingerprint of the sealed image A made for B; none when A could not be reached.
     pub image: Option<Id>,
     pub at: Moment,
@@ -233,12 +238,12 @@ pub(crate) fn handover_key(id: Id) -> RowKey {
 }
 
 pub(crate) fn handover_draft(body: &HandOverRecord) -> Draft {
-    Draft::of(handover_key(body.id), KIND_HOME_HANDOVER, copies_place(), body)
+    crate::draft_in_form(handover_key(body.id), KIND_HOME_HANDOVER, copies_place(), body)
 }
 
 /// Every hand-over this copy holds, in key order.
 pub fn handovers(view: &dyn View) -> Vec<HandOverRecord> {
-    view.scan(&TABLE_HOME_HANDOVER, b"").into_iter().filter_map(|(_, r)| r.read()).collect()
+    view.scan(&TABLE_HOME_HANDOVER, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect()
 }
 
 /// The record of a sealed copy for a legal order. It names the order and a fingerprint of what
@@ -252,5 +257,5 @@ pub struct LegalCopyRecord {
 }
 
 pub(crate) fn legal_copy_draft(body: &LegalCopyRecord) -> Draft {
-    Draft::of(RowKey::by_id(TABLE_LEGAL_COPY, body.order), KIND_LEGAL_COPY, copies_place(), body)
+    crate::draft_in_form(RowKey::by_id(TABLE_LEGAL_COPY, body.order), KIND_LEGAL_COPY, copies_place(), body)
 }

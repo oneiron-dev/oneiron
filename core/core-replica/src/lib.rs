@@ -284,3 +284,10 @@ pub fn words() -> Vec<Name> {
 pub fn work() -> Vec<Name> {
     vec![WORK_INDEX_ARRIVAL]
 }
+
+/// A row of one of Replica's own kinds, its body in the stored form (`core_rows::form`: fields by
+/// name, version 1), read back with `Row::read_in_form`, the one reader of each kind. No vault
+/// holds a row of Replica's in the older positional form, so there is no second reader.
+pub(crate) fn draft_in_form<T: serde::Serialize>(key: core_rows::store::RowKey, kind: core_base::register::Name, place: core_rows::scope::Place, body: &T) -> core_rows::store::Draft {
+    core_rows::store::Draft::in_form(key, kind, place, body).expect("a body of Replica's own kinds encodes in the stored form")
+}

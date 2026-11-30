@@ -1,30 +1,37 @@
-//! The hand-over of the home machine (step 3, 1.13, "The home machine"). Only a full copy can
-//! become the home machine (RP-8); whether it may is a fact about two things at once, a machine
-//! still in (Machine's part) and a copy proved full, worked out at the hand-over from both, by one
-//! writer: the home machine that hands over (DESIGN.md 3.4). Picking a home moves no key and no
-//! root: nothing here touches a key, the log or the root; the pick itself is Machine's signed act.
+//! The hand-over of the home machine (step 3, 1.13, "The home machine"; card T26). Only a full
+//! copy can become the home machine (RP-8); whether it may is a fact about two things at once, a
+//! machine still in (Machine's part) and a copy proved full, worked out at the hand-over from both,
+//! by one writer: the home machine that hands over (DESIGN.md 3.4). Picking a home moves no key
+//! and no root: nothing here touches a key, the log or the root; the pick itself is Machine's
+//! signed act.
 //!
-//! What "a full copy" is proved from. A full copy is proved by a mark the machine signs of what it
-//! holds (per table that travels: the count of rows and the fingerprint of their keys, kinds,
-//! places and bodies), which the home machine checks against what it holds itself. Since the
-//! second pass the level counts too, read from the crate's one table (`crate::RESIDENCE_LEVELS`):
-//! a machine whose own holding row (the live part's `replica.holding`) names a level that may not
-//! become the home is refused even when its mark matches, since it keeps less than everything
-//! from then on. Machine's record is not read for the level: its fold keeps the default there
-//! (machine-10).
-// TRIAL[replica-copies-10]: no fact of the design proves a copy full; built: the machine's signed mark of what it holds, checked by the home against its own rows, and the level of its holding row by the one table.
+//! What "a full copy" is proved from (card T26, "What full is"): the RECORD OF THE COMPARE. The
+//! frozen home lists the id and version of every row of a kind that travels ([`HomePoint`]); the
+//! copy holds every one of them at that version (it may hold more), and both machines sign the
+//! fingerprint of that list. Rows are compared by id and version, never by stored bytes, so a row
+//! that stays on one machine (a receipt of an arrival, card T21) is no part of it. The record names
+//! the home's point: a copy is full AS OF that point ([`super::Fullness::FullAsOf`]). The level
+//! counts too, read from the crate's one table (`crate::RESIDENCE_LEVELS`): a machine whose own
+//! holding row names a level that may not become the home is refused.
+//!
+//! What crosses, and under which key: Secret's seal for the next home ([`SealForMachine`]), a fresh
+//! key wrapped for that machine's encryption key; only its keystore opens it ([`OpenSealedHere`]).
+//! No file key, no signing key and no root moves.
 // CHOICE[C74]: Replica judges the hand-over of the home.
 // CHOICE[C56]: the new home adopts before it serves; a cancel shuts it out before the old one serves again.
+// REWRITE of crates/oneiron/src/sync/home_handoff/ @ fc850abbb26 (card T26): its cases (freeze before send, adopt in one write, cancel, a pick while the home is away) are the specification; its envelope and key transit are Secret's seal now.
 
-use super::image::{ImageForm, RestoreFacts, Restored, SavedImage, restore_over_live, seal_image};
-use super::rows::{HandOverRecord, handover_draft, handover_key, handovers};
+use super::image::{ImageForm, RestoreFacts, Restored, SavedImage, open_image_here, restore_opened, seal_image, seal_image_for};
+use super::rows::{
+    HandOverRecord, KIND_COMPARE_WITH_HOME, TABLE_COMPARE_WITH_HOME, TABLE_HOME_HANDOVER, copies_place, handover_draft, handover_key, handovers,
+};
 use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineId, MachinePart};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
-use core_rows::store::{Batch, Expected, KindDecl, View};
+use core_rows::store::{Batch, Expected, KindDecl, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -33,6 +40,185 @@ pub const PURPOSE_TABLE_PRINT: Purpose = Purpose::new("replica.table_print");
 pub const PURPOSE_HANDOVER: Purpose = Purpose::new("replica.home_handover");
 pub const PURPOSE_HANDOVER_SEALED: Purpose = Purpose::new("replica.home_handover_sealed");
 pub const PURPOSE_ADOPTED: Purpose = Purpose::new("replica.home_adopted");
+pub const PURPOSE_HOME_POINT: Purpose = Purpose::new("replica.home_point");
+pub const PURPOSE_COMPARE: Purpose = Purpose::new("replica.compare_with_home");
+pub const PURPOSE_HANDOVER_IMAGE: Purpose = Purpose::new("replica.home_handover_image");
+
+fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why)
+}
+
+/// Secret's seal for a machine (card T26: "seal for a machine's public key"): `plain` sealed under
+/// a fresh key wrapped for `to`'s encryption key, read from its signed profile. The Gate hands it in.
+// TRIAL[join-secret-seal]: Secret's key-agreement suite and its seal are the Secret builder's; until they land, the Gate (or a test) implements this.
+pub trait SealForMachine {
+    fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal>;
+}
+
+/// Secret's open of what was sealed for this machine (card T26), with this machine's keystore.
+// TRIAL[join-secret-seal]: as [`SealForMachine`].
+pub trait OpenSealedHere {
+    fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>>;
+}
+
+/// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
+/// not know), and not a record of a hand-over, which each side writes at its own moment.
+fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
+}
+
+/// What the frozen home held of the kinds that travel: the version of each row by its id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomePoint {
+    pub home: MachineId,
+    /// The home's commit the list was read at.
+    pub seq: u64,
+    pub at: Moment,
+    pub rows: BTreeMap<RowKey, Id>,
+}
+
+impl HomePoint {
+    /// One fingerprint of every id and version of the point: what both machines sign.
+    pub fn listing(&self) -> Id {
+        let mut all = Vec::new();
+        for (key, version) in &self.rows {
+            all.extend_from_slice(&postcard::to_allocvec(key).expect("a key encodes"));
+            all.extend_from_slice(&version.to_stored());
+        }
+        Id::of(PURPOSE_HOME_POINT, &[&all])
+    }
+}
+
+/// On the home, frozen: the id and version of every row of a kind that travels, at this commit.
+pub fn point_at_home(view: &dyn WholeView, kinds: &[KindDecl], home: MachineId, at: Moment) -> HomePoint {
+    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, k, &r.kind)).map(|(k, r)| (k, r.version())).collect();
+    HomePoint { home, seq: view.seq(), at, rows }
+}
+
+/// What a compare found (card T26, RP-11): the home's point, the copy compared, and the
+/// fingerprint of the ids and versions the home held there. The copy is full AS OF `seq` of the
+/// home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compared {
+    pub home: MachineId,
+    pub copy: MachineId,
+    pub seq: u64,
+    pub at: Moment,
+    pub rows: u64,
+    pub listing: Id,
+}
+
+impl Compared {
+    fn statement(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&self.home.0.to_stored());
+        b.extend_from_slice(&self.copy.0.to_stored());
+        b.extend_from_slice(&self.seq.to_le_bytes());
+        b.extend_from_slice(&self.at.0.to_le_bytes());
+        b.extend_from_slice(&self.rows.to_le_bytes());
+        b.extend_from_slice(&self.listing.to_stored());
+        b
+    }
+}
+
+/// The record of the compare, signed by both machines: the proof that the copy is full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareRecord {
+    pub compared: Compared,
+    pub by_copy: Signature,
+    pub by_home: Option<Signature>,
+}
+
+impl CompareRecord {
+    pub fn id(&self) -> Id {
+        Id::of(PURPOSE_COMPARE, &[&self.compared.statement()])
+    }
+}
+
+/// On the copy: compares what it holds with the home's point and, when it holds every row the home
+/// held there at the same version, signs the record. It may hold more. Refused with the count of
+/// the rows it lacks, and when its own holding row names a level that does not keep everything.
+pub fn compare_with_home(
+    view: &dyn WholeView,
+    kinds: &[KindDecl],
+    point: &HomePoint,
+    me: MachineId,
+    keystore: &Keystore,
+    key: &KeyHandle,
+) -> Result<CompareRecord, Refusal> {
+    level_may_become_home(view, me)?;
+    let here = point_at_home(view, kinds, me, point.at).rows;
+    let lacks: Vec<&RowKey> = point.rows.iter().filter(|(k, v)| here.get(*k) != Some(*v)).map(|(k, _)| k).collect();
+    if let Some(first) = lacks.first() {
+        return Err(refuse(
+            words::NOT_A_FULL_COPY,
+            format!("this copy lacks {} row(s) the home held at its commit {}, the first of {}", lacks.len(), point.seq, first.table),
+        ));
+    }
+    let compared = Compared { home: point.home, copy: me, seq: point.seq, at: point.at, rows: point.rows.len() as u64, listing: point.listing() };
+    let by_copy = keystore.sign(key, PURPOSE_COMPARE, &compared.statement()).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "this machine's key is not here"))?;
+    Ok(CompareRecord { compared, by_copy, by_home: None })
+}
+
+fn level_may_become_home(view: &dyn View, machine: MachineId) -> Result<(), Refusal> {
+    match crate::holding::holding_of(view, machine) {
+        Some(h) if !crate::residence_level(h.level).may_become_home => Err(refuse(
+            words::NOT_A_FULL_COPY,
+            format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(h.level).name),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn signed_by(machines: &MachinePart, machine: MachineId, statement: &[u8], signature: &Signature) -> bool {
+    machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, PURPOSE_COMPARE, statement, signature))
+}
+
+/// On the home: checks that the copy signed this point's list by the key Machine's record names,
+/// then signs too. Each of the two keeps the record ([`keep_compare`]).
+pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: &MachinePart, keystore: &Keystore, key: &KeyHandle) -> Result<CompareRecord, Refusal> {
+    let c = &record.compared;
+    if c.home != point.home || c.seq != point.seq || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not of this home's point"));
+    }
+    if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, &c.statement(), &record.by_copy) {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not signed by a machine in the vault that it names"));
+    }
+    let by_home = keystore.sign(key, PURPOSE_COMPARE, &c.statement()).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
+    Ok(CompareRecord { by_home: Some(by_home), ..record.clone() })
+}
+
+/// The judgement of RP-8 from a record of the compare: the copy is still in (Machine's part), both
+/// machines signed by the keys Machine's records name, and the copy's level keeps everything.
+pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRecord) -> Result<(), Refusal> {
+    let c = &record.compared;
+    if !machines.is_in(&c.copy) {
+        return Err(refuse(words::MACHINE_NOT_IN, "the machine is not in the vault"));
+    }
+    let statement = c.statement();
+    let by_home = record.by_home.as_ref().is_some_and(|s| signed_by(machines, c.home, &statement, s));
+    if !by_home || !signed_by(machines, c.copy, &statement, &record.by_copy) {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
+    }
+    level_may_become_home(view, c.copy)
+}
+
+fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
+    RowKey::new(TABLE_COMPARE_WITH_HOME, [copy.0.to_stored(), home.0.to_stored()].concat())
+}
+
+/// The row that keeps a record of the compare, on either of the two machines: the latest per copy
+/// and home.
+pub fn keep_compare(record: &CompareRecord) -> Batch {
+    Batch::new().put(crate::draft_in_form(compare_key(record.compared.copy, record.compared.home), KIND_COMPARE_WITH_HOME, copies_place(), record))
+}
+
+/// The last record of the compare this copy keeps of `copy` against `home`.
+pub fn last_compare(view: &dyn View, copy: MachineId, home: MachineId) -> Option<CompareRecord> {
+    view.get(&compare_key(copy, home)).and_then(|r| r.read_in_form().ok())
+}
+
+// TRIAL[join-t26-gate]: the full-copy mark and its table prints, which card T26 replaces by the record of the compare above. They stay only while the Gate's `hand_over_step` and `Gate::mark_full_copy` (and the walk's item 4) call them; they go when the Gate runs the compare.
 
 /// What a copy holds of one table: how many rows, and one fingerprint of them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,10 +249,6 @@ impl SignedFullCopyMark {
     pub fn id(&self) -> Id {
         Id::of(PURPOSE_FULL_COPY_MARK, &[&postcard::to_allocvec(&self.mark).expect("a mark encodes")])
     }
-}
-
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
 }
 
 /// What the vault part of a copy holds, by table: every row of a kind that travels, and of a kind
@@ -105,6 +287,7 @@ pub fn mark_full_copy(
     Ok(SignedFullCopyMark { mark, signer, signature })
 }
 
+// TRIAL[join-t26-gate]: kept for the Gate's present step only.
 /// The judgement of RP-8, from both facts at once: the machine is still in (Machine's part), and
 /// its signed mark holds every table the judging copy holds, with the same rows. The mark may
 /// hold more than the judge.
@@ -128,15 +311,16 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
     Ok(())
 }
 
-/// What the Gate hands to a hand-over.
-pub struct HandOverFacts<'a> {
+/// What the Gate hands to a hand-over (card T26: the Gate runs the compare; the owner names only `to`).
+pub struct HandOverOnCompare<'a> {
     pub kinds: &'a [KindDecl],
     pub machines: &'a MachinePart,
     /// The machine this copy is.
     pub me: MachineId,
     /// The machine the owner picked.
     pub to: MachineId,
-    pub mark: &'a SignedFullCopyMark,
+    /// The record of the compare between this home, frozen, and `to`, signed by both.
+    pub compare: &'a CompareRecord,
 }
 
 /// A hand-over begun on the old home machine: its record, the sealed image for B, the batch.
@@ -155,40 +339,74 @@ fn sealed_statement(id: Id, image: Id) -> Vec<u8> {
     [id.to_stored(), image.to_stored()].concat()
 }
 
-/// Hands the home over from this machine (A) to the owner's pick (B). A judges that B holds a full
-/// copy, freezes (its record says "sealed, not yet adopted", and [`home_work_allowed`] answers no
-/// from this batch on), and seals what B needs in its own Store before anything is sent: the
-/// image is a value the Gate sends only after this batch has landed (RP-9).
-pub fn hand_over(
+/// What Secret's seal binds the hand-over's image to: this one hand-over.
+fn image_binding(id: Id) -> Vec<u8> {
+    Id::of(PURPOSE_HANDOVER_IMAGE, &[&id.to_stored()]).to_stored().to_vec()
+}
+
+fn handover_id(from: MachineId, to: MachineId, now: Moment) -> Id {
+    Id::of(PURPOSE_HANDOVER, &[&from.0.to_stored(), &to.0.to_stored(), &now.0.to_le_bytes()])
+}
+
+fn compare_names(compare: &CompareRecord, home: MachineId, copy: MachineId) -> Result<(), Refusal> {
+    if compare.compared.home != home || compare.compared.copy != copy {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is of other machines than the hand-over names"));
+    }
+    Ok(())
+}
+
+/// Hands the home over from this machine (A) to the owner's pick (B), on the record of the compare
+/// made at A's frozen point (card T26). A checks the record (both signed, B in, B's level keeps
+/// everything) and that it still holds exactly what it listed then; freezes (its record says
+/// "sealed, not yet adopted", and [`home_work_allowed`] answers no from this batch on); and has
+/// Secret seal the image for B. The image is a value the Gate sends only after this batch has
+/// landed (RP-9, RP-10).
+pub fn hand_over_on_compare(
     view: &dyn WholeView,
-    facts: &HandOverFacts<'_>,
-    image_key: &FileKey,
+    facts: &HandOverOnCompare<'_>,
+    seal: &dyn SealForMachine,
     keystore: &Keystore,
     key: &KeyHandle,
     now: Moment,
 ) -> Result<HandedOver, Refusal> {
+    may_hand_over(view, facts.machines, facts.me)?;
+    compare_names(facts.compare, facts.me, facts.to)?;
+    judge_compare(view, facts.machines, facts.compare)?;
+    if point_at_home(view, facts.kinds, facts.me, now).listing() != facts.compare.compared.listing {
+        return Err(refuse(words::NOT_A_FULL_COPY, "this home holds other rows than at the compare: freeze and compare again"));
+    }
+    let id = handover_id(facts.me, facts.to, now);
+    let image = seal_image_for(view, facts.kinds, facts.to, seal, &image_binding(id), now)?;
+    let mut handed = frozen(id, facts.me, facts.to, facts.compare.id(), image, keystore, key, now)?;
+    handed.batch = handed.batch.and(keep_compare(facts.compare));
+    Ok(handed)
+}
+
+/// Whether this machine may begin a hand-over: it is the home, and none is open.
+fn may_hand_over(view: &dyn View, machines: &MachinePart, me: MachineId) -> Result<(), Refusal> {
     HOME_LIFE.go(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)?;
-    if facts.machines.home() != Some(facts.me) {
+    if machines.home() != Some(me) {
         return Err(refuse(words::NOT_THE_HOME, "only the home machine hands the home over"));
     }
-    if open_from(view, facts.me) {
+    if open_from(view, me) {
         return Err(refuse(words::HANDOVER_STATE, "a hand-over is already open"));
     }
-    if facts.mark.mark.machine != facts.to {
-        return Err(refuse(words::MARK_NOT_SIGNED, "the mark is of another machine than the one picked"));
-    }
-    judge_full_copy(view, facts.kinds, facts.machines, facts.mark)?;
-    let image = seal_image(view, ImageForm::HandOver, facts.kinds, image_key, None, now)?;
-    let id = Id::of(PURPOSE_HANDOVER, &[&facts.me.0.to_stored(), &facts.to.0.to_stored(), &now.0.to_le_bytes()]);
+    Ok(())
+}
+
+/// The old home's record "sealed, not yet adopted", signed over the record's id and the image: the
+/// freeze, in one batch.
+#[allow(clippy::too_many_arguments)]
+fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage, keystore: &Keystore, key: &KeyHandle, now: Moment) -> Result<HandedOver, Refusal> {
     let sealed_by_from = keystore
         .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, image.content))
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
     let record = HandOverRecord {
         id,
-        from: facts.me,
-        to: facts.to,
+        from,
+        to,
         state: HomeState::SealedNotYetAdopted,
-        mark: facts.mark.id(),
+        compare,
         image: Some(image.content),
         at: now,
         sealed_by_from: Some(sealed_by_from),
@@ -199,18 +417,49 @@ pub fn hand_over(
     Ok(HandedOver { record, image, batch })
 }
 
+/// What the Gate's present step hands to a hand-over: the picked machine's signed mark.
+// TRIAL[join-t26-gate]: kept for the Gate's present `hand_over_step` only; it goes when the step hands [`HandOverOnCompare`].
+pub struct HandOverFacts<'a> {
+    pub kinds: &'a [KindDecl],
+    pub machines: &'a MachinePart,
+    pub me: MachineId,
+    pub to: MachineId,
+    pub mark: &'a SignedFullCopyMark,
+}
+
+/// The hand-over on a full-copy mark, sealed under this copy's file key, which the next home
+/// cannot open (gate-jb-3).
+// TRIAL[join-t26-gate]: kept for the Gate's present `hand_over_step` only; [`hand_over_on_compare`] replaces it.
+pub fn hand_over(
+    view: &dyn WholeView,
+    facts: &HandOverFacts<'_>,
+    image_key: &FileKey,
+    keystore: &Keystore,
+    key: &KeyHandle,
+    now: Moment,
+) -> Result<HandedOver, Refusal> {
+    may_hand_over(view, facts.machines, facts.me)?;
+    if facts.mark.mark.machine != facts.to {
+        return Err(refuse(words::MARK_NOT_SIGNED, "the mark is of another machine than the one picked"));
+    }
+    judge_full_copy(view, facts.kinds, facts.machines, facts.mark)?;
+    let image = seal_image(view, ImageForm::HandOver, facts.kinds, image_key, None, now)?;
+    frozen(handover_id(facts.me, facts.to, now), facts.me, facts.to, facts.mark.id(), image, keystore, key, now)
+}
+
 fn expect_record(view: &dyn View, id: Id) -> Expected {
     view.get(&handover_key(id)).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent)
 }
 
-/// B adopts: it takes all of what A sealed in one write (the restore's batches and the record,
-/// joined by the Gate into one commit) and signs that it did.
+/// B adopts: it opens what A sealed for it with its own keystore (card T26), takes all of it in
+/// one write (the restore's batches and the record, joined by the Gate into one commit) and signs
+/// that it did. The rows land under B's own file key, as every row B stores.
 #[allow(clippy::too_many_arguments)]
 pub fn adopt(
     view: &dyn WholeView,
     record: &HandOverRecord,
     image: &SavedImage,
-    image_key: &FileKey,
+    opener: &dyn OpenSealedHere,
     facts: &RestoreFacts<'_>,
     machines: &MachinePart,
     me: MachineId,
@@ -232,7 +481,8 @@ pub fn adopt(
     if !sealed_ok {
         return Err(refuse(words::HANDOVER_STATE, "the image is not the one the old home sealed for this hand-over"));
     }
-    let mut restored = restore_over_live(view, image, image_key, facts)?;
+    let opened = open_image_here(image, opener, &image_binding(record.id))?;
+    let mut restored = restore_opened(view, image, opened, facts, crate::reach::DELETED_SINCE_THE_COPY)?;
     let adopted = keystore
         .sign(key, PURPOSE_ADOPTED, &record.id.to_stored())
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "this machine's key is not here"))?;
@@ -258,26 +508,24 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
     Ok(Batch::new().expect(draft.key.clone(), expect_record(view, record.id)).put(draft))
 }
 
-/// The home machine cannot be reached and the owner picks another: Replica judges that the pick
-/// holds a full copy against the copy that writes the pick. Until the two meet, both act as home
-/// (step 3, choice 16); the pick itself is Machine's signed act.
-// TRIAL[replica-copies-12]: with the home away, nothing can prove the pick full against the home; it is judged against the copy that writes the pick.
-pub fn pick_another(view: &dyn WholeView, facts: &HandOverFacts<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
+/// The home machine cannot be reached and the owner picks another (card T26, "Who is the home"):
+/// the pick is full as of its last compare with that home, the record both signed, which the
+/// picked copy keeps. What the old home wrote after that stays on it and joins when the two meet
+/// (RP-14). Until they meet, both act as home (step 3, choice 16); the pick itself is Machine's
+/// signed act.
+pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
     if facts.machines.home() != Some(unreachable) {
         return Err(refuse(words::NOT_THE_HOME, "the machine that cannot be reached is not the home machine"));
     }
-    if facts.mark.mark.machine != facts.to {
-        return Err(refuse(words::MARK_NOT_SIGNED, "the mark is of another machine than the one picked"));
-    }
-    judge_full_copy(view, facts.kinds, facts.machines, facts.mark)?;
+    compare_names(facts.compare, unreachable, facts.to)?;
+    judge_compare(view, facts.machines, facts.compare)?;
     HOME_LIFE.go(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)?;
-    let id = Id::of(PURPOSE_HANDOVER, &[&unreachable.0.to_stored(), &facts.to.0.to_stored(), &now.0.to_le_bytes()]);
     let record = HandOverRecord {
-        id,
+        id: handover_id(unreachable, facts.to, now),
         from: unreachable,
         to: facts.to,
         state: HomeState::HomeIsBAndAByItsOwnCopy,
-        mark: facts.mark.id(),
+        compare: facts.compare.id(),
         image: None,
         at: now,
         sealed_by_from: None,
@@ -290,7 +538,7 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverFacts<'_>, unreachable
 /// RP-9: may this machine do work that needs the home machine? The latest hand-over that names it
 /// decides: not while it is frozen in one it began, nor before it has adopted one that goes to it;
 /// yes once it adopted, or was picked while the old home was away (and the old one too, by its own
-/// copy, until they meet); no once it handed the home away; a cancelled one leaves the home where
+/// copy, until they meet: its copy holds the pick's record only once they met); no once it handed the home away; a cancelled one leaves the home where
 /// it was. With no hand-over, the home in Machine's part.
 pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId) -> bool {
     let is_home = machines.home() == Some(me);
@@ -299,7 +547,8 @@ pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId)
     match h.state {
         HomeState::SealedNotYetAdopted => false,
         HomeState::HomeIsB => h.to == me,
-        HomeState::HomeIsBAndAByItsOwnCopy => true,
+        // A copy that holds the pick's record has met the new home: only the pick serves.
+        HomeState::HomeIsBAndAByItsOwnCopy => h.to == me,
         HomeState::HomeIsA | HomeState::HomeIsAAndACannotBeReached => is_home,
     }
 }
