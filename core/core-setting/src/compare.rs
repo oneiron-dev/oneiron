@@ -82,12 +82,15 @@ pub enum Direction {
     Loosens,
     Same,
     CannotCompare,
+    /// A key with no order took another value: neither tighter nor looser. Only the list of changes says it
+    /// ([`crate::value_change`]); the Gate judges it as it judges [`Direction::CannotCompare`].
+    Changed,
 }
 
 impl Direction {
     /// True for a move that is not provably safe: a loosening, or one that cannot be compared.
     pub fn is_loose(self) -> bool {
-        matches!(self, Direction::Loosens | Direction::CannotCompare)
+        matches!(self, Direction::Loosens | Direction::CannotCompare | Direction::Changed)
     }
 }
 

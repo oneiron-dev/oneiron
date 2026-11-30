@@ -209,7 +209,11 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
 pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>) -> Result<ChangeOf, Refusal> {
     let decl = keys.require(key)?;
     let (before, _) = read_slot(view, decl, &place);
-    let direction = classify_move(decl, &place, &before, after, &read_default(view, decl));
+    let direction = match classify_move(decl, &place, &before, after, &read_default(view, decl)) {
+        // A key with no order is not looser for another value: the list says "changed".
+        Direction::CannotCompare if !decl.rule.has_meet() => Direction::Changed,
+        d => d,
+    };
     let from = match before {
         SlotRead::Value(v) => Some(v),
         SlotRead::Unreadable => Some(decl.strictest.clone()),

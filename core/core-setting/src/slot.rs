@@ -422,7 +422,9 @@ impl<'a> Reading<'a> {
             .filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c)))
             .copied()
             .collect();
-        if latest.is_empty() { self.empty.clone() } else { self.combine(&latest, depth + 1) }
+        // No value that every one of them descends from: the key's strictest stays in force, never the empty slot,
+        // so that a conflict is a row the reader sees ("in conflict") and never a fall back to the default.
+        if latest.is_empty() { SlotRead::Value(self.decl.strictest.clone()) } else { self.combine(&latest, depth + 1) }
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {

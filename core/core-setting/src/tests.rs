@@ -1168,3 +1168,41 @@ mod order_properties {
         }
     }
 }
+
+/// Two Owners set a key with no order on two machines, and no value is below both: the vault's row stays, reads
+/// "in conflict", and the key's strictest value is in force, never the default (a cap switched on twice never reads
+/// as no cap).
+#[test]
+fn a_conflict_with_no_common_value_keeps_its_row_and_reads_the_strictest() {
+    let (store, mut w, keys) = opened();
+    let acts = [
+        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![])]),
+        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![])]),
+    ];
+    let mut part = SettingPart::new();
+    for a in &acts {
+        fold(&mut part, a, &owner_proofs(), &keys).unwrap();
+    }
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
+    assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
+}
+
+/// A risky key with no order: another value is "changed" in the list of changes and nothing on the taint line; it
+/// stands relaxed only when the Owner moves its mark to normal.
+#[test]
+fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
+    let mut all = decls();
+    all.retain(|(_, d)| d.name != MODEL);
+    all.push((CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let of = value_change(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, Some(&text("remote"))).unwrap();
+    assert!(matches!(of, ChangeOf::Value { direction: Direction::Changed, .. }), "the list says changed");
+    set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("remote"));
+    assert!(relaxed_risky(&store.snapshot(), &keys).is_empty(), "nothing on the taint line");
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &MODEL, SetBy::Normal, &owner()).unwrap(), "relax the mark");
+    let relaxed = relaxed_risky(&store.snapshot(), &keys);
+    assert_eq!(relaxed.iter().map(|r| (r.key.clone(), r.mark_now_normal, r.value_looser)).collect::<Vec<_>>(), vec![(MODEL, true, false)]);
+}

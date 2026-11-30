@@ -269,14 +269,16 @@ pub struct RelaxedRisky {
 
 /// Whether a key stands relaxed, from values alone: its declaration, its mark in force and its value in force at the
 /// vault. A key declared risky stands relaxed when the Owner moved its mark to normal or when its value is looser than
-/// its declared default (or cannot be compared with it); a key declared normal never does. The read that hands these in
-/// is [`crate::relaxed_risky`].
+/// its declared default (or cannot be compared with it); a key declared normal never does. A risky key with no order
+/// has no looser value: it stands relaxed only by its mark, and a change of its value is "changed" in the list of
+/// changes ([`crate::Direction::Changed`]) and nothing on the taint line. The read that hands these in is
+/// [`crate::relaxed_risky`].
 pub fn relaxation(decl: &KeyDecl, mark: SetBy, in_force: &Value) -> Option<RelaxedRisky> {
     if decl.set_by != SetBy::Risky {
         return None;
     }
     let mark_now_normal = mark == SetBy::Normal;
-    let value_looser = direction(decl.rule, &decl.default, in_force).is_loose();
+    let value_looser = decl.rule.has_meet() && direction(decl.rule, &decl.default, in_force).is_loose();
     (mark_now_normal || value_looser).then(|| RelaxedRisky {
         key: decl.name.clone(),
         mark_now_normal,
