@@ -172,3 +172,54 @@ fn ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phon
     assert_eq!(word(w.fold(&other_label, PLAIN)), words::PAYLOAD_UNREADABLE);
     assert_eq!(w.part.device_class(&MachineId::of(&[b"nobody"])), None);
 }
+
+/// The old engine's election properties (MA8, and the fix "the host root acts as nobody" of the
+/// old home pick): the home is picked by an Owner only, among machines that are in and answered
+/// for; a machine that is held, in conflict or removed is not picked, and our host's key picks none.
+#[test]
+fn ma8_the_home_is_picked_by_an_owner_among_machines_in_and_answered_and_our_hosts_key_picks_none() {
+    let mut ks = core_secret::Keystore::in_memory();
+    let owner_key = ks.generate();
+    let host = ks.generate();
+    let host_pub = ks.public(&host).unwrap();
+    let mut w = World::with(ks, owner_key, core_people::Rooting::Hosted { host: host_pub }, MachineClass::Hosted);
+    let hosted = first_machine_draft(&w.ks, &w.home_key, w.vault, w.owner, MachineClass::Hosted).unwrap();
+    let a = w.sign_next(&host, hosted);
+    w.fold(&a, PLAIN).unwrap();
+    let owner_key = w.owner_key.clone();
+    let pick = |machine| ActDraft::of(KIND_HOME_PICKED, &HomePick { machine });
+    let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
+    let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
+    w.fold_grant(&signed[1]).unwrap();
+    // Our host's key roots this vault and still picks no home.
+    let by_host = w.sign_next(&host, pick(laptop));
+    assert_eq!(word(w.fold(&by_host, PLAIN)), words::NOT_AN_OWNER);
+    // Held: paired with no answer, then only the machine's own word.
+    let (held, held_key, signed) = w.pair(2, Reach::Vault, None, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let own_word = w.sign_next(&held_key, World::profile(held, w.owner, MachineClass::Yours, 1));
+    w.fold(&own_word, PLAIN).unwrap();
+    assert_eq!(w.part.state(&held), MachineState::Held);
+    let p = w.sign_next(&owner_key, pick(held));
+    assert_eq!(word(w.fold(&p, PLAIN)), words::NO_CLASS);
+    // In conflict: two answers of the Owner's made apart that say otherwise.
+    let (torn, _, signed) = w.pair(3, Reach::Vault, None, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let base = w.head.unwrap();
+    let one = w.sign(&owner_key, World::profile(torn, w.owner, MachineClass::Yours, 1), vec![base], 40);
+    let other = w.sign(&owner_key, World::profile(torn, w.owner, MachineClass::Work, 1), vec![base], 40);
+    w.fold(&one, PLAIN).unwrap();
+    w.fold(&other, PLAIN).unwrap();
+    assert_eq!(w.part.state(&torn), MachineState::Conflict);
+    let p = w.sign_next(&owner_key, pick(torn));
+    assert_eq!(word(w.fold(&p, PLAIN)), words::NO_CLASS);
+    // The Owner's pick of a machine that is in and answered for stands; once it is removed there is no home.
+    let p = w.sign_next(&owner_key, pick(laptop));
+    w.fold(&p, PLAIN).unwrap();
+    assert_eq!(w.part.home(), Some(laptop));
+    let end = w.sign_next(&owner_key, ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
+    w.fold(&end, PLAIN).unwrap();
+    assert_eq!(w.part.home(), None, "a removed machine is no home");
+    let p = w.sign_next(&owner_key, pick(laptop));
+    assert_eq!(word(w.fold(&p, PLAIN)), words::REMOVED);
+}
