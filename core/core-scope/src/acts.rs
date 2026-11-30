@@ -16,7 +16,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A room is made: the payload is the roster as [`RoomRoster::make`] gives it.
 pub const ACT_ROOM_MADE: Name = Name::new("scope.room.made");
@@ -48,10 +48,12 @@ pub fn line_payload(roster: Id, line: &Change) -> Vec<u8> {
 /// Setting sit above Scope, so their answers are handed in as values).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mover<'a> {
-    /// The acts of Scope's kinds this act was written after that its own parents do not name: the
-    /// ones reached from its parents through acts of other notions, as Vault proved the signed
-    /// parents. The nearest suffice (what a line knew is in the log). The fold reads an act's
-    /// parents itself; a line's own word of what it knew is checked against both.
+    /// The counted acts of Scope's kinds ([`Rosters::counted`]) this act was written after that
+    /// its own parents do not name: the ones reached from its parents through acts that are not
+    /// such (acts of other notions, and acts of Scope's kinds that did not count), as Vault proved
+    /// the signed parents. The nearest suffice: the fold walks on from them and from the act's
+    /// parents through Scope's acts of every roster. A line's own word of what it knew is checked
+    /// against that walk.
     pub before: &'a [Id],
     pub who: Id,
     pub kind: ActorKind,
@@ -63,22 +65,68 @@ pub struct Mover<'a> {
     pub erased: Option<Id>,
 }
 
+/// What the part keeps of one act that counted: the line it carried, and the counted acts of
+/// Scope's kinds it was written after (those of its parents, and what the Gate handed in).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    pub roster: Id,
+    pub line: ChangeId,
+    pub after: Vec<Id>,
+}
+
 /// What Scope's signed acts so far amount to: every room and every private thread, each with its
 /// change log. Who is in is the fold of a log, never kept beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Rosters {
     pub rooms: BTreeMap<Id, RoomRoster>,
     pub threads: BTreeMap<Id, PrivateThread>,
-    /// The line each folded act carried, by the act's id: `(roster, line)`. A later act's parents
-    /// name acts; this is how the fold knows which lines of a roster that act was written after.
-    pub carried: BTreeMap<Id, (Id, ChangeId)>,
+    /// By the id of each act that counted. A later act's parents name acts; this is how the fold
+    /// knows which lines of a roster that act was written after, whichever roster the acts
+    /// between belong to.
+    pub carried: BTreeMap<Id, Carried>,
 }
 
 impl Rosters {
-    /// The lines of `roster` carried by the acts `act` was written after.
-    fn after(&self, act: &ActParts, mover: &Mover<'_>, roster: &Id) -> Vec<ChangeId> {
-        let acts = act.parents.iter().map(|p| &p.0).chain(mover.before);
-        acts.filter_map(|a| self.carried.get(a)).filter(|(of, _)| of == roster).map(|(_, line)| *line).collect()
+    /// True when `act` is an act of Scope's kinds that counted here. The Gate stops its walk of an
+    /// act's signed ancestry at such an act ([`Mover::before`]) and walks on through every other.
+    pub fn counted(&self, act: &Id) -> bool {
+        self.carried.contains_key(act)
+    }
+
+    /// The counted acts `act` was written after: those of its parents, and those handed in. An
+    /// act handed in that this part does not hold is one this machine lacks.
+    fn written_after(&self, act: &ActParts, mover: &Mover<'_>) -> Result<Vec<Id>, Refusal> {
+        if let Some(lacking) = mover.before.iter().find(|a| !self.counted(a)) {
+            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("the act {} was written after the act {lacking} of Scope, which this machine has not counted", act.id)));
+        }
+        let mut after: Vec<Id> = act.parents.iter().map(|p| p.0).filter(|p| self.counted(p)).chain(mover.before.iter().copied()).collect();
+        after.sort();
+        after.dedup();
+        Ok(after)
+    }
+
+    /// The lines of `roster` nearest before the acts `from`: the walk goes through the acts of
+    /// every other roster and stops at an act of this one (what that line knew is in the log, and
+    /// the fold proved it when the act counted).
+    fn after(&self, from: &[Id], roster: &Id) -> Vec<ChangeId> {
+        let (mut todo, mut seen, mut lines) = (from.to_vec(), BTreeSet::new(), Vec::new());
+        while let Some(act) = todo.pop() {
+            let Some(carried) = self.carried.get(&act).filter(|_| seen.insert(act)) else { continue };
+            match carried.roster == *roster {
+                true => lines.push(carried.line),
+                false => todo.extend(&carried.after),
+            }
+        }
+        lines
+    }
+
+    /// A roster is made by an act written after no act of it: a making written after the roster
+    /// was made counts for nothing, in whatever order the acts arrive.
+    fn not_made_before(&self, act: &ActParts, from: &[Id], roster: &Id) -> Result<(), Refusal> {
+        match self.after(from, roster).is_empty() {
+            true => Ok(()),
+            false => Err(Refusal::new(words::OTHER_ROSTER, format!("the act {} makes the roster {roster} again, and was written after an act of it", act.id))),
+        }
     }
 }
 
@@ -93,15 +141,6 @@ fn never_made(roster: &Id) -> Refusal {
     Refusal::new(words::LOG_INCOMPLETE, format!("a line came for the roster {roster}, which no act this machine holds has made"))
 }
 
-/// A roster is made by one act: a second making of it, by another or at another moment, is refused
-/// (a replay of the first changes nothing).
-fn made_once(act: &ActParts, log: &crate::log::ChangeLog, first: ChangeId) -> Result<(), Refusal> {
-    match log.lines().any(|line| line.id() == first) {
-        true => Ok(()),
-        false => Err(Refusal::new(words::OTHER_ROSTER, format!("the act {} makes the roster {} again, which another act made", act.id, log.of()))),
-    }
-}
-
 fn not_as_made(act: &ActParts) -> Refusal {
     Refusal::new(words::LOG_LINE_ALTERED, format!("the roster in the act {} is not as its maker makes one", act.id))
 }
@@ -114,36 +153,37 @@ impl FoldRule for RosterActs {
     }
     fn fold_act(&self, part: &mut Rosters, act: &ActParts, mover: &Mover<'_>) -> Result<(), Refusal> {
         let actor = Actor { who: mover.who, kind: mover.kind };
+        let from = part.written_after(act, mover)?;
         let (roster, line) = if act.kind == ACT_ROOM_MADE {
             let made: RoomRoster = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "room"))?;
             let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();
-            if RoomRoster::make(made.room(), *made.place(), made.roles().clone(), &actor, first.at())?.roster != made {
+            // The room's id is the fingerprint of its making, so two acts that make one id make one room.
+            if RoomRoster::make_at(*made.place(), made.roles().clone(), &actor, first.at())?.roster != made {
                 return Err(not_as_made(act));
             }
-            match part.rooms.get(&made.room()) {
-                Some(have) => made_once(act, have.log(), first.id())?,
-                None => drop(part.rooms.insert(made.room(), made.clone())),
-            }
-            (made.room(), first.id())
+            let room = made.room();
+            part.not_made_before(act, &from, &room)?;
+            part.rooms.entry(room).or_insert(made);
+            (room, first.id())
         } else if act.kind == ACT_THREAD_STARTED {
             let made: PrivateThread = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "private thread"))?;
             let first = made.log().lines().next().ok_or_else(|| not_as_made(act))?.clone();
-            // The room the thread hangs in, as this act was proved to know it: the starter is in it there.
-            let room = part.rooms.get(&made.room()).ok_or_else(|| never_made(&made.room()))?.as_known_by(&part.after(act, mover, &made.room()));
-            if PrivateThread::start_in(&room, made.thread(), *made.place(), &actor, mover.standing, first.at())?.roster != made {
+            // The room the thread hangs in, as this act was proved to know it: for every starter
+            // the room is among the acts the start was written after.
+            let room = part.rooms.get(&made.room()).ok_or_else(|| never_made(&made.room()))?.as_known_by(&part.after(&from, &made.room()));
+            if PrivateThread::start_in(&room, *made.place(), &actor, mover.standing, first.at())?.roster != made {
                 return Err(not_as_made(act));
             }
-            match part.threads.get(&made.thread()) {
-                Some(have) => made_once(act, have.log(), first.id())?,
-                None => drop(part.threads.insert(made.thread(), made.clone())),
-            }
-            (made.thread(), first.id())
+            let thread = made.thread();
+            part.not_made_before(act, &from, &thread)?;
+            part.threads.entry(thread).or_insert(made);
+            (thread, first.id())
         } else {
             let LineOfAct { roster, line } = core_rows::form::decode(&act.payload).map_err(|_| unreadable(act, "line of a roster"))?;
             if line.by() != mover.who {
                 return Err(Refusal::new(words::LINE_BY_ANOTHER, format!("the line in the act {} names a mover the act's signer does not write for", act.id)));
             }
-            let after = part.after(act, mover, &roster);
+            let after = part.after(&from, &roster);
             if act.kind == ACT_ROOM_LINE {
                 let room = part.rooms.get(&roster).ok_or_else(|| never_made(&roster))?.take_line(&line, &after, mover)?;
                 part.rooms.insert(roster, room);
@@ -155,7 +195,7 @@ impl FoldRule for RosterActs {
             }
             (roster, line.id())
         };
-        part.carried.insert(act.id, (roster, line));
+        part.carried.insert(act.id, Carried { roster, line, after: from });
         Ok(())
     }
 }
@@ -194,6 +234,9 @@ mod tests {
         let id = Id::of(core_base::fingerprint::Purpose::new("test.scope.acts"), &[&[n], &payload]);
         ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer: self::id("a key of the mover"), seq: u64::from(n), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(n)), payload }
     }
+    fn human(who: Id) -> Actor {
+        Actor { who, kind: ActorKind::Human }
+    }
     fn person(who: Id) -> Mover<'static> {
         Mover { before: &[], who, kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
     }
@@ -204,10 +247,10 @@ mod tests {
     /// the act that carries it was written after, never the line's own word.
     #[test]
     fn t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine() {
-        let (room, owner, member, guest) = (id("room"), id("owner"), id("member"), id("guest"));
-        let human = |who| Actor { who, kind: ActorKind::Human };
-        let place = Place { relationship: Axis::One(room), ..Place::whole_world(id("world")) };
-        let made = RoomRoster::make(room, place, RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        let (owner, member, guest) = (id("owner"), id("member"), id("guest"));
+        let place = Place { relationship: Axis::One(id("the room's place")), ..Place::whole_world(id("world")) };
+        let made = RoomRoster::make_at(place, RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        let room = made.room();
         let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
         // Two machines go on from the same roster without knowing of each other.
         let here = added.roster.remove(&human(owner), member, Moment(3)).unwrap();
@@ -261,7 +304,8 @@ mod tests {
         assert_eq!(refused(&act(ACT_ROOM_LINE, 2, b"no line".to_vec(), &[]), person(owner)), words::ROW_UNREADABLE);
         assert_eq!(refused(&act(ACT_ROOM_MADE, 1, head_payload(&added.roster), &[]), person(owner)), words::LOG_LINE_ALTERED, "a room that comes with more than its maker");
         let made_again = RoomRoster::make(room, place, RoomRoles::shipped(), &human(guest), Moment(1)).unwrap().roster;
-        assert_eq!(refused(&act(ACT_ROOM_MADE, 6, head_payload(&made_again), &[]), person(guest)), words::OTHER_ROSTER, "a room is made by one act; a second maker is not merged in");
+        assert_eq!(refused(&act(ACT_ROOM_MADE, 6, head_payload(&made_again), &[]), person(guest)), words::LOG_LINE_ALTERED, "a room's id is the fingerprint of its making; a second maker makes another room, never this one");
+        assert_eq!(refused(&act(ACT_ROOM_MADE, 6, head_payload(&made), &[&a2]), person(owner)), words::OTHER_ROSTER, "a making written after the room's own acts makes nothing");
         assert_eq!(part, before);
         // The vault's Owner writes the same line from outside the room, and it stands.
         let owner_of_the_vault = Mover { standing: VaultStanding::Owner, ..person(guest) };
@@ -269,24 +313,101 @@ mod tests {
         assert_eq!(part.rooms[&room].state_of(&guest), crate::room::RoomState::In);
 
         // A private thread is started and changed by acts of its own kinds. It is started by
-        // someone who is in its room as the act knew the room, at a place that is not the room's.
-        let thread_place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let start = |starter: Id, at: Place| head_payload(&PrivateThread::start(id("thread"), room, at, &human(starter), Moment(7)).unwrap().roster);
+        // someone who is in its room as the act knew the room, at a place made for the thread;
+        // and the room is among what the start was written after, for the vault's Owner too.
+        let thread_place = Place { relationship: Axis::One(id("the thread's place")), ..Place::whole_world(id("world")) };
+        let start = |starter: Id, at: Place| head_payload(&PrivateThread::start(PrivateThread::id_of(&room, &at, &starter, Moment(7)), room, at, &human(starter), Moment(7)).unwrap().roster);
         let mut refused = |act: &ActParts, mover: Mover| RosterActs.fold_act(&mut part, act, &mover).unwrap_err().word;
         assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(id("stranger"), thread_place), &[&a5]), person(id("stranger"))), words::NOT_A_MEMBER);
-        assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(owner, thread_place), &[]), person(owner)), words::NOT_A_MEMBER, "the act knew nothing of the room");
+        assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(owner, thread_place), &[]), person(owner)), words::LOG_INCOMPLETE, "the act knew nothing of the room");
+        assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(guest, thread_place), &[]), owner_of_the_vault), words::LOG_INCOMPLETE, "nor does the start of the vault's Owner count before the room is proved");
         assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(owner, place), &[&a5]), person(owner)), words::THREAD_PLACE_IN_ROOM);
-        let thread = PrivateThread::start(id("thread"), room, thread_place, &human(owner), Moment(7)).unwrap().roster;
+        assert_eq!(refused(&act(ACT_THREAD_STARTED, 7, start(owner, Place::whole_world(id("world"))), &[&a5]), person(owner)), words::THREAD_PLACE_IN_ROOM, "a place that covers the room's");
+        let thread = PrivateThread::start_in(&part.rooms[&room], thread_place, &human(owner), VaultStanding::Other, Moment(7)).unwrap().roster;
         let joined = thread.add_by(&human(owner), VaultStanding::Other, member, History::FromNow, Moment(8)).unwrap();
         let started = act(ACT_THREAD_STARTED, 7, head_payload(&thread), &[&a5]);
         RosterActs.fold_act(&mut part, &started, &person(owner)).unwrap();
-        RosterActs.fold_act(&mut part, &act(ACT_THREAD_LINE, 8, line_payload(id("thread"), &joined.line), &[&started]), &person(owner)).unwrap();
-        assert_eq!(part.threads[&id("thread")], joined.roster);
+        RosterActs.fold_act(&mut part, &act(ACT_THREAD_LINE, 8, line_payload(thread.thread(), &joined.line), &[&started]), &person(owner)).unwrap();
+        assert_eq!(part.threads[&thread.thread()], joined.roster);
 
         // A line that says someone was erased is taken only with People's erasure of that person.
         let erasure = line_act(9, &part.rooms[&room].erase(member, owner, Moment(9)).line, &[&a5]);
         assert_eq!(RosterActs.fold_act(&mut part, &erasure, &person(owner)).unwrap_err().word, words::ERASURE_UNPROVED);
         RosterActs.fold_act(&mut part, &erasure, &Mover { erased: Some(member), ..person(owner) }).unwrap();
         assert_eq!(part.rooms[&room].state_of(&member), crate::room::RoomState::NotIn);
+    }
+
+    /// What a line knew comes from its act's whole signed ancestry, whichever roster the acts
+    /// between belong to: a removal in a room, then an act of a thread written after it, then a
+    /// move in the room by an act that names the thread's act. The removal is found.
+    #[test]
+    fn what_a_line_knew_is_found_through_the_acts_of_another_roster() {
+        let (owner, member, guest) = (id("owner"), id("member"), id("guest"));
+        let place = |name: &str| Place { relationship: Axis::One(id(name)), ..Place::whole_world(id("world")) };
+        let made = RoomRoster::make_at(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+        let room = made.room();
+        let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
+        let removed = added.roster.remove(&human(owner), member, Moment(3)).unwrap();
+        let thread = PrivateThread::start_in(&added.roster, place("the thread's place"), &human(owner), VaultStanding::Other, Moment(4)).unwrap().roster;
+        let in_thread = thread.add_by(&human(owner), VaultStanding::Other, guest, History::FromNow, Moment(5)).unwrap();
+        let a1 = act(ACT_ROOM_MADE, 1, head_payload(&made), &[]);
+        let a2 = act(ACT_ROOM_LINE, 2, line_payload(room, &added.line), &[&a1]);
+        let a3 = act(ACT_ROOM_LINE, 3, line_payload(room, &removed.line), &[&a2]);
+        let a4 = act(ACT_THREAD_STARTED, 4, head_payload(&thread), &[&a2]);
+        let a5 = act(ACT_THREAD_LINE, 5, line_payload(thread.thread(), &in_thread.line), &[&a4, &a3]);
+        let mut part = Rosters::default();
+        for a in [&a1, &a2, &a3, &a4, &a5] {
+            RosterActs.fold_act(&mut part, a, &person(owner)).unwrap();
+        }
+        // The removed member writes on the room as it was before the removal, in an act that
+        // names the thread's act (written after the removal) and the add.
+        let hides_the_removal = added.roster.add(&human(member), guest, History::FromNow, None, Moment(6)).unwrap();
+        let a6 = act(ACT_ROOM_LINE, 6, line_payload(room, &hides_the_removal.line), &[&a5, &a2]);
+        assert_eq!(RosterActs.fold_act(&mut part, &a6, &person(member)).unwrap_err().word, words::LINE_KNEW_OTHERWISE);
+        // A move made after the removal, in an act that names only the thread's act, counts.
+        let after_the_removal = removed.roster.add(&human(owner), guest, History::Full, None, Moment(7)).unwrap();
+        RosterActs.fold_act(&mut part, &act(ACT_ROOM_LINE, 7, line_payload(room, &after_the_removal.line), &[&a5]), &person(owner)).unwrap();
+        assert_eq!(part.rooms[&room], after_the_removal.roster);
+        // An act handed in as written after an act of Scope's that this machine has not counted is refused.
+        let lacking = Mover { before: &[a6.id], ..person(owner) };
+        assert_eq!(RosterActs.fold_act(&mut part, &a3, &lacking).unwrap_err().word, words::LOG_INCOMPLETE);
+    }
+
+    proptest::proptest! {
+        /// A roster is one making: its id is the fingerprint of its making, so two acts that make
+        /// one id carry one roster and the first to arrive chooses nothing; a making that names
+        /// the id with another place, or one written after the roster's own acts, counts for
+        /// nothing. The same in every order of arrival.
+        #[test]
+        fn a_roster_is_one_making_in_every_order_of_arrival(order in proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just((0..6usize).collect::<Vec<usize>>()))) {
+            let (owner, member, guest) = (id("owner"), id("member"), id("guest"));
+            let place = |name: &str| Place { relationship: Axis::One(id(name)), ..Place::whole_world(id("world")) };
+            let made = RoomRoster::make_at(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+            let room = made.room();
+            let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
+            let more = added.roster.add(&human(owner), guest, History::Full, None, Moment(3)).unwrap();
+            let elsewhere = RoomRoster::make(room, place("another place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
+            let first = act(ACT_ROOM_MADE, 1, head_payload(&made), &[]);
+            let again = act(ACT_ROOM_MADE, 2, head_payload(&made), &[]);
+            let line = act(ACT_ROOM_LINE, 3, line_payload(room, &added.line), &[&first]);
+            let after_both = act(ACT_ROOM_LINE, 4, line_payload(room, &more.line), &[&again, &line]);
+            let at_another_place = act(ACT_ROOM_MADE, 5, head_payload(&elsewhere), &[]);
+            let made_after_its_line = act(ACT_ROOM_MADE, 6, head_payload(&made), &[&line]);
+            let acts = [&first, &again, &line, &after_both, &at_another_place, &made_after_its_line];
+            // An act arrives after the acts it names: Vault proves an act's signed parents first.
+            let (mut part, mut arrived) = (Rosters::default(), Vec::new());
+            while arrived.len() < acts.len() {
+                for a in order.iter().map(|n| acts[*n]) {
+                    if !arrived.contains(&a.id) && a.parents.iter().all(|p| arrived.contains(&p.0)) {
+                        let _ = RosterActs.fold_act(&mut part, a, &person(owner));
+                        arrived.push(a.id);
+                    }
+                }
+            }
+            proptest::prop_assert_eq!(part.rooms.len(), 1);
+            proptest::prop_assert_eq!(&part.rooms[&room], &more.roster, "the room is its one making and the lines after it");
+            proptest::prop_assert!(part.counted(&first.id) && part.counted(&again.id), "two acts that carry one making are one making");
+            proptest::prop_assert!(!part.counted(&at_another_place.id) && !part.counted(&made_after_its_line.id));
+        }
     }
 }

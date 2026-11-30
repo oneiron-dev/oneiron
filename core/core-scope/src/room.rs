@@ -12,7 +12,7 @@ use crate::log::{Basis, Change, ChangeId, ChangeLog, ChangeWhat, History, Member
 use crate::roles::{Power, RoomRoles};
 use crate::{Actor, ActorKind, Member, Place, Roster, Sight, VaultStanding, level, words};
 use crate::{Moment, decode, encode};
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,6 +68,8 @@ pub struct Changed<T> {
     pub line: Change,
 }
 
+const PURPOSE_ROOM: Purpose = Purpose::new("scope.room.id");
+
 /// The stored roster of one room.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoster {
@@ -91,6 +93,19 @@ impl RoomRoster {
         let role = empty.roles.first().cloned();
         let (log, line) = empty.log.write(at, maker.who, Basis::Outside, ChangeWhat::Add { who: maker.who, history: History::Full, role });
         Ok(Changed { roster: RoomRoster { log, ..empty }, line })
+    }
+
+    /// The id of the room `maker` makes at `place` with `roles` at `at`: the fingerprint of its
+    /// making. So one id is one making: two acts that make the same id carry the same room, and
+    /// neither the order they arrive in nor a second maker chooses its place or its roles.
+    pub fn id_of(place: &Place, roles: &RoomRoles, maker: &Id, at: Moment) -> Id {
+        Id::of(PURPOSE_ROOM, &[&encode(place), &encode(roles), &maker.to_stored(), &at.0.to_le_bytes()])
+    }
+
+    /// [`Self::make`] of the room whose id its making gives ([`Self::id_of`]): the call a body
+    /// makes, and the one the fold of `scope.room.made` judges a room by.
+    pub fn make_at(place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        Self::make(Self::id_of(&place, &roles, &maker.who, at), place, roles, maker, at)
     }
 
     pub fn room(&self) -> Id {
