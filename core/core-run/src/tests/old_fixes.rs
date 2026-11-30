@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// Old-fix property RN8: a Run stop request leaves the held lease's expiry unchanged, even when the request is repeated.
 #[test]
 fn a_stop_asked_of_a_running_try_leaves_its_lease_end_as_it_was_also_when_it_is_asked_again() {
     let mut a = Bench::a();
@@ -14,6 +15,7 @@ fn a_stop_asked_of_a_running_try_leaves_its_lease_end_as_it_was_also_when_it_is_
     assert_eq!(a.store.markers(&WORK_ASK_STOP).len(), 1, "one stop is asked for, once");
 }
 
+/// Old-fix property RN23: the Run distinguishes missing, erased, and malformed records without treating them as runnable, decoding erased bodies, or inventing contents.
 #[test]
 fn a_missing_try_and_a_try_that_does_not_read_are_told_apart_and_neither_is_run() {
     let mut a = Bench::a();
@@ -32,6 +34,7 @@ fn a_missing_try_and_a_try_that_does_not_read_are_told_apart_and_neither_is_run(
 
 /// The old job journal refused a record whose number was not above the last one. Here an entry's
 /// number is its key, and a key is written once.
+/// Old-fix property RN17: a Run resumes from a verified, locally bound durable checkpoint and never executes a step whose outcome it already recorded.
 #[test]
 fn a_journal_entry_is_written_once_of_two_renewals_built_from_one_view_only_one_lands() {
     let mut a = Bench::a();

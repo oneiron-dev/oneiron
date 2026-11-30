@@ -85,6 +85,7 @@ fn owed_work_is_taken_by_the_home_machine_and_by_no_other_whatever_its_copy_of_t
 /// The landing inside one Store: the lease is judged when the delivery is built, and the batch
 /// expects the rows that judgement read. A lease that was renewed, or a take-over that landed,
 /// between the judgement and the commit refuses the delivery at the commit.
+/// Old-fix property RN24: Run writes keep their originating try and fence across execution boundaries rather than using the receiving worker's context.
 #[test]
 fn a_delivery_whose_lease_changed_since_its_judgement_does_not_land() {
     let mut a = Bench::a();

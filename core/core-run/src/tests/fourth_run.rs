@@ -10,6 +10,7 @@ fn other_row(name: &[u8]) -> Draft {
     Draft::in_form(RowKey::new(Name::new("test.held"), name.to_vec()), Name::new("test.held"), place(), &1u8).expect("a number has a form")
 }
 
+/// Old-fix property RN5: a parked Run records its exact wait, wakes only once on a verified matching release, and retires only that wait.
 #[test]
 fn rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_after_its_own_commit() {
     let mut a = Bench::a();
@@ -169,6 +170,7 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
     assert_eq!(told, vec![vec![b't', 2], b"told".to_vec()], "the pack heard its outcome once");
 }
 
+/// Old-fix property RN24: Run writes keep their originating try and fence across execution boundaries rather than using the receiving worker's context.
 #[test]
 fn an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_take_over() {
     let (mut a, mut b) = (Bench::a(), Bench::b());

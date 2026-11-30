@@ -14,6 +14,7 @@ pub(super) fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> Try
     t
 }
 
+/// Old-fix property RN12: Run indexes and paged views match the complete declared selection and order from one committed snapshot without decoding unrelated records.
 #[test]
 fn rn_12_the_late_settlement_of_a_hold_reads_only_the_tries_that_ended_done_with_a_hold_and_a_settled_hold_leaves_the_index() {
     let mut a = Bench::a();

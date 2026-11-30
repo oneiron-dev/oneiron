@@ -78,6 +78,7 @@ fn every_row_of_the_run_is_written_in_the_stored_form_and_read_by_its_one_reader
     assert_eq!((open_tries(&view).len(), children_of(&view, root, None, 9).len()), (2, 1));
 }
 
+/// Old-fix property RN12: Run indexes and paged views match the complete declared selection and order from one committed snapshot without decoding unrelated records.
 #[test]
 fn rn_12_a_restart_reads_the_open_tries_only_however_many_closed_tries_the_vault_holds() {
     let mut a = Bench::a();

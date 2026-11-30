@@ -103,6 +103,8 @@ fn due_again(b: &Bench, from: u64) -> (u64, core_schedule::DueItem) {
 // 1. Fewer commits per try
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property RN19: the Run commits an admission with its declared bindings in one write and publishes neither before any required approval.
+/// Old-fix property RN1: the Run claims the selected eligible try by id and allows at most one live try per work item and one holder per try locally.
 #[test]
 fn rn_1_rn_2_claim_and_start_is_one_batch_that_lands_once_with_started_before_the_effect() {
     let mut a = Bench::a();
@@ -131,6 +133,7 @@ fn rn_1_rn_2_claim_and_start_is_one_batch_that_lands_once_with_started_before_th
     assert!(fence_check(&a.view(), &a.here(2), tr.reference()).is_ok(), "RN-13 before the effect, unchanged");
 }
 
+/// Old-fix property RN19: the Run commits an admission with its declared bindings in one write and publishes neither before any required approval.
 #[test]
 fn enqueue_and_start_makes_a_send_two_commits() {
     let mut a = Bench::a();
@@ -262,6 +265,7 @@ fn rn_4_neither_needs_an_owners_answer_which_writes_the_unconfirmed_try_off_and_
 // 3. The work of an occurrence; 4. Run's keys; 5. a paid firing
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property RN11: a Run derives the same enqueue key on every machine for the same declared work identity, regardless of who submits it.
 #[test]
 fn work_of_occurrence_is_the_rule_of_work_of_due_and_started_work_names_it() {
     let mut a = Bench::a();
@@ -278,6 +282,7 @@ fn work_of_occurrence_is_the_rule_of_work_of_due_and_started_work_names_it() {
     assert_eq!(started_occurrence(&a.view(), &item.key), Some(expected));
 }
 
+/// Old-fix property RN25: Run size and scan thresholds can measure or prompt an ask but cannot reject otherwise valid work or truncate its results.
 #[test]
 fn runs_keys_are_valid_declarations_that_refuse_no_work_and_the_home_goes_first() {
     let table = KeyTable::build(keys().into_iter().map(|k| (NOTION, k))).expect("Run's keys are valid declarations");
@@ -360,6 +365,7 @@ fn rn_6_an_end_is_carried_by_the_signature_of_the_machine_that_ran_it() {
 // 7. The two crash cases, from hand-made rows
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property RN17: a Run resumes from a verified, locally bound durable checkpoint and never executes a step whose outcome it already recorded.
 #[test]
 fn rn_1_a_claim_that_lapsed_before_its_start_goes_back_to_ready() {
     let mut a = Bench::a();
