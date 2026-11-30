@@ -8,6 +8,8 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod unreadable_standing;
+
 const P: Purpose = Purpose::new("test.setting");
 fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])

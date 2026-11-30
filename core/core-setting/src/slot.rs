@@ -15,7 +15,7 @@ use core_decls::setting::{KeyDecl, Sync};
 use crate::key::KeyTable;
 use crate::row::{
     DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, slot_of_row_key,
-    value_draft, value_row_key,
+    stored_value, value_draft, value_row_key,
 };
 use crate::{TABLE_VALUE, Value, words};
 use core_base::fingerprint::Id;
@@ -272,12 +272,11 @@ impl SettingPart {
         let mut part = SettingPart::default();
         for (key, row) in view.scan(&TABLE_VALUE, b"") {
             let Some(slot) = slot_of_row_key(&RowKey::new(TABLE_VALUE, key)) else { continue };
-            let value = match row.read::<ValueRow>() {
-                Some(b) if b.key == slot.key && b.place == slot.place => match b.value {
-                    RowValue::Set(v) => ActValue::Bytes(encode_value(&v)),
-                    RowValue::Unreadable => ActValue::Unreadable,
-                },
-                _ => ActValue::Unreadable,
+            // The same check as the read: a row whose standing says it cannot be read is imported as unreadable, never
+            // as its bytes (SG-2); whether the value fits its key is judged when the slot is read.
+            let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, None)) {
+                Some(v) => ActValue::Bytes(encode_value(&v)),
+                None => ActValue::Unreadable,
             };
             let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
@@ -591,14 +590,11 @@ pub fn rooting_payload(view: &dyn View, keys: &KeyTable) -> SettingActPayload {
         if decl.sync == Sync::Install {
             continue;
         }
-        let value = match row.read::<ValueRow>() {
-            Some(ValueRow { key, place, value: RowValue::Set(v), .. })
-                if key == slot.key && place == slot.place && value_fits(decl, &v) =>
-            {
-                v
-            }
+        // The same check as the read: a row that cannot be read, its standing included, is signed as what it reads as.
+        let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl))) {
+            Some(v) => v,
             // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
-            _ => decl.strictest.clone(),
+            None => decl.strictest.clone(),
         };
         writes.push(SlotWrite::set(slot.key, slot.place, &value, Vec::new()));
     }
