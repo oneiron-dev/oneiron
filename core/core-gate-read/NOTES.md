@@ -1,6 +1,6 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p core-gate-read` after a warm one-line edit **0.24 s** | `cargo test -p core-gate-read` **2.02 s** after an edit (1.56 s with nothing to build) | **4,141** lines of Rust (2,846 without tests).
+Three numbers: `cargo check -p core-gate-read` after a warm one-line edit **0.24 s** | `cargo test -p core-gate-read` **2.02 s** after an edit (1.56 s with nothing to build) | **4,140** lines of Rust (2,845 without tests).
 Measured by hand (`tools/crate_seconds.sh` is not there yet): nelly, 8 jobs, load 12 to 22 from other builders, median of 3, a private const appended to `src/judge.rs` before each run (the edit `price_cut.py` makes). `cargo check --workspace` after the same edit: 1.05 s (this crate, then `core-gate-bodies` and `core-gate`). The uncut Gate, same machine, same way, same hour: check 0.99 to 1.04 s, `cargo check --workspace` 0.96 s, `cargo test -p core-gate` 8.84 to 10.22 s (6.5 s with nothing to build).
 
 What this crate is: the Gate's read side, cut out of the trial's `core-gate` with no line of behaviour changed. Files as they were: `types.rs`, `verbs.rs`, `view.rs`, `judge.rs`, `fold.rs`, `folded.rs`, `words.rs`; new: `lib.rs`, `jobs.rs`. It names neither `core-gate-bodies` nor `core-gate`. Tests: 30 pass, 1 ignored (the 15 of `fold`, 11 of `judge`, 5 of `view`, names kept).
