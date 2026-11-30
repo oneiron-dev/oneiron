@@ -14,6 +14,8 @@ b07-6 | CONTRADICTION | heavy | `TRIAL[vault-8]` stands beside card T2: "a hand-
 b07-7 | SILENT | light | The signed transcript of an act is the postcard bytes of `ActBody` under the purpose `vault.act_signature`; its id is rule 1 over (those bytes, the signature's postcard bytes). The design names no form for it (ARCH-0091 puts signed-transcript domains in a later stage). It is not changed.
 b07-8 | TYPE-GAP | light | A checkpoint's header is no row of Vault's: it travels in Replica's image, and its postcard bytes are what roots attest. It is not changed.
 b07-9 | FAULT | medium | VA4: an end row that does not read made the vault look not deleted (`end()` gave `None`). Now `read_end` and `serves` refuse (`vault.end_unreadable`) and every move of the end refuses over such a row.
+b07-10 | CROSS-NOTION | medium | OWN-OPEN, Vault's share: `VaultPart::root_way_remains(kit_anchor)` (a root key stands, or the kit's anchor can appoint one); the Gate's `check_ways_remain` runs People's share only and must add this one when Vault's part changed.
+b07-11 | SILENT | light | One act's signature is checked up to three times on its way (`append`'s frame, `fold_frame`, `parts`); card T2 asks for once: a verified value handed from `append` to the fold is a join with the Gate.
 
 ## Old fixes of brief 07, as properties
 

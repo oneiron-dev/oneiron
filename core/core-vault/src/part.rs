@@ -163,6 +163,18 @@ impl VaultPart {
         self.seqs.get(signer).copied()
     }
 
+    /// OWN-OPEN (VA-3), Vault's share: after a change, the vault keeps a root key, or the anchor of the owner's printed
+    /// kit can appoint one (a vault rooted by the owner's key, `RootAppointed`). The Gate runs it beside People's,
+    /// Grant's and Secret's shares in the commit of a change of keys, owners or recovery (choice C25): it is a check
+    /// of the commit, never a rule of the fold. A vault not yet rooted is one machine and passes.
+    pub fn root_way_remains(&self, kit_anchor: Option<PublicKey>) -> Result<(), Refusal> {
+        let appointable = self.rooted_by == Some(RootedBy::OwnerKey) && kit_anchor.is_some();
+        if !self.is_rooted() || self.root.is_some() || appointable {
+            return Ok(());
+        }
+        Err(Refusal::new(words::NO_ROOT_WAY, "after this change the vault has no root key and no kit's anchor can appoint one"))
+    }
+
     /// The owner's first key is enrolled and bound (People's two acts of start B counted): from
     /// now on the account alone no longer vouches (ARCH-0096 section 1.5). The Gate calls it when
     /// People's rule has counted the owner's own binding; the root key stays our host's.

@@ -955,3 +955,40 @@ fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     assert_eq!(end::serves(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
     assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
 }
+
+#[test]
+fn own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change() {
+    let mut ks = Keystore::in_memory();
+    let (k, _) = key(&mut ks);
+    let (_, lp) = key(&mut ks);
+    let (_, np) = key(&mut ks);
+    let (_, anchor) = key(&mut ks);
+    for start_b in [false, true] {
+        let chain = if start_b { start::start_b(&ks, &k, [12; 32], Moment(1)) } else { start::start_a(&ks, &k, [12; 32], Moment(1)) }.unwrap();
+        let (v, f) = (chain.vault(), chain.first().clone());
+        let (made, _) = fold(&[f.clone()], None);
+        assert!(made.root_way_remains(None).is_ok(), "a rooted vault with its root key");
+        // Two hand-overs of one moment fence each other (VA-6): no root key is left.
+        let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
+        let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f.id()]);
+        let set = [f.clone(), h1, h2];
+        let ancestry = Ancestry::of(&set);
+        let handed = Handed { ancestry: &ancestry, kit_anchor: None };
+        let mut part = VaultPart::made();
+        for id in ancestry.order(&BTreeSet::new()).acts {
+            let _ = fold_act(&mut part, set.iter().find(|a| a.id() == id).unwrap(), &handed); // the rival counts for nothing
+            if start_b && id == f.id() {
+                part.owner_key_enrolled().unwrap();
+            }
+        }
+        assert!(part.root().is_none());
+        assert_eq!(part.root_way_remains(None).unwrap_err().word, words::NO_ROOT_WAY, "no root key and no kit");
+        let with_kit = part.root_way_remains(Some(anchor));
+        if start_b {
+            assert_eq!(with_kit.unwrap_err().word, words::NO_ROOT_WAY, "our host's root is never appointed by a kit");
+        } else {
+            assert!(with_kit.is_ok(), "the owner's kit can appoint a root");
+        }
+    }
+    assert!(VaultPart::made().root_way_remains(None).is_ok(), "a vault not yet rooted is one machine");
+}
