@@ -689,7 +689,7 @@ pub(crate) fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Nam
 
 /// "Giving needs someone who holds what is given" (DESIGN.md 3.6), "at a place that holds the
 /// Grant's place", "and whose own Grant lets them pass it on" (step 3, 1.8).
-// PORTED FROM crates/oneiron/src/access_grant/delegation.rs and crates/oneiron/src/authority/past_grant_standing.rs (the delegation ceiling: one who gives holds what is given, on the chain back to an Owner, GR9); crates/oneiron/src/consent/widen/mod.rs (a proposal confers nothing: only a new give by one who holds the wider power widens, GR3, GR4).
+// PORTED FROM crates/oneiron/src/access_grant/delegation.rs and crates/oneiron/src/authority/past_grant_standing.rs (the delegation ceiling: one who gives holds what is given, on the chain back to an Owner, GR9); the old engine's widen/mod.rs (brief 11, row "propose-only widening") (a proposal confers nothing: only a new give by one who holds the wider power widens, GR3, GR4).
 fn give(
     part: &mut GrantPart,
     p: Give,
@@ -823,7 +823,7 @@ fn give(
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;
 /// an Owner's Grant is touched only by an Owner or its holder.
-// PORTED FROM crates/oneiron/src/consent/doors/grants/grantee_revocation.rs (take-back by the giver, an Owner or a holder of `grant.take_back`; a holder gives up only its own, GR20).
+// PORTED FROM the old engine's grantee_revocation.rs (brief 11, row "take-back and revocation") (take-back by the giver, an Owner or a holder of `grant.take_back`; a holder gives up only its own, GR20).
 fn may_restrict(
     grant: &Grant,
     by: PersonId,
