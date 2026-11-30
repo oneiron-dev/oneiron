@@ -37,7 +37,7 @@ fn t21_the_id_of_a_receipt_is_the_same_with_a_hidden_write_woven_in() {
 
 /// The card: a reader reads the receipts of its place, and a hidden write adds no line and no count to them.
 #[test]
-#[ignore = "card T21: no read shows a reader a receipt (memory.read_by_place over gate.receipt gives a reader no row); the join that is missing: receipts read as rows, the head at the act's place and each line at its row's place"]
+#[ignore = "card T21: no read shows a reader a receipt (memory.read_by_place over gate.receipt gives a reader no row); the receipt is stored as a head at the act's place and a line at each row's place, and the join that is missing is a read verb of the core that gives a caller the heads and the lines its reach covers"]
 fn t21_a_reader_reads_the_same_receipts_with_a_hidden_write_woven_in() {
     let scene = Scene::weave(ReaderOf::OnePlace);
     let asked = scene.twins.ask(&memory_verbs::READ_BY_PLACE, encode(&TableSelection { table: core_gate::kinds::TABLE_RECEIPT, limit: 0 }), scene.garden);
