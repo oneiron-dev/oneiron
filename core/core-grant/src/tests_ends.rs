@@ -8,7 +8,7 @@ const USE: Name = Name::new("memory.write");
 
 impl Log {
     /// An act of another notion: it is only placed in the log, never folded by Grant.
-    fn act_of_another_notion(&mut self, by: &str, parents: Vec<ActId>) -> SignedAct {
+    pub(super) fn act_of_another_notion(&mut self, by: &str, parents: Vec<ActId>) -> SignedAct {
         let act = self.sign(by, USE, vec![1], parents);
         self.ancestry.add(&act);
         act

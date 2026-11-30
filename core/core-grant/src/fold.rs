@@ -86,7 +86,7 @@ pub const PURPOSE_DEFAULT_GRANTS: core_base::fingerprint::Purpose = core_base::f
 // PORTED FROM crates/oneiron/src/gate/default_manifest.rs (the defaults as one entity proved by its digest; the old manifest's lines of other notions are theirs).
 pub fn default_grants_digest(lines: &[DefaultLine]) -> [u8; 32] {
     let stored = core_rows::form::encode(lines).expect("default lines hold holders, names, sets and reaches, which have a stored form");
-    *Id::of(PURPOSE_DEFAULT_GRANTS, &[&stored]).as_bytes()
+    *core_rows::form::pin_of_stored(PURPOSE_DEFAULT_GRANTS, &stored).as_bytes()
 }
 
 impl FirstGrants {
@@ -122,6 +122,23 @@ pub struct Give {
     /// Set when this give widens a standing Grant: the wider Grant replaces the earlier row and
     /// keeps its id.
     pub widens: Option<GrantId>,
+}
+
+impl Give {
+    /// A give of a role or powers to a holder at a reach: no maximum on a line, widening nothing.
+    /// Every caller outside this crate makes a give here, so a field added later (a Grant's band)
+    /// is one line.
+    pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
+        Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
+    }
+    /// The same give with these maxima on lines.
+    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
+        Give { line_maxima, ..self }
+    }
+    /// The same give as the widening of a standing Grant of the same holder.
+    pub fn widening(self, grant: GrantId) -> Give {
+        Give { widens: Some(grant), ..self }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +262,11 @@ pub(crate) struct Entry {
     /// narrowing reaches the acts it had not seen (card T2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) narrowed_by: Vec<Option<ActId>>,
+    /// Each narrowing that lowered or added a maximum on a line: its act (`None` on one machine) and
+    /// what each such line carried before it (`None`: no maximum). A lowering reaches only the acts
+    /// it had not seen, as a narrowing does (card T2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) lowered_by: Vec<(Option<ActId>, BTreeMap<Id, Option<u64>>)>,
     /// Each widening's act and the Grant as it stood before it, oldest first: "a grant
     /// authorizes only its own causal descendants" (ARCH-0040 `#vault-authority`), so an act that
     /// did not know of a widening is judged under the Grant before it.
@@ -257,6 +279,33 @@ pub(crate) fn saw(parents: &[ActId], ancestry: &Ancestry, x: &ActId) -> bool {
 }
 
 impl Entry {
+    /// The Grant's maxima on lines with only the lowerings for which `applies` says yes (by the
+    /// lowering's act): the maximum a line carried before its first lowering, lowered by each one
+    /// that applies.
+    pub(crate) fn maxima_with(&self, applies: impl Fn(&Option<ActId>) -> bool) -> BTreeMap<Id, u64> {
+        let mut out = self.grant.line_maxima.clone();
+        let lines: BTreeSet<Id> = self.lowered_by.iter().flat_map(|(_, b)| b.keys().copied()).collect();
+        for line in lines {
+            let touched: Vec<(&Option<ActId>, Option<u64>)> = self.lowered_by.iter().filter_map(|(by, b)| b.get(&line).map(|v| (by, *v))).collect();
+            let mut most = touched[0].1;
+            for (i, (by, _)) in touched.iter().enumerate() {
+                let after = touched.get(i + 1).map_or(self.grant.line_maxima.get(&line).copied(), |next| next.1);
+                if applies(by) {
+                    most = match (most, after) {
+                        (Some(m), Some(a)) => Some(m.min(a)),
+                        (None, a) => a,
+                        (m, None) => m,
+                    };
+                }
+            }
+            match most {
+                Some(m) => out.insert(line, m),
+                None => out.remove(&line),
+            };
+        }
+        out
+    }
+
     /// Machine's rule (`MachinePart::stood_at`), for a Grant: standing, no end of it held here,
     /// and the act that started it is among the act's ancestors. A Grant with no start act (rows
     /// of one machine) stood.
@@ -361,6 +410,7 @@ impl GrantPart {
             ended_by: None,
             cause: None,
             narrowed_by: Vec::new(),
+            lowered_by: Vec::new(),
             widenings: Vec::new(),
         };
         self.grants.insert(entry.grant.id, entry);
@@ -444,7 +494,7 @@ pub struct Handed<'a> {
 /// person's, if that person is in and an Owner; once an owner key exists such an act is refused
 /// (`grant.owner_key_required`). See [`person_signing`]. In every other case it folds exactly as
 /// [`fold_act`].
-// TRIAL[grant-16]: Grant's own rules (the giver holds what is given, the maker of a pass holds its power) still judge on the part folded so far; `judge_at` is for the Gate's judgement of other notions' acts, and GR-3 inside the fold stays carried by `history`.
+// Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
     let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer);
     fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history)
@@ -520,6 +570,22 @@ fn signer_unknown() -> Refusal {
     refuse(words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")
 }
 
+/// [`fold_act_proved`] on the seam's one value of a signed act ([`core_rows::act::ActParts`], card
+/// T1), which Vault hands on only once it has verified the signature: the rule of
+/// [`crate::rule::GrantRule`].
+pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let (signer, unsigned) = match proves {
+        SignerProves::Person { actor, .. } => (Some(*actor), None),
+        SignerProves::Nobody(why) => (None, Some(why.clone())),
+    };
+    let id = ActId(act.id);
+    let decided = Decided { signer, unsigned, seed: act.id, act_id: Some(id), at: act.at, history: History::Ancestors(handed.history) };
+    let mut next = part.clone();
+    apply(&mut next, &act.kind, &act.payload, &decided, handed.people, handed.role_table, handed.chain)?;
+    *part = next;
+    Ok(())
+}
+
 fn fold_signed(
     part: &mut GrantPart,
     act: &SignedAct,
@@ -568,6 +634,15 @@ fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 
 fn signer(d: &Decided) -> Result<PersonId, Refusal> {
     d.signer.ok_or_else(|| d.unsigned.clone().unwrap_or_else(signer_unknown))
+}
+
+/// The part on which the signer's authority for this act is judged: as the act's own ancestors
+/// knew it ([`GrantPart::as_known`]), never as folded so far; on one machine, the part itself.
+fn authority<'a>(part: &'a GrantPart, d: &Decided) -> std::borrow::Cow<'a, GrantPart> {
+    match d.history {
+        History::Ancestors(known) => std::borrow::Cow::Owned(part.as_known(known)),
+        History::Linear => std::borrow::Cow::Borrowed(part),
+    }
 }
 
 pub(crate) fn apply(
@@ -725,19 +800,23 @@ fn give(
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
     let giver = Holder::person(by);
+    // Which Grant the give stands on, and whether the giver may give, are decided at the give's
+    // own parents: two machines that meet the give and an end of its moment in either order pick
+    // the same parent.
+    let auth = authority(part, d);
     if p.holder == giver {
         return Err(refuse(words::OWN_WIDENING, "nobody gives to themselves: nobody widens their own Grant"));
     }
     if p.role.is_none() && p.powers.is_empty() {
         return Err(refuse(words::EMPTY_GIVE, "a Grant names a role or at least one power"));
     }
-    check_kind(&p.kind, d.at, by, part, people)?;
+    check_kind(&p.kind, d.at, by, &auth, people)?;
 
     let role_powers: BTreeSet<Name> = match &p.role {
         None => BTreeSet::new(),
         Some(r) if *r == roles::OWNER => {
             // TRIAL[grant-7]: ARCH-0082 gives the Deputy "ownership transfer: ask", but giving needs someone who holds what is given and only an Owner holds every power; built: only an Owner makes an Owner, and the Deputy's cell is a proposal.
-            if owner_grant_of(by, part, people).is_none() {
+            if owner_grant_of(by, &auth, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner makes another Owner"));
             }
             if p.reach != Reach::Vault || p.kind != GrantKind::Ordinary || p.holder.kind != HolderKind::Person {
@@ -756,19 +835,19 @@ fn give(
     let mut parent = None;
     let mut giver_maxima = BTreeMap::new();
     if p.role.is_some() {
-        let (basis, m) = holds(&giver, &powers::ASSIGN_ROLE, &p.reach, part, table, people, chain, d.at, true)
+        let (basis, m) = holds(&giver, &powers::ASSIGN_ROLE, &p.reach, &auth, table, people, chain, d.at, true)
             .map_err(lacks(&powers::ASSIGN_ROLE))?;
         parent = basis.grant();
         merge_min(&mut giver_maxima, m);
     }
     if !p.powers.is_empty() {
         let (basis, m) =
-            holds(&giver, &powers::GIVE, &p.reach, part, table, people, chain, d.at, true).map_err(lacks(&powers::GIVE))?;
+            holds(&giver, &powers::GIVE, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(&powers::GIVE))?;
         parent = parent.or(basis.grant());
         merge_min(&mut giver_maxima, m);
     }
     for power in role_powers.iter().chain(p.powers.iter()) {
-        let (_, m) = holds(&giver, power, &p.reach, part, table, people, chain, d.at, true).map_err(lacks(power))?;
+        let (_, m) = holds(&giver, power, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(power))?;
         merge_min(&mut giver_maxima, m);
     }
     for (line, most) in &giver_maxima {
@@ -778,8 +857,21 @@ fn give(
     }
     // The payer's permission is a value of its own (Line): a giver who is no Owner names only the
     // lines its own Grants name, so every line on a Grant traces to its payer or one above it.
-    if owner_grant_of(by, part, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
+    if owner_grant_of(by, &auth, people).is_none() && p.line_maxima.keys().any(|line| !giver_maxima.contains_key(line)) {
         return Err(refuse(words::LINE_NOT_THE_GIVERS, "a giver who is no Owner names only a line its own Grant names"));
+    }
+    drop(auth);
+
+    // Card T2, the order where the end came first: the parent chosen at the give's parents was
+    // ended, taken back or reached as a whole, by an end the give had not seen. The give is under
+    // a Grant that end reaches, so it counts for nothing, as `take_back` decides in the other order.
+    // A lapse is no take-back: it reaches no give made under the Grant.
+    if let Some(e) = parent.and_then(|id| part.grants.get(&id))
+        && e.state == GrantState::Ended
+        && e.cause != Some(EndCause::RanOut)
+        && e.ended_by.is_some_and(|end| !d.history.knows(&end))
+    {
+        return Err(refuse(words::CONCURRENT_TAKE_BACK, "this give stands on a Grant taken back by an end it did not know of"));
     }
 
     // GR-3, card T2: a give made without knowing of a take-back on the same holder does not undo
@@ -834,6 +926,7 @@ fn give(
             }
             entry.grant = fresh(old);
             entry.narrowed_by.clear();
+            entry.lowered_by.clear();
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
@@ -883,14 +976,22 @@ fn narrow(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
+    let auth = authority(part, d);
     let e = part.grants.get(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     if is_owner_grant(&e.grant) {
         return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner holds every power by structure; to hold less, take another role"));
     }
-    may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
+    may_restrict(&e.grant, by, &auth, people, table, chain, d.at)?;
     let mut grant = e.grant.clone();
-    let state = GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?;
-    let by_owner = owner_grant_of(by, part, people).is_some();
+    // Card T2: a narrowing is an end proved on its own branch. An end of the Grant it had not seen
+    // does not refuse it: it is recorded on the ended Grant, as it is when the fold meets it first.
+    let state = if e.state == GrantState::Ended && e.ended_by.is_some_and(|end| !d.history.knows(&end)) {
+        GrantState::Ended
+    } else {
+        GRANT_LIFE.go(e.state, GrantMove::Narrow, GrantState::Standing)?
+    };
+    let by_owner = owner_grant_of(by, &auth, people).is_some();
+    let mut before = BTreeMap::new();
     for (line, most) in p.lower_maxima {
         match grant.line_maxima.get(&line) {
             Some(old) if most > *old => {
@@ -900,13 +1001,14 @@ fn narrow(
             // A new line on a Grant: only an Owner, or the Grant's giver whose own Grants name it.
             None if by_owner => {}
             None if grant.giver == Giver::Person(by)
-                && part.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
+                && auth.standing_of(&Holder::person(by)).iter().any(|g| g.line_maxima.contains_key(&line)) => {}
             None => {
                 return Err(refuse(words::LINE_NOT_THE_GIVERS, "a line is added to a Grant only by an Owner or by a giver whose own Grant names it"));
             }
         }
-        grant.line_maxima.insert(line, most);
+        before.insert(line, grant.line_maxima.insert(line, most));
     }
+    drop(auth);
     let removes = !p.removes.is_empty();
     if removes {
         grant.narrowings.push(Narrowing { at: p.at, removes: p.removes });
@@ -916,6 +1018,9 @@ fn narrow(
         // Keep one act per narrowing, aligned with `grant.narrowings`.
         entry.narrowed_by.resize(entry.grant.narrowings.len(), None);
         entry.narrowed_by.push(d.act_id);
+    }
+    if !before.is_empty() {
+        entry.lowered_by.push((d.act_id, before));
     }
     entry.grant = grant;
     entry.state = state;
@@ -947,7 +1052,7 @@ fn take_back(
         return Ok(()); // GR-6: taking back twice is the same as once, and writes nothing.
     }
     let by = signer(d)?;
-    may_restrict(&e.grant, by, part, people, table, chain, d.at)?;
+    may_restrict(&e.grant, by, &authority(part, d), people, table, chain, d.at)?;
     let had_owner = !owners(part, people).is_empty();
     let holder = e.grant.holder;
     let cause = if holder == Holder::person(by) { EndCause::GivenUp } else { EndCause::TakenBack };
@@ -1044,7 +1149,7 @@ fn pass_make(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
-    holds(&Holder::person(by), &p.power, &p.reach, part, table, people, chain, d.at, false)?;
+    holds(&Holder::person(by), &p.power, &p.reach, &authority(part, d), table, people, chain, d.at, false)?;
     if part.passes.contains_key(&id) {
         return Err(refuse(words::PASS_EXISTS, "this pass was made before"));
     }
@@ -1064,7 +1169,7 @@ fn pass_move(part: &mut GrantPart, id: PassId, step: impl FnOnce(&Pass) -> Resul
 fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
     let pass = part.passes.get(&p.pass).ok_or_else(|| refuse(words::UNKNOWN_PASS, "no such pass"))?;
-    if pass.holder != Holder::person(by) && owner_grant_of(by, part, people).is_none() {
+    if pass.holder != Holder::person(by) && owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "only the holder or an Owner takes this pass back"));
     }
     pass_move(part, p.pass, Pass::take_back)
@@ -1075,7 +1180,7 @@ fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &P
 // PORTED FROM crates/oneiron-authority/src/authority/federation_pact.rs and crates/oneiron-authority/src/federation/pact_scope.rs (guest powers closed to read and propose, inside the pact's namespace, GR10).
 fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    if owner_grant_of(by, part, people).is_none() {
+    if owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::OWNER_ONLY, "only an Owner makes a pact with another vault"));
     }
     let id = PactId::of(&[&d.seed.to_stored()]);
@@ -1085,7 +1190,7 @@ fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart
 
 fn guest_give(part: &mut GrantPart, p: GuestGive, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    if owner_grant_of(by, part, people).is_none() {
+    if owner_grant_of(by, &authority(part, d), people).is_none() {
         return Err(refuse(words::OWNER_ONLY, "only an Owner gives a guest Grant"));
     }
     if p.powers.is_empty() {
@@ -1103,7 +1208,7 @@ fn guest_give(part: &mut GrantPart, p: GuestGive, d: &Decided, people: &PeoplePa
 
 fn guest_take_back(part: &mut GrantPart, p: GuestTakeBack, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    let is_owner = owner_grant_of(by, part, people).is_some();
+    let is_owner = owner_grant_of(by, &authority(part, d), people).is_some();
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
     let g = pact.guests.get_mut(&p.grant).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such guest Grant"))?;
     if g.state == GrantState::Ended {
@@ -1118,7 +1223,7 @@ fn guest_take_back(part: &mut GrantPart, p: GuestTakeBack, d: &Decided, people: 
 
 fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
-    let is_owner = owner_grant_of(by, part, people).is_some();
+    let is_owner = owner_grant_of(by, &authority(part, d), people).is_some();
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
     if !is_owner && pact.made_by != by {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "an Owner of the host vault ends a pact"));
@@ -1171,15 +1276,7 @@ pub fn pack_give(pack: Id, asked: &BTreeSet<Name>, reach: Reach) -> Option<Give>
     if asked.is_empty() {
         return None;
     }
-    Some(Give {
-        holder: Holder::pack(pack),
-        role: None,
-        powers: asked.clone(),
-        reach,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    })
+    Some(Give::new(Holder::pack(pack), None, asked.clone(), reach, GrantKind::Ordinary))
 }
 
 /// [`pack_give`] as a draft of a signed act of kind [`act_kinds::GIVE`].

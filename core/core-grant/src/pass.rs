@@ -261,7 +261,7 @@ pub fn end_pass(view: &dyn View, id: PassId, reason: PassEndReason, now: Moment)
 
 /// The pass row of an ask's go, if one was made.
 pub fn pass_row_of_ask(view: &dyn View, ask: Id) -> Option<Pass> {
-    view.get(&RowKey::by_id(rows::TABLE_PASS, pass_of_ask(ask).0)).and_then(|row| row.read())
+    view.get(&RowKey::by_id(rows::TABLE_PASS, pass_of_ask(ask).0)).and_then(|row| rows::read_body(&row))
 }
 
 /// Binds the pass of `ask` to one act, in the commit that journals the intent (OP-4). The Gate

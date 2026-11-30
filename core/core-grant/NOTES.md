@@ -1,6 +1,6 @@
 # core-grant: notes of the builder (notion 10, Grant)
 
-Check after a warm one-line edit: 0.32 s. Tests (`cargo test -p core-grant`): 0.77 s. Lines of Rust: 4,964 (code 3,251 outside the four test files, tests 1,713). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.16 s.
+Check after a warm one-line edit: 0.31 s. Tests (`cargo test -p core-grant`): 0.87 s. Lines of Rust: 5,732 (code 3,646 outside the eleven test files, tests 2,086). From `tools/crate_seconds.sh core-grant` on a shared 32-thread host, 4 jobs; the same edit across the workspace 2.25 s. Before the second run: 4,964 lines (code 3,251, tests 1,713).
 
 ## The core wave, run 1 (brief 11; fixed form `id | kind | weight | one line`)
 
@@ -21,6 +21,59 @@ Check after a warm one-line edit: 0.32 s. Tests (`cargo test -p core-grant`): 0.
 - cw11-16 | CONTRACT-GAP | medium | The default Grants as one entity (DEC-0005, Grant's share of the policy manifest): `default_grants_digest` (the id of the lines' stored form), `FirstGrants::of_build` and `proves_its_defaults`. The fold does not refuse a digest that is not its lines' yet: callers outside pass made-up digests (the Gate's own `default_grants_digest` in its first commit is the second copy of this mechanism).
 - cw11-14 | CONTRACT-GAP | heavy | Not started (brief 11, PORT): the rest of the policy manifest (the defaults of other notions, DEC-0005), replay windows for pass requests (GR11, GR28), outbound grants (scope dial), brief shares. Of "task authority facts", GR15 and GR16 are built as values; the facts' rows are Run's.
 
+
+## The core wave, run 2 (brief 11; fixed form `id | kind | weight | one line`)
+
+- cw11-2-1 | CONTRACT-GAP | heavy | Grant's own signed acts (a give, a delegation, a narrowing, a take-back or give-up, a pass, a pact, a guest Grant) are judged on what the signer held at the act's own parents: `GrantPart::as_known(history)` (`src/known.rs`) is the part as the act's ancestors knew it (a Grant whose give it had not seen is absent, one whose end it had not seen stands, a widening, narrowing or lowering it had not seen is not applied). Which Grant a give stands on is chosen there, so the fold picks the same parent in both orders; an end is proved on its own branch (card T2) and counts in both orders.
+- cw11-2-2 | CONTRACT-GAP | heavy | The order where the end came first: a give whose parent (chosen at its parents) was taken back, given up or reached by an end the give had not seen counts for nothing (`grant.concurrent_take_back`), as `take_back` decides in the other order (`ReachedByEnd`). A lapse is no take-back and reaches no give made under the Grant.
+- cw11-2-3 | CONTRACT-GAP | medium | A narrowing of the giver's Grant at the moment of a give does not reach the give in either order (the give is judged at its parents; the narrowing reaches the giver's uses, not the Grants given before it was known). Card T2 read strictly would void such a give in both orders; that needs the power each give leaned on, per power, and is left.
+- cw11-2-4 | CONTRACT-GAP | medium | SEAM-1 resolved: `rule::GrantRule` is Grant's fold in the seam's one form (`FoldRule` on `ActParts`, with People's answer handed in as `RuleHanded`), and `FoldRule::ends` names the standing each kind ends (`rule::standing`: grant, pass, guest, pact). `ends_of` reads WHICH one from the act; `Ends::standing` and the seam agree (test).
+- cw11-2-5 | FAULT | medium | `ActAt::seen_by` read strict ancestry, so an end reached itself; it is Vault's `Ancestry::reaches` now.
+- cw11-2-6 | SILENT | medium | A lowered maximum was stored in place, so a use the lowering had seen got the lower cap once it was folded. `Entry::lowered_by` keeps each lowering's act and the line's earlier value; a lowering reaches only the acts it had not seen, before and after it is folded.
+- cw11-2-7 | TYPE-GAP | medium | Constructors every caller can move to: `Grant::new`, `Give::new` (with `with_line_maxima`, `widening`), `GrantRow::vault`. 30 literals of `Give`, one of `Grant` and one of `GrantRow::Vault` are written outside this crate; once they move, a Grant's band and the end's cause in the row are one field each.
+- cw11-2-8 | SILENT | medium | The end's cause is not in the unrooted Grant row yet (a row rebuilt on one machine reads a given-up Grant as taken back): the field waits for the one literal of `GrantRow::Vault` outside this crate (cw11-2-7).
+- cw11-2-9 | CONTRACT-GAP | medium | Replay windows (GR11, GR28): `replay::spend_nonce` spends the nonce of one presented proof once, in a batch that expects the row absent, joined by the Gate with the effect's batch; the kind `grant.nonce` stays on the admitting machine. No window by time: freshness of one proof is not the standing of a Grant.
+- cw11-2-10 | CONTRACT-GAP | light | `WorkBinding::rebind_at(by, successor, part, people, now)` refuses a successor that ran out by the machine's clock or whose holder is out; `rebind` stays for its callers.
+- cw11-2-11 | SILENT | light | `setting_key_power` returns `None` for a key too long to carry the prefix (it panicked); `Allowed::line_givers` finds the Grant that names a line when a proved, unfolded lowering changed its number; the pass of an ask is read through `rows::read_body`; the defaults' digest is made with `core_rows::form::pin_of_stored`.
+- cw11-2-12 | CONTRACT-GAP | medium | Brief shares (`src/share.rs`): a share is an ordinary Grant of `read` at the brief's place (`share_give`); `resolve_share` shows the candidates a caller names only to the recipient, only those the reach covers, judged under exactly that Grant; a requested narrowing only narrows; a share taken back shows nothing. No end date. The travel rules of the old `share_travel.rs` are not built.
+- cw11-2-13 | CONTRACT-GAP | medium | A narrowing of a Grant taken back at its moment counts in both orders and is recorded on the ended Grant: the two orders fold to one equal part.
+- cw11-2-14 | CONTRACT-GAP | heavy | Not started in this run: outbound grants (the old scope dial has seven dials with tool data-class ceilings and endpoint lists; its one spelling onto a Grant bound needs a reading of its own), the rest of the policy manifest (other notions' defaults, DEC-0005). The band (`gate-g3-10`) waits on the literals of cw11-2-7.
+
+### The old-fix properties of brief 11: what holds each
+
+| id | held by (test) or why it fell away |
+|---|---|
+| GR1 | `gr_1_...`; `t1_an_act_folded_through_the_seam_moves_the_part_as_grants_own_entry_does` |
+| GR2 | `gr_10_...`; `gr2_the_first_grants_of_a_build_carry_the_digest_of_their_own_default_lines` |
+| GR3 | `gr_3_...` (two), `gr_4_...`, `t2_only_a_new_give_that_has_the_end_among_its_ancestors_starts_the_power_again` |
+| GR4 | `gr_4_nobody_widens_their_own_grant` |
+| GR5 | the Gate's and Check-in's (an approval from a proven respondent); here `op_1_an_asks_go...` (one pass per ask); the policy manifest's part is not built |
+| GR6 | `a_missing_power_is_a_missing_verb...`, `a_sub_projects_slice...`, `an_act_for_a_caller_by_a_pack...` |
+| GR7 | the Gate's (H4: answers reveal nothing outside the asker's authority); Grant answers only with declared words (`words::ALL`) |
+| GR8 | `a_person_out_of_the_vault_holds_nothing`, `a_delegate_never_holds_more...`, `a_delegate_whose_parent_grant_ended_has_no_standing_in_the_stored_state` |
+| GR9 | `giving_needs_someone_who_holds...`, `a_line_maximum_is_carried...`, `a_line_on_a_grant_traces_to_its_payer...`, `t2_a_delegation_under_a_grant_taken_back_at_its_moment_counts_for_nothing_in_both_orders` |
+| GR10 | `a_guest_grant_lives_in_its_pact...` |
+| GR11 | `gr11_a_nonce_of_a_proof_is_spent_once_and_two_spends_of_it_cannot_both_land` |
+| GR12 | the Gate's typed admission (TYPE harness); Grant gives `judge_under` for the exact Grant |
+| GR13 | `op_1_` to `op_4_` |
+| GR14 | every judgement takes one `now` and the folded state handed in (by signature; no test of its own) |
+| GR15 | `gr15_deferred_work_runs_only_under_its_exact_admitted_grant_and_a_child_under_its_parents` |
+| GR16 | `gr16_only_the_waking_holder_rebinds...`, `gr16_work_is_rebound_only_to_a_grant_that_has_not_run_out_by_the_machines_clock` |
+| GR17 | `a_missing_power..._an_owner_holds_every_power`, `gr_5_...` |
+| GR18 | `gr_5_the_last_owner_can_never_be_removed` |
+| GR19 | `gr_9_a_support_grant_is_an_owners...`, `our_host_stands_for_nobody...` |
+| GR20 | `gr20_a_take_back_needs_the_giver_or_the_power_over_it...`, `t2_an_end_signed_under_a_power_taken_back_at_its_moment_counts_in_both_orders` |
+| GR21 | `gr_6_...` (a second take-back writes nothing); `end_of` keeps the first take-back's act as the receipt |
+| GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `gr_6_...` |
+| GR23 | `t2_a_grant_given_under_a_give_the_take_back_voids...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders` |
+| GR24 | `the_rewrite_with_deletes...`, `a_delegate_whose_parent_grant_ended...`, `t2_a_lowered_maximum_reaches_only_the_acts_it_had_not_seen_before_and_after_it_is_folded` |
+| GR25 | `standing_acts` and `end_of` keep the act that started and the act that ended each Grant (`the_end_of_a_grant_says_how_it_ended`) |
+| GR26 | `a_person_out_of_the_vault_holds_nothing`; Grant rows carry ids only. An erase move is not built (fell away with the second stores it guarded: brief 11's DROP row) |
+| GR27 | `gr27_taking_back_a_standing_grant_leaves_an_approved_one_time_pass...` |
+| GR28 | `op_1_an_asks_go_is_carried_by_one_pass...`; `gr11_...` (one spender of one nonce) |
+| GR29 | `gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader` |
+| GR30 | `gr29_...` (a body read as neither form gives nothing); `grant.payload_unreadable` |
+| GR31 | `a_missing_or_unreadable_role_table...` (unreadable apart from missing; its own word apart from `grant.not_standing`) |
 
 Job core-trial-build, wave w1, Sun 29 Nov 2026. Builder: Claude Opus 5.5.
 

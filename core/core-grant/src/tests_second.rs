@@ -143,6 +143,8 @@ struct HostedVault {
     table: Value,
     first: PersonId,
     seq: u64,
+    /// The acts folded so far, one chain on one machine: the history each next act was written after.
+    folded: BTreeSet<ActId>,
 }
 
 impl HostedVault {
@@ -155,7 +157,7 @@ impl HostedVault {
         apply(&mut write, first_person(first, PersonKind::Human, "the owner", vault_place()));
         let rows = people_from_rows(&store.snapshot());
         let rooting = Rooting::Hosted { host: host_key };
-        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0 };
+        let mut v = HostedVault { ks, host, host_key, rooting, people: PeoplePart::default(), part: GrantPart::default(), table: default_role_table(), first, seq: 0, folded: BTreeSet::new() };
         for d in root_hosted(&rows).expect("start B's admissions") {
             let act = v.sign_draft(&host, d);
             let h = v.people_handed();
@@ -178,11 +180,12 @@ impl HostedVault {
         Handed { people: &self.people, role_table: &self.table, chain, history, rooting: self.rooting }
     }
     fn fold_handed(&mut self, act: &SignedAct) -> Result<(), Refusal> {
-        let (history, chain) = (BTreeSet::new(), no_chain());
+        let (history, chain) = (self.folded.clone(), no_chain());
         let mut part = self.part.clone();
         let handed = Handed { people: &self.people, role_table: &self.table, chain: &chain, history: &history, rooting: self.rooting };
         fold_act_handed(&mut part, act, &handed)?;
         self.part = part;
+        self.folded.insert(act.id());
         Ok(())
     }
     fn give_act(&mut self, by: &KeyHandle, to: Holder, powers: &[Name]) -> SignedAct {
@@ -346,7 +349,9 @@ fn the_rows_of_grant_grant_stay_on_one_machine_and_passes_travel() {
     let k = kinds();
     let grant = k.iter().find(|d| d.table == rows::TABLE_GRANT).expect("grant.grant");
     assert_eq!(grant.travel, core_rows::store::Travel::StaysOnOneMachine { reason: GRANT_ROWS_STAY.to_string() });
-    assert!(k.iter().filter(|d| d.table != rows::TABLE_GRANT).all(|d| d.travels()));
+    let nonce = k.iter().find(|d| d.table == crate::replay::TABLE_NONCE).expect("grant.nonce");
+    assert_eq!(nonce.travel, core_rows::store::Travel::StaysOnOneMachine { reason: crate::replay::NONCE_ROWS_STAY.to_string() }, "a nonce is spent on the admitting machine");
+    assert!(k.iter().filter(|d| d.table != rows::TABLE_GRANT && d.table != crate::replay::TABLE_NONCE).all(|d| d.travels()));
     assert!(k.iter().all(|d| d.over_live == core_rows::store::OverLive::Live), "a restore never rolls back live authority");
 }
 
@@ -576,3 +581,26 @@ mod ends;
 
 #[path = "tests_cards.rs"]
 mod cards;
+#[cfg(test)]
+#[path = "tests_order.rs"]
+mod tests_order;
+
+#[cfg(test)]
+#[path = "tests_rule.rs"]
+mod tests_rule;
+
+#[cfg(test)]
+#[path = "tests_work.rs"]
+mod tests_work;
+
+#[cfg(test)]
+#[path = "tests_replay.rs"]
+mod tests_replay;
+
+#[cfg(test)]
+#[path = "tests_share.rs"]
+mod tests_share;
+
+#[cfg(test)]
+#[path = "tests_forms.rs"]
+mod tests_forms;
