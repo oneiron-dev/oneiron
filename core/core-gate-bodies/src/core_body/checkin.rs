@@ -11,7 +11,7 @@ use super::{args, effects, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{
     Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, ModeRow, ModeRowId, ProofKind, Reply,
-    RowChange, WithdrawReason, classes,
+    RowChange, WithdrawReason, classes, effects as guarded,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;
@@ -75,9 +75,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: write(LET_GO, "checkin.ask_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], LET_GO), run: let_go },
         CoreVerb { decl: write(WITHDRAW, "checkin.withdraw_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], WITHDRAW), run: withdraw },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
-        // Card T15: the guarded effect is bound to the change and not to the verb. The verb declares no
-        // guarded effect for every call; a row that makes a guarded act looser than it stood reaches
-        // "a security control switched off", which `mode_change_reaches` says for that call.
+        // Card T15: the guarded effect is bound to the change, and `mode_change_reaches` says it for each call.
+        // TRIAL[join-T15-reaches]: the verb ALSO declares "a security control switched off" for every call, so that the door that reads only declarations holds an Owner's loosening too; the declaration goes when the Gate's door asks `core_body::reaches` once per act (then a tightening row and a clear meet no guard).
         CoreVerb {
             decl: write(
                 WRITE_MODE_ROW,
@@ -85,7 +84,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 "checkin.nothing",
                 classes::REVERSIBLE_WORK,
                 Undo::ByVerb { verb: WRITE_MODE_ROW },
-                &asks,
+                &[effects::ASKS, guarded::SECURITY_CONTROL_OFF],
                 &[],
                 WRITE_MODE_ROW,
             ),
@@ -203,7 +202,7 @@ pub(crate) fn mode_change_reaches(view: &dyn View, input: &[u8]) -> Result<BTree
 mod tests {
     use super::super::testing::*;
     use super::*;
-    use core_checkin::{Author, Mode, Subject, Whom, effects as guarded};
+    use core_checkin::{Author, Mode, Subject, Whom};
     use core_grant::Reach;
 
     fn loosening(at: Reach, effect: Name) -> ModeRow {
@@ -324,11 +323,12 @@ mod tests {
 
     /// Card T15 (checkin-20): the guarded effect is bound to the change. A row that makes a guarded
     /// act looser than it stood reaches "a security control switched off"; the same row moved back
-    /// towards asking, and a clear, reach nothing; the verb declares the guard for no call.
+    /// towards asking, and a clear, reach nothing. Until the Gate's door asks `reaches`, the verb's
+    /// declaration holds the guard as well, so that either door holds a loosening.
     #[test]
     fn a_mode_row_reaches_the_guard_only_when_it_is_looser_than_it_stood() {
         let mut bed = Bed::with_owner("ann");
-        assert!(!verb("checkin.write_mode_row").decl.effects.contains(&guarded::SECURITY_CONTROL_OFF));
+        assert!(verb("checkin.write_mode_row").decl.effects.contains(&guarded::SECURITY_CONTROL_OFF), "the door of declarations holds it");
         let cx = bed.cx(person("ann"), "row");
         let reaches = |bed: &Bed, change: &ModeChange| crate::core_body::reaches(&WRITE_MODE_ROW, &cx, &bed.store.snapshot(), &frame(change), &bed.facts()).unwrap();
         let mut row = loosening(Reach::At(place()), guarded::ERASE);

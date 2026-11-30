@@ -422,6 +422,7 @@ mod tests {
             ("grant.give_role", guarded::WORLD_WIDENING),
             ("grant.make_owner", guarded::OWNERSHIP_TRANSFER),
             ("secret.erase", guarded::ERASE),
+            ("checkin.write_mode_row", guarded::SECURITY_CONTROL_OFF),
             ("replica.export_with_secrets", guarded::SECRETS_OUT_IN_BULK),
             ("vault.delete", guarded::VAULT_DELETE),
             ("vault.erase", guarded::ERASE),

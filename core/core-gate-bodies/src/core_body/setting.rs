@@ -146,7 +146,7 @@ fn in_force(key: Name, f: InForce) -> ValueInForce {
 
 /// Where a value is read for this act: along the chain of the act's project (Project's links), for
 /// the person the act is for, on this machine.
-fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
+pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -> Result<ReadAt, Refusal> {
     let chain = match cx.place.project {
         Axis::One(project) => core_project::parent_chain(view, ProjectId(project))?,
         Axis::Whole => ParentChain::alone(cx.place),

@@ -38,6 +38,7 @@ use core_secret::custody::{
     CustodyReceipt, KIND_CUSTODY_RECORD, KIND_LEND, LendAsk, LendBasis, LendTarget, PendingHandle, PendingLend, PendingReveal, PutAsk, PutBy,
     RevealAsk, RevealBasis, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
 };
+use core_secret::settings::LeavingGuards;
 use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId, SecretValue};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -93,13 +94,22 @@ pub struct UseArgs {
 
 /// `secret.lend`.
 // TRIAL[verbs-b-16]: "a caller under a further Grant, or with an Owner's yes" is the Gate's judgement, and `ActContext` does not hand the Grants the act runs under; the caller names the basis and the Gate must check it against `ActHeader::under`.
+/// The basis is the caller's own or none (card T27): the body passes it as it is, and Secret judges it under the
+/// guards in force. The args are written in ONE form, with an optional basis.
+// TRIAL[join-T27-basis]: the parameter `B` lets a caller that still writes a bare basis build the args; both spellings write the one form. It goes, with `as_optional`, when the callers in `core-gate/src/call/tests_joins.rs` write `Some(..)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LendArgs {
+#[serde(bound(serialize = "B: Clone + Into<Option<LendBasis>>"))]
+pub struct LendArgs<B = Option<LendBasis>> {
     pub secret: SecretId,
     pub holder: Id,
     pub target: LendTarget,
     pub until: Moment,
-    pub basis: LendBasis,
+    #[serde(serialize_with = "as_optional::<LendBasis, _, _>")]
+    pub basis: B,
+}
+
+fn as_optional<T: Serialize, B: Clone + Into<Option<T>>, S: serde::Serializer>(basis: &B, to: S) -> Result<S::Ok, S::Error> {
+    basis.clone().into().serialize(to)
 }
 
 /// What a lend answers: the lend and the digest of its committed row, which the Gate's
@@ -112,11 +122,14 @@ pub struct LendMade {
     pub body_digest: Id,
 }
 
+/// `secret.reveal`; the basis as in [`LendArgs`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevealArgs {
+#[serde(bound(serialize = "B: Clone + Into<Option<RevealBasis>>"))]
+pub struct RevealArgs<B = Option<RevealBasis>> {
     pub secret: SecretId,
     pub why: String,
-    pub basis: RevealBasis,
+    #[serde(serialize_with = "as_optional::<RevealBasis, _, _>")]
+    pub basis: B,
 }
 
 // TRIAL[join-b05-1]: the old args of a rotation, with the bytes; they go with `rotate_with_keystore`.
@@ -362,16 +375,24 @@ fn use_with_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     use_outside_body(cx, view, input, facts, true).map(|(a, _)| a)
 }
 
+/// The guards before a secret leaves, as Secret's Settings in force say them for this act, read once (card T27). A
+/// key that does not read is at its strictest: the guard is on.
+// TRIAL[join-secret-keys]: the Gate's tables do not declare Secret's Setting keys yet (`core_secret::settings::setting_keys`), so every guard reads on until they do.
+fn leaving_guards(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> LeavingGuards {
+    let at = super::super::part_a::setting::read_at(view, cx, facts).ok();
+    LeavingGuards::in_force(&|key| Some(core_setting::value_in_force(view, &facts.tables.keys, key, at.as_ref()?).ok()?.value))
+}
+
 /// A lend (row "lend"): the custody record and the lend's row, written BEFORE any byte is handed
 /// over (SE-7). The ticket is the Gate's to keep across the commit (see the head).
 // TRIAL[verbs-b-19]: `PendingLend` is not `Clone`, not serde, has private fields and a random lend id, so it cannot leave a `CoreVerbFn` through `CoreAnswer` and cannot be made again after the commit; the Gate must run this function itself and keep the ticket, or Secret must give a constructor from the committed `LendRecord`.
-pub fn lend_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingLend), Refusal> {
+pub fn lend_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingLend), Refusal> {
     let a: LendArgs = args(&LEND, input)?;
     let (record, version) = read_record(view, a.secret)?;
     // A paid value is refused here (`secret.paid_without_hold`): this verb declares no money, so no
     // hold exists for it. A paid lend needs a verb that declares money leaving, as `secret.use_paid`.
-    let ask = LendAsk { holder: a.holder, target: a.target, until: a.until, now: cx.at, basis: Some(a.basis), hold: None };
-    let opened = core_secret::custody::lend(&record, ask)?;
+    let ask = LendAsk { holder: a.holder, target: a.target, until: a.until, now: cx.at, basis: a.basis, hold: None };
+    let opened = core_secret::custody::lend_under(&record, ask, &leaving_guards(cx, view, facts))?;
     let lend_row = lend_draft(&opened.lend, opened.record.place);
     let made = LendMade { lend: opened.lend.id, secret: record.id, version: opened.lend.version, body_digest: core_secret::committed_body_digest(&lend_row.body) };
     let batch = Batch::new()
@@ -387,10 +408,10 @@ fn lend(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
 }
 
 /// A reveal (row "reveal"): the record with the reveal counted, then the bytes after the commit.
-pub fn reveal_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingReveal), Refusal> {
+pub fn reveal_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<(CoreAnswer, PendingReveal), Refusal> {
     let a: RevealArgs = args(&REVEAL, input)?;
     let (record, version) = read_record(view, a.secret)?;
-    let opened = core_secret::custody::reveal(&record, RevealAsk { to: cx.actor.id, why: a.why, basis: Some(a.basis) })?;
+    let opened = core_secret::custody::reveal_under(&record, RevealAsk { to: cx.actor.id, why: a.why, basis: a.basis }, &leaving_guards(cx, view, facts))?;
     let batch = Batch::new().expect(custody_key(record.id), Expected::Version(version)).put(record_draft(&opened.record));
     Ok((CoreAnswer { output: receipt(&opened.receipt), batch, acts: Vec::new() }, opened.pending))
 }
@@ -424,7 +445,7 @@ mod tests {
 
     fn kept(bed: &mut Bed, ks: &mut Keystore, paid: bool) -> SecretId {
         let cx = bed.cx(person("ann"), "put");
-        let a = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid, value: b"sk-test-value-0001".to_vec() };
+        let a = PutArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid, value: b"fixture-value-0001".to_vec() };
         let answer = put_with_keystore(ks, &cx, &bed.store.snapshot(), &frame(&a), &bed.facts()).expect("the put");
         let done: PutDone = postcard::from_bytes(&answer.output).unwrap();
         assert!(done.handle.starts_with("[secret:"));
@@ -469,7 +490,7 @@ mod tests {
         let mut ks = Keystore::in_memory();
         let s = kept(&mut bed, &mut ks, false);
         let cx = bed.cx(person("ann"), "lend");
-        let args = LendArgs { secret: s, holder: id("sandbox holder"), target: LendTarget::Sandbox(id("sandbox")), until: core_rows::scope::Moment(10_000), basis: LendBasis::OwnerYes(id("ann's yes")) };
+        let args = LendArgs { secret: s, holder: id("sandbox holder"), target: LendTarget::Sandbox(id("sandbox")), until: core_rows::scope::Moment(10_000), basis: Some(LendBasis::OwnerYes(id("ann's yes"))) };
         let snapshot = bed.store.snapshot();
         let (answer, pending) = lend_outside_body(&cx, &snapshot, &frame(&args), &bed.facts()).expect("the lend");
         let made: LendMade = postcard::from_bytes(&answer.output).unwrap();
@@ -480,7 +501,7 @@ mod tests {
         let (record, _) = read_record(&bed.store.snapshot(), s).unwrap();
         assert!(record.open_lends.contains(&made.lend));
         let lent = core_secret::custody::hand_over(&ks, &record, pending, &proof).expect("bytes only after the commit");
-        assert_eq!(lent.expose(), b"sk-test-value-0001");
+        assert_eq!(lent.expose(), b"fixture-value-0001");
     }
 
     #[test]
@@ -488,7 +509,7 @@ mod tests {
         let mut bed = Bed::with_owner("ann");
         let mut ks = Keystore::in_memory();
         let s = kept(&mut bed, &mut ks, false);
-        let args = LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: core_rows::scope::Moment(10_000), basis: LendBasis::OwnerYes(id("yes")) };
+        let args = LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: core_rows::scope::Moment(10_000), basis: Some(LendBasis::OwnerYes(id("yes"))) };
         let l = bed.run(&verb("secret.lend"), person("ann"), "lend", &args).unwrap();
         let made: LendMade = postcard::from_bytes(&l.output).unwrap();
         bed.apply(l.batch);
@@ -538,10 +559,10 @@ mod tests {
     fn a_put_and_a_rotation_take_the_handle_of_a_deposit_and_never_the_bytes() {
         let mut bed = Bed::with_owner("ann");
         let mut ks = Keystore::in_memory();
-        let pending = core_secret::custody::deposit(&mut ks, SecretValue::new(b"sk-test-value-0001".to_vec()), None).expect("the deposit");
+        let pending = core_secret::custody::deposit(&mut ks, SecretValue::new(b"fixture-value-0001".to_vec()), None).expect("the deposit");
         let a = PutDepositedArgs { bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, pending };
         let input = frame(&a);
-        assert!(!input.windows(18).any(|w| w == b"sk-test-value-0001"), "the act's input holds no byte of the value");
+        assert!(!input.windows(18).any(|w| w == b"fixture-value-0001"), "the act's input holds no byte of the value");
         let cx = bed.cx(person("ann"), "put");
         let answer = put_deposited(&ks, &cx, &bed.store.snapshot(), &input, &bed.facts()).expect("the put");
         let again = put_deposited(&ks, &cx, &bed.store.snapshot(), &input, &bed.facts()).expect("the same act run again");
@@ -553,13 +574,45 @@ mod tests {
         let unknown = PutDepositedArgs { pending: PendingHandle(core_secret::WrapKeyHandle(id("no deposit"))), ..a };
         assert_eq!(word(put_deposited(&ks, &cx, &bed.store.snapshot(), &frame(&unknown), &bed.facts())), core_secret::words::NO_DEPOSIT);
 
-        let next = core_secret::custody::deposit(&mut ks, SecretValue::new(b"sk-test-value-0002".to_vec()), Some(done.secret)).expect("the next deposit");
+        let next = core_secret::custody::deposit(&mut ks, SecretValue::new(b"fixture-value-0002".to_vec()), Some(done.secret)).expect("the next deposit");
         let cx = bed.cx(person("ann"), "rotate");
         let r = rotate_deposited(&ks, &cx, &bed.store.snapshot(), &frame(&RotateDepositedArgs { secret: done.secret, pending: next }), &bed.facts()).expect("the rotation");
         assert!(r.batch.wants.iter().any(|w| matches!(w, core_rows::store::Want::Owe { work, .. } if *work == core_secret::custody::WORK_RETIRE_KEYS)));
         bed.apply(r.batch);
         let (record, _) = read_record(&bed.store.snapshot(), done.secret).unwrap();
         assert_eq!(record.version(), 2);
+    }
+
+    /// Card T27: the basis is the caller's own or none, and only the guards in force let a lend or a reveal with no
+    /// basis through. With the guard on (the default) no basis is refused; a caller that names the relaxed guard
+    /// itself is refused whatever the guard; under the Owner's relaxed risky Setting a lend and a reveal with no
+    /// basis go, and the row and the receipt say that the guard was relaxed.
+    #[test]
+    fn a_lend_and_a_reveal_with_no_basis_go_only_under_the_relaxed_setting_in_force() {
+        use core_secret::settings::{KEY_LEND_NEEDS_BASIS, KEY_REVEAL_NEEDS_BASIS};
+        let mut bed = Bed::with_owner("ann");
+        let mut core = declaration();
+        core.keys = core_secret::settings::setting_keys();
+        bed.tables = core_pack::put_together(&core, &[]).expect("the declaration with Secret's keys");
+        let mut ks = Keystore::in_memory();
+        let s = kept(&mut bed, &mut ks, false);
+        let lend = |basis| LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: Moment(10_000), basis };
+        let reveal = |basis| RevealArgs { secret: s, why: "the owner reads it".into(), basis };
+        assert_eq!(word(bed.run(&verb("secret.lend"), person("ann"), "l1", &lend(None))), core_secret::words::LEND_WITHOUT_BASIS);
+        assert_eq!(word(bed.run(&verb("secret.reveal"), person("ann"), "r1", &reveal(None))), core_secret::words::REVEAL_WITHOUT_BASIS);
+        for key in [KEY_LEND_NEEDS_BASIS, KEY_REVEAL_NEEDS_BASIS] {
+            let relaxed = core_setting::set(&bed.store.snapshot(), &bed.tables.keys, &key, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(false));
+            bed.apply(relaxed.expect("the Owner's relaxing row"));
+        }
+        assert_eq!(word(bed.run(&verb("secret.lend"), person("ann"), "l2", &lend(Some(LendBasis::GuardRelaxed)))), core_secret::words::LEND_WITHOUT_BASIS);
+        assert_eq!(word(bed.run(&verb("secret.reveal"), person("ann"), "r2", &reveal(Some(RevealBasis::GuardRelaxed)))), core_secret::words::REVEAL_WITHOUT_BASIS);
+        let lent = bed.run(&verb("secret.lend"), person("ann"), "l3", &lend(None)).expect("no basis, under the relaxed Setting");
+        let made: LendMade = postcard::from_bytes(&lent.output).unwrap();
+        bed.apply(lent.batch);
+        let row = lend_record_of(&bed.store.snapshot().get(&lend_key(made.lend)).unwrap()).unwrap();
+        assert_eq!(row.basis, LendBasis::GuardRelaxed);
+        let shown = bed.run(&verb("secret.reveal"), person("ann"), "r3", &reveal(None)).expect("no basis, under the relaxed Setting");
+        assert!(matches!(postcard::from_bytes(&shown.output).unwrap(), CustodyReceipt::Revealed { basis: RevealBasis::GuardRelaxed, .. }));
     }
 
     /// TRIAL[join-b05-3]: the two readers take a row in Secret's stored form and in the positional form.
