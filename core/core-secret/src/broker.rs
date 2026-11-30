@@ -121,6 +121,18 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
     got.len() == pat.len()
 }
 
+/// True when the path before its query is plain: it starts with `/`, and holds no escape (`%`), no
+/// backslash, no `.` or `..` segment, no empty segment, no fragment and no byte outside visible
+/// ASCII. What the service resolves is then what the pack's table sorted.
+// PORTED FROM crates/oneiron-broker/src/call.rs (`check_path`: the path in plain form, no escapes and no dot segments, checked before any key is read).
+pub fn plain_path(path: &str) -> bool {
+    let route = path.split('?').next().unwrap_or("");
+    let Some(rest) = route.strip_prefix('/') else { return false };
+    !path.contains('#')
+        && route.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'%' && b != b'\\')
+        && (rest.is_empty() || rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
+}
+
 /// Sorts a request by the pack's table: the first row whose host, method and path match.
 // CHOICE[C73]: D10 is pack data; placing the value and stripping the answer stay the broker's; an unlisted shape passes as the page says.
 pub fn classify(table: &RequestTable, request: &OutsideRequest) -> Classified {
@@ -199,6 +211,9 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
     }
     if !binding.destination.admits(&ask.request.host) {
         return Err(Refusal::new(words::WRONG_DESTINATION, format!("the binding does not send to {}", ask.request.host)));
+    }
+    if !plain_path(&ask.request.path) {
+        return Err(Refusal::new(words::PATH_NOT_PLAIN, "the request's path is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it"));
     }
     let class = classify(table, &ask.request);
     // TRIAL[secret-6]: a use is paid when the owner marked the value paid, or when the pack's table sorts the request as "pay".

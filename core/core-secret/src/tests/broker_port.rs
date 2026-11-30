@@ -44,4 +44,20 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
     let short = keep(&mut ks, "abc1234", false);
     let refused = use_through(&ks, &short, admit_use(&short, ask(), &table).unwrap(), &mut port).unwrap_err();
     assert_eq!(refused.word, words::VALUE_NOT_WATCHABLE);
+
+}
+
+/// The old broker's `check_path`: a path that the service would resolve otherwise than the pack's
+/// table sorts it is refused before any key is read.
+#[test]
+fn a_use_whose_path_is_not_plain_is_refused_before_the_value_is_read() {
+    let mut ks = Keystore::in_memory();
+    let record = keep(&mut ks, &fake_openai_key('p'), false);
+    let ask = |path: &str| UseAsk { granted: Some(binding()), request: OutsideRequest { host: "api.example.com".into(), method: "POST".into(), path: path.into() }, hold: None };
+    for path in ["/v1/../admin", "/v1/./send", "/v1/%2e%2e/admin", "/v1//send", "v1/send", "/v1/send#x", "/v1\\send", "/v1/se nd"] {
+        assert_eq!(admit_use(&record, ask(path), &RequestTable::default()).unwrap_err().word, words::PATH_NOT_PLAIN, "{path}");
+    }
+    for path in ["/", "/v1/send", "/v1/send?page=2"] {
+        assert!(admit_use(&record, ask(path), &RequestTable::default()).is_ok(), "{path}");
+    }
 }
