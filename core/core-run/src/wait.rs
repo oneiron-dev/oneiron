@@ -14,7 +14,7 @@
 //! and on nothing else, and only that wait is retired. Not brought: the ask and its masked
 //! answer, which are the Gate's and Check-in's rows here.
 
-use crate::rows::{Stored, in_form, read_row};
+use crate::rows::{Stored, in_form};
 use crate::{KIND_WAIT, KIND_WAIT_INDEX, TABLE_WAIT, TABLE_WAIT_INDEX, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -89,13 +89,15 @@ pub(crate) fn wait_key(try_id: TryId) -> RowKey {
 }
 
 pub fn read_wait(view: &dyn View, try_id: TryId) -> Option<WaitRow> {
-    read_row(&view.get(&wait_key(try_id))?)
+    view.get(&wait_key(try_id))?.read_in_form().ok()
 }
 
 pub(crate) fn load_wait(view: &dyn View, try_id: TryId) -> Result<Option<Stored<WaitRow>>, Refusal> {
     let key = wait_key(try_id);
     let Some(row) = view.get(&key) else { return Ok(None) };
-    let value = read_row(&row).ok_or_else(|| Refusal::new(words::UNREADABLE_ROW, "the stored wait could not be read"))?;
+    let value = row
+        .read_in_form()
+        .map_err(|e| Refusal::new(words::UNREADABLE_ROW, format!("the stored wait could not be read: {e}")))?;
     Ok(Some(Stored { key, row, value }))
 }
 
@@ -137,7 +139,7 @@ pub(crate) fn drop_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
 /// hold it and the park was judged on the commit before the page or a later one, so its commit
 /// lies beyond the page and no change of this page wakes it: the page that holds its commit
 /// decides. A row written before the try parked on it is not its release.
-// TRIAL[run-44]: a row does not say the number of the commit that wrote it, so the second case is read from the park's view; a park judged on a view older than a whole capped page and landed beyond that page is taken for one before it. Exact once the stamp or the view gives a row's commit number.
+// TRIAL[run-46]: a row does not say the number of the commit that wrote it, so the second case is read from the park's view; a park judged on a view older than a whole capped page and landed beyond that page is taken for one before it. Exact once the stamp or the view gives a row's commit number.
 pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
     let page_from = entries.iter().map(|e| e.seq).min();
     // The wait's own commit, where the page holds it: the park expects the wait row as its view
@@ -150,7 +152,7 @@ pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId
             None => page_from.is_some_and(|first| wait.parked_after + 1 < first),
         }
     };
-    let unused = |row: &core_rows::store::Row| read_row::<TryId>(row).and_then(|t| read_wait(view, t)).filter(|w| !w.used);
+    let unused = |row: &core_rows::store::Row| row.read_in_form::<TryId>().ok().and_then(|t| read_wait(view, t)).filter(|w| !w.used);
     let mut found: BTreeMap<TryId, WaitFor> = BTreeMap::new();
     let mut look = |signal: WaitFor, seq: u64| {
         for (_, row) in view.scan(&TABLE_WAIT_INDEX, &signal.signal()) {

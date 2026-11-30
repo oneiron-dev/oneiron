@@ -9,7 +9,7 @@
 //! point 2).
 
 use crate::rows::{
-    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, read_row, state_of, try_draft, work_draft,
+    ClosedAs, Executor, Loaded, TryRow, WorkRow, governing, load_try, load_work, state_of, try_draft, work_draft,
 };
 use crate::tries::{after_close, close_try, new_try, open_tries, put_new_try};
 use crate::wait::read_wait;
@@ -263,9 +263,10 @@ fn refuse_if_over(row: &WorkRow) -> Result<(), Refusal> {
 // CHOICE[C50]: on sync the higher fence number wins and a tie goes to the row's own merge; only the loser's open try ends (`stand_down`).
 // TRIAL[run-9]: a kind's declaration has no merge rule and "the row's own merge" is not defined; Replica must call this for `run.work`.
 pub fn settle(local: &Row, arriving: &Row, now: Moment) -> Result<WorkRow, Refusal> {
-    let unreadable = || Refusal::new(words::UNREADABLE_ROW, "a work row to settle could not be read");
-    let a: WorkRow = read_row(local).ok_or_else(unreadable)?;
-    let b: WorkRow = read_row(arriving).ok_or_else(unreadable)?;
+    let unreadable =
+        |e: core_rows::form::FormError| Refusal::new(words::UNREADABLE_ROW, format!("a work row to settle could not be read: {e}"));
+    let a: WorkRow = local.read_in_form().map_err(unreadable)?;
+    let b: WorkRow = arriving.read_in_form().map_err(unreadable)?;
     if a.work != b.work {
         return Err(Refusal::new(words::UNREADABLE_ROW, "two rows of different work cannot be settled"));
     }

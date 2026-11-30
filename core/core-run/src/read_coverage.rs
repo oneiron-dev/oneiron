@@ -11,7 +11,7 @@
 
 use crate::record::{Served, served};
 use crate::closing::closed_by;
-use crate::rows::{in_form, read_row};
+use crate::rows::in_form;
 use crate::{KIND_READ_COVERAGE, TABLE_READ_COVERAGE, TryId};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -97,7 +97,7 @@ pub fn read_coverage_of(view: &dyn View, source: &RowKey) -> Vec<(TryId, ReadCov
         .into_iter()
         .filter_map(|(key, row)| {
             let try_id = Id::from_stored(key.get(key.len().checked_sub(33)?..)?)?;
-            Some((TryId(try_id), read_row(&row)?))
+            Some((TryId(try_id), row.read_in_form().ok()?))
         })
         .collect()
 }

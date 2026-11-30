@@ -12,7 +12,7 @@
 //! parents (a child's root is always a root here, so the tree has two levels and no cycle), and
 //! the rendering of events, which is a lens over receipts.
 
-use crate::rows::{WorkRow, in_form, read_row, read_work};
+use crate::rows::{WorkRow, in_form, read_work};
 use crate::{KIND_CHILD, TABLE_CHILD, WorkId};
 use core_base::register::Refusal;
 use core_rows::scope::Place;
@@ -48,7 +48,7 @@ pub fn children_of(view: &dyn View, root: WorkId, after: Option<WorkId>, limit: 
     };
     view.scan_range(&TABLE_CHILD, &from, after_prefix(&prefix).as_deref(), limit)
         .into_iter()
-        .filter_map(|(_, row)| read_row(&row))
+        .filter_map(|(_, row)| row.read_in_form().ok())
         .collect()
 }
 

@@ -5,7 +5,7 @@
 //! entry's number as 4 bytes big-endian, so a try's journal is one prefix in order.
 //!
 //! Every row of the Run is written in the stored form (`core_rows::form`: one version byte, then
-//! the fields by name), by [`in_form`], and read back by [`read_row`]: a field added later leaves
+//! the fields by name), by [`in_form`], and read back by the seam's `Row::read_in_form`: a field added later leaves
 //! the older bytes readable.
 
 use crate::signed::SignedEnd;
@@ -23,7 +23,6 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_rows::time::Measured;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -463,16 +462,11 @@ pub fn work_body(row: &WorkRow) -> Vec<u8> {
     core_rows::form::encode(row).expect("a row of the Run has canonical bytes")
 }
 
-/// The one reader of a stored row of the Run. `None`: the body does not read as `T`.
-pub(crate) fn read_row<T: Serialize + DeserializeOwned>(row: &Row) -> Option<T> {
-    row.read_in_form().ok()
-}
-
 pub fn read_work(view: &dyn View, work: WorkId) -> Option<WorkRow> {
-    read_row(&view.get(&work_key(work))?)
+    view.get(&work_key(work))?.read_in_form().ok()
 }
 pub fn read_try(view: &dyn View, try_id: TryId) -> Option<TryRow> {
-    read_row(&view.get(&try_key(try_id))?)
+    view.get(&try_key(try_id))?.read_in_form().ok()
 }
 
 /// A row as read, with the value it holds: its version goes into the batch's expectation.
@@ -493,21 +487,21 @@ impl<T> Stored<T> {
     }
 }
 
-fn unreadable(what: &str) -> Refusal {
-    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read"))
+fn unreadable(what: &str, why: core_rows::form::FormError) -> Refusal {
+    Refusal::new(words::UNREADABLE_ROW, format!("the stored {what} could not be read: {why}"))
 }
 
 pub(crate) fn load_work(view: &dyn View, work: WorkId) -> Result<Stored<WorkRow>, Refusal> {
     let key = work_key(work);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {work}")))?;
-    let value = read_row(&row).ok_or_else(|| unreadable("work row"))?;
+    let value = row.read_in_form().map_err(|e| unreadable("work row", e))?;
     Ok(Stored { key, row, value })
 }
 
 pub(crate) fn load_try(view: &dyn View, try_id: TryId) -> Result<Stored<TryRow>, Refusal> {
     let key = try_key(try_id);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_TRY, format!("no try {try_id} on this machine")))?;
-    let value = read_row(&row).ok_or_else(|| unreadable("try"))?;
+    let value = row.read_in_form().map_err(|e| unreadable("try", e))?;
     Ok(Stored { key, row, value })
 }
 

@@ -12,7 +12,7 @@ use crate::record::{end_owned, journal_says_started, spawn_key};
 use crate::rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, TryRef, TryRow, WorkOutcome, WorkRow,
     done_with_a_hold_draft, done_with_a_hold_key, governing, in_form, journal_key, load_root, load_try, load_work, open_draft,
-    open_key, read_row, read_try, read_work,
+    open_key, read_try, read_work,
     ready_draft, ready_key, state_of, try_draft, try_id_of, try_key, work_draft, work_key,
 };
 use crate::wait::{WaitFor, drop_wait, load_wait, put_wait, use_wait};
@@ -167,7 +167,7 @@ fn check_hold(work: &WorkRow, tr: &TryRow, hold: Option<&HoldSummary>) -> Result
 
 /// The tries of this machine that wait for a worker, in key order.
 pub fn ready(view: &dyn View) -> Vec<TryId> {
-    view.scan(&TABLE_READY, &[]).into_iter().filter_map(|(_, row)| read_row(&row)).collect()
+    view.scan(&TABLE_READY, &[]).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
 }
 
 /// The tries in this machine's Store that are not closed, in key order: one scan of the index of
@@ -176,7 +176,7 @@ pub fn ready(view: &dyn View) -> Vec<TryId> {
 pub fn open_tries(view: &dyn View) -> Vec<TryRow> {
     view.scan(&TABLE_OPEN_TRY, &[])
         .into_iter()
-        .filter_map(|(_, row)| read_row::<TryId>(&row))
+        .filter_map(|(_, row)| row.read_in_form::<TryId>().ok())
         .filter_map(|try_id| read_try(view, try_id))
         .collect()
 }
@@ -189,7 +189,7 @@ pub fn open_tries(view: &dyn View) -> Vec<TryRow> {
 pub fn tries_with_a_hold(view: &dyn View) -> Vec<TryRow> {
     view.scan(&TABLE_DONE_WITH_A_HOLD, &[])
         .into_iter()
-        .filter_map(|(_, row)| read_row::<TryId>(&row))
+        .filter_map(|(_, row)| row.read_in_form::<TryId>().ok())
         .filter_map(|try_id| read_try(view, try_id))
         .collect()
 }

@@ -73,7 +73,7 @@ mod tests;
 pub use closing::close_timed;
 pub use due::{
     DueClaim, DueStart, ScheduleAnswer, answer_for_schedule, claim_due, claim_due_and_start, claimable_here,
-    may_claim_here, schedule_answer_batch, work_of_due,
+    came_with_image, may_claim, may_claim_here, schedule_answer_batch, work_of_due,
 };
 pub use occurrence::{
     StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work, work_of_occurrence,

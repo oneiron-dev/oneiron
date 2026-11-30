@@ -571,16 +571,16 @@ third pass was merged (5,418 lines, 55 tests). Of the old engine, `crates/oneiro
 ### Points
 
 run-34 | CROSS-NOTION | heavy | Two places of the Gate handle a row of the Run without its reader or its writer: the tick reads `run.try` with a positional read (`core-gate/src/tick/waits.rs`, `tries_here`), and `receive` encodes the settled work row itself (`core-gate/src/receive.rs`, `settle_work`). With the rows in the stored form both go through `open_tries` and `work_body`; until they do, three tests of the Gate fail.
-run-35 | CROSS-NOTION | medium | `claim` keeps its old signature for the Gate's five calls and says "the Grant stands" (`TRIAL[join-run-26]`). `claim_due`, the claim of a due row without its start, takes no value either: nothing outside this crate's tests calls it.
+run-35 | CROSS-NOTION | medium | `claim` hands no value for the Grant and says "it stands": it is the tests' shim (third run). A path that runs work calls `claim_under_grant` with the Gate's look-up. `claim_due`, the claim of a due row without its start, takes no value either: nothing outside this crate's tests calls it.
 run-36 | CONTRACT-GAP | medium | `close_timed` has no caller: the Gate measures nothing yet and writes no measurement row. `took` and `waited` of a try read `None` until it does.
-run-37 | TYPE-GAP | light | `in_form` stops the process if a row of the Run has no canonical bytes. Run's rows are ids, numbers, names and lists of them, with no map, so the case does not arise today; a row that gains a map needs an adapter for it.
+run-37 | TYPE-GAP | light | Mended in the third run: a row of the Run with no canonical bytes is refused with `run.no_stored_form` and its move writes nothing. Run's rows are ids, numbers, names and lists of them, with no map, so the case does not arise today. One place still stops the process: `work_body`, which answers bytes and no `Result` (run-48).
 run-38 | TABLE-GAP | medium | The run tree has two levels: a child's root is always a root (`first_try` refuses a child of a child). The old tree walked chains of parents. If a child may start work of its own, `run.child` is keyed by the parent and the views walk in a loop.
 run-39 | TABLE-GAP | medium | Old fix RN22 (active slots, fair sharing between callers) is not built in the core. It is a ration: a brake that is off by default, and a pack's policy over `ready` when somebody switches it on.
 run-40 | TABLE-GAP | medium | Old fix RN21 (a deadline lent to a child keeps one live cutoff) is open in the design: `OPEN[B2-01]`, chapter 2, "A small core, and packs": the cutoff per attempt is kept by the compute pack, as a default.
 run-41 | TABLE-GAP | medium | Old fix RN26 (a pause at a boundary starts no new unit and lets a running one land within a grace window) is open in the design: `OPEN[B18]`, chapter 8, "What the tables still owe, by your later words": the states "interrupted" and "steered" are designed and not built.
 run-42 | CONTRACT-GAP | medium | Chapter 8, "A run survives a cut": a call that cannot be repeated is not run again by itself by default, and a Setting can let it (`C29`). Run declares no such key: `next_try` and `take_again` refuse an unconfirmed try and name no Setting that would let it through.
-run-43 | SILENT | light | A wait wakes on a change that landed after the view its park was judged on, also when the change landed before the park's own commit: the try parked without seeing it, so it is its release. A row written in the same commit as the wait does not wake it when the entries hold that commit.
-run-44 | CROSS-NOTION | light | The Gate drops a wake whose change came before the park by a check of its own (its mark gate-j2-15). `waking` holds the rule at the page's edge too now, so that check can go.
+run-43 | SILENT | light | Changed in the third run: a wait wakes only on a change that landed after its own commit, the one that parked the try, whether the page of the feed holds that commit, ends before it or begins after it. A change that landed between the view the park was judged on and the park's commit does not wake it (before the third run it did, but only when the page ended before the park). A caller that parks a try on a row reads that row in the view it parks on.
+run-44 | CROSS-NOTION | light | The Gate drops a wake whose change came before the park by a check of its own (its mark gate-j2-15). `waking` holds the rule wherever the page ends (third run), so that check can go.
 run-45 | TYPE-GAP | light | A measured length is whole microseconds (`CHOICE[measured-unit]` in `core-rows`): a step of the core takes less than a millisecond, the unit of a moment.
 
 ### The stand-in marks
@@ -610,3 +610,53 @@ join-run-25, join-run-26).
 - `the_same_part_served_at_two_versions_is_two_witnesses_and_each_version_keeps_what_was_read_of_it`: the served key.
 - `read_coverage_is_refused_for_a_batch_whose_last_change_to_the_try_does_not_leave_it_closed`: the door at the close.
 - `a_journal_entry_is_written_once_of_two_renewals_built_from_one_view_only_one_lands` (changed, same name): it now also takes the next entry's key alone, so the journal's own guard is what refuses.
+
+## Core wave, third run (Tue 1 Dec 2026)
+
+Builder: Claude Fable 5.2. Five items of the lead's brief, in its order.
+
+### Built
+
+- **The index of the tries that ended done with a hold** (`run.done_with_a_hold`, stays on its machine; key: the try).
+  Written in the commit of the end, by the two moves that end a try done (`end` and its signed and scheduled forms, and
+  the late receipt `confirm`), only when the try carries a hold. `tries_with_a_hold` reads the index and then each try
+  by its key: it no longer scans `run.try`. `hold_settled(view, try)` gives the batch that removes the entry; it is
+  joined to the commit that settles the hold, and made twice it changes nothing.
+- **A park and the end of the feed's page** (`wait.rs`, `waking`): each change is compared with the wait's own commit.
+  The page holds that commit: the changes after it wake. The page does not hold it: the park's view says whether the
+  commit landed before the page (every change wakes) or lies beyond it (none does).
+- **A row with no stored form is refused** (`rows.rs`, `in_form`): the one writer answers a `Result`; every draft and
+  every helper that builds one hands the refusal `run.no_stored_form` to its move, and each move answered a `Result`
+  already. No public signature changed.
+- **The old `wake` is gone**: nothing outside this crate's tests called it. The tests wake with `wake_held_by`.
+  `claim` is the tests' shim and says so.
+
+### Points
+
+run-46 | TYPE-GAP | light | A row does not say the number of the commit that wrote it (the stamp holds who, when, the act and the machine). `waking` finds a wait's own commit in the page, or reads from the park's view on which side of the page it lies. One case is read wrongly: a park judged on a view older than a whole capped page whose commit landed beyond that page is taken for a park before the page, and a change from before its commit wakes it. A commit number on the stamp, or a read of it from the view, makes the rule exact.
+run-47 | CROSS-NOTION | medium | Nothing calls `hold_settled` yet: the Gate's late settlement lands Line's batch alone. Until it joins the two, an entry stays in the index after its hold is settled; the Gate's own filter (Line's row says "held") keeps the answer right, and the index grows with the paid tries that ended done, not with every try.
+run-48 | TYPE-GAP | light | `work_body` answers bytes for the Gate's `receive` and still stops the process if a work's row had no canonical bytes: its signature is the Gate's to change with its call.
+run-49 | CROSS-NOTION | medium | One call of the Gate that runs work still uses `claim`, the tests' shim (`core-gate/src/effect/step.rs`, the claim of an open try before a send): it hands no value for the Grant. It becomes `claim_under_grant` with the Gate's look-up.
+
+### The stand-in marks
+
+Three joins are resolved in this run: `join-settle-scan` (the index), `join-run-24` (the old `wake`) and `join-run-26`
+(the mark at `claim`; the Gate's one call is run-49). One is added: run-46. The 13 marks of the trial that stood after
+the second run stay, each with its one line at the mark; none of them is a line of code to change, each names a gap of
+the design or of another crate: run-1 (the executor is named at the first try), run-6 (Run cannot close a pack's row),
+run-7 (a job declares no list of causes), run-8 (an expectation is a whole row's version), run-9 (no merge rule on a
+kind), run-10 (the boot id), run-11 (one renewal moves two leases), run-14 (an idempotent effect bends RN-4 and RN-5),
+run-15 (the Owner's answer is the write-off and the ask), run-16 (a row armed again while started), run-17 (the
+Settings' keys and defaults), run-19 (Run cannot check a signature), run-22 (until when what was served is kept). Of
+the core wave: run-23 (the set unit) and join-run-25 (the Gate's tick fills "paid") stay.
+
+### Where a stopwatch or a counter will hang (added in this run)
+
+- `tries_with_a_hold`: entries of the index read per tick, against the tries the vault holds.
+- `waking`: waits looked up per entry of the page, and wakes left to a later page.
+
+### Tests added (each proves a promise or a door)
+
+- `rn_12_the_late_settlement_of_a_hold_reads_only_the_tries_that_ended_done_with_a_hold_and_a_settled_hold_leaves_the_index`: with a view that counts, the table of tries is never scanned and only the two tries that ended done with a hold are read; a settled hold leaves the index once.
+- `rn_8_a_park_is_woken_only_by_a_change_after_its_own_commit_wherever_the_page_of_the_feed_ends`: five cuts of one feed, and a second park beyond the page.
+- `a_row_with_no_stored_form_is_refused_by_its_word_and_the_process_goes_on`: the door of the one writer.
