@@ -15,3 +15,9 @@ bgc-r5 | CROSS-NOTION | light | `jobs.rs` holds three job names the Gate declare
 bgc-r6 | SILENT | light | `verbs.rs` has no test in this crate: all six of its tests build the table from `core-gate`'s `tables::tests` and run there (`core-gate/src/verbs/tests.rs`).
 bgc-r7 | DOCS-DIFFER | light | The heads of the moved files still speak of "the builders of `call`, `tick`" and of `pub(crate)` seams; left as moved.
 bgc-r8 | ORDER | light | 31 items became `pub` for `core-gate` and `core-gate-bodies` (28 in `judge.rs`, 3 in `fold.rs`); `judge_call`, `fold_one`, `refold`, `fold_log` stayed `pub(crate)`: nothing above calls them.
+
+## The joins with Setting and Scope (builder bj2-joins-bodies-1, core wave)
+
+bj2-r1 | CONTRACT-GAP | medium | `TRIAL[join-setting-default]` (`folded.rs`): Setting's reader of a fitted default (`row::read_default`) is not public; the role table's stored default is fitted here through `core_setting::value_fits`, the same condition.
+bj2-r2 | TYPE-GAP | medium | `view::Reader` has a third reader, `EveryWorld`: a holder who is no Owner with the read power over the whole vault. Its value is made per row, as the Owner's, by Scope's `reader_scope` and stays below the sealed band; `Everything` is a proved Owner's alone.
+bj2-r3 | SILENT | medium | A sealed row shows only through a pack's body: a core body's view is not narrowed, and Memory's core verbs read under the stand-in scope of band 3 (card T13), so through them the Owner does not get a sealed row either.

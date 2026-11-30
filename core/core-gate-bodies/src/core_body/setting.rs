@@ -7,6 +7,11 @@
 //! the act's commit. With no root, and for a `sync: install` key, it is a row. Either way the output
 //! carries Setting's classification of the change (tightens or loosens, and whose row it is), so the
 //! Gate can ask before an agent's loosening (ARCH-0086 1.5).
+//!
+//! The mark of a Setting (design chapter 2, "Unsafe switches and the list of changes", where a switch reads "a risky
+//! Setting"): before a set or a clear, on the row's path and on the signed act's, Setting judges who may change the key
+//! (`core_setting::may_change`) from what is proved here: the mark in force, whether the actor is an Owner, and the Grant
+//! of an Owner's the actor holds that stands now and names the key. `setting.move_mark` is the Owner's move of a mark.
 
 use core_grant::HolderPerson;
 use super::{answer, args, encode, read_answer, words};
@@ -18,9 +23,10 @@ use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Axis;
 use core_scope::ParentChain;
-use core_decls::setting::{Sync, Value};
-use core_setting::{Actor, Direction, InForce, Kin, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
-use core_rows::store::{Batch, View};
+use core_decls::setting::{SetBy, Sync, Value};
+use core_grant::{Giver, Reach};
+use core_setting::{Actor, Caller, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
+use core_rows::store::{Batch, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// The effect of a change of a Setting's value.
@@ -31,6 +37,8 @@ pub const LIST: Name = Name::new("setting.list");
 /// The core's set verb: a pack's hook before it may be bound to the pack's own keys (step 2, D5).
 pub const SET: Name = Name::new("setting.set");
 pub const CLEAR: Name = Name::new("setting.clear");
+/// The Owner's move of a key's mark, risky or normal. The move is a row of `setting.mark`: an entry in the list of changes.
+pub const MOVE_MARK: Name = Name::new("setting.move_mark");
 
 const F_KEY: Name = Name::new("setting.key");
 const F_NOTHING: Name = Name::new("setting.nothing");
@@ -39,6 +47,8 @@ const F_ALL_IN_FORCE: Name = Name::new("setting.all_in_force");
 const F_SLOT_VALUE: Name = Name::new("setting.slot_value");
 const F_SLOT: Name = Name::new("setting.slot");
 const F_CHANGE: Name = Name::new("setting.change");
+const F_MARK_MOVE: Name = Name::new("setting.mark_move");
+const F_MARK: Name = Name::new("setting.mark");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -46,6 +56,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: list_decl(), run: list },
         CoreVerb { decl: set_decl(), run: set },
         CoreVerb { decl: clear_decl(), run: clear },
+        CoreVerb { decl: move_mark_decl(), run: move_mark },
     ]
 }
 
@@ -63,6 +74,10 @@ fn set_decl() -> VerbDecl {
 fn clear_decl() -> VerbDecl {
     VerbDecl::write(CLEAR, F_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET }, &[EFFECT_VALUE])
 }
+// TRIAL[setting-10]: the move is a row here in a rooted vault too; folded as a signed act (as a `sync: vault` value is) it waits for the fold's authority per key.
+fn move_mark_decl() -> VerbDecl {
+    VerbDecl::write(MOVE_MARK, F_MARK_MOVE, F_MARK, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: MOVE_MARK }, &[EFFECT_VALUE])
+}
 
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +94,13 @@ pub struct SlotValue {
 pub struct Slot {
     pub key: Name,
     pub place: SettingPlace,
+}
+
+/// The input of `setting.move_mark`: the key and the mark the Owner moves it to. The output is the mark in force after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkMove {
+    pub key: Name,
+    pub to: SetBy,
 }
 
 /// A value in force, with what decided it and the standing of the deciding row.
@@ -161,6 +183,52 @@ fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
     Ok(read_answer(&out))
 }
 
+/// True when the proved actor is an Owner of the vault (Grant's answer with People's).
+fn actor_is_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
+    cx.actor.as_person().is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people))
+}
+
+fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
+    let is = view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    batch.expect(key, is)
+}
+
+/// The Grant of an Owner's that lets the actor change `key`, if one stands now: Grant's own judgement says whether the
+/// actor holds the key's name as a power at the act's place at this moment (an end by time, a narrowing, a Delegate's
+/// parent, a Grant taken back), and the Grant it stands on must be an Owner's give whose own powers name the key.
+// TRIAL[join-mark-1]: Grant's judgement names the first Grant that gives a power; a holder with an earlier Grant of the same key from someone who is no Owner is refused here although an Owner's Grant stands behind it.
+fn owner_grant_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Option<OwnerGrant>, Refusal> {
+    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
+    let chain = read_at(view, cx, facts)?.chain;
+    let verdict = core_grant::judge_with(&cx.actor, key, &Reach::At(cx.place), grant, facts.folded.role_table(), people, &chain, facts.times.authority);
+    let Ok(allowed) = verdict.into_result() else { return Ok(None) };
+    Ok(allowed
+        .under
+        .iter()
+        .filter_map(|u| u.basis.grant())
+        .filter_map(|id| grant.grant(&id))
+        .find(|(g, _)| g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
+        .map(|(g, _)| OwnerGrant { grant: g.id.0, keys: vec![key.clone()] }))
+}
+
+/// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
+/// verdict stands on the mark's row and on the Grant it names, so the batch it answers with expects both as this view saw
+/// them: a mark moved or a Grant taken back before the commit lands refuses it.
+fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Batch, Refusal> {
+    let mark = core_setting::mark_in_force(view, &facts.tables.keys, key)?;
+    let is_owner = actor_is_owner(cx, facts);
+    let owner_grants: Vec<OwnerGrant> = match mark {
+        SetBy::Risky if !is_owner => owner_grant_naming(cx, view, facts, key)?.into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
+    let batch = expect_as_seen(view, core_setting::mark_row_key(key), Batch::new());
+    Ok(match verdict {
+        MayChange::UnderOwnerGrant(id) => expect_as_seen(view, RowKey::by_id(core_grant::rows::TABLE_GRANT, id), batch),
+        MayChange::Ordinary | MayChange::Owner => batch,
+    })
+}
+
 /// A set (`value: Some`) or a clear (`None`) of one slot.
 fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>) -> Result<CoreAnswer, Refusal> {
     slot_fits(cx, facts, &place)?;
@@ -173,11 +241,13 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         Some(v) => core_setting::set(view, keys, &key, place, v.clone())?,
         None => core_setting::clear(view, keys, &key, place)?,
     };
+    // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
+    let relied_on = may_change(cx, view, facts, &key)?;
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
     let signed = facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
     let out = Change { direction: class.direction, relation: class.relation, signed };
     if !signed {
-        return Ok(answer(&out, row_write));
+        return Ok(answer(&out, relied_on.and(row_write)));
     }
     if facts.signer.is_none() {
         return Err(Refusal::new(crate::words::NO_KEY_HERE, "a change of a vault's Setting is signed, and no key of the actor's is kept here"));
@@ -190,7 +260,7 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     let payload = SettingActPayload { writes: vec![write] };
     Ok(CoreAnswer {
         output: encode(&out),
-        batch: Batch::new(),
+        batch: relied_on,
         acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }],
     })
 }
@@ -203,6 +273,14 @@ fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) ->
 fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: Slot = args(&clear_decl(), cx, input)?;
     change(cx, view, facts, a.key, a.place, None)
+}
+
+/// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_needs_owner`), whatever Grant they hold.
+fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: MarkMove = args(&move_mark_decl(), cx, input)?;
+    slot_fits(cx, facts, &SettingPlace::Vault)?;
+    let caller = Caller { is_owner: actor_is_owner(cx, facts), owner_grants: &[] };
+    Ok(answer(&a.to, core_setting::move_mark(view, &facts.tables.keys, &a.key, a.to, &caller)?))
 }
 
 #[cfg(test)]
@@ -264,7 +342,8 @@ mod tests {
         let answer = b.call(&SET, ana, world(), &looser).unwrap();
         let change: Change = output(&answer);
         assert_eq!(change, Change { direction: Direction::Loosens, relation: RowRelation::Other, signed: true });
-        assert_eq!(answer.batch, Batch::new(), "the signed act's rows are the fold's, written by the Gate");
+        assert!(answer.batch.is_empty(), "the signed act's rows are the fold's, written by the Gate");
+        assert_eq!(answer.batch.expects.len(), 1, "the batch expects the key's mark as the judgement saw it, and writes nothing");
         let [draft] = answer.acts.as_slice() else { panic!("one signed act is asked for") };
         assert_eq!(draft.kind, core_setting::ACT_SET);
         let payload = SettingActPayload::decode(&draft.payload).unwrap();
@@ -274,6 +353,54 @@ mod tests {
         let answer = b.call(&SET, ana, world(), &local).unwrap();
         assert!(!output::<Change>(&answer).signed);
         assert!(answer.acts.is_empty() && !answer.batch.is_empty());
+    }
+
+    /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that
+    /// Grant's row as the judgement saw them, so a mark moved or a Grant taken back before the commit lands refuses it.
+    #[test]
+    fn a_change_of_a_risky_key_expects_its_mark_and_the_owners_grant_it_stands_on() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let moved: SetBy = output(&b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap());
+        assert_eq!(moved, SetBy::Risky);
+        let back = MarkMove { key: KEY_CAP, to: SetBy::Normal };
+        assert_eq!(b.call(&MOVE_MARK, member, world(), &back).unwrap_err().word, core_setting::words::MARK_NEEDS_OWNER);
+        let lower = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(4) };
+        assert_eq!(b.call(&SET, member, world(), &lower).unwrap_err().word, core_setting::words::RISKY_NEEDS_OWNER);
+
+        let give = core_grant::fold::Give {
+            holder: member,
+            role: None,
+            powers: [KEY_CAP].into_iter().collect(),
+            reach: Reach::Vault,
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            owner.as_person(),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            id("the give"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &ParentChain::alone(world()),
+            &world(),
+        )
+        .expect("the Owner gives the Grant that names the key");
+        b.folded.grant = part;
+        b.apply(owner.id, rows).unwrap();
+        let grant = b.folded.grant.standing_of(&member).first().expect("the member's Grant").id;
+
+        let answer = b.call(&SET, member, world(), &lower).unwrap();
+        let expected: Vec<&RowKey> = answer.batch.expects.iter().map(|e| &e.key).collect();
+        assert!(expected.contains(&&core_setting::mark_row_key(&KEY_CAP)), "the mark's row is expected as seen");
+        assert!(expected.contains(&&RowKey::by_id(core_grant::rows::TABLE_GRANT, grant.0)), "and the row of the Grant relied on");
     }
 
     #[test]

@@ -34,6 +34,7 @@ use core_base::register::Name;
 use core_scope::audience::Shown;
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
+use core_scope::reader::{Proved, reader_scope};
 use core_scope::{ScopeValue, Sight};
 use core_rows::store::{Row, RowKey, View};
 use core_store::Snapshot;
@@ -65,10 +66,14 @@ pub enum Reader {
     /// An Owner. ILDF2 pin P1: the Owner adds no term, so it sees every world at every band. A
     /// `Place` names one world and no notion lists the worlds of a vault, so no one `ScopeValue`
     /// can say "everything"; the view makes one for each row from the worlds the row and its
-    /// sources sit in, and then still asks Memory's rule (a sealed, archived or deleted row stays
+    /// sources sit in (Scope's `Proved::Owner`: every band, the sealed one included), and then still
+    /// asks Memory's rule (an archived or deleted row, and a derived row whose source is gone, stays
     /// withheld from the Owner too).
     // TRIAL[gate-g3-1]: "the Owner sees everything" does not fit ScopeValue (one world per Sight, no list of the vault's worlds); built as a reader whose value is made per row from the row's and its sources' worlds.
     Everything { reader: Id, at: Moment },
+    /// A holder who is no Owner with the read power over the whole vault: every world, made per row
+    /// as the Owner's is, and below the sealed band ("a sealed row is sealed from everyone else").
+    EveryWorld { reader: Id, at: Moment },
     /// Everyone else: the value `judge::scope_of` made at one moment.
     Value(ScopeValue),
 }
@@ -76,22 +81,31 @@ pub enum Reader {
 impl Reader {
     pub fn id(&self) -> Id {
         match self {
-            Reader::Everything { reader, .. } => *reader,
+            Reader::Everything { reader, .. } | Reader::EveryWorld { reader, .. } => *reader,
             Reader::Value(v) => v.reader,
         }
     }
 
     /// The scope value of this reader for rows in `worlds`. For a [`Reader::Value`] it is the value
-    /// itself; `worlds` is read only for an Owner.
+    /// itself; `worlds` is read only for a reader over every world. Scope's `reader_scope` makes the
+    /// value: the Owner's reaches the sealed band, nobody else's does.
     pub fn value_over(&self, worlds: &BTreeSet<Id>) -> ScopeValue {
         match self {
             Reader::Value(v) => v.clone(),
-            Reader::Everything { reader, at } => ScopeValue {
-                reader: *reader,
-                at: *at,
-                sights: worlds.iter().map(|w| Sight { place: Place::whole_world(*w), window: Window::ALWAYS, floor: u8::MAX }).collect(),
-            },
+            Reader::Everything { reader, at } => {
+                let worlds: Vec<Id> = worlds.iter().copied().collect();
+                reader_scope(*reader, *at, Proved::Owner { worlds: &worlds })
+            }
+            Reader::EveryWorld { reader, at } => {
+                let sights: Vec<Sight> = worlds.iter().map(|w| Sight { place: Place::whole_world(*w), window: Window::ALWAYS, floor: level::RESTRICTED }).collect();
+                reader_scope(*reader, *at, Proved::Sights(&sights))
+            }
         }
+    }
+
+    /// True for a reader whose value is made per row from the worlds the row sits in.
+    fn over_every_world(&self) -> bool {
+        !matches!(self, Reader::Value(_))
     }
 }
 
@@ -208,7 +222,7 @@ impl NarrowedView {
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
             let worlds = match reader {
-                Reader::Everything { .. } => match worlds_of_entry(key, row) {
+                Reader::Everything { .. } | Reader::EveryWorld { .. } => match worlds_of_entry(key, row) {
                     Some(worlds) => worlds,
                     None => return false,
                 },
@@ -221,7 +235,7 @@ impl NarrowedView {
 
     fn worlds_of_row(&self, reader: &Reader, key: &RowKey, row: &Row) -> BTreeSet<Id> {
         let mut worlds = BTreeSet::new();
-        if matches!(reader, Reader::Everything { .. }) {
+        if reader.over_every_world() {
             worlds.insert(row.place.world);
             add_source_worlds(&self.base, key, &mut worlds);
         }
@@ -230,7 +244,7 @@ impl NarrowedView {
 
     fn worlds_of_document(&self, reader: &Reader, entity: EntityId) -> BTreeSet<Id> {
         let mut worlds = BTreeSet::new();
-        if matches!(reader, Reader::Everything { .. }) {
+        if reader.over_every_world() {
             let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
             if let Some(row) = self.base.get(&ekey) {
                 worlds.insert(row.place.world);

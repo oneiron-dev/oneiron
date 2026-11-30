@@ -13,3 +13,10 @@ bgc-b3 | DOCS-DIFFER | light | The crate has one module, `core_body` (`core_gate
 bgc-b4 | SILENT | light | Refusal texts still name `core_body::part_b::secret::put_with_keystore` and the like; strings are behaviour, so they stand.
 bgc-b5 | DOCS-DIFFER | light | The heads of `part_a.rs` and `part_b.rs` still say `pub(crate) fn verbs()` and "for the builders of `tables.rs`"; left as moved.
 bgc-b6 | ORDER | light | 32 items became `pub` for `core-gate` (8 in `part_b.rs`, 8 in `secret.rs`, 5 in `replica.rs`, 4 in `people.rs`, 4 in `part_a.rs`, 2 in `pack.rs`, `all()` in `mod.rs`).
+
+## The joins with Setting and Scope (builder bj2-joins-bodies-1, core wave)
+
+bj2-1 | CONTRACT-GAP | medium | `TRIAL[join-mark-1]` (`core_body/setting.rs`): a risky Setting is changed under a Grant of an Owner's that names it; Grant's judgement names the first Grant that gives a power, so a holder with an earlier Grant of the same key from someone who is no Owner is refused although an Owner's Grant stands. Grant needs a judgement per Grant.
+bj2-2 | TYPE-GAP | medium | `TRIAL[setting-10]` (`setting.move_mark`): the Owner's move of a mark is a row in a rooted vault too; folded as a signed act it waits for the fold's authority per key (the design card on the signed Setting fold).
+bj2-3 | CROSS-NOTION | medium | The mark is judged for the proved actor alone: a machine or an agent acting for the Owner is no Owner here and needs an Owner's Grant that names the key.
+bj2-4 | CROSS-NOTION | light | A private thread's people: the mover's standing in the vault is `Owner` by Grant's answer and `Admin` by a standing Grant of the Admin role over the whole vault; a Deputy is neither.
