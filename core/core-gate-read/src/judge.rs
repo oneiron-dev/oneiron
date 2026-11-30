@@ -42,7 +42,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::grant::powers;
 use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
-use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, PayerVerdict, cap_in_force, judge_payer, needs_hold, read_line};
+use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
@@ -797,6 +797,15 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
 /// ladder, built from the project's seats, the spawn parent, the holders of the power and the
 /// Owners, each named person judged as a `Candidate`.
 pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>) -> Result<Waits, Refusal> {
+    does_it_wait_paying(read, facts, power, model, None)
+}
+
+/// [`does_it_wait`] for an act whose pending hold is on another payer's line: `pays` is the payer Line says must be
+/// asked ([`payer_to_ask_for`]), judged BEFORE anything is held. An act that asks the ladder gets the payer's own
+/// answer as its first rung (Check-in's `LadderValues.pays`); an act that would go at once waits for the payer alone
+/// (Check-in's `ask_the_payer`), for this exact effect.
+// TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
+pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
     let mut mode = mode_in_force(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
@@ -828,18 +837,19 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
-    match decide_with_guards(&input, &guards_in_force(read, facts, power)) {
-        Decision::Go(basis) => Ok(Waits::Go(basis)),
-        Decision::Refuse(r) => Err(r),
-        Decision::Ask(plan) => {
-            let ladder = ladder_for(read, facts, power, &plan, &rows, &defaults)?;
-            Ok(Waits::Ask { plan, ladder })
-        }
-    }
+    let plan = match (decide_with_guards(&input, &guards_in_force(read, facts, power)), pays) {
+        (Decision::Refuse(r), _) => return Err(r),
+        (Decision::Go(basis), None) => return Ok(Waits::Go(basis)),
+        (Decision::Go(_), Some(payer)) => core_checkin::ask_the_payer(payer, class),
+        (Decision::Ask(plan), _) => plan,
+    };
+    let ladder = ladder_for(read, facts, power, &plan, &rows, &defaults, pays)?;
+    Ok(Waits::Ask { plan, ladder })
 }
 
-// TRIAL[gate-g3-18]: Check-in's ladder asks whoever pays from the line's hold (HoldSummary), which Line writes after Check-in in step 2's order; the ladder is built without the payer.
-fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan, rows: &ModeRows, defaults: &RoleDefaults) -> Result<Ladder, Refusal> {
+/// The ladder of an ask. `pays`: the payer Line says must be asked for the act's pending hold, judged before any hold
+/// is written (the hold itself comes after the payer's yes).
+fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan, rows: &ModeRows, defaults: &RoleDefaults, pays: Option<PersonId>) -> Result<Ladder, Refusal> {
     let (grant, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
     let rung_wait = int_in_force(read, &core_checkin::keys::RUNG_WAIT_MS, &power.chain)?.map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
     let spawn_parent = if facts.actor.kind == PersonKind::Agent { core_run::read_spawn_parent(&read.snapshot, facts.actor.person.0) } else { None };
@@ -872,7 +882,7 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
         spawn_parent,
         companion_of: None,
         seats: seats.as_ref(),
-        pays: None,
+        pays,
         holders,
         owners: all_owners,
         affected: Vec::new(),
@@ -911,7 +921,7 @@ pub fn payer_caller<'a>(person: Id, permission: &'a PayerPermission, power: &'a 
 }
 
 /// The refusal of a hold on another payer's line: it names the payer to ask; nothing is held.
-// TRIAL[join-payer-rung]: Check-in's ladder takes the payer to ask (`LadderValues.pays`, `core_checkin::payer_to_ask`) once its second run is in this tree; until then the act ends refused with the payer named, and no ask is opened.
+// TRIAL[join-payer-rung]: the read side is built ([`payer_to_ask_for`], [`does_it_wait_paying`], [`money_after_the_payers_yes`]); the Gate's call door still calls [`does_it_wait`] and [`money`], so there an act on another payer's line ends refused with the payer named, and no ask is opened.
 pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
     Refusal::new(core_line::words::PAYER_MUST_BE_ASKED, format!("the line {} is paid by {payer}: ask that payer; nothing is held", line.0))
 }
@@ -921,7 +931,46 @@ pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
 /// whose permission does not stand is refused here, before anything is written (Line's `judge_payer`).
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
 pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Money, Refusal> {
-    let Some(m) = &input.money else { return Ok(Money::None) };
+    match money_and_payer(read, verb, input, actor, power, &payer_permission(power))? {
+        (Money::Hold { line, .. }, Some(payer)) => Err(payer_must_be_asked(&payer.0, &line.line)),
+        (money, _) => Ok(money),
+    }
+}
+
+/// The payer Line says must be asked before this act's hold (`PayerVerdict::AskPayer`), read with nothing written:
+/// `None` when the act needs no hold, the caller pays the line, or the payer's permission stands. The Gate's door
+/// hands it to [`does_it_wait_paying`] before it takes any hold.
+pub fn payer_to_ask_for(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Option<PersonId>, Refusal> {
+    Ok(money_and_payer(read, verb, input, actor, power, &payer_permission(power))?.1)
+}
+
+/// [`money`] for an act resumed after `payer` settled its ask with a go for this exact effect: that yes is the
+/// payer's permission for the line of this one hold, and for no other line and no other payer.
+pub fn money_after_the_payers_yes(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, payer: PersonId) -> Result<Money, Refusal> {
+    let asked = money_and_payer(read, verb, input, actor, power, &payer_permission(power))?;
+    let (Money::Hold { line, .. }, Some(to_ask)) = &asked else { return Ok(asked.0) };
+    if *to_ask != payer {
+        return Err(payer_must_be_asked(&to_ask.0, &line.line));
+    }
+    let mut permission = payer_permission(power);
+    permission.insert(line.line, payer.0);
+    Ok(money_and_payer(read, verb, input, actor, power, &permission)?.0)
+}
+
+/// What Line says of the money of an act, and the payer to ask first when the hold is on another payer's line.
+fn money_and_payer(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, permission: &PayerPermission) -> Result<(Money, Option<PersonId>), Refusal> {
+    let judged = money_judged(read, verb, input, actor, power, permission)?;
+    Ok((judged.money, judged.ask))
+}
+
+struct MoneyJudged {
+    money: Money,
+    ask: Option<PersonId>,
+}
+
+fn money_judged(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, permission: &PayerPermission) -> Result<MoneyJudged, Refusal> {
+    let none = |money| Ok(MoneyJudged { money, ask: None });
+    let Some(m) = &input.money else { return none(Money::None) };
     let line_id = match m.line {
         LineRead::Line(id) => LineId(id),
         // TRIAL[gate-g3-20]: a verb may pay "from the line of its place", and Line has no lookup of a line by place and unit; refused.
@@ -941,15 +990,12 @@ pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &Prove
         }
     };
     match needs_hold(line.unit.class, Charged::Payer(line.payer), verb.can_make_money_leave()) {
-        HoldNeed::NoHold(why) => Ok(Money::NoHold(why)),
+        HoldNeed::NoHold(why) => none(Money::NoHold(why)),
         HoldNeed::Hold { .. } => {
             let person = actor.holder().id;
-            let permission = payer_permission(power);
-            if let PayerVerdict::AskPayer { payer } = judge_payer(&payer_caller(person, &permission, power), &line) {
-                return Err(payer_must_be_asked(&payer, &line.line));
-            }
+            let ask = core_checkin::payer_to_ask(&judge_payer(&payer_caller(person, permission, power), &line));
             let cap = cap_in_force(&read.snapshot, &read.tables.keys, &line)?;
-            Ok(Money::Hold { line, amount, unit: m.unit.clone(), cap, person })
+            Ok(MoneyJudged { money: Money::Hold { line, amount, unit: m.unit.clone(), cap, person }, ask })
         }
     }
 }
@@ -1063,8 +1109,14 @@ pub(crate) fn judge_call(
         Some(m) if !facts.act.reads_only => Some(m.answer(&sureness_question(&facts.act, &facts.actor))),
         _ => None,
     };
-    let wait = does_it_wait(read, &facts, &power, answer.as_ref())?;
-    let money = money(read, &verb, &input, &actor, &power)?;
+    // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
+    // that waits holds nothing yet, and its money is judged again when it is resumed.
+    let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
+    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
+    let money = match (&wait, pays) {
+        (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
+        _ => money(read, &verb, &input, &actor, &power)?,
+    };
     Ok(Judged {
         call: req.call,
         verb,
@@ -1477,6 +1529,35 @@ mod tests {
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+    }
+
+    /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's
+    /// line, the payer's own answer is asked before anything is held. An act that would go at once waits for the
+    /// payer alone; an act that asks the ladder gets the payer's rung first.
+    #[test]
+    fn the_payer_of_a_pending_hold_is_asked_first_and_alone_when_the_act_itself_would_go() {
+        let v = vault();
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[n("notes.write")], Reach::Vault);
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let payer = PersonId(id("the payer of the line"));
+        // The Owner's write goes at once; with a payer to ask it waits for that payer alone.
+        let req = request(&p, "ann", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("the Owner is judged");
+        let facts = wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power);
+        assert!(matches!(does_it_wait_paying(&read, &facts, &j.power, None, None), Ok(Waits::Go(_))));
+        let Ok(Waits::Ask { plan, ladder }) = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer)) else { panic!("the act waits for the payer") };
+        assert_eq!(plan.to, core_checkin::AskTo::Payer(payer));
+        assert_eq!(ladder.rungs.iter().map(|r| r.people.clone()).collect::<Vec<_>>(), vec![vec![payer]], "one rung, the payer");
+        // Bob's write asks the ladder (his Grant names no role); the payer's rung comes first.
+        let req = request(&p, "bob", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("bob is judged");
+        let facts = wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power);
+        let Ok(Waits::Ask { plan, ladder }) = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer)) else { panic!("bob's write asks") };
+        assert_eq!(plan.to, core_checkin::AskTo::Ladder);
+        assert_eq!(ladder.rungs.first().map(|r| r.people.clone()), Some(vec![payer]), "the payer's own answer is the first rung");
+        assert!(ladder.rungs.len() > 1, "the ladder of the act follows: {:?}", ladder.rungs);
     }
 
     /// A promise (card T13): the one context a body is called with carries its reader's scope, made from proved
