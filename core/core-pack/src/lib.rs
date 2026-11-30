@@ -136,6 +136,8 @@ pub mod words {
     pub const OUTCOME_ENTRY: Name = Name::new("pack.outcome_entry");
     /// A verb calls a port operation the port does not declare (card T12).
     pub const NO_SUCH_OPERATION: Name = Name::new("pack.no_such_operation");
+    /// Two request shapes of one pack can match one request and give it two classes.
+    pub const REQUEST_AMBIGUOUS: Name = Name::new("pack.request_ambiguous");
     /// A pack's declaration in force lists no file at that path.
     pub const FILE_NOT_DECLARED: Name = Name::new("pack.file_not_declared");
     /// The bytes of a declared file are not on this machine.
@@ -155,6 +157,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
+        REQUEST_AMBIGUOUS,
     ];
 }
 

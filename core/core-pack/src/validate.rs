@@ -176,6 +176,20 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return Err(seen.twice(&format!("request shape {} {}{}", s.method, s.host, s.path)));
         }
     }
+    // Secret's broker takes the first shape that matches, in the canonical order, which is no order of meaning: two
+    // shapes one request can match, of two classes, would class it by their spelling (brief 19, "request-table
+    // ambiguity").
+    for (i, a) in decl.requests.shapes.iter().enumerate() {
+        for b in &decl.requests.shapes[i + 1..] {
+            let same_door = a.host.eq_ignore_ascii_case(&b.host) && a.method.eq_ignore_ascii_case(&b.method);
+            if same_door && a.class != b.class && paths_overlap(&a.path, &b.path) {
+                return Err(Refusal::new(
+                    words::REQUEST_AMBIGUOUS,
+                    format!("the pack {pack}: one {} request to {} can match both {} and {}, of two classes", a.method, a.host, a.path, b.path),
+                ));
+            }
+        }
+    }
     // DESIGN.md 4.1: "A body: the code behind its verbs, jobs and hooks. A pack may have none."
     if decl.body == BodyForm::None && (!decl.verbs.is_empty() || !decl.jobs.is_empty() || !decl.hooks.is_empty()) {
         return Err(Refusal::new(
@@ -262,6 +276,24 @@ fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::
         }
     }
     Ok(())
+}
+
+/// True when one path can match both patterns of Secret's request shapes (`*`: one segment; a last `**`: the rest).
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let seg = |p: &str| p.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (seg(a), seg(b));
+    let mut i = 0;
+    loop {
+        let rest = |p: &[String]| i + 1 == p.len() && p[i] == "**";
+        if (i < a.len() && rest(&a)) || (i < b.len() && rest(&b)) {
+            return true;
+        }
+        match (a.get(i), b.get(i)) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == "*" || y == "*" || x == y => i += 1,
+            _ => return false,
+        }
+    }
 }
 
 /// A file's path is relative, has no empty, `.` or `..` part, and no backslash.

@@ -991,3 +991,19 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     assert_eq!(row.state, PackState::Candidate);
     assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
 }
+
+#[test]
+fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refused() {
+    let shape = |path: &str, class: RequestClass| RequestShape { host: "api.example".into(), method: "POST".into(), path: path.into(), class };
+    let with = |shapes: Vec<RequestShape>| {
+        let mut d = mail(Version::new(1, 0, 0));
+        d.requests.shapes = shapes;
+        validate(&d)
+    };
+    refused_with(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
+    refused_with(with(vec![shape("/v1/**", RequestClass::Send), shape("/v1/users/me", RequestClass::Read)]), words::REQUEST_AMBIGUOUS);
+    // The same class, or shapes no one request can match both of: kept.
+    assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/me/send", RequestClass::Send)]).is_ok());
+    assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
+    assert!(with(vec![shape("/v1/users/*", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
+}
