@@ -131,6 +131,7 @@ impl JournalEngine {
         };
         remove_leftovers(files.as_ref(), head.generation)?;
         let blobs = BlobFiles::open(files.clone(), key.clone())?;
+        let files_for_steps = files.clone();
         let engine = JournalEngine {
             files,
             key,
@@ -138,7 +139,7 @@ impl JournalEngine {
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(length.saturating_sub(head_end as u64)),
             blobs,
-            seam: Seam::new(),
+            seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
         };
         Ok((engine, Opened { image, first_record: head.first_record, records }))
@@ -252,8 +253,7 @@ impl Engine for JournalEngine {
         let _writing = hold(&self.writing);
         // Part of the frame may be in the file after a failed append: the next open cuts it
         // away, and until then nothing more may be appended after it.
-        let whole = if self.seam.cuts_at(CommitStep::PartWritten) { &frame[..frame.len() / 2] } else { &frame[..] };
-        self.wrote("append to the journal", self.files.append(JOURNAL_FILE, whole))?;
+        self.wrote("append to the journal", self.files.append(JOURNAL_FILE, &frame))?;
         self.seam.reached(CommitStep::PartWritten)?;
         self.seam.reached(CommitStep::Written)?;
         self.wrote("flush the journal", self.files.flush(JOURNAL_FILE))?;
@@ -276,8 +276,7 @@ impl Engine for JournalEngine {
         // old journal and its image as they were, and the next open removes the rest.
         let name = image_file(generation);
         let tmp = format!("{name}.tmp");
-        let whole = if self.seam.cuts_at(CompactionStep::ImagePartWritten) { &image_frame[..image_frame.len() / 2] } else { &image_frame[..] };
-        self.wrote("write the image", self.files.write_new(&tmp, whole))?;
+        self.wrote("write the image", self.files.write_new(&tmp, &image_frame))?;
         self.seam.reached(CompactionStep::ImagePartWritten)?;
         self.seam.reached(CompactionStep::ImageWritten)?;
         self.wrote("put the image in place", self.files.rename(&tmp, &name))?;

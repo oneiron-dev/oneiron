@@ -10,9 +10,6 @@ layer = "notion"
 row = 7
 
 [features]
-# The crash points of the engines (ST-2): a test, or step 4's pilot, makes a commit or a compaction
-# stop after any of its steps as if the process died, then opens the store again.
-crash-points = []
 # A second engine behind the same private trait: LMDB through `heed` (off by default).
 lmdb = ["dep:heed"]
 

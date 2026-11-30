@@ -28,7 +28,7 @@ const BLOB_PIECE_BIT: u64 = 1 << 63;
 /// A name is a file of the store's folder, or `blobs/<name>` for a file of large bytes. The
 /// production value is [`FolderFiles`]; a proof wraps it to stop a commit or a compaction after
 /// any call, or to cut a write short (a torn write), with no build flag of this crate.
-pub trait StoreFiles: Send + Sync {
+pub trait StoreFiles: std::any::Any + Send + Sync {
     /// The whole file `name`, or `None` when it is not there.
     fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
     /// True when the file `name` is there.
@@ -57,6 +57,14 @@ pub trait StoreFiles: Send + Sync {
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
     /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
     fn folder(&self) -> Option<&Path>;
+    /// Told after each named step of a commit or a compaction (ST-2). An `Err` stops the store
+    /// after that step, as if the process died there. [`FolderFiles`] takes every step.
+    fn step_done(&self, step: crate::engine::StoreStep) -> io::Result<()> {
+        let _ = step;
+        Ok(())
+    }
+    /// Told when a call that commits or compacts has ended, by any path.
+    fn call_ended(&self) {}
 }
 
 /// The Store's files in one folder of this machine.

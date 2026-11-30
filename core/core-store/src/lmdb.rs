@@ -20,7 +20,7 @@
 //! (LMDB keeps the freed pages for reuse).
 
 use crate::engine::{CommitStep, CompactionStep, Engine, EngineFacts, LogHead, Opened, Seam, hold, image_piece};
-use crate::files::{BlobFiles, FolderFiles, StoreFiles, check_format_stamp, check_stamp_text, io};
+use crate::files::{BlobFiles, StoreFiles, check_format_stamp, check_stamp_text, io};
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_secret::FileKey;
@@ -136,9 +136,13 @@ pub(crate) struct LmdbEngine {
 impl LmdbEngine {
     /// Opens (or makes) the store in `folder`. Gives the engine, the image and the plain bytes
     /// of every record after it, in order, for the door to apply again.
-    pub fn open(folder: &Path, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
+    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(LmdbEngine, Opened), Refusal> {
         check_stamp_text(format_stamp)?;
-        let files: Arc<dyn StoreFiles> = Arc::new(FolderFiles::new(folder));
+        let folder = files
+            .folder()
+            .ok_or_else(|| Refusal::new(words::IO, "the LMDB engine needs files in a folder of this machine"))?
+            .to_path_buf();
+        let folder = folder.as_path();
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
         let lock = files.lock_writer()?;
         let env_path = folder.join(LMDB_FOLDER);
@@ -204,7 +208,7 @@ impl LmdbEngine {
             plain_records.push(plain);
         }
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
-        let blobs = BlobFiles::open(files, key.clone())?;
+        let blobs = BlobFiles::open(files.clone(), key.clone())?;
         let engine = LmdbEngine {
             file: Mutex::new(Some(LmdbFile { env, records, meta })),
             folder: folder.to_path_buf(),
@@ -212,7 +216,7 @@ impl LmdbEngine {
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(log_bytes),
             blobs,
-            seam: Seam::new(),
+            seam: Seam::new(Some(files)),
             _lock: lock,
         };
         Ok((engine, Opened { image, first_record: head.first_record, records: plain_records }))

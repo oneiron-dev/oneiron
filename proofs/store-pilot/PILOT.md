@@ -13,7 +13,9 @@ against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time":
 ## What is checked
 
 **The system under test** is the real Store on disk in a fresh temporary folder per case: `Store::open` (the journal), or
-`Store::open_lmdb`, with the Store's feature `crash-points`. Nothing is mocked; the pilot calls only the public door.
+`Store::open_lmdb`, opened on the pilot's own files value (`src/step_files.rs`, the Store's boundary `StoreFiles`), which
+stops a commit or a compaction after any named step; the Store has no build flag for it. Nothing else is mocked; the
+pilot calls only the public door.
 
 **The model** (`src/model.rs`, 280 lines) is what the door must answer and hold, written from the Store's contract (its doc
 comments and `NOTES.md`) and step 3, part 1.3, never from the Store's code: plain maps of rows and markers, a counter for

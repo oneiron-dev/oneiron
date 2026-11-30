@@ -205,7 +205,7 @@ fn a_table_that_changes_no_kind_known_takes_no_commit_and_moves_no_reader() {
 fn a_crash_point_armed_for_a_call_that_ends_without_reaching_it_cuts_no_later_call() {
     let fk = Arc::new(FileKey::generate());
     let dir = tempfile::tempdir().unwrap();
-    let opened: Vec<(&str, (Store, WriteHandle))> = std::iter::once(("memory", Store::open_in_memory()))
+    let opened: Vec<(&str, (Store, WriteHandle))> = std::iter::once(("memory", Store::open_in_memory_on(Arc::new(StepFiles::new(None)))))
         .chain(disks().into_iter().map(|d| (d.name, d.open(&dir.path().join(d.name), &fk))))
         .collect();
     for (name, (store, mut w)) in opened {

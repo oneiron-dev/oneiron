@@ -14,7 +14,6 @@ use core_rows::scope::Moment;
 use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committed_body_digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-#[cfg(any(test, feature = "crash-points"))]
 use crate::engine::CompactionStep;
 use std::sync::{Arc, Mutex};
 
@@ -34,14 +33,14 @@ impl Drop for Inner {
     }
 }
 
-/// One call of the write handle that commits or compacts. When it ends, by any path, a crash
-/// point armed for it is dropped: a call that refused or had nothing to write never reached
-/// its step, and the point must not cut the call after it.
+/// One call of the write handle that commits or compacts. When it ends, by any path, the store's
+/// files are told ([`crate::StoreFiles::call_ended`]): a stop armed for a step the call never
+/// reached (it refused, or had nothing to write) must not cut the call after it.
 struct WritingCall(Arc<Inner>);
 
 impl Drop for WritingCall {
     fn drop(&mut self) {
-        self.0.engine.seam().disarm();
+        self.0.engine.seam().call_ended();
     }
 }
 
@@ -212,7 +211,13 @@ impl Store {
     /// Opens a store that lives only as long as the process. Gives the store and its one write
     /// handle.
     pub fn open_in_memory() -> (Store, WriteHandle) {
-        Store::over(Box::new(MemoryEngine::new()), State::default(), 1)
+        Store::over(Box::new(MemoryEngine::new(None)), State::default(), 1)
+    }
+
+    /// The store in memory, telling `files` of each step of a commit or a compaction (it keeps
+    /// no file there): a proof stops it after any step as it stops a store on disk.
+    pub fn open_in_memory_on(files: Arc<dyn StoreFiles>) -> (Store, WriteHandle) {
+        Store::over(Box::new(MemoryEngine::new(Some(files))), State::default(), 1)
     }
 
     /// Opens the store kept in `folder` on this machine, or makes it in an empty folder. Gives
@@ -245,8 +250,15 @@ impl Store {
     /// part of the stamp (ST-4).
     #[cfg(feature = "lmdb")]
     pub fn open_lmdb(folder: &Path, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
+        Store::open_lmdb_on(Arc::new(FolderFiles::new(folder)), key, format_stamp)
+    }
+
+    /// [`Store::open_lmdb`] over `files` (their folder holds LMDB's own file, which LMDB writes;
+    /// the stamp, the lock, the large bytes and the steps go through `files`).
+    #[cfg(feature = "lmdb")]
+    pub fn open_lmdb_on(files: Arc<dyn StoreFiles>, key: impl Into<Arc<FileKey>>, format_stamp: &str) -> Result<(Store, WriteHandle), Refusal> {
         STORE_LIFE.go(StoreState::Closed, StoreMove::Open, StoreState::Open)?;
-        let (engine, opened) = crate::lmdb::LmdbEngine::open(folder, key.into(), format_stamp)?;
+        let (engine, opened) = crate::lmdb::LmdbEngine::open(files, key.into(), format_stamp)?;
         Store::from_opened(Box::new(engine), opened)
     }
 
@@ -679,8 +691,7 @@ impl Store {
     }
 }
 
-/// The crash points of ST-2, for this crate's tests and step 4's pilot.
-#[cfg(any(test, feature = "crash-points"))]
+/// The named steps of ST-2 ([`crate::StoreStep`]): where a proof's files stop a commit or a compaction.
 impl WriteHandle {
     /// The number of steps of one commit.
     pub const COMMIT_STEPS: usize = CommitStep::ALL.len();
@@ -698,36 +709,8 @@ impl WriteHandle {
         CompactionStep::ALL.get(n.checked_sub(1)?).map(|s| s.name())
     }
 
-    /// Makes the engine stop after step `n` of the next compaction, as if the process died
-    /// there. False when there is no step `n`. The point holds for the next call that commits
-    /// or compacts only: when that call ends without reaching step `n` (a
-    /// [`WriteHandle::compact_when_larger`] that found the log small, or a commit), it is dropped.
-    pub fn stop_after_compaction_step(&mut self, n: usize) -> bool {
-        match n.checked_sub(1).and_then(|i| CompactionStep::ALL.get(i)) {
-            Some(step) => {
-                self.inner.engine.seam().stop_after(*step);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Makes the engine stop after step `n` of the next commit, as if the process died there:
-    /// that call and every later one are refused with [`words::STOPPED`]. Drop the store and
-    /// open it again to see what is on disk. False when there is no step `n`.
-    ///
-    /// The point holds for the next call that commits or compacts ([`WriteHandle::apply`],
-    /// [`WriteHandle::apply_proved`], [`WriteHandle::set_kinds`], [`WriteHandle::prune_feed`],
-    /// [`WriteHandle::compact`], [`WriteHandle::compact_when_larger`]) and goes with it: when
-    /// that call ends without reaching step `n` (it was refused, it had nothing to write, or it
-    /// has no such step), the point is dropped and cuts no later call.
-    pub fn stop_after_step(&mut self, n: usize) -> bool {
-        match n.checked_sub(1).and_then(|i| CommitStep::ALL.get(i)) {
-            Some(step) => {
-                self.inner.engine.seam().stop_after(*step);
-                true
-            }
-            None => false,
-        }
+    /// The files handed in at open (`None` for a store in memory opened with none).
+    pub fn files(&self) -> Option<&Arc<dyn StoreFiles>> {
+        self.inner.engine.seam().files()
     }
 }
