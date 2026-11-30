@@ -813,3 +813,13 @@ fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
     assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
 }
+
+#[test]
+fn undo_send_is_one_core_key_off_by_default() {
+    let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(0), "off by default");
+    set_now(&store, &mut w, &keys, &KEY_UNDO_SEND_WINDOW_MS, SettingPlace::Vault, Value::Int(10_000));
+    assert_eq!(read(&store, &keys, &KEY_UNDO_SEND_WINDOW_MS, &ReadAt::vault()).value, Value::Int(10_000));
+}

@@ -76,6 +76,17 @@ pub const KIND_MARK: Name = Name::new("setting.mark");
 const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels and each machine writes this row from its own \
      fold (ARCH-0086 1.6); with no root the vault is this one machine; a sync: install value is a choice about this machine";
 
+/// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
+/// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
+pub const KEY_UNDO_SEND_WINDOW_MS: Name = Name::new("gate.undo_send_window_ms");
+
+// CHOICE[PQ6]: off is a window of 0 ms; an unreadable row reads off as well, since the longest window would hold every send.
+/// The declaration of [`KEY_UNDO_SEND_WINDOW_MS`]: a longer window is stricter; the default, 0, is off.
+pub fn undo_send_window_key() -> KeyDecl {
+    KeyDecl::new(KEY_UNDO_SEND_WINDOW_MS, Value::Int(0), Value::Int(0), CompareRule::LargerIsStricter)
+        .at(&[PlaceKind::Vault, PlaceKind::Person])
+}
+
 /// Setting's kinds of row.
 pub fn kinds() -> Vec<KindDecl> {
     let value = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_VALUE, TABLE_VALUE, Shape::Table) };
