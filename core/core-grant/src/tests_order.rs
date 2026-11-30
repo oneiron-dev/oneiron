@@ -68,3 +68,49 @@ fn t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orde
     }
     assert!(met_reached && met_survivor, "both arrangements were met: a give under the Grant taken back, and one under the survivor");
 }
+
+#[test]
+fn t2_an_end_signed_under_a_power_taken_back_at_its_moment_counts_in_both_orders() {
+    // Card T2: an end is proved on its own branch, by its signer's standing among its own ancestors.
+    // Bob holds `grant.take_back` and `invite`; Carol holds `invite` from Alice. Alice takes Bob's
+    // Grant back while Bob, not knowing, narrows Carol's Grant, or takes it back. Both of Bob's ends
+    // count in both orders.
+    for kind in [act_kinds::NARROW, act_kinds::TAKE_BACK] {
+        let mut v = Log::new(&["alice", "bob", "carol"]);
+        let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+        let bobs = v.give("alice", bob, None, &[powers::TAKE_BACK, powers::INVITE], vec![v.root]);
+        let carols = v.give("alice", carol, None, &[powers::INVITE, powers::READ], vec![bobs.id()]);
+        let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&bobs) }), vec![carols.id()]);
+        let bytes = if kind == act_kinds::NARROW {
+            payload(&Narrow { grant: grant_of(&carols), at: Reach::Vault, removes: set(&[powers::INVITE]), lower_maxima: BTreeMap::new() })
+        } else {
+            payload(&TakeBack { grant: grant_of(&carols) })
+        };
+        let end = v.sign("bob", kind.clone(), bytes, vec![carols.id()]);
+        v.ancestry.add(&take);
+        v.ancestry.add(&end);
+        let (end_said, end_first) = fold_in(&v, [&take, &end]);
+        let (bob_said, bob_first) = fold_in(&v, [&end, &take]);
+        assert_eq!((end_said[1].clone(), bob_said[0].clone()), (Ok(()), Ok(())), "{kind}: Bob's end counts in both orders");
+        assert_eq!(end_first.grant(&grant_of(&carols)), bob_first.grant(&grant_of(&carols)), "{kind}: Carol's Grant is the same in both orders");
+        assert_eq!(standing(&end_first, &v), standing(&bob_first, &v), "{kind}: the same Grants stand");
+    }
+}
+
+#[test]
+fn t2_a_delegation_under_a_grant_taken_back_at_its_moment_counts_for_nothing_in_both_orders() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let bobs = v.give("alice", bob, None, &[powers::GIVE, powers::INVITE], vec![v.root]);
+    let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&bobs) }), vec![bobs.id()]);
+    let d = Give { holder: carol, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Delegate { ends: Moment(1_000) }, line_maxima: BTreeMap::new(), widens: None };
+    let delegation = v.sign("bob", act_kinds::GIVE, payload(&d), vec![bobs.id()]);
+    v.ancestry.add(&take);
+    v.ancestry.add(&delegation);
+    let (end_said, end_first) = fold_in(&v, [&take, &delegation]);
+    let (give_said, give_first) = fold_in(&v, [&delegation, &take]);
+    assert_eq!(end_said[1], Err(words::CONCURRENT_TAKE_BACK), "met after the end, the delegation counts for nothing");
+    assert_eq!(give_said[0], Ok(()), "met first, it counts on what Bob held at its parents");
+    assert_eq!(give_first.end_of(&grant_of(&delegation)).map(|e| e.cause), Some(EndCause::ReachedByEnd), "and the end then reaches it");
+    assert_eq!(standing(&end_first, &v), standing(&give_first, &v), "the same Grants stand in both orders");
+}
