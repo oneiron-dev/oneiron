@@ -74,6 +74,8 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         vec![encode(&ItemKey { key: pack_notes::keys::DEFAULT_COUNT, item: id("no item of the bench") })]
     } else if *name == setting_verbs::LIST_ITEM {
         vec![encode(&id("no item of the bench"))]
+    } else if ONE_ID.contains(&name.as_str()) {
+        vec![encode(&id("no line and no project of the bench"))]
     } else if *name == pack_notes::verbs::LIST {
         [None, Some(1)].map(|count| encode(&ListArgs { count })).to_vec()
     } else if *name == pack_notes::verbs::FIND {
@@ -84,6 +86,10 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         Vec::new()
     }
 }
+
+/// The reads whose input form is one id (a line's, a project's). The bench opens no line and starts no project (a
+/// project's start needs a card and a revision signed on a device), so each is asked about an id nothing has.
+const ONE_ID: [&str; 4] = ["line.read", "project.draft_revision", "project.read_parent_chain", "project.read_seats"];
 
 fn core_memory_kind() -> Name {
     Name::new("memory.record")
@@ -111,13 +117,14 @@ impl Line {
             let what: Vec<&str> = self.not_made_twice.iter().map(String::as_str).collect();
             return format!("not driven: two vaults with the same acts do not answer alike ({})", what.join("; "));
         }
+        if self.applied == 0 {
+            let words: Vec<&str> = self.refused_with.iter().map(String::as_str).collect();
+            let receipt = if self.leaks.is_empty() { "" } else { "; the refusal's receipt differs in its id" };
+            return format!("not driven: no reader of the bench gets an answer, every question ends in {}{receipt}", words.join(", "));
+        }
         if !self.leaks.is_empty() {
             let what: Vec<String> = self.leaks.iter().map(Difference::to_string).collect();
             return format!("differs: {}", what.join("; "));
-        }
-        if self.applied == 0 {
-            let words: Vec<&str> = self.refused_with.iter().map(String::as_str).collect();
-            return format!("not driven: no reader of the bench gets an answer, every question ends in {}", words.join(", "));
         }
         "covered".to_string()
     }
@@ -193,19 +200,24 @@ fn h4_every_read_verb_answers_the_same_bytes_in_twin_vaults() {
     println!("\nTWIN VAULTS OVER THE REAL GATE: every declared read verb ({} verbs, two readers)", table.len());
     println!("hidden rows woven in: {}", hidden_rows.join("; "));
     println!("hidden acts not made: {}", not_woven.join("; "));
-    println!("| verb | declared by | questions asked | answered | state |");
-    println!("|---|---|---|---|---|");
+    println!("| verb | declared by | questions asked | answered | the answer without its receipt | state |");
+    println!("|---|---|---|---|---|---|");
     let (mut covered, mut differs, mut not_driven, mut answers_alike) = (0, 0, 0, 0);
     let mut unknown = Vec::new();
     for (verb, line) in &table {
         let state = line.state();
-        println!("| {verb} | {} | {} | {} | {state} |", line.owner, line.asked, line.applied);
+        let alone = match (line.applied > 0 && line.not_made_twice.is_empty(), line.leaks.iter().any(|leak| leak.answer)) {
+            (false, _) => "-",
+            (true, false) => "the same bytes",
+            (true, true) => "differs",
+        };
+        println!("| {verb} | {} | {} | {} | {alone} | {state} |", line.owner, line.asked, line.applied);
         match state.split(':').next() {
             Some("covered") => covered += 1,
             Some("differs") => differs += 1,
             _ => not_driven += 1,
         }
-        if line.applied > 0 && line.not_made_twice.is_empty() && line.leaks.iter().all(|leak| !leak.answer) {
+        if alone == "the same bytes" {
             answers_alike += 1;
         }
         for leak in &line.leaks {
