@@ -114,6 +114,7 @@ impl RoleTable {
 ///   (the Erase and Billing rows: ask, unsure).
 /// The Owner's row shows every power Grant knows ([`powers()`]); no judgement reads it.
 // TRIAL[grant-12]: a power is per verb and the page's cells are per act class; a verb whose rule is "one's own" or "the key's holder" (keys, own data, mode rows, settings, export) cannot be said by a role row, so the row gives the verb and the notion's own rule narrows it, or the verb stays the Owner's.
+// PORTED FROM crates/oneiron/src/check_in/role_preset.rs and crates/oneiron/src/vault_shape/member.rs (the seven presets, now rows of `grant.role_scope`; a person still invited holds nothing, GR2, GR17).
 pub fn default_role_table() -> Value {
     use powers::*;
     // What every person's role holds over itself; the notions' rules say whose.

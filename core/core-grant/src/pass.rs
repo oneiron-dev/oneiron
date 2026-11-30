@@ -65,6 +65,7 @@ pub fn pass_of_ask(ask: Id) -> PassId {
 }
 
 /// A one-time pass.
+// PORTED FROM crates/oneiron/src/authority/slip.rs and crates/oneiron/src/authority/slip_state.rs (proof, holder, purpose and one spend; no 30-day renewal, GR13, OP-1 to OP-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass {
     pub id: PassId,

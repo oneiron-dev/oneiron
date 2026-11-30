@@ -649,6 +649,7 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
 
 const NINETY_DAYS_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 
+// PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
     if let Some(ends) = kind.ends()
         && ends <= at
@@ -688,6 +689,7 @@ pub(crate) fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Nam
 
 /// "Giving needs someone who holds what is given" (DESIGN.md 3.6), "at a place that holds the
 /// Grant's place", "and whose own Grant lets them pass it on" (step 3, 1.8).
+// PORTED FROM crates/oneiron/src/access_grant/delegation.rs and crates/oneiron/src/authority/past_grant_standing.rs (the delegation ceiling: one who gives holds what is given, on the chain back to an Owner, GR9); crates/oneiron/src/consent/widen/mod.rs (a proposal confers nothing: only a new give by one who holds the wider power widens, GR3, GR4).
 fn give(
     part: &mut GrantPart,
     p: Give,
@@ -821,6 +823,7 @@ fn give(
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;
 /// an Owner's Grant is touched only by an Owner or its holder.
+// PORTED FROM crates/oneiron/src/consent/doors/grants/grantee_revocation.rs (take-back by the giver, an Owner or a holder of `grant.take_back`; a holder gives up only its own, GR20).
 fn may_restrict(
     grant: &Grant,
     by: PersonId,
@@ -1044,6 +1047,7 @@ fn pass_take_back(part: &mut GrantPart, p: PassTakeBack, d: &Decided, people: &P
 
 /// A pact widens what another vault may see: an explicit Owner act (ARCH-0043 `#guest-grants`:
 /// "widening is an explicit owner act").
+// PORTED FROM crates/oneiron-authority/src/authority/federation_pact.rs and crates/oneiron-authority/src/federation/pact_scope.rs (guest powers closed to read and propose, inside the pact's namespace, GR10).
 fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = signer(d)?;
     if owner_grant_of(by, part, people).is_none() {

@@ -125,3 +125,16 @@ fn gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader()
     let broken = Row { body: vec![1, 0xff, 0xff], ..in_form(&GrantRow::Vault { grant: v.part.all().next().unwrap().0.clone(), state: GrantState::Standing }) };
     assert_eq!(read_body::<GrantRow>(&broken), None, "a body that reads as neither form gives nothing");
 }
+
+#[test]
+fn gr20_a_take_back_needs_the_giver_or_the_power_over_it_and_a_holder_gives_up_only_its_own() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let to_bob = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
+    let to_carol = v.give("alice", carol, Some(roles::MEMBER), &[], vec![to_bob.id()]);
+    let by_carol = v.sign("carol", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
+    assert_eq!(v.fold(&by_carol).unwrap_err().word, words::NOT_YOURS_TO_TAKE_BACK, "a Member holds no power over bob's Grant");
+    let up = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
+    v.fold(&up).unwrap();
+    assert_eq!(v.part.end_of(&grant_of(&to_bob)).map(|e| e.cause), Some(crate::EndCause::GivenUp));
+}

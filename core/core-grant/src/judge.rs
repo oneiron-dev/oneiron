@@ -506,6 +506,7 @@ pub fn judge_act(
 /// `grant.machine_not_named`: the Gate holds its write as a proposal for a holder to tap. A
 /// refusal for a missing power stays that refusal. An actor that is no agent is judged as by
 /// [`judge_with`] whatever `reach` says.
+// PORTED FROM crates/oneiron/src/authority/agent_grant_bound.rs and crates/oneiron/src/authority/agent_grant_act.rs (an agent's Grant is an ordinary Grant, counted on a machine named for the agent, GR15).
 #[allow(clippy::too_many_arguments)]
 pub fn judge_on_machine(
     actor: &Holder,
