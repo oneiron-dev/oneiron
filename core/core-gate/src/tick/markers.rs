@@ -652,6 +652,13 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
+/// Whether this machine is the home in force, as Machine's fold stands at this moment (card T13: "the machine that
+/// made the vault is the home until the home moves"): Run takes work wanted once on the home alone.
+// TRIAL[join-T26-frozen-home]: a home that a hand-over has frozen should read as "not this machine" until the next home has adopted; the hand-over's record is not read here yet.
+pub(crate) fn home_in_force(gate: &Gate) -> core_run::Home {
+    if gate.folded.machine.effective_home() == Some(core_machine::MachineId(gate.machine)) { core_run::Home::ThisMachine } else { core_run::Home::default() }
+}
+
 /// Ends an owed outcome with no delivery, for the reason `why` names on the receipt
 /// ([`OUTCOME_PACK_REMOVED`], [`OUTCOME_LET_GO`]): Run's `outcome_no_longer_owed`, so no try follows
 /// on any machine and a delivery that runs cannot land. Who may let an outcome go is judged by the
@@ -659,7 +666,7 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
 // TRIAL[join-T12-let-go]: no verb lets an owed outcome go yet (a core verb's body, judged as a guarded act of a holder of the pack's power, would call this with `OUTCOME_LET_GO`); the tick calls it for a removed pack.
 pub(crate) fn end_owed_outcome(gate: &mut Gate, request_key: &[u8], why: Name, times: Times) -> Result<crate::types::CommitDone, Refusal> {
     let view = gate.store.snapshot();
-    let batch = core_run::outcome_no_longer_owed(&view, &super::due::run_here(gate, times.authority), request_key)?;
+    let batch = core_run::let_outcome_go(&view, &super::due::run_here(gate, times.authority), home_in_force(gate), request_key).map(core_run::LetGo::batch)?;
     drop(view);
     land(gate, CoreCommit::new(gate, why, request_key).batch(batch), times)
 }
@@ -759,7 +766,7 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
         CallAnswer::Done { receipt, .. } => {
             pass.receipt(receipt);
             // The first end: the entry landed.
-            let batch = core_run::outcome_delivered(&gate.store.snapshot(), &here, request_key, at, &holder)?;
+            let batch = core_run::deliver_outcome(&gate.store.snapshot(), &here, home_in_force(gate), request_key, at, &holder)?;
             pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch), pass.times)?);
             pass.drained(1);
         }
