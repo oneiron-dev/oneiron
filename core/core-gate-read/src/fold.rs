@@ -2387,7 +2387,8 @@ mod tests {
             let step = fold_one(&m.read(), &tip).expect("folds");
             let at_tip = t.elapsed();
             assert_eq!(step.outcome, FoldOutcome::Counted);
-            let late = a.s.sign(&a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK), fork_point);
+            // Signed as the kit (card T24): the recovery root's key alone is the box's and gives nothing.
+            let late = as_the_kit(&mut a, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK), fork_point);
             let t = std::time::Instant::now();
             let step = fold_one(&m.read(), &late).expect("folds");
             let again = t.elapsed();
@@ -2428,10 +2429,11 @@ mod tests {
         let (f, _) = fold_log(&read.snapshot, &cx).expect("the log folds");
         let whole = t.elapsed();
         let n = f.order().len();
-        let late = a.s.sign(&a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK), before_the_tip);
+        let late = as_the_kit(&mut a, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::WORK), before_the_tip);
         let t = std::time::Instant::now();
-        fold_one(&m.read(), &late).expect("folds");
+        let step = fold_one(&m.read(), &late).expect("folds");
         let again = t.elapsed();
+        assert_eq!(step.outcome, FoldOutcome::Counted);
         println!("a chain of {n} acts with 100 take-backs: folded in {whole:?} ({:?} an act); a step of the tip's own moment, folded again, {again:?}", whole / n as u32);
     }
 
