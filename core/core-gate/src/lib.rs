@@ -10,6 +10,11 @@
 //! route before a call leaves, and the ONLY write handle of the Store. It fetches what a
 //! judgement needs and hands it down as values; no notion below it reaches up.
 //!
+//! The Gate is three crates, built in this order: `core-gate-read` (one call judged and one act folded from one read state:
+//! judge, view, fold, folded, the table of verbs, the types, the words), `core-gate-bodies` (the core's own verbs) and this
+//! one: the four entries, the one writer (`commit`), the ports, the signing, `tick`'s work and the walk. Every `impl Gate` is
+//! here. The two crates below are re-exported under the module paths they had when the Gate was one crate.
+//!
 //! The modules and who builds each are in `ARCHITECTURE-GATE.md` beside the workspace. The seams
 //! between the modules are the items of [`types`] and the `pub(crate)` functions each module's
 //! head lists. `types.rs`, `words.rs`, `kinds.rs`, `life.rs` and this file are the lead's.

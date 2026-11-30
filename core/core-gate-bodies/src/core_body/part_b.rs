@@ -259,7 +259,7 @@ pub(crate) fn act_id(cx: &ActContext) -> Id {
 pub(crate) mod testing {
     //! What the tests of part B share: a store, a hand-made folded state, a context, and the
     //! declaration named `core` with part B's verbs.
-    use crate::folded::Folded;
+    use core_gate_read::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb, Times};
     use core_base::fingerprint::{Id, Purpose};
     use core_grant::Holder;
