@@ -1,6 +1,66 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-## Built
+`cargo check -p core-scope` after a warm one-line edit: 0.52 s | `cargo test -p core-scope`: 0.89 s | lines of Rust: 2,720 (code 1,782, tests 938)
+
+## Core wave, first run: what was added, and the points found
+
+Built on top of the trial's code (below): `reader.rs`, `ancestry.rs`, `disclosure.rs`, one function in `audience.rs`, one line
+kind in `log.rs`.
+
+- **The reader's scope, one function** (`reader.rs`): `reader_scope(reader: Id, at: Moment, proved: Proved<'_>) -> ScopeValue`,
+  with `Proved::Owner { worlds: &[Id] }` or `Proved::Sights(&[Sight])`. For everyone but an Owner no sight reaches above band 3;
+  the value is the same whatever order the facts were proved in. `met_into_one(caller, others)` is design chapter 6's "the
+  caller, the machine the answer goes to, and the audience, met into one": it admits a row exactly when every one of them does.
+- **The reader rule NI-1** (`reader.rs`): `readable(reader, asked) -> Vec<Readable<T>>`. A row is given when the reader's scope
+  admits it and every source of its words; else it is absent, with no reason and no count. `Readable` is made only there.
+- **The sealed band** (`reader.rs`, `SEALED = 255`): above every band a Grant, a seat, a room or a given scope can clear; only
+  `Proved::Owner` gives a sight that reaches it. Ruling of 1 Dec 2026: "a sealed row is sealed from everyone else, and the Owner
+  opens it." Read here as: the Owner's scope always reaches the sealed band; nobody else's does, whatever the proved fact claims.
+- **What may be shown at a destination, as one scope** (`audience.rs`, `audience_scope`): the caller met with every reader on the
+  roster now and every contact named. It admits a row exactly when the caller may read it and `judge_audience` lets it be shown.
+- **The disclosure clamp by who is present** (`disclosure.rs`, a port): Owner alone, Owner with others (tier A absent, tier B
+  given with a notice), no Owner (absent for both tiers). Someone more who is present never widens it.
+- **The receipt of a read** (`reader.rs`, `read_receipt`, a port): what was asked under, whose scope bounded it, what it was read
+  under.
+- **Card T6, one comparison along a project's ancestry** (`ancestry.rs`): `relation_along(a, b, chain)`, its halves
+  `inside_along` and `meet_along`, and `ParentChain::projects()` (each project once, at its shortest distance, nearest first and
+  then by id). `ParentChain::nearest_first` now gives each place once and orders equal distances by place.
+- **An erased person** (`log.rs`, `ChangeWhat::Erase`; `RoomRoster::erase`, `PrivateThread::erase`): the fold says nothing of them
+  on any machine, and an add of them is refused (`scope.person_erased`).
+
+Points, in the fixed form `id | kind | weight | one line`:
+
+- core-scope-w1-1 | CONTRACT-GAP | heavy | The sealed band is a row's value and is declared here, not beside the other bands in `core-rows` (`TRIAL[seam-sealed-band]`); Memory must hand a sealed row in at that band for the ruling to hold in a read.
+- core-scope-w1-2 | CROSS-NOTION | heavy | A holder who is no Owner and reads the whole vault must be handed in as `Proved::Sights` (whole worlds), never as `Proved::Owner`: only then is a sealed row sealed from them.
+- core-scope-w1-3 | CONTRADICTION | medium | Design chapter 6 lists no count of withheld rows among the releases; the old read receipt (`crates/oneiron/src/claim/scoped_read/receipt.rs`, `suppressed_count`) and the old disclosure block (`clamped_out`) carried one. Not brought.
+- core-scope-w1-4 | TYPE-GAP | medium | `Axis` is the whole or one id; the old relationship key is all, a set of ids, or nobody (`crates/oneiron-store/src/write_envelope/claim_body/relationship_scope.rs`). The set and its meet cannot be copied onto this `Axis`; the piece waits for the seam's answer.
+- core-scope-w1-5 | CONTRACT-GAP | medium | `inside_along` reads a place along a chain only when the place sits in the chain's own project (distance 0). A chain proves the descent of its own project and of no other; an empty chain (a failed read) proves nothing.
+- core-scope-w1-6 | TABLE-GAP | medium | Step 3's table 1.1 has no row for a person erased from the vault; the erase is a line of the log that passes no row of the table (`TRIAL[scope-11]`). The lines of the log still name the erased person's id.
+- core-scope-w1-7 | CROSS-NOTION | medium | Which tier a row has (tier A: rows about other people's standing, rows the Owner marked, rows of an unreadable band) is said by the notion that owns the row; Scope takes the tier as a value.
+- core-scope-w1-8 | SILENT | light | `met_into_one` grows as the product of the sights of every reader before the sights inside another are dropped; a room of many members each with many sights is the case to measure.
+- core-scope-w1-9 | ORDER | light | For the Gate's notes: a narrowed view that gives the Store's own commit number tells a reader of hidden commits (NI-12). Nothing of Scope's carries a commit number.
+- core-scope-w1-10 | DOCS-DIFFER | light | `TRIAL[scope-10]` is resolved by `ancestry.rs`; trial point 2 below (gaps a and b) is answered by `ParentChain::projects()` and the new order of `nearest_first`; gap (c) by `relation_along`.
+
+Properties of the brief, and the test that holds each (others are not held yet, see the hand-in):
+
+- NI-1, SC10, SC12, SC13, SC14 (order kept): `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets`.
+- SC6, SC7, SC4 (windows meet): `sc_7_the_met_scope_admits_exactly_what_every_reader_admits`.
+- SP-1, SC1, SC6: `sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown`.
+- SC16: `sc_16_someone_more_present_narrows_what_a_turn_may_draw_on_and_never_widens_it`.
+- SC20 and the sealed ruling: `a_sealed_row_is_sealed_from_everyone_else_and_the_owner_opens_it`.
+- SC21, SC23, card T6: `t6_a_place_compares_along_the_chain_of_its_own_project_and_of_no_other`, `t6_an_ancestor_reached_by_two_paths_stands_once_and_the_order_is_the_same_on_every_machine`.
+- SC5: `sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round`.
+- a14, the laws of the stricter of two: `the_stricter_of_two_sights_is_inside_both_the_same_both_ways_round_and_the_widest_such`.
+
+Where a stopwatch or a counter of the engine will hang: `reader::reader_scope` (sights in, sights kept, per reader);
+`reader::met_into_one` (seconds, pairs of sights met); `reader::readable` (seconds per read, rows asked; the number withheld is
+the engine's own figure and never part of an answer); `audience::judge_audience` (seconds, readers times rows);
+`log::ChangeLog::fold` (seconds, lines folded; it runs at every `roster()` and `sights_of`); `ancestry::inside_along` (calls per
+judgement).
+
+Stored forms read with `postcard::from_bytes` directly: 1 place (`decode` in `lib.rs`, from the trial; left as it is).
+
+## Built (the trial)
 
 - **The fixed surface** is unchanged (Moment, Axis, Place, Relation, Window, Sight, ScopeValue, Member, Roster, ParentChain).
   Beside it: `Window::is_inside`, `Sight::is_inside`, and the meet of windows and sights.
@@ -38,7 +98,7 @@
   such as a band), `strictest_along(ParentChain, value_at)`, and trait `Meet` for Place, Window, Sight.
 - **Bands** (`lib.rs`, `level`): public 0, private 1, sensitive 2, restricted 3, unstamped = 2.
 - `INVARIANTS` (SP-1 to SP-4), `words` and `words()` (19 words), table names, `kinds()` (as `ScopeKind`, below).
-- Tests: 26, all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
+- Tests: 26 in the trial, 36 after the first run of the core wave; all pass. Named after invariants: `sp_1_...`, `sp_2_...`, `sp_3_...`, `sp_4_..._both_ways_round`,
   `sp_4_holds_for_a_private_thread_too`.
 
 ## Not built as designed
@@ -82,7 +142,7 @@
   remove meet. If bob is removed on one machine while, on another, bob adds cat and cat adds dan, after the merge bob is out but
   cat's add (if no remove of cat met it) and dan's add still count (the test shows dan stays in). Carrying GR-3 whole needs the
   mover's own membership judged at each line against the merged log; that is a larger fold, and the table does not ask for it.
-- **TRIAL[scope-10] A chain of parents and a graph.** Asked by the lead; the answer is under "Trial points".
+- **scope-10 (resolved in the core wave) A chain of parents and a graph.** The answer is under "Trial points"; the comparison is `ancestry.rs`.
 - **The member list is not stored beside the log.** Step 3 says the add writes "the member in the room's member list, and a
   line in its change log". Built: the list is the fold of the log, given by `roster()`. Stored apart, a merge could leave the two
   disagreeing. No mark in the code: the row is the log.
@@ -144,8 +204,7 @@
   ask to join, walk in from now with a notice, delete, the Owner's open of the full history; and agents by role.
 - The vault owner as the implicit owner of every room (today's code), and a room's facet that limits what agents read there
   and never the Owner (N23); a shared world keeping the privacy settings of the vault that owns it (N24).
-- The read side of a room: today's `room_scope(roster) -> Scope`, the meet of the present parties' clearances (ILDF2), which
-  says what a turn in a room may draw on. The `Meet` trait is there for it; the rule was not asked for here.
+- (Built in the core wave: the read side of a room is `audience::audience_scope`, and by presence `disclosure::Clamp`.)
 
 ## Lifted
 
@@ -170,5 +229,5 @@ shipped room policy (`crates/oneiron/src/gate/room_policy.rs:221-245`), the memb
 
 ## Size
 
-Code 1,606 lines, tests 638 lines (`src/*.rs`, 2,244 together). Last `cargo check -p core-scope` after a change: 0.2 s (5.4 s
-with the dependencies the first time); last `cargo test -p core-scope` after a change: 0.5 s (4.7 s the first time).
+The trial: code 1,606 lines, tests 638 lines. After wave 0's cut: 2,090 lines (code 1,452, tests 638). After the first run of the
+core wave: 2,720 lines (code 1,782, tests 938); the figures of the check and the tests are at the top.
