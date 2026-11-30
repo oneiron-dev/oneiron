@@ -29,7 +29,7 @@ struct Vault {
 }
 
 fn stamp(at: Moment) -> Stamp {
-    Stamp { who: id("ana"), when: at, basis: id("act"), machine: id("this") }
+    Stamp { who: id("writer-a"), when: at, basis: id("act"), machine: id("this") }
 }
 
 impl Vault {
@@ -73,7 +73,7 @@ fn project(name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("ana"), class: WriterClass::Human }, at: Moment(at) }
+    WriteContext { writer: Writer { id: id("writer-a"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
