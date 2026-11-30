@@ -287,7 +287,7 @@ fn a_value_at_an_item_is_set_for_an_item_that_exists_and_read_for_that_item() {
     let listed: Vec<ValueInForce> = done_as(b.call(me, "list at the line", LIST_ITEM, &line.0, vault(), 2_125));
     assert!(listed.iter().any(|v| v.key == key && v.value == Value::Int(700)), "the list for the item holds the item's value");
     let at_the_vault: ValueInForce = done_as(b.call(me, "read at the vault", READ, &key, vault(), 2_130));
-    assert_eq!(at_the_vault.value, Value::Int(core_line::NO_CAP), "no line has a cap until one is switched on at its item");
+    assert_eq!(at_the_vault.value, Value::Absent, "no line has a cap until one is switched on at its item");
 }
 
 /// The undo-send window (design `PQ6`): the key Setting declares is in the Gate's tables, off by default.

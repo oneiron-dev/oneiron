@@ -51,7 +51,7 @@ pub use issuer::{
     issuer_is, issuer_unreachable, move_issuer, open_line,
 };
 pub use line::{
-    Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NO_CAP, NoHoldBecause, cap_in_force, cap_key, cap_place, needs_hold,
+    Cap, Charged, GrantMaximum, HoldNeed, KEY_CAP, NoHoldBecause, cap_in_force, cap_key, cap_place, needs_hold,
 };
 pub use payer::{Caller, PayerPermission, PayerRequest, PayerVerdict, judge_payer};
 pub use rows::{

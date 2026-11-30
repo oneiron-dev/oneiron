@@ -16,10 +16,6 @@ use serde::{Deserialize, Serialize};
 /// somebody writes one, caps every line: it meets each line's own row, so it only tightens.
 pub const KEY_CAP: Name = Name::new("line.cap");
 
-// TRIAL[join-no-cap]: Line no longer reads or writes it; core-gate `tables/joins_bodies.rs` still names it. It goes when that test reads `Value::Absent` (LEAD.md `no-cap-absent`).
-#[doc(hidden)]
-pub const NO_CAP: i64 = i64::MAX;
-
 /// Line's one setting key (handle D3). No line has a cap until somebody switches one on ("you should be able to set up
 /// some rationing regime if you wanted to but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the
 /// default is the key's absent value (card T30), which stands at the loosest end of the order: switching a cap on, or
