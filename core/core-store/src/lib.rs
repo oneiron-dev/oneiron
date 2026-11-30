@@ -46,6 +46,11 @@
 //!   a blob from a raw snapshot ([`Store::blob_at`]); what may still hold erased bytes on this
 //!   machine ([`Store::old_carriers`]) and what the Store removes of it ([`WriteHandle::scrub`]).
 //!
+//! - core wave: one boundary for the store's files ([`StoreFiles`], [`FolderFiles`]; a files value
+//!   serves one open), with the step adapter a proof hands in ([`StepFiles`], [`StopAfter`]); the
+//!   held writer ([`WriteHandle::apply_judged`]); and the constraints of the store as three risky
+//!   Settings ([`setting_keys`]), relaxed only by the value the Gate hands in ([`Relaxed`]).
+//!
 //! Left out: an entity's text document with stamped edits (DESIGN.md 3.12); see `NOTES.md`.
 
 #![deny(unsafe_code)]

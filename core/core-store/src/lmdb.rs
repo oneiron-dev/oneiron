@@ -55,6 +55,18 @@ fn stopped() -> Refusal {
     Refusal::new(words::STOPPED, "the LMDB file was not opened again after its copy; open the store again")
 }
 
+/// The refusal of a second writer by this engine. It has no open beside another writer (its map
+/// is sound only under its own lock), so its refusal does not name the Setting that lets a second
+/// writer of the journal engine through.
+fn second_writer(refusal: Refusal) -> Refusal {
+    if refusal.word != words::WRITER_LOCKED {
+        return refusal;
+    }
+    let why = "the writer lock of this store is held, by another process or another open store; \
+               the LMDB engine does not open beside another writer";
+    Refusal::new(words::WRITER_LOCKED, why)
+}
+
 fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
@@ -176,13 +188,13 @@ impl LmdbEngine {
             .to_path_buf();
         let folder = folder.as_path();
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
-        let lock = files.lock_writer()?;
+        let lock = files.lock_writer().map_err(second_writer)?;
         let env_path = folder.join(LMDB_FOLDER);
         let has_data = fs::exists(env_path.join("data.mdb")).map_err(|e| io("look for the LMDB file", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_data)?;
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
         // Before anything maps or replaces the file: the Store's own lock on this folder.
-        let map_lock = WriterLock::take(&env_path)?;
+        let map_lock = WriterLock::take(&env_path).map_err(second_writer)?;
         let _ = fs::remove_dir_all(env_path.join(COPY_FOLDER));
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
