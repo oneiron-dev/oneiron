@@ -16,6 +16,9 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
+
+/// The call the Gate's fold makes after it has counted Scope's acts: the roster rows as [`Rosters`] holds them.
+pub use crate::roster_rows::{erasure_in, rewrite_rows};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A room is made: the payload is the roster as [`RoomRoster::make_seeded`] gives it (the fold refuses
@@ -30,10 +33,11 @@ pub const ACT_THREAD_STARTED: Name = Name::new("scope.thread.started");
 pub const ACT_THREAD_LINE: Name = Name::new("scope.thread.line");
 static ACT_KINDS: [Name; 4] = [ACT_ROOM_MADE, ACT_ROOM_LINE, ACT_THREAD_STARTED, ACT_THREAD_LINE];
 
+/// The payload of a line's act: the roster it is a line of, and the line.
 #[derive(Serialize, Deserialize)]
-struct LineOfAct {
-    roster: Id,
-    line: Change,
+pub(crate) struct LineOfAct {
+    pub(crate) roster: Id,
+    pub(crate) line: Change,
 }
 
 /// The payload of the act that makes a room or starts a thread: the new roster, in the stored form.

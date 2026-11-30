@@ -15,7 +15,7 @@ use core_base::register::Name;
 use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
 use std::collections::BTreeSet;
 
-fn human(who: &str) -> Actor {
+pub(crate) fn human(who: &str) -> Actor {
     crate::test_values::human(id(who))
 }
 fn world() -> Place {
@@ -27,7 +27,7 @@ fn shared() -> Place {
 }
 
 /// A room of three, made by the first, and its change that adds each of the other two.
-fn room_of_three() -> (Changed<RoomRoster>, Changed<RoomRoster>, Changed<RoomRoster>) {
+pub(crate) fn room_of_three() -> (Changed<RoomRoster>, Changed<RoomRoster>, Changed<RoomRoster>) {
     let made = RoomRoster::make_at(Place { relationship: Axis::One(id("the room's place")), ..world() }, RoomRoles::shipped(), &human("first"), Moment(1)).unwrap();
     let second = made.roster.add(&human("first"), id("second"), History::Full, None, Moment(2)).unwrap();
     let third = second.roster.add(&human("first"), id("third"), History::Full, None, Moment(3)).unwrap();
@@ -35,7 +35,7 @@ fn room_of_three() -> (Changed<RoomRoster>, Changed<RoomRoster>, Changed<RoomRos
 }
 
 /// The start of a thread by the first, in the room, at the shared place, and the add of `other`.
-fn thread_with(room: &RoomRoster, started: u64, other: &str) -> (Changed<PrivateThread>, Changed<PrivateThread>) {
+pub(crate) fn thread_with(room: &RoomRoster, started: u64, other: &str) -> (Changed<PrivateThread>, Changed<PrivateThread>) {
     let start = PrivateThread::start_in(room, shared(), &human("first"), VaultStanding::Other, Moment(started)).unwrap();
     let add = start.roster.add_by(&human("first"), VaultStanding::Other, id(other), History::Full, Moment(6)).unwrap();
     (start, add)
@@ -75,12 +75,12 @@ fn two_threads_of_one_room_with_different_rosters_never_share_a_reader() {
 
 /// The act number `seq` of the one key of `by`. The acts of this file are one chain: each is
 /// written after the one before it, so a key's numbers rise along its own ancestry.
-fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
+pub(crate) fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
     let id = Id::of(Purpose::new("test.scope.two_threads"), &[by.as_bytes(), &[seq], &payload]);
     let signer = self::id(&format!("a key of {by}"));
     ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer, seq: u64::from(seq), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(seq)), payload }
 }
-fn person(who: &str) -> Mover<'static> {
+pub(crate) fn person(who: &str) -> Mover<'static> {
     Mover { before: &[], who: id(who), kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
 }
 
