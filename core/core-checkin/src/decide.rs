@@ -184,6 +184,16 @@ pub fn decide(input: &DecideIn<'_>) -> Decision {
     decide_with_guards(input, &Guards { off, granted: BTreeSet::new() })
 }
 
+/// Whether the Owner's own act of this kind skips every ask: switching off his own guard reaches
+/// "a security control switched off" and nothing else guarded; his own export reaches at most
+/// "secrets out in bulk" (the plain export reaches no guarded effect at all).
+fn owner_own_skips(own: OwnerOwnAct, guarded: &BTreeSet<GuardedEffect>) -> bool {
+    match own {
+        OwnerOwnAct::OwnGuardOff => !guarded.is_empty() && guarded.iter().all(|g| *g == GuardedEffect::SecurityControlOff),
+        OwnerOwnAct::OwnExport => guarded.iter().all(|g| *g == GuardedEffect::SecretsOutInBulk),
+    }
+}
+
 fn window_only(ms: u64, mode: Mode, bypassed_by: Vec<ModeRowId>) -> Decision {
     Decision::Ask(AskPlan {
         to: AskTo::OtherOwners,
@@ -237,21 +247,20 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         });
     }
 
+    // Card T10: the Owner's two own acts take no confirm, and his export is held back by no row of
+    // his (step 3, 1.13: "never"), so both go here, before the guards and before the mode is read.
+    // Only for the proved Owner, and only when the act reaches no guarded effect beyond the one its
+    // kind names; an act about another person's data was decided above, by that person.
+    // TRIAL[checkin-29]: "The ask stays for everyone else and for agents" may mean an AI Owner's own two acts ask; built: any Owner's skip, since "The table and the ladder do not change" for an AI Owner.
+    if let Some(own) = act.owner_own.filter(|own| actor.is_owner && owner_own_skips(*own, &guarded)) {
+        return Decision::Go(GoBasis::OwnerOwnAct(own));
+    }
+
     // CHOICE[T10]: one rule for the nine. The Owner's own act is held for one confirm on his own
-    // proof under the plain warning; his two exempt acts go; each guard is a risky Setting he may
-    // switch off, and a Grant of his that names a guard covers another actor. The veto window with
-    // two or more Owners is a Setting of its own: neither a switch nor a Grant skips it.
+    // proof under the plain warning; each guard is a risky Setting he may switch off, and a Grant of
+    // his that names a guard covers another actor. The veto window with two or more Owners is a
+    // Setting of its own: neither a switch nor a Grant skips it.
     if actor.is_owner && !guarded.is_empty() {
-        // TRIAL[checkin-29]: "The ask stays for everyone else and for agents" may mean an AI Owner's own two acts ask; built: any Owner's skip, since "The table and the ladder do not change" for an AI Owner.
-        if let Some(own) = act.owner_own {
-            let skips = match own {
-                OwnerOwnAct::OwnGuardOff => guarded.iter().all(|g| *g == GuardedEffect::SecurityControlOff),
-                OwnerOwnAct::OwnExport => guarded.iter().all(|g| *g == GuardedEffect::SecretsOutInBulk),
-            };
-            if skips {
-                return Decision::Go(GoBasis::OwnerOwnAct(own));
-            }
-        }
         if !guarded.is_subset(&guards.off) {
             return Decision::Ask(AskPlan {
                 to: AskTo::OwnProof(actor.person),

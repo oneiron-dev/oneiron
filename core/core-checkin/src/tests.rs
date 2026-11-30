@@ -141,6 +141,8 @@ mod open_asks_list;
 mod notice_to_whom;
 #[path = "tests_old_fix.rs"]
 mod old_fix;
+#[path = "tests_owner_export.rs"]
+mod owner_export;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
