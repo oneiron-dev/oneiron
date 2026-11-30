@@ -384,11 +384,14 @@ fn a_held_act_answered_with_a_deny_is_dropped_by_one_tick_with_a_receipt_and_not
 /// The trial pack installed through `pack.install` by the Owner, and passed by the core's test run.
 /// The test run is not a verb of this build: its verdict is written by the test (TRIAL[gate-j2-12]).
 fn install_trial(g: &mut Gate, t: u64) {
-    let decl = trial_pack();
-    done(g.call(owner_req("install trial", core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
+    install_pack(g, trial_pack(), t);
+}
+
+fn install_pack(g: &mut Gate, decl: Declaration, t: u64) {
+    done(g.call(owner_req(&format!("install {}", decl.name), core_pack::verbs::INSTALL, ActInput { args: decl.encode(), ..ActInput::default() }.encode()), at(t)));
     // The verdict of the test run made outside the core, recorded by the Owner (gate-j2-12 mended).
     let verdict = crate::core_body::part_a::pack::VerdictArgs { pack: decl.name.clone(), hash: decl.content_hash(), passed: true };
-    done(g.call(owner_req("the trial's test run passed", crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t + 1)));
+    done(g.call(owner_req(&format!("the {}'s test run passed", decl.name), crate::core_body::part_a::pack::RECORD_VERDICT, frame(&verdict)), at(t + 1)));
 }
 
 #[test]
@@ -421,27 +424,36 @@ fn a_pack_installed_through_pack_install_is_in_the_table_of_verbs_after_the_tick
 
 /// The trial pack's own Grant for its verb, given by the Owner (start C: Grant's rows).
 fn give_trial(g: &mut Gate, t: u64) {
+    give_pack(g, &TRIAL, TRIAL_SWEEP, t);
+}
+
+/// A pack's own Grant for one verb of its, given by the Owner.
+fn give_pack(g: &mut Gate, pack: &Name, power: Name, t: u64) {
     let give = Give {
-        holder: pack_holder(&TRIAL),
+        holder: pack_holder(pack),
         role: None,
-        powers: [TRIAL_SWEEP].into_iter().collect(),
+        powers: [power].into_iter().collect(),
         reach: Reach::At(place()),
         kind: GrantKind::Ordinary,
         line_maxima: BTreeMap::new(),
         widens: None,
     };
-    done(g.call(owner_req("give trial", Name::new("grant.give"), frame(&give)), at(t)));
+    done(g.call(owner_req(&format!("give {pack}"), Name::new("grant.give"), frame(&give)), at(t)));
 }
 
 /// The Owner's policy row at the vault: the trial pack's reversible work never asks. A pack is no
 /// person and has no role, so with no row the mode in force for it is "always ask".
 fn trial_never_asks(g: &mut Gate, t: u64) {
+    pack_never_asks(g, &TRIAL, t);
+}
+
+fn pack_never_asks(g: &mut Gate, pack: &Name, t: u64) {
     let ann = g.folded.people.first_person().expect("the first person");
     let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let whom = core_checkin::Whom::Person(PersonId(pack_holder(&TRIAL).id));
+    let whom = core_checkin::Whom::Person(PersonId(pack_holder(pack).id));
     let author = core_checkin::Author::PolicyHolder(ann);
     let row = ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-    done(g.call(owner_req("trial never asks", Name::new("checkin.write_mode_row"), frame(&ModeChange::Put(row))), at(t)));
+    done(g.call(owner_req(&format!("{pack} never asks"), Name::new("checkin.write_mode_row"), frame(&ModeChange::Put(row))), at(t)));
 }
 
 fn trial_row(g: &Gate) -> DueRow {
@@ -1341,4 +1353,71 @@ fn a_firing_is_judged_at_its_jobs_location_and_not_at_the_place_its_due_row_is_k
     let act = report.receipts.iter().find(|r| r.verb == TRIAL_SWEEP && r.actor == pack_holder(&TRIAL)).expect("the firing's act");
     assert_eq!((act.end, act.place), (ReceiptEnd::Applied, vault_place()), "judged and applied at the vault's level, under the pack's Grant there");
     assert_eq!(ran(&g), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A job run as a verb that reads its place from the frame of its input
+// ---------------------------------------------------------------------------------------------
+
+const FRAMED: Name = Name::new("framed");
+const FRAMED_SWEEP: Name = Name::new("framed.sweep");
+const FRAMED_RAN: Name = Name::new("framed.ran");
+
+/// A pack whose one job is run as a verb that reads its place from the frame of its input.
+fn framed_pack() -> Declaration {
+    let mut d = Declaration::new(FRAMED, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(FRAMED_RAN, FRAMED_RAN, Shape::Table)];
+    d.effects = vec![core_pack_api::EffectDecl { name: Name::new("framed.count"), guarded: false }];
+    let mut verb = VerbDecl::write(
+        FRAMED_SWEEP,
+        Name::new("framed.nothing"),
+        Name::new("framed.done"),
+        core_checkin::classes::REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[Name::new("framed.count")],
+    );
+    verb.place = core_pack_api::PlaceFrom::Input;
+    d.verbs = vec![verb];
+    d.jobs = vec![JobDecl::new(FRAMED_SWEEP, When::Every { period_ms: 100 })];
+    d
+}
+
+struct FramedBody;
+
+impl CompiledBody for FramedBody {
+    fn pin(&self) -> core_pack_api::Pin {
+        framed_pack().pin()
+    }
+    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let key = RowKey::new(FRAMED_RAN, cx.act.to_stored().to_vec());
+        Ok(Answer { batch: Batch::new().put(Draft::of(key, FRAMED_RAN, cx.place, &cx.at.0)), ..Answer::default() })
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The door: a job's firing is run as the verb of the job's name, and a verb may read its place
+/// from the frame of its input. The firing's frame then carries the place the firing is judged at
+/// (here the vault's own level), and the act is applied there. With no place in the frame the
+/// firing was refused before it was judged, at every occurrence.
+#[test]
+fn a_job_run_as_a_verb_that_reads_its_place_from_the_inputs_frame_fires_at_the_place_it_is_judged_at() {
+    let d = disk();
+    let ks = Keystore::open(&d.keys).expect("the keystore opens");
+    let mut a = open_args(StoreAt::Folder(d.store.clone()), ks, false);
+    a.compiled = vec![framed_pack()];
+    a.bodies = vec![Arc::new(FramedBody)];
+    let mut g = opened(Gate::open(a));
+    tick_until_quiet(&mut g, 1_100, 4);
+    give_pack(&mut g, &FRAMED, FRAMED_SWEEP, 1_150);
+    pack_never_asks(&mut g, &FRAMED, 1_160);
+    install_pack(&mut g, framed_pack(), 1_200);
+    let report = g.tick(at(1_300), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let act = report.receipts.iter().find(|r| r.verb == FRAMED_SWEEP && r.actor == pack_holder(&FRAMED)).expect("the firing's act");
+    assert_eq!((act.end, act.place), (ReceiptEnd::Applied, vault_place()), "judged and applied at the place its frame names");
+    let rows = g.store.snapshot().scan(&FRAMED_RAN, b"");
+    assert_eq!(rows.iter().map(|(_, row)| row.place).collect::<Vec<_>>(), [vault_place()], "the body ran once, at that place");
 }
