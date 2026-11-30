@@ -121,11 +121,7 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
             let second_pub = public_of(ks, &second, "the recovery root's second key")?;
             let message = possession_message(Some(vault), first, recovery_pub, KeyClass::RecoveryRoot);
             let possession = ks.sign(&recovery, PURPOSE_KEY_POSSESSION, &message).ok_or_else(|| no_key("the recovery root"))?;
-            // TRIAL[join-T24-anchor]: People's start that takes both keys is not in this tree yet; its three moves are called here in its order.
-            let mut acts = core_people::start::root_hosted(&rows)?;
-            acts.push(core_people::keys::enrol_key(&rows, first, root_pub, KeyClass::Device, None)?);
-            acts.push(core_people::keys::set_recovery_root_keys(&rows, first, recovery_pub, Some(second_pub), Some(possession))?);
-            acts
+            core_people::start::root_self_hosted_with_kit(&rows, root_pub, recovery_pub, second_pub, possession)?
         }
         _ => core_people::start::root_hosted(&rows)?,
     };
