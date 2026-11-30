@@ -1,0 +1,120 @@
+//! The parts of a signed act, as one plain value, and the one form of a notion's fold rule.
+//!
+//! Owner: Vault (`core-vault`), which keeps the frame, signs and verifies it. Here is only what a rule further down
+//! the order needs to read an act of its own kind: ids, the kind, the parents and the payload. Vault verifies the
+//! enclosing signature before it makes an [`ActParts`]; each owner reads only the payload of its own kinds. A rule
+//! written against this value names neither Vault nor a key, and gains no writer.
+
+use crate::scope::Moment;
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use serde::{Deserialize, Serialize};
+
+// CHOICE[T1]: one read-only value for the parts of a signed act, at the bottom of the order; every notion's fold rule takes it in one form.
+/// The parts of one signed act whose signature Vault has verified. Read-only data: making one proves nothing, so
+/// only Vault's verification hands it on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActParts {
+    /// The act's own id: the fingerprint of what was signed.
+    #[serde(with = "crate::form::id33")]
+    pub id: Id,
+    /// The vault the act belongs to. `None` only in the first signed act, whose id is the vault's.
+    pub vault: Option<VaultRef>,
+    /// The kind of act: a declared name. The notion that declared it reads the payload; no other does.
+    pub kind: Name,
+    /// The signer, by the id of its key. The key's bytes stay with Secret.
+    #[serde(with = "crate::form::id33")]
+    pub signer: Id,
+    /// This signer's count of acts: 1 for its first, then one more each time.
+    pub seq: u64,
+    /// The acts this one was written after, in the order they were signed.
+    pub parents: Vec<ParentRef>,
+    /// The authority clock at signing.
+    pub at: Moment,
+    /// The payload, in the form its kind declares.
+    #[serde(with = "crate::form::bytes")]
+    pub payload: Vec<u8>,
+}
+
+/// The id of the vault an act belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct VaultRef(#[serde(with = "crate::form::id33")] pub Id);
+
+/// The id of an act another act was written after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ParentRef(#[serde(with = "crate::form::id33")] pub Id);
+
+/// The one form of a notion's fold rule: the notion's folded part and the next act of one of its kinds go in with
+/// the values the Gate hands down, and the part is moved on or the act is refused. The rule reads no Store, signs
+/// nothing and starts nothing (rules 2 and 3); the Gate folds the acts in order and keeps what comes of it.
+pub trait FoldRule {
+    /// The notion's folded state: what its acts so far amount to.
+    type Part;
+    /// What the Gate hands this rule from the notions below it, as values.
+    type Handed<'a>;
+    /// The kinds of act this rule reads. An act of another kind never reaches it.
+    fn kinds(&self) -> &[Name];
+    /// Folds one act into the part. A refusal leaves the part as it was.
+    fn fold_act(&self, part: &mut Self::Part, act: &ActParts, handed: &Self::Handed<'_>) -> Result<(), Refusal>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+
+    const P: Purpose = Purpose::new("test.rows.act");
+    const KIND_COUNT: Name = Name::new("counter.add");
+    static KINDS: [Name; 1] = [KIND_COUNT];
+    const REFUSED: Name = Name::new("counter.not_a_number");
+
+    /// A rule of a notion that names nothing above `core-rows`: it counts.
+    struct Counter;
+    impl FoldRule for Counter {
+        type Part = u64;
+        type Handed<'a> = &'a u64;
+        fn kinds(&self) -> &[Name] {
+            &KINDS
+        }
+        fn fold_act(&self, part: &mut u64, act: &ActParts, cap: &&u64) -> Result<(), Refusal> {
+            let by = act.payload.first().copied().ok_or_else(|| Refusal::new(REFUSED, "the payload is empty"))?;
+            if *part + u64::from(by) > **cap {
+                return Err(Refusal::new(REFUSED, "over the cap that was handed down"));
+            }
+            *part += u64::from(by);
+            Ok(())
+        }
+    }
+
+    fn act(n: u8, payload: &[u8], parents: &[Id]) -> ActParts {
+        ActParts {
+            id: Id::of(P, &[&[n]]),
+            vault: Some(VaultRef(Id::of(P, &[b"vault"]))),
+            kind: KIND_COUNT,
+            signer: Id::of(P, &[b"key of ann"]),
+            seq: u64::from(n),
+            parents: parents.iter().copied().map(ParentRef).collect(),
+            at: Moment(u64::from(n)),
+            payload: payload.to_vec(),
+        }
+    }
+
+    #[test]
+    fn t1_a_fold_rule_reads_the_parts_of_a_signed_act_and_moves_its_part_on() {
+        let rule = Counter;
+        let first = act(1, &[2], &[]);
+        let second = act(2, &[3], &[first.id]);
+        let mut part = 0;
+        for a in [&first, &second] {
+            assert!(rule.kinds().contains(&a.kind));
+            rule.fold_act(&mut part, a, &&10).unwrap();
+        }
+        assert_eq!(part, 5);
+        assert_eq!(rule.fold_act(&mut part, &act(3, &[9], &[second.id]), &&10).unwrap_err().word, REFUSED);
+        assert_eq!(part, 5, "a refused act leaves the part as it was");
+        assert_eq!(second.parents, vec![ParentRef(first.id)]);
+        // The value is plain data in the stored form: it reads back whole.
+        let stored = crate::form::encode(&second).unwrap();
+        assert_eq!(crate::form::decode::<ActParts>(&stored), Ok(second));
+    }
+}

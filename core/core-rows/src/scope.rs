@@ -1,8 +1,9 @@
-//! The place and the moment every row carries: Scope's values that the rows are made of.
+//! The place and the moment every row carries, and what one reader may see: Scope's values.
 //!
 //! Owner: Scope (`core-scope`). Here are the values and their own arithmetic (inside, relation, the stricter of two
-//! places, a window that contains a moment). Rosters, the scope value of a reader, the audience rule and every
-//! judgement stay in `core-scope`.
+//! places, a window that contains a moment), the vault-level [`Location`], and the read-only value of what one
+//! reader may see ([`ScopeValue`], made of [`Sight`]s). Rosters, the audience rule, building a scope value and every
+//! judgement over one (`core_scope::ScopeValueRules`) stay in `core-scope`.
 
 use core_base::fingerprint::Id;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ pub enum Axis {
     /// Not narrowed on this axis. Written out, never left away: a write that omits an axis is
     /// refused (ARCH-0003 `#claim-type`), so there is no default here.
     Whole,
-    One(Id),
+    One(#[serde(with = "crate::form::id33")] Id),
 }
 
 impl Axis {
@@ -41,7 +42,9 @@ impl Axis {
 /// Where a thing sits: the four keys every remembered row carries (world, facet, relationship,
 /// project; ARCH-0003 `#claim-type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+// TRIAL[seam-T5]: a row of the whole vault still names a world here; briefs 06 and 22 carry `Location` where a thing may sit at the vault's level.
 pub struct Place {
+    #[serde(with = "crate::form::id33")]
     pub world: Id,
     pub facet: Axis,
     pub relationship: Axis,
@@ -128,6 +131,87 @@ impl Window {
     }
 }
 
+// CHOICE[T5]: the level of the whole vault is a location of its own, of no world; it is not a world's id and holds no world's rows.
+/// Where a thing sits: at the level of the whole vault, or at a place inside one world. Rows, Settings, jobs and
+/// the Gate share this one value for "at the vault". It is a location and no power: a row or a job declared at
+/// [`Location::Vault`] gives its holder no sight of any world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Location {
+    /// The vault itself. No world is named, and none is implied.
+    Vault,
+    /// A place inside one world.
+    At(Place),
+}
+
+impl Location {
+    /// The place inside a world, when this is one.
+    pub fn place(&self) -> Option<&Place> {
+        match self {
+            Location::Vault => None,
+            Location::At(place) => Some(place),
+        }
+    }
+
+    /// True when `self` is `outer` or sits inside it. The vault's level and a place in a world are apart both
+    /// ways: the vault's level does not contain the worlds.
+    pub fn is_inside(&self, outer: &Location) -> bool {
+        match (self, outer) {
+            (Location::Vault, Location::Vault) => true,
+            (Location::At(a), Location::At(b)) => a.is_inside(b),
+            (Location::Vault, Location::At(_)) | (Location::At(_), Location::Vault) => false,
+        }
+    }
+
+    pub fn relation(&self, other: &Location) -> Relation {
+        match (self.is_inside(other), other.is_inside(self)) {
+            (true, true) => Relation::Same,
+            (true, false) => Relation::Inside,
+            (false, true) => Relation::Contains,
+            (false, false) => Relation::Apart,
+        }
+    }
+}
+
+impl From<Place> for Location {
+    fn from(place: Place) -> Location {
+        Location::At(place)
+    }
+}
+
+// CHOICE[T13]: what a reader may see is one read-only value here; a body is handed it in its context, and building and judging one are functions of core-scope.
+/// One thing a reader may see: a place, for rows written inside a time window, up to a floor.
+///
+/// `floor` is the highest sensitivity level of a row that is shown through this sight (0 shows
+/// only what anyone there may see). A row's own level is kept by the notion that owns the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sight {
+    pub place: Place,
+    pub window: Window,
+    pub floor: u8,
+}
+
+/// "A scope value" (step 2, 4.1): what one reader may see at one moment. The Gate makes it from
+/// the reader's Grants, the windows of rooms and private threads, a project's roster, and for a
+/// contact the scope the owner gave it. Memory's read and Scope's audience rule are handed it, and a
+/// pack's body reads it in its context. It is data: holding one proves nothing, and a body's input
+/// never supplies one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeValue {
+    /// The person, machine, pack or contact that reads.
+    #[serde(with = "crate::form::id33")]
+    pub reader: Id,
+    /// The moment the value was made.
+    pub at: Moment,
+    pub sights: Vec<Sight>,
+}
+
+impl ScopeValue {
+    /// A reader that may see nothing.
+    pub fn nothing(reader: Id, at: Moment) -> ScopeValue {
+        ScopeValue { reader, at, sights: Vec::new() }
+    }
+}
+
 /// The sensitivity bands a row carries and a [`Sight::floor`] is compared with: a sight shows a
 /// row when the row's band is at or below the floor, so the stricter of two floors is the lower.
 /// Values from the accepted rule [doc, DEC-0006 `#unstamped-claims`; code
@@ -142,4 +226,49 @@ pub mod level {
     pub const RESTRICTED: u8 = 3;
     /// The band of a row with no stamp: "the unstamped floor, band 2" (SAFETY-PACK = A, B4).
     pub const UNSTAMPED: u8 = SENSITIVE;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+
+    const P: Purpose = Purpose::new("test.rows.scope");
+    fn id(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    #[test]
+    fn t13_two_readers_at_one_place_with_different_sight_are_two_values() {
+        let room = Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) };
+        let since_joining = Sight { place: room, window: Window { from: Some(Moment(50)), until: None }, floor: level::PRIVATE };
+        let whole_history = Sight { place: room, window: Window::ALWAYS, floor: level::RESTRICTED };
+        let late = ScopeValue { reader: id("late"), at: Moment(100), sights: vec![since_joining] };
+        let early = ScopeValue { reader: id("early"), at: Moment(100), sights: vec![whole_history] };
+        assert_eq!(late.sights[0].place, early.sights[0].place, "the same place");
+        assert_ne!(late.sights, early.sights, "and not the same sight");
+        assert!(ScopeValue::nothing(id("late"), Moment(100)).sights.is_empty());
+        // The value is plain data: it reads back the same from both encodings.
+        let stored = crate::form::encode(&late).unwrap();
+        assert_eq!(crate::form::decode::<ScopeValue>(&stored), Ok(late.clone()));
+        assert_eq!(postcard::from_bytes::<ScopeValue>(&postcard::to_allocvec(&late).unwrap()), Ok(late));
+    }
+
+    #[test]
+    fn t5_the_vault_level_is_a_location_of_no_world() {
+        let world = Location::At(Place::whole_world(id("world")));
+        let other = Location::At(Place::whole_world(id("other world")));
+        let project = Location::At(Place { project: Axis::One(id("p")), ..Place::whole_world(id("world")) });
+        assert_eq!(Location::Vault.relation(&Location::Vault), Relation::Same);
+        for inside_a_world in [world, other, project] {
+            assert_eq!(Location::Vault.relation(&inside_a_world), Relation::Apart, "the vault's level holds no world");
+            assert_eq!(inside_a_world.relation(&Location::Vault), Relation::Apart);
+            assert_ne!(inside_a_world, Location::Vault);
+        }
+        assert_eq!(project.relation(&world), Relation::Inside, "inside a world the places compare as before");
+        assert_eq!(Location::Vault.place(), None, "no world's id stands for the vault");
+        assert_eq!(Location::from(Place::whole_world(id("world"))), world);
+        // Its stored form names no id at all.
+        assert_eq!(crate::form::encode(&Location::Vault).unwrap(), [&[crate::form::FORM_V1, 0xa5][..], b"Vault"].concat());
+    }
 }

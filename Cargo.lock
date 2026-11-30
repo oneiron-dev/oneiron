@@ -500,6 +500,7 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "postcard",
+ "rmp-serde",
  "serde",
 ]
 

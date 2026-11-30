@@ -99,6 +99,7 @@ pub enum WriterClass {
 // TRIAL[memory-1]: the Stamp holds only an id, so the writer's class and the source label are in the body; the Gate must check `writer.id == stamp.who`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Writer {
+    #[serde(with = "crate::form::id33")]
     pub id: Id,
     pub class: WriterClass,
 }

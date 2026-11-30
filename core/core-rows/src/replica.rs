@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyState {
     /// The storage id of this copy (made in the first commit; it is not the vault's id).
+    #[serde(with = "crate::form::id33")]
     pub storage: Id,
     /// True when this copy is a machine of the vault that has joined a live machine, or is the
     /// one machine of a vault that was made here.
