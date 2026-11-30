@@ -13,7 +13,8 @@
 //! - the rows ([`ValueRow`], [`DefaultRow`], [`AcceptedKeys`]) and the moves that write them as a
 //!   `Batch`: [`set`], [`clear`], [`accept_default`], [`first_commit`], [`keys_new_in_build`];
 //! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
-//! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`];
+//! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`]; and the entry of the
+//!   vault's list of changes the Gate adds to the change's commit ([`record_change`], [`value_change`]);
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
 //!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
 //!   [`relaxation`], the pure classification);
@@ -40,8 +41,8 @@ mod row;
 mod slot;
 
 pub use change::{
-    Actor, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default, classify_default_change,
-    classify_move, relation,
+    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default,
+    classify_default_change, classify_move, record_change, relation, value_change,
 };
 pub use compare::{Direction, direction, meet, no_wider, value_fits};
 pub use core_decls::setting::{
@@ -88,6 +89,9 @@ pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
 /// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
 pub const TABLE_MARK: Name = Name::new("setting.mark");
 pub const KIND_MARK: Name = Name::new("setting.mark");
+/// The table of the vault's list of changes of Settings: one row per change of a value or of a mark.
+pub const TABLE_CHANGE: Name = Name::new("setting.change");
+pub const KIND_CHANGE: Name = Name::new("setting.change");
 /// The table of the values fitted from runs, one row per slot (a cache of Learning's fit).
 pub const TABLE_FIT: Name = Name::new("setting.fit");
 pub const KIND_FIT: Name = Name::new("setting.fit");
@@ -130,6 +134,8 @@ pub fn kinds() -> Vec<KindDecl> {
         accepted,
         mark,
         proposed,
+        // CHOICE[list-of-changes]: the list travels as the accepted defaults do, so every machine reads the vault's one list.
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CHANGE, TABLE_CHANGE, Shape::Table) },
         KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_FIT, TABLE_FIT, Shape::Table) }
             .stays_on_one_machine("a cache: each machine fits a value from the runs it holds"),
     ]

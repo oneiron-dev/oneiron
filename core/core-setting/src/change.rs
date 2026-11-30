@@ -10,11 +10,14 @@
 use crate::compare::{Direction, direction};
 use core_decls::setting::KeyDecl;
 use crate::key::KeyTable;
-use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
-use crate::Value;
-use core_base::fingerprint::Id;
+use crate::mark::mark_row_key;
+use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot, store_place, value_row_key};
+use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_rows::store::View;
+use core_decls::setting::SetBy;
+use core_rows::form::encode;
+use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -162,4 +165,55 @@ pub fn classify_default(
         direction: classify_default_change(decl, &read_default(view, decl), after),
         relation: relation(actor, &SlotRef::Default { key: key.clone() }, kin),
     })
+}
+
+/// What one change changed, from what to what: a value of a key at a place, or the key's mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeOf {
+    Value { place: SettingPlace, from: Option<Value>, to: Option<Value>, direction: Direction },
+    Mark { from: SetBy, to: SetBy },
+}
+
+/// The body of a row of `setting.change`: one entry of the vault's list of changes (draft.md chapter 2, "Unsafe
+/// switches and the list of changes", item 4: what was changed, by whom, under which Grant, when, and from what to
+/// what). Who and when are the commit's stamp on the row; the rest is here. The vault writes it; no pack does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRow {
+    pub key: Name,
+    pub of: ChangeOf,
+    /// The Grant the change was made under; `None` for the Owner's own change.
+    pub under: Option<Id>,
+}
+
+const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
+
+/// The entry of the list of changes for a change judged on this view, added to the change's own batch so that both
+/// land in one commit (SG8). Its key is named by what it changes, from which row and to what, so the same change made
+/// again from the same row is the same entry (SG17).
+pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name, of: ChangeOf, under: Option<Id>) -> Result<Batch, Refusal> {
+    keys.require(key)?;
+    let (row_key, to) = match &of {
+        ChangeOf::Value { place, to, .. } => (value_row_key(key, place), encode(to)),
+        ChangeOf::Mark { to, .. } => (mark_row_key(key), encode(to)),
+    };
+    let to = to.map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
+    let prior = view.get(&row_key).map(|r| r.version().to_stored());
+    let id = Id::of(PURPOSE_CHANGE, &[row_key.table.as_str().as_bytes(), &row_key.key, prior.as_ref().map_or(&b"none"[..], |p| &p[..]), &to]);
+    let rk = RowKey::new(TABLE_CHANGE, id.to_stored().to_vec());
+    let draft = Draft::in_form(rk, KIND_CHANGE, store_place(&SettingPlace::Vault), &ChangeRow { key: key.clone(), of, under })
+        .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
+    Ok(batch.put(draft))
+}
+
+/// The entry for a set (`after: Some`) or a clear (`after: None`) of one value row, classified as [`classify_move`] does.
+pub fn value_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>) -> Result<ChangeOf, Refusal> {
+    let decl = keys.require(key)?;
+    let (before, _) = read_slot(view, decl, &place);
+    let direction = classify_move(decl, &place, &before, after, &read_default(view, decl));
+    let from = match before {
+        SlotRead::Value(v) => Some(v),
+        SlotRead::Unreadable => Some(decl.strictest.clone()),
+        SlotRead::NoRow => None,
+    };
+    Ok(ChangeOf::Value { place, from, to: after.cloned(), direction })
 }

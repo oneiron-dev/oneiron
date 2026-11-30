@@ -992,6 +992,34 @@ fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
     assert_eq!(record_fit(&store.snapshot(), &keys, SlotId { key: CAP, place: SettingPlace::Vault }, text("x"), 1).unwrap_err().word, words::WRONG_TYPE);
 }
 
+/// The vault's list of changes (draft.md chapter 2, item 4): a change of a value and a move of a mark each leave one
+/// entry, in the change's own commit (SG8), saying from what to what, which way and under which Grant; who and when
+/// are the commit's stamp. The same change made again from the same row is the same entry (SG17). An equal value still
+/// writes its row, so the row becomes the caller's (old FIX SETTING-OWNER-EQUAL-VALUE-OVER-HOLDER-ROW).
+#[test]
+fn a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes() {
+    let (store, mut w, keys) = marked();
+    let entries = |store: &Store| -> Vec<ChangeRow> {
+        store.snapshot().scan(&TABLE_CHANGE, b"").into_iter().map(|(_, r)| r.read_in_form().unwrap()).collect()
+    };
+    let after = Some(Value::Int(50));
+    let of = value_change(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, after.as_ref()).unwrap();
+    assert_eq!(of, ChangeOf::Value { place: SettingPlace::Vault, from: None, to: after.clone(), direction: Direction::Loosens });
+    let set_batch = set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(50)).unwrap();
+    let with_entry = record_change(&store.snapshot(), &keys, set_batch, &CAP, of.clone(), Some(id("grant"))).unwrap();
+    let again = record_change(&store.snapshot(), &keys, Batch::new(), &CAP, of.clone(), Some(id("grant"))).unwrap();
+    let last_key = |b: &Batch| match b.wants.last() {
+        Some(core_rows::store::Want::Put(d)) => Some(d.key.clone()),
+        _ => None,
+    };
+    assert_eq!(last_key(&with_entry), last_key(&again), "the same change is the same entry");
+    apply(&mut w, with_entry, "a loosening under a Grant");
+    assert_eq!(entries(&store), vec![ChangeRow { key: CAP, of, under: Some(id("grant")) }]);
+    assert!(!set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(50)).unwrap().is_empty(), "an equal value still writes");
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap(), "the owner relaxes the guard's mark");
+    assert!(entries(&store).contains(&ChangeRow { key: GUARD, of: ChangeOf::Mark { from: SetBy::Risky, to: SetBy::Normal }, under: None }));
+}
+
 #[test]
 fn undo_send_is_one_core_key_off_by_default() {
     let keys = KeyTable::build(vec![(CORE, undo_send_window_key())]).expect("the undo-send key holds together");

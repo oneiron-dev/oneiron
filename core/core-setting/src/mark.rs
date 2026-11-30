@@ -10,6 +10,7 @@
 //! kind [`ACT_MOVE_MARK`], folded by Setting's one fold rule ([`SettingFold`], the form `core_rows::act::FoldRule`), and
 //! the row is a view of the fold, written by [`crate::projection`].
 
+use crate::change::{ChangeOf, record_change};
 use crate::compare::direction;
 use crate::key::KeyTable;
 use crate::read::read_mark;
@@ -92,7 +93,7 @@ pub fn may_change(key: &Name, mark: SetBy, caller: &Caller) -> Result<MayChange,
     }
 }
 
-/// The Owner's move of a key's mark, as a batch: one row of `setting.mark`, an entry in the list of changes. Only the
+/// The Owner's move of a key's mark, as a batch: one row of `setting.mark` and its entry in the list of changes. Only the
 /// Owner moves a mark, in either direction. A move to the mark in force writes nothing and still expects the row as
 /// this view saw it, so the same move made twice leaves one entry (SG17).
 pub fn move_mark(view: &dyn View, keys: &KeyTable, key: &Name, to: SetBy, caller: &Caller) -> Result<Batch, Refusal> {
@@ -108,6 +109,8 @@ pub fn move_mark(view: &dyn View, keys: &KeyTable, key: &Name, to: SetBy, caller
     if read_mark(view, decl) == to {
         return Ok(batch);
     }
+    let from = read_mark(view, decl);
+    let batch = record_change(view, keys, batch, key, ChangeOf::Mark { from, to }, None)?;
     Ok(batch.put(mark_draft(&MarkRow { key: key.clone(), set_by: to })?))
 }
 
