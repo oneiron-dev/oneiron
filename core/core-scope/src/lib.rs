@@ -386,6 +386,8 @@ mod tests {
         assert!(after.admits(&room_place(), Moment(6), level::SENSITIVE), "the room's own rows are shown");
     }
 
+    /// SP-3, and SC4: what a reader is shown of a room or a private thread is what was written
+    /// inside their recorded window; after a removal the window is shut for good.
     #[test]
     fn sp_3_someone_removed_is_shown_nothing_written_after_the_removal() {
         let room = a_room().remove(&human("first"), id("second"), Moment(50)).unwrap().roster;

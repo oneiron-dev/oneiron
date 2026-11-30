@@ -196,7 +196,8 @@ mod tests {
 
     proptest! {
         /// NI-1, the twin vaults in small: the second vault holds every row of the first, and woven
-        /// between them rows this reader may not read.
+        /// between them rows this reader may not read. SC14: the rows given are the admitted ones,
+        /// whole and in the order asked, and nothing stands in for a row withheld.
         #[test]
         fn ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets(
             sights in vec(sight(), 0..4),

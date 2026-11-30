@@ -43,7 +43,8 @@ fn thread_with(room: &RoomRoster, started: u64, other: &str) -> (Changed<Private
 
 /// Two private threads of one room sit at one place and hold different people. Each audience is
 /// found by its thread's id and by nothing else, and nobody is a reader of a thread they are not
-/// in: a sight names its thread, and gives nothing where another thread is asked for.
+/// in: a sight names its thread, and gives nothing where another thread is asked for. SC3: a
+/// read in a private thread is admitted under that thread's audience as it is now, and no other's.
 #[test]
 fn two_threads_of_one_room_with_different_rosters_never_share_a_reader() {
     let room = room_of_three().2.roster;
