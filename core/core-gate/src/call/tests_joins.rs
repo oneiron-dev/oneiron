@@ -639,7 +639,14 @@ fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_
     let vault = b.gate.folded.vault.vault();
     let possession = b.gate.keystore.sign(&bob_key, PURPOSE_KEY_POSSESSION, &possession_message(vault, bob, bob_pub, KeyClass::Device)).expect("signs");
     let enrol = people_verbs::EnrolKeyArgs { person: bob, key: bob_pub, class: KeyClass::Device, possession: Some(possession) };
-    done(b.call("enrol bob", people_verbs::ENROL_KEY, &enrol, at(2_002)));
+    // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
+    let (enrolment, _) = held_of(b.call("enrol bob", people_verbs::ENROL_KEY, &enrol, at(2_002)));
+    let key = b.key;
+    let confirmed = crate::walk::bench::confirm_held(&mut b.gate, &enrolment, at(2_002), |gate, a, t| {
+        let req = by_key(gate, &key, "confirm bob's key", Name::new("checkin.answer"), frame(a), t);
+        gate.call(req, t)
+    });
+    assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
     assert_eq!(b.gate.folded.people.person_of_key(&bob_pub), Some(bob), "the key speaks for bob");
     // The Owner gives bob the role "member".
     let role = grant_verbs::RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::Vault };
@@ -690,8 +697,12 @@ fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
     let bob_key = ks.generate();
     let bob_pub = ks.public(&bob_key).expect("bob's key");
     let enrol = people_verbs::EnrolKeyArgs { person: bob, key: bob_pub, class: KeyClass::Device, possession: None };
-    let (refusal, _) = refused(gate.call(one("enrol", people_verbs::ENROL_KEY, frame(&enrol)), at(2_002)));
-    assert_eq!(refusal.word, crate::core_body::part_b::words::NEEDS_ROOT);
+    // Card T10: the Owner's own change of keys is held for his one confirm; confirmed, it ends at its write with the word.
+    let (enrolment, _) = held_of(gate.call(one("enrol", people_verbs::ENROL_KEY, frame(&enrol)), at(2_002)));
+    let confirmed = crate::walk::bench::confirm_held(&mut gate, &enrolment, at(2_002), |gate, a, t| {
+        gate.call(one("confirm the enrolment", Name::new("checkin.answer"), frame(a)), t)
+    });
+    assert_eq!(confirmed.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![crate::core_body::part_b::words::NEEDS_ROOT]);
     // So bob presents a key that speaks for nobody, and the one machine's proof names Ann.
     let call = CallId::of(&[b"bob reads"]);
     let message = gate.challenge_for(call, at(2_003)).message();

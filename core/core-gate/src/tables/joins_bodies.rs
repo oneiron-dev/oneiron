@@ -121,7 +121,22 @@ impl Bench {
         let message = possession_message(self.gate.folded.vault.vault(), invited.person, public, KeyClass::Device);
         let possession = self.gate.keystore.sign(&key, PURPOSE_KEY_POSSESSION, &message).expect("the new key signs");
         let enrol = people_verbs::EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
-        done(self.call(me, &format!("enrol {label}"), people_verbs::ENROL_KEY, &enrol, vault(), ms + 2));
+        // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
+        let enrolment = match self.call(me, &format!("enrol {label}"), people_verbs::ENROL_KEY, &enrol, vault(), ms + 2) {
+            CallAnswer::Held { held, .. } => held,
+            other => panic!("the Owner's own change of keys was not held for his confirm: {other:?}"),
+        };
+        let confirmed = crate::walk::bench::confirm_held(&mut self.gate, &enrolment, at(ms + 2), |gate, a, t| {
+            let call = CallId::of(&[format!("confirm the key of {label}").as_bytes()]);
+            let message = gate.challenge_for(call, t).message();
+            let presented = Presented::Key {
+                key: gate.keystore.public(&me).expect("the Owner's key is held here"),
+                signature: gate.keystore.sign(&me, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("the Owner's key signs"),
+            };
+            let input = ActInput { args: postcard::to_allocvec(a).expect("a test value encodes"), ..ActInput::default() }.encode();
+            gate.call(CallReq { call, verb: Name::new("checkin.answer"), input, presented, for_whom: None, place: vault() }, t)
+        });
+        assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
         (invited.person, key)
     }
 

@@ -308,18 +308,31 @@ pub(super) fn answer(gate: &mut Gate, caller: Caller, name: &str, ask: &OpenAskS
     call(gate, caller, name, "checkin.answer", &a, vault_place(), t)
 }
 
-/// The acting Owner's own confirm of his held act (an Owner's erase is held for it, Check-in's
-/// `AskTo::OwnProof`, checkin second pass item 1): a go by hand through `checkin.answer` for exactly
-/// the held act's effect, then ONE tick whose budget is one step, so it only resumes the act (the
-/// settled marker is the first family with work after the walk's earlier ticks). The tick's report.
-pub(super) fn confirm_own(gate: &mut Gate, caller: Caller, name: &str, held: &HeldId, t: Times) -> crate::tick::TickReport {
+/// THE confirm of an Owner's own guarded act (card T10: "the Owner's own act is held for one confirm on the Owner's own
+/// proof"), the one helper of every bench of this crate: a go by hand through `checkin.answer` for exactly the held
+/// act's effect at `t`, then ticks a moment later whose budget is one step each, until one resumes the act (owed work
+/// of an earlier family, a table of verbs to build again, goes first; nothing else is run). `answer_as_owner` makes
+/// the Owner's call of `checkin.answer` with the arguments it is handed, since each bench proves its Owner in its own
+/// way. Gives the report of the tick that resumed the act: the act's receipt is in `receipts`, or the word it ended
+/// with at its write is in `refused`.
+pub(crate) fn confirm_held(gate: &mut Gate, held: &HeldId, t: Times, answer_as_owner: impl FnOnce(&mut Gate, &AnswerArgs, Times) -> CallAnswer) -> crate::tick::TickReport {
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), held).expect("the held act is a row");
     let a = AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
-    done(call(gate, caller, name, "checkin.answer", &a, vault_place(), t));
+    done(answer_as_owner(gate, &a, t));
     let after = Times { recording: Moment(t.recording.0 + 1), authority: Moment(t.authority.0 + 1) };
-    let report = gate.tick(after, crate::tick::TickBudget { max_steps: 1 });
+    for _ in 0..8 {
+        let report = gate.tick(after, crate::tick::TickBudget { max_steps: 1 });
+        if !report.refused.is_empty() || crate::call::read_held(&gate.store.snapshot(), held).is_none() {
+            return report;
+        }
+    }
+    panic!("eight ticks of one step did not resume the confirmed act");
+}
+
+/// [`confirm_held`] by the walk's Owner, for an act that is then applied. The tick's report.
+pub(super) fn confirm_own(gate: &mut Gate, caller: Caller, name: &str, held: &HeldId, t: Times) -> crate::tick::TickReport {
+    let report = confirm_held(gate, held, t, |gate, a, t| call(gate, caller, name, "checkin.answer", a, vault_place(), t));
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert!(crate::call::read_held(&gate.store.snapshot(), held).is_none(), "the tick resumed the held act");
     report
 }
 

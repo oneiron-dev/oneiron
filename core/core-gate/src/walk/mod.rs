@@ -6,7 +6,7 @@
 //! does not is a test of its own, `#[ignore]`d with its diagnosis above it. The table of all of
 //! them is `crates/gate/NOTES-WALK.md`.
 
-mod bench;
+pub(crate) mod bench;
 
 mod ga_across_entries;
 

@@ -34,8 +34,9 @@ use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
-    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, Ladder, LadderValues, Mode, ModeRows, RoleDefaults, act_classes,
-    classes, decide, holders_of_power, ladder, mode_in_force, read_mode_rows, shipped_role_defaults, standing_row,
+    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeRows, OwnerOwnAct,
+    RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, read_mode_rows,
+    shipped_role_defaults, standing_row,
 };
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::{Holder, HolderKind};
@@ -676,6 +677,35 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 // TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, which never goes unasked on a write.
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
 pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
+    wait_facts_reaching(read, call, verb, input, actor, power, &BTreeSet::new())
+}
+
+/// One of the Owner's two acts that take no confirm (card T10), read from what the act reaches: every guarded effect
+/// it reaches is "a security control switched off" (he relaxes his own guard: the plain warning only), or every one
+/// is "secrets out in bulk" (his own export goes, with a receipt). Check-in applies it for a proved Owner alone.
+fn owner_own_of(guarded: &BTreeSet<GuardedEffect>) -> Option<OwnerOwnAct> {
+    let all = |effect: GuardedEffect| !guarded.is_empty() && guarded.iter().all(|g| *g == effect);
+    if all(GuardedEffect::SecurityControlOff) {
+        Some(OwnerOwnAct::OwnGuardOff)
+    } else if all(GuardedEffect::SecretsOutInBulk) {
+        Some(OwnerOwnAct::OwnExport)
+    } else {
+        None
+    }
+}
+
+/// [`wait_facts`] for an act that reaches more than its verb declares for every call: `reached` are the effects
+/// bound to THIS call's change (card T15: a risky Setting relaxed, a mode row made looser), which the Gate's door
+/// asks the verb's notion for and hands in here.
+pub fn wait_facts_reaching(
+    read: &ReadState,
+    call: CallId,
+    verb: &VerbDecl,
+    input: &[u8],
+    actor: &ProvedActor,
+    power: &Power,
+    reached: &BTreeSet<Name>,
+) -> WaitFacts {
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let holder = actor.holder();
     let person = holder.as_person();
@@ -697,11 +727,13 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
         Access::Write { class, undo } => (class.clone(), undo_of(read, person, undo), false),
     };
     let held = held_of(call);
+    let reaches: BTreeSet<Name> = verb.effects.iter().chain(reached).cloned().collect();
+    let guarded: BTreeSet<GuardedEffect> = reaches.iter().filter_map(GuardedEffect::of_name).collect();
     let act = Act {
         held_act: held.0,
         effect: effect_of(call, &verb.name, input, &power.place),
         class,
-        reaches: verb.effects.iter().cloned().collect(),
+        reaches,
         undo,
         reach: power.reach.clone(),
         place: power.place,
@@ -713,7 +745,8 @@ pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8],
             ProvedActor::Invitee { proved, .. } => Some(core_checkin::OwnData { about: proved.person, standing_yes: false }),
             _ => None,
         },
-        owner_own: None,
+        // Card T10: the carve-out is set from the proved Owner and the effects the act reaches, never from the input.
+        owner_own: if checkin_actor.is_owner { owner_own_of(&guarded) } else { None },
         statutory_request: false,
     };
     WaitFacts { act, actor: checkin_actor, held }
@@ -724,7 +757,40 @@ fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Opt
     Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?.value.as_int())
 }
 
-/// Does this act wait? Check-in's `decide` with the values it wants: the mode in force along the
+/// The guards as they stand for this act (card T10: each guard is a risky Setting, on by default). `off`: the
+/// switches that read "off" in force along the power's chain. `granted`: the guards that a standing Grant of an
+/// Owner's names (by the switch's key, `core_grant::judge::setting_key_power`) for EVERY holder the act runs under
+/// who is no Owner; an Owner on the way names nothing and takes nothing away. An act that reaches no guarded effect
+/// reads no switch.
+fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards {
+    let guarded = facts.act.guarded(facts.actor.kind);
+    if guarded.is_empty() {
+        return Guards::default();
+    }
+    let at = ReadAt { chain: power.chain.clone(), person: None, machine: None, item: None };
+    let switches: BTreeMap<Name, Value> = guarded
+        .iter()
+        .filter_map(|g| g.switch_key())
+        .filter_map(|key| value_in_force(&read.snapshot, &read.tables.keys, &key, &at).ok().map(|f| (key, f.value)))
+        .collect();
+    let (grant, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
+    let mut granted: Option<BTreeSet<GuardedEffect>> = None;
+    for holder in power.holders.iter().filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people))) {
+        let named: BTreeSet<Name> = core_grant::judge::owner_grants_naming_keys(holder, &facts.act.reach, grant, people, &power.chain, now)
+            .into_iter()
+            .flat_map(|(_, keys)| keys)
+            .collect();
+        let of_holder: BTreeSet<GuardedEffect> = guarded.iter().copied().filter(|g| g.switch_key().is_some_and(|key| named.contains(&key))).collect();
+        granted = Some(match granted {
+            Some(so_far) => so_far.intersection(&of_holder).copied().collect(),
+            None => of_holder,
+        });
+    }
+    Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default() }
+}
+
+/// Does this act wait? Check-in's `decide_with_guards` with the values it wants: the guards in force
+/// ([`guards_in_force`]: an Owner's own guarded act is held for his one confirm, card T10), the mode in force along the
 /// chain, rung 0, the class's declaration, the model's answer (asked by the Gate through its port,
 /// handed in here; `None`: no model answered, which is unsure), the live Owners, the veto window.
 /// A read never waits (GA-8): its Check-in Settings are not even read. An ask comes with its
@@ -762,7 +828,7 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
-    match decide(&input) {
+    match decide_with_guards(&input, &guards_in_force(read, facts, power)) {
         Decision::Go(basis) => Ok(Waits::Go(basis)),
         Decision::Refuse(r) => Err(r),
         Decision::Ask(plan) => {
