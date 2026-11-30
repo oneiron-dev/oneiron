@@ -15,7 +15,7 @@ use crate::compare::direction;
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
-use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key};
+use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key, heads_of};
 use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -24,7 +24,7 @@ use core_rows::act::{ActParts, FoldRule};
 use core_rows::form::{decode, encode};
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The kind of signed act by which the Owner moves a key's mark in a rooted vault.
 pub const ACT_MOVE_MARK: Name = Name::new("setting.move_mark");
@@ -119,14 +119,13 @@ fn mark_draft(row: &MarkRow) -> Result<Draft, Refusal> {
         .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))
 }
 
-/// The payload of an act of kind [`ACT_MOVE_MARK`]: the key, the mark it moves to, and the moves of that key's mark the
-/// Owner saw when signing. In the stored form (`core_rows::form`).
+/// The payload of an act of kind [`ACT_MOVE_MARK`]: the key and the mark it moves to. In the stored form
+/// (`core_rows::form`). Which earlier moves it saw is not the payload's to say: it is the act's ancestry, which the Gate
+/// proves from the log's parents ([`SettingHanded::ancestor`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkMove {
     pub key: Name,
     pub to: SetBy,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seen: Vec<Id>,
 }
 
 impl MarkMove {
@@ -143,9 +142,16 @@ pub(crate) struct MarkAct {
 }
 
 /// Folds one Owner's move of a mark into the part. `signer_is_owner` is the Gate's proof at the act's basis; a move
-/// by anyone else is refused and leaves the part as it was. A replay changes nothing; a key this build does not know
-/// is held, inert, and counts when the build learns it.
-pub(crate) fn fold_mark_act(part: &mut SettingPart, id: Id, payload: &[u8], signer_is_owner: bool) -> Result<(), Refusal> {
+/// by anyone else is refused and leaves the part as it was. The moves it saw are the held moves of its key among its
+/// ancestors. A replay changes nothing; a key this build does not know is held, inert, and counts when the build
+/// learns it.
+pub(crate) fn fold_mark_act(
+    part: &mut SettingPart,
+    id: Id,
+    payload: &[u8],
+    signer_is_owner: bool,
+    ancestor: &dyn Fn(&Id) -> bool,
+) -> Result<(), Refusal> {
     let mv: MarkMove = decode(payload).map_err(|_| Refusal::new(words::ACT_UNREADABLE, "the move of a mark does not decode"))?;
     if !signer_is_owner {
         return Err(Refusal::new(
@@ -153,7 +159,9 @@ pub(crate) fn fold_mark_act(part: &mut SettingPart, id: Id, payload: &[u8], sign
             format!("the mark of the setting key {} is moved by the Owner alone", mv.key),
         ));
     }
-    part.marks.entry(mv.key).or_default().entry(id).or_insert(MarkAct { seen: mv.seen, to: mv.to });
+    let moves = part.marks.entry(mv.key).or_default();
+    let seen = moves.keys().filter(|m| ancestor(m)).copied().collect();
+    moves.entry(id).or_insert(MarkAct { seen, to: mv.to });
     Ok(())
 }
 
@@ -162,15 +170,17 @@ impl SettingPart {
     /// saw: when they agree, theirs; when two Owners' moves that did not see each other differ, the stricter, risky
     /// (SG-1: whatever the order of arrival).
     pub fn mark(&self, key: &Name) -> Option<SetBy> {
-        self.marks.get(key).map(mark_of_moves)
+        self.mark_among(key, &|_: &Id| true)
     }
-}
 
-fn mark_of_moves(acts: &BTreeMap<Id, MarkAct>) -> SetBy {
-    let seen: BTreeSet<&Id> = acts.values().flat_map(|a| a.seen.iter()).collect();
-    let mut heads = acts.iter().filter(|(id, _)| !seen.contains(id)).map(|(_, a)| a.to);
-    let first = heads.next().unwrap_or(SetBy::Risky);
-    if heads.all(|h| h == first) { first } else { SetBy::Risky }
+    /// The mark the moves among an act's ancestors give a key (card T2): a move made at the same moment on another
+    /// machine changes no write that did not see it, whatever the order of the fold. `None`: no such move.
+    pub fn mark_among(&self, key: &Name, ancestor: &dyn Fn(&Id) -> bool) -> Option<SetBy> {
+        let acts: BTreeMap<&Id, &MarkAct> = self.marks.get(key)?.iter().filter(|(id, _)| ancestor(id)).collect();
+        let mut heads = heads_of(acts.iter().map(|(id, a)| (**id, a.seen.as_slice()))).into_iter().map(|h| acts[&h].to);
+        let first = heads.next()?;
+        Some(if heads.all(|h| h == first) { first } else { SetBy::Risky })
+    }
 }
 
 /// With no root the mark rows are the state: each row is one move that counts, named by the act its row was written by.
@@ -191,7 +201,7 @@ pub(crate) fn marks_from_rows(view: &dyn View, part: &mut SettingPart) {
 pub fn rooting_mark_moves(view: &dyn View, keys: &KeyTable) -> Vec<MarkMove> {
     keys.iter()
         .filter(|decl| view.get(&mark_row_key(&decl.name)).is_some())
-        .map(|decl| MarkMove { key: decl.name.clone(), to: read_mark(view, decl), seen: Vec::new() })
+        .map(|decl| MarkMove { key: decl.name.clone(), to: read_mark(view, decl) })
         .collect()
 }
 
@@ -213,14 +223,28 @@ pub(crate) fn mark_projection(view: &dyn View, part: &SettingPart, keys: &KeyTab
 }
 
 /// What the Gate hands Setting's fold rule for one act: the table of keys, what the authority fold proved of the act,
-/// whether its signer is an Owner of the vault at the act's basis, and the Grants of the Owner's the signer held then
-/// that name keys. The last two decide a move of a mark, and a write of a risky key, key by key.
-#[derive(Clone, Copy, Debug)]
+/// whether its signer is an Owner of the vault at the act's basis, the Grants of the Owner's the signer held then that
+/// name keys, and the act's ancestry. Owner and Grants decide a move of a mark, and a write of a risky key, key by key,
+/// against the key's mark among the act's ancestors.
+#[derive(Clone, Copy)]
 pub struct SettingHanded<'a> {
     pub keys: &'a KeyTable,
     pub proofs: &'a ActProofs,
     pub signer_is_owner: bool,
     pub owner_grants: &'a [OwnerGrant],
+    /// Whether an act is among this act's ancestors, as the Gate proved it from the log's parents (Vault folds parents
+    /// first, so every ancestor is already held).
+    pub ancestor: &'a dyn Fn(&Id) -> bool,
+}
+
+impl std::fmt::Debug for SettingHanded<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingHanded")
+            .field("proofs", self.proofs)
+            .field("signer_is_owner", &self.signer_is_owner)
+            .field("owner_grants", &self.owner_grants)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Setting's one fold rule, in the one form of every notion's (`core_rows::act::FoldRule`, card T1): the Gate makes one
@@ -236,13 +260,14 @@ impl FoldRule for SettingFold {
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
-            return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner);
+            return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestor);
         }
-        // A key's power is its mark in force at the act (the Owner's signed moves, else the declared mark): a normal
-        // key counts by the act's proofs; a risky key counts in full for the Owner or under a Grant of his that names
-        // it, and is a proposal for anyone else, its own row included.
-        let marks: BTreeMap<Name, SetBy> = part.marks.iter().map(|(k, acts)| (k.clone(), mark_of_moves(acts))).collect();
+        // A key's power is its mark at the act's own parents (the Owner's signed moves among its ancestors, else the
+        // declared mark; card T2): a normal key counts by the act's proofs; a risky key counts in full for the Owner or
+        // under a Grant of his that names it, and is a proposal for anyone else, its own row included.
         let caller = Caller { is_owner: h.signer_is_owner, owner_grants: h.owner_grants };
+        let marks: BTreeMap<Name, SetBy> =
+            part.marks.keys().filter_map(|k| Some((k.clone(), part.mark_among(k, h.ancestor)?))).collect();
         let by_key = |key: &Name| {
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {

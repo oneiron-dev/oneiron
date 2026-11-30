@@ -278,10 +278,16 @@ impl SettingPart {
     }
 }
 
+/// The heads of a set of acts, each with the acts it saw: the acts no other one saw. Setting's two folds (a slot's
+/// writes, a key's moves of its mark) both read their state from these.
+pub(crate) fn heads_of<'a>(acts: impl Iterator<Item = (Id, &'a [Id])> + Clone) -> Vec<Id> {
+    let seen: BTreeSet<&Id> = acts.clone().flat_map(|(_, s)| s.iter()).collect();
+    acts.map(|(id, _)| id).filter(|id| !seen.contains(id)).collect()
+}
+
 impl Slot {
     fn heads(&self) -> Vec<Id> {
-        let seen: BTreeSet<&Id> = self.acts.values().flat_map(|a| a.seen.iter()).collect();
-        self.acts.keys().filter(|id| !seen.contains(id)).copied().collect()
+        heads_of(self.acts.iter().map(|(id, a)| (*id, a.seen.as_slice())))
     }
 
     fn read(&self, decl: &KeyDecl, empty: &SlotRead) -> (SlotRead, SlotStanding) {
@@ -479,7 +485,7 @@ pub(crate) fn fold_act_per_key(
 ) -> Result<(), Refusal> {
     if *act.kind == crate::mark::ACT_MOVE_MARK {
         // This call carries no proof that the signer is an Owner: the Gate folds a mark's move through `SettingFold`.
-        return crate::mark::fold_mark_act(part, act.id, act.payload, false);
+        return crate::mark::fold_mark_act(part, act.id, act.payload, false, &|_: &Id| false);
     }
     if !ACT_KINDS.contains(act.kind) {
         return Err(Refusal::new(words::NOT_A_SETTING_ACT, format!("{} is not a kind of Setting act", act.kind)));
