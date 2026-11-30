@@ -21,6 +21,7 @@ fn coverage(a: &Bench, k: &[u8]) -> Vec<(TryId, Parts, Parts)> {
     read_coverage_of(&a.view(), &source(k)).into_iter().map(|(t, row)| (t, row.asked, row.read)).collect()
 }
 
+/// Old-fix property RN16: the Run seals the producers' observed read sets with the attempt and treats a missing or failed report as unknown, not empty or previously reported.
 #[test]
 fn the_commit_that_closes_a_try_writes_once_what_it_was_asked_to_read_and_what_its_view_served() {
     let mut a = Bench::a();
@@ -50,6 +51,7 @@ fn the_commit_that_closes_a_try_writes_once_what_it_was_asked_to_read_and_what_i
     assert_eq!(coverage(&a, b"text").len(), 1);
 }
 
+/// Old-fix property RN16: the Run seals the producers' observed read sets with the attempt and treats a missing or failed report as unknown, not empty or previously reported.
 #[test]
 fn a_part_whose_served_entry_is_gone_is_not_read_and_a_try_that_lapsed_still_says_what_it_was_served() {
     let mut a = Bench::a();

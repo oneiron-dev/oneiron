@@ -83,6 +83,27 @@ pub fn fence_check(view: &dyn View, here: &Here, at: crate::TryRef) -> Result<()
     may_act(&loaded.work.value, loaded.root.as_ref().map(|r| &r.value), &loaded.tr.value, here.machine, here.now)
 }
 
+/// Whether this machine is the home in force (cards T13 and T26), handed in as a value: the Gate
+/// reads it from Machine's fold at the moment of the tick. A caller that hands nothing hands "no".
+/// The home that a hand-over has frozen is not in force until the next home has adopted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Home {
+    /// Another machine is the home, this home is frozen by a hand-over, or nothing was handed in.
+    #[default]
+    NotThisMachine,
+    ThisMachine,
+}
+
+/// Card T13: work wanted once (the outcome owed to a pack, card T12) is taken by the home machine
+/// and by no other, whatever this machine's copy of the lease says. The home moves only by the
+/// hand-over, so two machines never both name themselves under the next fence number.
+pub(crate) fn home_takes(work: &WorkRow, home: Home) -> Result<(), Refusal> {
+    if work.kind.name == crate::KIND_OUTCOME_OWED_WORK && home != Home::ThisMachine {
+        return Err(Refusal::new(words::HOME_MACHINE_ONLY, "work wanted once is taken by the home machine in force, and this is not it"));
+    }
+    Ok(())
+}
+
 fn root_only(work: &WorkRow) -> Result<(), Refusal> {
     match work.root {
         Some(root) => Err(Refusal::new(
@@ -170,9 +191,23 @@ pub fn take_over(
     wait_ms: u64,
     lease_ms: u64,
 ) -> Result<(TryId, Batch), Refusal> {
+    take_over_as(view, here, Home::default(), work, machines, wait_ms, lease_ms)
+}
+
+/// [`take_over`] with the home handed in: work wanted once is taken over by the home in force only.
+pub fn take_over_as(
+    view: &dyn View,
+    here: &Here,
+    home: Home,
+    work: WorkId,
+    machines: &MachinePart,
+    wait_ms: u64,
+    lease_ms: u64,
+) -> Result<(TryId, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let mut row = stored.value.clone();
     root_only(&row)?;
+    home_takes(&row, home)?;
     if !row.named.contains(&here.machine) || !machine_in(machines, here.machine) {
         return Err(Refusal::new(words::NOT_NAMED, "this machine is not named for the work"));
     }
@@ -207,9 +242,16 @@ pub fn take_over(
 /// taken again is refused: its try goes to [`lease_over`](crate::lease_over) first, which marks it
 /// unconfirmed (RN-5). Gives the new try, if one was made.
 pub fn take_again(view: &dyn View, here: &Here, work: WorkId, lease_ms: u64) -> Result<(Option<TryId>, Batch), Refusal> {
+    take_again_as(view, here, Home::default(), work, lease_ms)
+}
+
+/// [`take_again`] with the home handed in: work wanted once is taken again by the home in force
+/// only, so an earlier home never names itself again on a copy that has not seen the hand-over.
+pub fn take_again_as(view: &dyn View, here: &Here, home: Home, work: WorkId, lease_ms: u64) -> Result<(Option<TryId>, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let mut row = stored.value.clone();
     root_only(&row)?;
+    home_takes(&row, home)?;
     let old = own_executor(&row, here.machine)?;
     if row.is_cancelled() {
         return Err(Refusal::new(words::CANCELLED, "the work was cancelled (RN-14)"));

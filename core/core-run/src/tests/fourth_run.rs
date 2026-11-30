@@ -10,6 +10,7 @@ fn other_row(name: &[u8]) -> Draft {
     Draft::in_form(RowKey::new(Name::new("test.held"), name.to_vec()), Name::new("test.held"), place(), &1u8).expect("a number has a form")
 }
 
+/// Old-fix property RN5: a parked Run records its exact wait, wakes only once on a verified matching release, and retires only that wait.
 #[test]
 fn rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_after_its_own_commit() {
     let mut a = Bench::a();
@@ -134,7 +135,7 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
     let boot_1 = worker(ma(), "boot 1");
     a.claim(t1, boot_1, 1);
     a.start(t1, boot_1, 1);
-    let lost = outcome_delivered(&a.view(), &a.here(2), key, a.tr(t1).reference(), &boot_1).expect("built before the stop").and(entry_batch(1));
+    let lost = deliver_outcome(&a.view(), &a.here(2), Home::ThisMachine, key, a.tr(t1).reference(), &boot_1).expect("built before the stop").and(entry_batch(1));
     let mut t2 = None;
     for (_, answer) in after_restart(&a.view(), &a.here(10), id("boot 2")) {
         let (next, batch) = answer.expect("the try of the earlier process is handled");
@@ -148,7 +149,7 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
     carry(&a, &mut b, work, 12);
     let entry = a.view().scan(&TABLE_OUTCOME_OWED, &[]).pop().expect("the entry travels").1;
     b.apply(Ok(Batch::new().put(Draft { key: RowKey::new(TABLE_OUTCOME_OWED, key.to_vec()), kind: entry.kind.clone(), place: entry.place, body: entry.body.clone() })), 12);
-    let (t3, batch) = take_over(&b.view(), &b.here(500), work, &MachinePart::default(), 0, LEASE).expect("the lease is over");
+    let (t3, batch) = take_over_as(&b.view(), &b.here(500), Home::ThisMachine, work, &MachinePart::default(), 0, LEASE).expect("the lease is over");
     b.apply(Ok(batch), 500);
     carry(&b, &mut a, work, 501);
     let boot_2 = worker(ma(), "boot 2");
@@ -157,18 +158,19 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
     let on_b = worker(mb(), "boot 1");
     b.claim(t3, on_b, 503);
     b.start(t3, on_b, 503);
-    let delivery = outcome_delivered(&b.view(), &b.here(504), key, b.tr(t3).reference(), &on_b).expect("the fence stands").and(entry_batch(2));
+    let delivery = deliver_outcome(&b.view(), &b.here(504), Home::ThisMachine, key, b.tr(t3).reference(), &on_b).expect("the fence stands").and(entry_batch(2));
     b.apply(Ok(delivery.clone()), 504);
     assert!(outcomes_owed(&b.view()).is_empty(), "the mark ended with the entry's commit");
     assert_eq!(b.work(work).outcome(), Some(&WorkOutcome::Done));
     // One delivery: the same commit again, a second end, and a later let-go change nothing.
     assert!(b.try_apply(delivery, 505).is_err());
-    assert_eq!(word(outcome_delivered(&b.view(), &b.here(505), key, b.tr(t3).reference(), &on_b)), words::TRY_CLOSED);
+    assert_eq!(word(deliver_outcome(&b.view(), &b.here(505), Home::ThisMachine, key, b.tr(t3).reference(), &on_b)), words::TRY_CLOSED);
     assert_eq!(outcome_no_longer_owed(&b.view(), &b.here(506), key).expect("nothing is owed"), Batch::new());
     let told: Vec<_> = b.view().scan(&Name::new("test.held"), b"t").into_iter().map(|(k, _)| k).collect();
     assert_eq!(told, vec![vec![b't', 2], b"told".to_vec()], "the pack heard its outcome once");
 }
 
+/// Old-fix property RN24: Run writes keep their originating try and fence across execution boundaries rather than using the receiving worker's context.
 #[test]
 fn an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_take_over() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -180,18 +182,18 @@ fn an_executor_whose_lease_ran_out_delivers_nothing_also_before_it_has_seen_the_
     a.start(t1, on_a, 1);
     // The row travels; the first machine falls silent with its delivery running; the second takes over and delivers.
     carry(&a, &mut b, owed_work(key), 2);
-    let (t2, batch) = take_over(&b.view(), &b.here(500), owed_work(key), &MachinePart::default(), 0, LEASE).expect("the lease is over");
+    let (t2, batch) = take_over_as(&b.view(), &b.here(500), Home::ThisMachine, owed_work(key), &MachinePart::default(), 0, LEASE).expect("the lease is over");
     b.apply(Ok(batch), 500);
     let on_b = worker(mb(), "boot 1");
     b.claim(t2, on_b, 501);
     b.start(t2, on_b, 501);
-    b.apply(outcome_delivered(&b.view(), &b.here(502), key, b.tr(t2).reference(), &on_b), 502);
+    b.apply(deliver_outcome(&b.view(), &b.here(502), Home::ThisMachine, key, b.tr(t2).reference(), &on_b), 502);
     // The first machine has seen nothing of it: on its own rows its try runs under the fence that
     // stands there. Its lease ran out by its own clock, and that alone stops its delivery.
     assert_eq!(a.tr(t1).state(), TryState::Running);
-    assert_eq!(word(outcome_delivered(&a.view(), &a.here(503), key, a.tr(t1).reference(), &on_a)), words::LEASE_OVER);
+    assert_eq!(word(deliver_outcome(&a.view(), &a.here(503), Home::ThisMachine, key, a.tr(t1).reference(), &on_a)), words::LEASE_OVER);
     // While its lease was live it could deliver: the refusal is the lease, not the try.
-    assert!(outcome_delivered(&a.view(), &a.here(50), key, a.tr(t1).reference(), &on_a).is_ok());
+    assert!(deliver_outcome(&a.view(), &a.here(50), Home::ThisMachine, key, a.tr(t1).reference(), &on_a).is_ok());
 }
 
 #[test]
@@ -204,13 +206,13 @@ fn an_owed_outcome_ends_when_the_pack_is_removed_or_a_holder_lets_it_go_and_no_d
     a.apply(Ok(batch), 0);
     a.claim(t, holder, 1);
     a.start(t, holder, 1);
-    let delivery = outcome_delivered(&a.view(), &a.here(2), running, a.tr(t).reference(), &holder).expect("built before the let-go").and(entry_batch(1));
+    let delivery = deliver_outcome(&a.view(), &a.here(2), Home::ThisMachine, running, a.tr(t).reference(), &holder).expect("built before the let-go").and(entry_batch(1));
     // Let go before any worker took it (the pack was removed): the ready try is closed.
     let waiting = b"act 1, request 1".as_slice();
     let (ready_try, batch) = owe_outcome(&a.view(), &a.here(2), owed(waiting), LEASE).expect("owed");
     a.apply(Ok(batch), 2);
     for key in [running, waiting] {
-        a.apply(outcome_no_longer_owed(&a.view(), &a.here(3), key), 3);
+        a.apply(let_outcome_go(&a.view(), &a.here(3), Home::ThisMachine, key).map(LetGo::batch), 3);
         assert_eq!(a.work(owed_work(key)).outcome(), Some(&WorkOutcome::Cancelled));
         assert_eq!(outcome_no_longer_owed(&a.view(), &a.here(4), key).expect("ended already"), Batch::new(), "the move made again changes nothing");
     }

@@ -19,9 +19,9 @@
 //! Every move here is values in and a batch part out; the Gate makes the calls and writes each
 //! receipt. Who may let an outcome go is judged by the Gate before the call.
 
-use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, WorkOutcome, in_form, load_try, read_work};
-use crate::executor::fence_check;
-use crate::tries::{cancel, end, enqueue};
+use crate::executor::{Home, fence_check, home_takes};
+use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, WorkOutcome, in_form, load_try, load_work, read_work};
+use crate::tries::{cancel, deleted_if_here, end, enqueue};
 use crate::{EndHow, Here, Holder, KIND_OUTCOME_OWED, TABLE_OUTCOME_OWED, TryId, WorkId, words};
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
@@ -89,23 +89,24 @@ pub fn outcomes_owed(view: &dyn View) -> Vec<(Vec<u8>, WorkId)> {
 }
 
 fn owed_entry_removed(view: &dyn View, request_key: &[u8], batch: Batch) -> Batch {
-    let key = owed_key(request_key);
-    match view.get(&key) {
-        Some(row) => batch.expect(key.clone(), Expected::Version(row.version())).delete(key),
-        None => batch,
-    }
+    deleted_if_here(view, owed_key(request_key), batch)
 }
 
 /// The first end: the pack's entry landed. The batch part is joined to the entry's own commit: the
 /// running try of the owed work ends done, under its fence and by its holder, and the outcome
-/// leaves the index. Refused for a try of other work, where the fence check before an effect
-/// refuses ([`fence_check`](crate::fence_check)) and wherever [`end`](crate::end) refuses: then
-/// the entry's batch must not land.
-pub fn outcome_delivered(view: &dyn View, here: &Here, request_key: &[u8], at: TryRef, holder: &Holder) -> Result<Batch, Refusal> {
+/// leaves the index. Refused on a machine that is not the home in force (card T13), for a try of
+/// other work, where the fence check before an effect refuses ([`fence_check`](crate::fence_check))
+/// and wherever [`end`](crate::end) refuses: then the entry's batch must not land.
+///
+/// The landing: the batch expects the try, the work's row (which holds the executor's lease) and
+/// the index entry exactly as this judgement read them, so the Store refuses it at the commit when
+/// any of them changed since: a lease renewed or taken over, a let-go, another delivery.
+pub fn deliver_outcome(view: &dyn View, here: &Here, home: Home, request_key: &[u8], at: TryRef, holder: &Holder) -> Result<Batch, Refusal> {
     let work = owed_work(request_key);
     if load_try(view, at.try_id)?.value.work != work {
         return Err(Refusal::new(words::NOT_THE_HOLDER, "the try is not a try of the work that owes this outcome"));
     }
+    home_takes(&load_work(view, work)?.value, home)?;
     // RN-13, as before an effect outside: this machine is the executor at the try's fence, the try
     // runs, and neither lease has run out by this machine's clock. Without it an executor whose
     // lease ran out, and that has not yet seen the machine that took the work over, would deliver too.
@@ -113,14 +114,59 @@ pub fn outcome_delivered(view: &dyn View, here: &Here, request_key: &[u8], at: T
     Ok(owed_entry_removed(view, request_key, end(view, here, at, holder, EndHow::Done)?))
 }
 
-/// The second and the third end: the pack was removed, or a holder let the outcome go (the Gate
-/// judged who may, and its receipt says which of the two). The owed work is cancelled, so no try
-/// follows on any machine, a running delivery is asked to stop and its commit cannot land; the
-/// outcome leaves the index. An outcome that was delivered, or is not owed, gives an empty batch.
-pub fn outcome_no_longer_owed(view: &dyn View, here: &Here, request_key: &[u8]) -> Result<Batch, Refusal> {
-    let work = owed_work(request_key);
-    match read_work(view, work).map(|row| row.outcome().cloned()) {
-        None | Some(Some(WorkOutcome::Done)) => Ok(owed_entry_removed(view, request_key, Batch::new())),
-        Some(_) => Ok(owed_entry_removed(view, request_key, cancel(view, here, work)?)),
+/// [`deliver_outcome`] for a caller that hands no home: refused, as on a machine that is not it.
+pub fn outcome_delivered(view: &dyn View, here: &Here, request_key: &[u8], at: TryRef, holder: &Holder) -> Result<Batch, Refusal> {
+    deliver_outcome(view, here, Home::default(), request_key, at, holder)
+}
+
+/// What a let-go is on the machine that makes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LetGo {
+    /// On the home in force: the mark ends with this batch, and nothing is delivered after it.
+    Ended(Batch),
+    /// On any other machine, and on a home that the index entry has not reached: a request, never
+    /// an end by itself. The batch marks this copy of the
+    /// work's row cancelled, which travels; the home settles it ([`let_go_asked`]), unless its
+    /// delivery landed first, and then the delivery stands on every copy.
+    Asked(Batch),
+    /// Delivered, let go already, or not owed: the batch only removes an index entry left behind,
+    /// or asks a delivery that still runs to stop.
+    NotOwed(Batch),
+}
+
+impl LetGo {
+    pub fn batch(self) -> Batch {
+        match self {
+            LetGo::Ended(batch) | LetGo::Asked(batch) | LetGo::NotOwed(batch) => batch,
+        }
     }
+}
+
+/// The second and the third end: the pack was removed, or a holder let the outcome go (the Gate
+/// judged who may, and its receipt says which of the two). On the home in force the owed work is
+/// cancelled, a running delivery is asked to stop, and the outcome leaves the index: the batch
+/// expects the work's row and the index entry as read, the rows a delivery expects too, so of a
+/// let-go and a delivery judged on one view exactly one lands and the Store refuses the other.
+pub fn let_outcome_go(view: &dyn View, here: &Here, home: Home, request_key: &[u8]) -> Result<LetGo, Refusal> {
+    let work = owed_work(request_key);
+    // The mark is the index entry: the end is the commit that deletes it, here as in a delivery.
+    let owed_here = view.get(&owed_key(request_key)).is_some();
+    Ok(match read_work(view, work).map(|row| row.outcome().cloned()) {
+        None | Some(Some(WorkOutcome::Done)) => LetGo::NotOwed(owed_entry_removed(view, request_key, Batch::new())),
+        Some(_) if home == Home::ThisMachine && owed_here => LetGo::Ended(owed_entry_removed(view, request_key, cancel(view, here, work)?)),
+        Some(Some(WorkOutcome::Cancelled)) if !owed_here => LetGo::NotOwed(cancel(view, here, work)?),
+        Some(_) => LetGo::Asked(cancel(view, here, work)?),
+    })
+}
+
+/// [`let_outcome_go`] for a caller that hands no home: the batch of a request.
+pub fn outcome_no_longer_owed(view: &dyn View, here: &Here, request_key: &[u8]) -> Result<Batch, Refusal> {
+    let_outcome_go(view, here, Home::default(), request_key).map(LetGo::batch)
+}
+
+/// The owed outcomes that a let-go was asked for on another machine, as the request arrived here
+/// with the work's row: the home's `tick` settles each with [`let_outcome_go`].
+pub fn let_go_asked(view: &dyn View) -> Vec<Vec<u8>> {
+    let asked = |work: &WorkId| read_work(view, *work).is_some_and(|row| row.is_cancelled());
+    outcomes_owed(view).into_iter().filter(|(_, work)| asked(work)).map(|(key, _)| key).collect()
 }

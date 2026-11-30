@@ -1,16 +1,16 @@
 # core-run: the builder's notes (notion 16, Run)
 
-Three numbers (core wave, fourth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
-other builds): `cargo check -p core-run` after a warm one-line edit 0.32 s (the workspace's check after such an edit
-1.76 s); `cargo test -p core-run` 2.73 s (build and run; the property of the owed outcome is about 1.2 s of it);
-6,719 lines of Rust (4,416 of code, 2,303 of tests; 74 tests). Under both budgets (10 s, 40,000 lines).
+Three numbers (core wave, fifth run, Tue 1 Dec 2026, `tools/crate_seconds.sh core-run`, 4 jobs, on a machine shared with
+other builds): `cargo check -p core-run` after a warm one-line edit 0.30 s (the workspace's check after such an edit
+1.72 s); `cargo test -p core-run` 2.74 s (build and run; the two properties of the owed outcome are about 1.5 s of it);
+7,182 lines of Rust (4,508 of code, 2,674 of tests; 80 tests). Under both budgets (10 s, 40,000 lines).
 
-Six passes: the first two are the trial's (below, unchanged); the last four are the parts "Core wave", "Core wave,
-second run", "Core wave, third run" and "Core wave, fourth run" at the end.
+Seven passes: the first two are the trial's (below, unchanged); the last five are the parts "Core wave", "Core wave,
+second run", "Core wave, third run", "Core wave, fourth run" and "Core wave, fifth run" at the end.
 
 Two passes: the first (wave 2) is the parts up to "For the lead"; the second (wave 5) is the part "Second pass".
 
-Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/run/core`. Read: DESIGN.md 3.15, 4.3 items 7 and 12,
+Wave 2, Sun 29 Nov 2026. Copy: `build/w2/run/core`. Read: DESIGN.md 3.15, 4.3 items 7 and 12,
 part 5; step 2 parts 3.6, 3.11, 4.4, 5.1 row 16, 5.2 R7; step 3 1.14 in full, "How to read this file", 1.19 ranks 2 and 3,
 part 5 choices 1 to 5, 13, 22; `crates/schedule/NOTES.md`; LIFT-MAP section 9.
 
@@ -172,7 +172,7 @@ claim (`attempt_queue/engine/enqueue_claim.rs`) is replaced by the batch's expec
 
 ## Second pass
 
-Builder: Claude Opus 5.5, wave 5, Sun 29 Nov 2026. Copy: `build/w5/run-2/core`. Read again: DESIGN.md 3.15; step 2 seam 3.6
+Wave 5, Sun 29 Nov 2026. Copy: `build/w5/run-2/core`. Read again: DESIGN.md 3.15; step 2 seam 3.6
 and R7 in 5.2; step 3 1.14 in full, 1.12 (for the crash cases), 1.17's rows from "bind and journal" on, 1.19 ranks 2 and 3;
 `crates/gate/NOTES-G7-TICK.md`, `NOTES-G7-EFFECT.md`, `crates/gate/src/tick/due.rs`, `crates/gate/src/effect/step.rs`,
 `crates/schedule/NOTES.md`. Every public name, signature and behaviour of the first pass stays; the 27 first-pass tests pass
@@ -469,7 +469,7 @@ touch of `lib.rs`: `nice -n 10 cargo check -p core-run` 6.1 s, `nice -n 10 cargo
 
 ## Core wave (third pass, Tue 1 Dec 2026)
 
-Builder: Claude Fable 5.2, one run of 50 minutes. Started from the crate as wave 0 left it (4,896 lines, 42 tests). Of
+One run of 50 minutes. Started from the crate as wave 0 left it (4,896 lines, 42 tests). Of
 the old engine, `crates/oneiron-server/src/gpu_execution_node/jobs/journal.rs` and `journal_file.rs` (1,159 lines) and
 parts of `crates/oneiron/src/run_tree/ask_wait.rs` and `signal.rs` were read for their rules; no file was brought.
 
@@ -539,7 +539,7 @@ run-32 | TABLE-GAP | medium | See run-39 to run-41 of the second run for where e
 
 ## Core wave, second run (fourth pass, Tue 1 Dec 2026)
 
-Builder: Claude Fable 5.2, one run of 50 minutes, on the answers to the third pass's lines. Started from the crate as the
+One run of 50 minutes, on the answers to the third pass's lines. Started from the crate as the
 third pass was merged (5,418 lines, 55 tests). Of the old engine, `crates/oneiron/src/run_tree/mod.rs`, `render.rs` and
 `adapter.rs` were read for the rules of the run tree; no file was brought.
 
@@ -614,7 +614,7 @@ join-run-25, join-run-26).
 
 ## Core wave, third run (Tue 1 Dec 2026)
 
-Builder: Claude Fable 5.2. Five items of the lead's brief, in its order.
+Five items of the lead's brief, in its order.
 
 ### Built
 
@@ -667,7 +667,7 @@ the core wave: run-23 (the set unit) and join-run-25 (the Gate's tick fills "pai
 
 ## Core wave, fourth run (Tue 1 Dec 2026)
 
-Builder: Claude Fable 5.2. Five items; every public signature the Gate uses is unchanged, the new moves stand beside.
+Five items; every public signature the Gate uses is unchanged, the new moves stand beside.
 
 ### Built
 
@@ -702,11 +702,11 @@ Builder: Claude Fable 5.2. Five items; every public signature the Gate uses is u
 
 run-47 | CONTRACT-GAP | medium | The owed work's row does not say which of two reasons ended it without a delivery (the pack removed, or a holder let it go): both are a cancel of the work, and the Gate's receipt says which. A field for it would be a new item of `WorkRow`.
 run-48 | CROSS-NOTION | medium | `run.outcome_owed` travels so that a next executor finds the request's key; its delete travels too. Nothing in this crate proves that Replica carries the entry with the work's row: the test carries it by hand.
-run-49 | CONTRACT-GAP | medium | `outcome_no_longer_owed` on a machine that is not the executor cancels the work's row (it travels) and removes its own copy of the entry; the executor's open try is closed by its own tick's `cancel`, as for every cancel that arrives.
+run-49 | CONTRACT-GAP | medium | Answered in the fifth run: a let-go on a machine that is not the home is a request (`LetGo::Asked`): it cancels that copy of the work's row, which travels, and keeps the index entry; the home settles it (`let_go_asked`, then `let_outcome_go`), and a delivery that landed on the home first stands on every copy.
 run-50 | CONTRACT-GAP | light | A stopping delivery (let go while it ran) is closed by `stop_confirmed`, as for any cancelled work; until then its try reads "stopping" and cannot end done.
 run-51 | SILENT | light | `waking_by_commit` falls back to the page's reading for a wait whose row has no commit number (a view that keeps none); a Store that lost the number for one row would be read the old way for that row, silently.
 run-52 | CONTRACT-GAP | light | `settled_in` reads every entry of the index and the try of each to find the tries of one hold; the index holds only tries that ended done with a hold not yet settled.
-run-54 | CONTRACT-GAP | heavy | "One outcome, one delivery" holds while a machine that takes the owed work judges on the current row and waits the take-over's wait, and a judged delivery lands within less than that wait (the model of `tests/owed_property.rs`). It does not hold for two machines that each take the work on a row the other has changed and have not met: `take_again` on the old executor after `take_over` on another machine gives two executors at one fence number until `settle` stands one down, and each can deliver in its own Store before that. The same is true of every work in Run; for an effect outside the far side's request key answers it (GA-5), for an entry inside the vault the two commits meet as rows. The design does not say what then happens to the pack's two entries.
+run-54 | CONTRACT-GAP | heavy | Answered in the fifth run: owed work wanted once is taken, taken again, taken over and delivered by the home machine in force and by no other (cards T13, T26), so the old executor that takes its own work again on a stale row is refused and the next fence number is made once. What is left across two Stores that have not met is in "Core wave, fifth run", "What two Stores that have not met still allow".
 run-55 | CONTRACT-GAP | light | Not taken from card T12's wording: `unknown.rs` still says "idempotent" where the card now says "an operation of a port declared safe to repeat"; the flag is handed in by the Gate, so the name changes with the Gate's call.
 run-53 | FAULT | light | Not taken from the second reader: the two findings about a store written before the index and before the new kind existed (no vault holds such rows), and the two about the fixture of the third run's tests beyond sharing `paid_running`.
 
@@ -776,3 +776,103 @@ RN26 | fell away | `OPEN[B18]`, chapter 8 (run-41)
 
 The names with `...` are cut. Every name in the table was looked up in the crate's tests in this run and exists; which
 old fix each test holds is the third run's mapping, with this run's tests added.
+
+## Core wave, fifth run (Tue 1 Dec 2026)
+
+One subject: owed work has one executor (card T12: "the mark is work in Run: one executor, behind the fence"), also
+across machines. Every public signature another crate uses is unchanged; the new moves stand beside.
+
+### Built
+
+- **Who may take** (`executor.rs`: `Home`, `take_over_as`, `take_again_as`; `owed.rs`: `deliver_outcome`). Work wanted
+  once, which today is the outcome owed to a pack (`run.tell_the_pack`), is taken over, taken again and delivered by the
+  home machine in force and by no other (card T13: "a job wanted once always has its machine"; card T26: the old home is
+  frozen until the next home has adopted). "Is this machine the home in force" is a value handed in (`Home`), whose
+  default is "no": `take_over`, `take_again` and `outcome_delivered` keep their signatures and hand nothing, so for owed
+  work they refuse with `run.home_machine_only`, whatever this machine's copy of the lease says. Other kinds of work are
+  untouched. The home moves only by the hand-over, so two machines never both name themselves under the next fence number.
+- **The landing** (`owed.rs`, `deliver_outcome`). The delivery's batch expects the try, the work's row (which holds the
+  executor's lease) and the index entry exactly as the judgement read them. A renewal, a take-over, a cancel or another
+  delivery that lands in between changes one of them, and the Store refuses the delivery at the commit.
+- **Let-go against delivery** (`owed.rs`: `let_outcome_go`, `LetGo`, `let_go_asked`). The mark is the index entry, and
+  each of the two final ends is the commit that deletes it under its expected version: of a let-go and a delivery
+  judged on one view exactly one lands. On a machine that is not the home a let-go is a request (`LetGo::Asked`): it
+  cancels that copy of the work's row, which travels, and ends nothing. The home's tick finds it (`let_go_asked`) and
+  settles it; a delivery that landed on the home first stands on every copy, because a result that landed outranks a
+  cancel when two copies of the row meet. `outcome_no_longer_owed` keeps its signature and gives a request's batch.
+- **One helper** (`tries.rs`, `deleted_if_here`): the one way an index entry of the Run leaves (`hold_settled` and the
+  owed outcome's entry); `settled_in` reuses the scan of `tries_with_a_hold`. Both from the second reader.
+- **The old-fix ids in the tests**: 22 of the 26 properties of brief 17 are now named in the doc comment of each test
+  that holds them (`Old-fix property RN<n>: ...`); RN15 is held in part and RN21, RN22 and RN26 fell away (the table in
+  "Core wave, fourth run"). A test's name keeps the id of the design's invariant (`rn_2_...` is RN-2 of step 3), which
+  is another numbering.
+
+### What two Stores that have not met still allow
+
+A copy of the old home's Store that has not learned of the hand-over (the old home itself, or its restored image) still
+reads itself as the home in force and can deliver once more under a lease that is live on its own rows.
+Card T26's freeze covers it (the old home serves nothing from the hand-over until the next home has adopted), and for a
+restored image RP-12 (`from_image`: a try that came with the image is not claimed before the copy has joined).
+
+### For the Gate's builder (the calls only the Gate can make)
+
+- `core-gate/src/tick/waits.rs:61`: `for (try_id, signal) in core_run::waking(&view, &entries, pass.now()) {` becomes
+  `for (try_id, signal) in core_run::waking_by_commit(&view, &entries, pass.now()) {` (the `view` there is the Store's
+  snapshot, a whole view; nothing else changes on that line).
+- The home, once per tick, from Machine's fold as it stands at the moment of the tick:
+  `let home = if machines.home() == Some(here.machine) { core_run::Home::ThisMachine } else { core_run::Home::default() };`
+  and, while a hand-over has frozen this home, `Home::default()`. It is handed to
+  `core_run::take_over_as(&view, &here, home, work, &machines, wait_ms, lease_ms)`,
+  `core_run::take_again_as(&view, &here, home, work, lease_ms)` (`core-gate/src/effect/step.rs:287` hands nothing today,
+  which is right for a send) and to the two calls below.
+- `core-gate/src/tick/markers.rs:635` (`outcomes_owed`): the entry's own commit is joined with
+  `core_run::deliver_outcome(&view, &here, home, request_key, at, &holder)?`; where that call refuses, the entry's batch
+  does not land. First in the same drain: for each key of `core_run::let_go_asked(&view)`, land
+  `core_run::let_outcome_go(&view, &here, home, &key)?.batch()`.
+- A let-go by a holder, and a pack removed: `core_run::let_outcome_go(&view, &here, home, request_key)?`; the receipt
+  says "ended" only for `LetGo::Ended`, "asked" for `LetGo::Asked`, and nothing new for `LetGo::NotOwed`.
+- The delete of the index entry must travel (`core-replica/src/merge.rs:219`, `mark_delete`): join it to the commit of
+  `deliver_outcome` and of `LetGo::Ended` when the local entry exists. Run deletes only its own copy.
+- `core-gate/src/effect/step.rs:628`: the commit that records an outcome calls
+  `core_run::owe_outcome(&view, &here, OwedOutcome { request_key, place, named, started_under }, lease_ms)`.
+- `core-gate/src/effect/step.rs:643`, `tick/settle.rs:39`, `receive.rs:577`, `call.rs:658`: the batch that settles a
+  hold goes through `core_run::settled_in(&view, hold, batch)` before it lands.
+
+### Points
+
+run-56 | CROSS-NOTION | heavy | Machine's fold has a home (`MachinePart::home`) and no value for "frozen by a hand-over" (card T26). Until it has one the Gate can hand only "the home"; the freeze is then not in the value.
+run-57 | CONTRACT-GAP | medium | The machine that records an outcome is the executor at fence 1 also when it is not the home. It never delivers; the home takes the work over when that first lease has run out. A shorter first lease for that case is the Gate's choice at `owe_outcome` and is not tested here.
+run-58 | CONTRACT-GAP | medium | "Work wanted once" is told by the kind's name (`run.tell_the_pack`), not by a field of the kind: a second kind wanted once needs a field on `WorkKind`, which is a new item of a stored form.
+run-59 | CONTRACT-GAP | light | A home that holds the work's row and not yet its index entry can deliver (no entry is deleted) and its let-go is a request to itself, settled when the entry arrives. An entry that arrives after the delivery is taken out by `let_outcome_go` (`LetGo::NotOwed`).
+run-60 | CONTRACT-GAP | light | The claim and the start of an owed try do not ask for the home: a machine that is not the home can run the pack's entry, and its commit is refused at `deliver_outcome`. The Gate drains `outcomes_owed` on the home only.
+run-62 | CONTRACT-GAP | medium | A home that is not named for the owed work (it does not hold the pack's body) cannot take it over (`run.not_named`), and no other machine may: the outcome stays owed until the home is named or the home moves.
+run-61 | FAULT | light | The property over two machines (`tests/owed_property.rs`) did not fail when `take_again_as` lost the home rule: the path needs many moves in one order. That door is held by the test `owed_work_is_taken_by_the_home_machine_and_by_no_other_...`.
+
+### Meter places added
+
+- `deliver_outcome`: deliveries refused because this machine is not the home; deliveries refused as stale at the commit
+  (counted by the Gate where the Store refuses the batch).
+- `let_outcome_go` and `let_go_asked`: requests made, requests waiting on the home, how long a request waits.
+
+### Tests added (each proves a promise or a door), all in `tests/owed_home.rs`
+
+- `owed_work_is_taken_by_the_home_machine_and_by_no_other_whatever_its_copy_of_the_lease_says`: the old executor on its
+  stale row takes nothing and delivers nothing; a caller that hands nothing is refused; the next fence is made once.
+- `a_delivery_whose_lease_changed_since_its_judgement_does_not_land`: a renewal, then a take-over, between the judgement
+  and the commit.
+- `of_a_let_go_and_a_delivery_judged_on_one_view_exactly_one_lands`: both orders.
+- `a_let_go_on_a_machine_that_is_not_the_home_is_a_request_that_the_home_settles`: the delivery first, and the request first.
+- `on_one_store_an_owed_outcome_has_one_final_end_whatever_the_order_of_the_moves`: a property over takes, deliveries,
+  let-gos, take-overs, renewals and late landings of two machines on one Store. It found a second final end in the
+  first form of `let_outcome_go` (a let-go made again after the mark had ended); the case is kept in
+  `proptest-regressions/tests/owed_home.txt`.
+
+And one in a file of its own, `tests/root_settles.rs`, for an old-fix property whose mapped tests held only parts of it:
+
+- `only_the_executor_that_stands_ends_a_roots_work_and_its_hold_is_settled_only_after_that_end_is_recorded` (RN18): while
+  a paid try runs nothing is there to settle; after its end the index names the try with the hold it recorded at its
+  start; an executor that another machine replaced ends nothing, so nothing of it is settled.
+
+Changed with the rule, names kept: the three tests of the owed outcome in `tests/fourth_run.rs` and the property of
+`tests/owed_property.rs` hand the home; the property's model now has a home, moves it at a take-over, and lets a
+machine take its own work again on a stale row at any moment.

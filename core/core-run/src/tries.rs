@@ -25,7 +25,7 @@ use crate::paid::may_claim_paid;
 use core_line::{HoldId, HoldSummary};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Expected, View, Want};
+use core_rows::store::{Batch, Expected, RowKey, View, Want};
 
 pub(crate) fn later(now: Moment, ms: u64) -> Moment {
     Moment(now.0.saturating_add(ms))
@@ -198,10 +198,15 @@ pub fn tries_with_a_hold(view: &dyn View) -> Vec<TryRow> {
 /// the index that [`tries_with_a_hold`] reads. The batch is joined to the commit that settles the
 /// hold. A try that is not in the index gives an empty batch, so the move may be made twice.
 pub fn hold_settled(view: &dyn View, try_id: TryId) -> Batch {
-    let key = done_with_a_hold_key(try_id);
+    deleted_if_here(view, done_with_a_hold_key(try_id), Batch::new())
+}
+
+/// The one way an index entry of the Run leaves: deleted if the view holds it, and expected
+/// exactly as it was read, so of two commits that take the same entry out one lands.
+pub(crate) fn deleted_if_here(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
     match view.get(&key) {
-        Some(row) => Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key),
-        None => Batch::new(),
+        Some(row) => batch.expect(key.clone(), Expected::Version(row.version())).delete(key),
+        None => batch,
     }
 }
 
@@ -227,12 +232,8 @@ pub fn settled_in(view: &dyn View, hold: HoldId, mut settling: Batch) -> Batch {
     };
     let closed_here: Vec<TryId> = settling.wants.iter().filter_map(entry_of).filter(|t| carries(&settling.wants, *t)).collect();
     settling.wants.retain(|want| entry_of(want).is_none_or(|t| !closed_here.contains(&t)));
-    for (_, row) in view.scan(&TABLE_DONE_WITH_A_HOLD, &[]) {
-        if let Ok(try_id) = row.read_in_form::<TryId>()
-            && carries(&[], try_id)
-        {
-            settling = settling.and(hold_settled(view, try_id));
-        }
+    for tr in tries_with_a_hold(view).into_iter().filter(|tr| tr.record.hold == Some(hold)) {
+        settling = settling.and(hold_settled(view, tr.id));
     }
     settling
 }

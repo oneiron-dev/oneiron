@@ -174,6 +174,7 @@ fn rn_11_the_work_row_travels_and_everything_of_a_try_stays() {
 // One Store
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property RN6: a Run journals each start before acting and never starts a try again when recovery finds that start already recorded.
 #[test]
 fn rn_1_a_try_starts_at_most_once_and_a_closed_try_stays_closed() {
     let mut a = Bench::a();
@@ -200,6 +201,7 @@ fn rn_1_a_try_starts_at_most_once_and_a_closed_try_stays_closed() {
     assert_eq!(a.tr(try_id).closed_as(), Some(&ClosedAs::Ended(EndHow::Done)));
 }
 
+/// Old-fix property RN1: the Run claims the selected eligible try by id and allows at most one live try per work item and one holder per try locally.
 #[test]
 fn rn_2_of_two_claims_built_from_one_view_exactly_one_lands() {
     let mut a = Bench::a();
@@ -213,6 +215,7 @@ fn rn_2_of_two_claims_built_from_one_view_exactly_one_lands() {
     assert!(ready(&a.view()).is_empty(), "the ready entry left with the claim");
 }
 
+/// Old-fix property RN20: a Run admits a successor once per trigger, requires a closed predecessor for retries, and commits the new try, predecessor link, and binding changes together.
 #[test]
 fn rn_2_try_n_plus_1_is_made_only_after_try_n_is_closed() {
     let mut a = Bench::a();
@@ -238,6 +241,7 @@ fn rn_2_try_n_plus_1_is_made_only_after_try_n_is_closed() {
     assert_eq!(a.work(work).open_try(), Some(t2));
 }
 
+/// Old-fix property RN2: a Run accepts holder moves and related evidence only for the exact try and fence, and stale moves cannot change the current try.
 #[test]
 fn rn_3_a_move_that_names_another_fence_or_a_stood_down_fence_changes_nothing() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -257,6 +261,7 @@ fn rn_3_a_move_that_names_another_fence_or_a_stood_down_fence_changes_nothing() 
     assert_eq!(word(park(&a.view(), &a.here(152), at, WaitFor::Kind(Name::new("x")))), words::FENCE_STOOD_DOWN);
 }
 
+/// Old-fix property RN3: a Run with an unconfirmed try keeps its outcome unknown and starts no successor until a receipt or an Owner's write-off.
 #[test]
 fn rn_4_an_unconfirmed_try_blocks_the_next_try_until_an_owners_write_off() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -281,6 +286,7 @@ fn rn_4_an_unconfirmed_try_blocks_the_next_try_until_an_owners_write_off() {
     assert_eq!((a.tr(t2).goes_on_from(), a.tr(t2).fence()), (Some(t1), 2));
 }
 
+/// Old-fix property RN3: a Run with an unconfirmed try keeps its outcome unknown and starts no successor until a receipt or an Owner's write-off.
 #[test]
 fn rn_4_a_late_receipt_closes_an_unconfirmed_try() {
     let mut a = Bench::a();
@@ -292,6 +298,7 @@ fn rn_4_a_late_receipt_closes_an_unconfirmed_try() {
     assert_eq!(a.work(work).outcome(), Some(&WorkOutcome::Done));
 }
 
+/// Old-fix property RN4: a Run retries automatically only when its kind may be taken again and declares the cause retryable, and waits when a person must act.
 #[test]
 fn rn_5_only_a_kind_declared_may_be_taken_again_gets_a_next_try_without_a_person() {
     let mut a = Bench::a();
@@ -320,6 +327,7 @@ fn rn_5_only_a_kind_declared_may_be_taken_again_gets_a_next_try_without_a_person
     }
 }
 
+/// Old-fix property RN18: only the currently bound Run root settles its associated work, under the recorded authority and only after durably recording its own outcome.
 #[test]
 fn rn_6_a_try_ends_only_on_the_machine_that_ran_it() {
     let mut a = Bench::a();
@@ -330,6 +338,7 @@ fn rn_6_a_try_ends_only_on_the_machine_that_ran_it() {
     assert_eq!(word(refused), words::NOT_THE_RUNNING_MACHINE);
 }
 
+/// Old-fix property RN5: a parked Run records its exact wait, wakes only once on a verified matching release, and retires only that wait.
 #[test]
 fn rn_8_a_parked_try_wakes_only_on_its_signal_and_once() {
     let mut a = Bench::a();
@@ -360,6 +369,7 @@ fn rn_8_a_parked_try_wakes_only_on_its_signal_and_once() {
     assert_eq!(waking(&a.view(), &[], Moment(50)), vec![(t1, WaitFor::DueTime(Moment(50)))]);
 }
 
+/// Old-fix property RN6: a Run journals each start before acting and never starts a try again when recovery finds that start already recorded.
 #[test]
 fn rn_9_a_try_found_started_after_a_restart_is_not_started_again() {
     let mut a = Bench::a();
@@ -379,6 +389,7 @@ fn rn_9_a_try_found_started_after_a_restart_is_not_started_again() {
     assert_eq!(a.tr(send).state(), TryState::Unconfirmed);
 }
 
+/// Old-fix property RN7: a Run preserves its original requester and Grant through a hold and rechecks the Grant at claim and start.
 #[test]
 fn rn_10_a_start_whose_grant_is_gone_closes_the_try_and_a_next_try_keeps_the_grant() {
     let mut a = Bench::a();
@@ -426,6 +437,7 @@ fn rn_14_a_cancel_is_never_followed_by_a_next_try_also_when_the_lease_runs_out()
     assert_eq!(a.work(send).outcome(), Some(&WorkOutcome::Cancelled));
 }
 
+/// Old-fix property RN9: a parked Run keeps the same try and saved checkpoint, needs no worker, and is not reclaimed locally.
 #[test]
 fn rn_15_a_parked_try_is_not_reclaimed_on_its_own_machine_and_moves_when_the_lease_runs_out() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -463,6 +475,7 @@ fn rn_16_a_result_lands_under_the_owner_when_the_grant_ran_out_and_not_after_a_t
     assert_eq!(result_lands(&a.tr(stopped), GrantNow::RanOutByTime { giver: id("owner") }).unwrap(), Landing::Nothing);
 }
 
+/// Old-fix property RN10: ending a Run closes every declared run-owned row in the same commit, however the try ends.
 #[test]
 fn rn_17_the_rows_a_run_owns_are_closed_in_the_commit_that_ends_it() {
     let mut a = Bench::a();
@@ -478,6 +491,7 @@ fn rn_17_the_rows_a_run_owns_are_closed_in_the_commit_that_ends_it() {
 // Two Stores: the executor between machines
 // ---------------------------------------------------------------------------------------------
 
+/// Old-fix property RN20: a Run admits a successor once per trigger, requires a closed predecessor for retries, and commits the new try, predecessor link, and binding changes together.
 #[test]
 fn rn_7_a_take_over_is_a_new_try_under_the_next_fence_that_names_what_it_goes_on_from() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -535,6 +549,7 @@ fn rn_12_two_executors_settle_to_the_higher_fence_and_only_the_losers_try_stands
     assert_eq!(a.work(work).open_try(), Some(t2), "A's copy names B's try");
 }
 
+/// Old-fix property RN24: Run writes keep their originating try and fence across execution boundaries rather than using the receiving worker's context.
 #[test]
 fn rn_13_no_effect_outside_without_the_standing_fence_and_a_live_lease() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -602,6 +617,7 @@ fn the_record_keeps_its_parent_its_renewals_and_what_its_view_served() {
     assert_eq!(served(&a.view(), t1), vec![row(b"a"), row(b"b")]);
 }
 
+/// Old-fix property RN18: only the currently bound Run root settles its associated work, under the recorded authority and only after durably recording its own outcome.
 #[test]
 fn a_child_runs_under_its_roots_fence_and_stops_when_the_root_moves() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
@@ -766,10 +782,12 @@ fn a_job_wanted_once_in_the_vault_is_claimed_only_on_the_home_machine() {
 // The second pass: its moves, tested on the same bench.
 mod fourth_run;
 mod old_fixes;
+mod owed_home;
 mod owed_property;
 mod paid_job;
 mod read_coverage;
 mod reopen;
+mod root_settles;
 mod second_pass;
 mod second_run;
 mod third_run;

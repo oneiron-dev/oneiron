@@ -3,6 +3,7 @@
 
 use super::*;
 
+/// Old-fix property RN14: Run notifications follow committed changes, and missed wakes or restarts cannot strand durable work.
 #[test]
 fn rn_9_a_parked_try_woken_after_a_reopen_goes_on_as_the_same_try_and_is_not_taken_for_an_earlier_boots() {
     let mut a = Bench::a();
@@ -37,6 +38,7 @@ fn rn_9_a_parked_try_woken_after_a_reopen_goes_on_as_the_same_try_and_is_not_tak
     assert_eq!(after_restart(&a.view(), &a.here(23), id("boot 3")).len(), 1, "started, no end, an earlier boot: not started again (RN-9)");
 }
 
+/// Old-fix property RN13: Run lineage walks visit each relevant try once in the declared order and preserve its links, without a depth cap or recursive stack growth.
 #[test]
 fn rn_7_the_line_of_tries_is_walked_once_each_in_the_order_of_its_links_however_long_it_is() {
     let mut a = Bench::a();

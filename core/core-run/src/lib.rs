@@ -80,7 +80,10 @@ pub use occurrence::{
     StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work, work_of_occurrence,
 };
 pub use one_commit::{claim_and_start, enqueue_and_start};
-pub use owed::{KIND_OUTCOME_OWED_WORK, OwedOutcome, outcome_delivered, outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work};
+pub use owed::{
+    KIND_OUTCOME_OWED_WORK, LetGo, OwedOutcome, deliver_outcome, let_go_asked, let_outcome_go, outcome_delivered,
+    outcome_no_longer_owed, outcomes_owed, owe_outcome, owed_work,
+};
 pub use paid::{PaidTry, hold_for, may_claim_paid};
 pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
@@ -91,8 +94,8 @@ pub use settings::{
 pub use signed::{EndClaim, EndVerdict, SignedEnd, arriving_end_carried, check_signed_end, confirm_signed, end_signed};
 pub use unknown::{AfterUnknown, next_try_after_unknown, outcome_unknown};
 pub use executor::{
-    executor_state, fence_check, give_up, may_act, renew_executor, settle, stand_down, stood_down, take_again,
-    take_over,
+    Home, executor_state, fence_check, give_up, may_act, renew_executor, settle, stand_down, stood_down, take_again,
+    take_again_as, take_over, take_over_as,
 };
 pub use record::{
     Served, ServedNeed, drop_served, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
