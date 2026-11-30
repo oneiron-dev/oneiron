@@ -40,7 +40,7 @@ pub const PURPOSE_KEYSTORE_FILE: Purpose = Purpose::new("secret.keystore_file");
 /// The version of the sealed format of the Store's files: the one envelope format.
 pub const FILE_SEAL_FORMAT: u8 = crate::envelope::ENVELOPE_FORMAT;
 
-pub(crate) const CONTENTS_VERSION: u8 = 2;
+pub(crate) const CONTENTS_VERSION: u8 = 3;
 /// The label under which the receiving key is made from its kept seed.
 const RECEIVING_KEY_LABEL: &[u8] = b"core-secret.receiving_key";
 pub(crate) const MACHINE_KEY_FILE: &str = "machine.key";
@@ -48,14 +48,21 @@ pub(crate) const SEALED_FILE: &str = "keystore.sealed";
 const SEALED_NEXT_FILE: &str = "keystore.sealed.next";
 const LOCK_FILE: &str = "keystore.lock";
 
-/// One entry of the index of known values: which kept value, how long, and how many holders (a
-/// committed version or a pending deposit) need it. A dropped deposit takes its own reference
-/// only, so bytes a second deposit also keeps stay masked.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// One entry of the index of known values: the length of the bytes, and for each kept value that
+/// holds these bytes how many holders (a committed version or a pending deposit) of it need them.
+/// Equal bytes of two kept values are one entry with two ids: a drop or an erase takes its own id's
+/// share only, the mask names an id that still holds the bytes, and the entry goes with its last id.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct KnownValue {
-    pub(crate) secret: SecretId,
     pub(crate) len: u32,
-    pub(crate) refs: u32,
+    pub(crate) holders: BTreeMap<SecretId, u32>,
+}
+
+impl KnownValue {
+    /// The kept value whose handle masks these bytes: the least id among those that hold them.
+    fn masked_as(&self) -> Option<SecretId> {
+        self.holders.keys().next().copied()
+    }
 }
 
 /// A pending deposit: the kept value it is for, its sealed bytes, and the entry of the known-value
@@ -317,7 +324,7 @@ impl Keystore {
 
     /// How many entries of the index of known values name this kept value (0 after its erase).
     pub fn known_value_count(&self, secret: &SecretId) -> usize {
-        self.known.values().filter(|k| &k.secret == secret).count()
+        self.known.values().filter(|k| k.holders.contains_key(secret)).count()
     }
 
     // -- crate-private custody work --------------------------------------------------------------
@@ -350,26 +357,34 @@ impl Keystore {
     }
 
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its
-    /// entry when it is known already. Gives the entry's fingerprint: the caller holds one reference.
+    /// entry for `secret` when it is known already. Gives the entry's fingerprint: the caller holds
+    /// one reference of `secret`.
     pub(crate) fn remember_value(&mut self, secret: SecretId, value: &[u8]) -> Option<Id> {
         if self.index_key.is_none() {
             self.index_key = Some(Secret32::fresh());
         }
         let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
         let fp = self.fingerprint(value)?;
-        self.known.entry(fp).and_modify(|k| k.refs = k.refs.saturating_add(1)).or_insert(KnownValue { secret, len, refs: 1 });
+        let entry = self.known.entry(fp).or_insert_with(|| KnownValue { len, holders: BTreeMap::new() });
+        let refs = entry.holders.entry(secret).or_insert(0);
+        *refs = refs.saturating_add(1);
         self.unsaved = true;
         Some(fp)
     }
 
-    /// Gives back one reference to an entry of the index; the entry goes with its last one.
-    fn release_value(&mut self, fp: &Id) {
-        if let Some(k) = self.known.get_mut(fp) {
-            k.refs = k.refs.saturating_sub(1);
-            if k.refs == 0 {
-                self.known.remove(fp);
+    /// Gives back one reference of `secret` to an entry of the index; the id leaves the entry with
+    /// its last reference, and the entry goes with its last id.
+    fn release_value(&mut self, fp: &Id, secret: &SecretId) {
+        let Some(k) = self.known.get_mut(fp) else { return };
+        if let Some(refs) = k.holders.get_mut(secret) {
+            *refs = refs.saturating_sub(1);
+            if *refs == 0 {
+                k.holders.remove(secret);
             }
             self.unsaved = true;
+        }
+        if k.holders.is_empty() {
+            self.known.remove(fp);
         }
     }
 
@@ -397,20 +412,25 @@ impl Keystore {
         if !kept {
             self.retire(wrap);
             if let Some(fp) = d.known {
-                self.release_value(&fp);
+                self.release_value(&fp, &d.secret);
             }
         }
     }
 
     /// Drops everything of this kept value the keystore holds besides the wrapping keys the
-    /// caller retires: every entry of the index that names it, and every pending deposit of it
-    /// with its sealed bytes and its wrapping key (an erase leaves no fingerprint and no pending
-    /// entry behind). The index key stays
+    /// caller retires: its id from every entry of the index (an entry no other kept value holds
+    /// goes; one another holds stays and masks as that one), and every pending deposit of it with
+    /// its sealed bytes and its wrapping key (an erase leaves no fingerprint and no pending entry
+    /// behind). The index key stays
     /// TRIAL[secret-11]: after an erase an old text that still holds the value can no longer be masked (SE-6 over SE-4).
     /// (ARCH-0069 `#restore-masking`: "erase drops that one entry, never the shared index key").
     pub(crate) fn forget_values_of(&mut self, secret: &SecretId) {
         let (known, deposits) = (self.known.len(), self.deposits.len());
-        self.known.retain(|_, k| &k.secret != secret);
+        let mut left_by_it = false;
+        self.known.retain(|_, k| {
+            left_by_it |= k.holders.remove(secret).is_some();
+            !k.holders.is_empty()
+        });
         let dropped: Vec<WrapKeyHandle> = self.deposits.iter().filter(|(_, d)| &d.secret == secret).map(|(w, _)| *w).collect();
         for wrap in &dropped {
             if let Some(mut d) = self.deposits.remove(wrap) {
@@ -418,13 +438,13 @@ impl Keystore {
             }
             self.retire(wrap);
         }
-        if self.known.len() != known || self.deposits.len() != deposits {
+        if left_by_it || self.known.len() != known || self.deposits.len() != deposits {
             self.unsaved = true;
         }
     }
 
     pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
-        self.fingerprint(value).and_then(|fp| self.known.get(&fp)).map(|k| k.secret)
+        self.fingerprint(value).and_then(|fp| self.known.get(&fp)).and_then(KnownValue::masked_as)
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
@@ -449,8 +469,8 @@ impl Keystore {
             for &len in lengths.iter().rev() {
                 let end = i + len;
                 if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
-                    if let Some(k) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.known.get(&fp)) {
-                        out.push_str(&crate::Handle(k.secret).text());
+                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.known.get(&fp)).and_then(KnownValue::masked_as) {
+                        out.push_str(&crate::Handle(secret).text());
                         i = end;
                         continue 'next;
                     }
@@ -471,7 +491,7 @@ impl Keystore {
             + 4 + self.file_keys.len() * (33 + 32)
             + 4 + self.wrapping.len() * (33 + 32)
             + 1 + 32
-            + 4 + self.known.len() * (33 + 33 + 4 + 4)
+            + 4 + self.known.values().map(|k| 33 + 4 + 4 + k.holders.len() * (33 + 4)).sum::<usize>()
             + 1 + 32
             + 4 + self.deposits.values().map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33).sum::<usize>();
         let mut w = Writer::with_capacity(size);
@@ -501,9 +521,12 @@ impl Keystore {
         w.count(self.known.len());
         for (fp, k) in &self.known {
             w.id(fp);
-            w.id(&k.secret.0);
             w.u32(k.len);
-            w.u32(k.refs);
+            w.count(k.holders.len());
+            for (secret, refs) in &k.holders {
+                w.id(&secret.0);
+                w.u32(*refs);
+            }
         }
         match &self.receiving {
             Some(k) => {
@@ -554,10 +577,13 @@ impl Keystore {
         };
         for _ in 0..r.u32()? {
             let fp = r.id()?;
-            let secret = SecretId(r.id()?);
             let len = r.u32()?;
-            let refs = r.u32()?;
-            self.known.insert(fp, KnownValue { secret, len, refs });
+            let mut holders = BTreeMap::new();
+            for _ in 0..r.u32()? {
+                let secret = SecretId(r.id()?);
+                holders.insert(secret, r.u32()?);
+            }
+            self.known.insert(fp, KnownValue { len, holders });
         }
         self.receiving = match r.u8()? {
             0 => None,
