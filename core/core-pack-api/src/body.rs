@@ -12,13 +12,14 @@
 
 use crate::declaration::{HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, Quote, ShownTo, VerbDecl};
 use crate::words;
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::Holder;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Moment, Place};
+use core_rows::form;
+use core_rows::scope::{Moment, Place, ScopeValue};
 use core_decls::setting::Value;
 use core_rows::memory::MemoryCalls;
-use core_rows::store::{Batch, View};
+use core_rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -42,6 +43,10 @@ pub struct ActContext {
     pub at: Moment,
     /// The act's id: the key an outside effect is sent under (idempotent sends; GA-5).
     pub act: Id,
+    /// What the reader of this act may see, at the act's moment: the one scope value, made by the Gate from
+    /// proved facts. The body reads it; neither its input nor its view supplies one.
+    // CHOICE[T13]: the body is handed the reader's scope as the one read-only value of core-rows; judging it stays core-scope's.
+    pub scope: ScopeValue,
 }
 
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
@@ -52,7 +57,37 @@ pub struct ActContext {
 pub struct Answer {
     pub output: Vec<u8>,
     pub batch: Batch,
+    /// Set when the body cannot finish before an inner act it started is decided ([`InnerCall::Held`]). The
+    /// act is then not done and not refused: the Gate applies nothing of this answer, keeps the act waiting on
+    /// that inner act, and calls the body again when it is decided.
+    pub waits_on: Option<HeldAct>,
 }
+
+impl Answer {
+    /// The answer of a body that waits on an inner act.
+    pub fn waiting_on(held: HeldAct) -> Answer {
+        Answer { waits_on: Some(held), ..Answer::default() }
+    }
+}
+
+// CHOICE[inner-call]: a call of another verb from a body ends done, held or refused; a held act is named by an opaque id and is no refusal.
+/// How a call of another verb from a body ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "a held inner act is neither done nor refused"]
+pub enum InnerCall {
+    /// The inner act is done: its output.
+    Done(Vec<u8>),
+    /// The inner act waits (for an ask, for a decision). The body answers [`Answer::waiting_on`] with this id.
+    /// When the act is decided, the same call from the same outer act gives `Done` or `Refused` for that same
+    /// inner act; no second act is started.
+    Held(HeldAct),
+    /// The inner act was refused.
+    Refused(Refusal),
+}
+
+/// The id of an act that waits. Opaque: it names the waiting act and says nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HeldAct(#[serde(with = "core_rows::form::id33")] pub Id);
 
 // CHOICE[C63]: a body reads through a narrowed view and reaches others only by a declared verb or a port; every caller's limits travel.
 /// What a body may ask of the core while it runs (DESIGN.md 4.3 item 11): a declared verb of
@@ -61,10 +96,24 @@ pub struct Answer {
 /// of its own. There is no third way: no write, no permission check, no ask.
 pub trait CoreCalls {
     /// Calls a declared verb (of another pack, or of the core) through the Gate.
-    fn call_verb(&self, verb: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
-    /// Calls a port. Its context is as narrow as a verb's; the Gate checks the route it takes and
-    /// takes the floor of what it may carry from what the view served (step 2, R5 and R14).
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall;
+    /// Calls a port that answers at once: a port another pack or the host fills. Its context is as narrow as a
+    /// verb's; the Gate checks the route it takes and takes the floor of what it may carry from what the view
+    /// served (step 2, R5 and R14).
+    // TRIAL[seam-T12]: in the trial this also journals a request through a port by which an effect leaves and answers empty; brief 22 moves those to `send_outside`.
     fn call_port(&self, port: &Name, input: &[u8]) -> Result<Vec<u8>, Refusal>;
+    /// Hands the Gate a request that leaves the Store through the port the verb declared
+    /// ([`crate::LeavesStore`]). Nothing is sent now: the request is journalled with the act and sent after the
+    /// commit. The number answered is the request's own within this act; the far side's answer comes back under
+    /// it to [`CompiledBody::settle`]. A send to people carries the envelope it was admitted with, and the Gate
+    /// compares that envelope again before the request leaves.
+    fn send_outside(&self, port: &Name, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<u32, Refusal>;
+    /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
+    /// the act's batch uses them (`Batch::use_blob`); the hash alone opens nothing.
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal>;
+    /// Reads a stretch of the large bytes the row at `row` uses, through the view: refused unless the view shows
+    /// that row and the row uses those bytes. There is no read by hash alone.
+    fn read_blob(&self, view: &dyn View, row: &RowKey, hash: &BlobHash, range: ByteRange) -> Result<Vec<u8>, Refusal>;
     /// What the body may ask of Memory: its reads through the narrowed view and the record moves a pack may
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
@@ -84,6 +133,42 @@ pub trait CompiledBody {
     /// Runs a hook of this pack. A hook never grants: its outcomes are only those of
     /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
     fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal>;
+
+    /// Hands the body the answer to a request of one of its acts that left the Store, at the entry the verb
+    /// declared (`LeavesStore::settled_by`). Only the Gate calls it, with an [`OutsideAnswer`] it matched to
+    /// the act's own request; [`CompiledBody::call`], the way in for callers, never reaches it. The body answers
+    /// with the batch that settles its own row, and the Gate commits that batch together with the outcome.
+    /// A body that declared no effect outside has nothing to settle and refuses.
+    fn settle(&self, entry: &Name, _cx: &ActContext, _view: &dyn View, _answer: &OutsideAnswer, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        Err(Refusal::new(words::NO_SETTLE_ENTRY, format!("this body settles nothing at {entry}")))
+    }
+}
+
+/// The answer to one request of an act whose effect left the Store, as the Gate hands it to the body.
+/// It is a value: holding one proves nothing. What makes it a settlement is the way it arrives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideAnswer {
+    /// The act whose request this answers: the id the request was sent under.
+    pub act: Id,
+    /// The number of the request within that act ([`CoreCalls::send_outside`]).
+    pub request: u32,
+    /// The port the request left through.
+    pub port: Name,
+    /// The declared kind of the answer (`LeavesStore::answer`).
+    pub kind: Name,
+    /// Where the answer came from, as the Gate proved it against `LeavesStore::answer_from`.
+    pub from: AnswerSource,
+    /// The answer's bytes, in the declared kind's form, with every secret stripped by the broker.
+    pub answer: Vec<u8>,
+}
+
+/// Where an [`OutsideAnswer`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerSource {
+    /// The far side, through the port the request left by.
+    Port,
+    /// A holder who stated the outcome by hand, under the power the verb declared for that.
+    Holder(Holder),
 }
 
 /// What a hook reads at its point: the verb and its arguments; after the verb also the result.
@@ -179,9 +264,72 @@ pub struct ActInput {
     pub payer: Option<Id>,
     pub amount: Option<u64>,
     pub args: Vec<u8>,
+    /// The addresses the act reaches, for a verb that reads them (`VerbDecl::reads_recipients`).
+    #[serde(default)]
+    pub recipients: Vec<Recipient>,
+}
+
+/// How an address is named on what is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RecipientRole {
+    To,
+    Cc,
+    /// Reached, and not shown to the other recipients.
+    Bcc,
+}
+
+/// One address an act reaches. The pack names it; the Gate resolves whose it is and whether it may be shown.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Recipient {
+    pub role: RecipientRole,
+    /// The address as it will be sent to (a mail address, a number, a handle).
+    pub address: String,
+}
+
+/// Large bytes a send carries, as evidence of exactly which bytes were admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AttachmentEvidence {
+    pub hash: BlobHash,
+    pub len: u64,
+}
+
+/// The purpose of the id an envelope is bound under.
+pub const PURPOSE_BOUND_ENVELOPE: Purpose = Purpose::new("pack.bound_envelope");
+
+// CHOICE[bound-envelope]: what a send was admitted with is one value with one id; the request leaves only while that id still matches.
+/// What a send to people is bound to when it is admitted: the exact revision of the outgoing row, every
+/// recipient, the account it leaves from and the large bytes it carries. The Gate records [`Self::binding`] at
+/// admission and compares it again before the request leaves, so a send that changed after the approval does not
+/// leave under it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundEnvelope {
+    /// The outgoing row.
+    pub row: RowKey,
+    /// The version of that row that was admitted (`Row::version`).
+    #[serde(with = "core_rows::form::id33")]
+    pub revision: Id,
+    /// Every address the request reaches, Bcc included.
+    pub recipients: Vec<Recipient>,
+    /// The account it leaves from: the id of the kept login. No key is named.
+    #[serde(with = "core_rows::form::id33")]
+    pub account: Id,
+    pub attachments: Vec<AttachmentEvidence>,
+}
+
+impl BoundEnvelope {
+    /// The id the envelope is bound under: the pin of its stored form, with the recipients and the attachments
+    /// in one order, so that the same envelope always gives the same id.
+    pub fn binding(&self) -> Id {
+        let mut ordered = self.clone();
+        ordered.recipients.sort();
+        ordered.attachments.sort();
+        let stored = form::encode(&ordered).expect("an envelope is plain data: ids, names, addresses and numbers");
+        form::pin_of_stored(PURPOSE_BOUND_ENVELOPE, &stored)
+    }
 }
 
 impl ActInput {
+    // TRIAL[seam-T16]: the frame is positional bytes; brief 22 moves it to `core_rows::form` when a frame is first kept in a row.
     pub fn encode(&self) -> Vec<u8> {
         postcard::to_allocvec(self).expect("a frame encodes: every field is plain data")
     }
@@ -194,6 +342,8 @@ pub struct InputRead {
     pub audience: Vec<Audience>,
     pub money: Option<MoneyRead>,
     pub args: Vec<u8>,
+    /// The addresses the act reaches; empty for a verb that reads none.
+    pub recipients: Vec<Recipient>,
 }
 
 /// The amount to hold and the line that pays, for a verb that can make money leave.
@@ -274,5 +424,8 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
             Some(MoneyRead { amount, unit, line })
         }
     };
-    Ok(InputRead { place, audience: frame.audience, money, args: frame.args })
+    if !verb.reads_recipients && !frame.recipients.is_empty() {
+        return bad("it names recipients, and the verb reads none");
+    }
+    Ok(InputRead { place, audience: frame.audience, money, args: frame.args, recipients: frame.recipients })
 }

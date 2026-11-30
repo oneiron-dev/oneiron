@@ -9,6 +9,7 @@
 
 use crate::words;
 use core_base::register::{Name, Refusal};
+use core_rows::form;
 use core_decls::schedule::JobDecl;
 use core_decls::secret::RequestTable;
 use core_decls::setting::{KeyDecl, Loss, Value};
@@ -17,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
-/// The version of the canonical encoding below. A new encoding is added beside the old one.
-pub const DECLARATION_FORMAT: u8 = 1;
+/// The version of the stored form below: version 1 of `core_rows::form`. A new form is added beside the old one.
+pub const DECLARATION_FORMAT: u8 = form::FORM_V1;
 
 /// The version of a pack. A newer version of the same pack is an upgrade, not a clash (DESIGN.md 4.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -43,7 +44,7 @@ impl fmt::Display for Version {
 /// A plain BLAKE3 hash of bytes (`core_base::fingerprint::file_hash`): of a declaration's canonical
 /// bytes, of a file, of a body's code.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ContentHash(pub [u8; 32]);
+pub struct ContentHash(#[serde(with = "core_rows::form::bytes32")] pub [u8; 32]);
 
 impl ContentHash {
     pub fn of(bytes: &[u8]) -> ContentHash {
@@ -161,6 +162,48 @@ pub struct MoneyOut {
     pub payer: PayerLine,
 }
 
+// CHOICE[T12]: a verb says that its effect leaves the Store, through which port, what kind of answer comes back and from where that answer may come; the answer reaches the body by an entry no caller can name.
+/// What a verb says when its effect leaves the Store (step 3, 1.17: three steps over two commits and a tick).
+///
+/// The request is journalled with the act, sent after the commit under the act's id and the request's number, and
+/// the far side's answer comes back to the pack's body through [`crate::CompiledBody::settle`], which the Gate
+/// alone calls. A settlement is therefore not a verb: no caller's input can state that a send arrived.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeavesStore {
+    /// The port the effect leaves through, by its declared name. The table of ports owns the name.
+    pub port: Name,
+    /// The declared kind of the answer that comes back: the name of a form, as `VerbDecl::output` names one.
+    pub answer: Name,
+    /// Where that answer may come from.
+    pub answer_from: AnswerOrigin,
+    /// The entry of this pack's body the answer is handed to. It is no verb of the declaration.
+    pub settled_by: Name,
+}
+
+/// Where the answer to an effect that left the Store may come from. A caller's input is in neither case.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnswerOrigin {
+    /// From the port the request left through, matched by the Gate to this act's own request.
+    Port,
+    /// From that port, or stated by a holder whose Grant names this power (a person who marks by hand a send
+    /// whose answer was lost). The power is a name of Grant's table.
+    PortOrHolderOf(Name),
+}
+
+impl AnswerOrigin {
+    /// The power whose holder may state the outcome by hand, when the verb allows that.
+    pub fn stated_under(&self) -> Option<&Name> {
+        match self {
+            AnswerOrigin::Port => None,
+            AnswerOrigin::PortOrHolderOf(power) => Some(power),
+        }
+    }
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// The declaration of one verb (DESIGN.md 4.2 item 2; step 2, D2; step 3, 1.14 and 1.17).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerbDecl {
@@ -189,6 +232,14 @@ pub struct VerbDecl {
     pub answer_not_kept: bool,
     /// The power a caller's Grant must name (a power is a verb's name: ARCH-0082 `#powers-title`).
     pub power: Name,
+    /// Present for a verb whose effect leaves the Store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_store: Option<LeavesStore>,
+    /// The input's frame carries the addresses the act reaches ([`crate::ActInput::recipients`]); the Gate
+    /// resolves each one under the reader's scope. The pack names them; it does not decide their standing.
+    // CHOICE[recipients]: a send names its recipients by address in the frame the core reads, not as contact ids the pack looked up.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reads_recipients: bool,
 }
 
 impl VerbDecl {
@@ -208,7 +259,14 @@ impl VerbDecl {
             money: None,
             idempotent_outside: false,
             answer_not_kept: false,
+            leaves_store: None,
+            reads_recipients: false,
         }
+    }
+    /// The same verb, whose effect leaves the Store as `outside` says.
+    pub fn leaving_store(mut self, outside: LeavesStore) -> VerbDecl {
+        self.leaves_store = Some(outside);
+        self
     }
     /// A write of the class and undo given, reaching the effects given, under a power of its own name.
     pub fn write(name: Name, input: Name, output: Name, class: Name, undo: Undo, effects: &[Name]) -> VerbDecl {
@@ -440,6 +498,48 @@ impl FileDecl {
     }
 }
 
+// CHOICE[unsafe-switch]: a pack that wants a guard off says which switch and why in its declaration; the one ask of the owner is made from that line.
+/// A switch the pack asks to have off, and why (draft.md chapter 2, "The pack's own list, and the vault's").
+/// Declaring it switches nothing: the owner is asked once, through the Grant, and the vault writes its own row in
+/// the list of changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchAsked {
+    /// The switch, by its long explicit name. The core's table of switches owns the name.
+    pub switch: Name,
+    /// Why the pack wants it off, in words the owner reads in the ask.
+    pub why: String,
+}
+
+// CHOICE[T15]: a class, an effect, a power, a port and a switch are names of a table that owns them; a declaration lists every such name it uses and the build resolves each one.
+/// The table that owns a name a declaration uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NameTable {
+    /// Check-in's act classes.
+    CheckinClass,
+    /// The effects: the core's, and each pack's own.
+    Effect,
+    /// Grant's powers: the core's, and every verb's own name.
+    Power,
+    /// The ports that are offered, by the core or by a pack.
+    Port,
+    /// The core's unsafe switches.
+    Switch,
+}
+
+/// One name a declaration uses, with the table that owns it and the item that uses it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NameUsed {
+    pub table: NameTable,
+    pub name: Name,
+    /// The verb or the job that uses the name; the pack's own name for a name the declaration itself uses.
+    pub by: Name,
+}
+
+/// The tables of names in force, as the build puts them together from the core and the installed packs.
+pub trait NameTables {
+    fn holds(&self, table: NameTable, name: &Name) -> bool;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The body's form (DESIGN.md 4.6)
 // ---------------------------------------------------------------------------------------------
@@ -509,6 +609,9 @@ pub struct Declaration {
     /// D10: the shapes of the outside requests its verbs make with a secret, each with its class.
     // CHOICE[C73]: D10 is pack data, Secret's own `RequestTable`; placing the key and stripping the answer stay the broker's.
     pub requests: RequestTable,
+    /// The switches the pack asks to have off, each with its reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switches_asked: Vec<SwitchAsked>,
 }
 
 impl Declaration {
@@ -533,6 +636,7 @@ impl Declaration {
             trust_asked: TrustAsked::default(),
             files: Vec::new(),
             requests: RequestTable::default(),
+            switches_asked: Vec::new(),
         }
     }
 
@@ -580,14 +684,16 @@ impl Declaration {
         }
         d.files.sort_by(|a, b| a.path.cmp(&b.path));
         d.requests.shapes.sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
+        d.switches_asked.sort_by(|a, b| a.switch.cmp(&b.switch));
         d
     }
 
-    /// The canonical bytes: the format byte, then the postcard encoding of [`Self::canonical`].
+    // CHOICE[T16]: a declaration's bytes are the stored form, version 1, of its canonical value; its pin is the plain hash of exactly those bytes.
+    /// The canonical bytes: the stored form, version 1 (`core_rows::form`), of [`Self::canonical`]. Every field
+    /// is written by name, and an item that says nothing new (no effect outside, no switch asked) is left out, so
+    /// a declaration written before such an item existed keeps its bytes and its pin.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![DECLARATION_FORMAT];
-        out.extend(postcard::to_allocvec(&self.canonical()).expect("a declaration encodes: every field is plain data"));
-        out
+        form::encode(&self.canonical()).expect("a declaration encodes: every field is plain data")
     }
 
     /// The content hash: the plain hash of the canonical bytes.
@@ -602,16 +708,84 @@ impl Declaration {
     /// Reads canonical bytes back. Only bytes that are exactly the canonical encoding of what they
     /// decode to are taken, so one declaration has one form and one hash.
     pub fn decode(bytes: &[u8]) -> Result<Declaration, Refusal> {
-        let unreadable = |why: &str| Refusal::new(words::DECLARATION_UNREADABLE, why.to_string());
-        let (format, rest) = bytes.split_first().ok_or_else(|| unreadable("the declaration is empty"))?;
-        if *format != DECLARATION_FORMAT {
-            return Err(unreadable("the declaration is in a format this build does not read"));
-        }
-        let decl: Declaration = postcard::from_bytes(rest).map_err(|_| unreadable("the declaration does not decode"))?;
+        let unreadable = |why: String| Refusal::new(words::DECLARATION_UNREADABLE, why);
+        let decl: Declaration = form::decode(bytes).map_err(|e| unreadable(e.to_string()))?;
         if decl.encode() != bytes {
-            return Err(unreadable("the bytes are not the declaration's canonical form"));
+            return Err(unreadable("the bytes are not the declaration's canonical form: a list is out of its order".to_string()));
         }
         Ok(decl)
+    }
+
+    /// Reads the bytes a pin was made of: the pin is checked against the bytes as stored, then they are read.
+    pub fn decode_pinned(bytes: &[u8], hash: &ContentHash) -> Result<Declaration, Refusal> {
+        if ContentHash::of(bytes) != *hash {
+            return Err(Refusal::new(words::DECLARATION_UNREADABLE, "the bytes are not the ones the pin was made of"));
+        }
+        Declaration::decode(bytes)
+    }
+
+    /// Every class, effect, power, port and switch this declaration names, each with the table that owns it.
+    /// Made from the declaration's own fields, so a name cannot be used and left out of the list.
+    pub fn names_used(&self) -> Vec<NameUsed> {
+        let mut used = Vec::new();
+        let mut add = |table: NameTable, name: &Name, by: &Name| used.push(NameUsed { table, name: name.clone(), by: by.clone() });
+        for verb in &self.verbs {
+            if let Access::Write { class, .. } = &verb.access {
+                add(NameTable::CheckinClass, class, &verb.name);
+            }
+            for effect in &verb.effects {
+                add(NameTable::Effect, effect, &verb.name);
+            }
+            add(NameTable::Power, &verb.power, &verb.name);
+            if let Some(outside) = &verb.leaves_store {
+                add(NameTable::Port, &outside.port, &verb.name);
+                if let Some(power) = outside.answer_from.stated_under() {
+                    add(NameTable::Power, power, &verb.name);
+                }
+            }
+        }
+        for job in &self.jobs {
+            if let Some(power) = &job.power {
+                add(NameTable::Power, power, &job.name);
+            }
+            if let core_decls::schedule::ArmBy::Power(power) = &job.arm_by {
+                add(NameTable::Power, power, &job.name);
+            }
+        }
+        for power in &self.grant_asked.powers {
+            add(NameTable::Power, power, &self.name);
+        }
+        for preset in &self.words.role_presets {
+            for power in &preset.powers {
+                add(NameTable::Power, power, &self.name);
+            }
+        }
+        for port in &self.ports_filled {
+            add(NameTable::Port, port, &self.name);
+        }
+        for asked in &self.switches_asked {
+            add(NameTable::Switch, &asked.switch, &self.name);
+        }
+        used.sort();
+        used.dedup();
+        used
+    }
+
+    /// True when this declaration itself declares the name: an effect of its own, a port it offers, or the power
+    /// that is the name of one of its verbs.
+    pub fn declares(&self, table: NameTable, name: &Name) -> bool {
+        match table {
+            NameTable::Effect => self.effects.iter().any(|e| &e.name == name),
+            NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
+            NameTable::Power => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::CheckinClass | NameTable::Switch => false,
+        }
+    }
+
+    /// The names this declaration uses that neither it nor a table in force declares. The build refuses a
+    /// declaration for which this is not empty.
+    pub fn unresolved(&self, tables: &dyn NameTables) -> Vec<NameUsed> {
+        self.names_used().into_iter().filter(|u| !self.declares(u.table, &u.name) && !tables.holds(u.table, &u.name)).collect()
     }
 
     /// The effects its verbs reach, each once.
