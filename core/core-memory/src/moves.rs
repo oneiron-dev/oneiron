@@ -619,7 +619,11 @@ pub fn archive(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch
         return Err(no_such_row());
     }
     let from = presence(view, key).ok_or_else(no_such_row)?;
-    PRESENCE_LIFE.go(from, PM::Archive, PS::Archived)?;
+    // The inverse of the restore of a row that was archived and then sealed: the mark goes back
+    // and the seal stands (the table has no row Archive from Sealed).
+    if !(from == PS::Sealed && !crate::marks::is_archived(view, key)) {
+        PRESENCE_LIFE.go(from, PM::Archive, PS::Archived)?;
+    }
     let row = view.get(key).ok_or_else(no_such_row)?;
     let mut ix = Upkeep::new(view);
     ix.remove(key);

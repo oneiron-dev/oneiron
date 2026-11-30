@@ -58,3 +58,29 @@ fn a_row_archived_and_then_sealed_is_restored_to_sealed_and_then_the_owner_reads
     assert!(read_row(&view, &other, &made).is_none(), "and no one else");
     assert!(restore(&view, &made).is_err(), "a sealed row that is not archived has nothing to restore");
 }
+
+/// The Gate declares a restore undone by an archive: the archive of a sealed row puts the mark
+/// back and leaves the seal, so the restore above has its inverse; a second archive is refused.
+#[test]
+fn the_archive_of_a_sealed_row_puts_the_mark_back_and_the_seal_stands() {
+    let (store, mut handle) = Store::open_in_memory();
+    let kind = kinds().into_iter().find(|k| k.name == KIND_RECORD).expect("the record kind");
+    let mut record = |at: u64, text: &str, from: Vec<RowKey>| {
+        let new = NewRecord { place: whole(), text: text.into(), fields: Default::default(), source: Source::Observed, level: 0, written_from: from, origin: format!("act-{at}/1").into_bytes() };
+        let (record, batch) = put_record(&store.snapshot(), &kind, &human(at), new).expect("the record is put");
+        apply(&mut handle, at, batch);
+        record_key(record)
+    };
+    let source = record(10, "the source", Vec::new());
+    let made = record(11, "what was made of it", vec![source.clone()]);
+    let batch = redact(&store.snapshot(), &kind, &human(12), &source, "[taken out]".into()).expect("the source is redacted");
+    apply(&mut handle, 12, batch);
+    assert_eq!(presence(&store.snapshot(), &made), Some(PresenceState::Sealed));
+    let batch = archive(&store.snapshot(), &human(13), &made).expect("a sealed row takes the archive mark");
+    apply(&mut handle, 13, batch);
+    let view = store.snapshot();
+    assert!(is_archived(&view, &made));
+    assert_eq!(presence(&view, &made), Some(PresenceState::Sealed), "the seal stands");
+    assert!(read_row(&view, &reader(level::SEALED), &made).is_none(), "archived: out of the Owner's read too");
+    assert!(archive(&view, &human(14), &made).is_err(), "a second archive is refused");
+}
