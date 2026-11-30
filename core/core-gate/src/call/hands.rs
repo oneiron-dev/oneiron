@@ -20,7 +20,7 @@ use crate::judge::{Judged, ProvedActor};
 use super::sign::sign_drafts;
 use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
 use crate::Gate;
-use core_people::ProofKind;
+use core_people::{ProofKind, Strength};
 use core_base::register::{Name, Refusal};
 use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY};
 use core_secret::{CustodyRecord, PublicKey, SecretId};
@@ -96,9 +96,9 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("people.invite", Hands::SignedNotAppended, Step::Invite, false, "people::invite_draft; core_people::invitee::invite_by_link", "the inviter's admission (or co-signature over a link's terms) signed, not appended, inside the invitation's row; a link's secret handed to the host once, never kept"),
     route("people.accept", Hands::SignedByAnother, Step::Accept, true, "core_people::invitation::accept", "the admission the inviter signed appended as it is and folded in the accept's commit"),
     route("people.accept_invite", Hands::SignedByAnother, Step::AcceptInvite, false, "core_people::invitee::accept_by_invitee", "the accept the invitee's own device signed (call::invitee's prepare step) appended as it is and folded in the accept's commit"),
-    route("secret.put", Hands::Keystore, Step::Put, false, "secret::put_with_keystore", "the keystore saved before the commit; a put is never held (verbs-b-14)"),
-    route("secret.rotate", Hands::Keystore, Step::Rotate, false, "secret::rotate_with_keystore", "the keystore saved before the commit; never held"),
-    route("secret.erase", Hands::Keystore, Step::Erase, false, "secret::erase_rows (custody::prepare_erase)", "every version's key retired on the Gate's keystore once the commit that says erased landed (secret::retire_after_commit: finish_erase, or resume_erases with no witness); the marker secret.retire_keys cleared at tick"),
+    route("secret.put", Hands::Keystore, Step::Put, false, "custody::deposit at the door, then secret::put_deposited", "nothing: the deposit was saved before the act was judged and the tick's sweep settles it by the row that names it"),
+    route("secret.rotate", Hands::Keystore, Step::Rotate, false, "custody::deposit at the door, then secret::rotate_deposited", "the keys the value no longer needs retired against the witness of the commit (custody::retire_after); the marker secret.retire_keys finishes it after a stop"),
+    route("secret.erase", Hands::Keystore, Step::Erase, false, "secret::erase_rows (custody::prepare_erase)", "every version's key retired on the Gate's keystore against the witness of the commit that says erased (secret::finish_erase_witnessed); the marker secret.retire_keys finishes it at tick after a stop"),
     route("secret.use", Hands::Ticket, Step::Use { paid: false }, false, "secret::use_outside_body", "admitted now; journalled as an intent; placed, sent and stripped by effect::work"),
     route("secret.use_paid", Hands::Ticket, Step::Use { paid: true }, false, "secret::use_outside_body (paid)", "as secret.use, under this act's hold"),
     route("secret.lend", Hands::Ticket, Step::Lend, false, "secret::lend_outside_body", "custody::hand_over against Writer::last_proof(); the bytes to the host, never kept"),
@@ -119,11 +119,60 @@ pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> 
     ROUTES.iter().find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
-/// True for a route whose input carries a secret's value: such an act is never held (its input
-/// would be frozen in `gate.held`, outside custody: verbs-b-14).
+/// True for a route whose act is never held. The invitee's accept carries the link's secret in its
+/// input, which would be frozen in `gate.held`, outside custody (verbs-b-14). A put's and a
+/// rotation's input carries only the handle of a deposit ([`deposit_at_the_door`]), and still they
+/// are not held:
+// TRIAL[join-T27-open-acts]: the sweep of deposits (`tick::deposits`) names no held act yet, so the deposit of a held put would be dropped at the next tick and the put could never resume. Once the sweep counts [`deposit_named_by`] of every held act as open, `Step::Put` and `Step::Rotate` leave this list and a put waits for an ask as any act.
 pub(crate) fn carries_a_value(route: &HandRoute) -> bool {
-    // The invitee's accept carries the link's secret.
     matches!(route.step, Step::Put | Step::Rotate | Step::AcceptInvite)
+}
+
+/// The door of a put and of a rotation (card T27, "a value never rides in an act"): the bytes the
+/// caller sent are handed to Secret, which seals them as a pending deposit and saves the keystore,
+/// and from here on the act's input carries the deposit's handle and nothing of the value. The
+/// judgement, a hook, the journal and the body read the handle. A call that ends with no row
+/// naming the deposit leaves it to the sweep, which drops it.
+pub(super) fn deposit_at_the_door(gate: &mut Gate, verb: &Name, input: &mut Vec<u8>) -> Result<(), Refusal> {
+    let put = *verb == secret::PUT;
+    if !put && *verb != secret::ROTATE {
+        return Ok(());
+    }
+    // An input that is no frame is refused by the judgement's own reading, with its word.
+    let Ok(mut frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else { return Ok(()) };
+    frame.args = if put {
+        let a: secret::PutArgs = part_b::args(verb, input)?;
+        let pending = core_secret::custody::deposit(&mut gate.keystore, core_secret::SecretValue::new(a.value), None)?;
+        part_b::output(&secret::PutDepositedArgs { bindings: a.bindings, placement: a.placement, paid: a.paid, pending })
+    } else {
+        let a: secret::RotateArgs = part_b::args(verb, input)?;
+        let pending = core_secret::custody::deposit(&mut gate.keystore, core_secret::SecretValue::new(a.value), Some(a.secret))?;
+        part_b::output(&secret::RotateDepositedArgs { secret: a.secret, pending })
+    };
+    *input = frame.encode();
+    Ok(())
+}
+
+/// The deposit a put's or a rotation's input names, as [`deposit_at_the_door`] framed it: what the
+/// sweep of deposits must count as open while the act is held or waits.
+#[cfg_attr(not(test), allow(dead_code, reason = "for the sweep of deposits (TRIAL[join-T27-open-acts])"))]
+pub(crate) fn deposit_named_by(verb: &Name, input: &[u8]) -> Option<core_secret::custody::PendingHandle> {
+    if *verb == secret::PUT {
+        part_b::args::<secret::PutDepositedArgs>(verb, input).ok().map(|a| a.pending)
+    } else if *verb == secret::ROTATE {
+        part_b::args::<secret::RotateDepositedArgs>(verb, input).ok().map(|a| a.pending)
+    } else {
+        None
+    }
+}
+
+/// The strength of the proof the Gate took from the caller: People's, for a person; a machine, a
+/// pack and a body's call of another verb bring no proof of a person's key.
+pub(super) fn strength_of(actor: &ProvedActor) -> Strength {
+    match actor {
+        ProvedActor::Person(p) | ProvedActor::Invitee { proved: p, .. } => p.strength,
+        ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Carried { .. } => Strength::HostWord,
+    }
 }
 
 /// What a lend or a reveal hands the host after the commit: the verb's own answer and the bytes.
@@ -151,6 +200,8 @@ pub(crate) enum After {
     ForHost(Vec<u8>),
     /// An erase's keys, retired on the Gate's keystore once its commit landed.
     RetireKeys(secret::EraseAfterCommit),
+    /// A rotation's old keys, retired once the commit that names the next version landed.
+    RetireRotated(SecretId),
     /// A link's secret, handed to the host beside the invite's answer and never kept
     /// (`HandedValue`; People: "give `secret` back to the inviter in the link, never store it").
     Link([u8; 32]),
@@ -165,7 +216,8 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 }
 
 fn plain(output: Vec<u8>, batch: Batch, shown: Vec<core_scope::audience::Shown>) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), shown, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
+    let sources = core_scope::reader::Sources::unaddressed(shown.clone());
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown, sources, served: Vec::new(), asked: Vec::new(), after: After::Nothing }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -193,7 +245,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let signer = super::sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
     let input = &f.input;
-    match route.step {
+    // Every row the step read through the view is recorded with the act, as a body's are.
+    let out = (|| match route.step {
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link {
@@ -239,17 +292,17 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             out.acts = accepted.admission.into_iter().collect();
             Ok(out)
         }
-        Step::Put | Step::Rotate => {
-            let answer = match route.step {
-                Step::Put => secret::put_with_keystore(&mut gate.keystore, &cx, &view, input, &facts)?,
-                _ => secret::rotate_with_keystore(&mut gate.keystore, &cx, &view, input, &facts)?,
-            };
-            // The keys are on disk before a row names them (Keystore's `is_saved`).
-            // TRIAL[gate-j1-5]: a put or a rotate saves a new wrapping key before the commit: one whose commit is then refused leaves a key no row names (harmless; nothing is lost).
-            if !gate.keystore.is_saved() {
-                gate.keystore.save()?;
-            }
+        // The input carries the handle of the deposit made at the door; the keystore is read.
+        Step::Put => {
+            let answer = secret::put_deposited(&gate.keystore, &cx, &view, input, &facts)?;
             Ok(plain(answer.output, answer.batch, view.shown()))
+        }
+        Step::Rotate => {
+            let answer = secret::rotate_deposited(&gate.keystore, &cx, &view, input, &facts)?;
+            let a: secret::RotateDepositedArgs = part_b::args(&route.verb, input)?;
+            let mut out = plain(answer.output, answer.batch, view.shown());
+            out.after = After::RetireRotated(a.secret);
+            Ok(out)
         }
         // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
         Step::Erase => {
@@ -300,7 +353,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
             let kinds = kinds_of(read);
             // An export without secrets names every value it leaves behind.
-            let left: Vec<core_base::fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| r.read::<CustodyRecord>()).map(|r| r.id.0).collect();
+            let left: Vec<core_base::fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| secret::custody_record_of(&r)).map(|r| r.id.0).collect();
             // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home or no machine profile exists, else "not proved".
             let full = read.folded.machine.home().is_none_or(|h| h.0 == read.machine);
             let fullness = if full {
@@ -372,7 +425,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), view.shown()))
         }
-    }
+    })()?;
+    Ok(BodyOut { served: view.served(), sources: view.sources(), ..out })
 }
 
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's
@@ -435,7 +489,21 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Re
             let Some(proof) = gate.writer.last_proof() else {
                 return Err(Refusal::new(core_secret::words::NOT_COMMITTED, "no commit has been applied; no key is retired before it"));
             };
-            secret::retire_after_commit(&mut gate.keystore, pending, proof)?;
+            // SE-6: against the Store's witness of that commit; a proof with no witness retires nothing.
+            secret::finish_erase_witnessed(&mut gate.keystore, pending, proof)?;
+            return Ok(output);
+        }
+        After::RetireRotated(secret) => {
+            let Some(proof) = gate.writer.last_proof() else {
+                return Err(Refusal::new(core_secret::words::NOT_COMMITTED, "no commit has been applied; no key is retired before it"));
+            };
+            let committed: CustodyRecord = gate
+                .store
+                .snapshot()
+                .get(&RowKey::by_id(TABLE_CUSTODY, secret.0))
+                .and_then(|r| secret::custody_record_of(&r))
+                .ok_or_else(|| Refusal::new(part_b::words::ROW_MISSING, "the custody record the rotation wrote is not here"))?;
+            core_secret::custody::retire_after(&mut gate.keystore, &committed, proof)?;
             return Ok(output);
         }
         other => other,
@@ -444,7 +512,7 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Re
         gate.store
             .snapshot()
             .get(&RowKey::by_id(TABLE_CUSTODY, secret.0))
-            .and_then(|r| r.read::<CustodyRecord>())
+            .and_then(|r| secret::custody_record_of(&r))
             .ok_or_else(|| Refusal::new(part_b::words::ROW_MISSING, "the custody record the commit wrote is not here"))
     };
     let proof = || {
@@ -455,7 +523,7 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Re
     match after {
         After::Nothing => Ok(output),
         After::ForHost(bytes) => Ok(bytes),
-        After::RetireKeys(_) => Ok(output),
+        After::RetireKeys(_) | After::RetireRotated(_) => Ok(output),
         After::Link(secret) => Ok(postcard::to_allocvec(&HandedValue { answer: output, value: secret.to_vec() }).expect("plain data encodes")),
         After::Lend { secret, pending } => {
             let lent = core_secret::custody::hand_over(&gate.keystore, &record(secret)?, pending, proof()?)?;

@@ -25,7 +25,7 @@ use core_decls::grant::Holder;
 use core_pack_api::{BoundEnvelope, CoreCalls, HeldAct, InnerCall};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
-use core_rows::store::{BlobHash, ByteRange, RowKey, View};
+use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
 /// The most holders a call may carry on its way: the first caller, who it is for, and the packs
@@ -46,16 +46,44 @@ pub(crate) struct GateCalls<'g> {
     outside: RefCell<Vec<OutsideRequest>>,
     /// The held inner act this outer act waited on, when it was dropped: the same call is refused with its word.
     dropped: Option<(HeldId, Refusal)>,
+    /// The pack whose body calls.
+    pack: Name,
+    /// The catalogue rows the port calls of this body were admitted on, each at the version read.
+    bound: RefCell<std::collections::BTreeMap<RowKey, core_base::fingerprint::Id>>,
 }
 
 impl<'g> GateCalls<'g> {
-    pub(crate) fn new(gate: &'g mut Gate, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()) }
     }
 
-    /// The requests that leave the vault, collected while the body ran.
-    pub(crate) fn finish(self) -> Vec<OutsideRequest> {
-        self.outside.into_inner()
+    /// The requests that leave the vault, collected while the body ran, and what binds them: the
+    /// catalogue row of every pack that took part in a port call, expected at the version its route
+    /// was judged open on. The act's commit joins it, so a removal, a switch-off or a new pin that
+    /// lands before the intent is journalled refuses the write whole (PK6, PK7).
+    pub(crate) fn finish(self) -> (Vec<OutsideRequest>, Batch) {
+        let bound = self.bound.into_inner().into_iter().fold(Batch::new(), |batch, (key, version)| batch.expect(key, Expected::Version(version)));
+        (self.outside.into_inner(), bound)
+    }
+
+    /// PK6, PK7: a route through a port is open only while every pack that takes part (the pack
+    /// that calls and the pack that declares the port) is active on the catalogue as it is NOW,
+    /// with exactly the pin the tables of this call were built from (`core_pack::route_open`).
+    fn route_through(&self, gate: &Gate, port: &Name) -> Result<(), Refusal> {
+        let now = gate.store.snapshot();
+        let declares = gate.tables.ports.declared(port).map(|d| d.owner.clone());
+        for pack in [Some(self.pack.clone()), declares].into_iter().flatten().filter(|p| *p != core_pack::CORE) {
+            let Some(pin) = gate.tables.pins.iter().find(|p| p.name == pack) else {
+                return Err(Refusal::new(core_pack::words::ROUTE_HALTED, format!("the tables of this call were built from no pin of {pack}")));
+            };
+            let read = core_pack::read_row(&now, &pack)?;
+            core_pack::route_open(read.as_ref().map(|(_, row)| row), pin)?;
+            if let Some((row, _)) = read {
+                self.bound.borrow_mut().insert(core_pack::catalogue::row_key(&pack), row.version());
+            }
+        }
+        Ok(())
     }
 
     fn inner_call(&self, verb: &Name) -> CallId {
@@ -131,6 +159,7 @@ impl CoreCalls for GateCalls<'_> {
             // TRIAL[gate-g6-14]: a port another pack offers is filled by that pack's body or a host; only the ports through which an effect leaves (`Ports::outside`) are built.
             return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {port} through which an effect leaves is filled on this machine")));
         }
+        self.route_through(&gate, port)?;
         self.outside.borrow_mut().push(OutsideRequest { port: port.clone(), request: input.to_vec() });
         // The answer of the far side is not known before the send; the body gets nothing back now.
         Ok(Vec::new())
