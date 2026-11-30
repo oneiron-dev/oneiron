@@ -152,6 +152,26 @@ mod tests {
         assert_eq!(strictest_along(&ParentChain::alone(at("sub")), |_| None::<Mode>), None);
     }
 
+    proptest::proptest! {
+        /// The laws every use of "the stricter of two" leans on (a14): the meet is inside both, the
+        /// same both ways round and in any grouping, and nothing inside both is left out of it.
+        #[test]
+        fn the_stricter_of_two_sights_is_inside_both_the_same_both_ways_round_and_the_widest_such(
+            a in crate::test_values::sight(), b in crate::test_values::sight(), c in crate::test_values::sight(),
+        ) {
+            use proptest::prelude::*;
+            let ab = a.meet(&b);
+            prop_assert_eq!(ab, b.meet(&a));
+            prop_assert!(ab.is_none_or(|m| m.is_inside(&a) && m.is_inside(&b)));
+            let c_shows_something = c.window.meet(&c.window).is_some();
+            if c_shows_something && c.is_inside(&a) && c.is_inside(&b) {
+                prop_assert!(ab.is_some_and(|m| c.is_inside(&m)), "a sight inside both is outside their meet");
+            }
+            prop_assert_eq!(ab.and_then(|m| m.meet(&c)), b.meet(&c).and_then(|m| a.meet(&m)));
+            prop_assert_eq!(a.meet(&a), a.window.meet(&a.window).map(|_| a));
+        }
+    }
+
     #[test]
     fn windows_and_sights_meet() {
         let w = |f: Option<u64>, u: Option<u64>| Window { from: f.map(Moment), until: u.map(Moment) };

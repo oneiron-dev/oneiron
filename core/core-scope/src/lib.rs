@@ -172,6 +172,8 @@ pub mod words {
     pub const ROUTE_LEVEL: Name = Name::new("scope.route.level");
     pub const NOT_THE_OWNER: Name = Name::new("scope.not_the_owner");
     pub const NOT_NARROWER: Name = Name::new("scope.not_narrower");
+    /// The person named was erased from the vault and is added to no roster again.
+    pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
 }
 
 /// Every word of [`words`].
@@ -197,6 +199,7 @@ pub fn words() -> Vec<Name> {
         ROUTE_LEVEL,
         NOT_THE_OWNER,
         NOT_NARROWER,
+        PERSON_ERASED,
     ]
 }
 
@@ -387,6 +390,29 @@ mod tests {
         let r2 = again.set_role(&human("ann"), id("dan"), roles::OWNER, Moment(21)).unwrap().roster;
         assert_eq!(r1.merge(&r2).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
         assert_eq!(r2.merge(&r1).unwrap().role_of(&id("dan")), Some(roles::ADMIN));
+    }
+
+    #[test]
+    fn sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round() {
+        let base = a_room();
+        // Machine X: bob is erased from the vault. Machine Y, not knowing of it: bob leaves and ann adds him again.
+        let x = base.erase(id("bob"), id("ann"), Moment(10)).roster;
+        let y = base.leave(&human("bob"), Moment(9)).unwrap().roster;
+        let y = y.add(&human("ann"), id("bob"), History::FromNow, None, Moment(11)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the merge is the same both ways round");
+        assert_eq!(xy.state_of(&id("bob")), RoomState::NotIn);
+        assert!(xy.sights_of(&id("bob")).is_empty() && xy.roster().member(&id("bob")).is_none(), "no membership and no window of the past");
+        assert_eq!(xy.add(&human("ann"), id("bob"), History::Full, None, Moment(20)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(xy.state_of(&id("ann")), RoomState::In, "nobody else is touched");
+        assert_eq!(RoomRoster::from_bytes(&xy.to_bytes()).unwrap(), xy, "the line is kept in the room's own row");
+        // The same in a private thread.
+        let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
+        let late = t.add(&human("ann"), id("bob"), History::Full, Moment(2)).unwrap().roster;
+        let t = t.erase(id("bob"), id("ann"), Moment(3)).roster.merge(&late).unwrap();
+        assert!(t.sights_of(&id("bob")).is_empty());
+        assert_eq!(t.add(&human("ann"), id("bob"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
     }
 
     #[test]

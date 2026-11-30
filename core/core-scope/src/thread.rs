@@ -107,6 +107,7 @@ impl PrivateThread {
     /// Adds `who`, by the thread's starter, at any time, with the history the starter picks.
     pub fn add(&self, actor: &Actor, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         self.require_starter(actor)?;
+        crate::room::refuse_erased(&self.log, &who)?;
         THREAD_LIFE.go(self.state_of(&who), ThreadMove::Add, ThreadState::In)?;
         Ok(self.with(at, actor.who, ChangeWhat::Add { who, history, role: None }))
     }
@@ -122,6 +123,11 @@ impl PrivateThread {
     pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(self.state_of(&actor.who), ThreadMove::Leave, ThreadState::Out)?;
         Ok(self.with(at, actor.who, ChangeWhat::Leave { who: actor.who }))
+    }
+
+    /// Writes that `who` was erased from the vault (SC5), as [`crate::room::RoomRoster::erase`] does.
+    pub fn erase(&self, who: Id, by: Id, at: Moment) -> Changed<PrivateThread> {
+        self.with(at, by, ChangeWhat::Erase { who })
     }
 
     fn with(&self, at: Moment, by: Id, what: ChangeWhat) -> Changed<PrivateThread> {
