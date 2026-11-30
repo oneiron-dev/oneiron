@@ -36,6 +36,8 @@ mod settle;
 mod test_runs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_round3;
 mod upkeep;
 mod waits;
 
@@ -288,7 +290,8 @@ pub(crate) struct CoreCommit {
     /// writes the key of that call (GA-3), so a firing after a crash finds it applied.
     pub call: Option<CallId>,
     pub verb: Name,
-    /// What makes this commit's call id distinct (a marker's key, a due row's key, a try's id).
+    /// What tells this commit apart from another of the same work ([`core_call`]): a marker's key, a
+    /// due row's key and the step of its firing, a try's id. Never a count of commits.
     pub subject: Vec<u8>,
     pub place: Place,
     pub actor: Holder,
@@ -331,14 +334,25 @@ impl CoreCommit {
     }
 }
 
+/// The call id of a commit of the core's own work that is no act of its own: the work, its subject
+/// and the moment on the commit's stamp. Card T21: nothing a reader may not see is in it. The
+/// Store's commit number is not (two vaults that differ by a hidden write give one id), and a
+/// marker's token is not either (the Store makes a token from its commit number). The subject is
+/// what tells two commits of one kind of work apart: a marker's key, a due row's key and the step
+/// of its firing, the id of a try, a hold, a Grant or a lend. Work with one subject for the whole
+/// vault (the feed reader's cursor) is told apart by the moment, which the receipt's stamp shows
+/// anyway; two commits of one work, subject and moment share the call, and their receipts are
+/// told apart as the receipts of one call are (`commit::receipt`).
+pub(crate) fn core_call(verb: &Name, subject: &[u8], recorded: Moment) -> CallId {
+    CallId(Id::of(PURPOSE_TICK, &[b"commit", verb.as_str().as_bytes(), subject, &recorded.0.to_le_bytes()]))
+}
+
 /// Applies one commit of the core's own work: its receipt is "applied" (GA-1: no change without
-/// its receipt). The call id is made from the work, its subject and the commit number, so two
-/// commits of one tick never share a receipt; a commit that is an act of its own (`c.call`) keeps
-/// that act's id and writes the key of the call.
+/// its receipt). The call id is [`core_call`]'s; a commit that is an act of its own (`c.call`)
+/// keeps that act's id and writes the key of the call.
 pub(crate) fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<CommitDone, Refusal> {
-    let seq = gate.seq();
     let own = c.call;
-    let call = own.unwrap_or_else(|| CallId(Id::of(PURPOSE_TICK, &[b"commit", c.verb.as_str().as_bytes(), &c.subject, &seq.to_le_bytes()])));
+    let call = own.unwrap_or_else(|| core_call(&c.verb, &c.subject, times.recording));
     let header = ActHeader {
         call,
         verb: c.verb,
