@@ -576,6 +576,14 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     {
         facts.granted.insert(GuardedEffect::SecurityControlOff);
     }
+    // Card T10: "Two of the Owner's own acts take no confirm: switching off the Owner's own guard, and the Owner's own
+    // export." A proved Owner's export is handed to Check-in as his own, so it goes before the mode in force is read: no
+    // policy row, his own included, holds it back; Check-in checks the Owner and the guarded effects again.
+    // TRIAL[seam-checkin-export]: the export is known here by its two verbs' names; it is read from what the verb reaches (`judge::wait_facts_reaching`) once the seam holds an effect name for a verb to declare.
+    use crate::core_body::part_b::replica::{EXPORT, EXPORT_WITH_SECRETS};
+    if facts.actor.is_owner && facts.act.own_data.is_none() && [EXPORT, EXPORT_WITH_SECRETS].contains(&judged.verb.name) {
+        facts.act.owner_own = Some(core_checkin::OwnerOwnAct::OwnExport);
+    }
     Ok(facts)
 }
 
