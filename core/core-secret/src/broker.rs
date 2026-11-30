@@ -373,6 +373,8 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     b64.dedup();
     let unwrapped = strip_wrapped(answer, &b64);
     let answer = unwrapped.as_deref().unwrap_or(answer);
+    let undecoded = strip_nested(answer, value);
+    let answer = undecoded.as_deref().unwrap_or(answer);
     let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
     forms.append(&mut b64);
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
@@ -439,6 +441,119 @@ fn strip_wrapped(answer: &[u8], b64: &[Vec<u8>]) -> Option<Vec<u8>> {
     }
     out.extend_from_slice(&answer[last..]);
     Some(out)
+}
+
+/// How many layers of percent and JSON escapes are decoded to find the value; a run still escaped
+/// past them is stripped whole (over-strip, never pass).
+pub const NESTED_DEPTH: usize = 3;
+
+/// Strips each run (a stretch between blanks, quotes and angle brackets) that holds the value under
+/// one or more layers of percent and JSON escapes, or is still escaped after [`NESTED_DEPTH`] layers.
+/// `None` when there is none.
+// PORTED FROM crates/oneiron-broker/src/strip.rs (FIX 8560, 11564: runs decoded through JSON and percent up to depth 3 in any order; deeper runs redacted whole).
+fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+    let edge = |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>');
+    // One layer in the usual spelling is the plain forms' work: the run around it stays.
+    let mut plain = [percent_encoded(value, b"0123456789ABCDEF"), percent_encoded(value, b"0123456789abcdef"), json_escaped(value, true), json_escaped(value, false)];
+    let holds = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    let mut out: Option<Vec<u8>> = None;
+    let mut last = 0;
+    let mut i = 0;
+    while i < answer.len() {
+        if edge(answer[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < answer.len() && !edge(answer[i]) {
+            i += 1;
+        }
+        let run = &answer[start..i];
+        if !run.iter().any(|b| matches!(b, b'%' | b'\\')) {
+            continue;
+        }
+        let mut layer = run.to_vec();
+        let mut hit = false;
+        for depth in 0..=NESTED_DEPTH {
+            let next = percent_decoded(&json_unescaped(&layer));
+            let unchanged = next == layer;
+            wipe_vec(&mut layer);
+            layer = next;
+            if unchanged {
+                break;
+            }
+            let found = holds(&layer, value) && (depth > 0 || !plain.iter().any(|f| holds(run, f)));
+            if found || depth == NESTED_DEPTH {
+                hit = true;
+                break;
+            }
+        }
+        wipe_vec(&mut layer);
+        if hit {
+            let o = out.get_or_insert_with(|| Vec::with_capacity(answer.len()));
+            o.extend_from_slice(&answer[last..start]);
+            o.extend_from_slice(STRIPPED);
+            last = i;
+        }
+    }
+    for f in &mut plain {
+        wipe_vec(f);
+    }
+    let mut o = out?;
+    o.extend_from_slice(&answer[last..]);
+    Some(o)
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).and_then(|d| u8::try_from(d).ok())
+}
+
+/// One layer of percent decoding; an escape that does not read stays as it is.
+fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// One layer of JSON string unescaping (`\"`, `\\`, `\/`, `\uXXXX` of one byte); an escape that does not
+/// read stays as it is.
+fn json_unescaped(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'"' | b'\\' | b'/' => {
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                b'u' if i + 6 <= bytes.len() => {
+                    let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| hex_digit(b).map(|d| n << 4 | u32::from(d)));
+                    if let Some(byte) = code.and_then(|c| u8::try_from(c).ok()) {
+                        out.push(byte);
+                        i += 6;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 fn json_escaped(value: &[u8], escape_slash: bool) -> Vec<u8> {
@@ -516,6 +631,28 @@ mod tests {
         assert!(!exact.admits("eu.api.openai.com"));
         assert!(wide.admits("gmail.googleapis.com"));
         assert!(!wide.admits("evilgoogleapis.com"));
+    }
+
+    #[test]
+    fn the_value_under_nested_percent_and_json_escapes_is_stripped_and_a_deeper_run_goes_whole() {
+        let value = b"tok/en+value-1";
+        let once = percent_encoded(value, b"0123456789ABCDEF");
+        let twice = percent_encoded(&once, b"0123456789abcdef");
+        let json_in_percent = percent_encoded(&json_escaped(value, true), b"0123456789ABCDEF");
+        assert_eq!(strip_value(&[&b"next="[..], &once, b" done"].concat(), value), [&b"next="[..], STRIPPED, b" done"].concat(), "one layer: the plain form");
+        let every_byte: Vec<u8> = value.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
+        for hidden in [&twice, &json_in_percent, &every_byte] {
+            let answer = [&b"next="[..], hidden, b" done"].concat();
+            assert_eq!(strip_value(&answer, value), [STRIPPED, b" done"].concat(), "{}", String::from_utf8_lossy(hidden));
+        }
+        // Four layers: the run goes whole, whatever it holds.
+        let mut deep = b"x".to_vec();
+        for _ in 0..5 {
+            deep = percent_encoded(&[&b"%"[..], &deep].concat(), b"0123456789ABCDEF");
+        }
+        assert_eq!(strip_value(&[&deep[..], b" kept"].concat(), value), [STRIPPED, b" kept"].concat());
+        // Prose with an escape that does not hide the value is left alone.
+        assert_eq!(strip_value(b"50% off a%20b", value), b"50% off a%20b");
     }
 
     #[test]
