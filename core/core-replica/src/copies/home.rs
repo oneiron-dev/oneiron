@@ -31,7 +31,7 @@ use core_machine::{MachineId, MachinePart};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, Signature};
-use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
+use core_rows::store::{Batch, Expected, KindDecl, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -64,7 +64,7 @@ pub trait OpenSealedHere {
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
 /// not know), and not a record of a hand-over, which each side writes at its own moment.
 fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
-    !declaration(kinds, &[], kind).is_some_and(|d| !d.travels()) && key.table != TABLE_HOME_HANDOVER
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
 }
 
 /// What the frozen home held of the kinds that travel: the version of each row by its id.
@@ -369,13 +369,7 @@ pub fn hand_over_on_compare(
     key: &KeyHandle,
     now: Moment,
 ) -> Result<HandedOver, Refusal> {
-    HOME_LIFE.go(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)?;
-    if facts.machines.home() != Some(facts.me) {
-        return Err(refuse(words::NOT_THE_HOME, "only the home machine hands the home over"));
-    }
-    if open_from(view, facts.me) {
-        return Err(refuse(words::HANDOVER_STATE, "a hand-over is already open"));
-    }
+    may_hand_over(view, facts.machines, facts.me)?;
     compare_names(facts.compare, facts.me, facts.to)?;
     judge_compare(view, facts.machines, facts.compare)?;
     if point_at_home(view, facts.kinds, facts.me, now).listing() != facts.compare.compared.listing {
@@ -383,22 +377,43 @@ pub fn hand_over_on_compare(
     }
     let id = handover_id(facts.me, facts.to, now);
     let image = seal_image_for(view, facts.kinds, facts.to, seal, &image_binding(id), now)?;
+    let mut handed = frozen(id, facts.me, facts.to, facts.compare.id(), image, keystore, key, now)?;
+    handed.batch = handed.batch.and(keep_compare(facts.compare));
+    Ok(handed)
+}
+
+/// Whether this machine may begin a hand-over: it is the home, and none is open.
+fn may_hand_over(view: &dyn View, machines: &MachinePart, me: MachineId) -> Result<(), Refusal> {
+    HOME_LIFE.go(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)?;
+    if machines.home() != Some(me) {
+        return Err(refuse(words::NOT_THE_HOME, "only the home machine hands the home over"));
+    }
+    if open_from(view, me) {
+        return Err(refuse(words::HANDOVER_STATE, "a hand-over is already open"));
+    }
+    Ok(())
+}
+
+/// The old home's record "sealed, not yet adopted", signed over the record's id and the image: the
+/// freeze, in one batch.
+#[allow(clippy::too_many_arguments)]
+fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage, keystore: &Keystore, key: &KeyHandle, now: Moment) -> Result<HandedOver, Refusal> {
     let sealed_by_from = keystore
         .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, image.content))
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
     let record = HandOverRecord {
         id,
-        from: facts.me,
-        to: facts.to,
+        from,
+        to,
         state: HomeState::SealedNotYetAdopted,
-        compare: facts.compare.id(),
+        compare,
         image: Some(image.content),
         at: now,
         sealed_by_from: Some(sealed_by_from),
         adopted_by_to: None,
     };
     let draft = handover_draft(&record);
-    let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft).and(keep_compare(facts.compare));
+    let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
     Ok(HandedOver { record, image, batch })
 }
 
@@ -423,36 +438,13 @@ pub fn hand_over(
     key: &KeyHandle,
     now: Moment,
 ) -> Result<HandedOver, Refusal> {
-    HOME_LIFE.go(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)?;
-    if facts.machines.home() != Some(facts.me) {
-        return Err(refuse(words::NOT_THE_HOME, "only the home machine hands the home over"));
-    }
-    if open_from(view, facts.me) {
-        return Err(refuse(words::HANDOVER_STATE, "a hand-over is already open"));
-    }
+    may_hand_over(view, facts.machines, facts.me)?;
     if facts.mark.mark.machine != facts.to {
         return Err(refuse(words::MARK_NOT_SIGNED, "the mark is of another machine than the one picked"));
     }
     judge_full_copy(view, facts.kinds, facts.machines, facts.mark)?;
     let image = seal_image(view, ImageForm::HandOver, facts.kinds, image_key, None, now)?;
-    let id = handover_id(facts.me, facts.to, now);
-    let sealed_by_from = keystore
-        .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, image.content))
-        .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
-    let record = HandOverRecord {
-        id,
-        from: facts.me,
-        to: facts.to,
-        state: HomeState::SealedNotYetAdopted,
-        compare: facts.mark.id(),
-        image: Some(image.content),
-        at: now,
-        sealed_by_from: Some(sealed_by_from),
-        adopted_by_to: None,
-    };
-    let draft = handover_draft(&record);
-    let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
-    Ok(HandedOver { record, image, batch })
+    frozen(handover_id(facts.me, facts.to, now), facts.me, facts.to, facts.mark.id(), image, keystore, key, now)
 }
 
 fn expect_record(view: &dyn View, id: Id) -> Expected {

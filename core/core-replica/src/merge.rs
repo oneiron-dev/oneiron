@@ -222,7 +222,7 @@ fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusa
 // TRIAL[replica-5]: a body's `Want::Delete` writes no mark, so a delete of a row that travels would not travel and a late copy would bring it back; the Gate must use this move (or join its mark) for every such delete.
 pub fn mark_delete(view: &dyn core_rows::store::View, key: &RowKey, at: core_rows::scope::Moment) -> Result<core_rows::store::Batch, Refusal> {
     use crate::unit::mark_key_in;
-    use core_rows::store::{Batch, Draft, Expected};
+    use core_rows::store::{Batch, Expected};
     if is_memory_table(&key.table) {
         return Err(Refusal::new(words::NOT_A_MARK, "a row of Memory's tables is deleted by Memory's own move"));
     }
