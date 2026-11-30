@@ -1,5 +1,20 @@
 # core-checkin: the builder's notes (notion 17, Check-in)
 
+check_s: see the hand-in (measured on a shared builder machine, not the measuring machine) | test_s: see the hand-in | rust_lines: 4,357 (2,894 without tests; 4,217 and 2,847 before the core wave)
+
+## Core wave, first run (1 Dec 2026): what changed
+
+- t10-own-proof | CONTRACT-GAP | heavy | Card T10 built in `decide_with_guards`: an Owner's own act on any of the nine guarded effects is held for ONE confirm on his own proof (`AskTo::OwnProof`, H, or K for an agent Owner), no ladder, no wait; his two exempt acts (his own guard off, his own export) go. With two or more Owners the veto window of a vault delete or an erase runs beside the confirm.
+- t10-switches | CONTRACT-GAP | heavy | Each guard is a risky Setting `checkin.guard.<effect>` (Bool, on by default, `KeyDecl::risky()`); `guards_off` reads the values in force; switched off, the Owner's own act goes (`GoBasis::GuardOff`); a Grant of the Owner's that names a guard lets another actor act with no ask (`GoBasis::GuardGranted`); neither skips the veto window, which is a risky Setting of its own (`checkin.veto_window_ms`). An agent's widening of a world has no switch: it asks the people it affects.
+- t10-standin | CROSS-NOTION | heavy | `decide` stays the Gate's call (`TRIAL[join-checkin-guards]`) with every guard but erase read as off for the Owner, the trial's reading, until the Gate reads the switches and confirms an Owner's own act; switching it now holds the walk's Owner acts on guarded effects (5 walk tests).
+- t15-names | TABLE-GAP | heavy | The class and effect names are constants of the seam crate (`core_decls::checkin::{classes, effects}`, each with its one list); this crate re-exports them and its table names them.
+- t15-reaches | CONTRACT-GAP | heavy | Check-in's side of the Gate's `reaches(input, state)`: `row_change_reaches` (an Owner's loosening of a guarded effect switches a security control off; a tightening reaches nothing: checkin-20) and `setting_change_reaches(mark, direction)` (a loosening of a risky key, "cannot tell" included; the handed-in list of checkin-28 is gone).
+- join-payer | CROSS-NOTION | medium | The payer's rung takes the payer Line names to ask (`payer_to_ask` over `core_line::PayerVerdict`), before any hold exists; `LadderValues.pays` is that id. The answer's binding to the exact pending hold is the Gate's (the hold request in `Act.effect`).
+- join-schedule | CROSS-NOTION | light | The three wait jobs declare `.at_its_subject()` in their declaration; a due row is read through `DueRow::from_row`; `DAY_MS` is the Schedule's.
+- mode-copy | DOCS-DIFFER | light | Brief 18's COPY of the old `check_in/mode.rs` is a PORT: the meet is `core_scope::stricter` (one place), and the old wire tokens belonged to the old fan-out.
+- ck23 | CONTRACT-GAP | medium | `erase_person(view, person)` gives the batch that puts one id for every erased person (`erased()`) where the person stood in an ask, keeping decisions, times and the rungs' facts. Not covered yet: the travelling answer rows (`checkin.answer_given`) and the mode rows that name the person; the erase verb that joins this batch is the Gate's (Memory's erase).
+
+
 Builder: Claude Opus 5.5, wave 2, Sun 29 Nov 2026. Copy: `build/w2/checkin/core`. Read: DESIGN.md 3.7, 4.3 item 9, part 5;
 step 2 parts 3.5, 4.2 to 4.4, 5.1 row 17, choices 24 and 25; step 3 1.15 in full, 1.8 (the pass), 1.17 (GA-4, GA-9), 1.19;
 ARCH-0082 whole (modes, ladder, waits, no answer, changing, composing, act table, role defaults, catastrophe floor, owner's own

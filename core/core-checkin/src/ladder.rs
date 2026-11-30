@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/check_in/chain.rs @ fc850abbb26
 //! The ladder: who is asked, in what order (ARCH-0082 `#ladder-title`), from values the Gate hands
 //! in: a spawned agent's proved parent (Run), the project's seats (Project), who pays (Line), the
 //! holders of the power (Grant), the Owners (Grant with People).

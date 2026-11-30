@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/check_in/resolve.rs @ fc850abbb26
 //! The decision "does this act wait": a pure function from what the Gate found to go, ask (with
 //! which proof, of whom, and what silence does) or refuse (DESIGN.md 3.7; ARCH-0082 `#modes-title`,
 //! `#ladder-title`, `#no-answer-title`, `#catastrophe-floor`).

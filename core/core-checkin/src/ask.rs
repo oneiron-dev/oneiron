@@ -367,6 +367,57 @@ fn marker_key(id: AskId) -> Vec<u8> {
     id.0.to_stored().to_vec()
 }
 
+pub(crate) const PURPOSE_ERASED: Purpose = Purpose::new("checkin.erased");
+
+/// The one id that stands in an ask where an erased person stood: the same for every erased person,
+/// so that nothing links two erases.
+pub fn erased() -> PersonId {
+    PersonId(Id::of(PURPOSE_ERASED, &[]))
+}
+
+/// CK23: what an erase of a person changes in the asks of this machine, for the erase's batch. Every
+/// place the person's id stood (the asker, who never answers, the rungs, the votes, the objections,
+/// the settlement's answerers, the person whose data it is, the actor of an own-proof ask) takes
+/// [`erased`]; the decisions, the times, the rungs' kinds and waits and the states stay as they were.
+pub fn erase_person(view: &dyn View, person: PersonId) -> Batch {
+    let gone = erased();
+    let swap = |p: &mut PersonId| {
+        if *p == person {
+            *p = gone;
+        }
+    };
+    let mut batch = Batch::new();
+    for (_, stored) in view.scan(&TABLE_ASK, &[]) {
+        let Some(mut ask) = stored.read::<AskRow>() else { continue };
+        let before = ask.clone();
+        swap(&mut ask.asker);
+        if ask.never_answers.remove(&person.0) {
+            ask.never_answers.insert(gone.0);
+        }
+        ask.rungs.iter_mut().flat_map(|r| r.people.iter_mut()).for_each(swap);
+        if ask.objections.remove(&person) {
+            ask.objections.insert(gone);
+        }
+        if let Some(reply) = ask.votes.remove(&person) {
+            ask.votes.insert(gone, reply);
+        }
+        if let Some(s) = ask.settlement.as_mut() {
+            s.by.iter_mut().for_each(swap);
+        }
+        if let Some(own) = ask.act.own_data.as_mut() {
+            swap(&mut own.about);
+        }
+        match &mut ask.to {
+            AskTo::OwnData(p) | AskTo::OwnProof(p) => swap(p),
+            AskTo::Ladder | AskTo::Affected | AskTo::OtherOwners => {}
+        }
+        if ask != before {
+            batch = batch.and(put_ask(&ask, Some(&stored)));
+        }
+    }
+    batch
+}
+
 /// Reads an ask and the stored row it came from (its version is what a move expects).
 pub fn read_ask(view: &dyn View, id: AskId) -> Result<(AskRow, Row), Refusal> {
     let stored = view.get(&ask_key(id)).ok_or_else(|| Refusal::new(words::NO_SUCH_ASK, "no ask under this id"))?;

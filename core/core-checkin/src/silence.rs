@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/check_in/waits.rs @ fc850abbb26 (and check_in/wake.rs)
 //! What ends an ask when nobody answers (DESIGN.md 3.7 "Silence"; ARCH-0082 `#no-answer-title`;
 //! step 3, 1.15, CK-3, CK-8, CK-9; GA-5). One function, [`end_of_silence`], read from the ask's
 //! row as data; the moves `open` and `on_due` follow it: a climb only where it says one is left,

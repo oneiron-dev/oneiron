@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-records/src/check_in/mode.rs @ fc850abbb26 (the brief's COPY: the meet is core_scope's, see NOTES.md mode-copy)
 //! The three modes and the rows that say which holds (ARCH-0082 `#modes-title`,
 //! `#composing-title`, `#changing-title`, `#role-defaults-title`, `#bypass-grant-row`).
 //!

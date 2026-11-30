@@ -42,7 +42,8 @@ pub use ask::{
     ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskRow, AskState, Asker, GateWithdrawReason, Here,
     JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Reply, SettledBy, SettledGo,
     Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
-    ask_of_due, ask_key, bind, end_objection, give_more_time, jobs, notice, object, on_due, open, open_asks, owed_markers,
+    ask_of_due, ask_key, bind, end_objection, erase_person, erased, give_more_time, jobs, notice, object, on_due, open,
+    open_asks, owed_markers,
     pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
 };
 pub use decide::{AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, decide, decide_with_guards, own_proofs};
@@ -229,5 +230,5 @@ pub fn setting_keys() -> Vec<KeyDecl> {
 
 /// The purposes Check-in declares, for the build's check that none is declared twice.
 pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
-    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT)]
+    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT), ("checkin", ask::PURPOSE_ERASED)]
 }

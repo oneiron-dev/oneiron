@@ -517,3 +517,25 @@ fn the_payers_rung_asks_the_payer_line_names() {
     let l = ladder(AskTo::Ladder, &values, &a, &asker("ag").never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
     assert_eq!(l.rungs.first().map(|r| (r.kind, r.people.clone())), Some((RungKind::Payer, vec![pam])));
 }
+
+/// CK23: an erase removes the erased person's id from every ask, and keeps the decision, its times
+/// and the escalation facts.
+#[test]
+fn an_erase_removes_the_persons_id_from_asks_and_keeps_the_decisions_and_times() {
+    let mut v = Vault::new();
+    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), &asker("ag"), two_rungs(), 0);
+    let first = person("bob");
+    let name = format!("{:?}", first.0);
+    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(7)).unwrap().batch).unwrap();
+    let before = v.ask(ask);
+    assert!(before.settlement.is_some(), "the first rung settled it");
+    v.apply(erase_person(&v.view(), first)).unwrap();
+    let after = v.ask(ask);
+    assert!(!format!("{after:?}").contains(&name), "the erased person's id is nowhere in the ask");
+    let (s0, s1) = (before.settlement.unwrap(), after.settlement.clone().unwrap());
+    assert_eq!((s1.reply, s1.proof, s1.how, s1.at, s1.by), (s0.reply, s0.proof, s0.how, s0.at, vec![erased()]));
+    assert_eq!((after.state, after.opened_at, after.rung, after.rungs.len()), (before.state, before.opened_at, before.rung, before.rungs.len()));
+    assert_eq!(after.rungs.iter().map(|r| (r.kind, r.waits_ms)).collect::<Vec<_>>(), before.rungs.iter().map(|r| (r.kind, r.waits_ms)).collect::<Vec<_>>());
+    // Nothing else moves, and a second erase writes nothing.
+    assert!(erase_person(&v.view(), first).is_empty());
+}
