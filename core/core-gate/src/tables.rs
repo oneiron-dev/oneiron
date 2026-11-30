@@ -1325,7 +1325,8 @@ pub(crate) mod tests {
     fn pk_5_an_installed_declaration_that_names_what_nobody_declares_is_left_out() {
         let (store, mut w) = store_with_core();
         let mut relay = words_pack("relay");
-        relay.ports_filled = vec![n("elsewhere.port")];
+        // Card T15: a name under the pack's own name that nobody declares stops it; one under a pack not here waits.
+        relay.ports_filled = vec![n("relay.port")];
         install_active(&store, &mut w, &relay);
         // A pack that fills a port a pack later in name order offers: taken on the second round.
         let mut alpha = words_pack("alpha");

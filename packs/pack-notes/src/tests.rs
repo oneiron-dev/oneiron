@@ -193,14 +193,14 @@ fn the_pack_goes_into_a_build_beside_the_core_with_no_change_to_it() {
     assert!(entry(&verbs::ARCHIVE), "archive names no way to be undone, so it holds on silence");
     assert!(!entry(&verbs::LIST), "a read is never asked");
 
-    // TRIAL[notes-3]: a check-in class nobody declares goes into the build as well.
+    // Card T15: a check-in class nobody declares stops the build.
     let mut odd = declaration();
     for verb in &mut odd.verbs {
         if let core_pack_api::Access::Write { class, .. } = &mut verb.access {
             *class = Name::new("checkin.no_such_class");
         }
     }
-    assert!(put_together(&core, &[odd]).is_ok());
+    assert_eq!(put_together(&core, &[odd]).unwrap_err().word, core_pack::words::UNKNOWN_REFERENCE);
 }
 
 #[test]
