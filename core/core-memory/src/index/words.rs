@@ -12,6 +12,7 @@
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
 use crate::lineage::SourceMark;
+use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::Place;
@@ -65,24 +66,22 @@ pub struct WordCount {
     pub length: u64,
 }
 
-/// The word rule, version 1: the text is cut into the longest runs of letters and digits
-/// (`char::is_alphanumeric`); everything else separates; each run is lowercased
-/// (`char::to_lowercase`). No stemming, no stop words. A change of this rule changes matching and
+/// The analyzer of the word index: the workspace's multilingual analyzer in its portable lanes,
+/// which read no dictionary and no file, so every machine cuts the same text into the same terms
+/// (ME28). A host that has dictionaries hands a fuller analyzer in with its manifest's hash; that
+/// port is not built.
+// TRIAL[memory-index-7]: one stream of terms (the analyzer's surface tokens and its CJK n-grams) scored as one channel; the old score weighs four channels (BM25F), and a dictionary analyzer is a port the host would fill.
+static ANALYZER: std::sync::LazyLock<MultilingualAnalyzer> = std::sync::LazyLock::new(MultilingualAnalyzer::portable);
+
+// PORTED FROM crates/oneiron/src/store/text_index/index.rs @ fc850abbb26
+/// The word rule, version 2: the terms of a text are the multilingual analyzer's surface tokens
+/// and, for text written without spaces (Japanese, Chinese, Korean), its character n-grams. The
+/// same rule cuts a row's text and a query's words. A change of this rule changes matching and
 /// means every word index is made again.
 pub fn tokenise(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            current.extend(c.to_lowercase());
-        } else if !current.is_empty() {
-            out.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
+    let mut tokens = Vec::new();
+    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
+    tokens.into_iter().filter(|t| matches!(t.channel, AnalyzerChannel::Surface | AnalyzerChannel::CjkNgram)).map(|t| t.term.into()).collect()
 }
 
 /// Each term of the text with how often it stands there.

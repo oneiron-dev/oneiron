@@ -332,6 +332,22 @@ fn rt_22_a_term_found_in_more_rows_than_the_corpus_counts_still_scores_above_zer
     assert!(hits.iter().all(|h| h.score > 0.0 && h.score.is_finite()));
 }
 
+/// The word rule on the analyzer (ME28, RT22): text written without spaces is cut into terms, so
+/// a word inside a Japanese sentence finds its row; text with spaces is cut as before.
+#[test]
+fn me_28_text_written_without_spaces_is_cut_into_terms_and_found_by_a_word_of_it() {
+    assert_eq!(tokenise("The River, rose-2 times"), ["the", "river", "rose", "2", "times"]);
+    assert!(tokenise("今日は川へ行きました").len() > 3, "a sentence without spaces is more than one term");
+    let (store, mut w) = Store::open_in_memory();
+    let (a, b) = (key(&NOTE, "a"), key(&NOTE, "b"));
+    index(&store, &mut w, &doc(&a, room("a"), 100, 0, "今日は川へ行きました", &[]));
+    index(&store, &mut w, &doc(&b, room("a"), 101, 0, "明日は山に登ります", &[]));
+    let found = |words: &str| search(&store.snapshot(), &sees_all(), &Query { words: Some(words.into()), limit: 10, ..Query::default() }).into_iter().map(|h| h.row).collect::<Vec<_>>();
+    assert_eq!(found("行きました").first(), Some(&a), "the row that holds the words ranks first");
+    assert_eq!(found("登ります").first(), Some(&b));
+    assert!(found("海").is_empty(), "a word in neither row finds nothing");
+}
+
 #[test]
 fn the_walk_is_the_same_on_two_runs_and_heaviest_first() {
     let (store, mut w) = Store::open_in_memory();
@@ -487,7 +503,9 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
 
 #[test]
 fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
-    assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river", "s", "mill", "2", "ärger"]);
+    // The condition changed with the word rule's version 2 (the analyzer of `leaf-analyzer`, which brief 08 names as
+    // Memory's analyzer): a word with an apostrophe inside stays one term, as in the old engine's index.
+    assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river's", "mill", "2", "ärger"]);
     assert!(tokenise(" ,.; ").is_empty());
     let f = term_frequencies("a b a");
     assert_eq!((f["a"], f["b"]), (2, 1));
