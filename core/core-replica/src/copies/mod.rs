@@ -34,6 +34,8 @@ mod tests;
 mod compare_tests;
 #[cfg(test)]
 mod legal_tests;
+#[cfg(test)]
+pub(crate) mod handover_arrival_tests;
 
 pub use archive::{
     Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, TakeOut, VaultArchive, approve_retained,
@@ -41,11 +43,11 @@ pub use archive::{
 };
 pub use home::{
     CompareRecord, Compared, FullCopyMark, HandOverFacts, HandOverOnCompare, HandedOver, HomePoint, OpenSealedHere, SealForMachine,
-    SignedFullCopyMark, TablePrint, adopt, cancel_handover, cancel_taken, compare_with_home, countersign_compare, hand_over, hand_over_on_compare,
-    home_work_allowed, judge_compare, judge_compare_as_held_now, judge_full_copy, keep_compare, last_compare, mark_full_copy, offer_leaves, pick_another, point_at_home,
+    SignedFullCopyMark, TablePrint, adopt, cancel_handover, cancel_taken, compare_with_home, compare_with_home_leaving_out, countersign_compare, hand_over, hand_over_on_compare,
+    home_work_allowed, judge_compare, judge_compare_as_held_now, judge_full_copy, keep_compare, last_compare, mark_full_copy, offer_leaves, pick_another, point_at_home, point_at_home_leaving_out,
     take_cancel, travelling_version, what_the_vault_holds,
 };
-pub(crate) use home::handover_that_stands;
+pub(crate) use home::{arriving_handover_holds, handover_that_stands};
 pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep, Restored, SavedImage, land_into_empty, restore_over_live, seal_image};
 #[cfg(test)]
 pub(crate) use image::restore_over_live_under;

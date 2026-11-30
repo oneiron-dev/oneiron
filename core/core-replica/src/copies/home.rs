@@ -66,12 +66,12 @@ pub trait OpenSealedHere {
 }
 
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
-/// not know), and not a record of a hand-over, which each side writes at its own moment. The
-/// declarations the Gate hands in decide and no kind is left out by name: a receipt that travels is
-/// compared, and a receipt of an arrival is left out because its kind (card T21,
-/// `gate.receipt_of_arrival`) is declared to stay on one machine.
-fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
+/// not know), not one of the kinds the Gate hands in as written here for this machine alone
+/// (`local`: the Gate's receipts of arrivals, card T21, `gate.receipt_of_arrival`), and not a record
+/// of a hand-over, which each side writes at its own moment. No kind is left out by name here: a
+/// receipt of an act travels and is compared.
+fn compared(kinds: &[KindDecl], local: &[Name], key: &RowKey, kind: &Name) -> bool {
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && !local.contains(kind) && key.table != TABLE_HOME_HANDOVER
 }
 
 /// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
@@ -113,7 +113,13 @@ impl HomePoint {
 /// On the home, frozen: the id of every row of a kind that travels, with what travels of it, at
 /// this commit.
 pub fn point_at_home(view: &dyn WholeView, kinds: &[KindDecl], home: MachineId, at: Moment) -> HomePoint {
-    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, k, &r.kind)).map(|(k, r)| (k, travelling_version(&r))).collect();
+    point_at_home_leaving_out(view, kinds, &[], home, at)
+}
+
+/// [`point_at_home`], leaving out exactly the `local` kinds the Gate hands in: rows each machine
+/// writes for itself though their kind is declared to travel (card T21).
+pub fn point_at_home_leaving_out(view: &dyn WholeView, kinds: &[KindDecl], local: &[Name], home: MachineId, at: Moment) -> HomePoint {
+    let rows = view.every_row().into_iter().filter(|(k, r)| compared(kinds, local, k, &r.kind)).map(|(k, r)| (k, travelling_version(&r))).collect();
     HomePoint { home, seq: view.seq(), at, rows }
 }
 
@@ -168,8 +174,22 @@ pub fn compare_with_home(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Result<CompareRecord, Refusal> {
+    compare_with_home_leaving_out(view, kinds, &[], point, me, keystore, key)
+}
+
+/// [`compare_with_home`], leaving out the same `local` kinds the home's point left out
+/// ([`point_at_home_leaving_out`]).
+pub fn compare_with_home_leaving_out(
+    view: &dyn WholeView,
+    kinds: &[KindDecl],
+    local: &[Name],
+    point: &HomePoint,
+    me: MachineId,
+    keystore: &Keystore,
+    key: &KeyHandle,
+) -> Result<CompareRecord, Refusal> {
     level_may_become_home(crate::holding::holding_of(view, me).map(|h| h.level))?;
-    let here = point_at_home(view, kinds, me, point.at).rows;
+    let here = point_at_home_leaving_out(view, kinds, local, me, point.at).rows;
     let lacks: Vec<&RowKey> = point.rows.iter().filter(|(k, v)| here.get(*k) != Some(*v)).map(|(k, _)| k).collect();
     if let Some(first) = lacks.first() {
         return Err(refuse(
@@ -198,8 +218,10 @@ fn level_may_become_home(level: Option<Residence>) -> Result<(), Refusal> {
     }
 }
 
-fn signed_by(machines: &MachinePart, machine: MachineId, statement: &[u8], signature: &Signature) -> bool {
-    machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, PURPOSE_COMPARE, statement, signature))
+/// Whether `signature` is `machine`'s, by the key Machine's record names, over `statement` for
+/// `purpose`: the one check of every signed word of a compare and of a hand-over.
+fn signed_by(machines: &MachinePart, machine: MachineId, purpose: Purpose, statement: &[u8], signature: &Signature) -> bool {
+    machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, purpose, statement, signature))
 }
 
 /// On the home: checks that the record is of this point (its home, commit, time and listing) and
@@ -209,7 +231,7 @@ pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: 
     if c.home != point.home || c.seq != point.seq || c.at != point.at || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not of this home's point"));
     }
-    if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, &c.statement(), &record.by_copy) {
+    if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, PURPOSE_COMPARE, &c.statement(), &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not signed by a machine in the vault that it names"));
     }
     let by_home = keystore.sign(key, PURPOSE_COMPARE, &c.statement()).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
@@ -225,8 +247,8 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
         return Err(refuse(words::MACHINE_NOT_IN, "the machine is not in the vault"));
     }
     let statement = c.statement();
-    let by_home = record.by_home.as_ref().is_some_and(|s| signed_by(machines, c.home, &statement, s));
-    if !by_home || !signed_by(machines, c.copy, &statement, &record.by_copy) {
+    let by_home = record.by_home.as_ref().is_some_and(|s| signed_by(machines, c.home, PURPOSE_COMPARE, &statement, s));
+    if !by_home || !signed_by(machines, c.copy, PURPOSE_COMPARE, &statement, &record.by_copy) {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
     }
     level_may_become_home(level_of(view, machines, c.copy))
@@ -355,6 +377,9 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
 /// What the Gate hands to a hand-over (card T26: the Gate runs the compare; the owner names only `to`).
 pub struct HandOverOnCompare<'a> {
     pub kinds: &'a [KindDecl],
+    /// The kinds the Gate writes for this machine alone though declared to travel, left out of the
+    /// compare exactly ([`point_at_home_leaving_out`]); the same list the compare was made with.
+    pub local: &'a [Name],
     pub machines: &'a MachinePart,
     /// The machine this copy is.
     pub me: MachineId,
@@ -376,8 +401,10 @@ fn open_from(view: &dyn View, me: MachineId) -> bool {
     handovers(view).iter().any(|h| h.state == HomeState::SealedNotYetAdopted && (h.from == me || h.to == me))
 }
 
-fn sealed_statement(id: Id, image: Id) -> Vec<u8> {
-    [id.to_stored(), image.to_stored()].concat()
+/// What the old home signs when it seals an offer: the hand-over (its two machines and moment are
+/// in its id), the compare it was judged on and the image, so no other compare stands under it.
+pub(crate) fn sealed_statement(id: Id, compare: Id, image: Id) -> Vec<u8> {
+    [id.to_stored(), compare.to_stored(), image.to_stored()].concat()
 }
 
 /// What Secret's seal binds the hand-over's image to: this one hand-over.
@@ -413,7 +440,7 @@ pub fn hand_over_on_compare(
     may_hand_over(view, facts.machines, facts.me)?;
     compare_names(facts.compare, facts.me, facts.to)?;
     judge_compare(view, facts.machines, facts.compare)?;
-    if point_at_home(view, facts.kinds, facts.me, now).listing() != facts.compare.compared.listing {
+    if point_at_home_leaving_out(view, facts.kinds, facts.local, facts.me, now).listing() != facts.compare.compared.listing {
         return Err(refuse(words::NOT_A_FULL_COPY, "this home holds other rows than at the compare: freeze and compare again"));
     }
     let id = handover_id(facts.me, facts.to, now);
@@ -440,7 +467,7 @@ fn may_hand_over(view: &dyn View, machines: &MachinePart, me: MachineId) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage, keystore: &Keystore, key: &KeyHandle, now: Moment) -> Result<HandedOver, Refusal> {
     let sealed_by_from = keystore
-        .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, image.content))
+        .sign(key, PURPOSE_HANDOVER_SEALED, &sealed_statement(id, compare, image.content))
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
     let record = HandOverRecord {
         id,
@@ -520,7 +547,7 @@ fn put_record(view: &dyn View, next: HandOverRecord) -> (HandOverRecord, Batch) 
 }
 
 fn signed_word(machines: &MachinePart, by: MachineId, purpose: Purpose, id: Id, word: &Option<Signature>) -> bool {
-    matches!((machines.record(&by), word), (Some(r), Some(s)) if core_secret::verify(&r.key, purpose, &id.to_stored(), s))
+    word.as_ref().is_some_and(|s| signed_by(machines, by, purpose, &id.to_stored(), s))
 }
 
 /// On the old home, before the Gate gives the sealed image to the host: its signed word that the
@@ -562,14 +589,10 @@ pub fn adopt(
     if !signed_word(machines, record.from, PURPOSE_OFFER_LEFT, record.id, &record.left_by_from) {
         return Err(refuse(words::HANDOVER_STATE, "the offer does not carry the old home's word that it left"));
     }
-    let from_key = machines.record(&record.from).map(|r| r.key);
-    let sealed_ok = match (from_key, &record.sealed_by_from) {
-        (Some(k), Some(sig)) => {
-            record.image == Some(image.content)
-                && core_secret::verify(&k, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, image.content), sig)
-        }
-        _ => false,
-    };
+    let sealed_ok = record.image == Some(image.content)
+        && record.sealed_by_from.as_ref().is_some_and(|sig| {
+            signed_by(machines, record.from, PURPOSE_HANDOVER_SEALED, &sealed_statement(record.id, record.compare, image.content), sig)
+        });
     if !sealed_ok {
         return Err(refuse(words::HANDOVER_STATE, "the image is not the one the old home sealed for this hand-over"));
     }
@@ -591,12 +614,15 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
     if record.state != HomeState::SealedNotYetAdopted {
         return Err(refuse(words::HANDOVER_STATE, "only a hand-over that is not yet adopted can be cancelled"));
     }
-    still_waiting(view, record)?;
-    if held(view, record.id).transpose()?.as_ref().unwrap_or(record).left_by_from.is_some() {
+    // What decides is the sealed record this machine holds, never the caller's copy of it.
+    let Some(here) = held(view, record.id).transpose()?.filter(|h| h.state == HomeState::SealedNotYetAdopted && h.from == record.from) else {
+        return Err(refuse(words::HANDOVER_STATE, "this machine holds no sealed offer of that hand-over"));
+    };
+    if here.left_by_from.is_some() {
         return Err(refuse(words::HANDOVER_STATE, "the offer left this machine: the next home takes the cancel before this one serves again"));
     }
-    HOME_LIFE.go(record.state, HomeMove::Cancel, HomeState::HomeIsA)?;
-    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, ..record.clone() }).1)
+    HOME_LIFE.go(here.state, HomeMove::Cancel, HomeState::HomeIsA)?;
+    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, ..here }).1)
 }
 
 /// On the next home: takes the owner's cancel of an offer it has not adopted, under its signature.
@@ -634,6 +660,91 @@ fn progress(r: &HandOverRecord) -> u8 {
         (HomeState::SealedNotYetAdopted, true) => 1,
         _ => 2,
     }
+}
+
+/// The steps of Replica's life table a record of a hand-over has gone through from "home machine is
+/// A", each with the signed word that proves it, as the record carries them. A record whose words
+/// do not prove every step it claims is refused.
+fn proved_steps(machines: &MachinePart, r: &HandOverRecord) -> Result<Vec<(HomeState, HomeMove, HomeState)>, Refusal> {
+    let unproved = |why: &str| Err(refuse(words::HANDOVER_STATE, format!("a record of a hand-over that arrives: {why}")));
+    if r.id != handover_id(r.from, r.to, r.at) {
+        return unproved("its id is not the one its two machines and its moment give");
+    }
+    // A pick while the old home was away: Machine's signed act of the pick is folded into Machine's
+    // part, which then names the picked machine as the home.
+    if r.state == HomeState::HomeIsBAndAByItsOwnCopy {
+        if machines.home() != Some(r.to) || r.image.is_some() || r.sealed_by_from.is_some() || r.adopted_by_to.is_some() {
+            return unproved("a pick that Machine's part does not name as the home");
+        }
+        return Ok(vec![(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)]);
+    }
+    let sealed = match (r.image, &r.sealed_by_from) {
+        (Some(image), Some(s)) => signed_by(machines, r.from, PURPOSE_HANDOVER_SEALED, &sealed_statement(r.id, r.compare, image), s),
+        _ => false,
+    };
+    if !sealed {
+        return unproved("it does not carry the old home's signed word that it sealed the offer");
+    }
+    if r.left_by_from.is_some() && !signed_word(machines, r.from, PURPOSE_OFFER_LEFT, r.id, &r.left_by_from) {
+        return unproved("its word that the offer left is not the old home's");
+    }
+    let mut steps = vec![(HomeState::HomeIsA, HomeMove::HandOver, HomeState::SealedNotYetAdopted)];
+    match r.state {
+        HomeState::SealedNotYetAdopted if r.adopted_by_to.is_none() && r.cancel_taken_by_to.is_none() => {}
+        HomeState::HomeIsB
+            if r.cancel_taken_by_to.is_none()
+                && r.left_by_from.is_some()
+                && signed_word(machines, r.to, PURPOSE_ADOPTED, r.id, &r.adopted_by_to) =>
+        {
+            steps.push((HomeState::SealedNotYetAdopted, HomeMove::Adopt, HomeState::HomeIsB));
+        }
+        // A cancel travels only as the next home's signed word that it took it; a cancel before the
+        // offer left stays on the old home, the one machine that ever held the offer.
+        HomeState::HomeIsA if r.adopted_by_to.is_none() && signed_word(machines, r.to, PURPOSE_CANCEL_TAKEN, r.id, &r.cancel_taken_by_to) => {
+            steps.push((HomeState::SealedNotYetAdopted, HomeMove::Cancel, HomeState::HomeIsA));
+        }
+        _ => return unproved("its state is not proved by the signed word that state must carry"),
+    }
+    for (from, by, to) in &steps {
+        HOME_LIFE.go(*from, *by, *to)?;
+    }
+    Ok(steps)
+}
+
+/// What the record says of the hand-over itself, which no later step changes.
+fn same_hand_over(a: &HandOverRecord, b: &HandOverRecord) -> bool {
+    (a.id, a.from, a.to, a.compare, a.image, a.at, &a.sealed_by_from) == (b.id, b.from, b.to, b.compare, b.image, b.at, &b.sealed_by_from)
+}
+
+/// The one door for a record of a hand-over that arrives as a row, on every path that lands one
+/// (card T26): it is taken only as a later state of the record this store holds, by Replica's life
+/// table, with the signed word of every step between carried and verified ([`proved_steps`]). A
+/// record that skips a word, names another hand-over under the same key, or differs from the held
+/// one at the same step is refused; a proved one that has gone less far changes nothing.
+/// Several steps at once are taken (a peer sends the row as it stands, not each version it had),
+/// but only when each of them is proved.
+pub(crate) fn arriving_handover_holds(view: &dyn View, key: &RowKey, row: &Row, machines: &MachinePart) -> Result<(), Refusal> {
+    let unread = || refuse(words::HANDOVER_STATE, "a record of a hand-over that arrives does not read");
+    let arriving = row.read_in_form::<HandOverRecord>().map_err(|_| unread())?;
+    if *key != handover_key(arriving.id) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives under the key of another"));
+    }
+    let Some(here) = held(view, arriving.id).transpose()? else {
+        return proved_steps(machines, &arriving).map(|_| ());
+    };
+    if here == arriving {
+        return Ok(());
+    }
+    if !same_hand_over(&here, &arriving) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives that names another offer than the one held"));
+    }
+    // Two records of the same step that differ (a decision turned into the other, a word dropped):
+    // no step of the life table makes one from the other. A record that has gone less far is kept
+    // out by [`handover_that_stands`]; it too must prove its steps.
+    if progress(&arriving) == progress(&here) {
+        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives at the step held here but differs from it"));
+    }
+    proved_steps(machines, &arriving).map(|_| ())
 }
 
 /// Which of two rows of one hand-over stands when they meet in the receive: the record that has

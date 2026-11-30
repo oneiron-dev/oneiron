@@ -71,6 +71,8 @@ mod receive_tests;
 #[cfg(test)]
 mod receive_refusal_tests;
 #[cfg(test)]
+mod receive_door_tests;
+#[cfg(test)]
 mod path_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
