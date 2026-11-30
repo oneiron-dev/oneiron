@@ -293,8 +293,23 @@ impl Host {
             .sign(&key, PURPOSE_KEY_POSSESSION, &possession_message(vault, invited.person, public, KeyClass::Device))
             .expect("the device's key signs");
         let enrol = EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) };
-        done(self.call(Caller::Owner, &people_verbs::ENROL_KEY, &enrol, vault_place()));
+        // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
+        let answer = self.call(Caller::Owner, &people_verbs::ENROL_KEY, &enrol, vault_place());
+        let CallAnswer::Held { .. } = answer else { panic!("an Owner's change of keys is held for his own confirm: {answer:?}") };
+        let reports = self.confirm_the_one_open_ask();
+        assert!(reports.iter().flat_map(|r| &r.receipts).any(|r| r.verb == people_verbs::ENROL_KEY && r.end == ReceiptEnd::Applied), "a tick resumed the enrolment");
         (invited.person, key)
+    }
+
+    /// THE confirm of an Owner's own guarded act (card T10), as a host makes it: the Owner lists his open asks and
+    /// confirms the one ask by hand through `checkin.answer`, over its exact effect; the ticks resume the held act.
+    /// Gives the reports of the ticks.
+    fn confirm_the_one_open_ask(&mut self) -> Vec<TickReport> {
+        let asks: Vec<OpenAskSeen> = done_as(self.call(Caller::Owner, &checkin_verbs::OPEN_ASKS, &(), vault_place()));
+        let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
+        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+        done(self.call(Caller::Owner, &checkin_verbs::ANSWER, &confirm, vault_place()));
+        self.tick_until_quiet(8)
     }
 
     /// The Grant the pack asks for itself (DESIGN.md 4.2 item 8), given by the Owner at the whole
@@ -350,11 +365,7 @@ impl Host {
         let answer = self.call(Caller::Owner, &memory_verbs::ERASE, key, home());
         let CallAnswer::Held { receipt, .. } = answer else { panic!("an Owner's erase is held for his own confirm: {answer:?}") };
         assert_eq!((receipt.verb.clone(), receipt.end), (memory_verbs::ERASE, ReceiptEnd::Held));
-        let asks: Vec<OpenAskSeen> = done_as(self.call(Caller::Owner, &checkin_verbs::OPEN_ASKS, &(), vault_place()));
-        let [ask] = asks.as_slice() else { panic!("one open ask, the erase's: {asks:?}") };
-        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        done(self.call(Caller::Owner, &checkin_verbs::ANSWER, &confirm, vault_place()));
-        let reports = self.tick_until_quiet(8);
+        let reports = self.confirm_the_one_open_ask();
         let resumed = reports.iter().flat_map(|r| &r.receipts).find(|r| r.verb == memory_verbs::ERASE).expect("a tick resumed the erase");
         assert_eq!((resumed.end, resumed.actor), (ReceiptEnd::Applied, Holder::person(self.owner.expect("the Owner's id, kept from the install's receipt"))));
         reports
@@ -363,13 +374,17 @@ impl Host {
     /// The store as it is after the Gate is closed: the host opens the folder again with the
     /// machine's keystore, under the same key the Gate asked for (no verb shows every row).
     fn close_and_read_the_store(&mut self) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+        let snapshot = self.close_and_open_the_store().snapshot();
+        snapshot.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
+    }
+
+    /// The Gate closed and the store's folder opened again by the host, with the machine's keystore.
+    fn close_and_open_the_store(&mut self) -> Store {
         drop(self.gate.take());
         let folder = Host::store_folder(&self.dir);
         let mut keystore = Keystore::open(&Host::keys_folder(&self.dir)).expect("the keystore opens again");
         let (_, key) = keystore.file_key_for_folder(&folder).expect("the store's file key, found by the folder");
-        let (store, _write) = Store::open(&folder, key, FORMAT_STAMP).expect("the store opens again");
-        let snapshot = store.snapshot();
-        snapshot.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
+        Store::open(&folder, key, FORMAT_STAMP).expect("the store opens again").0
     }
 }
 
@@ -535,22 +550,19 @@ fn the_receipt_of_the_put_names_the_packs_verb_the_actor_and_the_place() {
     assert!(receipt.changed.contains(&core_pack_api::rows::memory::record_key(RecordId(put.note))), "{:?}", receipt.changed);
 }
 
-/// WHAT: DESIGN.md 4.2 item 5: after a verb a hook may "annotate the receipt".
-/// WHAT HAPPENED: the put lands with the hook declared and its body here, and the annotation
-/// "note of 9 bytes" is in neither the receipt nor the answer. The Gate calls the hook after the
-/// verb (`call/hooks.rs` `after`), checks its outcomes, collects the annotation into a list of
-/// notes and drops the list.
-/// WHERE: `crates/gate/src/call.rs` `write` (`drop(notes)`, TRIAL[gate-g6-7]); the fixed `Receipt`
-/// and `CallAnswer` (`crates/gate/src/types.rs`) have no field for a note or an annotation.
-/// KIND: GAP (of the lead's fixed types).
+/// DESIGN.md 4.2 item 5: after a verb a hook may "annotate the receipt". By card T13 a hook's note is kept on the
+/// act's measurement row (`gate.measurement`, keyed by the act's call), not on the receipt: the put lands with the
+/// hook declared and its body here, and the annotation "note of 9 bytes" is the first hook's note on that row.
 #[test]
-#[ignore = "GAP types.rs Receipt and CallAnswer: no field for a hook's annotation; call.rs write drops it (gate-g6-7)"]
 fn the_hook_after_put_annotates_the_receipt() {
     let mut h = Host::open();
     h.install_and_make_active();
     let (_, receipt) = h.put(Caller::Owner, "buy seeds");
     let annotation = format!("note of {} bytes", "buy seeds".len());
-    assert!(format!("{receipt:?}").contains(&annotation), "the receipt carries the hook's annotation: {receipt:?}");
+    assert!(!format!("{receipt:?}").contains(&annotation), "the receipt carries no note of a hook: {receipt:?}");
+    let store = h.close_and_open_the_store();
+    let measured = core_gate::call::read_measurement(&store.snapshot(), &receipt.call).expect("the act has a measurement row");
+    assert_eq!(measured.hooks.first().map(|hook| hook.note.as_str()), Some(annotation.as_str()), "{measured:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -655,18 +667,21 @@ fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
 #[test]
 #[ignore = "JOIN run is_home x tick arm_jobs_in_force (no home picked: armed, never claimed, silent); GAP install gives no Grant (gate-j2-13); DESIGN a pack's act always asks (gate-j2-14)"]
 fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
+    // The plain path (card T13): the install, then a tick. The tick runs the pack's own test, records the verdict,
+    // brings the content hash into force with the pack's Grant and its jobs, and fires the job that is due at once.
     let mut h = Host::open();
-    h.install_and_make_active();
-    h.put(Caller::Owner, SEEDS);
-    let ms = h.now + 1_000;
-    let report = h.tick_at(ms);
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let installed = h.install();
+    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Candidate), "a pack that carries code lands as a candidate");
+    let reports = h.tick_until_quiet(4);
+    let refused: Vec<&Refusal> = reports.iter().flat_map(|r| &r.refused).collect();
+    assert!(refused.is_empty(), "{refused:?}");
     assert!(
-        report.receipts.iter().any(|r| r.verb == JOB_DIGEST_COUNT && r.actor == pack_holder() && r.end == ReceiptEnd::Applied),
-        "the job fired as the pack and its act was applied"
+        reports.iter().flat_map(|r| &r.receipts).any(|r| r.verb == JOB_DIGEST_COUNT && r.actor == pack_holder() && r.end == ReceiptEnd::Applied),
+        "the job fired as the pack and its act was applied: {:?}",
+        reports.iter().map(|r| (r.receipts.iter().map(|r| (&r.verb, r.end)).collect::<Vec<_>>(), r.next_wake)).collect::<Vec<_>>()
     );
     let digests: Vec<DigestSeen> = done_as(h.call(Caller::Owner, &verbs::DIGEST_READ, &DigestArgs {}, home()));
-    assert_eq!(digests.iter().map(|d| d.count).sum::<u64>(), 1);
+    assert_eq!(digests.len(), 1, "the firing wrote the day's digest row: {digests:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
