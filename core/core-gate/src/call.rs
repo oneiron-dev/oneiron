@@ -792,6 +792,23 @@ fn pins(read: &ReadState, allowed: &Allowed) -> Batch {
     batch
 }
 
+/// GR11, the replay window: a caller's proof by a key names a nonce (the challenge's, which is the
+/// call's id), and Grant's planner spends it once, bound to the request and to this machine, with a
+/// row expected absent. The Gate joins that row to the act's batch, so the spend and the effect land
+/// in the one admitting commit or not at all; a proof whose nonce was spent is refused with Grant's
+/// word. A sign-in, the one machine, a pack's own Grant and a body's call of another verb present
+/// no proof with a nonce. An act held and then dropped spent nothing and may be called again.
+// TRIAL[join-GR11-read]: a read writes no row of its own and may be asked again under the same id (gate-j7a-1), so its proof's nonce is not spent; the design's replay window names requests with an effect.
+fn spent_proof(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, place: Place) -> Result<Batch, Refusal> {
+    let (ProvedActor::Person(proved) | ProvedActor::Invitee { proved, .. }) = &f.actor else { return Ok(Batch::new()) };
+    let core_people::ProofKind::Key { key, .. } = proved.kind else { return Ok(Batch::new()) };
+    if !judged.verb.is_write() {
+        return Ok(Batch::new());
+    }
+    let spent = core_grant::replay::SpentNonce { proof: key.id(), nonce: f.call.0, request: f.request, machine: gate.machine };
+    core_grant::replay::spend_nonce(&read.snapshot, &spent, place)
+}
+
 /// Where a step of a try lands: what the body's view served goes to Run's record of the try
 /// (`core_run::record_served`), in the step's own commit. Only an act that is a due job's firing
 /// (`Origin::Job`) whose work has an open try here is a step of a try; a host's call is a step of
@@ -846,10 +863,15 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
+    // GR11: the nonce of the caller's proof is spent in this, the admitting commit, in the act's own batch.
+    let spent = match spent_proof(gate, &read, f, judged, place) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
     // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
     let keeps = !read_only && !judged.verb.answer_not_kept && !matches!(out.after, hands::After::ForHost(_));
-    let mut batch = out.batch.and(out.bound).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
+    let mut batch = out.batch.and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait()).and(measurement::row(f, place, &notes, &out.served, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);

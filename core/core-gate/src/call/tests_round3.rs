@@ -58,6 +58,22 @@ fn output(answer: CallAnswer) -> Vec<u8> {
     }
 }
 
+/// A commit of rows a test sets up, outside any act.
+fn set_up(gate: &mut Gate, batch: Batch, t: Times) {
+    let actor = Holder::machine(gate.machine);
+    let plan = CommitPlan {
+        header: ActHeader { call: CallId::of(&[b"set up", &t.recording.0.to_le_bytes()]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host },
+        end: ReceiptEnd::Applied,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: Vec::new(),
+        keep_answer: None,
+    };
+    commit::commit_at(gate, plan, t).expect("the set-up rows land");
+}
+
 fn put_args() -> secret_verbs::PutArgs {
     let binding = Binding {
         account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"account"]),
@@ -112,18 +128,7 @@ fn sc17_a_repeat_gives_the_kept_answer_only_while_the_caller_may_read_the_rows_i
     assert_eq!(gate.store.snapshot().seq(), seq, "a repeat writes nothing");
 
     // The row the answer was made from leaves the vault.
-    let actor = Holder::machine(gate.machine);
-    let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"set up"]), verb: Name::new("test.set_up"), actor, for_whom: actor, place: place(), under: Vec::new(), origin: Origin::Host },
-        end: ReceiptEnd::Applied,
-        word: None,
-        batch: Batch::new().delete(key),
-        arrived: Vec::new(),
-        acts: Vec::new(),
-        clear: Vec::new(),
-        keep_answer: None,
-    };
-    commit::commit_at(&mut gate, plan, at(3_200)).expect("the row is removed");
+    set_up(&mut gate, Batch::new().delete(key), at(3_200));
     let seq = gate.store.snapshot().seq();
     match call(&mut gate, "rotate", secret_verbs::ROTATE, &rotate, at(3_300)) {
         CallAnswer::Done { output, receipt } => {
@@ -133,4 +138,48 @@ fn sc17_a_repeat_gives_the_kept_answer_only_while_the_caller_may_read_the_rows_i
         other => panic!("a repeat of an applied act: {other:?}"),
     }
     assert_eq!(gate.store.snapshot().seq(), seq, "a withheld repeat writes nothing");
+}
+
+/// GR11, the replay window: the nonce of the caller's proof is spent by Grant's planner in the
+/// commit that admits the act, as a row of that commit; the same proof presented for the same
+/// request when no key of the call answers for it is refused with Grant's word and applies nothing.
+#[test]
+fn gr11_the_nonce_of_the_callers_proof_is_spent_in_the_admitting_commit_and_a_replay_is_refused() {
+    let mut gate = open();
+    let id = CallId::of(&[b"put"]);
+    let receipt = match call(&mut gate, "put", secret_verbs::PUT, &put_args(), at(2_000)) {
+        CallAnswer::Done { receipt, .. } => receipt,
+        other => panic!("the put is applied: {other:?}"),
+    };
+    let owner = gate.keystore.public(&gate.signing_key.expect("start A signs with the Owner's key")).expect("its public key");
+    let nonce = core_grant::replay::nonce_key(owner.id(), id.0);
+    assert!(gate.store.snapshot().get(&nonce).is_some(), "the spent nonce is a row");
+    assert!(receipt.changed.contains(&nonce), "written by the act's own commit: {:?}", receipt.changed);
+
+    // The key of the call is gone (a copy brought back without it): GA-3 does not answer, Grant's row does.
+    set_up(&mut gate, Batch::new().delete(RowKey::by_id(crate::kinds::TABLE_CALL, id.0)), at(2_100));
+    let custody = gate.store.snapshot().scan(&TABLE_CUSTODY, b"").len();
+    match call(&mut gate, "put", secret_verbs::PUT, &put_args(), at(2_000)) {
+        CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_grant::words::NONCE_SPENT),
+        other => panic!("a replayed proof is refused: {other:?}"),
+    }
+    assert_eq!(gate.store.snapshot().scan(&TABLE_CUSTODY, b"").len(), custody, "the replay kept no second value");
+}
+
+/// VA4: a vault whose end row does not read serves no act (it fails closed), before the verb is
+/// looked up and with no row written.
+#[test]
+fn va4_no_act_is_admitted_in_a_vault_whose_end_row_does_not_read() {
+    let mut gate = open();
+    let end = RowKey { table: core_vault::end::TABLE_END, key: b"vault".to_vec() };
+    set_up(&mut gate, Batch::new().put(core_rows::store::Draft::of(end, core_vault::end::KIND_END, place(), &"not an end row")), at(2_000));
+    let seq = gate.store.snapshot().seq();
+    match call(&mut gate, "put", secret_verbs::PUT, &put_args(), at(2_100)) {
+        CallAnswer::Refused { refusal, receipt } => {
+            assert_eq!(refusal.word, core_vault::words::END_UNREADABLE);
+            assert!(receipt.is_none());
+        }
+        other => panic!("the vault serves nothing: {other:?}"),
+    }
+    assert_eq!(gate.store.snapshot().seq(), seq, "nothing is written");
 }
