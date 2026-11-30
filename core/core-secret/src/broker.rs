@@ -348,13 +348,28 @@ fn watchable(value: &[u8]) -> bool {
 }
 
 /// Removes every form of `value` from `answer`: the raw bytes (so also `Bearer <value>`), its JSON
-/// escapes, its base64 (standard and URL-safe, with and without padding) and its percent-encoded
-/// forms (ARCH-0069 `#model-adapter-strip-forms`). Each becomes [`STRIPPED`]. Decodings nested
-/// inside one another are not followed in the trial.
+/// escapes, its base64 (standard and URL-safe, with and without padding, at any byte offset of a
+/// longer stream, wrapped over lines) and its percent-encoded forms (ARCH-0069
+/// `#model-adapter-strip-forms`), also under nested escapes ([`NESTED_DEPTH`]). Each becomes [`STRIPPED`].
 pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     if value.is_empty() {
         return answer.to_vec();
     }
+    let (mut b64, mut forms) = forms_of(value);
+    let unwrapped = strip_wrapped(answer, &b64);
+    let answer = unwrapped.as_deref().unwrap_or(answer);
+    let undecoded = strip_nested(answer, value);
+    let answer = undecoded.as_deref().unwrap_or(answer);
+    let (out, _) = strip_forms_before(answer, &forms, answer.len());
+    for f in forms.iter_mut().chain(b64.iter_mut()) {
+        wipe_vec(f);
+    }
+    out
+}
+
+/// The forms of `value` one match finds: its base64 forms apart (the wrapped pass reads them), and
+/// every form, longest first.
+fn forms_of(value: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut b64 = Vec::new();
     for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
         b64.push(base64(value, alphabet, pad));
@@ -371,20 +386,22 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
     }
     b64.sort_by_key(|f| std::cmp::Reverse(f.len()));
     b64.dedup();
-    let unwrapped = strip_wrapped(answer, &b64);
-    let answer = unwrapped.as_deref().unwrap_or(answer);
-    let undecoded = strip_nested(answer, value);
-    let answer = undecoded.as_deref().unwrap_or(answer);
     let mut forms = vec![value.to_vec(), json_escaped(value, true), json_escaped(value, false)];
-    forms.append(&mut b64);
+    forms.extend(b64.iter().cloned());
     forms.push(percent_encoded(value, b"0123456789ABCDEF"));
     forms.push(percent_encoded(value, b"0123456789abcdef"));
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
+    (b64, forms)
+}
+
+/// Replaces each form that STARTS before `limit`, longest first; gives the bytes out and where it
+/// stopped (at `limit` or past it, at the end of a form that started before it).
+fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(answer.len());
     let mut i = 0;
-    'next: while i < answer.len() {
-        for f in &forms {
+    'next: while i < limit {
+        for f in forms {
             if answer[i..].starts_with(f) {
                 out.extend_from_slice(STRIPPED);
                 i += f.len();
@@ -394,10 +411,63 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
         out.push(answer[i]);
         i += 1;
     }
-    for f in &mut forms {
-        wipe_vec(f);
+    (out, i)
+}
+
+/// A reply that arrives in parts (a stream, a media body), stripped as its parts pass: every form
+/// of the placed value is replaced, also one that an edge between two parts cuts, since fewer bytes
+/// than the longest form are held back. The plain forms and the offset cores are read; a stream is
+/// never cut for holding the value (SC5).
+// PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
+pub struct StreamStrip {
+    forms: Vec<Vec<u8>>,
+    held: Vec<u8>,
+    keep: usize,
+}
+
+impl fmt::Debug for StreamStrip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StreamStrip({} bytes held)", self.held.len())
     }
-    out
+}
+
+impl StreamStrip {
+    /// A strip for the answer of one placed request.
+    pub fn of(placed: &PlacedRequest) -> StreamStrip {
+        let (mut b64, forms) = forms_of(&placed.value);
+        for f in &mut b64 {
+            wipe_vec(f);
+        }
+        let keep = forms.iter().map(Vec::len).max().unwrap_or(1) - 1;
+        StreamStrip { forms, held: Vec::new(), keep }
+    }
+    /// Takes the next part; gives back the bytes that may be released now.
+    pub fn feed(&mut self, part: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(part);
+        if self.held.len() <= self.keep {
+            return Vec::new();
+        }
+        let (out, stopped) = strip_forms_before(&self.held, &self.forms, self.held.len() - self.keep);
+        let mut rest = self.held.split_off(stopped);
+        std::mem::swap(&mut self.held, &mut rest);
+        wipe_vec(&mut rest);
+        out
+    }
+    /// The end of the stream: the bytes held back, stripped.
+    pub fn finish(mut self) -> Vec<u8> {
+        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len());
+        wipe_vec(&mut self.held);
+        out
+    }
+}
+
+impl Drop for StreamStrip {
+    fn drop(&mut self) {
+        wipe_vec(&mut self.held);
+        for f in &mut self.forms {
+            wipe_vec(f);
+        }
+    }
 }
 
 /// Strips each base64 form of the value that whitespace cuts (a wrapped line of MIME or PEM), from
@@ -653,6 +723,24 @@ mod tests {
         assert_eq!(strip_value(&[&deep[..], b" kept"].concat(), value), [STRIPPED, b" kept"].concat());
         // Prose with an escape that does not hide the value is left alone.
         assert_eq!(strip_value(b"50% off a%20b", value), b"50% off a%20b");
+    }
+
+    #[test]
+    fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
+        let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone() };
+        let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
+        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len());
+        for size in [1, 3, 7, 40, 1000] {
+            let mut strip = StreamStrip::of(&placed);
+            let mut out = Vec::new();
+            for part in answer.chunks(size) {
+                out.extend(strip.feed(part));
+            }
+            out.extend(strip.finish());
+            assert_eq!(out, whole, "parts of {size}");
+        }
+        assert!(!whole.windows(value.len()).any(|w| w == value.as_slice()));
     }
 
     #[test]

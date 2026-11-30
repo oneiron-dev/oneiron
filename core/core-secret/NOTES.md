@@ -518,8 +518,8 @@ around the port's `send`; `custody::sweep_deposits` and `resume_retires`; `Keyst
 | SC2 inputs stay sealed or become handles | `t27_a_held_put_that_is_refused_leaves_no_row_and_no_key`; `a_put_and_a_rotation_take_a_deposit_resolved_before_the_body` |
 | SC3 the same value in every layout | `a_recovery_phrase_is_found_in_every_layout_and_prose_or_a_wrong_checksum_is_not`; `the_scan_finds_its_declared_patterns_and_leaves_prose_alone` |
 | SC4 masking changes only the value's spans | `se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore` |
-| SC5 streaming finds hits across chunk edges | fell away: a write reaches the scan whole; no stream is ported |
-| SC6 memory reserved before allocation, no whole-input assembly | fell away with the stream; buffers that hold a value are sized once (`envelope::open_parts`) |
+| SC5 streaming finds hits across chunk edges | the broker: `a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form`; the scan: fell away (a write reaches it whole) |
+| SC6 memory reserved before allocation, no whole-input assembly | `StreamStrip` holds fewer bytes than the longest form, never the whole reply; buffers that hold a value are sized once (`envelope::open_parts`) |
 | SC7 secret temporaries wiped | `debug_shows_no_key_bytes`; the wipe is by type (`Secret32`, `PlacedRequest`), not by a test |
 | SC8 a release is a safe copy, a placeholder or a refusal | `a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back` |
 | SC9 receipts and views carry no value | `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them` |
@@ -550,11 +550,10 @@ Brought: the send is the host's port (`broker::OutsideSend`, with the old `send.
 no redirect, no retry, no proxy, no decoding); a refusal carries no value (`error.rs`, held by `use_through` stripping the
 port's refusal); the buffered strip of the raw value, `Bearer`, JSON escapes, percent forms and both base64 alphabets
 (`strip.rs`, FIX 6103: `strip_value`, the trial's, now with the old offset cores: the value's base64 at any byte offset of a longer stream); base64 wrapped across whitespace and the nested decodings through percent and JSON
-escapes to depth 3, a deeper run stripped whole (`strip.rs`, FIX 8560 and 11564: `strip_wrapped`, `strip_nested`); the watchable rule (`strip.rs`: a value under 8 bytes, with `%`,
+escapes to depth 3, a deeper run stripped whole (`strip.rs`, FIX 8560 and 11564: `strip_wrapped`, `strip_nested`); a reply in parts stripped as its parts pass, a form cut by an edge found whole (`send/reply_forms.rs`, FIX 6103: `StreamStrip`); the watchable rule (`strip.rs`: a value under 8 bytes, with `%`,
 the redaction mark or bytes outside visible ASCII is never placed: `secret.value_not_watchable`); the plain path
 (`call.rs`, `check_path`: no escape, no dot or empty segment, no fragment, checked before any key is read: `secret.path_not_plain`); the credential headers the
-broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each a later piece:  the exact `https` origin and the request's own headers (`call.rs`, FIX 8558; NEW's request has no scheme and no headers yet); the request digest (`digest.rs`) is held by the type: `AdmittedUse` keeps the request private and `place` consumes it, so nothing changes it between the admission and the send; the one-hop download redirect (`send.rs`, `shape.rs`); streamed
-replies stripped by a watch as chunks pass (`reply_forms.rs`, FIX 6103) and the Git and LFS exchanges (`git_http.rs`,
+broker alone adds (`shape.rs`, `digest.rs`: `Placement`). Not brought yet, each a later piece:  the exact `https` origin and the request's own headers (`call.rs`, FIX 8558; NEW's request has no scheme and no headers yet); the request digest (`digest.rs`) is held by the type: `AdmittedUse` keeps the request private and `place` consumes it, so nothing changes it between the admission and the send; the one-hop download redirect (`send.rs`, `shape.rs`); the Git and LFS exchanges (`git_http.rs`,
 `lfs_http.rs`, OSH-3). Not brought, by the owner's ruling: none of the old broker's rows is a table of a provider's terms
 (its `Shape` rows are wire protocol, not where a login may live), so nothing is left out for that reason; nothing of
 `seat_login/siwc/` is brought. The old crate holds no renewal of a login and no receipt per presentation: renewal is the
