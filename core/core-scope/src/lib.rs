@@ -185,6 +185,8 @@ pub mod words {
     pub const FULL_HISTORY_FROM_OUTSIDE: Name = Name::new("scope.full_history_from_outside");
     /// The person named was erased from the vault and is added to no roster again.
     pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
+    /// A line carried by a signed act names a mover the act's signer does not write for.
+    pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
 }
 
 /// Every word of [`words`].
@@ -212,6 +214,7 @@ pub fn words() -> Vec<Name> {
         NOT_NARROWER,
         FULL_HISTORY_FROM_OUTSIDE,
         PERSON_ERASED,
+        LINE_BY_ANOTHER,
     ]
 }
 

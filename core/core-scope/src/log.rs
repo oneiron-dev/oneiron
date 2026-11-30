@@ -190,6 +190,19 @@ impl ChangeLog {
         Ok(ChangeLog { of: self.of, lines })
     }
 
+    /// Takes one line that another machine wrote: the line is what its id says (so it is a line of
+    /// this roster) and every line it knew is here. A line the log already holds changes nothing.
+    pub fn take(&mut self, line: Change) -> Result<(), Refusal> {
+        if line_id(&self.of, &line.knew, line.at, &line.by, &line.what) != line.id {
+            return Err(Refusal::new(words::LOG_LINE_ALTERED, format!("a line for the log of {} is not what its id says", self.of)));
+        }
+        if let Some(missing) = line.knew.iter().find(|k| !self.lines.contains_key(k)) {
+            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a line for the log of {} knew the line {missing}, which the log lacks", self.of)));
+        }
+        self.lines.entry(line.id).or_insert(line);
+        Ok(())
+    }
+
     /// For every line, every line before it (the lines it knew, and theirs).
     fn ancestors(&self) -> BTreeMap<ChangeId, BTreeSet<ChangeId>> {
         let mut done: BTreeMap<ChangeId, BTreeSet<ChangeId>> = BTreeMap::new();
@@ -303,12 +316,116 @@ impl ChangeLog {
     }
 }
 
+// CHOICE[T1]: a line of a roster's change log travels as the payload of one signed act; Scope's rule reads the act's parts in the one form of `core-rows` and names neither Vault nor a key.
+/// The kind of signed act that carries one line of a room's member list.
+pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
+/// The kind of signed act that carries one line of a private thread's audience.
+pub const ACT_THREAD_LINE: Name = Name::new("scope.thread.line");
+static ACT_KINDS: [Name; 2] = [ACT_ROOM_LINE, ACT_THREAD_LINE];
+
+#[derive(Serialize, Deserialize)]
+struct LineOfAct {
+    roster: Id,
+    line: Change,
+}
+
+/// The payload of the signed act that carries `line` of the roster `roster`, in the stored form.
+pub fn act_payload(roster: Id, line: &Change) -> Vec<u8> {
+    core_rows::form::encode(&LineOfAct { roster, line: line.clone() }).expect("a line holds ids, names and numbers, which always encode")
+}
+
+/// What Scope's signed acts so far amount to: the change log of every room and of every private
+/// thread, by the roster's id. Who is in is the fold of a log ([`ChangeLog::fold`]), never kept beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RosterLogs {
+    pub rooms: BTreeMap<Id, ChangeLog>,
+    pub threads: BTreeMap<Id, ChangeLog>,
+}
+
+/// Scope's fold rule (card T1): one act carries one line. The line must be what its id says, name
+/// the mover the Gate proved for the act's signer, and know only lines the log holds; then it is
+/// put in. Two machines that fold the same acts, in any order their `knew` allows, hold the same
+/// logs, and an act folded twice changes nothing (SC2: a repeated add moves no window).
+pub struct RosterLines;
+
+impl core_rows::act::FoldRule for RosterLines {
+    type Part = RosterLogs;
+    /// The person the Gate proved the act's signer writes for (People and Secret sit above Scope).
+    type Handed<'a> = Id;
+    fn kinds(&self) -> &[Name] {
+        &ACT_KINDS
+    }
+    fn fold_act(&self, part: &mut RosterLogs, act: &core_rows::act::ActParts, mover: &Id) -> Result<(), Refusal> {
+        let logs = match &act.kind {
+            k if *k == ACT_ROOM_LINE => &mut part.rooms,
+            k if *k == ACT_THREAD_LINE => &mut part.threads,
+            other => return Err(Refusal::new(words::ROW_UNREADABLE, format!("the act {} is of the kind {other}, which Scope does not read", act.id))),
+        };
+        let LineOfAct { roster, line } = core_rows::form::decode(&act.payload)
+            .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("the payload of the act {} is no line of a roster: {e:?}", act.id)))?;
+        if line.by != *mover {
+            return Err(Refusal::new(words::LINE_BY_ANOTHER, format!("the line in the act {} names a mover the act's signer does not write for", act.id)));
+        }
+        // The part is touched only once the line is taken: a refusal leaves it as it was.
+        let mut log = logs.get(&roster).cloned().unwrap_or_else(|| ChangeLog::new(roster));
+        log.take(line)?;
+        logs.insert(roster, log);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
+    use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
 
     const P: Purpose = Purpose::new("test.scope.log");
+
+    fn act(kind: Name, n: u8, payload: Vec<u8>) -> ActParts {
+        ActParts { id: Id::of(P, &[&[n], &payload]), vault: Some(VaultRef(id("vault"))), kind, signer: id("a key of the mover"), seq: u64::from(n), parents: Vec::<ParentRef>::new(), at: Moment(u64::from(n)), payload }
+    }
+
+    /// Card T1 for Scope: a roster's line is the payload of a signed act, and the fold of the acts
+    /// is the roster's log, the same on every machine.
+    #[test]
+    fn t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine() {
+        let (room, owner, member, guest) = (id("room"), id("owner"), id("member"), id("guest"));
+        let (base, first) = ChangeLog::new(room).write(Moment(1), owner, add(owner, History::Full));
+        let (base, second) = base.write(Moment(2), owner, add(member, History::Full));
+        // Two machines go on from the same log without knowing of each other.
+        let (here, removed) = base.write(Moment(3), owner, ChangeWhat::Remove { who: member });
+        let (there, added) = base.write(Moment(4), member, add(guest, History::FromNow));
+        let as_act = |n: u8, line: &Change| act(ACT_ROOM_LINE, n, act_payload(room, line));
+        let fold = |order: &[(u8, &Change)]| {
+            let mut part = RosterLogs::default();
+            for (n, line) in order {
+                RosterLines.fold_act(&mut part, &as_act(*n, line), &line.by()).unwrap();
+            }
+            part
+        };
+        let one = fold(&[(1, &first), (2, &second), (3, &removed), (4, &added)]);
+        let other = fold(&[(1, &first), (2, &second), (4, &added), (3, &removed), (2, &second)]);
+        assert_eq!(one, other, "the order of arrival and a replay change nothing");
+        assert_eq!(one.rooms[&room], here.merge(&there).unwrap(), "the fold of the acts is the merge of the two machines' logs");
+        assert!(one.threads.is_empty() && RosterLines.kinds().contains(&ACT_ROOM_LINE));
+        // A refused act leaves the part as it was.
+        let mut part = fold(&[(1, &first)]);
+        let before = part.clone();
+        let refused = |part: &mut RosterLogs, act: &ActParts, mover: Id| RosterLines.fold_act(part, act, &mover).unwrap_err().word;
+        assert_eq!(refused(&mut part, &as_act(3, &removed), owner), words::LOG_INCOMPLETE, "a line that knew a line the log lacks");
+        assert_eq!(refused(&mut part, &as_act(2, &second), member), words::LINE_BY_ANOTHER, "a line that names another mover than the signer's");
+        let mut altered = second.clone();
+        altered.at = Moment(0);
+        assert_eq!(refused(&mut part, &as_act(2, &altered), owner), words::LOG_LINE_ALTERED);
+        assert_eq!(refused(&mut part, &act(ACT_ROOM_LINE, 2, act_payload(id("another room"), &second)), owner), words::LOG_LINE_ALTERED, "a line of another roster");
+        assert_eq!(refused(&mut part, &act(ACT_ROOM_LINE, 2, b"no line".to_vec()), owner), words::ROW_UNREADABLE);
+        assert_eq!(part, before);
+        // A thread's line is kept apart from a room's.
+        RosterLines.fold_act(&mut part, &act(ACT_THREAD_LINE, 5, act_payload(room, &first)), &owner).unwrap();
+        assert_eq!((part.rooms.len(), part.threads.len()), (1, 1));
+    }
+
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
     }
