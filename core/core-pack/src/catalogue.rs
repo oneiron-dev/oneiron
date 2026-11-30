@@ -471,11 +471,15 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
             let batch = owing_test_run(write(None, &row, place, true), decl);
             Ok((row, batch))
         }
-        Some((_, row)) if row.choice.pin == decl.pin() => Ok((row, Batch::new())),
+        Some((_, row)) if row.choice.pin == decl.pin() && row.state != S::Removed => Ok((row, Batch::new())),
         Some((found, old)) if old.state == S::Removed => {
-            let to = PACK_LIFE.go(S::Removed, M::Install, to)?;
-            let row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
-            let batch = owing_test_run(write(Some(&found), &row, place, true), decl);
+            // PK2, PK9: a passed verdict is honoured again for exactly the hash it judged; any other hash is tested.
+            let passed = old.verdict.filter(|v| v.passed && v.hash == decl.content_hash());
+            let to = PACK_LIFE.go(S::Removed, M::Install, if passed.is_some() { S::Active } else { to })?;
+            let mut row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
+            row.verdict = passed;
+            let written = write(Some(&found), &row, place, true);
+            let batch = if passed.is_some() { written } else { owing_test_run(written, decl) };
             Ok((row, batch))
         }
         Some(_) => Err(Refusal::new(

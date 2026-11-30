@@ -972,3 +972,22 @@ fn pk13_the_packs_own_list_and_the_vaults_are_compared_and_a_line_only_the_vault
     let missing = compare(&pack, &[]);
     assert_eq!(missing.only_in_pack.len(), 2);
 }
+
+#[test]
+fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    apply(&mut w, remove(&store.snapshot(), &n("mail"), place()).unwrap());
+    // The same bytes again: the verdict it earned stands, and no test run is owed.
+    let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
+    assert_eq!(row.state, PackState::Active);
+    assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+    // Other bytes under the same name: a candidate, tested again.
+    let mut m1b = m1.clone();
+    m1b.words.error_words.push(n("mail.refused"));
+    let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
+    assert_eq!(row.state, PackState::Candidate);
+    assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
+}
