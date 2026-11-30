@@ -52,12 +52,15 @@ B01-10 | DOCS-DIFFER | light | "No two Registers share a NAME" (the old trait's 
 B01-11 | CROSS-NOTION | light | The pack byte map of ARCH-0058 (a local byte per installed pack kind, interned at install, remapped by name between vaults) needs the Store and a batch. It cannot sit here; if local bytes come back they belong to Pack.
 B01-12 | DOCS-DIFFER | light | Three pieces marked COPY are ports: the old `lib.rs` (the trial's `Id` and `file_hash` stay), the derive's `lib.rs` (SideKey cut, the examples moved to the trait so that the derive names nothing above it), and the rule tests (the legacy recipes and the central list cut; `serde_json` replaced by a hand-written `Serialize`).
 
+B01-13 | CONTRACT-GAP | medium | The derive writes the path `::core_base::register::Words`. A pack that names `core-pack-api` alone cannot use it: the path does not resolve there. serde's way is an attribute that names the crate (`#[serde(crate = "...")]`); `typed_id!` has no such limit because it uses `$crate`.
+
 ## Properties with no test here, one line each
 
 - FP2: which inputs an id keeps across a retry or a reimport is the caller's choice of parts; no code of it is here.
 - FP7: no counter search came over. The counter's encoding is `Fingerprinter::u64`: 8 bytes, low byte first, one framed part (`number_and_flag_are_framed_parts`).
 - FP8: a derived id has no reserved range. Every `Id::of` reads back from its stored form; rule byte 0 is refused (`rg7_a_stored_id_reads_only_a_declared_rule`).
 - FP9: no session key and no process key below the host.
+- RG7 for a list of words: a stored word is its name, not a number; a row that is retired stays in the enum, so its name is never given to another meaning. The one numeric table here is the rule byte of an id, and that is tested.
 - RG5, the part on pack bytes as decimal text: there are no kind bytes; a kind is its `Name`, and a decimal text is a valid name (`rg5_rg6_a_name_has_one_spelling_in_every_form`).
 
 ## Marks
