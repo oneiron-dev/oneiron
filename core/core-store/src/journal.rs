@@ -117,10 +117,16 @@ pub(crate) struct JournalEngine {
 impl JournalEngine {
     /// Opens (or makes) the store in `files`. Gives the engine, the image and the plain bytes
     /// of every record after it, in order, for the door to apply again.
-    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, format_stamp: &str) -> Result<(JournalEngine, Opened), Refusal> {
+    /// `beside_a_writer` is the relaxed constraint of the one writer: the lock is then not asked to exclude.
+    pub fn open(
+        files: Arc<dyn StoreFiles>,
+        key: Arc<FileKey>,
+        format_stamp: &str,
+        beside_a_writer: bool,
+    ) -> Result<(JournalEngine, Opened), Refusal> {
         crate::files::check_stamp_text(format_stamp)?;
         files.make_folder("").map_err(|e| io("make the store's folder", e))?;
-        let lock = files.lock_writer()?;
+        let lock = if beside_a_writer { files.lock_writer_beside_another()? } else { files.lock_writer()? };
         let has_journal = files.exists(JOURNAL_FILE).map_err(|e| io("look for the journal", e))?;
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_journal)?;
 

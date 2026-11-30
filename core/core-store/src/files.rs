@@ -61,6 +61,13 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// value was handed to a store before. The lock's life bounds every handle of the value: what
     /// it keeps open is closed when the lock is dropped, and it refuses every write after that.
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
+    /// [`StoreFiles::lock_writer`] for a store the Gate opens with the constraint of the one writer
+    /// relaxed ([`crate::KEY_REFUSE_A_SECOND_WRITER`]): when another open store holds the lock,
+    /// the value given holds none and the store opens beside it. Files that do not know how
+    /// refuse as [`StoreFiles::lock_writer`] does.
+    fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        self.lock_writer()
+    }
     /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
     fn folder(&self) -> Option<&Path>;
     /// Told after each named step of a commit or a compaction (ST-2). An `Err` stops the store
@@ -107,7 +114,8 @@ pub struct FolderFiles {
 /// lock's life bounds every handle.
 struct OpenFolder {
     held: Arc<Mutex<Held>>,
-    _lock: WriterLock,
+    /// `None` only for a store opened beside another writer (the relaxed constraint).
+    _lock: Option<WriterLock>,
 }
 
 impl Drop for OpenFolder {
@@ -137,6 +145,25 @@ impl FolderFiles {
             Served::NotYet => Err(io::Error::other("these files write only once their store holds the writer lock")),
             Served::Closed => Err(io::Error::other("the store of these files is closed; a files value serves one open")),
         }
+    }
+
+    /// Takes the writer lock for this value's one open. `beside_another`: when another open store
+    /// holds the lock, go on with none.
+    fn serve(&self, beside_another: bool) -> Result<Box<dyn Send + Sync>, Refusal> {
+        let mut held = crate::engine::hold(&self.held);
+        if held.served != Served::NotYet {
+            return Err(Refusal::new(
+                words::WRITER_LOCKED,
+                "these files were handed to a store already; a files value serves one open, so each open takes a new one",
+            ));
+        }
+        let lock = match WriterLock::take(&self.folder) {
+            Ok(lock) => Some(lock),
+            Err(refusal) if beside_another && refusal.word == words::WRITER_LOCKED => None,
+            Err(refusal) => return Err(refusal),
+        };
+        held.served = Served::Open;
+        Ok(Box::new(OpenFolder { held: self.held.clone(), _lock: lock }))
     }
 
     fn with_appending<T>(&self, name: &str, f: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
@@ -215,16 +242,10 @@ impl StoreFiles for FolderFiles {
         File::open(self.path(under))?.sync_all()
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
-        let mut held = crate::engine::hold(&self.held);
-        if held.served != Served::NotYet {
-            return Err(Refusal::new(
-                words::WRITER_LOCKED,
-                "these files were handed to a store already; a files value serves one open, so each open takes a new one",
-            ));
-        }
-        let lock = WriterLock::take(&self.folder)?;
-        held.served = Served::Open;
-        Ok(Box::new(OpenFolder { held: self.held.clone(), _lock: lock }))
+        self.serve(false)
+    }
+    fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        self.serve(true)
     }
     fn folder(&self) -> Option<&Path> {
         Some(&self.folder)
@@ -262,10 +283,8 @@ impl WriterLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                return Err(Refusal::new(
-                    words::WRITER_LOCKED,
-                    "the writer lock of this store is held, by another process or another open store",
-                ));
+                let why = "the writer lock of this store is held, by another process or another open store";
+                return Err(crate::constraints::refused(words::WRITER_LOCKED, crate::constraints::KEY_REFUSE_A_SECOND_WRITER, why));
             }
             Err(TryLockError::Error(e)) => return Err(io("take the writer lock", e)),
         }
