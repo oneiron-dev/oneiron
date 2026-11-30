@@ -1,6 +1,6 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.48 s | `cargo test -p core-memory`: 3.45 s | 8,924 lines of Rust (5,186 of code, 3,738 of tests)
+`cargo check -p core-memory` after a warm one-line edit: 0.37 s | `cargo test -p core-memory`: 6.55 s | 9,559 lines of Rust (5,571 of code, 3,988 of tests)
 
 ## Core wave, third run: the old-fix properties, the vector graph serves, the second reader's lines
 
