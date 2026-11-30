@@ -1,3 +1,5 @@
+// PORTED FROM crates/oneiron-setting-contract/src/scope.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/setting/mod.rs @ fc850abbb26
 //! The rows of Setting: a value of a key at a place, the default the vault accepted for each key,
 //! and the list of keys whose default it accepted. Every move here answers with a `Batch`; the
 //! Gate applies it (step 2, 4.1 rule 1).
@@ -22,6 +24,9 @@ pub enum SettingPlace {
     Project(Id),
     Person(Id),
     Machine(Id),
+    /// One item of a family of keys: a line, a machine's device (cards T28, T30). Its row sits at the level of the whole
+    /// vault and meets the vault's row as a machine's does.
+    Item(Id),
 }
 
 impl SettingPlace {
@@ -31,9 +36,10 @@ impl SettingPlace {
             SettingPlace::Project(_) => PlaceKind::Project,
             SettingPlace::Person(_) => PlaceKind::Person,
             SettingPlace::Machine(_) => PlaceKind::Machine,
+            SettingPlace::Item(_) => PlaceKind::Item,
         }
     }
-    // CHOICE[T5]: the vault's row, a person's and a machine's sit at `Location::Vault`, the one vault-level place; a project's inside a world.
+    // CHOICE[T5]: the vault's row, a person's, a machine's and an item's sit at `Location::Vault`, the one vault-level place; a project's inside a world.
     /// Where the row sits: a project's row inside a world, every other row at the level of the whole vault.
     pub fn location(&self, world: Id) -> Location {
         match self {
@@ -47,12 +53,13 @@ impl SettingPlace {
             SettingPlace::Project(_) => 1,
             SettingPlace::Person(_) => 2,
             SettingPlace::Machine(_) => 3,
+            SettingPlace::Item(_) => 4,
         }
     }
     fn id(&self) -> Option<Id> {
         match self {
             SettingPlace::Vault => None,
-            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) => Some(*i),
+            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) | SettingPlace::Item(i) => Some(*i),
         }
     }
 }
@@ -159,6 +166,7 @@ pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
         (1, false) => SettingPlace::Project(Id::from_stored(id)?),
         (2, false) => SettingPlace::Person(Id::from_stored(id)?),
         (3, false) => SettingPlace::Machine(Id::from_stored(id)?),
+        (4, false) => SettingPlace::Item(Id::from_stored(id)?),
         _ => return None,
     };
     Some(SlotId { key, place })
@@ -229,7 +237,7 @@ fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
     }
 }
 
-fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
+pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
     if value_fits(decl, value) {
         Ok(())
     } else {

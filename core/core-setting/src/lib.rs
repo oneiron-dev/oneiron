@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/settings/device_local.rs @ fc850abbb26
 //! Notion 9: **Setting** (DESIGN.md 3.8; step 2, 5.1 row 9 and seam 9; step 3, 1.7).
 //!
 //! The one decision it hides: how a choice is stored, layered and read: one function that gives
@@ -11,10 +12,17 @@
 //!   ([`KeyTable`]), which refuses a default that refuses work and names no carrier;
 //! - the rows ([`ValueRow`], [`DefaultRow`], [`AcceptedKeys`]) and the moves that write them as a
 //!   `Batch`: [`set`], [`clear`], [`accept_default`], [`first_commit`], [`keys_new_in_build`];
-//! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in;
-//! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`];
+//! - the ONE read of the value in force, [`value_in_force`], along a `ParentChain` handed in, and the read of keys
+//!   bound by a rule across keys, a broken combination read as the strictest ([`values_under_rules`]);
+//! - the classification the Gate judges a change by: [`classify_change`], [`classify_default`]; and the entry of the
+//!   vault's list of changes the Gate adds to the change's commit ([`record_change`], [`value_change`]);
 //! - the ONE mark of a key, risky or normal: who may change it ([`may_change`]), the Owner's move of the mark
-//!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`]);
+//!   ([`move_mark`]) and the risky keys now relaxed, which the taint line reads ([`relaxed_risky`], the read, over
+//!   [`relaxation`], the pure classification);
+//! - a value fitted from runs, kept per slot and never wider than the value in force ([`record_fit`],
+//!   [`fitted_value`]);
+//! - a pack's proposed default, kept until the Owner or a pack-trust Grant for its class accepts it
+//!   ([`propose_default`], [`accept_proposed`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
 //!   [`fold_act`], the rooting batch act ([`rooting_payload`]) and the rows as a view of the
 //!   fold ([`projection`]).
@@ -25,29 +33,41 @@
 
 mod change;
 mod compare;
+mod fit;
 mod key;
 mod mark;
+mod pack_default;
 mod read;
 mod row;
+mod rules;
 mod slot;
 
 pub use change::{
-    Actor, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default, classify_default_change,
-    classify_move, relation,
+    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, classify_change, classify_default,
+    classify_default_change, classify_move, record_change, relation, value_change,
 };
 pub use compare::{Direction, direction, meet, no_wider, value_fits};
 pub use core_decls::setting::{
     Carrier, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, SetBy, Sync, Value, ValueType,
     WorkBound,
 };
+pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
-pub use mark::{Caller, MarkRow, MayChange, OwnerGrant, RelaxedRisky, mark_in_force, mark_row_key, may_change, move_mark, relaxed_risky};
-pub use read::{InForce, ReadAt, Source, value_in_force};
+pub use mark::{
+    ACT_MOVE_MARK, Caller, MarkMove, MarkRow, MayChange, OwnerGrant, RelaxedRisky, SettingFold, SettingHanded, mark_row_key,
+    may_change, move_mark, relaxation, rooting_mark_moves,
+};
+pub use pack_default::{
+    Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, power_to_accept_default,
+    propose_default, proposed_row_key,
+};
+pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, DefaultRead, DefaultRow, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_row_key, check_pack_install, clear, default_row_key, first_commit, keys_new_in_build, set,
     slot_of_row_key, store_place, value_row_key,
 };
+pub use rules::{AcrossKeys, RuleAcrossKeys, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ActProofs, CountsFor, Doubt, SLOT_LIFE, SettingAct, SettingActPayload,
     SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, fold_act, projection,
@@ -72,9 +92,21 @@ pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
 /// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
 pub const TABLE_MARK: Name = Name::new("setting.mark");
 pub const KIND_MARK: Name = Name::new("setting.mark");
+/// The table of the vault's list of changes of Settings: one row per change of a value or of a mark.
+pub const TABLE_CHANGE: Name = Name::new("setting.change");
+pub const KIND_CHANGE: Name = Name::new("setting.change");
+/// The table of the values fitted from runs, one row per slot (a cache of Learning's fit).
+pub const TABLE_FIT: Name = Name::new("setting.fit");
+pub const KIND_FIT: Name = Name::new("setting.fit");
+/// The table of the defaults packs propose, one row per key and pack, kept until accepted.
+pub const TABLE_PROPOSED: Name = Name::new("setting.proposed");
+pub const KIND_PROPOSED: Name = Name::new("setting.proposed");
 
 const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels and each machine writes this row from its own \
      fold (ARCH-0086 1.6); with no root the vault is this one machine; a sync: install value is a choice about this machine";
+
+const MARK_ROWS_STAY: &str = "a view: in a rooted vault the Owner's signed move of a mark travels and each machine writes this \
+     row from its own fold; with no root the vault is this one machine";
 
 /// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
 /// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
@@ -94,14 +126,21 @@ pub fn kinds() -> Vec<KindDecl> {
     // TRIAL[setting-9]: the accepted defaults travel as rows; ARCH-0086 1.6 carries the default layer as one signed head act per pack, not built here.
     let default = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_DEFAULT, TABLE_DEFAULT, Shape::Table) };
     let accepted = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_ACCEPTED, TABLE_ACCEPTED, Shape::Table) };
-    // TRIAL[setting-10]: the Owner's move of a mark travels as a row, as the accepted defaults do; in a rooted vault it is the Owner's signed act, not built here.
-    let mark = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MARK, TABLE_MARK, Shape::Table) };
+    // The mark's row is a view: in a rooted vault the Owner's signed move travels (`setting.move_mark`) and each machine writes the row from its fold.
+    let mark = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MARK, TABLE_MARK, Shape::Table) }
+        .stays_on_one_machine(MARK_ROWS_STAY);
+    let proposed = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_PROPOSED, TABLE_PROPOSED, Shape::Table) };
     vec![
         value.stays_on_one_machine(VALUE_ROWS_STAY),
         content.stays_on_one_machine(VALUE_ROWS_STAY),
         default,
         accepted,
         mark,
+        proposed,
+        // CHOICE[list-of-changes]: the list travels as the accepted defaults do, so every machine reads the vault's one list.
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CHANGE, TABLE_CHANGE, Shape::Table) },
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_FIT, TABLE_FIT, Shape::Table) }
+            .stays_on_one_machine("a cache: each machine fits a value from the runs it holds"),
     ]
 }
 
@@ -156,6 +195,12 @@ pub mod words {
     pub const RISKY_NEEDS_OWNER: Name = Name::new("setting.risky_needs_owner");
     /// A key's mark is moved by one who is not the Owner.
     pub const MARK_NEEDS_OWNER: Name = Name::new("setting.mark_needs_owner");
+    /// A pack's new default is accepted by one who is neither the Owner nor holds the pack-trust power for its class.
+    pub const DEFAULT_NEEDS_OWNER: Name = Name::new("setting.default_needs_owner");
+    /// No readable proposal of that pack for that key is kept.
+    pub const NO_PROPOSAL: Name = Name::new("setting.no_proposal");
+    /// The accepted default moved since the pack proposed.
+    pub const PROPOSAL_MOVED: Name = Name::new("setting.proposal_moved");
 }
 
 /// Every word a refusal of Setting can end in.
@@ -176,6 +221,9 @@ pub fn words() -> Vec<Name> {
         ACT_NOT_HELD,
         RISKY_NEEDS_OWNER,
         MARK_NEEDS_OWNER,
+        DEFAULT_NEEDS_OWNER,
+        NO_PROPOSAL,
+        PROPOSAL_MOVED,
     ]
 }
 

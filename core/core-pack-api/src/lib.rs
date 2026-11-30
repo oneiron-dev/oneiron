@@ -31,7 +31,7 @@ pub use body::{
 pub use declaration::{
     Access, ActorClass, AnswerOrigin, BodyForm, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, LeavesStore, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
-    PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset, ShownTo, SwitchAsked, TrustAsked, Undo, VerbDecl,
+    PayerLine, Phase, Pin, PlaceFrom, PortDecl, Quote, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
 

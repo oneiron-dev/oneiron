@@ -498,15 +498,17 @@ impl FileDecl {
     }
 }
 
-// CHOICE[unsafe-switch]: a pack that wants a guard off says which switch and why in its declaration; the one ask of the owner is made from that line.
-/// A switch the pack asks to have off, and why (draft.md chapter 2, "The pack's own list, and the vault's").
-/// Declaring it switches nothing: the owner is asked once, through the Grant, and the vault writes its own row in
-/// the list of changes.
+// CHOICE[unsafe-switch]: a pack that wants a guard relaxed says which risky Setting and why in its declaration; the one ask of the owner is made from that line.
+/// A risky Setting the pack asks the Owner to relax, and why (draft.md chapter 2, "The pack's own list, and the
+/// vault's"; the owner's ruling of 1 Dec 2026: a guard is a risky Setting, not a switch). Declaring it changes nothing:
+/// the Owner is asked once, and his change of the key, or of its mark, is a row in the list of changes. On the wire
+/// under the names it had as a switch (`switch`, `why`), so older declarations keep their bytes and pins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SwitchAsked {
-    /// The switch, by its long explicit name. The core's table of switches owns the name.
-    pub switch: Name,
-    /// Why the pack wants it off, in words the owner reads in the ask.
+pub struct RiskyAsked {
+    /// The risky Setting, by its key. Setting's table of keys owns the name.
+    #[serde(rename = "switch")]
+    pub key: Name,
+    /// Why the pack wants it relaxed, in words the owner reads in the ask.
     pub why: String,
 }
 
@@ -522,8 +524,9 @@ pub enum NameTable {
     Power,
     /// The ports that are offered, by the core or by a pack.
     Port,
-    /// The core's unsafe switches.
-    Switch,
+    /// Setting's keys: a pack asks the Owner to relax a risky one ([`RiskyAsked`]).
+    #[serde(rename = "Switch")]
+    SettingKey,
 }
 
 /// One name a declaration uses, with the table that owns it and the item that uses it.
@@ -609,9 +612,9 @@ pub struct Declaration {
     /// D10: the shapes of the outside requests its verbs make with a secret, each with its class.
     // CHOICE[C73]: D10 is pack data, Secret's own `RequestTable`; placing the key and stripping the answer stay the broker's.
     pub requests: RequestTable,
-    /// The switches the pack asks to have off, each with its reason.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub switches_asked: Vec<SwitchAsked>,
+    /// The risky Settings the pack asks the Owner to relax, each with its reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "switches_asked")]
+    pub risky_asked: Vec<RiskyAsked>,
 }
 
 impl Declaration {
@@ -636,7 +639,7 @@ impl Declaration {
             trust_asked: TrustAsked::default(),
             files: Vec::new(),
             requests: RequestTable::default(),
-            switches_asked: Vec::new(),
+            risky_asked: Vec::new(),
         }
     }
 
@@ -684,7 +687,7 @@ impl Declaration {
         }
         d.files.sort_by(|a, b| a.path.cmp(&b.path));
         d.requests.shapes.sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
-        d.switches_asked.sort_by(|a, b| a.switch.cmp(&b.switch));
+        d.risky_asked.sort_by(|a, b| a.key.cmp(&b.key));
         d
     }
 
@@ -763,8 +766,8 @@ impl Declaration {
         for port in &self.ports_filled {
             add(NameTable::Port, port, &self.name);
         }
-        for asked in &self.switches_asked {
-            add(NameTable::Switch, &asked.switch, &self.name);
+        for asked in &self.risky_asked {
+            add(NameTable::SettingKey, &asked.key, &self.name);
         }
         used.sort();
         used.dedup();
@@ -778,7 +781,7 @@ impl Declaration {
             NameTable::Effect => self.effects.iter().any(|e| &e.name == name),
             NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
             NameTable::Power => self.verbs.iter().any(|v| &v.name == name),
-            NameTable::CheckinClass | NameTable::Switch => false,
+            NameTable::CheckinClass | NameTable::SettingKey => false,
         }
     }
 

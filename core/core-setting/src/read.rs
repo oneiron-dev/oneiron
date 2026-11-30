@@ -1,10 +1,15 @@
+// PORTED FROM crates/oneiron-setting-contract/src/decide.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-setting-contract/src/value.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-setting-contract/src/lib.rs @ fc850abbb26
+// PORTED FROM crates/oneiron/src/setting/read.rs @ fc850abbb26
 //! The ONE function that gives the value in force (DESIGN.md 3.8; ARCH-0086 1.2 "Reading: one
 //! walk" and 1.5 "The read"): from the rows at each place along a chain of parents handed in, and
 //! the key's own compare rule.
 
 use crate::compare::meet_many;
-use core_decls::setting::{KeyDecl, PlaceKind};
+use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
+use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
 use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot};
 use crate::slot::SlotStanding;
 use crate::Value;
@@ -17,18 +22,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Where a value is read: the chain of the project's parents (handed in by the Gate, made from
-/// Project's links), and the person and the machine the act is for.
+/// Project's links), the person and the machine the act is for, and the item of a family of keys (a line) it is about.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ReadAt {
     pub chain: ParentChain,
     pub person: Option<Id>,
     pub machine: Option<Id>,
+    /// The item of a family of keys the read is for (cards T28, T30): one value per item.
+    pub item: Option<Id>,
 }
 
 impl ReadAt {
     /// A read at the vault alone.
     pub fn vault() -> ReadAt {
         ReadAt::default()
+    }
+    /// A read for one item of a family of keys (a line), at the vault.
+    pub fn item(item: Id) -> ReadAt {
+        ReadAt { item: Some(item), ..ReadAt::default() }
     }
 }
 
@@ -43,6 +54,8 @@ pub enum Source {
     DefaultLost,
     /// Two rows at the same distance on a key with no order disagree.
     Conflict,
+    /// A rule across keys is broken, and this key reads the rule's repair ([`crate::values_under_rules`]).
+    BrokenRule,
 }
 
 /// The value in force, with what decided it and the standing of the deciding row.
@@ -57,14 +70,17 @@ pub struct InForce {
 /// same distance (a project with two parents).
 type Rank = u32;
 
-// TRIAL[setting-3]: the design gives no order between a machine, a person and a project; built narrowest first: machine, person, projects by distance, vault.
+// TRIAL[setting-3]: the design gives no order between an item, a machine, a person and a project; built narrowest first: item, machine, person, projects by distance, vault.
 fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
     let mut out = Vec::new();
+    if let (true, Some(i)) = (decl.admits(PlaceKind::Item), at.item) {
+        out.push((0, SettingPlace::Item(i)));
+    }
     if let (true, Some(m)) = (decl.admits(PlaceKind::Machine), at.machine) {
-        out.push((0, SettingPlace::Machine(m)));
+        out.push((1, SettingPlace::Machine(m)));
     }
     if let (true, Some(p)) = (decl.admits(PlaceKind::Person), at.person) {
-        out.push((1, SettingPlace::Person(p)));
+        out.push((2, SettingPlace::Person(p)));
     }
     if decl.admits(PlaceKind::Project) {
         // TRIAL[setting-4]: a ParentChain holds four-axis Places; a Setting reads only the project axis of each ancestor.
@@ -76,7 +92,7 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
             }
         }
         let mut projects: Vec<(Rank, SettingPlace)> =
-            nearest.into_iter().map(|(p, d)| (2u32.saturating_add(d), SettingPlace::Project(p))).collect();
+            nearest.into_iter().map(|(p, d)| (3u32.saturating_add(d), SettingPlace::Project(p))).collect();
         projects.sort();
         out.extend(projects);
     }
@@ -177,4 +193,56 @@ pub(crate) fn resolve(
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
     }
     InForce { value: as_value(read).unwrap_or_else(strictest), source: Source::Row(place), standing }
+}
+
+/// The mark in force of a key: the Owner's last move, else the declared mark. A row that cannot be read reads
+/// `Risky`, the stricter of the two, as an unreadable value reads its strictest (SG-2).
+pub fn mark_in_force(view: &dyn View, keys: &KeyTable, key: &Name) -> Result<SetBy, Refusal> {
+    let decl = keys.require(key)?;
+    Ok(read_mark(view, decl))
+}
+
+pub(crate) fn read_mark(view: &dyn View, decl: &KeyDecl) -> SetBy {
+    match view.get(&mark_row_key(&decl.name)) {
+        None => decl.set_by,
+        Some(row) => match row.read_in_form::<MarkRow>() {
+            Ok(body) if body.key == decl.name => body.set_by,
+            _ => SetBy::Risky,
+        },
+    }
+}
+
+/// The risky Settings now relaxed, read from one view: for every key declared risky, its mark in force and its value
+/// in force at the vault, classified by [`relaxation`]. The taint line (the vault's status, every receipt and every
+/// report) reads this list; a normal key's change is a row in the list of changes and nothing more.
+pub fn relaxed_risky(view: &dyn View, keys: &KeyTable) -> Vec<RelaxedRisky> {
+    keys.iter()
+        .filter(|decl| decl.set_by == SetBy::Risky)
+        .filter_map(|decl| {
+            let in_force = value_in_force(view, keys, &decl.name, &ReadAt::vault()).ok()?;
+            relaxation(decl, read_mark(view, decl), &in_force.value)
+        })
+        .collect()
+}
+
+/// An observed amount past the value in force of a key (SG14).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crossing {
+    pub key: Name,
+    pub bound: Value,
+    pub observed: Value,
+    /// True only for a key whose default refuses work and names its carrier (DESIGN.md 3.8 and part 5); every other
+    /// key is advisory: its crossing is reported and delays or refuses nothing.
+    pub refuses: bool,
+}
+
+/// Whether `observed` crosses the value in force `bound` of a key, by the key's rule: `None` when it stays within it.
+/// Pure: the Gate reports an advisory crossing and goes on, and refuses only where `refuses` is true.
+pub fn crossing(decl: &KeyDecl, bound: &Value, observed: &Value) -> Option<Crossing> {
+    crate::compare::direction(decl.rule, bound, observed).is_loose().then(|| Crossing {
+        key: decl.name.clone(),
+        bound: bound.clone(),
+        observed: observed.clone(),
+        refuses: decl.refuses_work.as_ref().is_some_and(|r| r.carrier.is_some()),
+    })
 }

@@ -86,7 +86,7 @@ fn chain(links: &[(u32, &str)]) -> ParentChain {
 }
 
 fn at(links: &[(u32, &str)]) -> ReadAt {
-    ReadAt { chain: chain(links), person: None, machine: None }
+    ReadAt { chain: chain(links), ..ReadAt::vault() }
 }
 
 fn read(store: &Store, keys: &KeyTable, key: &Name, at: &ReadAt) -> InForce {
@@ -343,11 +343,43 @@ fn a_person_and_a_machine_row_narrow_too() {
     let (store, mut w, keys) = opened();
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
     set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")) };
+    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None };
     let cap = read(&store, &keys, &CAP, &reader);
     assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
     assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
     assert_eq!(read(&store, &keys, &RESIDENCE, &ReadAt::vault()).value, text("full"), "another machine reads the default");
+}
+
+/// Cards T28 and T30: a family of keys holds one value per item (a line); an item's row meets the vault's as a
+/// machine's does, a key with no order reads the item's own row, another item reads the vault's, and the slot of an
+/// item's row reads back from a feed entry's key.
+#[test]
+fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
+    use PlaceKind::*;
+    const PER_LINE: Name = Name::new("test.line.cap_per_day");
+    const LINE_MODEL: Name = Name::new("test.line.model");
+    let mut all = decls();
+    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault, Item])));
+    all.push((CORE, KeyDecl::new(LINE_MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[Vault, Item])));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let (a, b) = (id("line a"), id("line b"));
+    let after = store.snapshot().seq();
+    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Item(a), Value::Int(4));
+    let entry = store.feed_since(after).pop().unwrap();
+    assert_eq!(slot_of_row_key(&entry.key), Some(SlotId { key: PER_LINE, place: SettingPlace::Item(a) }));
+    assert_eq!(SettingPlace::Item(a).location(id("world")), core_rows::scope::Location::Vault);
+    let in_a = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!((in_a.value, in_a.source), (Value::Int(4), Source::Row(SettingPlace::Item(a))));
+    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value, Value::Int(10), "another item reads the vault's");
+    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Vault, Value::Int(2));
+    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value, Value::Int(2), "the vault's tighter row binds every item");
+    set_now(&store, &mut w, &keys, &LINE_MODEL, SettingPlace::Item(b), text("remote"));
+    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(b)).value, text("remote"), "no order: the item's own row decides");
+    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value, text("local"));
+    let not_admitted = set(&store.snapshot(), &keys, &CAP, SettingPlace::Item(a), Value::Int(1)).unwrap_err();
+    assert_eq!(not_admitted.word, words::PLACE_NOT_ADMITTED, "a key that declares no item holds no value per item");
 }
 
 #[test]
@@ -661,7 +693,7 @@ fn with_no_root_the_rows_are_the_state_and_the_rooting_signs_one_batch_for_them(
     let batch = projection(&view, &part, &keys);
     assert_eq!(batch.wants.len(), 1, "every other row already is what the fold gives");
     apply(&mut w, batch, "projection");
-    let reader = ReadAt { chain: chain(&[(0, "a")]), person: Some(id("p")), machine: None };
+    let reader = ReadAt { chain: chain(&[(0, "a")]), person: Some(id("p")), ..ReadAt::vault() };
     assert_eq!(read(&store, &keys, &SWITCH, &reader).value, Value::Bool(false), "the rooting loosened nothing");
     assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(3));
 }
@@ -738,14 +770,36 @@ fn owner() -> Caller<'static> {
     Caller { is_owner: true, owner_grants: &[] }
 }
 
+/// Cloud-link line 6: a confirmation key is sayable with a declaration's fields. Each read source starts confirmed
+/// (the vault's row, then the accepted default), and each is then lost and made unreadable apart: every case reads not
+/// confirmed, and the source says which it was (SG-2).
 #[test]
 fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirmed() {
     let (store, mut w, keys) = marked();
     assert_eq!(keys.require(&CONFIRMED).unwrap().set_by, SetBy::Risky);
-    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false));
-    let garbage = Draft { key: value_row_key(&CONFIRMED, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
-    apply(&mut w, Batch::new().put(garbage).delete(default_row_key(&CONFIRMED)), "a bad row and a lost default");
-    assert_eq!(read(&store, &keys, &CONFIRMED, &ReadAt::vault()).value, Value::Bool(false), "not confirmed");
+    let now = |store: &Store| {
+        let r = read(store, &keys, &CONFIRMED, &ReadAt::vault());
+        (r.value, r.source)
+    };
+    let garbage = |key, kind| Draft { key, kind, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
+    let vault_row = value_row_key(&CONFIRMED, &SettingPlace::Vault);
+    let no = Value::Bool(false);
+    // The vault's row: confirmed; missing, it reads the accepted default; unreadable, the strictest.
+    set_now(&store, &mut w, &keys, &CONFIRMED, SettingPlace::Vault, Value::Bool(true));
+    assert_eq!(now(&store), (Value::Bool(true), Source::Row(SettingPlace::Vault)));
+    apply(&mut w, Batch::new().delete(vault_row.clone()), "the vault's row is lost");
+    assert_eq!(now(&store), (no.clone(), Source::Default));
+    set_now(&store, &mut w, &keys, &CONFIRMED, SettingPlace::Vault, Value::Bool(true));
+    apply(&mut w, Batch::new().put(garbage(vault_row.clone(), KIND_VALUE)), "the vault's row is unreadable");
+    assert_eq!(now(&store), (no.clone(), Source::Unreadable(Some(SettingPlace::Vault))));
+    // The accepted default: confirmed; unreadable, the strictest; missing, the strictest as a lost default.
+    apply(&mut w, Batch::new().delete(vault_row), "no row at the vault");
+    apply(&mut w, accept_default(&store.snapshot(), &keys, &CONFIRMED, Value::Bool(true)).unwrap(), "a default of yes");
+    assert_eq!(now(&store), (Value::Bool(true), Source::Default));
+    apply(&mut w, Batch::new().put(garbage(default_row_key(&CONFIRMED), KIND_DEFAULT)), "the default is unreadable");
+    assert_eq!(now(&store), (no.clone(), Source::Unreadable(None)));
+    apply(&mut w, Batch::new().delete(default_row_key(&CONFIRMED)), "the default is lost");
+    assert_eq!(now(&store), (no, Source::DefaultLost));
 }
 
 #[test]
@@ -763,6 +817,12 @@ fn a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_t
         let refused = may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: grants }).unwrap_err();
         assert_eq!(refused.word, words::RISKY_NEEDS_OWNER);
         assert!(refused.why.contains(GUARD.as_str()), "the refusal names the Setting that would let it through");
+    }
+    // Two Grants that name it: the first by id, in either order they are handed in (old FIX 8268).
+    let (g1, g2) = (OwnerGrant { grant: id("g1"), keys: vec![GUARD] }, OwnerGrant { grant: id("g2"), keys: vec![CAP, GUARD] });
+    let first = id("g1").min(id("g2"));
+    for both in [[g1.clone(), g2.clone()], [g2, g1]] {
+        assert_eq!(may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: &both }), Ok(MayChange::UnderOwnerGrant(first)));
     }
     // A normal key: the ordinary check of the Gate decides.
     let normal = mark_in_force(&store.snapshot(), &keys, &CAP).unwrap();
@@ -792,8 +852,9 @@ fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &WAIT).unwrap(), SetBy::Risky);
 }
 
+/// The read the taint line takes (FLAGS-DECIDED 26), and the pure classification under it.
 #[test]
-fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
+fn relaxed_risky_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     let (store, mut w, keys) = marked();
     assert!(relaxed_risky(&store.snapshot(), &keys).is_empty());
     // A normal key loosened is a row in the list of changes, not taint.
@@ -812,6 +873,215 @@ fn the_taint_line_lists_the_risky_keys_now_relaxed_and_no_normal_change() {
     // The guard on again: it leaves the line.
     set_now(&store, &mut w, &keys, &GUARD, SettingPlace::Vault, Value::Bool(true));
     assert!(relaxed_risky(&store.snapshot(), &keys).iter().all(|r| r.key != GUARD));
+    // The classification alone, from values: a normal key never stands relaxed, whatever its value.
+    let cap = keys.require(&CAP).unwrap();
+    assert_eq!(relaxation(cap, SetBy::Normal, &Value::Int(1_000)), None);
+    let guard = keys.require(&GUARD).unwrap();
+    assert_eq!(relaxation(guard, SetBy::Risky, &Value::Bool(true)), None);
+    assert!(relaxation(guard, SetBy::Risky, &Value::Bool(false)).is_some_and(|r| r.value_looser && !r.mark_now_normal));
+}
+
+fn parts(name: &str, kind: Name, payload: Vec<u8>) -> core_rows::act::ActParts {
+    core_rows::act::ActParts {
+        id: id(name),
+        vault: None,
+        kind,
+        signer: id("key of the owner"),
+        seq: 1,
+        parents: Vec::new(),
+        at: Moment(1),
+        payload,
+    }
+}
+
+/// In a rooted vault the Owner's move of a mark is a signed act, folded by Setting's one fold rule: only an Owner's
+/// move counts; a replay changes nothing; two Owners' moves that did not see each other read risky in either order
+/// (SG-1); the mark's row is the fold's view, and with no root the rows are the state the rooting signs.
+#[test]
+fn the_owners_move_of_a_mark_in_a_rooted_vault_is_a_signed_act_folded_by_the_one_fold_rule() {
+    use core_rows::act::FoldRule;
+    let (store, mut w, keys) = marked();
+    let rule = SettingFold;
+    assert_eq!(rule.kinds(), ACT_KINDS);
+    let proofs = owner_proofs();
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[] };
+    let other = SettingHanded { signer_is_owner: false, ..owner };
+    let relax = parts("relax", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }.encode());
+    let mut part = SettingPart::new();
+    assert_eq!(rule.fold_act(&mut part, &relax, &other).unwrap_err().word, words::MARK_NEEDS_OWNER);
+    assert_eq!(part, SettingPart::new(), "a refused move leaves the part as it was");
+    rule.fold_act(&mut part, &relax, &owner).unwrap();
+    let once = part.clone();
+    rule.fold_act(&mut part, &relax, &owner).unwrap();
+    assert_eq!(part, once, "a replay changes nothing");
+    assert_eq!(part.mark(&GUARD), Some(SetBy::Normal));
+    // The fold's view: one row of `setting.mark`, and the mark in force follows it.
+    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
+    assert_eq!(mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap(), SetBy::Normal);
+    assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the row already is what the fold gives");
+    // Two Owners' moves that did not see each other: risky, whatever the order of arrival.
+    let back = parts("back", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![] }.encode());
+    let apart = parts("apart", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Risky, seen: vec![] }.encode());
+    let after = parts("after", ACT_MOVE_MARK, MarkMove { key: CONFIRMED, to: SetBy::Normal, seen: vec![id("back"), id("apart")] }.encode());
+    for order in [[&back, &apart], [&apart, &back]] {
+        let mut p = SettingPart::new();
+        order.iter().for_each(|a| rule.fold_act(&mut p, a, &owner).unwrap());
+        assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Risky));
+        rule.fold_act(&mut p, &after, &owner).unwrap();
+        assert_eq!(p.mark(&CONFIRMED), Some(SetBy::Normal), "a move that saw both decides");
+    }
+    // A write of a value goes through the same one call.
+    let write = act("a write", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
+    rule.fold_act(&mut part, &parts("a write", write.kind, write.payload), &owner).unwrap();
+    assert_eq!(part.heads(&vault_slot(&CAP)), vec![id("a write")]);
+    // A key's power, key by key: the guard is risky again in a fresh part; a holder of the ordinary power who is not
+    // the Owner writes a proposal, under the Owner's Grant that names it a full write; a normal key counts by the proofs.
+    let names_guard = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
+    let holder = SettingHanded { signer_is_owner: false, ..owner };
+    let under_grant = SettingHanded { signer_is_owner: false, owner_grants: &names_guard, ..owner };
+    let guard_off = |name: &str| act(name, vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
+    let mut fresh = SettingPart::new();
+    let off = guard_off("off by a holder");
+    rule.fold_act(&mut fresh, &parts("off by a holder", off.kind, off.payload), &holder).unwrap();
+    let empty = SlotRead::Value(Value::Bool(true));
+    assert_eq!(fresh.read(&vault_slot(&GUARD), &keys, &empty).map(|r| r.1), Some(SlotStanding::Pending), "a proposal");
+    let mut fresh = SettingPart::new();
+    let off = guard_off("off under the grant");
+    rule.fold_act(&mut fresh, &parts("off under the grant", off.kind, off.payload), &under_grant).unwrap();
+    assert_eq!(fresh.read(&vault_slot(&GUARD), &keys, &empty), Some((SlotRead::Value(Value::Bool(false)), SlotStanding::Settled)));
+    let cap = act("cap by a holder", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(2), vec![])]);
+    rule.fold_act(&mut fresh, &parts("cap by a holder", cap.kind, cap.payload), &holder).unwrap();
+    assert_eq!(fresh.read(&vault_slot(&CAP), &keys, &SlotRead::NoRow).map(|r| r.1), Some(SlotStanding::Settled), "normal: the proofs decide");
+    // With no root the rows are the state: the moved mark reads back from its row, and the rooting signs one move for it.
+    let (store, mut w, keys) = marked();
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &self::owner()).unwrap(), "relax");
+    assert_eq!(SettingPart::from_rows(&store.snapshot()).mark(&GUARD), Some(SetBy::Normal));
+    assert_eq!(rooting_mark_moves(&store.snapshot(), &keys), vec![MarkMove { key: GUARD, to: SetBy::Normal, seen: vec![] }]);
+}
+
+/// A pack's proposed default is kept and changes nothing until accepted; the Owner accepts it, or a pack-trust Grant
+/// with the power for the key's class; accepting writes the default alone, never the vault's own row; a proposal made
+/// against a default that moved since is refused (SG7, SG16).
+#[test]
+fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_class_and_sets_no_vault_value() {
+    let (store, mut w, keys) = marked();
+    let mail = Name::new("mail");
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &CAP, Value::Int(20)).unwrap(), "proposed");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(10), "a proposal changes nothing");
+    let wrong = [POWER_ACCEPT_DEFAULT_RISKY];
+    let refused = accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &Acceptor::PackTrust { grant: id("trust"), powers: &wrong }).unwrap_err();
+    assert_eq!(refused.word, words::DEFAULT_NEEDS_OWNER);
+    let normal = [POWER_ACCEPT_DEFAULT_NORMAL];
+    let trust = Acceptor::PackTrust { grant: id("trust"), powers: &normal };
+    apply(&mut w, accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &trust).unwrap(), "accepted under the Grant");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(20));
+    assert_eq!(accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &trust).unwrap_err().word, words::NO_PROPOSAL, "accepted once");
+    // The vault's own row stands over any accepted default.
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(5));
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &CAP, Value::Int(30)).unwrap(), "proposed again");
+    apply(&mut w, accept_proposed(&store.snapshot(), &keys, &mail, &CAP, &Acceptor::Owner).unwrap(), "the owner accepts");
+    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(5), "no second way to set the vault's value");
+    // A risky key needs the risky power; a default that moved since the proposal refuses it.
+    apply(&mut w, propose_default(&store.snapshot(), &keys, &mail, &GUARD, Value::Bool(false)).unwrap(), "loosen the guard");
+    assert_eq!(accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &trust).unwrap_err().word, words::DEFAULT_NEEDS_OWNER);
+    apply(&mut w, accept_default(&store.snapshot(), &keys, &GUARD, Value::Bool(true)).unwrap(), "the default moves");
+    let risky = [POWER_ACCEPT_DEFAULT_RISKY];
+    let moved = accept_proposed(&store.snapshot(), &keys, &mail, &GUARD, &Acceptor::PackTrust { grant: id("trust"), powers: &risky });
+    assert_eq!(moved.unwrap_err().word, words::PROPOSAL_MOVED);
+}
+
+/// A value fitted from runs (old FIX 6038): a project's fit is its own and never the vault's; a fit with no runs is no
+/// fit; a fit never widens what the rows allow; a key with no order uses its fit at the fit's own slot.
+#[test]
+fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
+    let (store, mut w, keys) = opened();
+    let in_a = SlotId { key: CAP, place: project("a") };
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(4), 3).unwrap(), "a fit in project a");
+    let reader = at(&[(0, "a")]);
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(4));
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, Value::Int(10), "never the vault's");
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(50), 3).unwrap(), "a wider fit");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10), "a fit never widens");
+    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a, Value::Int(1), 0).unwrap(), "no runs of its own");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10));
+    let model = SlotId { key: MODEL, place: SettingPlace::Vault };
+    apply(&mut w, record_fit(&store.snapshot(), &keys, model, text("small"), 2).unwrap(), "a fit with no order");
+    assert_eq!(fitted_value(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, text("small"));
+    assert_eq!(record_fit(&store.snapshot(), &keys, SlotId { key: CAP, place: SettingPlace::Vault }, text("x"), 1).unwrap_err().word, words::WRONG_TYPE);
+}
+
+/// The vault's list of changes (draft.md chapter 2, item 4): a change of a value and a move of a mark each leave one
+/// entry, in the change's own commit (SG8), saying from what to what, which way and under which Grant; who and when
+/// are the commit's stamp. The same change made again from the same row is the same entry (SG17). An equal value still
+/// writes its row, so the row becomes the caller's (old FIX SETTING-OWNER-EQUAL-VALUE-OVER-HOLDER-ROW).
+#[test]
+fn a_change_and_a_move_of_a_mark_each_leave_one_entry_in_the_list_of_changes() {
+    let (store, mut w, keys) = marked();
+    let entries = |store: &Store| -> Vec<ChangeRow> {
+        store.snapshot().scan(&TABLE_CHANGE, b"").into_iter().map(|(_, r)| r.read_in_form().unwrap()).collect()
+    };
+    let after = Some(Value::Int(50));
+    let of = value_change(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, after.as_ref()).unwrap();
+    assert_eq!(of, ChangeOf::Value { place: SettingPlace::Vault, from: None, to: after.clone(), direction: Direction::Loosens });
+    let set_batch = set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(50)).unwrap();
+    let with_entry = record_change(&store.snapshot(), &keys, set_batch, &CAP, of.clone(), Some(id("grant"))).unwrap();
+    let again = record_change(&store.snapshot(), &keys, Batch::new(), &CAP, of.clone(), Some(id("grant"))).unwrap();
+    let last_key = |b: &Batch| match b.wants.last() {
+        Some(core_rows::store::Want::Put(d)) => Some(d.key.clone()),
+        _ => None,
+    };
+    assert_eq!(last_key(&with_entry), last_key(&again), "the same change is the same entry");
+    apply(&mut w, with_entry, "a loosening under a Grant");
+    assert_eq!(entries(&store), vec![ChangeRow { key: CAP, of, under: Some(id("grant")) }]);
+    assert!(!set(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, Value::Int(50)).unwrap().is_empty(), "an equal value still writes");
+    apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap(), "the owner relaxes the guard's mark");
+    assert!(entries(&store).contains(&ChangeRow { key: GUARD, of: ChangeOf::Mark { from: SetBy::Risky, to: SetBy::Normal }, under: None }));
+}
+
+/// Card T30, a rule across keys: two sources switched on by two valid acts break "at most one on", and the core reads
+/// the broken combination as the strictest (both off), naming the rule; a key wider than its bound reads the meet; a rule
+/// that holds changes nothing.
+#[test]
+fn a_broken_rule_across_keys_reads_as_the_strictest_and_names_the_rule() {
+    use PlaceKind::*;
+    const SOURCE_A: Name = Name::new("test.calendar.source_a");
+    const SOURCE_B: Name = Name::new("test.calendar.source_b");
+    const PER_LINE: Name = Name::new("test.line.cap");
+    let mut all = decls();
+    for k in [SOURCE_A, SOURCE_B] {
+        all.push((CORE, KeyDecl::new(k, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter)));
+    }
+    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault])));
+    let keys = KeyTable::build(all).unwrap();
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let one_source = RuleAcrossKeys { name: Name::new("test.one_calendar_source"), rule: AcrossKeys::AtMostOneOn(vec![SOURCE_A, SOURCE_B]) };
+    let within = RuleAcrossKeys { name: Name::new("test.line_within_vault_cap"), rule: AcrossKeys::NoWiderThan { key: PER_LINE, than: CAP } };
+    let rules = [one_source.clone(), within.clone()];
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
+    assert!(broken.is_empty() && values[&PER_LINE].value == Value::Int(5), "rules that hold change nothing");
+    set_now(&store, &mut w, &keys, &SOURCE_A, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &SOURCE_B, SettingPlace::Vault, Value::Bool(true));
+    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
+    let (values, broken) = values_under_rules(&store.snapshot(), &keys, &ReadAt::vault(), &rules).unwrap();
+    assert_eq!(broken, vec![one_source.name, within.name]);
+    assert_eq!((values[&SOURCE_A].value.clone(), values[&SOURCE_B].value.clone()), (Value::Bool(false), Value::Bool(false)));
+    assert_eq!((values[&PER_LINE].value.clone(), values[&PER_LINE].source), (Value::Int(3), Source::BrokenRule));
+    assert_eq!(values[&CAP].value, Value::Int(3), "the bound itself is not moved");
+}
+
+/// SG14: a crossing of a key whose default refuses no work is reported and refuses nothing; a key whose default
+/// refuses work and names its carrier refuses; a value within the bound is no crossing.
+#[test]
+fn sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing() {
+    let keys = table();
+    let wait = keys.require(&WAIT).unwrap();
+    assert_eq!(crossing(wait, &Value::Int(60), &Value::Int(90)), None, "a longer wait is within a LargerIsStricter bound");
+    let advisory = crossing(wait, &Value::Int(60), &Value::Int(10)).expect("a shorter wait crosses it");
+    assert!(!advisory.refuses, "no carrier, no refusal: reported only");
+    let cap = keys.require(&CAP).unwrap();
+    assert!(crossing(cap, &Value::Int(10), &Value::Int(11)).is_some_and(|c| c.refuses), "a cap with its carrier refuses");
+    assert_eq!(crossing(cap, &Value::Int(10), &Value::Int(10)), None);
 }
 
 #[test]
@@ -832,7 +1102,7 @@ mod order_properties {
     use std::collections::BTreeSet;
 
     fn set_of(members: &BTreeSet<String>) -> Value {
-        Value::List(members.iter().map(|m| text(m)).collect())
+        list(&members.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     proptest! {
@@ -847,6 +1117,32 @@ mod order_properties {
             let mut repeated: Vec<Value> = members.iter().map(|m| text(m)).collect();
             repeated.push(repeated[0].clone());
             prop_assert!(!value_fits(&decl, &Value::List(repeated)));
+        }
+
+        /// The stored key (old FIX SETTING-SCOPE-RESERVED-ID-NOT-ROUND-TRIPPED): every slot's row key reads back as the
+        /// same slot, so no row is stored that no reader decodes.
+        #[test]
+        fn a_slots_row_key_reads_back_as_the_same_slot(name in "[a-z]{1,8}(\\.[a-z_]{1,8}){0,2}", tag in 0u8..5, seed in any::<[u8; 8]>()) {
+            let key = Name::parse(&name).unwrap();
+            let i = Id::of(P, &[&seed]);
+            let place = [SettingPlace::Vault, SettingPlace::Project(i), SettingPlace::Person(i), SettingPlace::Machine(i), SettingPlace::Item(i)][tag as usize];
+            prop_assert_eq!(slot_of_row_key(&value_row_key(&key, &place)), Some(SlotId { key, place }));
+        }
+
+        /// SG3 and SG13 on the read: the vault's row replaces the default, looser or not; a row below only tightens; a
+        /// missing row below falls through to the next source and displaces nothing.
+        #[test]
+        fn sg3_sg13_the_vaults_row_replaces_the_default_and_rows_below_only_tighten(
+            vault in prop::option::of(0i64..100), project in prop::option::of(0i64..100), person in prop::option::of(0i64..100),
+        ) {
+            let (store, mut w, keys) = opened();
+            if let Some(v) = vault { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(v)); }
+            if let Some(v) = project { set_now(&store, &mut w, &keys, &CAP, self::project("p"), Value::Int(v)); }
+            if let Some(v) = person { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("someone")), Value::Int(v)); }
+            let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("someone")), ..ReadAt::vault() };
+            let start = vault.unwrap_or(10);
+            let expect = [Some(start), project, person].into_iter().flatten().min().unwrap();
+            prop_assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(expect));
         }
 
         /// SG13 and SG17: whatever the rows, their meet is no wider than any of them, and meeting the same row
