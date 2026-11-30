@@ -289,7 +289,9 @@ impl Narrowing<'_> {
 }
 
 /// What an index row of one indexed row carries of it: every index table but the shared counts.
-fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
+/// THE reader of an index row's body: a crate that judges an index row (the Gate's view, its
+/// commit check) calls this and decodes no entry type itself.
+pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow> {
     let t = &key.table;
     if *t == TABLE_ROW {
         row.read::<RowEntries>().map(|e| e.of)
