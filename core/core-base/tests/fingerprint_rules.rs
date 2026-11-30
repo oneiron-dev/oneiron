@@ -423,3 +423,27 @@ fn a_new_optional_field_keeps_the_old_bytes_and_the_old_id() {
     let resized = DeclaredV1 { name: "inbox".to_owned(), size: 4 };
     assert_ne!(Id::of_record(ALPHA, &old), Id::of_record(ALPHA, &resized));
 }
+
+#[derive(serde::Serialize)]
+struct DeclaredV2Written {
+    name: String,
+    size: u32,
+    /// The new field without `skip_serializing_if`: an unset one is written, as nil under its name.
+    note: Option<String>,
+}
+
+/// The other half of the rule: a new field that is written when it is unset changes the bytes of
+/// every old value. So a pin is taken over the bytes as stored, and a new field is left out of
+/// the bytes while it is unset.
+#[test]
+fn a_new_field_that_is_written_when_unset_changes_the_old_bytes() {
+    let old = DeclaredV1 { name: "inbox".to_owned(), size: 3 };
+    let written = DeclaredV2Written { name: "inbox".to_owned(), size: 3, note: None };
+    let old_bytes = canonical_bytes(&old).expect("encodes");
+    let written_bytes = canonical_bytes(&written).expect("encodes");
+    assert_ne!(old_bytes, written_bytes);
+    assert_eq!(written_bytes.len(), old_bytes.len() + b"\xa4note\xc0".len());
+    assert_ne!(Id::of(ALPHA, &[&old_bytes]), Id::of_record(ALPHA, &written).expect("encodes"));
+    // The stored bytes still read as the new type, and their pin is the pin of those bytes.
+    assert_eq!(rmp_serde::from_slice::<DeclaredV2>(&written_bytes).expect("reads").note, None);
+}
