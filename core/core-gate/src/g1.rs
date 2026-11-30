@@ -219,7 +219,7 @@ fn refused(answer: CallAnswer) -> Refusal {
     }
 }
 
-/// The pack installed by the Owner and its candidate's hold lifted: two calls, nothing else.
+/// The pack installed by the Owner and brought into force by the tick's own test run: one call, one tick.
 fn installed(dir: &tempfile::TempDir) -> Gate {
     installed_with(dir, Ports::default())
 }

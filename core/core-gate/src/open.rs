@@ -490,6 +490,8 @@ impl Gate {
         // 7. What Setting and Schedule ask of every later open, then Run's: a try an earlier boot
         // of this machine held and did not end is not started again (RN-9).
         if !empty {
+            // Card T27: a deposit whose put never committed (the process ended between the two) is dropped here.
+            crate::tick::deposits::sweep(&mut gate)?;
             upkeep(&mut gate, times)?;
             // A Grant taken back ends the open tries under it BEFORE the recovery marks them.
             let _ = crate::tick::recheck_grants(&mut gate, times);
