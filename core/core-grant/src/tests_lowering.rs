@@ -142,3 +142,34 @@ fn t2_a_lowering_reaches_the_same_acts_across_a_widening_and_a_line_added_by_a_p
     assert_eq!(maxima.get(&added), Some(&5), "the proved narrowing caps the act it had not seen");
     assert_eq!(givers.get(&added), Some(&Giver::Person(v.person("alice"))), "and the line is its Grant's giver's");
 }
+
+/// GR3, GR22, card T2: a widening made without knowing of a narrowing of the same Grant does not
+/// undo it. Met in either order, the widened Grant lacks the removed power and carries the lowered
+/// maximum, and holds what the widening added.
+#[test]
+fn t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order() {
+    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let (bob, carol) = (v.holder("bob"), v.holder("carol"));
+    let line = Id::of(P, &[b"a line"]);
+    let carols = v.give("alice", carol, None, &[powers::TAKE_BACK], vec![v.root]);
+    let g = Give::new(bob, None, set(&[powers::INVITE, powers::READ]), Reach::Vault, GrantKind::Ordinary).with_line_maxima([(line, 100)].into());
+    let give = v.sign("alice", act_kinds::GIVE, payload(&g), vec![carols.id()]);
+    v.fold(&give).expect("the give folds");
+    let grant = grant_of(&give);
+    let wider = Give::new(bob, None, set(&[powers::INVITE, powers::READ, powers::WORK]), Reach::Vault, GrantKind::Ordinary).with_line_maxima([(line, 100)].into()).widening(grant);
+    let widen = v.sign("alice", act_kinds::GIVE, payload(&wider), vec![give.id()]);
+    let less = Narrow { grant, at: Reach::Vault, removes: set(&[powers::READ]), lower_maxima: [(line, 10)].into() };
+    let narrow = v.sign("carol", act_kinds::NARROW, payload(&less), vec![give.id()]);
+    v.ancestry.add(&widen);
+    v.ancestry.add(&narrow);
+    let holds = |part: &GrantPart, power: &Name| judge(&bob, power, &Reach::Vault, part, &v.table, &v.people, &no_chain(), Moment(50)).into_result().map(|yes| yes.line_maxima.get(&line).copied());
+    let mut seen = Vec::new();
+    for order in [[&widen, &narrow], [&narrow, &widen]] {
+        let (said, part) = fold_each(&v, &order);
+        assert_eq!(said, vec![Ok(()), Ok(())], "both count");
+        assert!(holds(&part, &powers::READ).is_err(), "the removed power stays removed");
+        assert_eq!(holds(&part, &powers::WORK).ok(), Some(Some(10)), "the widening counts, under the lowered maximum");
+        seen.push(part.grant(&grant).map(|(g, s)| (g.clone(), s)));
+    }
+    assert_eq!(seen[0], seen[1], "the Grant reads the same in both orders");
+}

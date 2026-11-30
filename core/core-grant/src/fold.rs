@@ -943,10 +943,20 @@ fn give(
                 entry.widenings.push((act, entry.grant.clone()));
                 entry.lowered_before.push((std::mem::take(&mut entry.lowered_by), std::mem::take(&mut entry.maxima_given)));
             }
+            // A narrowing or a lowering that the widening had not seen is not undone by it, as a
+            // take-back is not undone by a give made without knowing of it (GR-3): it stays on the
+            // widened Grant, in whichever order the fold meets the two.
+            let unseen = |by: &Option<ActId>| by.is_some_and(|a| !d.history.knows(&a));
+            let acts = e.narrowed_by.iter().copied().chain(std::iter::repeat(None));
+            let (narrowings, narrowed_by) = e.grant.narrowings.iter().cloned().zip(acts).filter(|(_, by)| unseen(by)).unzip();
             entry.grant = fresh(old);
-            entry.narrowed_by.clear();
-            entry.lowered_by.clear();
+            (entry.grant.narrowings, entry.narrowed_by) = (narrowings, narrowed_by);
+            entry.lowered_by = e.lowered_by.iter().filter(|(by, _)| unseen(by)).cloned().collect();
             entry.maxima_given.clear();
+            if !entry.lowered_by.is_empty() {
+                entry.maxima_given = entry.grant.line_maxima.clone();
+                entry.grant.line_maxima = entry.maxima_with(|_| true);
+            }
             entry.state = state;
             entry.given_by = d.act_id;
             part.grants.insert(old, entry);
