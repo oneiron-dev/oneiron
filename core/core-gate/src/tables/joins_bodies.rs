@@ -183,6 +183,7 @@ impl Bench {
 /// the key (the power `setting.key.<key>`) the change is applied and asks nobody: the Grant is the standing yes; the
 /// Owner's own change of a risky key is applied at once, with no confirm: "Two of the Owner's own acts take no
 /// confirm: switching off the Owner's own guard, and the Owner's own export" (card T10).
+/// Old fix GA21: what an act reaches is read through one door at every stage (the first judgement, the hold, the resume), so its effect is classified the same each time.
 #[test]
 fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_names_it_and_the_owner_moves_the_mark() {
     let mut b = open_with(Vec::new(), Vec::new());

@@ -450,6 +450,7 @@ fn send_mail(b: &mut Bench, call: &str, text: &str, t: Times) -> CallAnswer {
     b.call(call, MAIL_SEND, &text.to_string(), t)
 }
 
+/// Old fix GA7: the intent of a send is journalled before anything is handed to the port.
 #[test]
 fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once() {
     let script = Script::answering(Vec::new());
@@ -476,6 +477,7 @@ fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once()
     assert!(contains(&again, b"queued as 7"), "the outcome is the kept answer");
 }
 
+/// Old fix GA5: a send whose outcome is unknown is looked up by its act id and is not sent again without proof that it did not arrive, a declared safe repeat, or one decision of the Owner.
 #[test]
 fn ga_5_an_unknown_outcome_of_a_verb_that_is_not_idempotent_is_never_sent_twice() {
     let script = Script::answering(vec![SendOutcome::Unknown]);
@@ -528,6 +530,7 @@ fn the_owners_send_again_after_an_unknown_send_reaches_the_intent_through_route_
     owners_send_again_after_an_unknown_send(false);
 }
 
+/// Old fix GA9: the answer is bound to its act and spent with that act alone.
 #[test]
 fn ga_9_a_held_jobs_answer_is_bound_by_the_journal_and_spent_with_the_outcome() {
     let script = Script::answering(Vec::new());
@@ -569,6 +572,7 @@ fn ga_9_a_held_jobs_answer_is_bound_by_the_journal_and_spent_with_the_outcome() 
 // 3. A due job through `run`
 // ---------------------------------------------------------------------------------------------
 
+/// Old fix GA12: every entry of a verb, a job's firing included, is judged under the verb's declared contract.
 #[test]
 fn a_job_is_judged_as_its_packs_verb_of_the_same_name_and_presents_nothing() {
     let script = Script::answering(Vec::new());
@@ -597,6 +601,7 @@ fn a_job_is_judged_as_its_packs_verb_of_the_same_name_and_presents_nothing() {
     assert_eq!((receipt.verb, receipt.actor), (MAIL_SEND, crate::judge::pack_holder(&MAIL)));
 }
 
+/// Old fix GA4: a held act already admitted, or gone, is not admitted again.
 #[test]
 fn ga_4_a_held_act_already_admitted_or_gone_answers_held_act_gone_and_writes_nothing() {
     let script = Script::answering(Vec::new());

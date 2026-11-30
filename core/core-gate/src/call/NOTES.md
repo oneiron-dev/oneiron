@@ -9,8 +9,8 @@ Each line: `id | kind | weight | one line`.
 - call-r3-1 | ORDER | heavy | A put's and a rotation's bytes are deposited after the caller is proved and the repeat is answered, before the judgement (card T27); the request's digest (GA-3) is still made over the bytes as sent, so the row of the call keeps a plain digest of a secret's value until the request's mark is keyed (card T21).
 - call-r3-2 | CONTRACT-GAP | heavy | A put and a rotation are still never held (`gate.value_never_held`): the sweep of deposits names no held act, so the deposit of a held put would be dropped at the next tick (`TRIAL[join-T27-open-acts]`; `hands::deposit_named_by` is the reader the sweep needs).
 - call-r3-3 | CROSS-NOTION | heavy | A rotation owes `secret.retire_keys` and its keys are retired against the commit's witness right after it; the tick's drain of that marker finishes only records that read erased, so a rotation's marker stays owed until the tick calls Secret's `resume_retires` for it.
-- call-r3-4 | ORDER | medium | The authority over one risky key, one mode row or one give is judged inside the body, after the wait. The door runs such a body once more before it opens an ask (`TRIAL[join-reaches-authority]`), so a caller the body refuses is refused and not asked about.
-- call-r3-5 | CROSS-NOTION | medium | "A Grant of the Owner's that names a guard covers another actor" (card T10) is taken from the body's answer for a risky Setting, with the judgement made once more without the guard (`TRIAL[join-checkin-guards]`); Check-in's `decide_with_guards` is the place for it.
+- call-r3-4 | ORDER | medium | The authority over one mode row or one give is judged inside the body, after the wait. The door runs such a body once more before it opens an ask (`TRIAL[join-reaches-authority]`), so a caller the body refuses is refused and not asked about. A Setting's key is no longer among them (call-r4-1).
+- call-r3-5 | CROSS-NOTION | medium | CLOSED in the fourth round (call-r4-1): the stand-in that read "a Grant of the Owner's that names a guard covers another actor" from a body's answer is gone with its mark.
 - call-r3-6 | CONTRACT-GAP | medium | A repeat proves the kept answer against the keys on the act's measurement row. An act whose view served no row writes none and its answer is given again; a kept answer written before this round has no record and is given again as before.
 - call-r3-7 | SILENT | medium | A withheld kept answer reads as an empty output with the first receipt, the same as a verb whose answer is not kept (C74): the caller cannot tell the two apart.
 - call-r3-8 | CONTRACT-GAP | medium | A read's proof spends no nonce (`TRIAL[join-GR11-read]`): a read writes no row of its call and may be asked again under the same id.
@@ -24,3 +24,19 @@ Where a stopwatch or a counter will hang: `call::through_the_door` (deposits per
 again per repeat, answers withheld); `call::spent_proof` (nonces spent, replays refused); `nested::GateCalls::route_through`
 (catalogue rows read per port call); `hooks::after` (hooks run, failures noted); `call::write` (time from the second judgement to
 the commit).
+
+## The fourth round (the door)
+
+- call-r4-1 | ORDER | heavy | Who may change a Setting's key is judged at the door before the wait (`act_facts` asks `judge::may_change_key` for `setting.set` and `setting.clear`): a risky key changed by someone who is no proved Owner and holds no Grant of the Owner's that names it is refused `setting.risky_needs_owner` at the judging stage, in either direction and under any mode, and no ask is opened; under such a Grant the key's guard is handed to Check-in as granted and the act asks nobody for it (card T10). The body judges the same again at the write, where the mark and the Grant are expected as seen.
+- call-r4-2 | CONTRACT-GAP | heavy | Check-in's facts are built ONCE with all the act reaches (`judge::wait_facts_reaching`, with the person the act is for). Before, the effects bound to the call were added after the facts were built, so the Owner's exempt act (card T10: "switching off the Owner's own guard" takes no confirm) was never read and his own relaxing of a risky Setting was held.
+- call-r4-3 | CROSS-NOTION | heavy | NOT BUILT, a decision of the design: `people.start_way_back` called under the recovery root's key is held for an ask to a ladder whose only person is the asker (the root's proof never counts for owning, card T24; the verb declares the guarded effect of a change of keys). Nobody can settle it in a vault with one Owner. Card T24 gives that key one power, to open a hold; the door has no arm for it and Check-in no basis.
+- call-r4-4 | CONTRACT-GAP | medium | A firing goes under the pack's standing Grant only when its JOB declares a power of its own (`FiringPower.of_the_job`); a job that keeps its verb's power is judged under the same Grant and still asks, since a pack has no role.
+- call-r4-5 | CONTRACT-GAP | medium | The routed bodies (`hands::plain`) still hand the audience what the view showed as if every source were proved (`Sources::unaddressed`); the core's and a pack's bodies hand `view.sources()` (SC26).
+
+## Old-fix properties (the ids of the brief's table that are about the call)
+
+- GA1, GA2, GA3, GA4, GA6, GA9, GA12, GA15, GA16, GA17: named in the doc comments of the tests of `call/tests.rs` that hold them. GA4, GA5, GA7, GA9, GA12: `call/tests_joins.rs`. GA10, GA30: `call/tests_round3.rs` (the repeat). GA21: `tables/joins_bodies.rs` (the risky Setting at the door). GA2, GA30 at the judgement made again: `core-gate-read/src/judge.rs`.
+- GA20 | held by the shape, no test of its own: the caller is proved once in `through_the_door`, and `Flight.actor` is the one identity the judgement, the body, the hold and the write read.
+- GA8 | fell away at the call: the old "one active producer per scoped invocation" is Run's try and fence; the call checks the try at the write (`served_to_the_try`).
+- GA14, GA27 | not held by a test of the call yet: a refusal keeps its typed word through every stage (`refuse`), and the Gate has no preview entry.
+

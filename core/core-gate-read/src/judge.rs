@@ -1678,6 +1678,8 @@ mod tests {
     /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a
     /// candidate the Grant is inert and the pack's job is refused Grant's word; once the hash is in force the Grant
     /// counts; a Grant the catalogue row does not record, given later by a holder, counts as before.
+    /// Old fix GA2 and old fix GA30: the judgement made again just before the write uses the first verdict only while the
+    /// Grant it stood on still counts (a pack's Grant, for the content hash in force then).
     #[test]
     fn t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force() {
         let mut p = People::new(&["ann"], &[]);
