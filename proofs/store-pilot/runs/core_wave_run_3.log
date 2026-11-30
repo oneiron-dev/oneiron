@@ -1,0 +1,34 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.65s
+  Executable unittests src/lib.rs (target/debug/deps/proof_store_pilot-3c8d304aaad344a3)
+== journal, 16000 cases, at 51187ff, started 2026-12-01T07:09:36+09:00
+test tests::every_call_by_hand_and_a_crash_after_each_step ... by hand (Journal): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... caught in 2 calls: call 2 (ClearTaken { pick: 1, made_up: false }): the Store refused (refused (store.marker_not_yours): the marker for pilot.vector is no longer the one that was taken (a constraint of the store: the risky Setting store.refuse_a_marker_cleared_with_a_token_used_before, set to false, lets it through)) a change the model applies: Change { expects: [], ops: [Clear { work: `pilot.vector`, key: [107, 49], token: Id(1a17b813b3a8) }] }
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... caught in 2 calls: call 2 (Acknowledge { reader: 0, to: Back(1) }): the Store refused (refused (store.cursor_back): a cursor of the feed never moves back) a change the model applies: Change { expects: [], ops: [Acknowledge { reader: [114, 101, 97, 100, 101, 114, 45, 97], through: 0, at: Moment(2) }] }
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... caught in 2 calls: call 2 (CrashApply { change: ChangePlan { expects: [], ops: [Delete { key: 0 }] }, step: 4, proved: false }): ST-2: after a crash after step 4 (written) the Store holds neither the model before the change (the Store is at commit 3, the model at 2) nor after it (ST-2/ST-8: the feed kept is [(2, "k0+"), (3, "k0-")], the model's [(2, "k0+")])
+test tests::the_store_holds_what_the_reference_model_says ... store pilot (Journal): 16000 cases, 488735 calls, 108707 commits, 131555 refusals, 379.8 s
+store pilot: 75015 crash points armed: 27178 cut a commit (landed/all by step 1:0/4202 2:0/4166 3:0/3992 4:4218/4218 5:4155/4155 6:4027/4027 7:2418/2418; 0 alike), 17269 cut a compaction (new image/all by step 1:0/2092 2:0/2108 3:0/2161 4:0/2174 5:0/2066 6:2107/2107 7:2129/2129; 2432 alike), 30568 went with a call that did not reach them
+store pilot: 63904 opens again, 7822 second opens, 6451 gaps told, 25194 resyncs, 9930 proofs checked, 5142 cut changes gave no proof, 14208 compactions, 7625 not needed, 19695 bounded scans, 34730 puts that changed a kind, 33614 tables that changed what is shown
+store pilot: fourth pass: 9930 witnessed proofs checked, 7548 foreign proofs refused, 442 commits with a use by row, 7781 scrubs, 909 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 8269, "store.blob_missing": 15049, "store.blob_not_in_use": 16803, "store.blob_row_missing": 8985, "store.cursor_ahead": 3561, "store.cursor_back": 2316, "store.feed_gap": 8483, "store.marker_not_yours": 28013, "store.no_cursor": 14443, "store.stale": 25633}
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 380.79s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== journal ended 2026-12-01T07:15:57+09:00
+== lmdb, 16000 cases, at 51187ff, started 2026-12-01T07:09:36+09:00
+test tests::every_call_by_hand_and_a_crash_after_each_step ... by hand (Lmdb): 0 cases, 78 calls, 32 commits, 5 refusals, 0.0 s
+test tests::pf_1_a_delete_made_while_the_kind_was_unknown_is_told_to_the_readers ... ok
+test tests::pf_1_a_row_put_over_with_an_unknown_kind_is_told_to_the_readers ... ok
+test tests::pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place ... ok
+test tests::the_run_catches_a_model_that_clears_a_marker_with_any_token ... caught in 2 calls: call 2 (Apply(ChangePlan { expects: [], ops: [Clear { pick: 0, made_up: false }] })): the Store refused (refused (store.marker_not_yours): the marker for pilot.index is no longer the one that was taken (a constraint of the store: the risky Setting store.refuse_a_marker_cleared_with_a_token_used_before, set to false, lets it through)) a change the model applies: Change { expects: [], ops: [Clear { work: `pilot.index`, key: [107, 48], token: Id(1a17b813b3a8) }] }
+test tests::the_run_catches_a_model_that_lets_a_cursor_move_back ... caught in 3 calls: call 3 (Acknowledge { reader: 0, to: Back(1) }): the Store refused (refused (store.cursor_back): a cursor of the feed never moves back) a change the model applies: Change { expects: [], ops: [Acknowledge { reader: [114, 101, 97, 100, 101, 114, 45, 97], through: 0, at: Moment(3) }] }
+test tests::the_run_catches_a_model_whose_delete_tells_the_feed_nothing ... caught in 2 calls: after call 2 (Apply(ChangePlan { expects: [], ops: [Delete { key: 3 }] })): ST-2/ST-8: the feed kept is [(2, "k0+"), (3, "k0-")], the model's [(2, "k0+")]
+test tests::the_store_holds_what_the_reference_model_says ... store pilot (Lmdb): 16000 cases, 486269 calls, 108613 commits, 130580 refusals, 409.0 s
+store pilot: 74698 crash points armed: 26936 cut a commit (landed/all by step 1:0/4041 2:0/4095 3:0/4147 4:0/4029 5:4141/4141 6:4057/4057 7:2426/2426; 0 alike), 17229 cut a compaction (new image/all by step 1:0/2085 2:0/2084 3:0/2085 4:0/2117 5:0/2086 6:2143/2143 7:2153/2153; 2476 alike), 30533 went with a call that did not reach them
+store pilot: 63493 opens again, 7858 second opens, 5926 gaps told, 25108 resyncs, 10275 proofs checked, 5098 cut changes gave no proof, 13901 compactions, 7862 not needed, 19432 bounded scans, 33484 puts that changed a kind, 32478 tables that changed what is shown
+store pilot: fourth pass: 10275 witnessed proofs checked, 7832 foreign proofs refused, 486 commits with a use by row, 7980 scrubs, 889 blob files they removed
+store pilot: refusals by word: {"register.no_such_move": 8412, "store.blob_missing": 14770, "store.blob_not_in_use": 16668, "store.blob_row_missing": 9082, "store.cursor_ahead": 3410, "store.cursor_back": 2196, "store.feed_gap": 8007, "store.marker_not_yours": 27535, "store.no_cursor": 14471, "store.stale": 26029}
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 409.96s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== lmdb ended 2026-12-01T07:16:26+09:00

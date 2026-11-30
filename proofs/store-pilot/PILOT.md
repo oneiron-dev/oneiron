@@ -269,3 +269,27 @@ in each run. The record: `runs/core_wave_run_2.log`.
   its own time limit after 25 minutes before it could print a result: it says nothing either way, and it is not counted.
 - The pilot's test binary was built two small commits of the Store before the run's last one (a refusal's text for LMDB; the
   folder's files holding their guard through a write); the pilot's eight tests at their default size pass on the last commit.
+
+# Core wave, third run of brief 06 (Tue 1 Dec 2026): gate G1, both engines, at the final Store
+
+The run of gate G1 after the third run's changes to the Store (a relaxed second open is a reader that
+writes nothing; one guard per public call; no retry of large bytes from a stopped store; no folder
+after close; LMDB's copy folder). It ran at commit 51187ff, the last commit that changes the Store's
+code: every later commit of the run changes tests, notes or run scripts only. Script:
+`runs/core_wave_run_3.sh 16000 <a folder on tmpfs>`: the whole pilot (all 8 tests) once per engine,
+the two side by side, each on one thread, a debug build, `PROPTEST_CASES=16000`. Record:
+`runs/core_wave_run_3.log`. 8 of 8 tests passed on each engine. Clean on both: 0 faults.
+
+| Engine | Cases | Calls | Commits | Refusals | Stops inside a commit | Stops inside a compaction | Opens again | Second opens | Faults | Seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| journal | 16,000 | 488,735 | 108,707 | 131,555 | 27,178 | 17,269 | 63,904 | 7,822 | 0 | 380 |
+| LMDB | 16,000 | 486,269 | 108,613 | 130,580 | 26,936 | 17,229 | 63,493 | 7,858 | 0 | 409 |
+
+- **journal**, by step. A commit (landed/all): 1:0/4,202 2:0/4,166 3:0/3,992 4:4,218/4,218 5:4,155/4,155
+  6:4,027/4,027 7:2,418/2,418. A compaction (new image/all): 1:0/2,092 2:0/2,108 3:0/2,161 4:0/2,174
+  5:0/2,066 6:2,107/2,107 7:2,129/2,129. Scrubs: 7,781; proofs checked: 9,930.
+- **LMDB**, by step. A commit (landed/all): 1:0/4,041 2:0/4,095 3:0/4,147 4:0/4,029 5:4,141/4,141
+  6:4,057/4,057 7:2,426/2,426. A compaction (new image/all): 1:0/2,085 2:0/2,084 3:0/2,085 4:0/2,117
+  5:0/2,086 6:2,143/2,143 7:2,153/2,153. Scrubs: 7,980; proofs checked: 10,275.
+- With the second run's 36,000 cases per engine (on the Store before these changes), the pilot has now
+  run 52,000 cases per engine without a fault.
