@@ -12,7 +12,7 @@
 
 use crate::stored::Body;
 use super::vector_graph::BEAM_SEARCH;
-use super::vector_rows::SpaceGraph;
+use super::vector_rows::{SpaceGraph, node_key};
 use super::{IndexedRow, Narrowing, TABLE_TEXT, TABLE_VECTOR, decode_row_key, encode_row_key, words::scan_by_table};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -94,10 +94,11 @@ pub fn vector_key(row: &[u8]) -> RowKey {
 // TRIAL[memory-index-6]: the fixed fill_vector's None means both "clear the marker" and "keep it"; this says which.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VectorFill {
-    /// The batch that writes the vector entry. The Gate joins its clear of the marker.
+    /// The batch that writes the vector entry and links its node in the graph of its space (or
+    /// only links the node of a vector that is already there). The Gate joins its clear of the marker.
     Filled(Batch),
     /// Nothing is owed: the row is gone, its kind no longer has a vector, the marker's key is not
-    /// a row's, or the vector of this text is already there. The Gate clears the marker.
+    /// a row's, or the vector of this text is already there with its node. The Gate clears the marker.
     NothingOwed,
     /// The embedder gave no usable vector (empty, or not all finite). The Gate keeps the marker
     /// for a later `tick`; the word index and the graph walk answer meanwhile.
@@ -119,7 +120,14 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
         && have.of == text.of
         && have.space == space
     {
-        return VectorFill::NothingOwed;
+        // The vector is there. Its node may not be: a vector that arrived from another machine has
+        // none here, and neither has one whose graph is being made again. Then the node is owed.
+        if view.get(&node_key(&space, &encoded)).is_some() {
+            return VectorFill::NothingOwed;
+        }
+        let mut graph = SpaceGraph::new(view, space);
+        graph.link(&encoded, have.vector, have.of.place);
+        return VectorFill::Filled(graph.onto(Batch::new().expect(key, Expected::Version(text_row.version()))));
     }
     let Some(vector) = embedder.embed(&text.text) else { return VectorFill::NoAnswer };
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
