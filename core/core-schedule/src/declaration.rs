@@ -4,7 +4,8 @@
 //! (step 2, 4.4).
 
 use crate::trigger::TriggerRules;
-use crate::trigger::{NO_ZONE, RETRY_CAP_MS, Trigger, retry_after};
+use crate::civil::KnownZones;
+use crate::trigger::{RETRY_CAP_MS, Trigger, retry_after, zone_of};
 use crate::{InForce, words};
 use core_base::register::{Name, Refusal};
 use core_decls::schedule::{Backoff, JobDecl, JobPlace, LapseAfter, Late, RunsOn, When};
@@ -54,13 +55,13 @@ impl JobDeclRules for JobDecl {
 /// What an arming copies from the declaration into its row.
 pub(crate) trait JobDeclArming {
     /// The trigger an arming of this job is armed with.
-    fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce) -> Result<Trigger, Refusal>;
+    fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<Trigger, Refusal>;
     /// The lapse window copied into the row; `None`: it never lapses.
     fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal>;
 }
 
 impl JobDeclArming for JobDecl {
-    fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce) -> Result<Trigger, Refusal> {
+    fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<Trigger, Refusal> {
         let trigger = match (&self.when, given) {
             (When::Every { period_ms }, None) => Trigger::Every { period_ms: *period_ms, first: None },
             (When::Deadline, Some(at @ Trigger::At(_))) => at,
@@ -73,7 +74,7 @@ impl JobDeclArming for JobDecl {
                 ));
             }
         };
-        armable(trigger)
+        armable(trigger, zones)
     }
 
     /// A window that is a Setting is copied into the row like the trigger: firing reads no Setting (ARCH-0086 1.3, 1.4).
@@ -87,8 +88,8 @@ impl JobDeclArming for JobDecl {
 }
 
 /// The trigger, when an arming can keep it: one that can fire, with the zone's rules an arming has.
-pub(crate) fn armable(trigger: Trigger) -> Result<Trigger, Refusal> {
-    match trigger.refusal(NO_ZONE.is_some()) {
+pub(crate) fn armable(trigger: Trigger, zones: &KnownZones) -> Result<Trigger, Refusal> {
+    match trigger.refusal(zone_of(&trigger, zones).is_ok()) {
         Some(refusal) => Err(refusal),
         None => Ok(trigger),
     }

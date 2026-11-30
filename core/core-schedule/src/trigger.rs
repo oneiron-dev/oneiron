@@ -4,7 +4,7 @@
 //! (`Trigger::first_due`, `Trigger::next_due`, `retry_after`, the wall-time shape). A wall time reads its zone's
 //! rules as a value handed in ([`ZoneOffsets`]); the look-up of a zone stays outside.
 
-use crate::civil::{CivilDate, ZoneOffsets};
+use crate::civil::{CivilDate, KnownZones, ZoneOffsets};
 use crate::words;
 use core_base::register::Refusal;
 use core_decls::schedule::Weekday;
@@ -142,9 +142,17 @@ pub fn retry_after(failures: u32, first: u64, cap: u64) -> u64 {
     first.saturating_mul(factor).min(cap)
 }
 
-// TRIAL[join-civil]: no zone's rules reach an arming or a move yet: the Gate looks a wall time's zone up and hands its rules in (LEAD b15-2-1). Until then a wall time is refused at arming, as a zone not known.
-/// The zone's rules the moves hand to a trigger: none yet.
-pub(crate) const NO_ZONE: Option<&ZoneOffsets> = None;
+// TRIAL[join-civil]: the Gate looks no zone up yet, so its present argument is this table with no zone; the moves under their old signatures hand it in (LEAD b15-3-1). A wall time is then refused at arming, and a stored one is refused unchanged by finish, lapse and rebase.
+/// The zone rules the Gate hands in today: none.
+pub static NO_ZONE: KnownZones = KnownZones::NONE;
+
+/// The rules of `trigger`'s zone among `zones`: none for a trigger of moments, which needs none. A wall time whose
+/// zone is not known here is refused, so that a move leaves its row as it is.
+pub(crate) fn zone_of<'z>(trigger: &Trigger, zones: &'z KnownZones) -> Result<Option<&'z ZoneOffsets>, Refusal> {
+    let Trigger::Civil { zone, .. } = trigger else { return Ok(None) };
+    let offsets = zones.offsets(zone);
+    offsets.map(Some).ok_or_else(|| Refusal::new(words::ZONE_NOT_KNOWN, format!("the rules of the zone {zone} are not known here")))
+}
 
 /// Milliseconds in a second: moments here are milliseconds, the zone's rules count seconds.
 const MS_PER_SECOND: u64 = 1_000;

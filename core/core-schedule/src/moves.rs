@@ -10,7 +10,8 @@ use crate::declaration::JobDeclRules;
 use core_decls::schedule::{JobDecl, LapseAfter, Late, RunsOn, When};
 use crate::declaration::{armable, window_from_value};
 use crate::row::{Arming, DueKey, DueRow, Found, Retry, find, find_armed, index_draft, job_prefix, write};
-use crate::trigger::{NO_ZONE, Trigger};
+use crate::civil::KnownZones;
+use crate::trigger::{NO_ZONE, Trigger, zone_of};
 use crate::{InForce, Move, State, TABLE_DUE, TABLE_DUE_INDEX, WORK_NOTICE_FIRING_REFUSED, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register, Refusal};
@@ -24,19 +25,21 @@ use std::collections::{BTreeMap, BTreeSet};
 /// takes none, and a cadence key's value comes from `in_force`.
 ///
 /// Arming again keeps one due row: the same key, its index entry moved. A row armed by one armer
-/// is armed again only by the same one; another disarms it first, under the power the Gate judges.
-pub fn arm(
+/// is armed again only by the same one; another disarms it first, under the power the Gate judges. `zones`: the zone
+/// rules known here; a wall time in a zone not among them is refused.
+pub fn arm_with_zones(
     view: &dyn View,
     job: &JobDecl,
     subject: Option<Id>,
     given: Option<Trigger>,
     in_force: &InForce,
     arming: &Arming,
+    zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
-    let (trigger, lapse) = armed_with(job, given, in_force)?;
+    let (trigger, lapse) = armed_with(job, given, in_force, zones)?;
     let key = DueKey::new(job.name.clone(), subject);
     match find(view, &key)? {
-        None => arm_new(&key, job, trigger, lapse, arming, None),
+        None => arm_new(&key, job, trigger, lapse, arming, None, zones),
         Some(found) => {
             if found.due.armed_by != arming.armed_by {
                 return Err(Refusal::new(
@@ -44,15 +47,38 @@ pub fn arm(
                     format!("the due row of {} carries another armer's authority", job.name),
                 ));
             }
-            arm_again(&found, &key, job, trigger, lapse, arming.now)
+            arm_again(&found, &key, job, trigger, lapse, arming.now, zones)
         }
     }
 }
 
+// TRIAL[join-civil]: the moves under their signatures before the zone rules; each hands in `NO_ZONE` until its callers hand the Gate's zone rules to the `_with_zones` move (LEAD b15-3-1).
+pub fn arm(view: &dyn View, job: &JobDecl, subject: Option<Id>, given: Option<Trigger>, in_force: &InForce, arming: &Arming) -> Result<Batch, Refusal> {
+    arm_with_zones(view, job, subject, given, in_force, arming, &NO_ZONE)
+}
+pub fn arm_jobs_in_force(view: &dyn View, jobs: &Register<JobDecl>, in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+    arm_jobs_in_force_with_zones(view, jobs, in_force, arming, home_machine, &NO_ZONE)
+}
+pub fn first_due_rows(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+    first_due_rows_with_zones(jobs, in_force, arming, home_machine, &NO_ZONE)
+}
+pub fn arm_again_from_changed_key(view: &dyn View, jobs: &Register<JobDecl>, key: &Name, value: &Value, now: Moment) -> Result<Batch, Refusal> {
+    arm_again_from_changed_key_with_zones(view, jobs, key, value, now, &NO_ZONE)
+}
+pub fn finish(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    finish_with_zones(view, key, now, &NO_ZONE)
+}
+pub fn lapse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    lapse_with_zones(view, key, now, &NO_ZONE)
+}
+pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
+    rebase_with_zones(view, now, &NO_ZONE)
+}
+
 /// The trigger and the lapse window an arming of `job` copies into its row, once the declaration keeps its rules.
-fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce) -> Result<(Trigger, Option<u64>), Refusal> {
+fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<(Trigger, Option<u64>), Refusal> {
     job.check()?;
-    Ok((job.trigger_for(given, in_force)?, job.lapse_for(in_force)?))
+    Ok((job.trigger_for(given, in_force, zones)?, job.lapse_for(in_force)?))
 }
 
 /// True for a job the core arms by itself when its declaration comes into force on this machine: it repeats by
@@ -68,9 +94,10 @@ fn arm_new(
     lapse: Option<u64>,
     arming: &Arming,
     retry: Option<Retry>,
+    zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
     crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
-    let mut row = DueRow::armed(key, job, trigger, lapse, arming)
+    let mut row = DueRow::armed(key, job, trigger, lapse, arming, zones)
         .ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
     row.retry = retry;
     Ok(write(None, key, Some(&row), arming.place))
@@ -83,8 +110,9 @@ fn arm_again(
     trigger: Trigger,
     lapse: Option<u64>,
     now: Moment,
+    zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
-    let Some(row) = found.due.armed_again(job, trigger, lapse, now) else {
+    let Some(row) = found.due.armed_again(job, trigger, lapse, now, zones) else {
         return Ok(Batch::new());
     };
     let to = if found.due.started_at.is_some() { State::Started } else { State::Armed };
@@ -98,18 +126,19 @@ fn arm_again(
 /// from the key's value in force, at open and from the key's `on_change` hook"). A job wanted once
 /// in the vault is armed only when `home_machine` says this is the home machine. A job armed
 /// already with the same trigger is left as it is, so `open` may call this every time.
-pub fn arm_jobs_in_force(
+pub fn arm_jobs_in_force_with_zones(
     view: &dyn View,
     jobs: &Register<JobDecl>,
     in_force: &InForce,
     arming: &Arming,
     home_machine: bool,
+    zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
     let mut batch = Batch::new();
     for declared in jobs.iter() {
         let job = &declared.what;
         if armed_when_in_force(job, home_machine) {
-            batch = batch.and(arm(view, job, None, None, in_force, arming)?);
+            batch = batch.and(arm_with_zones(view, job, None, None, in_force, arming, zones)?);
         }
     }
     Ok(batch)
@@ -123,12 +152,12 @@ pub fn arm_jobs_in_force(
 /// judged under the power the job declares from its pack's own Grant, at the job's `Location`. A deadline or a
 /// job armed per arming waits for the verb that arms it. Each row is expected absent: an install over rows that
 /// exist is refused as stale, and [`arm_jobs_in_force`] (with a view) is the door at `open`.
-pub fn first_due_rows(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+pub fn first_due_rows_with_zones(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool, zones: &KnownZones) -> Result<Batch, Refusal> {
     let by_the_core = Arming { armed_by: None, ..*arming };
     let mut batch = Batch::new();
     for job in jobs.iter().filter(|job| armed_when_in_force(job, home_machine)) {
-        let (trigger, lapse) = armed_with(job, None, in_force)?;
-        batch = batch.and(arm_new(&DueKey::new(job.name.clone(), None), job, trigger, lapse, &by_the_core, None)?);
+        let (trigger, lapse) = armed_with(job, None, in_force, zones)?;
+        batch = batch.and(arm_new(&DueKey::new(job.name.clone(), None), job, trigger, lapse, &by_the_core, None, zones)?);
     }
     Ok(batch)
 }
@@ -137,12 +166,13 @@ pub fn first_due_rows(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, hom
 /// schedule"): every due row of every job whose cadence or lapse window is `key` is armed again
 /// from `value`, in the commit of the change. A value that is not a cadence refuses the change.
 /// It keeps one due row per job and subject (SC-1), and arms no job that is not armed here.
-pub fn arm_again_from_changed_key(
+pub fn arm_again_from_changed_key_with_zones(
     view: &dyn View,
     jobs: &Register<JobDecl>,
     key: &Name,
     value: &Value,
     now: Moment,
+    zones: &KnownZones,
 ) -> Result<Batch, Refusal> {
     let mut batch = Batch::new();
     for declared in jobs.iter() {
@@ -152,14 +182,14 @@ pub fn arm_again_from_changed_key(
         if !cadence && !window {
             continue;
         }
-        let new_trigger = if cadence { Some(armable(Trigger::from_value(value)?)?) } else { None };
+        let new_trigger = if cadence { Some(armable(Trigger::from_value(value)?, zones)?) } else { None };
         let new_window = if window { Some(window_from_value(value)?) } else { None };
         for (bytes, stored) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
             let row_key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
             let found = Found::read(stored)?;
             let trigger = new_trigger.clone().unwrap_or_else(|| found.due.trigger.clone());
             let lapse = new_window.map_or(found.due.lapse_after_ms, Some);
-            batch = batch.and(arm_again(&found, &row_key, job, trigger, lapse, now)?);
+            batch = batch.and(arm_again(&found, &row_key, job, trigger, lapse, now, zones)?);
         }
     }
     Ok(batch)
@@ -192,7 +222,7 @@ pub fn arm_retry(
     let lapse = job.lapse_for(in_force)?;
     let retry = Retry { reason, tries };
     let Some(found) = prior else {
-        return arm_new(&key, job, Trigger::At(at), lapse, arming, Some(retry));
+        return arm_new(&key, job, Trigger::At(at), lapse, arming, Some(retry), &KnownZones::NONE);
     };
     if found.due.started_at.is_some() {
         return Err(Refusal::new(words::RUNNING, "a retry is asked again once the run of the one before has ended"));
@@ -274,12 +304,13 @@ pub fn refuse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refus
 }
 
 /// Finish: the run ended done. A repeating job is next due at the first occurrence after now, so
-/// a job that was late ran once and counts on from now (SC-2); a one-time row is removed.
-pub fn finish(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+/// a job that was late ran once and counts on from now (SC-2); a one-time row is removed. A wall time whose zone is
+/// not among `zones` is refused and its row stays as it is.
+pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &KnownZones) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
     let floor = found.due.floor(now);
     // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish").
-    let next = if found.due.trigger.is_once() { None } else { found.due.next_occurrence(floor) };
+    let next = if found.due.trigger.is_once() { None } else { found.due.next_occurrence(floor, zones)? };
     let Some(next_due) = next else {
         found.go(now, Move::Finish, State::Absent)?;
         return Ok(write(Some(&found), key, None, found.stored.place));
@@ -323,13 +354,14 @@ pub fn fail(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal
 
 /// Lapse: the occurrence came later than its job allows; it does not run (SC-3). A repeating job
 /// keeps its row for the next occurrence after now; a one-time row is removed. The line in the
-/// run's report is the Gate's.
-pub fn lapse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+/// run's report is the Gate's. A wall time whose zone is not among `zones` is refused and its row stays as it is.
+pub fn lapse_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &KnownZones) -> Result<Batch, Refusal> {
     let found = find_armed(view, key)?;
     if !found.due.past_its_window(now) {
         return Err(Refusal::new(words::WITHIN_ITS_WINDOW, format!("{} is still inside its window", key.job)));
     }
-    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now, NO_ZONE) else {
+    let zone = zone_of(&found.due.trigger, zones)?;
+    let Some(next_due) = found.due.trigger.next_after(found.due.next_due, now, zone) else {
         found.go(now, Move::Lapse, State::Absent)?;
         return Ok(write(Some(&found), key, None, found.stored.place));
     };
@@ -344,14 +376,15 @@ pub fn lapse(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusa
 /// Rebase, when an owner's restore lands, before the vault opens (SC-4; ARCH-0086 1.3, "After an
 /// owner restore"): every repeating job is next due after `now`, its marker, failures, request and
 /// cursor cleared, so no missed occurrence runs, not even once; a one-time deadline stands. The due
-/// index is built again from the rows (it is `not_imaged`), so no stale due time comes back.
-pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
+/// index is built again from the rows (it is `not_imaged`), so no stale due time comes back. A stored wall time whose
+/// zone is not among `zones` refuses the whole rebase, so nothing is written.
+pub fn rebase_with_zones(view: &dyn View, now: Moment, zones: &KnownZones) -> Result<Batch, Refusal> {
     let mut batch = Batch::new();
     let mut wanted: BTreeMap<Vec<u8>, Place> = BTreeMap::new();
     for (bytes, stored) in view.scan(&TABLE_DUE, &[]) {
         let key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
         let found = Found::read(stored)?;
-        let after = match found.due.rebased(now) {
+        let after = match found.due.rebased(now, zones)? {
             Some(row) => {
                 found.go(now, Move::Rebase, State::Armed)?;
                 batch = batch
