@@ -582,9 +582,11 @@ fn t11_an_erase_is_taken_in_its_first_commit_and_no_read_gives_a_reached_row_aft
     let (mut v, memo, summary, other) = filled();
     let (statement, taken) = erase_taken(&v.view(), &human(20), &memo).expect("the erase is taken");
     assert_eq!(statement.keys(), vec![memo.clone(), summary.clone()], "the asked row and what was derived from it");
+    let (_, built_on_the_same_moment) = erase_taken(&v.view(), &human(20), &memo).expect("a second erase built on the same moment");
     let owed: Vec<Name> = taken.wants.iter().filter_map(|w| if let Want::Owe { work, .. } = w { Some(work.clone()) } else { None }).collect();
     assert_eq!(owed, [w::WORK_ERASE_SWEEP, w::WORK_ERASE_CARRY], "the sweep and the carry are owed by the same commit; no purge is owed");
     v.apply(20, taken);
+    assert!(v.handle.apply(Change::from_batch(built_on_the_same_moment, &stamp(Moment(20)))).is_err(), "the second is refused as stale");
     let view = v.view();
     let owner = core_scope::reader::reader_scope(id("owner"), Moment(1000), core_scope::reader::Proved::Owner { worlds: &[id("world")] });
     for gone in [&memo, &summary] {

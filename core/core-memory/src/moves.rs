@@ -772,7 +772,9 @@ pub fn erase_taken(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
     let statement = erase_statement_by(view, key, DERIVED_ON_ERASE);
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
-    Ok((statement, purge_batch(view, cx, key, &case)))
+    // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
+    let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    Ok((statement, Batch::new().expect(mark_key(key), mark_as_read).and(purge_batch(view, cx, key, &case))))
 }
 
 /// The purge of an erase begun by [`erase_begin`], tried again at `open` and `tick` until it
