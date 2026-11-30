@@ -1,4 +1,66 @@
-# core-people: notes of the builder (trial build, Sun 29 Nov 2026)
+# core-people: notes of the builder
+
+check 0.57 s | tests 1.29 s | 4,927 lines of Rust (3,154 of code, 1,773 of tests)
+
+(`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
+after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## Core wave, run 2 (Tue 1 Dec 2026): cards T24, T23 and T2
+
+The design mend of 1 Dec 2026 decided the three heavy cards of this crate. What this run built, by card:
+
+- **T24, the vault keeps the recovery wait** (`acts.rs`, `keys.rs`, `signer.rs`). A recovery root names two public keys
+  (`RecoveryRootSet::anchor`): the authority key, which the recovery box also holds, and a second key made from the kit's seed
+  alone. An act of the authority key with the second key's signature after its payload is the KIT's (`kit_message`,
+  `kit_add_second`, `kit_second_verifies`): it signs as an owner key and lands at once. The authority key ALONE is the BOX's
+  release: it opens a hold (`people.way_back_held`) and every other act of it is refused (`people.box_opens_a_hold_only`), in one
+  place, at the head of the fold. A hold names the machine that settles it and its end, which must be its stamp plus the wait in
+  force at its parents (`Handed::recovery_wait`; refused `people.wait_not_in_force`). The landing counts only from that machine
+  (`Handed::signer_machine`), only with a stamp past the end, and only with no cancel among its ancestors (`fold_act_at` takes the
+  ancestry). A cancel the settling machine had not seen changes nothing; a cancel it had seen is final. The fold no longer reads
+  the reader's clock, so every machine gives the same verdict in every arrival order. The signers `Kit` and `Box` replace
+  `RecoveryRoot` in `signer::Signer`. `keys::open_hold` and `keys::set_recovery_root_keys` are the new moves.
+- **T23, one door** (`whom.rs`). `whom_signer_proves(part, rooting, &SignerSeen) -> Option<SignerProves>` is the one answer to
+  "whom does this signer prove, at these parents", over keys: a key bound to a person who is in, standing at the parents; the
+  kit; our host's key for the first Owner's own sign-in while the vault holds no owner key (PE-7). Everything else proves nobody:
+  the box's key, a key enrolled on our host's word and not yet bound (PE-6), a machine that is not our host. The type has room
+  for the hosted sign-in (`ProvedBy::HostedSignIn`, `OPEN[T23-hosted-sign-in]`), which nothing constructs. An invitation made by
+  a link records the proof it asks for (`ProofAsked::Key`).
+- **T2, an end reaches every act it had not seen** (`acts.rs`, `lib.rs`). `ends(kind)` says which standing a kind ends: a key
+  removal the key's, a put-out or a leave the person's, the first owner key's own binding our host's word for owning.
+  `standing_taken` lists the keys an end would take, for Vault's rule that the holder of the root always stays;
+  `PeoplePart::ended_since` says what an act that counted ended; `PeoplePart::stood_for` is VA-11 with T2's "proved" for a
+  person's key. The two passes are the Gate's.
+- **Joins.** `PeoplePart::first_admission` is the immutable proof of the first seal for Project's rooting (the act and the root
+  of the rooting, written once). `person::erasure_reach` is what an erasure of a person must reach. The invitation's row is
+  written in the stored form (`Draft::in_form`). `invitation::waiting` is the one list of pending invitations.
+
+Points of this run, `id | kind | weight | one line`:
+
+- people-25 | CONTRACT-GAP | heavy | Card T24 is judged only for a recovery root that names its second key and a hold that names its settling machine; the forms the Gate still calls (`set_recovery_root`, `start_way_back_by_sign_in`, `fold_act`, `Handed::recovery_wait = None`) keep the rule of before the card, each marked `TRIAL[join-T24-...]`, so the wait is not yet in force through the Gate.
+- people-26 | CROSS-NOTION | heavy | "The box's key gives nothing" holds for Grant only when Grant reads `whom_signer_proves`; Grant's own rule still takes the authority key as the person's key.
+- people-27 | CROSS-NOTION | heavy | The fold already lets our host sign a leave, an enrolment and a key removal for a person who is no Owner (`host_vouches`), and the frame does not say for whom (`TRIAL[people-11]`). This is the question card T23 put to the owner; it is neither widened nor narrowed here.
+- people-28 | TYPE-GAP | medium | People's rule is not a `core_rows::act::FoldRule`: its fold verifies with the signer's key bytes and `ActParts` holds the key's id. `ends(kind)` has the trait method's signature.
+- people-29 | TABLE-GAP | medium | The way back in gained one row, cancelled to landed by the settling machine's landing that had not seen the cancel (card T24); step 3's table 1.4 does not have it yet.
+- people-30 | TABLE-GAP | medium | The first owner key's enrolment ends our host's word for owning at `people.human_binding`, the kind at which PE-7 turns on our host, not at `people.key_enrolled`.
+- people-31 | SILENT | medium | A member whose only key was removed cannot be given a new one: a power holder vouches only for a person with no roster record at all (`TRIAL[people-6]`). No page says how such a person comes back.
+- people-32 | SILENT | medium | The kit's second key shows no proof of possession when a recovery root is set: a wrong second key harms only its own person, whose kit then cannot show itself.
+- people-33 | ORDER | light | A key's standing starts at its enrolment, also a hosted one that is not yet bound (`key_standing_acts`); `whom_signer_proves` answers from the part as folded, so the Gate must ask it with the part at the act's parents.
+- people-34 | CONTRACT-GAP | light | `person::part_from_rows` reads Memory's entity body with the row's positional reader; Memory gives a reader over a view and an id only.
+- people-35 | DOCS-DIFFER | light | The recovery wait's Setting is named `people.recovery_wait_ms` (milliseconds: 0, 1 h, 24 h, 72 h) after the Gate's reader; card T24 gives the values in hours.
+
+Resolved in this run: `TRIAL[people-20]` (the kit and the box are told apart), `TRIAL[people-12]` (the landing is the settling
+machine's signed act, judged from the log; no reader's clock), and the finding "the wait rests on the box" below. Old-fix
+properties of the brief and where they are held are in the hand-in of this run.
+
+Where a stopwatch or a counter of the engine will hang in this crate (named, not built): `acts::fold_act_at` (seconds per
+folded act, acts refused by word); `proof::prove` and `invitee::prove_invitee` (proofs made and refused, by kind);
+`whom::whom_signer_proves` (calls, and how often the answer is nobody); `person::part_from_rows` (rows read at a start with
+no root); `invitation::waiting` (rows scanned).
+
+---
+
+# The trial build's notes (Sun 29 Nov 2026), kept as written
 
 Notion 8, People: how someone is proved to be who they say. Built from DESIGN.md 3.1 and 3.2 and the lockout rows of part 5;
 step 2 parts 3.3, 4.1 to 4.5, 5.1 row 8, choices 17 and 19; step 3 part 1.6 (and the way back in of 1.4).
@@ -126,7 +188,7 @@ step 2 parts 3.3, 4.1 to 4.5, 5.1 row 8, choices 17 and 19; step 3 part 1.6 (and
 - **TRIAL[people-14]** "One way to open the vault remains" is Secret's (the data key's wraps). People checks only "one way to own".
 - **TRIAL[people-15]** Relay mode (DESIGN.md 3.1; ARCH-0043 treats Relay like Hosted for the binding) is not one of step 2's
   three starts. Not built.
-- **Not marked in code, but a finding:** "a recovery by sign-in holds owner-grade changes for a wait" cannot be enforced by the
+- **Not marked in code, but a finding (RESOLVED by card T24 in run 2 of the core wave, see the top):** "a recovery by sign-in holds owner-grade changes for a wait" cannot be enforced by the
   fold. The hold is signed by the recovery root's key, the same key the printed kit holds, and the kit's path has no wait. So
   the fold cannot refuse a direct enrolment by the root. The wait holds only because the recovery box keeps the root's seed
   until the wait ends (identity hub `#way-back-recovery-wait`; today's code, WAYBACK-WAIT-PLACEMENT = A). The lead and the
