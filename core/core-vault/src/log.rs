@@ -372,7 +372,7 @@ pub fn append_many(view: &dyn View, acts: &[SignedAct]) -> Result<(Batch, Vec<(A
         // the batch wrote would never hold.
         let expects: Vec<_> = batch.expects.iter().filter(|e| !overlay.rows.contains_key(&e.key)).cloned().collect();
         overlay.absorb(&batch);
-        out = out.and(Batch { expects, wants: batch.wants });
+        out = out.and(Batch { expects, wants: batch.wants, uses: batch.uses });
         arrivals.push((id, arrival));
     }
     Ok((out, arrivals))

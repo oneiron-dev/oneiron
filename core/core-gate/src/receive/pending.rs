@@ -95,7 +95,7 @@ impl RowRun {
             }
         }
         self.carried.extend(carried);
-        self.batch = std::mem::take(&mut self.batch).and(Batch { expects, wants: batch.wants });
+        self.batch = std::mem::take(&mut self.batch).and(Batch { expects, wants: batch.wants, uses: batch.uses });
     }
 }
 

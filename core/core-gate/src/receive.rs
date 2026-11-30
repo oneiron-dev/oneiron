@@ -489,7 +489,7 @@ fn lay_with_index(r: &mut RowRun, unit: &Unit, taken: Taken) {
             _ => true,
         })
         .collect();
-    r.lay(carried, Batch { expects: batch.expects, wants });
+    r.lay(carried, Batch { expects: batch.expects, wants, uses: batch.uses });
     let tables = r.handed.tables.clone();
     for key in owed {
         let entries = core_memory::index_arrived(&*r, &key, &tables.kinds);

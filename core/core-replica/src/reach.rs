@@ -213,6 +213,7 @@ impl<'v> MarkChain<'v> {
                     Want::Owe { .. } => true,
                 })
                 .collect(),
+            uses: joined.uses,
         }
     }
 }

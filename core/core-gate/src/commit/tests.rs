@@ -469,6 +469,7 @@ fn a_pack_writes_its_own_kinds_in_memorys_tables_through_memorys_moves() {
     // A lineage row alone, hung from no row of its own in the batch, is refused.
     let lineage_only = Batch {
         expects: Vec::new(),
+        uses: Vec::new(),
         wants: batch
             .wants
             .iter()

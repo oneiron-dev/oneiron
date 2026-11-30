@@ -41,7 +41,7 @@ impl<'a> Overlay<'a> {
                 Want::Owe { .. } => {}
             }
         }
-        Batch { expects, wants: batch.wants }
+        Batch { expects, wants: batch.wants, uses: batch.uses }
     }
 }
 
