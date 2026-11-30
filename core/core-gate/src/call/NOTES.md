@@ -32,6 +32,7 @@ the commit).
 - call-r4-3 | CROSS-NOTION | heavy | NOT BUILT, a decision of the design: `people.start_way_back` called under the recovery root's key is held for an ask to a ladder whose only person is the asker (the root's proof never counts for owning, card T24; the verb declares the guarded effect of a change of keys). Nobody can settle it in a vault with one Owner. Card T24 gives that key one power, to open a hold; the door has no arm for it and Check-in no basis.
 - call-r4-4 | CONTRACT-GAP | medium | A firing goes under the pack's standing Grant only when its JOB declares a power of its own (`FiringPower.of_the_job`); a job that keeps its verb's power is judged under the same Grant and still asks, since a pack has no role.
 - call-r4-5 | CONTRACT-GAP | medium | The routed bodies (`hands::plain`) still hand the audience what the view showed as if every source were proved (`Sources::unaddressed`); the core's and a pack's bodies hand `view.sources()` (SC26).
+- call-r4-6 | CROSS-NOTION | medium | The Owner's own export (card T10) is handed to Check-in by the export's two verbs' names (`TRIAL[seam-checkin-export]`): no effect name exists yet for a verb to declare. With it Check-in lets a proved Owner's export go before the mode in force is read, so no policy row holds it back.
 
 ## Old-fix properties (the ids of the brief's table that are about the call)
 
