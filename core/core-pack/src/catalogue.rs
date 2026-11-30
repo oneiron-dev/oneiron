@@ -166,7 +166,8 @@ impl CatalogueRow {
         let bytes = self.held.get(hash).ok_or_else(|| {
             Refusal::new(words::DECLARATION_UNREADABLE, format!("the catalogue row of {} holds no declaration of that hash", self.name()))
         })?;
-        Declaration::decode(bytes)
+        // FP4: the hash a row files the bytes under is used only once it is verified for those bytes.
+        Declaration::decode_pinned(bytes, hash)
     }
 }
 

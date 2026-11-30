@@ -43,3 +43,16 @@ fn pk12_a_replaced_candidate_with_no_rows_of_its_kinds_is_not_kept() {
     let (_, row) = read_row(&store.snapshot(), &Name::new("notes")).expect("reads").expect("a row");
     assert_eq!(row.held.keys().collect::<Vec<_>>(), vec![&second.content_hash()]);
 }
+
+#[test]
+fn fp4_a_row_that_files_a_declarations_bytes_under_another_hash_is_not_read_by_that_hash() {
+    let (store, mut w) = store_with_core();
+    let first = notes();
+    apply(&mut w, install(&store.snapshot(), &first, place()).expect("installs").1);
+    let (_, mut row) = read_row(&store.snapshot(), &Name::new("notes")).expect("reads").expect("a row");
+    row.declaration(&first.content_hash()).expect("the bytes the pin was made of read");
+    let mut other = first.clone();
+    other.words.error_words.push(Name::new("notes.other"));
+    row.held.insert(first.content_hash(), other.encode());
+    refused_with(row.declaration(&first.content_hash()), words::DECLARATION_UNREADABLE);
+}
