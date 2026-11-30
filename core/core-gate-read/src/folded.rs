@@ -237,6 +237,7 @@ impl Folded {
     /// folded state a fixture makes by hand, with no Grant rows behind it. The fold never calls it (it reads the Owners
     /// from Grant's and People's parts, `refresh_owners`). It opens no door: every part of a `Folded` is a public field,
     /// and the Gate's own folded state cannot be replaced from outside `core-gate`.
+    // CHOICE[bgc-2]: one test builder, not `pub values`: the only use of `Folded.values` above this crate is the fixture of `core-gate`'s effect tests.
     pub fn with_owners(mut self, owners: Vec<PersonId>) -> Folded {
         self.values.owners = owners;
         self

@@ -1,6 +1,6 @@
 [package]
 name = "core-gate"
-description = "Notion 19, Gate: what ties an allowed effect to its proof in one commit. Leans on all above."
+description = "Notion 19, Gate: what ties an allowed effect to its proof in one commit. The four entries and the one writer, over core-gate-read and core-gate-bodies. Leans on all above."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

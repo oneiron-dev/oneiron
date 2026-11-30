@@ -1,5 +1,4 @@
-//! The Gate's read side, for the two crates of the Gate above it (`core-gate-bodies`, `core-gate`): workspace-internal edges, not a
-//! second host or pack interface.
+//! Workspace-internal edges, not a second host or pack interface: the Gate's read side, for `core-gate-bodies` and `core-gate` above it.
 //!
 //! Notion 19, **Gate**, cut in three crates (`core-gate-read`, `core-gate-bodies`, `core-gate`). This one makes a judgement or a
 //! fold proposal from ONE read state (a snapshot and the folded state that belongs to it): it proves and judges one call

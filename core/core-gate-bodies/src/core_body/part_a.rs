@@ -231,7 +231,7 @@ pub(crate) mod testing {
     //! body and applies its batch as the commit door would (`Change::from_batch`).
 
     use core_grant::HolderPerson;
-    use crate::folded::Folded;
+    use core_gate_read::folded::Folded;
     use crate::types::{CoreAnswer, CoreFacts, Times};
     use core_checkin::GuardedEffect;
     use core_base::fingerprint::{Id, Purpose};
