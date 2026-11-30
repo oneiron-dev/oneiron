@@ -27,6 +27,9 @@ use core_decls::setting::Value;
 use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
 use core_rows::store::View;
 use core_vault::part::RootedBy;
+use core_grant::{Ends, ProvedEnd};
+use core_machine::MachineId;
+use core_people::acts::Ended;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::BTreeMap;
 
@@ -64,9 +67,63 @@ pub struct KeyStanding {
     pub until: Option<ActId>,
 }
 
+/// Card T2: what one proved end of standing took, as the notion of its kind says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Took {
+    /// People's `PeoplePart::ended_since` on the end's own branch: keys, persons, our host's word for owning.
+    People(Vec<Ended>),
+    /// Machine's `ends`: the machine a removal or the end of a temporary machine's job names.
+    Machine(MachineId),
+    /// Grant's `ends_of`: a Grant, some of its powers, a pass, a guest Grant or a pact.
+    Grant(Ends),
+}
+
+/// Card T2: the ends of standing this state holds, each proved on its own branch (its signature and
+/// its signer's standing in the fold of the end's own ancestors alone). A proved end reaches every
+/// act it had not seen, whichever of the two the fold meets first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProvedEnds {
+    pub(crate) people: BTreeMap<ActId, Vec<Ended>>,
+    pub(crate) machine: BTreeMap<ActId, MachineId>,
+    /// In the form Grant's `judge_act` takes them (`ActAt::ends`).
+    pub(crate) grant: Vec<ProvedEnd>,
+}
+
+impl ProvedEnds {
+    pub(crate) fn hold(&mut self, end: ActId, took: Took) {
+        match took {
+            Took::People(t) => {
+                self.people.insert(end, t);
+            }
+            Took::Machine(m) => {
+                self.machine.insert(end, m);
+            }
+            Took::Grant(ends) => {
+                if !self.grant.iter().any(|e| e.act == end) {
+                    self.grant.push(ProvedEnd { act: end, ends });
+                }
+            }
+        }
+    }
+
+    /// The proved ends of People's held here that took the standing of `key`: the key itself, or the
+    /// person the roster keeps it for.
+    pub(crate) fn of_key<'a>(&'a self, people: &core_people::PeoplePart, key: &'a PublicKey) -> impl Iterator<Item = ActId> + 'a {
+        let person = people.key_record(key).map(|r| r.person);
+        self.people.iter().filter(move |(_, took)| took.iter().any(|t| matches!(t, Ended::Key(k) if k == key) || matches!(t, Ended::Person(p) if Some(*p) == person))).map(|(end, _)| *end)
+    }
+
+    /// The proved ends of our host's word for owning (card T23: the first owner key's own binding).
+    pub(crate) fn of_host_word(&self) -> impl Iterator<Item = ActId> + '_ {
+        self.people.iter().filter(|(_, took)| took.contains(&Ended::HostWordForOwning)).map(|(end, _)| *end)
+    }
+}
+
 /// What the Gate makes once per folded state and hands to every rule and judgement.
 #[derive(Clone, Debug)]
 pub(crate) struct Values {
+    /// Card T2: every proved end of standing held (the fold's first pass).
+    pub(crate) ends: ProvedEnds,
     /// The ancestry of every act of the log this state was folded from (Vault's `Ancestry`).
     pub(crate) ancestry: Ancestry,
     /// The acts of the log in the order they were folded (Vault's `fold_order`).
@@ -86,6 +143,7 @@ impl Values {
     fn empty() -> Values {
         let role_value = Value::Map(BTreeMap::new());
         Values {
+            ends: ProvedEnds::default(),
             ancestry: Ancestry::new(),
             order: Vec::new(),
             roles: RoleTable::read(&role_value),
@@ -224,6 +282,8 @@ impl Folded {
             return Some(KeyStanding { since: r.since, until: None });
         }
         if let (Some(since), until) = self.people.key_standing_acts(key) {
+            // Card T2: a proved end holds even where People's part does not show it yet.
+            let until = until.or_else(|| self.values.ends.of_key(&self.people, key).next());
             return Some(KeyStanding { since, until });
         }
         let m = self.machine.machine_of_key(key)?;
@@ -241,6 +301,22 @@ impl Folded {
     pub fn with_owners(mut self, owners: Vec<PersonId>) -> Folded {
         self.values.owners = owners;
         self
+    }
+
+    /// Card T2: holds an end proved on its own branch. Machine keeps its own (`MachinePart::hold_end`);
+    /// People's and Grant's are handed to each judgement from here.
+    pub(crate) fn hold_end(&mut self, end: ActId, took: Took) {
+        if let Took::Machine(m) = &took {
+            self.machine.hold_end(*m, end);
+        }
+        self.values.ends.hold(end, took);
+    }
+
+    /// Machine's part made new (the first act empties every part) holds the proved ends again.
+    pub(crate) fn hold_machine_ends_again(&mut self) {
+        for (end, m) in &self.values.ends.machine {
+            self.machine.hold_end(*m, *end);
+        }
     }
 
     pub(crate) fn refresh_owners(&mut self) {
