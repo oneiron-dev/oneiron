@@ -23,22 +23,31 @@ pub struct Link {
 /// The links of every project, as the Gate or [`crate::read::links`] reads them.
 pub type Links = BTreeMap<ProjectId, Link>;
 
+/// Every project reached from `from` by its parents, `from` itself at 0, each once at its shortest
+/// distance. A project with no link record adds no parents; a cycle ends where it closes. The one
+/// walk of the graph in Project: the cycle check, the chain, the ancestors and the descendants all
+/// read it.
+// CHOICE[T6] TRIAL[join-T6]: card T6 puts the compare of places along a project's ancestry in Scope; until Scope takes the graph as values (each project's place and parents) and walks it, this is the one walk, and `chain_from_links` hands its result over as Scope's `ParentChain`.
+pub fn walk_up(from: ProjectId, links: &Links) -> BTreeMap<ProjectId, u32> {
+    let mut distance = BTreeMap::from([(from, 0u32)]);
+    let mut queue = VecDeque::from([(from, 0u32)]);
+    while let Some((p, d)) = queue.pop_front() {
+        for parent in links.get(&p).map(|l| l.parents.as_slice()).unwrap_or_default() {
+            if !distance.contains_key(parent) {
+                distance.insert(*parent, d + 1);
+                queue.push_back((*parent, d + 1));
+            }
+        }
+    }
+    distance
+}
+
 /// Refused when giving `child` the parents `parents` would close a cycle: a parent is the child, or
 /// the child is an ancestor of a parent. "Stored parent links still pass the local ancestor walk,
 /// which refuses a cycle" (ARCH-0067 `#project-history-built`, "Parents").
 pub fn check_no_cycle(links: &Links, child: ProjectId, parents: &[ProjectId]) -> Result<(), Refusal> {
-    let mut seen = BTreeSet::new();
-    let mut walk: Vec<ProjectId> = parents.to_vec();
-    while let Some(p) = walk.pop() {
-        if p == child {
-            return Err(Refusal::new(words::CYCLE, "the new link would make the project its own ancestor"));
-        }
-        if !seen.insert(p) {
-            continue;
-        }
-        if let Some(link) = links.get(&p) {
-            walk.extend(link.parents.iter().copied());
-        }
+    if parents.iter().any(|p| walk_up(*p, links).contains_key(&child)) {
+        return Err(Refusal::new(words::CYCLE, "the new link would make the project its own ancestor"));
     }
     Ok(())
 }
@@ -51,26 +60,14 @@ pub fn check_no_cycle(links: &Links, child: ProjectId, parents: &[ProjectId]) ->
 /// chain (scope's point scope-10, its gaps (a) and (b), answered here).
 // TRIAL[project-5]: ParentChain holds places, not projects, and a place names one project; the shortest distance and the order by place are this build's rule.
 pub fn chain_from_links(project: ProjectId, links: &Links) -> Result<ParentChain, Refusal> {
-    let own = links.get(&project).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "the project has no link record"))?;
-    let mut distance: BTreeMap<ProjectId, u32> = BTreeMap::new();
-    distance.insert(project, 0);
-    let mut queue = VecDeque::from([(project, 0u32)]);
-    while let Some((p, d)) = queue.pop_front() {
-        let link = links.get(&p).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "a parent on the chain has no link record"))?;
-        for parent in &link.parents {
-            if *parent == project {
-                return Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority"));
-            }
-            if !distance.contains_key(parent) {
-                distance.insert(*parent, d + 1);
-                queue.push_back((*parent, d + 1));
-            }
-        }
-    }
+    let distance = walk_up(project, links);
     let mut ancestors: Vec<(u32, Place)> = Vec::with_capacity(distance.len());
     for (p, d) in &distance {
-        let place = if *p == project { own.place } else { links.get(p).map(|l| l.place).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "a parent has no link record"))? };
-        ancestors.push((*d, place));
+        let link = links.get(p).ok_or_else(|| Refusal::new(words::UNKNOWN_PROJECT, "a project on the chain has no link record"))?;
+        if link.parents.contains(&project) {
+            return Err(Refusal::new(words::CYCLE, "the project is its own ancestor: a cycle serves no authority"));
+        }
+        ancestors.push((*d, link.place));
     }
     ancestors.sort();
     Ok(ParentChain { ancestors })
@@ -81,7 +78,7 @@ pub fn chain_from_links(project: ProjectId, links: &Links) -> Result<ParentChain
 ///
 /// Scope's `Place` cannot say this: its project axis is one id or the whole, so a sub-project's
 /// place is apart from its parent's (scope's test `a_sub_project_is_not_inside_its_parent_by_place`).
-// TRIAL[project-6]: Place lacks "inside a sub-project, so inside its parents"; built here over the chain, and it belongs in Scope.
+// CHOICE[T6] TRIAL[project-6]: Place lacks "inside a sub-project, so inside its parents"; built here over the chain, and it belongs in Scope.
 pub fn inside_along(place: &Place, outer: &Place, chain: &ParentChain) -> bool {
     place.is_inside(outer)
         || chain
