@@ -1521,15 +1521,12 @@ mod tests {
     }
 
     fn give_payload(holder: Holder, power: Name) -> Vec<u8> {
-        grant_payload(&Give {
-            holder,
-            role: None,
-            powers: [power].into(),
-            reach: Reach::Vault,
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        })
+        grant_payload(&give_of(holder, power))
+    }
+
+    /// A give of one power over the whole vault.
+    fn give_of(holder: Holder, power: Name) -> Give {
+        Give { holder, role: None, powers: [power].into(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None }
     }
 
     fn second() -> Second {
@@ -2228,52 +2225,64 @@ mod tests {
 
     /// Grant's rows at a fold made again (the second reader's line on Grant's second run): a give
     /// made under an Owner's Grant counts and its row stands; the take-back of that Owner's Grant, of
-    /// the same moment, arrives late and reaches the give. The give then counts for nothing, no
-    /// standing row of it is left, and where the fold made again no longer holds the give at all (the
-    /// take-back sorts first) its row is DELETED. Rounds with new keys until that order was met.
+    /// the same moment, arrives late and reaches the give. The give then counts for nothing and no
+    /// standing row of it is left: Grant folds a reached give into an ENDED entry whichever of the
+    /// two Vault's order meets first, so the row is rewritten as ended and Grant's rows are the
+    /// part's. Shown for a give that sorts before the take-back and for one that sorts after it
+    /// (the same give at another place, until both orders of the two ids were met).
     #[test]
     fn a_standing_grant_row_that_a_late_take_back_reaches_is_deleted_when_the_log_is_folded_again() {
-        let mut deleted = false;
-        for round in 0..64 {
-            if deleted {
+        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+        let make_owner = Give {
+            holder: Holder::person(p2),
+            role: Some(core_grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let owner_give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
+        assert_eq!(m.take(&owner_give), FoldOutcome::Counted);
+        let owner_grant = GrantId::of(&[&owner_give.id().0.to_stored()]);
+        acts.push(owner_give);
+        let heads = log::heads(&m.view());
+        let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: owner_grant }), heads.clone());
+        let k2_pub = a.s.ks.public(&k2).expect("the second Owner's key");
+        let k2_seq = a.s.seq.get(&k2_pub).copied().unwrap_or(0);
+        let holder = Holder::person(first_person());
+        let (mut give_first, mut take_first) = (false, false);
+        for n in 0..64 {
+            if give_first && take_first {
                 break;
             }
-            let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
-            let make_owner = Give {
-                holder: Holder::person(p2),
-                role: Some(core_grant::roles::OWNER),
-                powers: BTreeSet::new(),
-                reach: Reach::Vault,
-                kind: GrantKind::Ordinary,
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            let owner_give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
-            assert_eq!(m.take(&owner_give), FoldOutcome::Counted);
-            let owner_grant = GrantId::of(&[&owner_give.id().0.to_stored()]);
-            acts.push(owner_give);
-            let heads = log::heads(&m.view());
-            let under = a.s.sign(&k2, a.vault, grant_kinds::GIVE, give_payload(Holder::person(first_person()), powers::READ), heads.clone());
-            let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: owner_grant }), heads);
+            // The same give, by the same key with the same number, at another place: another id.
+            a.s.seq.insert(k2_pub, k2_seq);
+            let give = Give { reach: Reach::At(Place::whole_world(id(&format!("a world {n}")))), ..give_of(holder, powers::READ) };
+            let under = a.s.sign(&k2, a.vault, grant_kinds::GIVE, grant_payload(&give), heads.clone());
+            let sorts_first = under.id() < take.id();
+            if if sorts_first { give_first } else { take_first } {
+                continue;
+            }
             let under_grant = GrantId::of(&[&under.id().0.to_stored()]);
             let row = RowKey::by_id(core_grant::rows::TABLE_GRANT, under_grant.0);
             let mut late = TestMachine::new(&tables(), false);
             late.take_all(&acts);
             assert_eq!(late.take(&under), FoldOutcome::Counted, "under the Owner's Grant the give counts");
-            assert!(late.view().get(&row).is_some(), "the row of the give stands");
+            assert!(core_grant::rows::part_from_rows(&late.view()).0.standing_of(&holder).iter().any(|g| g.id == under_grant), "the row of the give stands");
             assert_eq!(late.take(&take), FoldOutcome::Counted);
-            assert!(matches!(log::verdict(&late.view(), &under.id()), Some(Verdict::CountsForNothing(_))), "the take-back reaches the give, round {round}");
-            let standing = late.folded.grant.standing_of(&Holder::person(first_person()));
-            assert!(!standing.iter().any(|g| g.id == under_grant), "the give no longer stands");
+            assert!(matches!(log::verdict(&late.view(), &under.id()), Some(Verdict::CountsForNothing(_))), "the take-back reaches the give (the give sorts first: {sorts_first})");
+            assert!(!late.folded.grant.standing_of(&holder).iter().any(|g| g.id == under_grant), "the give no longer stands");
             let owed = core_grant::rows::rewrite_rows_with_deletes(&late.view(), &late.folded.grant, &vault_place());
             assert!(owed.is_empty(), "Grant's rows are the part's: nothing to put, nothing to delete");
-            if late.folded.grant.grant(&under_grant).is_none() {
-                assert!(late.view().get(&row).is_none(), "the standing row the take-back reaches is deleted");
-                deleted = true;
-            }
-            every_arrival_order(&acts, &[take, under]);
+            let (of_rows, unreadable) = core_grant::rows::part_from_rows(&late.view());
+            assert!(unreadable.is_empty() && !of_rows.standing_of(&holder).iter().any(|g| g.id == under_grant), "no standing row of the give is left");
+            assert_eq!(late.view().get(&row).is_some(), late.folded.grant.grant(&under_grant).is_some(), "a row for an entry the part holds, none for one it does not");
+            every_arrival_order(&acts, &[take.clone(), under]);
+            give_first |= sorts_first;
+            take_first |= !sorts_first;
         }
-        assert!(deleted, "the order in which the fold made again drops the give was met");
+        assert!(give_first && take_first, "both orders of the two ids were met");
     }
 
     /// The owner's ruling of 1 Dec 2026 with card T2: the holder of the root always stays. A member
