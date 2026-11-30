@@ -222,7 +222,7 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
     let mut corpus = Corpus::default();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
         let Some(doc) = row.body::<WordDocument>() else { continue };
-        if !narrowing.admits(&doc.of) {
+        if !narrowing.admits(view, &doc.of) {
             continue;
         }
         corpus.documents = corpus.documents.saturating_add(1);
@@ -283,7 +283,7 @@ pub(super) fn score(
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
             .filter_map(|row| row.body::<Posting>())
-            .filter(|p| narrowing.admits(&p.of))
+            .filter(|p| narrowing.admits(view, &p.of))
             .collect();
         if postings.is_empty() {
             continue;

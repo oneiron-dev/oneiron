@@ -56,7 +56,7 @@ use core_rows::scope::{Moment, Place};
 use core_scope::ScopeValue;
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
 use core_rows::store::{Batch, Indexed, RowKey, View};
-use crate::lineage::{SourceMark, canonical_marks, proved, reader_admits};
+use crate::lineage::{Held, SourceMark, canonical_marks, lineage_held, proved, reader_admits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -281,9 +281,13 @@ pub(crate) enum Narrowing<'a> {
 }
 
 impl Narrowing<'_> {
-    pub(crate) fn admits(&self, of: &IndexedRow) -> bool {
+    /// True when an entry of the indexed row `of` may be scored, counted or walked for this reader:
+    /// by the marks the entry was written with, and by the row's lineage as it stands NOW. An entry
+    /// keeps the marks of its write; a lineage that stopped reading after it leaves the row's sources
+    /// unproved, and the scoped read admits no one to such a row, so no entry of it counts either.
+    pub(crate) fn admits(&self, view: &dyn View, of: &IndexedRow) -> bool {
         match self {
-            Narrowing::Scope(scope) => of.admitted(scope),
+            Narrowing::Scope(scope) => of.admitted(scope) && !matches!(lineage_held(view, &of.row), Held::Unreadable),
             Narrowing::View => true,
         }
     }

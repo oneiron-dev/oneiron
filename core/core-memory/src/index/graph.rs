@@ -57,7 +57,7 @@ fn neighbours(view: &dyn View, narrowing: Narrowing<'_>, node: &Id) -> Vec<(Id, 
     let mut out: BTreeMap<Id, f64> = BTreeMap::new();
     for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
         let Some(edge) = row.body::<EdgeEntry>() else { continue };
-        if narrowing.admits(&edge.of) {
+        if narrowing.admits(view, &edge.of) {
             *out.entry(edge.other).or_default() += f64::from(edge.weight);
         }
     }

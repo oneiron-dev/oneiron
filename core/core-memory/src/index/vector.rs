@@ -136,7 +136,7 @@ pub(super) fn score(
     let prepared = leaf_analyzer::distance::PreparedCosine::new(wanted);
     for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
         let Some(entry) = row.body::<VectorEntry>() else { continue };
-        if entry.space != space || !narrowing.admits(&entry.of) {
+        if entry.space != space || !narrowing.admits(view, &entry.of) {
             continue;
         }
         let similarity = f64::from(1.0 - prepared.distance(&entry.vector));
