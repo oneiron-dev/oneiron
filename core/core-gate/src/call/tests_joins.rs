@@ -115,7 +115,7 @@ fn mail() -> Declaration {
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: MAIL_SENT, guarded: false }];
     d.verbs = vec![VerbDecl::write(MAIL_SEND, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT])];
-    d.ports_offered = vec![PortDecl { name: SMTP, input: Name::new("mail.message"), output: Name::new("mail.sent") }];
+    d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"))];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
     d.jobs = vec![core_decls::schedule::JobDecl::new(MAIL_SEND, core_decls::schedule::When::PerArming)];
     d

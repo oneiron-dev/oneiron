@@ -130,7 +130,7 @@ fn trial_pack() -> Declaration {
         Undo::OneWay,
         &[Name::new("trial.count")],
     ));
-    d.ports_offered = vec![core_pack_api::PortDecl { name: TRIAL_OUT, input: Name::new("trial.nothing"), output: Name::new("trial.done") }];
+    d.ports_offered = vec![core_pack_api::PortDecl::new(TRIAL_OUT, Name::new("trial.nothing"), Name::new("trial.done"))];
     d.jobs = vec![JobDecl::new(TRIAL_SWEEP, When::Every { period_ms: 100 })];
     d
 }
