@@ -245,6 +245,13 @@ fn firing(gate: &Gate, item: &DueItem, step: &[u8]) -> CoreCommit {
     c
 }
 
+/// What a firing's try was asked to read, for Run's read coverage (`core_run::close_read`, joined
+/// to both closes of a firing's try). Nothing: a pack cannot yet tell the core which sources a
+/// firing was to read, so no `run.read_coverage` row is written, and a missing row means "not
+/// known", never "complete".
+// TRIAL[join-rc-asked]: the value of "asked" has no way from a pack to the Gate (no field of the body's answer carries it); built: the two closes of a firing's try join `close_read` with nothing asked, so the value is the one thing left to hand in.
+const NOTHING_ASKED: &[core_run::Asked] = &[];
+
 /// What the firing itself ended in.
 enum Fired {
     Ended(EndHow),
@@ -325,7 +332,8 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // Commit D: the try's end and the Schedule's answer in one (Run's `close_and_answer`); a
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
-        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None).map(|(_, batch)| batch),
+        Fired::Ended(how) => core_run::close_and_answer(&view, &here, at, &holder, how, &item.key, None)
+            .and_then(|(_, batch)| core_run::close_read(&view, at.try_id, NOTHING_ASKED, batch)),
         Fired::Parked(waits_for) => core_run::park(&view, &here, at, waits_for),
     };
     drop(view);
@@ -379,7 +387,7 @@ pub(super) fn end_held_firing(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId
         return;
     }
     let Some(holder) = tr.holder() else { return };
-    let ended = core_run::end(&view, &here, tr.reference(), &holder, how);
+    let ended = core_run::end(&view, &here, tr.reference(), &holder, how).and_then(|batch| core_run::close_read(&view, latest, NOTHING_ASKED, batch));
     drop(view);
     match ended {
         Ok(batch) => {

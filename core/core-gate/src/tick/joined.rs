@@ -1085,6 +1085,16 @@ fn a_grant_taken_back_ends_the_reserved_and_the_running_try_under_it_at_the_next
     for (name, tr) in [("running", try_of(&g, &running, 2_000)), ("reserved", try_of(&g, &reserved, 2_020))] {
         assert_eq!((tr.state(), tr.closed_as()), (core_run::TryState::Closed, Some(&core_run::ClosedAs::Revoked)), "the {name} try ends with its Grant");
     }
+    // What follows by itself: the stop asked of the running try is taken, Run answers the Schedule
+    // for both rows, the armer is owed one notice for each, and then nothing is left to do.
+    let report = tick_with(&mut g, at(2_070), TickBudget::default(), UNDER_GRANT);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(g.store.markers(&core_run::WORK_ASK_STOP).is_empty(), "the stop asked of the running try is taken");
+    let report = tick_with(&mut g, at(2_080), TickBudget::default(), UNDER_GRANT);
+    let said: Vec<&Name> = report.refused.iter().map(|r| &r.word).collect();
+    assert_eq!(said, [&words::FIRING_REFUSED, &words::FIRING_REFUSED], "one notice for each firing that ended with the Grant");
+    let report = tick_with(&mut g, at(2_090), TickBudget::default(), UNDER_GRANT);
+    assert!(report.refused.is_empty() && report.receipts.is_empty(), "nothing is left: {:?}", report.refused);
 }
 
 /// Card T5: a firing is judged where its job is declared, not at the place the Store keeps its due
