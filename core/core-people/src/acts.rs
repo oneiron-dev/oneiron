@@ -911,6 +911,13 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
     if !allowed {
         return refuse(words::NO_VOUCHER, "the signer may not remove this key");
     }
+    end_key(p, &r, rec)
+}
+
+/// What a removal writes once it counts: the key's state, its binding, and the person's recovery
+/// root and its anchor when the key was that root. One place for the ordinary fold and for
+/// [`fold_proved_end`].
+fn end_key(p: &mut PeoplePart, r: &KeyRemoval, rec: KeyRecord) -> Result<(), Refusal> {
     OWNER_KEY_LIFE.go(rec.state, KeyMove::Remove, KeyState::Without)?;
     p.roster.insert(r.key, KeyRecord { state: KeyState::Without, ..rec });
     p.unbind_key(&r.key);
@@ -918,6 +925,45 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         p.recovery_roots.remove(&r.person);
         p.anchors.remove(&r.person);
     }
+    Ok(())
+}
+
+/// For the Gate's fold of an end that is already proved (card T2; a key's removal or a
+/// put-out): it writes what the end writes WITHOUT judging its signer again, since an end of the
+/// same moment may have removed that signer. The roster's key state, the binding, the recovery
+/// root and its anchor, the person's standing and the end's act are written as [`fold_act_at`]
+/// writes them, so two ends of one moment give the same part in either order. `handed` and
+/// `ancestry` are the values of the ordinary fold; the proof judged them. On a refusal the part
+/// is unchanged.
+pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: &Ancestry) -> Result<(), Refusal> {
+    let _ = (handed, ancestry);
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let mut next = part.clone();
+    let k = &act.body.kind;
+    if *k == KIND_KEY_REMOVED {
+        let r: KeyRemoval = read(act)?;
+        let Some(rec) = next.roster.get(&r.key).copied().filter(|x| x.person == r.person) else {
+            return refuse(words::KEY_NOT_LIVE, "the key is not enrolled for this person");
+        };
+        if rec.state != KeyState::Without {
+            end_key(&mut next, &r, rec)?;
+        }
+    } else if *k == KIND_PERSON_PUT_OUT {
+        let x: PutOut = read(act)?;
+        let by = match x.how {
+            PutOutHow::Leave => PersonMove::Leave,
+            PutOutHow::Remove => PersonMove::Remove,
+        };
+        let from = state_in(&next, &x.person);
+        if from != PersonState::Out {
+            PERSON_LIFE.go(from, by, PersonState::Out)?;
+            next.put_out(&x.person);
+        }
+    } else {
+        return refuse(words::BAD_PAYLOAD, "only a key's removal or a put-out is an end");
+    }
+    next.note_standing(part, act.id());
+    *part = next;
     Ok(())
 }
 

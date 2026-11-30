@@ -4,6 +4,7 @@
 mod second;
 mod settled;
 mod hold_binding;
+mod proved_end;
 mod way_back;
 
 use crate::acts::*;
