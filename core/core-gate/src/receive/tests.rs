@@ -425,9 +425,13 @@ fn a_row_written_on_a_arrives_on_b_with_as_stamp() {
     assert_eq!(receipt.verb, VERB_RECEIVE);
     // The receipt of the acts' commit lists the acts it appended.
     assert!(done.reports[0].1.receipts.iter().any(|r| !r.acts.is_empty()), "the acts' receipt names them");
-    // That receipt stays on B: it is not among what B sends A, so no loop of receipts starts.
+    // That receipt stays on B, head and lines: B holds its head as a row of the kind that stays, and nothing B
+    // sends A is a row of that table or of the lines that stay, so no loop of receipts starts.
+    let head = core_rows::store::RowKey::by_id(crate::kinds::TABLE_RECEIPT_OF_ARRIVAL, receipt.id.0);
+    assert!(f.b.store.snapshot().get(&head).is_some(), "B keeps the receipt of the arrival");
+    let stays = [crate::kinds::TABLE_RECEIPT_OF_ARRIVAL, crate::kinds::TABLE_RECEIPT_LINE_HERE];
     let back = decoded(&f.b.units_for(me(&f.a), t(61)));
-    assert!(!back.iter().any(|u| matches!(u, Unit::Row(c) if c.key == crate::commit::receipt_key(&receipt.id))));
+    assert!(!back.iter().any(|u| matches!(u, Unit::Row(c) if stays.contains(&c.key.table))));
     // The authority log goes first, parents before children (step 2, 4.5 "A machine that joins later").
     let units = decoded(&f.a.units_for(me(&f.b), t(62)));
     let first_row = units.iter().position(|u| !matches!(u, Unit::Act(_))).expect("rows after the acts");
