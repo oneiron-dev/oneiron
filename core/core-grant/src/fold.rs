@@ -520,6 +520,22 @@ fn signer_unknown() -> Refusal {
     refuse(words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")
 }
 
+/// [`fold_act_proved`] on the seam's one value of a signed act ([`core_rows::act::ActParts`], card
+/// T1), which Vault hands on only once it has verified the signature: the rule of
+/// [`crate::rule::GrantRule`].
+pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
+    let (signer, unsigned) = match proves {
+        SignerProves::Person { actor, .. } => (Some(*actor), None),
+        SignerProves::Nobody(why) => (None, Some(why.clone())),
+    };
+    let id = ActId(act.id);
+    let decided = Decided { signer, unsigned, seed: act.id, act_id: Some(id), at: act.at, history: History::Ancestors(handed.history) };
+    let mut next = part.clone();
+    apply(&mut next, &act.kind, &act.payload, &decided, handed.people, handed.role_table, handed.chain)?;
+    *part = next;
+    Ok(())
+}
+
 fn fold_signed(
     part: &mut GrantPart,
     act: &SignedAct,

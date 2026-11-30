@@ -582,3 +582,7 @@ mod cards;
 #[cfg(test)]
 #[path = "tests_order.rs"]
 mod tests_order;
+
+#[cfg(test)]
+#[path = "tests_rule.rs"]
+mod tests_rule;

@@ -42,7 +42,9 @@ pub enum Ends {
 
 /// Which standing an act of one of Grant's kinds ends, or `None` when the act is no end (a give,
 /// a widening, a use of a pass, a make). An unreadable payload ends nothing: it counts for nothing.
-// TRIAL[seam-ends]: `core_rows::act::FoldRule` has no `ends` yet; this is Grant's answer per kind, for the Gate's first pass, until the seam carries it.
+/// The seam says per KIND which standing a kind ends ([`crate::rule::GrantRule`]'s
+/// `FoldRule::ends`); this says which Grant, pass, guest Grant or pact one act ends, read from its
+/// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer.
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
     use act_kinds as k;
     if *kind == k::TAKE_BACK {
@@ -63,6 +65,19 @@ pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
         fold::decode::<PactEnd>(payload).ok().map(|p| Ends::Pact(p.pact))
     } else {
         None
+    }
+}
+
+impl Ends {
+    /// The standing this end takes away, by the name the seam gives it ([`crate::rule::standing`]).
+    pub fn standing(&self) -> Name {
+        use crate::rule::standing;
+        match self {
+            Ends::Grant(_) | Ends::Powers { .. } => standing::GRANT,
+            Ends::Pass(_) => standing::PASS,
+            Ends::Guest { .. } => standing::GUEST,
+            Ends::Pact(_) => standing::PACT,
+        }
     }
 }
 
