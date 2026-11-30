@@ -80,6 +80,23 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
         .count()
 }
 
+/// What the landing of a vector row that arrived from another machine owes, to be joined onto the
+/// batch that lands it (`row` is the vector row's key, the encoded key of the row it is of): the
+/// node of the vector this machine held for the row leaves its graph, since the arriving vector
+/// may be of another space, and the vector work is owed, so that the fill links the node of the
+/// vector that arrived ([`vector_fill`]).
+pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
+    let batch = Batch::new().owe(super::WORK_VECTOR, row.to_vec());
+    match view.get(&vector_key(row)).and_then(|r| r.body::<VectorEntry>()) {
+        Some(held) => {
+            let mut graph = SpaceGraph::new(view, held.space);
+            graph.unlink(row);
+            graph.onto(batch)
+        }
+        None => batch,
+    }
+}
+
 /// The key of a row's text entry.
 pub fn text_key(row: &[u8]) -> RowKey {
     RowKey::new(TABLE_TEXT, row)

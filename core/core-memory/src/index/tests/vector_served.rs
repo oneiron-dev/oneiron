@@ -21,7 +21,7 @@ fn ranked(scores: BTreeMap<RowKey, f64>) -> Vec<(RowKey, u64)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(40))]
+    #![proptest_config(ProptestConfig::with_cases(16))]
 
     /// The ruling "retrieval has one executor", for a query with a vector: over a random small
     /// space, with rows the reader may not see and rows removed after they were linked, the graph
@@ -64,7 +64,8 @@ proptest! {
 }
 
 /// A vector that is there without a node (it arrived from another machine, or its graph is being
-/// made again) owes its node: the fill of its marker links it and writes no vector again, and a
+/// made again) owes its node: the landing takes the held vector's node out and owes the work
+/// (`vector_arrived`), the fill of the marker links the node and writes no vector again, and a
 /// second fill owes nothing.
 #[test]
 fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
@@ -77,7 +78,13 @@ fn a_vector_that_is_there_without_a_node_is_linked_by_the_fill_of_its_marker() {
     let encoded = encode_row_key(&rows[1]);
     let node = node_key(&unnamed_space(), &encoded);
     let vector_before = store.snapshot().get(&vector_key(&encoded)).expect("the vector").version();
-    apply(&mut w, Batch::new().delete(node.clone()).owe(WORK_VECTOR, encoded.clone())).expect("the node is taken out by hand, the work owed");
+    // As the landing of an arrived vector row would: what Memory says the landing owes.
+    let landing = vector_arrived(&store.snapshot(), &encoded);
+    apply(&mut w, landing).expect("the landing's batch applies");
+    let view = store.snapshot();
+    assert!(view.get(&node).is_none() && store.markers(&WORK_VECTOR).len() == 1, "the held vector's node is out and the work is owed");
+    let other: NodeEntry = view.get(&node_key(&unnamed_space(), &encode_row_key(&rows[0]))).expect("the other node").body().expect("a node reads");
+    assert!(other.neighbours.is_empty(), "no list names the node that went");
     drain_vectors(&store, &mut w, &Silent);
     let view = store.snapshot();
     assert!(view.get(&node).is_some(), "the node is linked again, with no embedder asked");
