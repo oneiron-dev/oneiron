@@ -63,7 +63,7 @@ fn open_with(compiled: Vec<Declaration>, bodies: Vec<Arc<dyn CompiledBody + Send
         bodies,
         ports: Ports::default(),
         start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
+        first_person: "Owner".to_string(),
         times: at(1_000),
     };
     let gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
@@ -126,23 +126,23 @@ impl Bench {
 
 /// THE MARK OF A SETTING. A normal key is changed under the ordinary Grant for Settings. Once the Owner moves the key's
 /// mark to risky (a row of `setting.mark`: an entry in the list of changes), a person who is no Owner cannot set or clear
-/// it, whatever ordinary power he holds; with a Grant of the Owner's that names the key he can; after that Grant is taken
-/// back he cannot; the Owner always can. Nobody but the Owner moves a mark. Both paths: a row (a `sync: install` key)
+/// it, whatever ordinary power they hold; with a Grant of the Owner's that names the key they can; after that Grant is
+/// taken back they cannot; the Owner always can. Nobody but the Owner moves a mark. Both paths: a row (a `sync: install` key)
 /// and a signed act (a vault's key in a rooted vault).
 #[test]
-fn a_risky_setting_is_changed_by_the_owner_or_under_his_grant_that_names_it_and_the_owner_moves_the_mark() {
+fn a_risky_setting_is_changed_by_the_owner_or_under_a_grant_of_the_owners_that_names_it_and_the_owner_moves_the_mark() {
     let mut b = open_with(Vec::new(), Vec::new());
     let me = b.owner;
-    let (bob, bob_key) = b.person("Bob", 2_000);
-    let bob = Holder::person(bob);
+    let (member, member_key) = b.person("Member", 2_000);
+    let member = Holder::person(member);
     // A member, whose own work is not asked about, with the ordinary powers over Settings named beside the role.
-    b.give("the ordinary powers", bob, Some(roles::MEMBER), &[SET, CLEAR, MOVE_MARK], 2_100);
+    b.give("the ordinary powers", member, Some(roles::MEMBER), &[SET, CLEAR, MOVE_MARK], 2_100);
 
     // The row's path: a key that never travels is a row in a rooted vault too.
     let key = core_machine::settings::KEY_HOME_PICK;
     let slot = SettingPlace::Machine(b.gate.machine);
     let set = SlotValue { key: key.clone(), place: slot, value: Value::Bool(false) };
-    done(b.call(bob_key, "bob sets a normal key", SET, &set, vault(), 2_200));
+    done(b.call(member_key, "member sets a normal key", SET, &set, vault(), 2_200));
 
     let (output, receipt) = done(b.call(me, "the owner marks it risky", MOVE_MARK, &MarkMove { key: key.clone(), to: SetBy::Risky }, vault(), 2_300));
     assert_eq!(postcard::from_bytes::<SetBy>(&output).expect("the mark"), SetBy::Risky);
@@ -156,25 +156,25 @@ fn a_risky_setting_is_changed_by_the_owner_or_under_his_grant_that_names_it_and_
     assert_eq!(b.gate.store.snapshot().get(&core_setting::mark_row_key(&key)).map(|r| r.version()), Some(version));
 
     let back = MarkMove { key: key.clone(), to: SetBy::Normal };
-    assert_eq!(word(b.call(bob_key, "bob moves the mark", MOVE_MARK, &back, vault(), 2_400)), core_setting::words::MARK_NEEDS_OWNER);
-    assert_eq!(word(b.call(bob_key, "bob sets a risky key", SET, &set, vault(), 2_410)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(word(b.call(member_key, "member moves the mark", MOVE_MARK, &back, vault(), 2_400)), core_setting::words::MARK_NEEDS_OWNER);
+    assert_eq!(word(b.call(member_key, "member sets a risky key", SET, &set, vault(), 2_410)), core_setting::words::RISKY_NEEDS_OWNER);
     let clear = Slot { key: key.clone(), place: slot };
-    assert_eq!(word(b.call(bob_key, "bob clears a risky key", CLEAR, &clear, vault(), 2_420)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(word(b.call(member_key, "member clears a risky key", CLEAR, &clear, vault(), 2_420)), core_setting::words::RISKY_NEEDS_OWNER);
 
-    b.give("the owner's grant that names the key", bob, None, std::slice::from_ref(&key), 2_500);
-    done(b.call(bob_key, "bob sets it under the grant", SET, &set, vault(), 2_510));
-    done(b.call(bob_key, "bob clears it under the grant", CLEAR, &clear, vault(), 2_520));
+    b.give("the owner's grant that names the key", member, None, std::slice::from_ref(&key), 2_500);
+    done(b.call(member_key, "member sets it under the grant", SET, &set, vault(), 2_510));
+    done(b.call(member_key, "member clears it under the grant", CLEAR, &clear, vault(), 2_520));
 
-    let named = b.gate.folded.grant.standing_of(&bob).into_iter().find(|g| g.powers.contains(&key)).expect("the Grant that names the key").id;
+    let named = b.gate.folded.grant.standing_of(&member).into_iter().find(|g| g.powers.contains(&key)).expect("the Grant that names the key").id;
     done(b.call(me, "the owner takes it back", grant_verbs::TAKE_BACK, &TakeBack { grant: named }, vault(), 2_600));
-    assert_eq!(word(b.call(bob_key, "bob sets it after the take-back", SET, &set, vault(), 2_610)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(word(b.call(member_key, "member sets it after the take-back", SET, &set, vault(), 2_610)), core_setting::words::RISKY_NEEDS_OWNER);
     done(b.call(me, "the owner sets it", SET, &set, vault(), 2_620));
 
     // The signed act's path: a vault's key in a rooted vault.
     let wait = crate::tables::keys::RECOVERY_WAIT_MS;
     done(b.call(me, "the owner marks the wait risky", MOVE_MARK, &MarkMove { key: wait.clone(), to: SetBy::Risky }, vault(), 2_700));
     let longest = SlotValue { key: wait.clone(), place: SettingPlace::Vault, value: Value::Int(crate::tables::RECOVERY_WAIT_LONGEST_MS) };
-    assert_eq!(word(b.call(bob_key, "bob sets the wait", SET, &longest, vault(), 2_710)), core_setting::words::RISKY_NEEDS_OWNER);
+    assert_eq!(word(b.call(member_key, "member sets the wait", SET, &longest, vault(), 2_710)), core_setting::words::RISKY_NEEDS_OWNER);
     let change: Change = done_as(b.call(me, "the owner sets the wait", SET, &longest, vault(), 2_720));
     assert!(change.signed, "a vault's key in a rooted vault changes by a signed act");
     let now: ValueInForce = done_as(b.call(me, "the wait is read", READ, &wait, vault(), 2_730));
@@ -254,8 +254,8 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
     commit_rows(&mut b.gate, batch, at(1_101));
     crate::open::rebuild_tables(&mut b.gate, at(1_102)).expect("the tables built again");
     let me = b.owner;
-    let (bob, bob_key) = b.person("Bob", 2_000);
-    b.give("read over the whole vault", Holder::person(bob), None, &[powers::READ, NOTES_COUNT], 2_100);
+    let (member, member_key) = b.person("Member", 2_000);
+    b.give("read over the whole vault", Holder::person(member), None, &[powers::READ, NOTES_COUNT], 2_100);
 
     let record = |text: &str, origin: &str, level: u8| PutRecordInput {
         kind: core_memory::shapes::KIND_RECORD,
@@ -271,27 +271,27 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
 
     let owner_sees: u32 = done_as(b.call(me, "the owner counts", NOTES_COUNT, &(), home(), 2_300));
     assert_eq!(owner_sees, 2, "the Owner opens the sealed row");
-    let holder_sees: u32 = done_as(b.call(bob_key, "the holder counts", NOTES_COUNT, &(), home(), 2_301));
+    let holder_sees: u32 = done_as(b.call(member_key, "the holder counts", NOTES_COUNT, &(), home(), 2_301));
     assert_eq!(holder_sees, 1, "the sealed row is sealed from a holder of the read power over the whole vault");
 }
 
 /// A PRIVATE THREAD'S PEOPLE (design chapter 6: "anyone in the thread or the Owner or an Admin may add or remove
-/// people"). The Owner is not in the thread a member started and is not its starter; his standing in the vault lets him
-/// add a person to it, with the full history. (Who is refused is held by the body's own test.)
+/// people"). The Owner is not in the thread a member started and is not its starter; the Owner's standing in the vault
+/// is enough to add a person to it, with the full history. (Who is refused is held by the body's own test.)
 #[test]
-fn the_owner_adds_a_person_to_a_private_thread_he_is_not_in() {
+fn the_owner_adds_a_person_to_a_private_thread_the_owner_is_not_in() {
     let mut b = open_with(Vec::new(), Vec::new());
     let me = b.owner;
-    let (bob, bob_key) = b.person("Bob", 2_000);
-    let (cat, _) = b.person("Cat", 2_010);
-    b.give("bob is a member", Holder::person(bob), Some(roles::MEMBER), &[], 2_100);
+    let (member, member_key) = b.person("Member", 2_000);
+    let (guest, _) = b.person("Guest", 2_010);
+    b.give("the member's role", Holder::person(member), Some(roles::MEMBER), &[], 2_100);
     let room_place = Place { relationship: Axis::One(id("a room")), ..home() };
     let room: Id = done_as(b.call(me, "make a room", MAKE_ROOM, &ScopeNothing, room_place, 2_200));
-    done(b.call(me, "bob joins the room", ADD_TO_ROOM, &RoomAdd { room, who: bob.0, history: History::Full, role: None }, room_place, 2_210));
+    done(b.call(me, "the member joins the room", ADD_TO_ROOM, &RoomAdd { room, who: member.0, history: History::Full, role: None }, room_place, 2_210));
     let thread_place = Place { facet: Axis::One(id("a private word")), ..room_place };
-    let thread: Id = done_as(b.call(bob_key, "bob starts a thread", START_THREAD, &room, thread_place, 2_300));
+    let thread: Id = done_as(b.call(member_key, "the member starts a thread", START_THREAD, &room, thread_place, 2_300));
 
-    let cat_in = ThreadAdd { thread, who: cat.0, history: History::Full };
-    let roster: core_scope::Roster = done_as(b.call(me, "the owner adds cat", ADD_TO_THREAD, &cat_in, thread_place, 2_410));
-    assert!(roster.member(&cat.0).is_some(), "the Owner, who is not in the thread, added her");
+    let guest_in = ThreadAdd { thread, who: guest.0, history: History::Full };
+    let roster: core_scope::Roster = done_as(b.call(me, "the owner adds the guest", ADD_TO_THREAD, &guest_in, thread_place, 2_410));
+    assert!(roster.member(&guest.0).is_some(), "the Owner, who is not in the thread, added the guest");
 }

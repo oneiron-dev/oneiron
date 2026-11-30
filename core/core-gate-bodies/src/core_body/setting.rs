@@ -210,9 +210,9 @@ fn owner_grant_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, k
 }
 
 /// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
-/// verdict stands on the mark's row and on the Grant it names, so both are expected as this view saw them: a mark moved
-/// or a Grant taken back before the commit lands refuses it.
-fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name, batch: Batch) -> Result<Batch, Refusal> {
+/// verdict stands on the mark's row and on the Grant it names, so the batch it answers with expects both as this view saw
+/// them: a mark moved or a Grant taken back before the commit lands refuses it.
+fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Batch, Refusal> {
     let mark = core_setting::mark_in_force(view, &facts.tables.keys, key)?;
     let is_owner = actor_is_owner(cx, facts);
     let owner_grants: Vec<OwnerGrant> = match mark {
@@ -220,7 +220,7 @@ fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Nam
         _ => Vec::new(),
     };
     let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
-    let batch = expect_as_seen(view, core_setting::mark_row_key(key), batch);
+    let batch = expect_as_seen(view, core_setting::mark_row_key(key), Batch::new());
     Ok(match verdict {
         MayChange::UnderOwnerGrant(id) => expect_as_seen(view, RowKey::by_id(core_grant::rows::TABLE_GRANT, id), batch),
         MayChange::Ordinary | MayChange::Owner => batch,
@@ -240,7 +240,7 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         None => core_setting::clear(view, keys, &key, place)?,
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
-    let relied_on = may_change(cx, view, facts, &key, Batch::new())?;
+    let relied_on = may_change(cx, view, facts, &key)?;
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
     let signed = facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
     let out = Change { direction: class.direction, relation: class.relation, signed };
