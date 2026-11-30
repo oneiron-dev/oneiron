@@ -1171,6 +1171,23 @@ fn take_back(
         History::Linear => [p.grant].into(),
     };
     for id in reached {
+        // A Grant whose give the take-back had seen and that a widening it had not seen replaced:
+        // the widening counts for nothing and the Grant as the take-back knew it stays, as in the
+        // order where the end came first and the widening was refused.
+        if let Some(e) = part.grants.get_mut(&id)
+            && id != p.grant
+            && e.state == GrantState::Standing
+            && e.started_by.is_some_and(|start| d.history.knows(&start))
+            && e.narrowed_by.is_empty()
+            && let Some(first) = e.widenings.iter().position(|(act, _)| !d.history.knows(act))
+        {
+            e.grant = e.widenings[first].1.clone();
+            e.given_by = first.checked_sub(1).map(|i| e.widenings[i].0).or(e.started_by);
+            e.widenings.truncate(first);
+            (e.lowered_by, e.maxima_given) = e.lowered_before.get(first).cloned().unwrap_or_default();
+            e.lowered_before.truncate(first);
+            continue;
+        }
         let meets = part.grants.get(&id).is_some_and(|e| e.state == GrantState::Standing || joins(e));
         if meets {
             end_grant(part, id, d.act_id, if id == p.grant { cause } else { EndCause::ReachedByEnd })?;
