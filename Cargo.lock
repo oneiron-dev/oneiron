@@ -674,6 +674,7 @@ dependencies = [
  "core-secret",
  "core-store",
  "postcard",
+ "proptest",
  "serde",
  "tempfile",
 ]
