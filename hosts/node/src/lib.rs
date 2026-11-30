@@ -20,6 +20,7 @@ use core_gate::receive::ReceiveReport;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
 use core_machine::MachineId;
+use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_pack_api::{CompiledBody, Declaration};
 use core_people::Challenge;
 use core_replica::path::Port;
@@ -129,6 +130,13 @@ impl Host {
         let times = self.clock.now();
         let presented = self.gate.present_signing_key(call, times)?;
         Some(self.gate.call(CallReq { call, verb, input, presented, for_whom: None, place }, times))
+    }
+
+    /// The joining machine's side of a pairing: the offer shown on a machine of the vault is carried in, this machine's
+    /// answer is carried out, to be redeemed there.
+    // TRIAL[host-6]: the pairing's answer is a door of the Gate beside its four entries (`Gate::answer_pairing`), and without it no second machine ever holds the vault; brief 22 says whether it becomes a verb of `call` or stays a door.
+    pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin) -> Result<PairingAnswer, Refusal> {
+        self.gate.answer_pairing(offer, self.clock.now())
     }
 
     /// One tick at the time the host reads.

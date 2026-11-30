@@ -5,11 +5,15 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
-use core_machine::MachineId;
+use core_gate::core_body::part_b::machine::ShowLinkArgs;
+use core_gate::open::Start;
+use core_grant::Reach;
+use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
+use core_machine::{MachineClass, MachineId};
 use core_pack_api::ActInput;
-use core_people::Presented;
+use core_people::{PersonId, PersonKind, Presented};
 use core_replica::path::{MemoryPort, Port};
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Moment;
 use core_secret::Keystore;
 use host_node::outside::SharedPath;
 use host_node::{Host, Opening};
@@ -55,18 +59,23 @@ impl Machine {
     }
 }
 
-/// The verb every test calls: who is in the vault, asked at the place of the vault's own rows.
-fn people_read() -> (Name, Vec<u8>, Place) {
-    (Name::new("people.read"), ActInput::default().encode(), core_vault::log::log_place())
+/// The frame of a call around a verb's own arguments.
+fn frame(args: Vec<u8>) -> Vec<u8> {
+    ActInput { args, ..ActInput::default() }.encode()
 }
 
-/// The Owner, proved by the key this machine signs with, asks who is in the vault: the answer's bytes.
-fn who_is_in(host: &mut Host, name: &str) -> Vec<u8> {
-    let (verb, input, place) = people_read();
-    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), verb, input, place) {
+/// One call of the Owner, proved by the key this machine signs with, at the place of the vault's own rows: the
+/// answer's bytes.
+fn owner_calls(host: &mut Host, name: &str, verb: &'static str, args: Vec<u8>) -> Vec<u8> {
+    match host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame(args), core_vault::log::log_place()) {
         Some(CallAnswer::Done { output, .. }) => output,
-        other => panic!("the Owner reads who is in the vault: {other:?}"),
+        other => panic!("the Owner's call of {verb} is done: {other:?}"),
     }
+}
+
+/// The Owner asks who is in the vault.
+fn who_is_in(host: &mut Host, name: &str) -> Vec<u8> {
+    owner_calls(host, name, "people.read", Vec::new())
 }
 
 fn another_machine() -> MachineId {
@@ -164,8 +173,7 @@ fn a_call_is_carried_in_and_the_gates_refusal_is_carried_out() {
     let signature = device.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs");
     m.at(1_500);
     let presented = Presented::Key { key: device.public(&key).expect("the device's key"), signature };
-    let (verb, input, place) = people_read();
-    let answer = host.call(CallReq { call, verb, input, presented, for_whom: None, place });
+    let answer = host.call(CallReq { call, verb: Name::new("people.read"), input: frame(Vec::new()), presented, for_whom: None, place: core_vault::log::log_place() });
     assert!(matches!(answer, CallAnswer::Refused { .. }), "a key nobody of the vault holds is refused: {answer:?}");
     assert_eq!(host.gate().seq(), seq, "a refusal before anyone is proved writes nothing");
 }
@@ -187,6 +195,52 @@ fn what_arrives_from_another_machine_is_handed_to_receive() {
     assert_eq!(received[0].1.refused[0].word, core_replica::words::UNIT_FORMAT);
     assert_eq!(host.gate().seq(), seq);
     assert!(host.receive().is_empty(), "what arrived is handed in once");
+}
+
+/// The door of `receive` with a second machine: a machine that joins is paired (the Owner shows a link, the joining
+/// host answers it, the Owner redeems the answer), each host sends the other what its Gate says it may, and what the
+/// path holds is handed to `receive` until a round takes nothing in. The joining machine then holds the same vault.
+#[test]
+fn a_machine_that_joins_takes_the_vault_in_through_the_path_and_receive() {
+    let path = SharedPath::new(MemoryPort::new());
+    let (a, b) = (Machine::new(), Machine::new());
+    let open = |opening: Opening| Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"));
+    let mut owners = open(Opening { path: path.clone(), ..a.opening() });
+    let mut joining = open(Opening { path: path.clone(), start: Start::Joining, ..b.opening() });
+    let vault = owners.gate().open_report().expect("the report of the open").vault;
+    assert!(!joining.gate().open_report().expect("the report of the open").joined, "a copy that joins holds no vault yet");
+
+    a.at(3_000);
+    let people: Vec<(PersonId, PersonKind)> = postcard::from_bytes(&who_is_in(&mut owners, "who")).expect("who is in the vault");
+    let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: people[0].0, class: MachineClass::Yours }), temporary: None };
+    let shown = owner_calls(&mut owners, "show link", "machine.show_link", postcard::to_allocvec(&link).expect("the link's form"));
+    let offer: ChallengeBoundPin = postcard::from_bytes(&shown).expect("the offer");
+    b.at(3_005);
+    let answer = joining.answer_pairing(&offer).unwrap_or_else(|refusal| panic!("the joining machine answers: {refusal}"));
+    a.at(3_010);
+    let redeemed = owner_calls(&mut owners, "redeem", "machine.redeem", postcard::to_allocvec(&answer).expect("the answer's form"));
+    let joined: MachineId = postcard::from_bytes(&redeemed).expect("the machine paired");
+    assert_eq!(MachineId(joining.gate().machine()), joined, "the joining machine knows itself as the machine paired");
+
+    a.at(3_100);
+    b.at(3_100);
+    let home = MachineId(owners.gate().machine());
+    let mut rounds = 0;
+    loop {
+        owners.send_to(joined).expect("the path in memory carries it");
+        joining.send_to(home).expect("the path in memory carries it");
+        let received: Vec<_> = joining.receive().into_iter().chain(owners.receive()).collect();
+        let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).collect();
+        assert!(refused.is_empty(), "nothing either sends is refused: {refused:?}");
+        rounds += 1;
+        if received.iter().all(|(_, report)| report.taken == 0) {
+            break;
+        }
+        assert!(rounds < 8, "the copies come to rest");
+    }
+    assert!(rounds > 1, "something was taken in");
+    let report = joining.gate().open_report().expect("the report of the joining copy");
+    assert!(report.joined && report.vault == vault, "the joining machine holds the same vault");
 }
 
 /// The stand-in of the path between machines is honest: with no path, a send is refused with Replica's word and

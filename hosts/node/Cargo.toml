@@ -20,5 +20,7 @@ core-secret = { workspace = true }
 getrandom = { workspace = true }
 
 [dev-dependencies]
+core-grant = { workspace = true }
 core-vault = { workspace = true }
+postcard = { workspace = true }
 tempfile = { workspace = true }
