@@ -54,7 +54,7 @@ impl fmt::Debug for Purpose {
 
 /// An id: the rule version and 32 bytes. The universal id of the core.
 ///
-/// A notion wraps it for its own things with [`typed_id!`]. A value that only *names* a thing of a
+/// A notion wraps it for its own things with [`typed_id!`](crate::typed_id). A value that only *names* a thing of a
 /// notion further down the order holds the plain `Id` ("an id is not a lean", step 2, 4.1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Id {
