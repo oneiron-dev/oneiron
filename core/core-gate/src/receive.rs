@@ -480,6 +480,24 @@ fn changes_nothing(view: &dyn View, taken: &Taken) -> bool {
     carried_same && batch_same
 }
 
+/// What Memory asks for each vector row that a unit lands over another vector or over none (Memory's
+/// `index::vector_arrived`): the node of the vector this machine held leaves its graph, and the vector work is
+/// owed, so that the fill links the node of the vector that arrived. A vector that lands as it is held owes nothing.
+fn vector_upkeep(view: &dyn View, carried: &[Op], batch: &Batch) -> Batch {
+    let landed = carried.iter().filter_map(|op| match op {
+        Op::Put { key, row } => Some((key, &row.body)),
+        _ => None,
+    });
+    let put = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(draft) => Some((&draft.key, &draft.body)),
+        _ => None,
+    });
+    landed
+        .chain(put)
+        .filter(|(key, body)| key.table == index::TABLE_VECTOR && view.get(key).is_none_or(|held| held.body != **body))
+        .fold(Batch::new(), |upkeep, (key, _)| upkeep.and(index::vector_arrived(view, &key.key)))
+}
+
 /// Lays one unit's answer over the run. Since Replica's second pass an arriving row's index
 /// entries are in its own batch, made on the view it was handed: the run's, so the rows of one
 /// partition that arrive together chain their shared counts in one commit (ME-8; tested:
@@ -488,6 +506,8 @@ fn changes_nothing(view: &dyn View, taken: &Taken) -> bool {
 // TRIAL[gate-g7r-3]: Memory's `index_arrived` keeps one Upkeep per row; several arriving rows are chained over the run's view rather than given one Upkeep for the whole batch.
 fn lay_with_index(r: &mut RowRun, unit: &Unit, taken: Taken) {
     let Taken { carried, batch, then, .. } = taken;
+    // Read on the run's view before the landing: the vector this machine holds is the one that leaves.
+    let vectors = vector_upkeep(&*r, &carried, &batch);
     let mut owed = Vec::new();
     let wants = batch
         .wants
@@ -503,6 +523,7 @@ fn lay_with_index(r: &mut RowRun, unit: &Unit, taken: Taken) {
         })
         .collect();
     r.lay(carried, Batch { expects: batch.expects, wants, uses: batch.uses });
+    r.lay(Vec::new(), vectors);
     let tables = r.handed.tables.clone();
     for key in owed {
         let entries = core_memory::index_arrived(&*r, &key, &tables.kinds);

@@ -54,3 +54,37 @@ fn a_roster_row_is_never_taken_from_a_unit_that_arrives_and_is_not_sent() {
         assert!(!decoded(&f.a.units_for(me(&f.b), t(71))).iter().any(send::carries_a_roster_row), "no row of {table} is sent");
     }
 }
+
+/// The door of an arriving vector: the landing of a vector row from another machine owes Memory's vector work
+/// for that row, so the fill links the node of the vector that arrived; a row of another table owes none, and
+/// a vector that lands as this machine already holds it owes none.
+#[test]
+fn a_vector_row_that_arrives_owes_memorys_vector_work_and_no_other_row_does() {
+    let f = fixture(true, Reach::Vault);
+    let view = f.b.store.snapshot();
+    let stamp = core_rows::store::Stamp { who: f.a.machine, when: Moment(50), basis: f.a.machine, machine: f.a.machine };
+    let row = |table: Name, body: &[u8]| (RowKey::new(table, b"a row".to_vec()), Row { kind: Name::new("memory.record"), place: core_vault::log::log_place(), stamp, body: body.to_vec() });
+    let put = |(key, row): (RowKey, Row)| Op::Put { key, row };
+    let owed = |batch: &Batch| batch.wants.iter().filter_map(|w| match w { Want::Owe { work, key } => Some((work.clone(), key.clone())), _ => None }).collect::<Vec<_>>();
+
+    let vector = row(index::TABLE_VECTOR, b"a vector of another space");
+    let upkeep = vector_upkeep(&view, &[put(vector.clone())], &Batch::new());
+    assert_eq!(owed(&upkeep), vec![(index::WORK_VECTOR, b"a row".to_vec())], "the vector work is owed for the row");
+    assert!(vector_upkeep(&view, &[put(row(core_rows::memory::TABLE_RECORD, b"a record"))], &Batch::new()).wants.is_empty(), "a record owes none");
+
+    // The same vector, held already: its landing changes nothing and owes nothing.
+    struct Holding<'a>(&'a dyn View, RowKey, Row);
+    impl View for Holding<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            if *key == self.1 { Some(self.2.clone()) } else { self.0.get(key) }
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.0.scan(table, prefix)
+        }
+        fn seq(&self) -> u64 {
+            self.0.seq()
+        }
+    }
+    let held = Holding(&view, vector.0.clone(), vector.1.clone());
+    assert!(vector_upkeep(&held, &[put(vector)], &Batch::new()).wants.is_empty(), "a vector held as it arrives owes none");
+}
