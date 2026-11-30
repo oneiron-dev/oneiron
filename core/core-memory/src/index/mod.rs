@@ -52,7 +52,7 @@ pub use words::{
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
-use core_scope::ScopeValue;
+use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::kinds::{KindDecl, OverLive, Shape};
 use core_rows::store::{Batch, Indexed, RowKey, View};
 use crate::lineage::{SourceMark, canonical_marks, sources_admit};

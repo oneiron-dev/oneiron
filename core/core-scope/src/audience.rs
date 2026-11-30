@@ -13,7 +13,7 @@
 // CHOICE[C11]: who may read a derived row is Memory's; Scope is handed the rows and their sources and only compares.
 // TRIAL[scope-6]: a reader added "from now" is refused older rows of the same place; the accepted page lets one who knew something tell a newcomer (ARCH-0006a #agent-room-history).
 
-use crate::{Moment, Place, Roster, ScopeValue, words};
+use crate::{Moment, Place, Roster, ScopeValue, ScopeValueRules, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
