@@ -845,3 +845,97 @@ fn t1_vault_hands_on_the_parts_of_a_verified_act_only() {
     forged.body.seq = 9;
     assert!(forged.parts().is_none());
 }
+
+// ---------------------------------------------------------------------------------------------
+// The old engine's fixes, as properties (brief 07's table: VA2, VA7, VA10, VA12, VA18)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn va12_an_act_writes_only_its_own_row_its_parents_heads_and_its_signers_number() {
+    let (mut ks, k, chain, m) = rooted();
+    let (u, up) = key(&mut ks);
+    let f = chain.first().id();
+    let act = signed(&ks, &u, chain.vault(), OTHER_KIND, &1u8, 1, vec![f]);
+    let a = log::append(&m.view(), &act).unwrap();
+    let mut touched: Vec<(Name, Vec<u8>)> = a
+        .batch
+        .wants
+        .iter()
+        .filter_map(|w| match w {
+            core_rows::store::Want::Put(d) => Some((d.key.table.clone(), d.key.key.clone())),
+            core_rows::store::Want::Delete(k) => Some((k.table.clone(), k.key.clone())),
+            core_rows::store::Want::Owe { .. } => None,
+        })
+        .collect();
+    touched.sort();
+    let mut want = vec![
+        (log::TABLE_ACT, act.id().0.to_stored().to_vec()),
+        (log::TABLE_HEAD, f.0.to_stored().to_vec()),
+        (log::TABLE_HEAD, act.id().0.to_stored().to_vec()),
+        (log::TABLE_SIGNER_SEQ, up.id().to_stored().to_vec()),
+    ];
+    want.sort();
+    assert_eq!(touched, want, "no other row, and no other signer's number, is touched");
+    let kp = ks.public(&k).unwrap();
+    let mut m = m;
+    m.apply(a.batch);
+    assert_eq!(log::signer_seq(&m.view(), &kp).map(|s| s.last), Some(1), "the root's number is unchanged");
+}
+
+#[test]
+fn va18_an_act_names_as_many_parents_as_there_are_heads_and_a_join_keeps_every_ancestor() {
+    let (mut ks, k, chain, mut m) = rooted();
+    let f = chain.first().id();
+    let mut heads = Vec::new();
+    for n in 0..40u8 {
+        let (h, _) = key(&mut ks);
+        let a = signed(&ks, &h, chain.vault(), OTHER_KIND, &n, 1, vec![f]);
+        assert_eq!(m.receive(&a).unwrap(), Arrival::Framed);
+        heads.push(a.id());
+    }
+    assert_eq!(log::heads(&m.view()).len(), 40, "no head is dropped for their count");
+    let join = signed(&ks, &k, chain.vault(), part::KIND_BRANCHES_JOINED, &BranchesJoined, 2, heads.clone());
+    assert_eq!(m.receive(&join).unwrap(), Arrival::Framed, "no bound on the parents beyond the act's own bytes");
+    assert_eq!(log::heads(&m.view()), vec![join.id()]);
+    let ancestry = Ancestry::of(&log::acts(&m.view()));
+    assert_eq!(ancestry.ancestors(&join.id()).len(), 41, "the join keeps every branch and the first act");
+}
+
+#[test]
+fn va7_the_same_act_is_the_same_bytes_on_every_machine_and_reads_back_whole() {
+    let (mut ks, _, chain, m1) = rooted();
+    let mut m2 = Machine::new();
+    m2.apply(chain.rooting_batch(&m2.view()).unwrap());
+    let (u, _) = key(&mut ks);
+    let act = signed(&ks, &u, chain.vault(), OTHER_KIND, &5u8, 1, vec![chain.first().id()]);
+    let mut m1 = m1;
+    m1.receive(&act).unwrap();
+    m2.receive(&act).unwrap();
+    let key = core_rows::store::RowKey::by_id(log::TABLE_ACT, act.id().0);
+    use core_rows::store::View;
+    assert_eq!(m1.view().get(&key).unwrap().body, m2.view().get(&key).unwrap().body);
+    let back = log::act(&m1.view(), &act.id()).unwrap();
+    assert_eq!((back.id(), &back), (act.id(), &act));
+    assert!(back.verify());
+}
+
+#[test]
+fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
+    let (_, acts) = branches();
+    let (before, _) = fold(&acts[..5], None);
+    let (after, verdicts) = fold(&acts, None);
+    assert!(verdicts.iter().all(|(_, r)| r.is_ok()));
+    assert_eq!((before.state(), before.root(), before.succession(), before.fenced()), (after.state(), after.root(), after.succession(), after.fenced()));
+    let joiner = acts[5].body.signer;
+    assert_eq!(after.seq_of(&joiner).map(|(n, _)| n), Some(3));
+}
+
+#[test]
+fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() {
+    let (_, acts) = branches();
+    let full = fold_order(&acts, &BTreeSet::new()).acts;
+    for p in 0..=full.len() {
+        let covered: BTreeSet<ActId> = full[..p].iter().copied().collect();
+        assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
+    }
+}
