@@ -13,6 +13,7 @@ row = 9
 core-base = { workspace = true }
 core-rows = { workspace = true }
 core-scope = { workspace = true }
+leaf-analyzer = { path = "../../leaves/leaf-analyzer" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

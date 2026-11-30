@@ -95,25 +95,6 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     VectorFill::Filled(batch)
 }
 
-/// The cosine similarity of two vectors. `None` when their lengths differ or one has no length.
-pub fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {
-    if a.len() != b.len() || a.is_empty() {
-        return None;
-    }
-    let (mut dot, mut aa, mut bb) = (0f64, 0f64, 0f64);
-    for (x, y) in a.iter().zip(b) {
-        let (x, y) = (f64::from(*x), f64::from(*y));
-        dot += x * y;
-        aa += x * x;
-        bb += y * y;
-    }
-    if aa == 0.0 || bb == 0.0 {
-        return None;
-    }
-    let c = dot / (aa.sqrt() * bb.sqrt());
-    c.is_finite().then_some(c)
-}
-
 // TRIAL[memory-index-3]: an exact scan by cosine, not today's graph kernel (src/hnsw/), which cannot give the hits as if a hidden row did not exist.
 /// Adds the cosine similarity to `wanted` of every admitted vector of `tables`, where it is above
 /// zero, to `scores`. Each row's similarity depends on its own vector alone.
@@ -129,9 +110,10 @@ pub(super) fn score(
         if !narrowing.admits(&entry.of) {
             continue;
         }
-        if let Some(similarity) = cosine(wanted, &entry.vector)
-            && similarity > 0.0
-        {
+        // The one cosine of the workspace (`leaf_analyzer::distance`); vectors of another length give 0, and
+        // a similarity that is no number is above nothing.
+        let similarity = f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector));
+        if similarity > 0.0 {
             *scores.entry(entry.of.row).or_default() += similarity;
         }
     }

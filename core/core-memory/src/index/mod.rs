@@ -43,7 +43,7 @@ mod tests;
 
 pub use graph::{EdgeEntry, RESTART, WALK_STEPS_MAX, edge_key};
 pub use upkeep::{RowEntries, Upkeep};
-pub use vector::{PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, cosine, text_fingerprint, text_key, vector_fill, vector_key};
+pub use vector::{PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, text_fingerprint, text_key, vector_fill, vector_key};
 pub use words::{
     BM25_B, BM25_K1, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, document_key, partition_key, partition_key_of,
     posting_key, sources_id, term_frequencies, term_id, tokenise, counts_in,
