@@ -401,6 +401,9 @@ fn the_first_persons_row_is_the_same_bytes_on_every_machine() {
     assert_ne!(here.3, there.3);
 }
 
+/// PE15: a passkey reset is judged on the signer's live owner proof as it stands in the commit
+/// that removes the person's passkeys. People's share is the judgement over the part; that the
+/// removals land all or none in one commit is the Gate's commit door.
 #[test]
 fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_removes_them() {
     let (mut v, oh, rh) = start_a();
