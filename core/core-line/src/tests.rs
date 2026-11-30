@@ -266,7 +266,9 @@ fn ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely() {
     w.set_cap(&other, 500);
     assert_eq!(w.cap(&other), Cap::AtMost(500));
     assert_eq!(w.cap(&cash), Cap::Uncapped, "a cap on one line leaves every other line without one");
-    assert_eq!(word(w.hold_act(&other, 501)), words::OVER_CAP);
+    let refused = w.hold_act(&other, 501).expect_err("over the cap");
+    assert_eq!(refused.word, words::OVER_CAP);
+    assert!(format!("{refused:?}").contains(&cap_entry(&other)), "the refusal names the Setting entry that lets it through (LN21)");
     let paid = w.open(credit(), None);
     assert_eq!(w.cap(&paid), Cap::Uncapped);
     w.hold_act(&paid, 1_000_000_000).expect("credit spends freely");
