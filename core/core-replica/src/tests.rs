@@ -271,7 +271,7 @@ pub(crate) fn note_unit(machine: &str, at: u64, n: &str, body: &str) -> Unit {
 
 pub(crate) fn delete_mark_unit(machine: &str, at: u64, key: &RowKey, place: Place) -> Unit {
     let mut mark = row_by(machine, at, KIND_DELETE_MARK, Place::whole_world(place.world), "");
-    mark.body = postcard::to_allocvec(&DeleteMark { at: Moment(at) }).unwrap();
+    mark.body = core_rows::form::encode(&DeleteMark { at: Moment(at) }).unwrap();
     Unit::DeleteMark(MarkUnit::new(mark_key_in(TABLE_DELETE_MARK, key), mark))
 }
 

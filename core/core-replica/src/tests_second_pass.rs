@@ -587,7 +587,7 @@ fn a_store_with_a_row_beside_its_delete_mark() -> Copy {
     let mut s = Copy::new("s", true, true);
     s.write(10, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"came back".to_string())));
     s.write(10, Batch::new().put(Draft::of(note_key("n2"), NOTE, world("w1"), &"never deleted".to_string())));
-    let mark = Draft::of(mark_key_in(TABLE_DELETE_MARK, &note_key("n1")), crate::KIND_DELETE_MARK, world("w1"), &DeleteMark { at: Moment(5) });
+    let mark = crate::draft_in_form(mark_key_in(TABLE_DELETE_MARK, &note_key("n1")), crate::KIND_DELETE_MARK, world("w1"), &DeleteMark { at: Moment(5) });
     s.write(11, Batch::new().put(mark));
     s
 }

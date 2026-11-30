@@ -147,7 +147,7 @@ impl AnyMark {
         if *table == TABLE_MARK {
             row.read::<Mark>().map(AnyMark::Memory)
         } else if *table == TABLE_DELETE_MARK {
-            row.read::<DeleteMark>().map(AnyMark::Replica)
+            row.read_in_form::<DeleteMark>().ok().map(AnyMark::Replica)
         } else {
             None
         }
@@ -233,7 +233,7 @@ pub fn mark_delete(view: &dyn core_rows::store::View, key: &RowKey, at: core_row
     let mut batch = Batch::new();
     if view.get(&mark_key).is_none() {
         let place = core_rows::scope::Place::whole_world(row.place.world);
-        batch = batch.expect(mark_key.clone(), Expected::Absent).put(Draft::of(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }));
+        batch = batch.expect(mark_key.clone(), Expected::Absent).put(crate::draft_in_form(mark_key, crate::KIND_DELETE_MARK, place, &DeleteMark { at }));
     }
     let mut removal = crate::reach::Removal::new(view);
     removal.remove(key);

@@ -5,6 +5,46 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Core wave, run 1 (card T26 and the joins of the move)
+
+check_s: CHECK_S | test_s: TEST_S | rust_lines: RUST_LINES (from `tools/crate_seconds.sh core-replica`, run on the build
+machine beside other builds, not on the measuring machine)
+
+What changed, in one place each:
+- The record of the compare (card T26, "What full is") in place of the full-copy mark's table prints: `copies::home`
+  `point_at_home` (the frozen home lists id and version of every row of a kind that travels), `compare_with_home` (the copy
+  holds each at that version and signs; it may hold more), `countersign_compare` (the home signs too), `judge_compare`,
+  `keep_compare` and `last_compare` (each machine keeps its own proof, kind `replica.compare_with_home`, stays on one
+  machine). Rows are compared by id and version, never by stored bytes, so a receipt of an arrival (card T21: a kind that
+  stays on one machine) is no part of it.
+- `hand_over_on_compare` takes the record and Secret's seal for the next home (`SealForMachine`), and refuses when the home
+  holds other rows than it listed. `adopt` opens with this machine's keystore (`OpenSealedHere`). `pick_another` is judged
+  on the picked copy's last compare: full as of it. `export_fullness` answers `Fullness::FullAsOf(Compared)` for a copy that
+  is not the home, and the manifest names the point (`full_as_of`).
+- A restore and a bringing in hand Schedule's rebase the zone rules this machine knows (`RestoreFacts.zones`,
+  `bring_in_with_zones`); a zone not known refuses the whole with Schedule's word, nothing written.
+- The bodies of Replica's own kinds are in the stored form (`Draft::in_form`, `Row::read_in_form`), one reader per kind,
+  through `crate::draft_in_form`, the delete mark among them. Positional still: the copy state (a test of the Gate writes it by hand).
+
+Points, in the fixed form:
+- b16-1 | CONTRACT-GAP | heavy | the full-copy mark, its table prints and the old `hand_over` stay only for the Gate's present `hand_over_step` and the walk's item 4 (`TRIAL[join-t26-gate]`); they go in one cut when the Gate runs the compare
+- b16-2 | CROSS-NOTION | heavy | Secret's seal for a machine's key and its open are traits Replica names (`SealForMachine`, `OpenSealedHere`, `TRIAL[join-secret-seal]`); the Gate implements them on Secret's key-agreement suite
+- b16-3 | TYPE-GAP | medium | `KindDecl` has no class "with the home", so the hand-over image carries every row and the restore's `OverLive` classes decide (`TRIAL[seam-with-the-home]`, a seam request)
+- b16-4 | CROSS-NOTION | medium | the Gate's three callers of `bring_in` hand no zone rules yet (`TRIAL[join-civil]`): an archive holding a wall-time job is refused as a whole until they call `bring_in_with_zones`
+- b16-5 | SILENT | light | the hand-over's commit expects only the record absent; that the home did not move between the compare and the commit rests on the listing check inside the same read
+- b16-6 | SILENT | light | with Secret's seal the image's key is fresh inside the sealed bytes; card T27's "the old home retires the image's key" has nothing to retire on this side until Secret keeps such a key
+- b16-7 | DOCS-DIFFER | light | `home_work_allowed`: a copy that holds the record of a pick made while it was away has met the new home, so only the pick serves (card T26, "until the two meet")
+- b16-8 | CONTRACT-GAP | light | the copy state is still positional: core-gate `tick/tests.rs` writes it with `Draft::of` (`TRIAL[join-copy-state-form]`)
+
+Resolved: `TRIAL[replica-copies-10]` (the record of the compare is the fact that proves a copy full), `TRIAL[replica-copies-12]`
+(a pick while the home is away is judged on the pick's last compare with it), `TRIAL[replica-29]` ("full as of").
+
+Old-fix properties held here: RP-8 (`copies::tests::rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves`,
+`two_copies_in_step_are_each_full_after_both_took_rows_in`); RP-9 and RP-10 (`rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption`,
+`a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`, `the_home_goes_from_a_to_b_and_back`); RP-14 for the home
+(`a_pick_while_a_is_away_is_full_as_of_the_last_compare_and_then_the_two_meet`); RP-11
+(`tests_third_pass::whether_this_copy_may_give_a_whole_archive_is_judged_from_replicas_values`).
+
 ## Third pass (wave 6): what the notions above and beside Replica asked for
 
 No public name or signature changed or went: the Gate is joined against them now. Every item is an addition or a switch of
