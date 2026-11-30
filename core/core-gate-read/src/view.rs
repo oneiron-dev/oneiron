@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn search(view: &NarrowedView, words: &str) -> Vec<(RowKey, u32)> {
-        let query = Query { words: Some(words.into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 10 };
+        let query = Query { words: Some(words.into()), vector: None, vector_space: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 10 };
         narrowed::plain_search(view, &query).into_iter().map(|f| (f.hit.row, f.hit.score.to_bits())).collect()
     }
 

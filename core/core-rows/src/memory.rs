@@ -200,6 +200,9 @@ pub struct Found {
 pub struct Query {
     pub words: Option<String>,
     pub vector: Option<Vec<f32>>,
+    /// The embedding space `vector` was made in (the id the host's embedder names for its resolved model). A row's
+    /// vector is scored only against a query of its own space; `None` is the space of an embedder that names none.
+    pub vector_space: Option<Id>,
     /// Only rows of these kinds' tables; empty means every table.
     pub tables: Vec<Name>,
     pub limit: usize,
@@ -228,4 +231,18 @@ pub trait MemoryCalls {
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen>;
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_query_names_the_embedding_space_of_its_vector_and_names_none_unless_told() {
+        let plain = Query { words: Some("heron".into()), ..Query::default() };
+        assert_eq!(plain.vector_space, None, "a query written before the space had a name names none");
+        let space = Id::of(core_base::fingerprint::Purpose::new("test.rows.space"), &[b"model at a resolved commit"]);
+        let asked = Query { vector: Some(vec![1.0, 0.0]), vector_space: Some(space), ..plain.clone() };
+        assert_ne!(asked, Query { vector_space: None, ..asked.clone() }, "two queries of one vector in two spaces are two questions");
+    }
 }

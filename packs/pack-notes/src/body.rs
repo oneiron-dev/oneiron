@@ -168,7 +168,7 @@ impl NotesBody {
         // Every pack's records share Memory's record table, so the query cannot name one kind: it
         // asks without a cut and the notes are picked from the hits.
         // TRIAL[notes-7]: `Query::tables` filters by table and every record kind shares `memory.record`; the cut is the body's, after the hits of other kinds are dropped.
-        let query = Query { words: Some(args.words), vector: None, tables: vec![TABLE_RECORD], limit: 0 };
+        let query = Query { words: Some(args.words), vector: None, vector_space: None, tables: vec![TABLE_RECORD], limit: 0 };
         let mut found: Vec<NoteFound> = memory
             .plain_search(view, &query)
             .into_iter()

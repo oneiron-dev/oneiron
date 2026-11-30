@@ -200,6 +200,7 @@ fn a_reader_who_may_not_see_a_row_gets_the_hits_and_scores_as_if_it_did_not_exis
     let query = Query {
         words: Some("river mill north".to_string()),
         vector: Letters.embed("river mill"),
+        vector_space: None,
         tables: Vec::new(),
         limit: 10,
     };
@@ -487,6 +488,7 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
     let q = |words: &str, tables: &[Name], limit: usize| Query {
         words: Some(words.to_string()),
         vector: None,
+        vector_space: None,
         tables: tables.to_vec(),
         limit,
     };
@@ -561,7 +563,7 @@ fn a_derived_entry_whose_source_the_reader_may_not_see_adds_nothing_to_any_hit_c
         (&from_100, derived(seen(room("a"), 50, 0))),
         (&from_100, derived(seen(room("z"), 120, 0))),
     ];
-    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), tables: Vec::new(), limit: 10 };
+    let query = Query { words: Some("river mill north".to_string()), vector: Letters.embed("river mill"), vector_space: None, tables: Vec::new(), limit: 10 };
     let build = |extra: Option<&IndexDoc>| {
         let (store, mut w) = Store::open_in_memory();
         for x in visible.iter().chain(extra) {
