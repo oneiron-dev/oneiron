@@ -196,11 +196,11 @@ fn signed_by(machines: &MachinePart, machine: MachineId, statement: &[u8], signa
     machines.record(&machine).is_some_and(|r| core_secret::verify(&r.key, PURPOSE_COMPARE, statement, signature))
 }
 
-/// On the home: checks that the copy signed this point's list by the key Machine's record names,
-/// then signs too. Each of the two keeps the record ([`keep_compare`]).
+/// On the home: checks that the record is of this point (its home, commit, time and listing) and
+/// that the copy signed it by the key Machine's record names, then signs too. Each of the two keeps the record ([`keep_compare`]).
 pub fn countersign_compare(point: &HomePoint, record: &CompareRecord, machines: &MachinePart, keystore: &Keystore, key: &KeyHandle) -> Result<CompareRecord, Refusal> {
     let c = &record.compared;
-    if c.home != point.home || c.seq != point.seq || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
+    if c.home != point.home || c.seq != point.seq || c.at != point.at || c.listing != point.listing() || c.rows != point.rows.len() as u64 {
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not of this home's point"));
     }
     if !machines.is_in(&c.copy) || !signed_by(machines, c.copy, &c.statement(), &record.by_copy) {
@@ -320,11 +320,7 @@ pub fn judge_full_copy(view: &dyn WholeView, kinds: &[KindDecl], machines: &Mach
     if record.key != mark.signer || !core_secret::verify(&mark.signer, PURPOSE_FULL_COPY_MARK, &bytes, &mark.signature) {
         return Err(refuse(words::MARK_NOT_SIGNED, "the mark is not signed by the machine it names"));
     }
-    if let Some(h) = crate::holding::holding_of(view, mark.mark.machine)
-        && !crate::residence_level(h.level).may_become_home
-    {
-        return Err(refuse(words::NOT_A_FULL_COPY, format!("the machine is set to hold \"{}\", a level that does not become the home", crate::residence_level(h.level).name)));
-    }
+    level_may_become_home(view, mark.mark.machine)?;
     for (table, print) in what_the_vault_holds(view, kinds) {
         if mark.mark.tables.get(&table) != Some(&print) {
             return Err(refuse(words::NOT_A_FULL_COPY, format!("the copy does not hold what the home holds of {table}")));
@@ -547,7 +543,7 @@ pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch
 
 /// The home machine cannot be reached and the owner picks another (card T26, "Who is the home"):
 /// the pick is full as of its last compare with that home, the record both signed, which the
-/// picked copy keeps. What the old home wrote after that stays on it and joins when the two meet
+/// picked copy keeps: an older record, though signed, is refused. What the old home wrote after that stays on it and joins when the two meet
 /// (RP-14). Until they meet, both act as home (step 3, choice 16); the pick itself is Machine's
 /// signed act.
 pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreachable: MachineId, now: Moment) -> Result<(HandOverRecord, Batch), Refusal> {
@@ -555,6 +551,9 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreach
         return Err(refuse(words::NOT_THE_HOME, "the machine that cannot be reached is not the home machine"));
     }
     compare_names(facts.compare, unreachable, facts.to)?;
+    if last_compare(view, facts.to, unreachable).as_ref() != Some(facts.compare) {
+        return Err(refuse(words::COMPARE_NOT_SIGNED, "the record is not the last compare the picked copy keeps with that home"));
+    }
     judge_compare(view, facts.machines, facts.compare)?;
     HOME_LIFE.go(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)?;
     let record = HandOverRecord {

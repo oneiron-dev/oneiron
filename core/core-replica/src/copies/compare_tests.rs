@@ -102,3 +102,44 @@ fn two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps(
     land(&mut a.wh, Batch::new().put(changed), &stamp_of("a", 5));
     assert_ne!(listing(&a), listing(&b), "a changed body is a difference; a stamp is not");
 }
+
+/// Two machines in step, both in the vault, `a` the home.
+fn two_in_step(ks: &mut Keystore) -> (Copy, Copy, MachinePart) {
+    let act = signed_act(ks);
+    let (a, b) = (copy("a", ks, &act, false), copy("b", ks, &act, false));
+    let mut machines = MachinePart::default();
+    for c in [&a, &b] {
+        machines.admit(MachineRecord { id: c.machine, key: ks.public(&c.key).expect("held"), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
+    }
+    machines.set_home(a.machine);
+    (a, b, machines)
+}
+
+/// The second reader on card T26: the home signs only a record of its own point, its time
+/// included, so an export's "full as of" names a time the home confirmed; and a pick while the home
+/// is away stands only on the last compare the picked copy keeps, not on an older one still signed.
+#[test]
+fn the_home_signs_only_its_own_point_and_a_pick_stands_only_on_the_last_compare() {
+    let mut ks = Keystore::in_memory();
+    let (a, mut b, machines) = two_in_step(&mut ks);
+    let k = kinds();
+    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
+    let later = HomePoint { at: Moment(10), ..point.clone() };
+    let other_time = compare_with_home(&b.store.snapshot(), &k, &later, b.machine, &ks, &b.key).expect("signed by b");
+    assert_eq!(countersign_compare(&point, &other_time, &machines, &ks, &a.key).unwrap_err().word, words::COMPARE_NOT_SIGNED);
+    let signed_at = |at: u64| {
+        let p = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(at));
+        let s = compare_with_home(&b.store.snapshot(), &k, &p, b.machine, &ks, &b.key).expect("b holds it");
+        countersign_compare(&p, &s, &machines, &ks, &a.key).expect("both sign")
+    };
+    let (older, last) = (signed_at(9), signed_at(11));
+    for r in [&older, &last] {
+        land(&mut b.wh, keep_compare(r), &stamp_of("b", 20));
+    }
+    let pick = |r: &CompareRecord| {
+        let facts = HandOverOnCompare { kinds: &k, machines: &machines, me: b.machine, to: b.machine, compare: r };
+        pick_another(&b.store.snapshot(), &facts, a.machine, Moment(30)).map(|(record, _)| record)
+    };
+    assert_eq!(pick(&older).unwrap_err().word, words::COMPARE_NOT_SIGNED, "an older record, though both signed it");
+    assert_eq!(pick(&last).expect("the last compare").compare, last.id());
+}
