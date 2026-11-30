@@ -210,6 +210,40 @@ impl JobDecl {
 
 }
 
+/// A day of the week, Monday first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl Weekday {
+    /// Monday first.
+    pub const ALL: [Weekday; 7] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+
+    /// Its word in a Setting's value (`monday` to `sunday`).
+    pub fn word(self) -> &'static str {
+        ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][self as usize]
+    }
+}
+
+/// The length of a day in milliseconds: the cadence of a wall-time trigger, for the back-off's cap.
+pub const DAY_MS: u64 = 86_400_000;
+
 /// When a job fires. A due row keeps a copy of the trigger it was armed with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trigger {
@@ -217,6 +251,9 @@ pub enum Trigger {
     At(Moment),
     /// Every `period_ms`, the first time at `first`, or at the arming when it is absent.
     Every { period_ms: u64, first: Option<Moment> },
+    /// At the wall time `hour:minute` in the IANA zone `zone`, on `days` (every day when empty). The last variant, so
+    /// the stored bytes of the two above do not move.
+    Civil { hour: u8, minute: u8, zone: String, days: Vec<Weekday> },
 }
 
 impl Trigger {
@@ -229,6 +266,7 @@ impl Trigger {
         match self {
             Trigger::At(_) => None,
             Trigger::Every { period_ms, .. } => Some(*period_ms),
+            Trigger::Civil { .. } => Some(DAY_MS),
         }
     }
 
@@ -245,6 +283,12 @@ impl Trigger {
                 if let Some(first) = first {
                     map.insert("first_at_ms".to_string(), int(first.0));
                 }
+            }
+            Trigger::Civil { hour, minute, zone, days } => {
+                map.insert("hour".to_string(), int(u64::from(*hour)));
+                map.insert("minute".to_string(), int(u64::from(*minute)));
+                map.insert("zone".to_string(), Value::Text(zone.clone()));
+                map.insert("days".to_string(), Value::List(days.iter().map(|d| Value::Text(d.word().to_string())).collect()));
             }
         }
         Value::Map(map)
@@ -274,6 +318,23 @@ mod tests {
             assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes");
         }
         assert_eq!(form::decode::<JobDecl>(&old), Ok(plain));
+    }
+
+    #[test]
+    fn a_wall_time_trigger_is_added_last_so_no_stored_byte_of_an_older_trigger_moves() {
+        use core_rows::scope::Place;
+        use core_rows::store::{Draft, RowKey};
+        let positional = |t: &Trigger| Draft::of(RowKey::new(DIGEST, Vec::new()), DIGEST, Place::whole_world(core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("test.decls"), &[])), t).body;
+        // The positional form tags a variant by its number: the two older triggers keep 0 and 1.
+        assert_eq!(positional(&Trigger::At(Moment(5))), [0, 5]);
+        assert_eq!(positional(&Trigger::Every { period_ms: 7, first: None }), [1, 7, 0]);
+        let civil = Trigger::Civil { hour: 9, minute: 30, zone: "Asia/Tokyo".to_string(), days: vec![Weekday::Monday, Weekday::Friday] };
+        assert_eq!(positional(&civil)[0], 2);
+        // The stored form names it, and reads it back.
+        let stored = form::encode(&civil).unwrap();
+        assert_eq!(form::decode::<Trigger>(&stored), Ok(civil.clone()));
+        assert_eq!(civil.period_ms(), Some(DAY_MS));
+        assert!(!civil.is_once());
     }
 
     #[test]
