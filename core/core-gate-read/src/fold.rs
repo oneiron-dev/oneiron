@@ -700,8 +700,8 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Result
     let power_live = signer_is_owner || matches!(signer_holds(f, cx, act, &core_setting::ACT_SET), Power::Holds);
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
     let parts = act.parts().ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
-    let ancestor = |a: &Id| ancestry.is_ancestor(&ActId(*a), &id);
-    let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestor: &ancestor };
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
+    let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors };
     let mut setting = f.setting.clone();
     SettingFold.fold_act(&mut setting, &parts, &handed)?;
     f.setting = setting;
