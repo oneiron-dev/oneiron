@@ -363,7 +363,9 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
     };
     // Card T24: the hold names its settler, the machine whose Gate makes it; only that machine's landing counts.
     let ask = core_people::keys::WayBackAsk { person: a.person, new_key: a.new_key, class: a.class, possession: a.possession, remove: a.remove };
-    let start = core_people::keys::open_hold(&facts.folded.people, ask, cx.at, wait, facts.machine)?;
+    // The hold ends at its stamp plus the wait, and the Gate stamps a signed act on the authority clock: the end is
+    // counted from that moment, or People's fold refuses the hold on a machine whose two clocks differ.
+    let start = core_people::keys::open_hold(&facts.folded.people, ask, facts.times.authority, wait, facts.machine)?;
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
     Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
 }
