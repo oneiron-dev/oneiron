@@ -63,7 +63,7 @@ pub use declaration::{
 pub use changes::{ChangeLine, Comparison, compare, pack_list};
 pub use files::{PackFile, file_in_force, serve};
 pub use manifest::Manifest;
-pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
+pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, build_to_start};
 pub use outside::IntentOutcome;
 pub use removal::{Removal, removal, route_open};
 pub use validate::{check_format, is_reserved, own_prefixes, validate};

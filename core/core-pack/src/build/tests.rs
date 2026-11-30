@@ -50,3 +50,33 @@ fn t15_an_effect_under_the_packs_own_name_that_nobody_declares_stops_the_build_a
     let core_tables = put_together(&core(), &[]).expect("a build");
     refused_with(check_install(&core_tables, &notes_writing("checkin.class.reversible_work", "notes.ad")), UNKNOWN_REFERENCE);
 }
+
+#[test]
+fn t15_a_newcomer_that_does_not_declare_what_waits_for_it_strands_the_waiter_and_is_not_refused_for_it() {
+    let mut fills = notes();
+    fills.ports_filled = vec![n("calendar.slot"), n("calendar.free")];
+    let tables = put_together(&core(), &[fills]).expect("a port of a pack not here waits");
+    let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
+    calendar.ports_offered = vec![crate::declaration::PortDecl::new(n("calendar.free"), n("calendar.in"), n("calendar.out"))];
+    check_install(&tables, &calendar).expect("the newcomer is not refused for another pack's reference");
+    let stranded = tables.stranded_by(&calendar);
+    assert_eq!(stranded.iter().map(|u| u.name.to_string()).collect::<Vec<_>>(), ["calendar.slot"], "only the name it does not declare");
+}
+
+#[test]
+fn pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens() {
+    use crate::declaration::{PortDecl, PortOperation, Reach};
+    let op = |reach, safe_to_repeat| PortOperation { name: n("notes.sync.push"), reach, request: n("notes.in"), answer: n("notes.out"), look_up: false, safe_to_repeat };
+    let with = |reach, safe| {
+        let mut d = notes();
+        let mut port = PortDecl::new(n("notes.sync"), n("notes.in"), n("notes.out"));
+        port.operations = vec![op(reach, safe)];
+        d.ports_offered = vec![port];
+        d
+    };
+    let wider = crate::catalogue::widening(&with(Reach::Inside, false), &with(Reach::EffectOutside, false));
+    assert_eq!(wider.reach.len(), 1, "inside to an effect outside is a widening");
+    assert!(!wider.is_empty());
+    assert!(crate::catalogue::widening(&with(Reach::EffectOutside, false), &with(Reach::ReadOutside, false)).is_empty(), "a narrower reach is not");
+    assert!(!crate::catalogue::widening(&with(Reach::EffectOutside, false), &with(Reach::EffectOutside, true)).is_empty(), "newly safe to repeat is");
+}

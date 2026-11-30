@@ -451,7 +451,8 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
     assert_eq!(wider.setting_classes.len(), 1);
     // Card T13: the new code owes its test run; what is in force does not change, so the verb table is not rebuilt.
-    assert!(!b.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_REBUILD_VERB_TABLE)), "nothing in force changes");
+    let owed: Vec<&Name> = b.wants.iter().filter_map(|x| match x { core_rows::store::Want::Owe { work, .. } => Some(work), _ => None }).collect();
+    assert_eq!(owed, vec![&WORK_TEST_RUN], "the test run of the new code is the only work owed: nothing in force changes");
     apply(&mut w, b);
     let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
     assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
@@ -832,7 +833,7 @@ fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
     let member = n("member");
     let list = n("mail.message.list");
     let check = check_role_rows(&tables, [(&member, &list)]).expect("a role holds a power a verb is guarded by");
-    assert!(check.owner_only.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
+    assert!(check.in_no_role_row.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
     let ghost = n("memory.share_own_ghost");
     refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
 }
@@ -897,15 +898,25 @@ fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_
     r.check().expect("a recipe with one plain build");
     let pinned = r.hash();
     let linux = "x86_64-unknown-linux-gnu";
-    assert!(matches!(start_organ(Some(&Runner(true)), &r, &pinned, linux), OrganStart::Started { .. }));
+    // The host's side, as a host writes it: Pack hands over the pinned build as a value; the host's runner starts it.
+    let host = |runner: Option<&dyn OrganRunner>, pinned: &ContentHash, platform: &str| match (build_to_start(&r, pinned, platform), runner) {
+        (Err(e), _) => OrganStart::NotStarted { word: e.word, why: e.why },
+        (Ok(_), None) => OrganStart::NotStarted { word: words::ORGAN_NOT_STARTED, why: "this host has no runner for organs".into() },
+        (Ok(build), Some(runner)) => match runner.start(build) {
+            Ok(()) => OrganStart::Started { platform: platform.to_string(), hash: build.hash },
+            Err(e) => OrganStart::NotStarted { word: e.word, why: e.why },
+        },
+    };
+    assert_eq!(build_to_start(&r, &pinned, linux).expect("the pinned build").hash, ContentHash::of(b"the organ"));
+    assert!(matches!(host(Some(&Runner(true)), &pinned, linux), OrganStart::Started { .. }));
     let not = |s: OrganStart| match s {
         OrganStart::NotStarted { word, .. } => word,
         OrganStart::Started { .. } => panic!("started where it must not"),
     };
-    assert_eq!(not(start_organ(None, &r, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
-    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
-    assert_eq!(not(start_organ(Some(&Runner(false)), &r, &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
+    assert_eq!(not(host(None, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
+    assert_eq!(not(host(Some(&Runner(true)), &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(host(Some(&Runner(true)), &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(host(Some(&Runner(false)), &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
     // The old facet's checks.
     let mut twice = recipe();
     twice.builds.push(twice.builds[0].clone());
@@ -998,7 +1009,7 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
 
 #[test]
 fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refused() {
-    let shape = |path: &str, class: RequestClass| RequestShape { host: "api.example".into(), method: "POST".into(), path: path.into(), class };
+    let shape = |path: &str, class: RequestClass| RequestShape { host: "far-side".into(), method: "POST".into(), path: path.into(), class };
     let with = |shapes: Vec<RequestShape>| {
         let mut d = mail(Version::new(1, 0, 0));
         d.requests.shapes = shapes;

@@ -107,14 +107,14 @@ pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result
 /// What the check of the role rows against the verbs found (card T15).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoleCheck {
-    /// Verbs of the core that only the Owner can call: their callers are holders of their power, and no role row
-    /// holds it. Shown, not refused: some are the Owner's by design.
-    pub owner_only: Vec<Name>,
+    /// Verbs of the core whose callers are holders of their power and whose power no role row holds: the Owner, or
+    /// a holder a Grant names the power to, calls them. Shown, not refused: some are the Owner's by design.
+    pub in_no_role_row: Vec<Name>,
 }
 
 /// Card T15: the role rows, given as (role, power) pairs, checked against the table of verbs both ways. A power a
 /// role row holds that no verb of the build is guarded by stops the build ("A missing power is a missing verb",
-/// ARCH-0082); a core verb that no role row reaches and whose callers say no other way is listed as Owner-only.
+/// ARCH-0082); a core verb that no role row reaches and whose callers say no other way is listed (`in_no_role_row`).
 pub fn check_role_rows<'a>(tables: &Tables, rows: impl IntoIterator<Item = (&'a Name, &'a Name)>) -> Result<RoleCheck, Refusal> {
     let mut held = std::collections::BTreeSet::new();
     for (role, power) in rows {
@@ -126,16 +126,34 @@ pub fn check_role_rows<'a>(tables: &Tables, rows: impl IntoIterator<Item = (&'a 
         }
         held.insert(power.clone());
     }
-    let owner_only = tables
+    let in_no_role_row = tables
         .verbs
         .iter()
         .filter(|d| d.owner == CORE && d.what.decl.callers == Callers::HoldersOfPower && !held.contains(&d.what.decl.power))
         .map(|d| d.name.clone())
         .collect();
-    Ok(RoleCheck { owner_only })
+    Ok(RoleCheck { in_no_role_row })
 }
 
 impl Tables {
+    /// The names that wait for the pack `newcomer` (card T15) and that its declaration does not declare: with it
+    /// installed they no longer wait, they resolve nowhere. Each is the reference of the declaration that uses it
+    /// (`NameUsed::by`), so the Gate marks that entry unavailable and does not refuse the newcomer for it.
+    pub fn stranded_by(&self, newcomer: &Declaration) -> Vec<NameUsed> {
+        let declares = |table: NameTable, name: &Name| {
+            let named = |n: &Name| n == name;
+            holds_name(
+                table,
+                name,
+                newcomer.effects.iter().map(|e| &e.name).any(named),
+                newcomer.verbs.iter().map(|v| &v.name).any(named),
+                newcomer.ports_offered.iter().map(|p| &p.name).any(named),
+                newcomer.keys.iter().map(|k| &k.name).any(named),
+            )
+        };
+        self.waiting.iter().filter(|w| w.name.is_under(&newcomer.name) && !declares(w.table, &w.name)).cloned().collect()
+    }
+
     /// The verbs whose owner is this pack.
     pub fn verbs_of<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbEntry> + 'a {
         self.verbs.iter().filter(move |d| &d.owner == pack).map(|d| &d.what)

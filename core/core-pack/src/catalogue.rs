@@ -2,7 +2,7 @@
 //! pinned by version and content hash (DESIGN.md 3.17 and 4.5). It is not a Register: it grows
 //! while the engine runs. Step 3's table 1.16 is [`PACK_LIFE`]; its moves answer with a `Batch`.
 
-use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Version, loss_rank};
+use crate::declaration::{ContentHash, Declaration, OutcomeKind, Pin, Reach, Version, loss_rank};
 use crate::validate::{is_reserved, validate};
 use crate::words;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
@@ -309,6 +309,10 @@ pub struct Widening {
     pub port_calls: BTreeSet<(Name, Name, Name)>,
     /// Verbs whose way of saying who may call them is new or changed (card T15).
     pub callers: BTreeSet<Name>,
+    /// (port, operation, reach, safe to repeat) of its own ports: an operation that is new outside the vault, reaches
+    /// farther than before, or newly says it is safe to repeat (card T12; the second reader of brief 19's first run).
+    /// Written always: the catalogue row is still read by position (`Row::read`), where a skipped field cannot be.
+    pub reach: BTreeSet<(Name, Name, Reach, bool)>,
 }
 
 impl Widening {
@@ -324,6 +328,7 @@ impl Widening {
             && self.risky_asked.is_empty()
             && self.port_calls.is_empty()
             && self.callers.is_empty()
+            && self.reach.is_empty()
     }
 }
 
@@ -376,7 +381,21 @@ pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
             .filter(|v| old.verbs.iter().any(|o| o.name == v.name) || !v.callers.is_holders_of_power())
             .map(|v| v.name.clone())
             .collect(),
+        reach: reach_widened(old, new),
     }
+}
+
+fn reach_widened(old: &Declaration, new: &Declaration) -> BTreeSet<(Name, Name, Reach, bool)> {
+    let before = |port: &Name, op: &Name| old.ports_offered.iter().find(|p| &p.name == port).and_then(|p| p.operation(op));
+    new.ports_offered
+        .iter()
+        .flat_map(|p| p.operations.iter().map(move |o| (p, o)))
+        .filter(|(p, o)| match before(&p.name, &o.name) {
+            None => o.reach != Reach::Inside,
+            Some(was) => o.reach > was.reach || (o.safe_to_repeat && !was.safe_to_repeat),
+        })
+        .map(|(p, o)| (p.name.clone(), o.name.clone(), o.reach, o.safe_to_repeat))
+        .collect()
 }
 
 fn port_calls(d: &Declaration) -> BTreeSet<(Name, Name, Name)> {
