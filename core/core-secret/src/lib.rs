@@ -13,8 +13,8 @@
 //! key of every version of a kept value, and the index of known values that masking reads.
 //!
 //! The parts:
-//! - [`envelope`]: the one sealed format (version byte, nonce, XChaCha20-Poly1305, bound to a
-//!   purpose and to the thing it is for).
+//! - [`envelope`]: the one sealed format (the leaf's envelope in parts, bound to a purpose and to
+//!   the thing it is for), and the seal for another machine's receiving key (card T26).
 //! - [`Keystore`]: in memory or in a folder on this machine, sealed under one machine key file.
 //! - [`custody`]: the two lives of step 3, 1.2 (the kept value, a lend) as [`Life`] statics, the
 //!   row bodies, and the moves put, rotate, take back, erase, reveal, lend, renew, end; masking.
@@ -33,6 +33,13 @@
 //! ([`Keystore::random`]; gate-g6-1); the file key found by a name kept beside the store
 //! ([`Keystore::file_key_for_folder`]; gate-g6-2); a use bound to the Grant's binding and the
 //! verb's purpose (`broker::admit_bound_use`; gate-g7-11, gate-g7-12); wipes by `zeroize`.
+//!
+//! Core wave (NOTES.md, "Core wave, first run"): every primitive is `leaf-crypto`'s, called only
+//! in [`envelope`] and in [`verify`] and `sign_with` here; a public key, a signature and an
+//! envelope write themselves as one binary; [`PublicKey::id`] is the one id rule of a key; every
+//! move of custody has two phases in one order (card T27: `custody::deposit`, `put_deposited`,
+//! `rotate_deposited`, `sweep_deposits`, `write_custody_section`); a custody record and a lend have
+//! a stored body with one reader each (`custody::row_body`).
 //!
 //! FIXED SURFACE (other crates are built against it; extend, do not break): [`PublicKey`],
 //! [`Signature`], [`KeyHandle`], [`Keystore`] with `generate`, `public`, `sign`; [`verify`];
