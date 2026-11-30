@@ -16,6 +16,6 @@ fn the_list_of_open_asks_holds_a_held_ask_beside_an_open_one() {
     }
     v.apply(withdraw(&v.view(), closed, WithdrawReason::RunCancelled, &here(3)).unwrap()).unwrap();
     let listed = |name: &str| open_asks(&v.view(), person(name)).into_iter().map(|a| (a.id, a.state)).collect::<BTreeMap<_, _>>();
-    assert_eq!(listed("bob"), [(waits, AskState::Open), (used_up, AskState::Held)].into_iter().collect());
-    assert_eq!(listed("olga"), [(used_up, AskState::Held)].into_iter().collect());
+    assert_eq!(listed("holder1"), [(waits, AskState::Open), (used_up, AskState::Held)].into_iter().collect());
+    assert_eq!(listed("owner1"), [(used_up, AskState::Held)].into_iter().collect());
 }

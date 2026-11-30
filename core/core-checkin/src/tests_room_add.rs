@@ -53,7 +53,7 @@ fn an_add_that_was_not_asked_about_spends_no_ask() {
     let mut v = Vault::new();
     let a = act(classes::MEMBER_ADD, &[], Undo::Undoable);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), two_rungs(), 0);
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
     // A person's add to an open room goes at once: its decision names no ask, so there is nothing of
     // the named ask for it to spend (passing that ask by is the Gate's door).
     let person_adds = actor("member", PersonKind::Human, roles::MEMBER);

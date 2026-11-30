@@ -51,11 +51,11 @@ fn an_asks_times_stay_as_they_happened_and_its_wait_moves_only_later() {
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &send(), &asker("ag"), two_rungs(), 0);
     let first = v.ask(ask);
     assert_eq!((first.opened_at, first.rung_ends), (Moment(0), Some(Moment(1_000))));
-    v.apply(give_more_time(&v.view(), ask, person("carol"), Moment(5_000), &here(10)).unwrap()).unwrap();
-    assert_eq!(word(give_more_time(&v.view(), ask, person("carol"), Moment(4_000), &here(11))), words::SHORTER_WAIT);
+    v.apply(give_more_time(&v.view(), ask, person("holder2"), Moment(5_000), &here(10)).unwrap()).unwrap();
+    assert_eq!(word(give_more_time(&v.view(), ask, person("holder2"), Moment(4_000), &here(11))), words::SHORTER_WAIT);
     let longer = v.ask(ask);
     assert_eq!((longer.opened_at, longer.rung_ends), (Moment(0), Some(Moment(5_000))));
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(20)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(20)).unwrap().batch).unwrap();
     let settled = v.ask(ask);
     assert_eq!(settled.opened_at, Moment(0));
     assert_eq!(settled.settlement.map(|s| s.at), Some(Moment(20)));
@@ -71,7 +71,7 @@ fn a_decided_verdict_stays_when_its_notice_fails_and_its_waits_run_out() {
     by.cutoff = Some(Moment(3_000));
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &send(), &by, two_rungs(), 0);
     let owed = notice(&v.view(), ask).expect("a notice is owed");
-    v.apply(answer(&v.view(), &given(ask, "bob", Reply::ApproveOnce), &live(), &here(10)).unwrap().batch).unwrap();
+    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(10)).unwrap().batch).unwrap();
     let decided = v.ask(ask);
     assert_eq!(decided.settlement.as_ref().map(|s| s.reply), Some(Reply::ApproveOnce));
     assert_eq!(port::Notifier::send(&port::NoNotifier, &owed), port::Delivery::NotSent);
