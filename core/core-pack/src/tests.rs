@@ -866,3 +866,68 @@ fn notes_with_code() -> Declaration {
     d.body = BodyForm::Sandboxed { code: ContentHash::of(b"the notes body") };
     d
 }
+
+// ---------------------------------------------------------------------------------------------
+// The organ: its recipe and its frame are values; the runner is the host's (PK6, PK22)
+// ---------------------------------------------------------------------------------------------
+
+fn recipe() -> OrganRecipe {
+    OrganRecipe {
+        version: Some("1.0.0".into()),
+        threads: None,
+        memory_bytes: None,
+        builds: vec![OrganBuild { platform: "x86_64-unknown-linux-gnu".into(), hash: ContentHash::of(b"the organ"), bytes: 9 }],
+    }
+}
+
+struct Runner(bool);
+impl OrganRunner for Runner {
+    fn start(&self, _build: &OrganBuild) -> Result<(), Refusal> {
+        if self.0 { Ok(()) } else { Err(Refusal::new(n("host.sandbox_refused"), "the sandbox would not start it")) }
+    }
+}
+
+#[test]
+fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_an_absent_runner_is_a_visible_non_start() {
+    let r = recipe();
+    r.check().expect("a recipe with one plain build");
+    let pinned = r.hash();
+    let linux = "x86_64-unknown-linux-gnu";
+    assert!(matches!(start_organ(Some(&Runner(true)), &r, &pinned, linux), OrganStart::Started { .. }));
+    let not = |s: OrganStart| match s {
+        OrganStart::NotStarted { word, .. } => word,
+        OrganStart::Started { .. } => panic!("started where it must not"),
+    };
+    assert_eq!(not(start_organ(None, &r, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
+    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(start_organ(Some(&Runner(true)), &r, &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
+    assert_eq!(not(start_organ(Some(&Runner(false)), &r, &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");
+    // The old facet's checks.
+    let mut twice = recipe();
+    twice.builds.push(twice.builds[0].clone());
+    refused_with(twice.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { builds: Vec::new(), ..recipe() }.check(), words::ORGAN_RECIPE);
+    refused_with(OrganRecipe { threads: Some(0), ..recipe() }.check(), words::ORGAN_RECIPE);
+}
+
+proptest::proptest! {
+    /// PK22: a message of any size reaches the other side whole, across as many frames as the limit makes; the size
+    /// is never a reason to cut or refuse it.
+    #[test]
+    fn pk22_a_message_of_any_size_crosses_whole_in_frames(message in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4096), limit in 1u32..600) {
+        let bytes = organ::frames(&message, limit);
+        let (read, used) = organ::read_message(&bytes, limit).expect("the frames read back");
+        proptest::prop_assert_eq!(read, message);
+        proptest::prop_assert_eq!(used, bytes.len());
+    }
+}
+
+#[test]
+fn pk22_a_frame_over_the_limit_or_cut_short_is_refused_never_read_short() {
+    let bytes = organ::frames(b"hello organ", 4);
+    refused_with(organ::read_message(&bytes, 3), words::ORGAN_FRAME);
+    refused_with(organ::read_message(&bytes[..bytes.len() - 1], 4), words::ORGAN_FRAME);
+    let mut flag = bytes.clone();
+    flag[4] = 7;
+    refused_with(organ::read_message(&flag, 4), words::ORGAN_FRAME);
+}

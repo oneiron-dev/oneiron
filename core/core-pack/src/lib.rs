@@ -29,6 +29,7 @@
 
 pub mod build;
 pub mod catalogue;
+pub mod organ;
 pub mod outside;
 pub mod validate;
 
@@ -54,6 +55,7 @@ pub use declaration::{
     PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
     VerbPattern, VerbSelector, Version, Words,
 };
+pub use organ::{OrganBuild, OrganRecipe, OrganRunner, OrganStart, start_organ};
 pub use outside::IntentOutcome;
 pub use validate::{is_reserved, own_prefixes, validate};
 
@@ -130,12 +132,19 @@ pub mod words {
     pub const OUTCOME_ENTRY: Name = Name::new("pack.outcome_entry");
     /// A verb calls a port operation the port does not declare (card T12).
     pub const NO_SUCH_OPERATION: Name = Name::new("pack.no_such_operation");
+    /// An organ's recipe does not hold together.
+    pub const ORGAN_RECIPE: Name = Name::new("pack.organ_recipe");
+    /// An organ was not started: no runner here, no build for this platform, or not the pinned recipe.
+    pub const ORGAN_NOT_STARTED: Name = Name::new("pack.organ_not_started");
+    /// A message between the host and an organ does not read as frames.
+    pub const ORGAN_FRAME: Name = Name::new("pack.organ_frame");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
-        UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION,
+        UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
+        ORGAN_NOT_STARTED, ORGAN_FRAME,
     ];
 }
 
