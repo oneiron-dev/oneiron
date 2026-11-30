@@ -113,3 +113,29 @@ fn t2_an_end_of_a_person_takes_their_enrolled_keys_that_are_not_bound_too() {
     assert_eq!(ended.len(), 2);
     assert!(ended.iter().all(|k| taken.contains(k)));
 }
+
+#[test]
+fn t23_a_holder_does_not_accept_an_invitation_that_asks_for_its_invitees_proof() {
+    // An invitation made by a link asks for a key of the invitee's own. The older door, where a
+    // holder accepts for the invitee, would admit them with no proof at all: it refuses.
+    let (mut v, oh, _) = start_a();
+    let args = crate::invitee::LinkInvite {
+        inviter: v.first,
+        kind: PersonKind::Human,
+        label: "someone".into(),
+        machine: machine("here"),
+        now: Moment(10),
+        lasts: 1_000,
+        nonce: [9; 32],
+        secret: [3; 32],
+        invitee_key: None,
+        vault: Some(v.w.vault),
+    };
+    let d = crate::invitee::invite_by_link(&v.part, args).unwrap();
+    let id = d.invitation.id;
+    let terms = d.terms.clone().expect("a rooted vault's invitation has terms to co-sign");
+    let cosign = (v.w.ks.public(&oh).unwrap(), v.w.ks.sign(&oh, PURPOSE_INVITER_ADMISSION, &terms.message()).unwrap());
+    apply(&mut v.wh, d.batch(&v.part, &v.rooting, Some(cosign), place()).unwrap()).unwrap();
+    assert_eq!(word(accept(&v.store.snapshot(), &id, machine("here"), Moment(20), place())), words::NOT_THE_INVITEE);
+    assert_eq!(read_invitation(&v.store.snapshot(), &id).unwrap().0.state, InvitationState::Waiting);
+}

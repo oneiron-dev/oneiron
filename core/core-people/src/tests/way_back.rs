@@ -390,12 +390,19 @@ fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_remove
     let (_, p2) = v.enrol(&oh, v.first, KeyClass::Passkey, &h).unwrap();
     let reset = reset_passkeys(&v.part, v.first).unwrap();
     assert_eq!(reset.len(), 2, "one removal for each passkey, and for no other key");
-    // A passkey cannot carry the reset: it removes no key but itself (PE-10).
-    let mut by_passkey = v.part.clone();
-    for d in &reset {
-        let _ = fold_act(&mut by_passkey, &v.w.sign(&p1h, d.clone(), 0), &h);
-    }
-    assert_eq!(by_passkey.person_of_key(&p2), Some(v.first), "in either order of the two removals the other passkey stays");
+    // The reset is ONE commit: every removal counts, or the part stays as it was.
+    let commit = |part: &PeoplePart, acts: &[SignedAct]| -> Result<PeoplePart, Refusal> {
+        let mut next = part.clone();
+        acts.iter().try_for_each(|act| fold_act(&mut next, act, &h))?;
+        Ok(next)
+    };
+    // A passkey cannot carry it: it removes no key but itself (PE-10), so the commit is refused
+    // whole, in either order of the two removals, and both passkeys stay.
+    let mut by_passkey: Vec<SignedAct> = reset.iter().map(|d| v.w.sign(&p1h, d.clone(), 0)).collect();
+    assert!(commit(&v.part, &by_passkey).is_err());
+    by_passkey.reverse();
+    assert!(commit(&v.part, &by_passkey).is_err());
+    assert_eq!((v.part.person_of_key(&p1), v.part.person_of_key(&p2)), (Some(v.first), Some(v.first)));
     // A device key that was removed meanwhile carries nothing: the proof is judged at the reset.
     let mut after_removal = v.part.clone();
     let device = v.w.ks.public(&oh).unwrap();
@@ -405,9 +412,8 @@ fn a_passkey_reset_is_judged_on_the_signers_live_proof_in_the_commit_that_remove
         assert_eq!(word(fold_act(&mut after_removal, &v.w.sign(&oh, d.clone(), 0), &h)), words::NO_VOUCHER);
     }
     // The owner's live device key resets both in one commit.
-    for d in reset {
-        v.fold(&oh, d, &h).unwrap();
-    }
+    let by_device: Vec<SignedAct> = reset.iter().map(|d| v.w.sign(&oh, d.clone(), 0)).collect();
+    v.part = commit(&v.part, &by_device).unwrap();
     assert_eq!((v.part.person_of_key(&p1), v.part.person_of_key(&p2)), (None, None));
     assert!(reset_passkeys(&v.part, v.first).unwrap().is_empty());
 }

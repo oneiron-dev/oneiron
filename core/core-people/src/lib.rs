@@ -273,7 +273,7 @@ impl PeoplePart {
     // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it. It goes when the Gate's two passes of card T2 call `stood_for` instead.
     pub fn stood_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), None) = self.key_standing_acts(key) else { return false };
-        self.key_stands(key) && (parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p)))
+        self.key_stands(key) && had_seen(&start, parents, ancestry)
     }
 
     /// Whether a key SPOKE for its person when an act with these parents was written (card T23):
@@ -282,7 +282,7 @@ impl PeoplePart {
     /// that had seen only the enrolment is signed by a key that proved nobody yet.
     pub fn spoke_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let Some(bound) = self.bound_acts.get(key) else { return false };
-        self.stood_at(key, parents, ancestry) && (parents.contains(bound) || parents.iter().any(|p| ancestry.is_ancestor(bound, p)))
+        self.stood_at(key, parents, ancestry) && had_seen(bound, parents, ancestry)
     }
 
     /// Card T2's form of VA-11 for a person's key, for a fold that has proved the ends first: the
@@ -290,8 +290,7 @@ impl PeoplePart {
     /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.
     pub fn stood_for(&self, key: &PublicKey, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), end) = self.key_standing_acts(key) else { return false };
-        let started = parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p));
-        started && end.is_none_or(|end| !ancestry.reaches(&end, act))
+        had_seen(&start, parents, ancestry) && end.is_none_or(|end| !ancestry.reaches(&end, act))
     }
 
     /// Whether an invitee's accept has spent this invitation.
@@ -326,6 +325,12 @@ impl PeoplePart {
             self.bound_acts.entry(key).or_insert(act);
         }
     }
+}
+
+/// True when an act with these parents had seen the act `id`: it is one of them, or an ancestor
+/// of one. People's one place for this question.
+pub(crate) fn had_seen(id: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+    parents.contains(id) || parents.iter().any(|p| ancestry.is_ancestor(id, p))
 }
 
 /// The kinds of row People declares: the person (an entity of Memory) and the invitation.

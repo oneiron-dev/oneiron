@@ -998,14 +998,15 @@ fn way_back_held(p: &mut PeoplePart, act: &SignedAct, w: WayBackHeld, h: &Handed
 /// it arrives: the settling machine answers it with the hold's one end, or it was too late
 /// ([`HoldRecord::too_late`]).
 fn way_back_cancel_requested(p: &mut PeoplePart, act: &SignedAct, a: CancelRequest) -> Result<(), Refusal> {
-    let Some(hold) = p.holds.get_mut(&a.hold) else {
+    let Some(person) = p.holds.get(&a.hold).map(|hold| hold.person) else {
         return refuse(words::HOLD_NOT_WAITING, "no such wait");
     };
-    let person = hold.person;
-    hold.requests.insert(act.id());
     if p.person_of_key(&act.body.signer) != Some(person) {
         return refuse(words::NO_VOUCHER, "only a key of the person, or their kit, asks to cancel their wait");
     }
+    p.holds.entry(a.hold).and_modify(|hold| {
+        hold.requests.insert(act.id());
+    });
     Ok(())
 }
 
@@ -1027,8 +1028,7 @@ fn way_back_ended(p: &mut PeoplePart, act: &SignedAct, e: WayBackEnd, h: &Handed
     }
     let state = match e.how {
         HowEnded::Cancelled { request } => {
-            let parents = &act.body.parents;
-            let seen = ancestry.is_none_or(|a| parents.contains(&request) || parents.iter().any(|p| a.is_ancestor(&request, p)));
+            let seen = ancestry.is_none_or(|a| crate::had_seen(&request, &act.body.parents, a));
             if !hold.requests.contains(&request) || !seen {
                 return refuse(words::HOLD_NOT_WAITING, "the end names no request to cancel that counted and that it had seen");
             }
