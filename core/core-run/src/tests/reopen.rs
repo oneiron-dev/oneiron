@@ -1,4 +1,5 @@
-//! A parked try across a reopen of the process: what a held act that resumes stands on.
+//! A parked try across a reopen of the process: what a held act that resumes stands on. And the
+//! line of tries a try goes on from.
 
 use super::*;
 
@@ -34,4 +35,25 @@ fn rn_9_a_parked_try_woken_after_a_reopen_goes_on_as_the_same_try_and_is_not_tak
     a.apply(park(&a.view(), &a.here(21), a.tr(u).reference(), WaitFor::Row(held.clone())), 21);
     a.apply(wake_held_by(&a.view(), &a.here(22), u, &WaitFor::Row(held.clone()), LEASE, second), 22);
     assert_eq!(after_restart(&a.view(), &a.here(23), id("boot 3")).len(), 1, "started, no end, an earlier boot: not started again (RN-9)");
+}
+
+#[test]
+fn rn_7_the_line_of_tries_is_walked_once_each_in_the_order_of_its_links_however_long_it_is() {
+    let mut a = Bench::a();
+    let holder = worker(ma(), "boot 1");
+    let mut latest = a.enqueue(new_work("w", effect()), 0);
+    let mut made = vec![latest];
+    for _ in 0..400 {
+        a.claim(latest, holder, 1);
+        let (next, batch) = give_back(&a.view(), &a.here(1), a.tr(latest).reference(), &holder).unwrap();
+        a.apply(Ok(batch), 1);
+        latest = next.expect("a given back try is followed by the next");
+        made.push(latest);
+    }
+    let line = line_of_tries(&a.view(), latest);
+    made.reverse();
+    assert_eq!(line.iter().map(|tr| tr.id()).collect::<Vec<_>>(), made, "each try once, nearest first");
+    assert!(line.windows(2).all(|pair| pair[0].goes_on_from() == Some(pair[1].id())), "the links are the rows' own");
+    assert_eq!(line.last().map(|tr| (tr.number(), tr.goes_on_from())), Some((1, None)));
+    assert_eq!(line_of_tries(&a.view(), TryId::of(&[b"no such try"])), vec![]);
 }

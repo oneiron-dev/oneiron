@@ -4,7 +4,7 @@
 //! the try ([`RunRecord`](crate::RunRecord)).
 
 use crate::executor::fence_stands;
-use crate::rows::{JournalEntry, Loaded, TryRef, journal_key};
+use crate::rows::{JournalEntry, Loaded, TryRef, TryRow, journal_key};
 use crate::{KIND_OWNED, KIND_SERVED, SpawnParent, TABLE_JOURNAL, TABLE_OWNED, TABLE_SERVED, TABLE_SPAWN, TryId, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -83,6 +83,23 @@ pub fn renewals(view: &dyn View, try_id: TryId) -> Vec<JournalEntry> {
         .filter_map(|(_, row)| row.read::<JournalEntry>())
         .filter(|entry| matches!(entry, JournalEntry::Renewed { .. }))
         .collect()
+}
+
+/// The tries a try goes on from, nearest first, back to the first try this machine holds: a view
+/// over the try rows, not a second state. Each try once, in the order of its links; a loop, so a
+/// long line costs no stack and has no depth at which it stops. A link that does not lead to an
+/// earlier try of the same work ends the walk.
+pub fn line_of_tries(view: &dyn View, try_id: TryId) -> Vec<TryRow> {
+    let mut line: Vec<TryRow> = Vec::new();
+    let mut next = Some(try_id);
+    while let Some(tr) = next.and_then(|id| crate::rows::read_try(view, id)) {
+        if line.last().is_some_and(|later| later.work != tr.work || later.number <= tr.number) {
+            break;
+        }
+        next = tr.goes_on_from;
+        line.push(tr);
+    }
+    line
 }
 
 /// True when the journal holds "started" for the try.

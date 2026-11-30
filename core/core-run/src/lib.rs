@@ -85,7 +85,7 @@ pub use executor::{
     take_over,
 };
 pub use record::{
-    Served, ServedNeed, drop_served, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
+    Served, ServedNeed, drop_served, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
