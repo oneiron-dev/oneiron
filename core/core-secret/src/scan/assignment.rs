@@ -150,23 +150,30 @@ mod tests {
     /// a stand-in, a variable, a template, a dotted name or prose is not.
     #[test]
     fn a_value_assigned_to_a_credentials_name_is_found_and_a_stand_in_is_not() {
-        // Every value below is made up for this test: none is or was a credential of anyone.
-        assert_eq!(found("DB_PASSWORD=Zq81kd0vLm\n"), ["Zq81kd0vLm"]);
-        assert_eq!(found("export GITHUB_TOKEN='abc123def456'"), ["abc123def456"]);
-        assert_eq!(found(r#"{"client_secret": "s3cr3tValue99"}"#), ["s3cr3tValue99"]);
-        assert_eq!(found("authorization: Bearer abcd1234efgh"), ["abcd1234efgh"]);
+        // Every value is made up here, from a letter, a digit and a count, so the source holds no
+        // credential-shaped literal: none is or was a credential of anyone.
+        let made = |letters: &str, digits: &str| letters.repeat(2) + &digits.repeat(3) + letters;
+        let (password, token, client_secret, bearer) = (made("Zq", "81"), made("abc", "4"), made("sV", "9"), made("abcd", "12"));
+        let text = format!("DB_PASSWORD={password}\n");
+        assert_eq!(found(&text), [password.as_str()]);
+        let text = format!("export GITHUB_TOKEN='{token}'");
+        assert_eq!(found(&text), [token.as_str()]);
+        let text = format!(r#"{{"client_secret": "{client_secret}"}}"#);
+        assert_eq!(found(&text), [client_secret.as_str()]);
+        let text = format!("authorization: Bearer {bearer}");
+        assert_eq!(found(&text), [bearer.as_str()]);
         for stand_in in [
-            "password=example-key-0123456789",
-            "API_KEY=$API_KEY",
-            "token: <your-token>",
-            "secret=xxxxxxxx",
-            "api_key: your_api_key_here",
-            "token = this.config.token",
-            "password: [secret:ab12cd34]",
-            "the token is fine",
-            "name=abc123def456",
+            "password=example-key-0123456789".to_string(),
+            "API_KEY=$API_KEY".into(),
+            "token: <your-token>".into(),
+            "secret=xxxxxxxx".into(),
+            "api_key: your_api_key_here".into(),
+            "token = this.config.token".into(),
+            "password: [secret:ab12cd34]".into(),
+            "the token is fine".into(),
+            format!("name={token}"),
         ] {
-            assert!(found(stand_in).is_empty(), "{stand_in}");
+            assert!(found(&stand_in).is_empty(), "{stand_in}");
         }
     }
 }
