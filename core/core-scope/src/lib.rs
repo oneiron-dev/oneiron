@@ -18,6 +18,7 @@
 //!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
 //! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
 //!   spelling of the address a contact is found by ([`address`]);
+//! - who an audience names and who an addressed row is for ([`addressed`]);
 //! - the relationship key of a row as a set, and its meet ([`relationship`]);
 //! - where a new row is born and what a later write may not do to its stamp ([`placement`]);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
@@ -33,6 +34,7 @@
 
 pub mod acts;
 pub mod address;
+pub mod addressed;
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
@@ -198,6 +200,10 @@ pub mod words {
     pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
     /// A line says a person was erased from the vault, and no erasure of them came with the act.
     pub const ERASURE_UNPROVED: Name = Name::new("scope.erasure_unproved");
+    /// A line does not name as known what the signed act that carries it was written after.
+    pub const LINE_KNEW_OTHERWISE: Name = Name::new("scope.line_knew_otherwise");
+    /// A private thread's place is inside its room's, so being in the room would show the thread.
+    pub const THREAD_PLACE_IN_ROOM: Name = Name::new("scope.thread_place_in_room");
     /// A text handed in as a mail address is none.
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
@@ -233,6 +239,8 @@ pub fn words() -> Vec<Name> {
         PERSON_ERASED,
         LINE_BY_ANOTHER,
         ERASURE_UNPROVED,
+        LINE_KNEW_OTHERWISE,
+        THREAD_PLACE_IN_ROOM,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
         PLACEMENT_CHANGED_IN_PASSING,
@@ -331,8 +339,8 @@ mod tests {
         Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) }
     }
     fn a_room() -> RoomRoster {
-        let r = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("ann"), Moment(1)).unwrap().roster;
-        r.add(&human("ann"), id("bob"), History::Full, None, Moment(2)).unwrap().roster
+        let r = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster;
+        r.add(&human("first"), id("second"), History::Full, None, Moment(2)).unwrap().roster
     }
 
     #[test]
@@ -357,7 +365,7 @@ mod tests {
         let from_grants = vec![Sight { place: project, window: Window::ALWAYS, floor: level::PRIVATE }];
         let room = a_room();
         let before = ScopeValue { reader: id("agent"), at: Moment(9), sights: from_grants.clone() };
-        let room = room.add(&human("ann"), id("agent"), History::Full, None, Moment(5)).unwrap().roster;
+        let room = room.add(&human("first"), id("agent"), History::Full, None, Moment(5)).unwrap().roster;
         let mut sights = from_grants;
         sights.extend(room.sights_of(&id("agent")));
         let after = ScopeValue { reader: id("agent"), at: Moment(9), sights };
@@ -378,54 +386,54 @@ mod tests {
 
     #[test]
     fn sp_3_someone_removed_is_shown_nothing_written_after_the_removal() {
-        let room = a_room().remove(&human("ann"), id("bob"), Moment(50)).unwrap().roster;
-        let bob = ScopeValue { reader: id("bob"), at: Moment(70), sights: room.sights_of(&id("bob")) };
-        assert!(bob.admits(&room_place(), Moment(40), level::UNSTAMPED), "what was written while in stays readable");
-        assert!(!bob.admits(&room_place(), Moment(50), level::PUBLIC));
-        assert!(!bob.admits(&room_place(), Moment(60), level::PUBLIC));
-        assert!(room.roster().member(&id("bob")).is_none());
+        let room = a_room().remove(&human("first"), id("second"), Moment(50)).unwrap().roster;
+        let second = ScopeValue { reader: id("second"), at: Moment(70), sights: room.sights_of(&id("second")) };
+        assert!(second.admits(&room_place(), Moment(40), level::UNSTAMPED), "what was written while in stays readable");
+        assert!(!second.admits(&room_place(), Moment(50), level::PUBLIC));
+        assert!(!second.admits(&room_place(), Moment(60), level::PUBLIC));
+        assert!(room.roster().member(&id("second")).is_none());
         // The same for a private thread.
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
-        let t = t.add(&human("ann"), id("bob"), History::Full, Moment(2)).unwrap().roster;
-        let t = t.remove(&human("ann"), id("bob"), Moment(30)).unwrap().roster;
-        let bob = ScopeValue { reader: id("bob"), at: Moment(40), sights: t.sights_of(&id("bob")) };
-        assert!(bob.admits(&place, Moment(20), level::SENSITIVE) && !bob.admits(&place, Moment(35), level::PUBLIC));
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
+        let t = t.add(&human("first"), id("second"), History::Full, Moment(2)).unwrap().roster;
+        let t = t.remove(&human("first"), id("second"), Moment(30)).unwrap().roster;
+        let second = ScopeValue { reader: id("second"), at: Moment(40), sights: t.sights_of(&id("second")) };
+        assert!(second.admits(&place, Moment(20), level::SENSITIVE) && !second.admits(&place, Moment(35), level::PUBLIC));
     }
 
     #[test]
     fn sp_4_a_remove_that_meets_an_add_made_without_knowing_of_it_wins_both_ways_round() {
-        // Two machines hold the same room: ann (owner) and bob (admin, in).
-        let base = a_room().set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(3)).unwrap().roster;
-        // Machine X: ann removes bob. Machine Y, not knowing of it: bob adds cat, then cat adds dan.
-        let x = base.remove(&human("ann"), id("bob"), Moment(10)).unwrap().roster;
-        let y = base.add(&human("bob"), id("cat"), History::Full, None, Moment(11)).unwrap().roster;
-        let y = y.add(&human("cat"), id("dan"), History::Full, None, Moment(12)).unwrap().roster;
-        // Machine X again, not knowing of Y: ann adds cat and later removes her.
-        let x = x.add(&human("ann"), id("cat"), History::FromNow, None, Moment(13)).unwrap().roster;
-        let x = x.remove(&human("ann"), id("cat"), Moment(14)).unwrap().roster;
+        // Two machines hold the same room: first (owner) and second (admin, in).
+        let base = a_room().set_role(&human("first"), id("second"), roles::ADMIN, Moment(3)).unwrap().roster;
+        // Machine X: first removes second. Machine Y, not knowing of it: second adds third, then third adds fourth.
+        let x = base.remove(&human("first"), id("second"), Moment(10)).unwrap().roster;
+        let y = base.add(&human("second"), id("third"), History::Full, None, Moment(11)).unwrap().roster;
+        let y = y.add(&human("third"), id("fourth"), History::Full, None, Moment(12)).unwrap().roster;
+        // Machine X again, not knowing of Y: first adds third and later removes them.
+        let x = x.add(&human("first"), id("third"), History::FromNow, None, Moment(13)).unwrap().roster;
+        let x = x.remove(&human("first"), id("third"), Moment(14)).unwrap().roster;
         let xy = x.merge(&y).unwrap();
         let yx = y.merge(&x).unwrap();
         assert_eq!(xy, yx, "the merge is the same both ways round");
-        assert_eq!(xy.state_of(&id("bob")), RoomState::Out);
-        // Y's add of cat met X's remove of cat, made without knowing of it: the remove wins, and the
-        // add gives no window; X's own add of cat was ended by that remove.
-        assert_eq!(xy.state_of(&id("cat")), RoomState::Out);
-        let cat = xy.sights_of(&id("cat"));
-        assert_eq!(cat.len(), 1);
-        assert_eq!(cat[0].window, Window { from: Some(Moment(13)), until: Some(Moment(14)) });
-        // Dan's add met no remove of dan, and still counts for nothing: cat, who added dan, did so
-        // without knowing of her own removal (GR-3's second half, carried in `log.rs`).
-        assert_eq!(xy.state_of(&id("dan")), RoomState::NotIn);
+        assert_eq!(xy.state_of(&id("second")), RoomState::Out);
+        // Y's add of third met X's remove of third, made without knowing of it: the remove wins, and the
+        // add gives no window; X's own add of third was ended by that remove.
+        assert_eq!(xy.state_of(&id("third")), RoomState::Out);
+        let third = xy.sights_of(&id("third"));
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].window, Window { from: Some(Moment(13)), until: Some(Moment(14)) });
+        // The fourth's add met no remove of fourth, and still counts for nothing: third, who added fourth, did so
+        // without knowing of their own removal (GR-3's second half, carried in `log.rs`).
+        assert_eq!(xy.state_of(&id("fourth")), RoomState::NotIn);
         // An add made after the remove, knowing of it, counts.
-        let again = xy.add(&human("ann"), id("bob"), History::FromNow, None, Moment(20)).unwrap().roster;
-        assert_eq!(again.state_of(&id("bob")), RoomState::In);
+        let again = xy.add(&human("first"), id("second"), History::FromNow, None, Moment(20)).unwrap().roster;
+        assert_eq!(again.state_of(&id("second")), RoomState::In);
         assert_eq!(again.merge(&x).unwrap(), again, "an older copy merged in changes nothing");
         // Roles set at once on two machines: the stricter stands.
-        let r1 = again.set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(21)).unwrap().roster;
-        let r2 = again.set_role(&human("ann"), id("bob"), roles::OWNER, Moment(21)).unwrap().roster;
-        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
-        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("bob")), Some(roles::ADMIN));
+        let r1 = again.set_role(&human("first"), id("second"), roles::ADMIN, Moment(21)).unwrap().roster;
+        let r2 = again.set_role(&human("first"), id("second"), roles::OWNER, Moment(21)).unwrap().roster;
+        assert_eq!(r1.merge(&r2).unwrap().role_of(&id("second")), Some(roles::ADMIN));
+        assert_eq!(r2.merge(&r1).unwrap().role_of(&id("second")), Some(roles::ADMIN));
     }
 
     /// GR-3's second half for a roster: what someone did without knowing they had been removed
@@ -433,17 +441,17 @@ mod tests {
     /// what they did before the removal, and what others did, stands.
     #[test]
     fn sp_4_a_move_made_without_knowing_of_the_movers_own_removal_counts_for_nothing_nor_what_hangs_on_it() {
-        let base = a_room().set_role(&human("ann"), id("bob"), roles::ADMIN, Moment(3)).unwrap().roster;
-        let base = base.add(&human("bob"), id("early"), History::Full, None, Moment(4)).unwrap().roster;
+        let base = a_room().set_role(&human("first"), id("second"), roles::ADMIN, Moment(3)).unwrap().roster;
+        let base = base.add(&human("second"), id("early"), History::Full, None, Moment(4)).unwrap().roster;
         // Machine X: the room's owner removes the admin. Machine Y, not knowing of it: the admin
         // adds a guest, and the guest adds a friend. Nobody removes either of the two.
-        let x = base.remove(&human("ann"), id("bob"), Moment(10)).unwrap().roster;
-        let x = x.add(&human("ann"), id("by the owner"), History::Full, None, Moment(11)).unwrap().roster;
-        let y = base.add(&human("bob"), id("guest"), History::Full, None, Moment(12)).unwrap().roster;
+        let x = base.remove(&human("first"), id("second"), Moment(10)).unwrap().roster;
+        let x = x.add(&human("first"), id("by the owner"), History::Full, None, Moment(11)).unwrap().roster;
+        let y = base.add(&human("second"), id("guest"), History::Full, None, Moment(12)).unwrap().roster;
         let y = y.add(&human("guest"), id("friend"), History::Full, None, Moment(14)).unwrap().roster;
         let xy = x.merge(&y).unwrap();
         assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
-        for (who, state) in [("bob", RoomState::Out), ("guest", RoomState::NotIn), ("friend", RoomState::NotIn), ("early", RoomState::In), ("by the owner", RoomState::In), ("ann", RoomState::In)] {
+        for (who, state) in [("second", RoomState::Out), ("guest", RoomState::NotIn), ("friend", RoomState::NotIn), ("early", RoomState::In), ("by the owner", RoomState::In), ("first", RoomState::In)] {
             assert_eq!(xy.state_of(&id(who)), state, "{who}");
         }
         assert!(xy.sights_of(&id("guest")).is_empty() && xy.sights_of(&id("friend")).is_empty(), "no window was ever given");
@@ -454,27 +462,62 @@ mod tests {
         assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
+    /// GR-3's second half follows what a move depended on through role changes too: an add that
+    /// needed a promotion falls with the promotion, and an add the mover's own role allowed stands.
+    /// A line that stood on a standing outside the room (the vault's Owner, the Setting that lets
+    /// an agent join by itself) does not fall with the mover's place in the room.
+    #[test]
+    fn sp_4_an_add_that_needed_a_promotion_falls_with_it_and_a_standing_outside_the_room_does_not() {
+        let (maker, second, member, vault_owner) = (human("maker"), human("second owner"), human("member"), human("owner of the vault"));
+        let helper = Actor { who: id("helper"), kind: ActorKind::Agent };
+        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
+        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
+        let base = base.add(&maker, vault_owner.who, History::Full, None, Moment(4)).unwrap().roster;
+        // Machine X: the maker removes the second owner and the vault's Owner from the room.
+        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
+        let x = x.remove(&maker, vault_owner.who, Moment(11)).unwrap().roster;
+        // Machine Y, not knowing of it: the second owner promotes the member, who then gives a
+        // role on add (which only the promotion allows) and adds someone plainly (which a member may).
+        let y = base.set_role(&second, member.who, roles::OWNER, Moment(12)).unwrap().roster;
+        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(13)).unwrap().roster;
+        let y = y.add(&member, id("by the member"), History::Full, None, Moment(14)).unwrap().roster;
+        // The second owner adds an agent, which leaves and joins again by itself under the Setting.
+        let y = y.add(&second, helper.who, History::FromNow, None, Moment(15)).unwrap().roster;
+        let y = y.leave(&helper, Moment(16)).unwrap().roster;
+        let y = y.join_by_itself(&helper, true, Moment(17)).unwrap().roster;
+        // The vault's Owner, a plain member of the room, adds someone on their standing in the vault.
+        let y = y.add_by(&vault_owner, VaultStanding::Owner, id("by the vault's owner"), History::Full, None, Moment(18)).unwrap().roster;
+        let xy = x.merge(&y).unwrap();
+        assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
+        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion by someone removed at the same time counts for nothing");
+        for (who, state) in [("by the promotion", RoomState::NotIn), ("by the member", RoomState::In), ("helper", RoomState::In), ("owner of the vault", RoomState::Out), ("by the vault's owner", RoomState::In)] {
+            assert_eq!(xy.state_of(&id(who)), state, "{who}");
+        }
+        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "on machine Y alone, before the two meet, it counted");
+    }
+
     #[test]
     fn sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round() {
         let base = a_room();
-        // Machine X: bob is erased from the vault. Machine Y, not knowing of it: bob leaves and ann adds him again.
-        let x = base.erase(id("bob"), id("ann"), Moment(10)).roster;
-        let y = base.leave(&human("bob"), Moment(9)).unwrap().roster;
-        let y = y.add(&human("ann"), id("bob"), History::FromNow, None, Moment(11)).unwrap().roster;
+        // Machine X: second is erased from the vault. Machine Y, not knowing of it: second leaves and first adds them again.
+        let x = base.erase(id("second"), id("first"), Moment(10)).roster;
+        let y = base.leave(&human("second"), Moment(9)).unwrap().roster;
+        let y = y.add(&human("first"), id("second"), History::FromNow, None, Moment(11)).unwrap().roster;
         let xy = x.merge(&y).unwrap();
         assert_eq!(xy, y.merge(&x).unwrap(), "the merge is the same both ways round");
-        assert_eq!(xy.state_of(&id("bob")), RoomState::NotIn);
-        assert!(xy.sights_of(&id("bob")).is_empty() && xy.roster().member(&id("bob")).is_none(), "no membership and no window of the past");
-        assert_eq!(xy.add(&human("ann"), id("bob"), History::Full, None, Moment(20)).unwrap_err().word, words::PERSON_ERASED);
-        assert_eq!(xy.state_of(&id("ann")), RoomState::In, "nobody else is touched");
+        assert_eq!(xy.state_of(&id("second")), RoomState::NotIn);
+        assert!(xy.sights_of(&id("second")).is_empty() && xy.roster().member(&id("second")).is_none(), "no membership and no window of the past");
+        assert_eq!(xy.add(&human("first"), id("second"), History::Full, None, Moment(20)).unwrap_err().word, words::PERSON_ERASED);
+        assert_eq!(xy.state_of(&id("first")), RoomState::In, "nobody else is touched");
         assert_eq!(RoomRoster::from_bytes(&xy.to_bytes()).unwrap(), xy, "the line is kept in the room's own row");
         // The same in a private thread.
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
-        let late = t.add(&human("ann"), id("bob"), History::Full, Moment(2)).unwrap().roster;
-        let t = t.erase(id("bob"), id("ann"), Moment(3)).roster.merge(&late).unwrap();
-        assert!(t.sights_of(&id("bob")).is_empty());
-        assert_eq!(t.add(&human("ann"), id("bob"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
+        let late = t.add(&human("first"), id("second"), History::Full, Moment(2)).unwrap().roster;
+        let t = t.erase(id("second"), id("first"), Moment(3)).roster.merge(&late).unwrap();
+        assert!(t.sights_of(&id("second")).is_empty());
+        assert_eq!(t.add(&human("first"), id("second"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
     }
 
     #[test]
@@ -495,14 +538,14 @@ mod tests {
     #[test]
     fn sp_4_holds_for_a_private_thread_too() {
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("ann"), Moment(1)).unwrap().roster;
-        let t = t.add(&human("ann"), id("bob"), History::Full, Moment(2)).unwrap().roster;
-        let x = t.remove(&human("ann"), id("bob"), Moment(10)).unwrap().roster;
-        // Y: bob leaves and ann adds him again, not knowing of X's remove.
-        let y = t.leave(&human("bob"), Moment(9)).unwrap().roster;
-        let y = y.add(&human("ann"), id("bob"), History::FromNow, Moment(11)).unwrap().roster;
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
+        let t = t.add(&human("first"), id("second"), History::Full, Moment(2)).unwrap().roster;
+        let x = t.remove(&human("first"), id("second"), Moment(10)).unwrap().roster;
+        // Y: second leaves and first adds them again, not knowing of X's remove.
+        let y = t.leave(&human("second"), Moment(9)).unwrap().roster;
+        let y = y.add(&human("first"), id("second"), History::FromNow, Moment(11)).unwrap().roster;
         let xy = x.merge(&y).unwrap();
         assert_eq!(xy, y.merge(&x).unwrap());
-        assert_eq!(xy.state_of(&id("bob")), ThreadState::Out);
+        assert_eq!(xy.state_of(&id("second")), ThreadState::Out);
     }
 }

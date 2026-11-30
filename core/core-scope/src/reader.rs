@@ -145,6 +145,15 @@ pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>
     asked.into_iter().filter(may_read).map(|a| Readable(a.body)).collect()
 }
 
+/// A kept result (an answer stored to be given again) is one output: it is served only when the
+/// reader may read, now, every row recorded with it and every source of each, and else it is
+/// absent whole, never in part (SC17, SC12). A scope of no sight is served no kept result either.
+pub fn kept_result<T>(reader: &ScopeValue, recorded: impl IntoIterator<Item = Asked<()>>, output: T) -> Option<Readable<T>> {
+    let recorded: Vec<Asked<()>> = recorded.into_iter().collect();
+    let all_readable = !reader.sights.is_empty() && readable(reader, recorded.iter().cloned()).len() == recorded.len();
+    all_readable.then_some(Readable(output))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +312,12 @@ mod tests {
         let now = reader_scope(id("reader"), Moment(30), Proved::Sights(&[see(project)]));
         assert_eq!(bodies(&resumed(&then, &now)), ["note"]);
         assert_eq!(bodies(&now), ["note"]);
+        // A kept answer made from several rows is one output: served whole, or not at all.
+        let recorded = |rows: usize| kept().into_iter().take(rows).map(|a| Asked { row: a.row, sources: a.sources, body: () });
+        assert_eq!(kept_result(&then, recorded(2), "the answer").map(Readable::into_body), Some("the answer"));
+        assert_eq!(kept_result(&now, recorded(2), "the answer"), None, "one recorded source is lost: no part of the kept answer is served");
+        assert_eq!(kept_result(&then, recorded(3), "the answer"), None, "a recorded row whose sources were not proved");
+        assert_eq!(kept_result(&ScopeValue::nothing(id("reader"), Moment(30)), recorded(0), "the answer"), None, "a scope of no sight");
     }
 
     /// SC26: a row whose sources could not be proved is a case of its own, refused before any band

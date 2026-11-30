@@ -51,15 +51,16 @@ pub struct AddressKey {
 }
 
 impl AddressKey {
-    /// A mailbox is spelled by [`mail_address`]. An address of a channel whose grammar is not
-    /// ours, and a mail address that does not read, is carried trimmed and otherwise as it came.
-    pub fn of(channel: &str, raw: &str) -> AddressKey {
+    /// A mailbox is spelled by [`mail_address`], and a text that is no mailbox gives no key on the
+    /// mail channel: a lookup by it finds nobody. An address of a channel whose grammar is not ours
+    /// is carried trimmed and otherwise as it came.
+    pub fn of(channel: &str, raw: &str) -> Result<AddressKey, Refusal> {
         let channel = channel.trim().to_ascii_lowercase();
         let address = match channel == MAIL_CHANNEL {
-            true => mail_address(raw).unwrap_or_else(|_| raw.trim().to_owned()),
+            true => mail_address(raw)?,
             false => raw.trim().to_owned(),
         };
-        AddressKey { channel, address }
+        Ok(AddressKey { channel, address })
     }
     pub fn channel(&self) -> &str {
         &self.channel
@@ -77,16 +78,19 @@ mod tests {
     #[test]
     fn two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused() {
         assert_eq!(mail_address("  Member+Tag@Example.Test. ").unwrap(), "member+tag@example.test");
-        assert_eq!(AddressKey::of(" Email ", "Member@Example.Test."), AddressKey::of("email", "member@example.test"));
+        let key = |channel: &str, raw: &str| AddressKey::of(channel, raw).unwrap();
+        assert_eq!(key(" Email ", "Member@Example.Test."), key("email", "member@example.test"));
         for bad in ["", "no-at.example.test", "a@b@example.test", "@example.test", "a b@example.test", "*@example.test", "a@*.example.test", "a@-bad.test", "a@two..dots.test", "a@", "a@.test"] {
             assert_eq!(mail_address(bad).unwrap_err().word, words::ADDRESS_NOT_MAIL, "{bad:?}");
         }
         assert!(mail_address(&format!("{}@example.test", "a".repeat(65))).is_err(), "a local part over 64 bytes");
+        // The key is refused where the spelling is: no key of the mail channel holds a text that is no mailbox.
+        assert_eq!(AddressKey::of("Email", "no mailbox").unwrap_err().word, words::ADDRESS_NOT_MAIL);
         // Making the key again from its own spelling changes nothing.
-        let key = AddressKey::of("EMAIL", "Member@Example.Test");
-        assert_eq!(AddressKey::of(key.channel(), key.address()), key);
+        let again = key("EMAIL", "Member@Example.Test");
+        assert_eq!(key(again.channel(), again.address()), again);
         // Another channel's grammar is not ours: trimmed, and otherwise as it came.
-        assert_eq!(AddressKey::of("Chat", " U123ABC ").address(), "U123ABC");
-        assert_ne!(AddressKey::of("chat", "Member@Example.Test"), AddressKey::of("email", "Member@Example.Test"));
+        assert_eq!(key("Chat", " an id as the chat gives it ").address(), "an id as the chat gives it");
+        assert_ne!(key("chat", "Member@Example.Test"), key("email", "Member@Example.Test"));
     }
 }
