@@ -233,13 +233,15 @@ impl StoreStep {
 /// Whether the engine still takes writes, and the store's files it tells of each step.
 pub(crate) struct Seam {
     stopped: AtomicBool,
+    /// Opened as a reader beside the writer that holds the lock: every write is refused.
+    reads_only: AtomicBool,
     /// The files handed in at open; `None` for the engine in memory opened with none.
     files: Option<Arc<dyn StoreFiles>>,
 }
 
 impl Seam {
     pub fn new(files: Option<Arc<dyn StoreFiles>>) -> Seam {
-        Seam { stopped: AtomicBool::new(false), files }
+        Seam { stopped: AtomicBool::new(false), reads_only: AtomicBool::new(false), files }
     }
 
     /// The files handed in at open.
@@ -250,11 +252,26 @@ impl Seam {
     /// Refused once a write has failed: memory and disk may then disagree, so nothing more is
     /// written until the store is opened again and the journal is read back.
     pub fn alive(&self) -> Result<(), Refusal> {
+        if self.reads_only() {
+            return Err(Refusal::new(
+                words::WRITER_LOCKED,
+                "this store was opened as a reader beside the writer that holds the lock; it writes nothing",
+            ));
+        }
         if self.stopped.load(Ordering::SeqCst) {
             Err(Refusal::new(words::STOPPED, "the store stopped after a write that did not finish; open it again"))
         } else {
             Ok(())
         }
+    }
+
+    /// Marks the engine as a reader beside the writer: [`Seam::alive`] refuses every write.
+    pub fn read_only(&self) {
+        self.reads_only.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reads_only(&self) -> bool {
+        self.reads_only.load(Ordering::SeqCst)
     }
 
     pub fn stop(&self) {

@@ -67,6 +67,15 @@ fn second_writer(refusal: Refusal) -> Refusal {
     Refusal::new(words::WRITER_LOCKED, why)
 }
 
+/// Removes the folder of a copy before a new copy is written into it. Only "not there" is no
+/// error: a copy written into a folder that still holds an old copy's keys would keep them.
+fn clear_copy_folder(copy: &Path) -> Result<(), Refusal> {
+    match fs::remove_dir_all(copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io("clear the folder of the LMDB copy", e)),
+        _ => Ok(()),
+    }
+}
+
 fn damaged(why: impl Into<String>) -> Refusal {
     Refusal::new(words::DAMAGED, why.into())
 }
@@ -195,7 +204,7 @@ impl LmdbEngine {
         fs::create_dir_all(&env_path).map_err(|e| io("make the LMDB folder", e))?;
         // Before anything maps or replaces the file: the Store's own lock on this folder.
         let map_lock = WriterLock::take(&env_path).map_err(second_writer)?;
-        let _ = fs::remove_dir_all(env_path.join(COPY_FOLDER));
+        clear_copy_folder(&env_path.join(COPY_FOLDER))?;
         // Owned from here: every refusal below closes it again.
         let env = OwnedEnv(open_env(&env_path)?);
 
@@ -336,7 +345,7 @@ impl Engine for LmdbEngine {
         let copy = env_path.join(COPY_FOLDER);
         let mut file = hold(&self.file);
         let f = file.as_ref().ok_or_else(stopped)?;
-        let _ = fs::remove_dir_all(&copy);
+        clear_copy_folder(&copy)?;
         if let Err(refusal) = copy_without_free_pages(f, &copy) {
             let _ = fs::remove_dir_all(&copy);
             return Err(refusal);

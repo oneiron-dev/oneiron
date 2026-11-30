@@ -118,7 +118,7 @@ fn st_1_lmdb_s_map_is_under_the_store_s_own_lock_whatever_lock_the_files_hand_in
     let second = Store::open_lmdb_on(files(), fk.clone(), BUILD).map(|_| ()).unwrap_err();
     assert_eq!(second.word, words::WRITER_LOCKED);
     // No Setting lets a second writer of this engine through, and its refusal names none.
-    assert!(!second.to_string().contains(KEY_REFUSE_A_SECOND_WRITER.as_str()), "{second}");
+    assert!(!second.to_string().contains(KEY_REFUSE_A_SECOND_OPEN.as_str()), "{second}");
     // The folder's own files value is refused by the same lock (its own lock is free here).
     assert_eq!(Store::open_lmdb(dir.path(), fk.clone(), BUILD).map(|_| ()).unwrap_err().word, words::WRITER_LOCKED);
     commit(&mut w, put("b", "1"));

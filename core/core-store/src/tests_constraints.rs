@@ -32,7 +32,7 @@ fn each_refusal_of_a_constraint_names_the_risky_setting_that_lets_it_through() {
 
     let second = Store::open(dir.path(), fk, BUILD).map(|_| ()).unwrap_err();
     assert_eq!(second.word, words::WRITER_LOCKED);
-    assert!(second.to_string().contains(KEY_REFUSE_A_SECOND_WRITER.as_str()), "{second}");
+    assert!(second.to_string().contains(KEY_REFUSE_A_SECOND_OPEN.as_str()), "{second}");
 
     commit(&mut w, put("a", "1").owe(WORK, &b"a"[..]));
     let refused = w.apply(stale()).unwrap_err();
@@ -79,19 +79,41 @@ fn a_relaxed_constraint_lets_the_write_through_and_the_store_opens_again_to_the_
     }
 }
 
-/// The one writer, relaxed (the journal engine): the Gate hands `second_writer` in at open, and
-/// the store opens beside the writer that holds the lock. Not relaxed, the same open is refused.
+/// The second open, relaxed (the journal engine; the second reader's HIGH of run 2): the Gate
+/// hands `second_reader` in at open, and the store opens as a READER beside the writer that holds
+/// the lock. Both handles write: the writer's commits land, the reader's are refused before they
+/// touch a file, so no two records share a number and the store opens again with every commit.
+/// `relax` does not turn the reader into a writer. Not relaxed, the same open is refused.
 #[test]
-fn a_second_writer_opens_only_when_the_gate_hands_in_that_constraint_as_relaxed() {
+fn a_second_open_beside_the_writer_reads_and_every_write_through_it_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let fk = Arc::new(FileKey::generate());
     let files = || Arc::new(FolderFiles::new(dir.path()));
-    let (_first, mut w) = Store::open_on(files(), fk.clone(), BUILD).unwrap();
+    let (first, mut w) = Store::open_on(files(), fk.clone(), BUILD).unwrap();
     commit(&mut w, put("a", "1"));
     let refused = Store::open_on_relaxed(files(), fk.clone(), BUILD, Relaxed::default()).map(|_| ()).unwrap_err();
     assert_eq!(refused.word, words::WRITER_LOCKED);
-    let beside = Relaxed { second_writer: true, ..Relaxed::default() };
-    let (second, w2) = Store::open_on_relaxed(files(), fk, BUILD, beside).unwrap();
+    let beside = Relaxed { second_reader: true, ..Relaxed::default() };
+    let (second, mut w2) = Store::open_on_relaxed(files(), fk.clone(), BUILD, beside).unwrap();
     assert_eq!(value(&second.snapshot(), "a").as_deref(), Some("1"));
-    assert_eq!(w2.relaxed().keys(), vec![KEY_REFUSE_A_SECOND_WRITER]);
+    assert_eq!(w2.relaxed().keys(), vec![KEY_REFUSE_A_SECOND_OPEN]);
+
+    commit(&mut w, put("b", "2"));
+    w2.relax(Relaxed::default());
+    assert_eq!(w2.relaxed().keys(), vec![KEY_REFUSE_A_SECOND_OPEN], "relax keeps the policy of the open");
+    for refused in [
+        w2.apply(Change::from_batch(put("c", "3"), &stamp())).map(|_| ()).unwrap_err(),
+        w2.compact().map(|_| ()).unwrap_err(),
+        w2.stage_blob(b"large").map(|_| ()).unwrap_err(),
+    ] {
+        assert_eq!(refused.word, words::WRITER_LOCKED, "{refused}");
+    }
+    commit(&mut w, put("d", "4"));
+    assert_eq!(value(&first.snapshot(), "d").as_deref(), Some("4"));
+    drop((second, w2, first, w));
+
+    let (again, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
+    let now = again.snapshot();
+    let seen: Vec<_> = ["a", "b", "c", "d"].iter().map(|k| value(&now, k)).collect();
+    assert_eq!(seen, vec![Some("1".into()), Some("2".into()), None, Some("4".into())]);
 }
