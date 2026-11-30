@@ -267,7 +267,7 @@ fn a_sealed_row_is_read_by_the_owner_and_by_no_holder_of_a_vault_wide_read_grant
         origin: origin.as_bytes().to_vec(),
     };
     done(b.call(me, "a plain row", PUT_RECORD, &record("a plain word", "origin 1", level::PRIVATE), home(), 2_200));
-    done(b.call(me, "a sealed row", PUT_RECORD, &record("a sealed word", "origin 2", core_scope::reader::SEALED), home(), 2_201));
+    done(b.call(me, "a sealed row", PUT_RECORD, &record("a sealed word", "origin 2", core_rows::scope::level::SEALED), home(), 2_201));
 
     let owner_sees: u32 = done_as(b.call(me, "the owner counts", NOTES_COUNT, &(), home(), 2_300));
     assert_eq!(owner_sees, 2, "the Owner opens the sealed row");
