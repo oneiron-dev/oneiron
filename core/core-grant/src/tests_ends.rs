@@ -80,14 +80,15 @@ fn t2_only_a_new_give_that_has_the_end_among_its_ancestors_starts_the_power_agai
         let take = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: gid }), vec![give.id()]);
         let again = Give { holder: bob, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
         let blind = v.sign("alice", act_kinds::GIVE, payload(&again), vec![give.id()]);
+        // In both orders the give folds into an entry the take-back ends (lead's word b11-3-2).
         if take_back_first {
             v.fold(&take).unwrap();
-            assert_eq!(v.fold(&blind).unwrap_err().word, words::CONCURRENT_TAKE_BACK);
+            v.fold(&blind).unwrap();
         } else {
             v.fold(&blind).unwrap();
             v.fold(&take).unwrap();
-            assert_eq!(v.part.end_of(&grant_of(&blind)).map(|e| e.cause), Some(EndCause::ReachedByEnd));
         }
+        assert_eq!(v.part.end_of(&grant_of(&blind)).map(|e| (e.by, e.cause)), Some((Some(take.id()), EndCause::ReachedByEnd)));
         let ends = [proved(&take)];
         let both = v.act_of_another_notion("bob", vec![take.id(), blind.id()]);
         assert_eq!(word_of(v.judge_act(&bob, &powers::INVITE, &both, &ends)), words::MISSING_POWER, "take-back first: {take_back_first}");
@@ -171,14 +172,19 @@ fn t2_a_grant_given_under_a_give_the_take_back_voids_counts_for_nothing_in_both_
         let blind = v.sign("alice", act_kinds::GIVE, payload(&again), vec![first.id()]);
         let to_carol = Give { holder: carol, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
         let under = v.sign("bob", act_kinds::GIVE, payload(&to_carol), vec![blind.id()]);
+        // Neither give starts a power: in both orders each folds into an entry the take-back ends
+        // (lead's word b11-3-2).
         if take_back_first {
             v.fold(&take).unwrap();
-            assert!(v.fold(&blind).is_err() && v.fold(&under).is_err(), "neither give starts a power");
+            v.fold(&blind).unwrap();
+            v.fold(&under).unwrap();
         } else {
             v.fold(&blind).unwrap();
             v.fold(&under).unwrap();
             v.fold(&take).unwrap();
-            assert_eq!(v.part.end_of(&grant_of(&under)).map(|e| e.cause), Some(EndCause::ReachedByEnd));
+        }
+        for give in [&blind, &under] {
+            assert_eq!(v.part.end_of(&grant_of(give)).map(|e| (e.by, e.cause)), Some((Some(take.id()), EndCause::ReachedByEnd)));
         }
         let ends = [proved(&take)];
         let use_ = v.act_of_another_notion("carol", vec![take.id(), under.id()]);

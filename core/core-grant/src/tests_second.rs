@@ -603,6 +603,9 @@ mod tests_refold;
 #[cfg(test)]
 #[path = "tests_old_fixes.rs"]
 mod tests_old_fixes;
+#[cfg(test)]
+#[path = "tests_moment.rs"]
+mod tests_moment;
 
 #[cfg(test)]
 #[path = "tests_rule.rs"]

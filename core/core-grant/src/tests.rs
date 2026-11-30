@@ -274,15 +274,21 @@ fn gr_3_a_take_back_is_never_undone_by_a_give_made_without_knowing_of_it() {
     let fold_first = |part: &mut GrantPart, act: &SignedAct| fold_act(part, act, &v.people, &v.table, &no_chain(), &base);
     fold_first(&mut first, &take).unwrap();
     // Bob held his Admin at the use's own parents (its authority is judged there), and the take-back
-    // he had not seen reaches the use as a whole: it counts for nothing, as in order two.
-    assert_eq!(fold_first(&mut first, &use_of_taken).unwrap_err().word, words::CONCURRENT_TAKE_BACK);
-    assert_eq!(fold_first(&mut first, &regive).unwrap_err().word, words::CONCURRENT_TAKE_BACK);
+    // he had not seen reaches the use as a whole: each give folds into an entry that take-back ends,
+    // as in order two (lead's word b11-3-2).
+    fold_first(&mut first, &use_of_taken).unwrap();
+    fold_first(&mut first, &regive).unwrap();
+    for give in [&use_of_taken, &regive] {
+        let id = GrantId::of(&[&give.id().0.to_stored()]);
+        assert_eq!(first.end_of(&id).map(|e| (e.by, e.cause)), Some((Some(take.id()), EndCause::ReachedByEnd)));
+    }
 
     // Order two: the gives are folded first; when the take-back meets them it ends them.
     v.fold_knowing(&use_of_taken, &base).unwrap();
     v.fold_knowing(&regive, &base).unwrap();
     assert!(v.judge("carol", &powers::WORK, &Reach::Vault, 50).is_yes());
     v.fold_knowing(&take, &base).unwrap();
+    assert_eq!(first, v.part, "one state in both orders");
     assert_eq!(word_of(v.judge("carol", &powers::WORK, &Reach::Vault, 50)), words::MISSING_POWER);
     assert_eq!(word_of(v.judge("bob", &powers::INVITE, &Reach::Vault, 50)), words::MISSING_POWER);
 
@@ -333,9 +339,12 @@ fn gr_5_the_last_owner_can_never_be_removed() {
     let base = v.history.clone();
     let a_removes_b = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: bob_owner }), 40);
     let b_removes_a = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: alice_owner }), 40);
+    // With no holder of the root handed, the take-back first in the order of the acts' ids stands
+    // and the other is refused, in whichever order they are met (the owner's ruling; ruling 8).
+    let first_in_order = if a_removes_b.id() < b_removes_a.id() { "alice" } else { "bob" };
     v.fold_knowing(&a_removes_b, &base).unwrap();
-    assert!(v.fold_knowing(&b_removes_a, &base).is_err());
-    assert_eq!(owners(&v.part, &v.people), vec![v.person("alice")]);
+    assert_eq!(v.fold_knowing(&b_removes_a, &base).is_err(), first_in_order == "alice");
+    assert_eq!(owners(&v.part, &v.people), vec![v.person(first_in_order)]);
 }
 
 /// GR21 (old-fix property of brief 11): repeating a take-back writes nothing; the first take-back's act stays the receipt.
