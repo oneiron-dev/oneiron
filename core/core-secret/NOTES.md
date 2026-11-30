@@ -1,7 +1,7 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (core wave, first run, 1 Dec 2026; `tools/crate_seconds.sh core-secret`, 4 jobs, on a shared build machine):**
-`cargo check -p core-secret` after a warm one-line edit **0.38 s**; `cargo test -p core-secret` **0.93 s**; lines of Rust **5,539**
+`cargo check -p core-secret` after a warm one-line edit **0.38 s**; `cargo test -p core-secret` **0.93 s**; lines of Rust **5,548**
 (the test files 1,220 of them). Before this run: 4,568 lines (the test files 915).
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
