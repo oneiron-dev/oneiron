@@ -144,6 +144,15 @@ impl World {
         self.seen(act);
         Ok(())
     }
+    /// Folds an end with Replica's proof handed in that `full` keeps a full copy at the act's parents.
+    pub(crate) fn fold_with_full_copy(&mut self, act: &SignedAct, full: MachineId) -> Result<(), Refusal> {
+        let ancestry = self.ancestry_with(act);
+        let copies = ProvedFullCopies { at: act.body.parents.iter().copied().collect(), machines: [full].into() };
+        let h = Handed { full_copies: Some(&copies), ..Handed::new(self.rooting, &self.people, &self.grants, &ancestry) };
+        fold_act(&mut self.part, act, &h)?;
+        self.seen(act);
+        Ok(())
+    }
     pub(crate) fn fold_grant(&mut self, act: &SignedAct) -> Result<(), Refusal> {
         let ancestry = self.ancestry_with(act);
         let history = ancestry.ancestors(&act.id());
@@ -579,7 +588,7 @@ fn the_home_pick_needs_a_class_and_the_later_of_two_picks_stands() {
     assert_eq!(w.part.home(), Some(laptop));
     // A removed pick is no home machine.
     let rm = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
-    w.fold(&rm, PLAIN).unwrap();
+    w.fold_with_full_copy(&rm, w.home).unwrap();
     assert_eq!(w.part.home(), None);
     assert!(!home_candidate(&w.part, &w.grants, Moment(1)).unwrap().trusted);
 }

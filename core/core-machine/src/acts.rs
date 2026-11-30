@@ -13,6 +13,7 @@
 
 pub use crate::merge::{Answer, AnswerProof};
 use crate::pairing::{self, PairingLinkId, TemporaryUse};
+use crate::removal::{ProvedFullCopies, removal_leaves_a_full_copy};
 use crate::settings::grant_reaches_vault;
 use crate::{
     Admission, DeviceClass, Facts, MACHINE_LIFE, MachineClass, MachineId, MachineMove, MachinePart, MachineRecord, MachineStanding,
@@ -230,6 +231,13 @@ pub struct Handed<'a> {
     /// Secret's: the signer's public key, for the seam's form of the fold ([`MachineFold`]), whose
     /// act parts carry only the key's id. [`fold_act`] reads the key from the signed act itself.
     pub signer_key: Option<PublicKey>,
+    /// Replica's: the machines it proved full at the act's parents. Read only by the ends
+    /// (`machine.removed`, `machine.job_ended`) through [`crate::removal_leaves_a_full_copy`].
+    /// `None`: nothing handed, and no machine counts as a surviving full copy.
+    pub full_copies: Option<&'a ProvedFullCopies>,
+    /// Setting's: the vault's risky `machine.remove_last_full_copy` at the act's parents. Read only
+    /// by the ends, as `full_copies`.
+    pub last_copy_allowed: bool,
 }
 
 /// People's answer to "whom does this signer prove, at these parents" (card T23, PE-12), as the
@@ -250,7 +258,7 @@ pub enum SignerProves {
 impl<'a> Handed<'a> {
     /// The strictest values beside the parts: no power, the signer's copy not joined.
     pub fn new(rooting: Rooting, people: &'a PeoplePart, grants: &'a GrantPart, ancestry: &'a Ancestry) -> Handed<'a> {
-        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None }
+        Handed { rooting, people, grants, ancestry, power: Power::Lacks, signer_joined: false, signer_proves: SignerProves::NotAsked, signer_key: None, full_copies: None, last_copy_allowed: false }
     }
 }
 
@@ -602,9 +610,22 @@ fn removed(p: &mut MachinePart, act: &Seen<'_>, x: Removal, h: &Handed<'_>) -> R
     };
     if record.standing != MachineStanding::Removed {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
+        last_copy_guard(p, &x.machine, act, h)?;
     }
     end_standing(p, &x.machine, act, h);
     Ok(())
+}
+
+/// The one guard before a loss ([`removal_leaves_a_full_copy`]) for an end that arrives signed,
+/// with Replica's proof and Setting's switch as handed in at the act's parents. An end the Gate
+/// already proved and held is not judged again (card T2): the Gate asks the same guard when it
+/// proves the end on its branch.
+fn last_copy_guard(p: &MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
+    if proved_end(p, machine, act) {
+        return Ok(());
+    }
+    let nothing = ProvedFullCopies::default();
+    removal_leaves_a_full_copy(p, h.full_copies.unwrap_or(&nothing), act.parents, h.last_copy_allowed, machine)
 }
 
 /// Card T2: true when the Gate proved this end on its own branch and handed it in
@@ -654,6 +675,7 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
     }
     if record.standing != MachineStanding::Removed {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
+        last_copy_guard(p, &x.machine, act, h)?;
     }
     if end_standing(p, &x.machine, act, h)
         && let Some(f) = p.facts.get_mut(&x.machine)
