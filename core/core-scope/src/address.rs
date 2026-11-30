@@ -7,7 +7,7 @@
 
 use crate::words;
 use core_base::register::Refusal;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The channel whose addresses are mailboxes.
 pub const MAIL_CHANNEL: &str = "email";
@@ -44,7 +44,8 @@ pub fn mail_address(raw: &str) -> Result<String, Refusal> {
 
 /// The key an address is stored and looked up by: the channel trimmed and in lower case, and the
 /// address in the channel's one spelling. Making it twice gives the same key.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+// No `Deserialize`: a key is made only by [`AddressKey::of`], so none holds a spelling that rule refuses.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct AddressKey {
     channel: String,
     address: String,
@@ -77,9 +78,12 @@ mod tests {
     /// b4: two spellings of one mailbox are one key, on every channel name's spelling too.
     #[test]
     fn two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused() {
-        assert_eq!(mail_address("  Member+Tag@Example.Test. ").unwrap(), "member+tag@example.test");
+        // Every mailbox here is a role's label at a name reserved for tests, put together from its two halves.
+        let mailbox = |local: &str, host: &str| format!("{local}@{host}");
+        let (as_typed, as_spelled) = (mailbox("Member", "Example.Test"), mailbox("member", "example.test"));
+        assert_eq!(mail_address(&format!("  {}. ", mailbox("Member+Tag", "Example.Test"))).unwrap(), mailbox("member+tag", "example.test"));
         let key = |channel: &str, raw: &str| AddressKey::of(channel, raw).unwrap();
-        assert_eq!(key(" Email ", "Member@Example.Test."), key("email", "member@example.test"));
+        assert_eq!(key(" Email ", &format!("{as_typed}.")), key("email", &as_spelled));
         for bad in ["", "no-at.example.test", "a@b@example.test", "@example.test", "a b@example.test", "*@example.test", "a@*.example.test", "a@-bad.test", "a@two..dots.test", "a@", "a@.test"] {
             assert_eq!(mail_address(bad).unwrap_err().word, words::ADDRESS_NOT_MAIL, "{bad:?}");
         }
@@ -87,10 +91,10 @@ mod tests {
         // The key is refused where the spelling is: no key of the mail channel holds a text that is no mailbox.
         assert_eq!(AddressKey::of("Email", "no mailbox").unwrap_err().word, words::ADDRESS_NOT_MAIL);
         // Making the key again from its own spelling changes nothing.
-        let again = key("EMAIL", "Member@Example.Test");
+        let again = key("EMAIL", &as_typed);
         assert_eq!(key(again.channel(), again.address()), again);
         // Another channel's grammar is not ours: trimmed, and otherwise as it came.
         assert_eq!(key("Chat", " an id as the chat gives it ").address(), "an id as the chat gives it");
-        assert_ne!(key("chat", "Member@Example.Test"), key("email", "Member@Example.Test"));
+        assert_ne!(key("chat", &as_typed), key("email", &as_typed));
     }
 }

@@ -1,8 +1,55 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.41 s | `cargo test -p core-scope`: 1.02 s | lines of Rust: 4,051 (code 2,614, tests 1,437)
+`cargo check -p core-scope` after a warm one-line edit: 0.28 s | `cargo test -p core-scope`: 1.45 s | lines of Rust: 4,305 (2,512 above the test modules, 1,793 in them)
 
-(`tools/crate_seconds.sh core-scope` at the end of the third run of the core wave, on a shared build machine at 4 jobs; a run ten minutes earlier gave 0.54 s for the check and 1.16 s for the tests. At the end of the second run: 0.25 s, 0.85 s, 3,739 lines.)
+(`tools/crate_seconds.sh core-scope` at the end of the fourth run of the core wave, on a shared build machine at 4 jobs. At the end of the third run: 0.41 s, 1.02 s, 4,051 lines, of which 2,380 above the test modules by the same count; at the end of the second: 0.25 s, 0.85 s, 3,739 lines.)
+
+## Core wave, fourth run: the fold of rosters mended before the Gate wires it
+
+No live path reaches `acts::RosterActs` yet. A second reader found five heavy faults in it and beside it; each is mended
+here, with the test that holds it.
+
+- **What a line knew comes from its act's whole signed ancestry** (`acts.rs`, `Carried`, `Rosters::after`): the part keeps,
+  for every act that counted, the line it carried and the counted acts of Scope it was written after. The walk goes from an
+  act's parents, and from the acts the Gate hands in (`Mover::before`), through Scope's acts of every other roster, and
+  stops at the nearest acts of the roster asked for. Before, an act of another roster between two acts of a room hid what
+  lay behind it. Test: `what_a_line_knew_is_found_through_the_acts_of_another_roster`.
+- **A roster is one making** (`room.rs`, `RoomRoster::id_of`, `make_at`; `thread.rs`, `PrivateThread::id_of`, `start_in`):
+  a room's id is the fingerprint of its making (place, roles, maker, moment), a thread's of its start (room, place, starter,
+  moment). The fold makes the roster anew and refuses a head that differs in anything, so two acts that make one id carry
+  one roster and the first to arrive chooses nothing; a making written after an act of the same roster is refused. The id
+  of the making ACT cannot bind the roster: the act's id covers its payload, which carries the roster's id. Property:
+  `a_roster_is_one_making_in_every_order_of_arrival`.
+- **The room is proved for every starter** (`thread.rs`, `start_in`): a thread is started in a room the start's act was
+  written after, for the vault's Owner too; the Owner's standing only stands in for being a member of it.
+- **A thread's place shares no row with its room's** (`thread.rs`, `start_in`): not inside it, not covering it, not
+  crossing it. Test: `a_thread_is_started_in_a_room_its_starter_knows_at_a_place_that_shares_nothing_with_the_rooms`.
+- **SC27 holds for every source** (`reader.rs`, `Source`, `Sources::Proved`; `addressed.rs`, `readable_addressed`): a source
+  carries who it is addressed to, and a row made from an addressed source reaches nobody that source shuts out. The plain
+  `readable` and `kept_result` know nobody an address is for: such a row is absent there.
+- Lighter: an Admin's move in a thread stands on the vault standing for everything an Admin may do from outside it
+  (`PrivateThread::footing`); one list of the powers a line asks, for the moves and the fold (`room::powers_for`);
+  `kept_result` asks no row of a reader with no sight; `AddressKey` is made only by its rule (no `Deserialize`);
+  `Changed::as_act` gives the kind and payload of the signed act that carries a change.
+
+The join, for the Gate: `RosterActs.fold_act(&mut Rosters, &ActParts, &Mover)` for the four kinds of `RosterActs.kinds()`;
+acts are folded after their signed ancestors; `Mover::before` holds the counted acts of Scope (`Rosters::counted`) reached
+from the act's parents through acts that are not such. A body makes its move (`RoomRoster::make_at`,
+`PrivateThread::start_in`, `add_by`, `set_role_by`, `remove_by`, `leave`, `join_by_itself`, `erase`) and calls
+`Changed::as_act` on what it gives.
+
+Where a stopwatch or a counter will hang: `Rosters::after` (acts visited per fold); `ChangeLog::fold` (lines per fold, the
+hottest loop of a roster read); `ChangeLog::ancestors` (passes per log); `reader::readable_where` (rows asked and rows
+given, as two counts the Gate keeps to itself); `RosterActs::fold_act` (acts refused, by word).
+
+Points, in the fixed form `id | kind | weight | one line`:
+
+- core-scope-w4-1 | CROSS-NOTION | heavy | The fold reads an act as written after nothing of a roster when its parents of Scope's kinds have not been folded yet: the Gate folds an act after its signed ancestors, and hands in as `Mover::before` the counted acts reached through acts of other notions and through refused acts of Scope's kinds.
+- core-scope-w4-2 | CONTRACT-GAP | medium | One maker, one place, one role table and one moment are one room; one room, place, starter and moment are one thread. Two such rooms at once need a seed chosen by the caller in the stored form; the design has no sentence for it.
+- core-scope-w4-3 | CROSS-NOTION | medium | A thread's place shares nothing with its room's; that no other roster sits at that place is not seen from the values handed in. The one who allocates the place holds that.
+- core-scope-w4-4 | CROSS-NOTION | medium | A kept answer made from an addressed source is not served again: `kept_result` is not handed who the read stands for. It is closed, not open.
+- core-scope-w4-5 | CONTRACT-GAP | light | `FoldRule::ends` is not answered for Scope: a removal travels in the kind of every line of a roster, so the kind alone does not say that a membership ends.
+- core-scope-w4-6 | SILENT | light | `Rosters::after` walks the acts of other rosters between an act and the nearest acts of its own roster, once per fold.
 
 ## Core wave, third run: what was added, and the points found
 

@@ -11,6 +11,7 @@
 //! A [`Readable`] is made only by [`readable`]: a count, a rank or a page taken over `Readable`s
 //! is a sum over what this reader may read (SC11).
 
+use crate::addressed::Addressed;
 use crate::audience::Shown;
 use crate::stricter::{Meet, SightRules};
 use crate::{Moment, Place, ScopeValue, ScopeValueRules, Sight, Window, level};
@@ -94,16 +95,30 @@ fn canonical(mut sights: Vec<Sight>) -> Vec<Sight> {
     sights
 }
 
+/// One source of a row's words: where it sits, and who it is addressed to when it is addressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub shown: Shown,
+    pub to: Option<Addressed>,
+}
+
 /// The sources of one row's words, as the notion that owns the row proved them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sources {
     /// Every source, nested ones included, flat (a link to a location is no source). Empty for a
     /// row that was written and not made from others.
-    Proved(Vec<Shown>),
+    Proved(Vec<Source>),
     /// Some source is unknown, unreadable, or its lookup failed. This is a value of its own and no
     /// band: no proof is no authority to show the row to anyone, the Owner included (SC26). A
     /// sealed row is another thing: its sources are proved and its band is [`level::SEALED`].
     Unproved,
+}
+
+impl Sources {
+    /// Proved sources of which none is addressed to anyone.
+    pub fn unaddressed(sources: impl IntoIterator<Item = Shown>) -> Sources {
+        Sources::Proved(sources.into_iter().map(|shown| Source { shown, to: None }).collect())
+    }
 }
 
 /// One row a read would give: the row, the sources of its words, and what would be given. `body`
@@ -128,30 +143,44 @@ impl<T> Readable<T> {
     }
 }
 
+/// The test of one row: its sources are proved, and the reader's scope admits it and every one of
+/// them, and every addressed source is for this read (`is_for`). Unproved sources are refused
+/// before any band or place is compared.
+fn may_read<T>(reader: &ScopeValue, asked: &Asked<T>, is_for: &dyn Fn(&Addressed) -> bool) -> bool {
+    let admits = |s: &Shown| reader.admits(&s.place, s.written, s.level);
+    match &asked.sources {
+        Sources::Unproved => false,
+        Sources::Proved(sources) => admits(&asked.row) && sources.iter().all(|s| admits(&s.shown) && s.to.as_ref().is_none_or(is_for)),
+    }
+}
+
 /// The reader rule: of `asked`, the rows `reader` may read, in the order asked. A row is given
 /// when its sources are proved and the reader's scope admits it and every one of them; else it is
 /// absent, exactly as a row that never existed. Unproved sources are refused before any band or
 /// place is compared, so no scope, the Owner's included, reaches such a row. A scope of no sight
-/// asks for no row at all (SC20).
+/// asks for no row at all (SC20). This rule knows nobody a row is addressed to: a row made from an
+/// addressed source is absent here, and is read through [`crate::addressed::readable_addressed`].
 pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>) -> Vec<Readable<T>> {
+    readable_where(reader, asked, &|_| false)
+}
+
+/// [`readable`], with who an addressed source is for.
+pub(crate) fn readable_where<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>, is_for: &dyn Fn(&Addressed) -> bool) -> Vec<Readable<T>> {
     if reader.sights.is_empty() {
         return Vec::new();
     }
-    let admits = |s: &Shown| reader.admits(&s.place, s.written, s.level);
-    let may_read = |a: &Asked<T>| match &a.sources {
-        Sources::Unproved => false,
-        Sources::Proved(sources) => admits(&a.row) && sources.iter().all(admits),
-    };
-    asked.into_iter().filter(may_read).map(|a| Readable(a.body)).collect()
+    asked.into_iter().filter(|a| may_read(reader, a, is_for)).map(|a| Readable(a.body)).collect()
 }
 
 /// A kept result (an answer stored to be given again) is one output: it is served only when the
 /// reader may read, now, every row recorded with it and every source of each, and else it is
-/// absent whole, never in part (SC17, SC12). A scope of no sight is served no kept result either.
+/// absent whole, never in part (SC17, SC12). A scope of no sight is served no kept result and
+/// asks for no recorded row; the first row the reader may not read ends the asking.
 pub fn kept_result<T>(reader: &ScopeValue, recorded: impl IntoIterator<Item = Asked<()>>, output: T) -> Option<Readable<T>> {
-    let recorded: Vec<Asked<()>> = recorded.into_iter().collect();
-    let all_readable = !reader.sights.is_empty() && readable(reader, recorded.iter().cloned()).len() == recorded.len();
-    all_readable.then_some(Readable(output))
+    if reader.sights.is_empty() {
+        return None;
+    }
+    recorded.into_iter().all(|a| may_read(reader, &a, &|_| false)).then_some(Readable(output))
 }
 
 #[cfg(test)]
@@ -184,7 +213,7 @@ mod tests {
             let reader = value("reader", &sights);
             let may_read = |(row, sources): &(Shown, Vec<Shown>)| std::iter::once(row).chain(sources).all(|s| reader.admits(&s.place, s.written, s.level));
             let numbered = |rows: Vec<(Shown, Vec<Shown>)>, from: usize| -> Vec<Asked<usize>> {
-                rows.into_iter().enumerate().map(|(n, (row, sources))| Asked { row, sources: Sources::Proved(sources), body: from + n }).collect()
+                rows.into_iter().enumerate().map(|(n, (row, sources))| Asked { row, sources: Sources::unaddressed(sources), body: from + n }).collect()
             };
             // What the reader must get: the rows of the first vault it may read, in their order.
             let expected: Vec<usize> = first.iter().enumerate().filter(|(_, a)| may_read(a)).map(|(n, _)| n).collect();
@@ -265,7 +294,7 @@ mod tests {
     fn a_sealed_row_is_sealed_from_everyone_else_and_the_owner_opens_it() {
         let world = id("w1");
         let whole = Place::whole_world(world);
-        let row = |name: &'static str, level: u8, sources: Vec<Shown>| Asked { row: Shown { row: id(name), place: whole, written: Moment(5), level }, sources: Sources::Proved(sources), body: name };
+        let row = |name: &'static str, level: u8, sources: Vec<Shown>| Asked { row: Shown { row: id(name), place: whole, written: Moment(5), level }, sources: Sources::unaddressed(sources), body: name };
         let sealed = row("sealed", level::SEALED, vec![]);
         let from_sealed = row("made from the sealed row", level::PRIVATE, vec![sealed.row]);
         let restricted = row("restricted", level::RESTRICTED, vec![]);
@@ -300,8 +329,8 @@ mod tests {
         let see = |place| Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED };
         let at = |name: &'static str, place| Shown { row: id(name), place, written: Moment(5), level: level::PRIVATE };
         let kept = || vec![
-            Asked { row: at("summary", project), sources: Sources::Proved(vec![at("a line in the room", room)]), body: "summary" },
-            Asked { row: at("note", project), sources: Sources::Proved(vec![]), body: "note" },
+            Asked { row: at("summary", project), sources: Sources::unaddressed(vec![at("a line in the room", room)]), body: "summary" },
+            Asked { row: at("note", project), sources: Sources::unaddressed(vec![]), body: "note" },
             Asked { row: at("record lost", project), sources: Sources::Unproved, body: "its sources were not recorded" },
         ];
         let bodies = |v: &ScopeValue| readable(v, kept()).into_iter().map(Readable::into_body).collect::<Vec<_>>();
@@ -328,8 +357,8 @@ mod tests {
         let world = id("w1");
         let at = |name: &'static str, level: u8| Shown { row: id(name), place: Place::whole_world(world), written: Moment(5), level };
         let unproved = Asked { row: at("unproved", level::PUBLIC), sources: Sources::Unproved, body: "unproved" };
-        let sealed = Asked { row: at("sealed", level::SEALED), sources: Sources::Proved(vec![]), body: "sealed" };
-        let plain = Asked { row: at("plain", level::PRIVATE), sources: Sources::Proved(vec![at("its source", level::PRIVATE)]), body: "plain" };
+        let sealed = Asked { row: at("sealed", level::SEALED), sources: Sources::unaddressed(vec![]), body: "sealed" };
+        let plain = Asked { row: at("plain", level::PRIVATE), sources: Sources::unaddressed(vec![at("its source", level::PRIVATE)]), body: "plain" };
         let vault = || vec![unproved.clone(), sealed.clone(), plain.clone()];
         let bodies = |v: &ScopeValue| readable(v, vault()).into_iter().map(Readable::into_body).collect::<Vec<_>>();
         let owner = reader_scope(id("owner"), Moment(9), Proved::Owner { worlds: &[world] });

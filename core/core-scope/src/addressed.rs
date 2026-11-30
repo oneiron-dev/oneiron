@@ -7,7 +7,7 @@
 //! so who a pen is anchored to and which roles a reader holds now are handed in as values.
 
 use crate::ScopeValue;
-use crate::reader::{Asked, Readable, readable};
+use crate::reader::{Asked, Readable, readable_where};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use std::collections::BTreeSet;
@@ -53,18 +53,21 @@ impl Addressed {
 }
 
 /// The reader rule over rows that may be addressed: a row with no address is read as any row; an
-/// addressed row is given only when it is for this read and the reader rule gives it too. A row
-/// that is not for the reader is absent, exactly as a row that never existed.
+/// addressed row is given only when it is for this read and the reader rule gives it too; and a
+/// row made from an addressed source is given only when that source is for this read as well, so
+/// a summary of a notice reaches nobody the notice shuts out. A row that is not for the reader is
+/// absent, exactly as a row that never existed.
 pub fn readable_addressed<T>(reader: &ScopeValue, who: &[Id], roles_now: &[Name], asked: impl IntoIterator<Item = (Option<Addressed>, Asked<T>)>) -> Vec<Readable<T>> {
-    let for_reader = asked.into_iter().filter(|(to, _)| to.as_ref().is_none_or(|to| to.is_for(who, roles_now)));
-    readable(reader, for_reader.map(|(_, row)| row))
+    let is_for = |to: &Addressed| to.is_for(who, roles_now);
+    let for_reader = asked.into_iter().filter(|(to, _)| to.as_ref().is_none_or(is_for));
+    readable_where(reader, for_reader.map(|(_, row)| row), &is_for)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::audience::Shown;
-    use crate::reader::Sources;
+    use crate::reader::{Source, Sources};
     use crate::test_values::id;
     use crate::{Moment, Place, Sight, Window, level};
 
@@ -96,7 +99,7 @@ mod tests {
         assert!(!card.is_for(&[id("its pen"), id("subject")], &[]) && !Addressed::default().is_for(&[id("someone")], owner));
         // The address narrows the reader rule and widens nothing.
         let place = Place::whole_world(id("world"));
-        let row = |name: &'static str| Asked { row: Shown { row: id(name), place, written: Moment(5), level: level::PRIVATE }, sources: Sources::Proved(vec![]), body: name };
+        let row = |name: &'static str| Asked { row: Shown { row: id(name), place, written: Moment(5), level: level::PRIVATE }, sources: Sources::unaddressed(vec![]), body: name };
         let asked = || vec![(Some(card.clone()), row("the card")), (None, row("a row for everyone here"))];
         let sees = |sights: Vec<Sight>| ScopeValue { reader: id("reader"), at: Moment(9), sights };
         let here = sees(vec![Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED }]);
@@ -104,5 +107,11 @@ mod tests {
         assert_eq!(got(&here, id("recipient")), ["the card", "a row for everyone here"]);
         assert_eq!(got(&here, id("bystander")), ["a row for everyone here"]);
         assert!(got(&sees(vec![]), id("recipient")).is_empty(), "a recipient whose scope does not hold the row's place is given nothing");
+        // A row made from the card carries the card's address on that source: it is for nobody the
+        // card shuts out, though the row itself is addressed to no one and sits where they read.
+        let made_from_the_card = || Asked { sources: Sources::Proved(vec![Source { shown: row("the card").row, to: Some(card.clone()) }]), ..row("a summary of the card") };
+        let summary = |who: Id, roles: &[Name]| readable_addressed(&here, &[who], roles, vec![(None, made_from_the_card())]).len();
+        assert_eq!((summary(id("recipient"), &[]), summary(id("bystander"), &[]), summary(id("subject"), owner)), (1, 0, 0));
+        assert!(crate::reader::readable(&here, vec![made_from_the_card()]).is_empty(), "the plain rule knows nobody an address is for");
     }
 }

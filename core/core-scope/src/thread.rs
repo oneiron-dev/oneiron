@@ -8,7 +8,7 @@
 use crate::log::{Basis, ChangeId, ChangeLog, ChangeWhat, History, MemberFold, NoRoles};
 use crate::room::{Changed, RoomRoster, RoomState};
 use crate::{Actor, Member, Moment, Place, Roster, Sight, VaultStanding, decode, encode, level, words};
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Refusal, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,6 +53,8 @@ pub struct ThreadFacts {
     pub members: usize,
 }
 
+const PURPOSE_THREAD: Purpose = Purpose::new("scope.thread.id");
+
 /// The stored audience of one private thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateThread {
@@ -74,17 +76,30 @@ impl PrivateThread {
         Ok(Changed { roster: PrivateThread { log, ..empty }, line })
     }
 
-    /// [`Self::start`] in a room handed in as the starter knows it: the starter is in that room, or
-    /// is the vault's Owner; and the thread's place is not inside the room's, or being in the room
-    /// would show the thread to someone who is not in it.
-    pub fn start_in(room: &RoomRoster, thread: Id, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+    /// The id of the thread `starter` starts in `room` at `place` at `at`: the fingerprint of its
+    /// start, as [`RoomRoster::id_of`] is a room's.
+    pub fn id_of(room: &Id, place: &Place, starter: &Id, at: Moment) -> Id {
+        Id::of(PURPOSE_THREAD, &[&room.to_stored(), &encode(place), &starter.to_stored(), &at.0.to_le_bytes()])
+    }
+
+    /// [`Self::start`], checked, of the thread whose id its start gives ([`Self::id_of`]): the call
+    /// a body makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
+    /// the room as the starter's act knew it. For every starter the room is known there (the
+    /// vault's Owner too); the starter is in it, or is the vault's Owner; and the thread's place
+    /// is one made for it, which shares no row with the room's: a place inside the room's would
+    /// show the thread to the room, and a place that covers the room's would show the room's rows
+    /// to someone in the thread who is not in the room.
+    pub fn start_in(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        if room.log().is_empty() {
+            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a thread is started in the room {}, which the start was written after no act of", room.room())));
+        }
         if standing != VaultStanding::Owner && room.state_of(&starter.who) != RoomState::In {
             return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {} and starts no thread there", starter.who, room.room())));
         }
-        if place.is_inside(room.place()) {
-            return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of the thread {thread} is inside the place of its room {}", room.room())));
+        if place.stricter(room.place()).is_some() {
+            return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of a thread shares rows with the place of its room {}", room.room())));
         }
-        Self::start(thread, room.room(), place, starter, at)
+        Self::start(Self::id_of(&room.room(), &place, &starter.who, at), room.room(), place, starter, at)
     }
 
     pub fn thread(&self) -> Id {
@@ -125,14 +140,20 @@ impl PrivateThread {
     }
 
     /// Who may add and remove (design, "Private threads and who sees them"): anyone in the thread,
-    /// and the vault's Owner or an Admin. Gives whether the mover is in the thread, and what the
-    /// mover stands on: the Owner, and anyone who is not in, on their standing in the vault.
-    fn require_may_change(&self, actor: &Actor, standing: VaultStanding) -> Result<(bool, Basis), Refusal> {
+    /// and the vault's Owner or an Admin. Gives what the mover stands on. The Owner always stands
+    /// on their standing in the vault; so does an Admin, in the thread or not, for everything an
+    /// Admin may do from outside it (so the same move does not fall with the Admin's place in the
+    /// thread on one machine and stand on another). Handing on the full history needs a place in
+    /// the thread: what an Admin may not read themselves they cannot hand on.
+    fn footing(&self, actor: &Actor, standing: VaultStanding, hands_on_history: bool) -> Result<Basis, Refusal> {
         let is_in = self.state_of(&actor.who) == ThreadState::In;
-        if !is_in && standing == VaultStanding::Other {
-            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the thread {} and is no Owner or Admin of the vault", actor.who, self.thread)));
+        match (standing, is_in) {
+            (VaultStanding::Owner, _) => Ok(Basis::Outside),
+            (VaultStanding::Admin, _) if !hands_on_history => Ok(Basis::Outside),
+            (_, true) => Ok(Basis::Roster),
+            (VaultStanding::Admin, false) => Err(Refusal::new(words::FULL_HISTORY_FROM_OUTSIDE, format!("{} is not in the thread {} and gives no history of it", actor.who, self.thread))),
+            (VaultStanding::Other, false) => Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the thread {} and is no Owner or Admin of the vault", actor.who, self.thread))),
         }
-        Ok((is_in, self.basis(is_in && standing != VaultStanding::Owner)))
     }
 
     fn basis(&self, on_the_roster: bool) -> Basis {
@@ -143,19 +164,15 @@ impl PrivateThread {
     }
 
     /// Adds `who`, at any time, with the history the adder picks. An Admin who is not in the thread
-    /// gives "from now" only: what they may not read themselves they cannot hand on, to anyone or
-    /// to themselves. The Owner gives either.
+    /// gives "from now" only. The Owner gives either.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let (is_in, on) = self.require_may_change(actor, standing)?;
-        if !is_in && standing != VaultStanding::Owner && history == History::Full {
-            return Err(Refusal::new(words::FULL_HISTORY_FROM_OUTSIDE, format!("{} is not in the thread {} and gives no history of it", actor.who, self.thread)));
-        }
+        let on = self.footing(actor, standing, history == History::Full)?;
         self.added(actor.who, on, who, history, at)
     }
 
     /// Removes `who`: access ends from that moment (SP-3).
     pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let (_, on) = self.require_may_change(actor, standing)?;
+        let on = self.footing(actor, standing, false)?;
         self.removed(actor.who, on, who, at)
     }
 
@@ -283,7 +300,6 @@ impl PrivateThread {
 mod tests {
     use super::*;
     use crate::{ActorKind, Axis, Window};
-    use core_base::fingerprint::Purpose;
     use core_base::register::WORD_NO_SUCH_MOVE;
 
     const P: Purpose = Purpose::new("test.scope.thread");
@@ -326,6 +342,35 @@ mod tests {
         // A later line from a machine whose clock reads earlier does not move the day it started.
         let t = t.add_by(&human("owner"), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
         assert_eq!(t.facts(Owner).unwrap().started, Moment(1));
+        // An Admin stands on their standing in the vault for what an Admin may do from outside the
+        // thread, in it or not; handing on the full history stands on their place in the thread.
+        let by_the_admin = |history| t.add_by(&human("outsider"), Admin, id("one more"), history, Moment(8)).unwrap().line.on();
+        assert_eq!((by_the_admin(History::FromNow), by_the_admin(History::Full)), (Basis::Outside, Basis::Roster));
+    }
+
+    /// A thread's place is one made for it: it shares no row with its room's, so being in the
+    /// room shows nothing of the thread and being in the thread shows nothing of the room. And
+    /// the room is known to every starter, the vault's Owner too.
+    #[test]
+    fn a_thread_is_started_in_a_room_its_starter_knows_at_a_place_that_shares_nothing_with_the_rooms() {
+        use VaultStanding::{Other, Owner};
+        let world = Place::whole_world(id("world"));
+        let room_place = Place { relationship: Axis::One(id("the room's place")), ..world };
+        let room = RoomRoster::make_at(room_place, crate::roles::RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster;
+        let start = |place, starter: &str, standing| PrivateThread::start_in(&room, place, &human(starter), standing, Moment(2)).map(|t| t.roster);
+        let word = |r: Result<PrivateThread, Refusal>| r.unwrap_err().word;
+        assert_eq!(word(start(room_place, "first", Other)), words::THREAD_PLACE_IN_ROOM);
+        assert_eq!(word(start(Place { facet: Axis::One(id("a facet")), ..room_place }, "first", Other)), words::THREAD_PLACE_IN_ROOM, "inside the room's");
+        assert_eq!(word(start(world, "first", Owner)), words::THREAD_PLACE_IN_ROOM, "a place that covers the room's");
+        assert_eq!(word(start(Place { facet: Axis::One(id("a facet")), ..world }, "first", Other)), words::THREAD_PLACE_IN_ROOM, "a place that crosses the room's");
+        let own = Place { relationship: Axis::One(id("the thread's place")), ..world };
+        assert_eq!(word(start(own, "outsider", Other)), words::NOT_A_MEMBER);
+        let thread = start(own, "first", Other).unwrap();
+        assert_eq!((thread.room(), thread.thread()), (room.room(), PrivateThread::id_of(&room.room(), &own, &id("first"), Moment(2))));
+        assert_eq!(start(own, "outsider", Owner).unwrap().starter(), id("outsider"), "the vault's Owner starts one without being in the room");
+        // The room as the start's act knew it holds no line: nobody starts a thread there.
+        let unknown = room.as_known_by(&[]);
+        assert_eq!(PrivateThread::start_in(&unknown, own, &human("first"), Owner, Moment(2)).unwrap_err().word, words::LOG_INCOMPLETE);
     }
 
     #[test]
