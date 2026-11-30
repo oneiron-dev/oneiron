@@ -45,6 +45,7 @@ pub mod reader;
 pub mod relationship;
 pub mod roles;
 pub mod room;
+pub mod roster_rows;
 pub mod route;
 pub mod stricter;
 pub mod thread;
@@ -253,6 +254,10 @@ pub fn words() -> Vec<Name> {
 pub const TABLE_ROOM: Name = Name::new("scope.room");
 /// One row per private thread: its place, its starter and its change log ([`thread::PrivateThread`]).
 pub const TABLE_THREAD: Name = Name::new("scope.thread");
+/// The kind of a room's row in [`TABLE_ROOM`].
+pub const KIND_ROOM_ROSTER: Name = Name::new("scope.room_roster");
+/// The kind of a private thread's row in [`TABLE_THREAD`].
+pub const KIND_THREAD_AUDIENCE: Name = Name::new("scope.thread_audience");
 /// One row per contact given a scope ([`contact::ContactScope`]), keyed by the contact's id.
 pub const TABLE_CONTACT: Name = Name::new("scope.contact");
 
@@ -271,8 +276,8 @@ pub struct ScopeKind {
 pub fn kinds() -> Vec<ScopeKind> {
     let kind = |kind, table| ScopeKind { kind, table, stays_on_one_machine: None };
     vec![
-        kind(Name::new("scope.room_roster"), TABLE_ROOM),
-        kind(Name::new("scope.thread_audience"), TABLE_THREAD),
+        kind(KIND_ROOM_ROSTER, TABLE_ROOM),
+        kind(KIND_THREAD_AUDIENCE, TABLE_THREAD),
         kind(Name::new("scope.contact_scope"), TABLE_CONTACT),
     ]
 }

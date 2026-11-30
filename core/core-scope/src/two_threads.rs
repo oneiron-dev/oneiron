@@ -1,23 +1,20 @@
 //! Two private threads of one room at one place: each is judged by its own audience, found by its
 //! own id, in the values a reader's scope is made from and in the fold of the signed acts.
 
-use crate::acts::{Mover, RosterActs, Rosters};
+use crate::acts::{RosterActs, Rosters};
 use crate::audience::{Shown, judge_audience};
 use crate::log::History;
 use crate::reader::{Proved, reader_scope};
 use crate::roles::RoomRoles;
 use crate::room::{Changed, RoomRoster};
-use crate::test_values::id;
+use crate::test_values::{human, id, person};
 use crate::thread::{PrivateThread, ThreadSight, sights_in_thread};
-use crate::{Actor, ActorKind, Axis, Moment, Place, ScopeValueRules, VaultStanding, level, words};
+use crate::{Axis, Moment, Place, ScopeValueRules, VaultStanding, level, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
 use std::collections::BTreeSet;
 
-fn human(who: &str) -> Actor {
-    crate::test_values::human(id(who))
-}
 fn world() -> Place {
     Place::whole_world(id("world"))
 }
@@ -27,17 +24,17 @@ fn shared() -> Place {
 }
 
 /// A room of three, made by the first, and its change that adds each of the other two.
-fn room_of_three() -> (Changed<RoomRoster>, Changed<RoomRoster>, Changed<RoomRoster>) {
-    let made = RoomRoster::make_at(Place { relationship: Axis::One(id("the room's place")), ..world() }, RoomRoles::shipped(), &human("first"), Moment(1)).unwrap();
-    let second = made.roster.add(&human("first"), id("second"), History::Full, None, Moment(2)).unwrap();
-    let third = second.roster.add(&human("first"), id("third"), History::Full, None, Moment(3)).unwrap();
+pub(crate) fn room_of_three() -> (Changed<RoomRoster>, Changed<RoomRoster>, Changed<RoomRoster>) {
+    let made = RoomRoster::make_at(Place { relationship: Axis::One(id("the room's place")), ..world() }, RoomRoles::shipped(), &human(id("first")), Moment(1)).unwrap();
+    let second = made.roster.add(&human(id("first")), id("second"), History::Full, None, Moment(2)).unwrap();
+    let third = second.roster.add(&human(id("first")), id("third"), History::Full, None, Moment(3)).unwrap();
     (made, second, third)
 }
 
 /// The start of a thread by the first, in the room, at the shared place, and the add of `other`.
-fn thread_with(room: &RoomRoster, started: u64, other: &str) -> (Changed<PrivateThread>, Changed<PrivateThread>) {
-    let start = PrivateThread::start_in(room, shared(), &human("first"), VaultStanding::Other, Moment(started)).unwrap();
-    let add = start.roster.add_by(&human("first"), VaultStanding::Other, id(other), History::Full, Moment(6)).unwrap();
+pub(crate) fn thread_with(room: &RoomRoster, started: u64, other: &str) -> (Changed<PrivateThread>, Changed<PrivateThread>) {
+    let start = PrivateThread::start_in(room, shared(), &human(id("first")), VaultStanding::Other, Moment(started)).unwrap();
+    let add = start.roster.add_by(&human(id("first")), VaultStanding::Other, id(other), History::Full, Moment(6)).unwrap();
     (start, add)
 }
 
@@ -75,15 +72,11 @@ fn two_threads_of_one_room_with_different_rosters_never_share_a_reader() {
 
 /// The act number `seq` of the one key of `by`. The acts of this file are one chain: each is
 /// written after the one before it, so a key's numbers rise along its own ancestry.
-fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
+pub(crate) fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {
     let id = Id::of(Purpose::new("test.scope.two_threads"), &[by.as_bytes(), &[seq], &payload]);
     let signer = self::id(&format!("a key of {by}"));
     ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer, seq: u64::from(seq), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(seq)), payload }
 }
-fn person(who: &str) -> Mover<'static> {
-    Mover { before: &[], who: id(who), kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
-}
-
 /// In the fold of the signed acts two threads at one place are two rosters, each under its own
 /// id, and the fold refuses a second roster bound to the id of a thread it holds. SC18: the fold
 /// judges the mover at the roster before it changes anything, so a refused act leaves every
@@ -104,7 +97,7 @@ fn the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_s
     let b2 = act(7, "first", add_b.as_act(), &[&a2]);
     let mut part = Rosters::default();
     for a in [&r1, &r2, &r3, &a1, &b1, &a2, &b2] {
-        RosterActs.fold_act(&mut part, a, &person("first")).unwrap();
+        RosterActs.fold_act(&mut part, a, &person(id("first"))).unwrap();
     }
     assert_eq!(part.threads.keys().copied().collect::<BTreeSet<Id>>(), BTreeSet::from([thread_a, thread_b]));
     assert_eq!((&part.threads[&thread_a], &part.threads[&thread_b]), (&add_a.roster, &add_b.roster), "each thread's roster is found under its own id");
@@ -114,10 +107,10 @@ fn the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_s
     let before = part.clone();
     let room = made.roster.room();
     let elsewhere = Place { relationship: Axis::One(id("another place")), ..world() };
-    let at_another_place = PrivateThread::start(thread_a, room, elsewhere, &human("first"), Moment(4)).unwrap();
-    let by_another_starter = PrivateThread::start(thread_a, room, shared(), &human("third"), Moment(4)).unwrap();
+    let at_another_place = PrivateThread::start(thread_a, room, elsewhere, &human(id("first")), Moment(4)).unwrap();
+    let by_another_starter = PrivateThread::start(thread_a, room, shared(), &human(id("third")), Moment(4)).unwrap();
     for (seq, by, second_roster) in [(8, "first", at_another_place), (1, "third", by_another_starter)] {
-        let refused = RosterActs.fold_act(&mut part, &act(seq, by, second_roster.as_act(), &[&b2]), &person(by));
+        let refused = RosterActs.fold_act(&mut part, &act(seq, by, second_roster.as_act(), &[&b2]), &person(id(by)));
         assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED, "{by}");
     }
     assert_eq!(part, before);

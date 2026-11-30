@@ -8,8 +8,8 @@
 //! starts nothing and writes nothing. Every tie is broken by the node's key, so the same inserts
 //! in the same order make the same graph on every machine.
 //!
-//! NOT SERVING YET: the plain search still scans (`super::vector::score`). See the crate's notes
-//! (second run of the core wave, the vector kernel) for what the join needs.
+//! It serves through `super::vector::score`, the vector leg of the one search, over the rows of
+//! `super::vector_rows` (the crate's notes, third run of the core wave, cw3-1 to cw3-6).
 
 use leaf_analyzer::distance::PreparedCosine;
 use std::cmp::Reverse;

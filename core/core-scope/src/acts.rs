@@ -16,6 +16,9 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
+
+/// The call the Gate's fold makes after it has counted Scope's acts: the roster rows as [`Rosters`] holds them.
+pub use crate::roster_rows::{erasure_in, rewrite_rows};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A room is made: the payload is the roster as [`RoomRoster::make_seeded`] gives it (the fold refuses
@@ -30,10 +33,11 @@ pub const ACT_THREAD_STARTED: Name = Name::new("scope.thread.started");
 pub const ACT_THREAD_LINE: Name = Name::new("scope.thread.line");
 static ACT_KINDS: [Name; 4] = [ACT_ROOM_MADE, ACT_ROOM_LINE, ACT_THREAD_STARTED, ACT_THREAD_LINE];
 
+/// The payload of a line's act: the roster it is a line of, and the line.
 #[derive(Serialize, Deserialize)]
-struct LineOfAct {
-    roster: Id,
-    line: Change,
+pub(crate) struct LineOfAct {
+    pub(crate) roster: Id,
+    pub(crate) line: Change,
 }
 
 /// The payload of the act that makes a room or starts a thread: the new roster, in the stored form.
@@ -249,16 +253,13 @@ mod tests {
     use super::*;
     use crate::log::{Basis, History};
     use crate::roles::RoomRoles;
-    use crate::test_values::{human, id};
+    use crate::test_values::{human, id, person};
     use crate::{Axis, Moment, Place};
     use core_rows::act::{ParentRef, VaultRef};
 
     fn act(kind: Name, n: u8, payload: Vec<u8>, parents: &[&ActParts]) -> ActParts {
         let id = Id::of(core_base::fingerprint::Purpose::new("test.scope.acts"), &[&[n], &payload]);
         ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer: self::id("a key of the mover"), seq: u64::from(n), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(n)), payload }
-    }
-    fn person(who: Id) -> Mover<'static> {
-        Mover { before: &[], who, kind: ActorKind::Human, standing: VaultStanding::Other, agent_joins_by_itself: false, erased: None }
     }
 
     /// Card T1 for Scope, the fold alone (the acts are made here, not signed and not handed on by

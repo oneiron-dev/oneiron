@@ -14,6 +14,7 @@
 use crate::stored::Body;
 use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
+use super::vector_rows::SpaceGraph;
 use super::words::{Posting, WordDocument, document_key, posting_key, channel_terms, term_id};
 use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
@@ -49,6 +50,9 @@ pub struct Upkeep<'v> {
     /// Per encoded row key: whether the view has a list, and the list as it stands now.
     lists: BTreeMap<Vec<u8>, (bool, Option<RowEntries>)>,
     vectors: BTreeMap<Vec<u8>, Option<VectorEntry>>,
+    /// The changes of the vector graph this batch owes, in order: a node taken out (`None`) or
+    /// linked again with its vector and its row's place.
+    nodes: Vec<(Id, Vec<u8>, Option<(Vec<f32>, core_rows::scope::Place)>)>,
 }
 
 impl<'v> Upkeep<'v> {
@@ -59,6 +63,7 @@ impl<'v> Upkeep<'v> {
             expected: BTreeSet::new(),
             lists: BTreeMap::new(),
             vectors: BTreeMap::new(),
+            nodes: Vec::new(),
         }
     }
 
@@ -127,8 +132,12 @@ impl<'v> Upkeep<'v> {
         }
         // A vector may have arrived from another machine without a list here; and a fill may land
         // after this view, while the list says a text is kept: delete it in both cases.
-        if had_text || self.vector_now(&encoded).is_some() {
+        let vector = self.vector_now(&encoded);
+        if had_text || vector.is_some() {
             self.delete(vector_key(&encoded));
+        }
+        if let Some(vector) = vector {
+            self.nodes.push((vector.space, encoded.clone(), None));
         }
         self.vectors.insert(encoded, None);
         self
@@ -174,6 +183,7 @@ impl<'v> Upkeep<'v> {
                 Some(old) => {
                     let entry = VectorEntry { of: of.clone(), vector: old.vector, text: fingerprint, space: old.space };
                     self.put(vector_key(&encoded), &super::TABLE_VECTOR, &of, &entry);
+                    self.nodes.push((entry.space, encoded.clone(), Some((entry.vector.clone(), of.place))));
                     self.vectors.insert(encoded.clone(), Some(entry));
                 }
                 None => self.batch.wants.push(Want::Owe { work: WORK_VECTOR, key: encoded.clone() }),
@@ -208,6 +218,16 @@ impl<'v> Upkeep<'v> {
                 None => {}
             }
         }
-        self.batch
+        // The vector graph: every node this batch takes out or links again, one space at a time,
+        // each change seeing the ones before it.
+        let mut graphs: BTreeMap<Id, SpaceGraph<'_>> = BTreeMap::new();
+        for (space, row, link) in std::mem::take(&mut self.nodes) {
+            let graph = graphs.entry(space).or_insert_with(|| SpaceGraph::new(self.view, space));
+            match link {
+                Some((vector, place)) => graph.link(&row, vector, place),
+                None => graph.unlink(&row),
+            }
+        }
+        graphs.into_values().fold(self.batch, |batch, graph| graph.onto(batch))
     }
 }

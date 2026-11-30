@@ -114,6 +114,25 @@ impl Allowed {
     }
 }
 
+impl Allowed {
+    /// [`Allowed::line_givers`] for a yes of [`judge_act`]: a line that a proved narrowing not
+    /// folded yet ADDED to a Grant under this yes is on no stored Grant; its maximum is that
+    /// Grant's, and the payer's permission traces to that Grant's giver, as it will once the
+    /// narrowing is folded.
+    pub fn line_givers_at(&self, part: &GrantPart, act: &ActAt<'_>) -> BTreeMap<Id, Giver> {
+        let mut out = self.line_givers(part);
+        let under: Vec<GrantId> = self.under.iter().filter_map(|u| u.basis.grant()).collect();
+        for end in act.ends {
+            let crate::ends::Ends::Powers { grant, lower_maxima, .. } = &end.ends else { continue };
+            let Some((g, _)) = part.grant(grant).filter(|_| under.contains(grant)) else { continue };
+            for line in lower_maxima.keys().filter(|line| self.line_maxima.contains_key(line)) {
+                out.entry(*line).or_insert(g.giver);
+            }
+        }
+        out
+    }
+}
+
 impl Verdict {
     pub fn is_yes(&self) -> bool {
         matches!(self, Verdict::Yes(_))
@@ -170,11 +189,27 @@ fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) 
         }
         let (narrowings, lower) = narrowings_for(part, id, &act)?;
         let mut known = version_of_widenings(e, act.parents, act.ancestry).into_owned();
+        // A lowering folded already reaches only the acts it had not seen.
+        let reaches = |by: &Option<ActId>| by.is_none_or(|b| act.reaches_by(&b));
+        let unseen = e.widenings.iter().rev().take_while(|(w, _)| !saw(act.parents, act.ancestry, w)).count();
         if e.widenings.iter().all(|(w, _)| saw(act.parents, act.ancestry, w)) {
-            // A lowering folded already reaches only the acts it had not seen.
-            known.line_maxima = e.maxima_with(|by| by.is_none_or(|b| act.reaches_by(&b)));
+            known.line_maxima = e.maxima_with(reaches);
+            known.narrowings = narrowings;
+        } else {
+            // The act is judged under the Grant before the first widening it had not seen: that
+            // version's lowerings reach it by the same rule, and each later version only lowers.
+            let first = e.widenings.len() - unseen;
+            if let Some((lowered, given)) = e.lowered_before.get(first).filter(|(l, _)| unseen > 0 && !l.is_empty()) {
+                let mut most = crate::fold::maxima_of(given, lowered, reaches);
+                for later in e.widenings[first + 1..].iter().map(|(_, g)| g).chain(std::iter::once(&e.grant)) {
+                    crate::fold::merge_min(&mut most, later.line_maxima.clone());
+                }
+                known.line_maxima = most;
+            }
+            // Every narrowing of the versions the act is judged under stays (kept by
+            // `version_of_widenings`); the proved ones not folded yet are added.
+            known.narrowings.extend(narrowings);
         }
-        known.narrowings = narrowings;
         for (line, most) in lower {
             known.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
         }

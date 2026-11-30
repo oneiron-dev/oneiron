@@ -27,7 +27,8 @@ impl GrantPart {
                 e.given_by = first.checked_sub(1).map(|i| e.widenings[i].0).or(e.started_by);
                 e.widenings.truncate(first);
                 e.narrowed_by.clear();
-                e.lowered_by.clear();
+                (e.lowered_by, e.maxima_given) = e.lowered_before.get(first).cloned().unwrap_or_default();
+                e.lowered_before.truncate(first);
             }
             if !e.lowered_by.is_empty() {
                 e.grant.line_maxima = e.maxima_with(|by| !unseen(by));

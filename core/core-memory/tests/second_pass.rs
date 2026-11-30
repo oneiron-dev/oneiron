@@ -457,6 +457,8 @@ fn an_archive_takes_the_entries_out_and_a_restore_owes_them_again() {
     assert!(v.store.markers(&index::WORK_INDEX_OWED).is_empty());
 }
 
+/// ME24: a completion is added to the erase's case and never written over another machine's: of two built on
+/// one moment the second is refused and made again on the case as it stands.
 #[test]
 fn memory_10_two_confirmations_built_on_one_moment_never_write_over_each_other() {
     let mut v = Vault::new();
@@ -516,7 +518,7 @@ fn an_id_made_from_the_rows_own_content_is_refused() {
     record(&mut v, &human(10), whole(), text, vec![], "act-10/1");
 
     let e = entity(&mut v, &human(11), whole(), "Alder");
-    let held = state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.address", "alder@home.example", "alder@home.example"));
+    let held = state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.address", "address-at-home", "address-at-home"));
     assert_eq!(held.unwrap_err().word, w::ID_FROM_CONTENT, "a claim's value");
     assert!(state_claim(&v.view(), &kind(KIND_CLAIM), &human(12), new_claim(e, "test.ok", "yes", "act-12/yes")).is_ok(), "short content inside an origin passes");
     for id in [entity_id(&note_kind().name, b"Birch"), EntityId::of(&[b"Birch"])] {
@@ -525,9 +527,9 @@ fn an_id_made_from_the_rows_own_content_is_refused() {
     }
     // A contact is keyed by the person and the address (ARCH-0002); its address claim by the
     // contact's id, so neither id holds its own row's content (TRIAL[memory-16]).
-    let new = NewContact { place: whole(), label: "Mia at the bank".into(), address: "mia@bank.example".into(), source: Source::UserStated, level: 0, origin: b"alder|mia@bank.example".to_vec() };
+    let new = NewContact { place: whole(), label: "the desk of the bank".into(), address: "address-of-the-bank".into(), source: Source::UserStated, level: 0, origin: b"alder|address-of-the-bank".to_vec() };
     let (c, b) = add_contact(&v.view(), &kind(KIND_CONTACT), &kind(KIND_CLAIM), &human(14), new).unwrap();
     v.apply(&human(14), b);
-    let address = core_memory::contact::address_claim(&v.view(), c, b"alder|mia@bank.example").unwrap();
-    assert_eq!(address.value, "mia@bank.example");
+    let address = core_memory::contact::address_claim(&v.view(), c, b"alder|address-of-the-bank").unwrap();
+    assert_eq!(address.value, "address-of-the-bank");
 }

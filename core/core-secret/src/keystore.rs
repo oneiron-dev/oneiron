@@ -58,12 +58,6 @@ pub(crate) struct KnownValue {
     pub(crate) holders: BTreeMap<SecretId, u32>,
 }
 
-impl KnownValue {
-    /// The kept value whose handle masks these bytes: the least id among those that hold them.
-    fn masked_as(&self) -> Option<SecretId> {
-        self.holders.keys().next().copied()
-    }
-}
 
 /// A pending deposit: the kept value it is for, its sealed bytes, and the entry of the known-value
 /// index it holds a reference to.
@@ -443,8 +437,20 @@ impl Keystore {
         }
     }
 
+    /// The kept value whose handle stands for these bytes: the least id that a settled version
+    /// holds them for, so a deposit still pending never takes the place of a kept handle for equal
+    /// bytes; only when pending deposits alone hold them, the least of their ids (a put in flight,
+    /// whose row the keystore learns of at the next sweep).
     pub(crate) fn known_secret_of(&self, value: &[u8]) -> Option<SecretId> {
-        self.fingerprint(value).and_then(|fp| self.known.get(&fp)).and_then(KnownValue::masked_as)
+        self.fingerprint(value).and_then(|fp| self.masked_as(&fp))
+    }
+
+    /// The id that masks the bytes of this entry of the index ([`Keystore::known_secret_of`]).
+    fn masked_as(&self, fp: &Id) -> Option<SecretId> {
+        let entry = self.known.get(fp)?;
+        let pending = |secret: &SecretId| self.deposits.values().filter(|d| d.secret == *secret && d.known.as_ref() == Some(fp)).count();
+        let settled = entry.holders.iter().find(|(secret, refs)| **refs as usize > pending(secret));
+        settled.or_else(|| entry.holders.iter().next()).map(|(secret, _)| *secret)
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
@@ -452,7 +458,8 @@ impl Keystore {
     }
 
     /// Masks every known value in `text`: each place where a value this keystore has kept (any
-    /// version, kept or taken back) stands is replaced by its handle (SE-4). The index lives here,
+    /// version, kept or taken back) stands is replaced by its handle (SE-4), as
+    /// [`Keystore::known_secret_of`] picks it. The index lives here,
     /// outside the Store and its backups, so a text restored from an old copy is masked the same.
     ///
     /// Every window of a known length is tried at every character boundary, longest first: the
@@ -469,7 +476,7 @@ impl Keystore {
             for &len in lengths.iter().rev() {
                 let end = i + len;
                 if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
-                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.known.get(&fp)).and_then(KnownValue::masked_as) {
+                    if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp)) {
                         out.push_str(&crate::Handle(secret).text());
                         i = end;
                         continue 'next;

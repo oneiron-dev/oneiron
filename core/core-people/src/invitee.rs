@@ -225,6 +225,12 @@ pub(crate) enum CoSigner {
 /// key in a hosted vault for an inviter who is in and holds no key.
 pub(crate) fn co_signer(part: &PeoplePart, rooting: &Rooting, a: &InviterAdmission) -> Result<CoSigner, Refusal> {
     let inviter = a.terms.inviter;
+    // Card T24: the box's key signs nothing but the opening of a hold, as an inner signer too. A
+    // co-signature is one signature, so a recovery root's authority key here is the box's alone;
+    // the kit invites with a key it enrols.
+    if part.recovery_root_holder(&a.key).is_some() {
+        return Err(Refusal::new(words::BOX_OPENS_A_HOLD_ONLY, "a recovery root's key alone gives no inviter's yes; it only opens a hold"));
+    }
     if part.person_of_key(&a.key) == Some(inviter) {
         let rec = part
             .key_record(&a.key)
