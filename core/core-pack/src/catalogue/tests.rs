@@ -1,5 +1,5 @@
 //! PK12 and PK1 across replacement and replay: a pack's source rows stay readable and a replay lands nothing new.
-use super::{install, read_row, replace};
+use super::{CarriedGive, PackState, Verdict, carry_give, install, read_body, read_row, record_verdict, replace};
 use crate::declaration::{BodyForm, Declaration};
 use crate::tests::{apply, notes, place, refused_with, store_with_core};
 use crate::words;
@@ -55,4 +55,33 @@ fn fp4_a_row_that_files_a_declarations_bytes_under_another_hash_is_not_read_by_t
     other.words.error_words.push(Name::new("notes.other"));
     row.held.insert(first.content_hash(), other.encode());
     refused_with(row.declaration(&first.content_hash()), words::DECLARATION_UNREADABLE);
+}
+
+/// Card T13, "The Grant and the jobs": the give an install act carries stands on the row for its hash alone, a row
+/// that carries none is the bytes of before the field, and a refused candidate keeps nothing.
+#[test]
+fn t13_the_give_an_install_carries_stands_for_its_hash_and_leaves_with_it() {
+    use core_base::fingerprint::{Id, Purpose};
+    let who = |name: &[u8]| core_decls::grant::Holder::person(Id::of(Purpose::new("test.pack.give"), &[name]));
+    let (store, mut w) = store_with_core();
+    let mut first = coded();
+    first.grant_asked.powers.insert(Name::new("memory.read"));
+    let (plain, batch) = install(&store.snapshot(), &first, place()).expect("installs");
+    // The bytes of a row written before the field was (the row without its last field) read, with no give.
+    let before = postcard::to_allocvec(&(&plain.choice, &plain.apart, &plain.held, plain.state, &plain.verdict, &plain.upgrade)).expect("encodes");
+    assert_eq!(read_body(&before), Some(plain));
+    apply(&mut w, carry_give(batch, &first, who(b"ann")));
+    let row = |store: &core_store::Store| read_row(&store.snapshot(), &Name::new("notes")).expect("reads").expect("a row").1;
+    let carried = CarriedGive { installer: who(b"ann"), powers: first.grant_asked.powers.clone() };
+    assert_eq!(row(&store).gives, [(first.content_hash(), carried)].into_iter().collect());
+    // Replaced by another hash: the first hash's give is gone, the new hash carries its own installer's.
+    let mut second = first.clone();
+    second.words.error_words.push(Name::new("notes.other"));
+    let replaced = replace(&store.snapshot(), &second, place()).expect("replaces").1;
+    apply(&mut w, carry_give(replaced, &second, who(b"bob")));
+    assert_eq!(row(&store).gives.iter().map(|(h, g)| (*h, g.installer)).collect::<Vec<_>>(), vec![(second.content_hash(), who(b"bob"))]);
+    // Refused: nothing is kept.
+    let failed = Verdict { hash: second.content_hash(), passed: false };
+    apply(&mut w, record_verdict(&store.snapshot(), &Name::new("notes"), failed, place()).expect("the verdict lands"));
+    assert_eq!((row(&store).state, row(&store).gives.len()), (PackState::RefusedCandidate, 0));
 }
