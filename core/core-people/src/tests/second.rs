@@ -724,3 +724,29 @@ fn t23_an_accept_replayed_on_another_machine_admits_nobody() {
     assert_eq!(word(accept_by_invitee(&v.store.snapshot(), &proved, Some(accept), machine("here"), Moment(21), place())), words::INVITATION_CLOSED);
     assert_eq!(v.part.everyone_in().len(), 2, "one record for the invitee");
 }
+
+#[test]
+fn t2_a_removal_reaches_every_act_of_the_key_that_it_had_not_seen() {
+    let (mut v, oh, _) = start_a();
+    let h = v.as_owner();
+    let (kh, k) = v.w.key();
+    let poss = v.w.possession(&kh, v.first, KeyClass::Device);
+    let e = sign_on(&mut v.w, &oh, enrol_key(&v.part, v.first, k, KeyClass::Device, Some(poss)).unwrap(), vec![]);
+    fold_act(&mut v.part, &e, &h).unwrap();
+    let note = |n: u8| ActDraft::of(Name::new("memory.note"), &n);
+    // K writes; the removal is made having seen that; K writes again at the same moment as the
+    // removal, and once more after it.
+    let seen = sign_on(&mut v.w, &kh, note(1), vec![e.id()]);
+    let removal = sign_on(&mut v.w, &oh, remove_key(&v.part, v.first, k).unwrap(), vec![seen.id()]);
+    let same_moment = sign_on(&mut v.w, &kh, note(2), vec![seen.id()]);
+    let after = sign_on(&mut v.w, &kh, note(3), vec![removal.id()]);
+    let anc = Ancestry::of([&e, &seen, &removal, &same_moment, &after]);
+    let stood = |p: &PeoplePart, a: &SignedAct| p.stood_for(&k, &a.id(), &a.body.parents, &anc);
+    assert!(stood(&v.part, &seen) && stood(&v.part, &same_moment), "no end is held yet");
+    fold_act(&mut v.part, &removal, &h).unwrap();
+    // The verdict reads no act id, so it is the same whichever of the two sorts first.
+    assert!(stood(&v.part, &seen), "what the removal had seen stays counted");
+    assert!(!stood(&v.part, &same_moment), "the removal reaches the act of the same moment");
+    assert!(!stood(&v.part, &after));
+    assert!(!v.part.stood_for(&k, &e.id(), &[], &anc), "an act that did not see the key's start");
+}

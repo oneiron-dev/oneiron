@@ -259,10 +259,19 @@ impl PeoplePart {
     /// Whether a key stood when an act with these parents was written (VA-11): the act that
     /// started its standing is among the act's ancestors, and no end of it is held here. The form
     /// of Machine's `stood_at`; the Gate asks it for a signer that is a person's key.
-    // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it.
+    // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it. It goes when the Gate's two passes of card T2 call `stood_for` instead.
     pub fn stood_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), None) = self.key_standing_acts(key) else { return false };
         self.key_stands(key) && (parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p)))
+    }
+
+    /// Card T2's form of VA-11 for a person's key, for a fold that has proved the ends first: the
+    /// key's start is among the act's ancestors, and the end of its standing, if one is held
+    /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.
+    pub fn stood_for(&self, key: &PublicKey, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let (Some(start), end) = self.key_standing_acts(key) else { return false };
+        let started = parents.contains(&start) || parents.iter().any(|p| ancestry.is_ancestor(&start, p));
+        started && end.is_none_or(|end| !ancestry.reaches(&end, act))
     }
 
     /// Whether an invitee's accept has spent this invitation.
