@@ -122,8 +122,9 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
 }
 
 /// True when the path before its query is plain: it starts with `/`, and holds no escape (`%`), no
-/// backslash, no `.` or `..` segment, no empty segment, no fragment and no byte outside visible
-/// ASCII. What the service resolves is then what the pack's table sorted.
+/// backslash, no `.` or `..` segment, no empty segment (so no trailing `/` and no `//`), no fragment
+/// and no byte outside visible ASCII. What the service resolves is then what the pack's table sorted.
+/// The old `check_path` refused the same; a request the Gate takes for the broker meets it.
 // PORTED FROM crates/oneiron-broker/src/call.rs (`check_path`: the path in plain form, no escapes and no dot segments, checked before any key is read).
 pub fn plain_path(path: &str) -> bool {
     let route = path.split('?').next().unwrap_or("");
@@ -342,8 +343,10 @@ pub const STRIPPED: &[u8] = b"[redacted]";
 pub const MIN_PLACED_LEN: usize = 8;
 
 /// True when every form of `value` can be found again in an answer, so a placed value can be stripped.
+/// [`place`] refuses a value that is not; the Gate can ask it at a put meant for the broker, so the
+/// Owner learns it then and not at the first use.
 // PORTED FROM crates/oneiron-broker/src/strip.rs (the watchable rule): a key outside the URL-byte alphabet, holding `%`, shorter than 8 or holding the redaction mark is refused, never injected.
-fn watchable(value: &[u8]) -> bool {
+pub fn watchable(value: &[u8]) -> bool {
     value.len() >= MIN_PLACED_LEN && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%') && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
 }
 
@@ -414,10 +417,11 @@ fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize) -> (Vec<u8
     (out, i)
 }
 
-/// A reply that arrives in parts (a stream, a media body), stripped as its parts pass: every form
-/// of the placed value is replaced, also one that an edge between two parts cuts, since fewer bytes
-/// than the longest form are held back. The plain forms and the offset cores are read; a stream is
-/// never cut for holding the value (SC5).
+/// A reply that arrives in parts (a stream, a media body), stripped as its parts pass: every plain
+/// form and offset core of the placed value is replaced, also one that an edge between two parts
+/// cuts, since fewer bytes than the longest form are held back. The forms wrapped over lines and
+/// under nested escapes are not read here: they need the whole run, which [`strip_value`] reads. A
+/// stream is never cut for holding the value (SC5).
 // PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
 pub struct StreamStrip {
     forms: Vec<Vec<u8>>,
@@ -525,7 +529,19 @@ fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
     let edge = |b: u8| b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>');
     // One layer in the usual spelling is the plain forms' work: the run around it stays.
     let mut plain = [percent_encoded(value, b"0123456789ABCDEF"), percent_encoded(value, b"0123456789abcdef"), json_escaped(value, true), json_escaped(value, false)];
-    let holds = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    plain.sort();
+    let mut plain = plain.to_vec();
+    plain.dedup();
+    let count = |hay: &[u8], needle: &[u8]| {
+        let (mut n, mut at) = (0, 0);
+        while let Some(found) = hay.get(at..).and_then(|rest| rest.windows(needle.len()).position(|w| w == needle)) {
+            n += 1;
+            at += found + needle.len();
+        }
+        n
+    };
+    // What the plain pass strips of a run: the value as it stands and each plain form.
+    let plainly = |run: &[u8]| count(run, value) + plain.iter().map(|f| count(run, f)).sum::<usize>();
     let mut out: Option<Vec<u8>> = None;
     let mut last = 0;
     let mut i = 0;
@@ -552,7 +568,9 @@ fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
             if unchanged {
                 break;
             }
-            let found = holds(&layer, value) && (depth > 0 || !plain.iter().any(|f| holds(run, f)));
+            // One layer down, the run goes whole when decoding shows more of the value than the
+            // plain pass strips, so a second occurrence escaped otherwise does not stay.
+            let found = count(&layer, value) > if depth == 0 { plainly(run) } else { 0 };
             if found || depth == NESTED_DEPTH {
                 hit = true;
                 break;
@@ -574,17 +592,13 @@ fn strip_nested(answer: &[u8], value: &[u8]) -> Option<Vec<u8>> {
     Some(o)
 }
 
-fn hex_digit(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).and_then(|d| u8::try_from(d).ok())
-}
-
 /// One layer of percent decoding; an escape that does not read stays as it is.
 fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
+            if let (Some(h), Some(l)) = (core_base::hex::nibble_any_case(bytes[i + 1]), core_base::hex::nibble_any_case(bytes[i + 2])) {
                 out.push(h << 4 | l);
                 i += 3;
                 continue;
@@ -610,7 +624,7 @@ fn json_unescaped(bytes: &[u8]) -> Vec<u8> {
                     continue;
                 }
                 b'u' if i + 6 <= bytes.len() => {
-                    let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| hex_digit(b).map(|d| n << 4 | u32::from(d)));
+                    let code = bytes[i + 2..i + 6].iter().try_fold(0u32, |n, &b| core_base::hex::nibble_any_case(b).map(|d| n << 4 | u32::from(d)));
                     if let Some(byte) = code.and_then(|c| u8::try_from(c).ok()) {
                         out.push(byte);
                         i += 6;
@@ -725,6 +739,22 @@ mod tests {
         assert_eq!(strip_value(b"50% off a%20b", value), b"50% off a%20b");
     }
 
+    /// The second reader's MED: a run that holds one plain form and a second occurrence escaped
+    /// otherwise goes whole; the plain pass alone would leave the second.
+    #[test]
+    fn a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole() {
+        let value = b"tok/en+value-1";
+        let once = percent_encoded(value, b"0123456789ABCDEF");
+        let lower_every_byte: Vec<u8> = value.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
+        let answer = [&b"a="[..], &once, b"&b=", &lower_every_byte, b" done"].concat();
+        assert_eq!(strip_value(&answer, value), [STRIPPED, b" done"].concat(), "{}", String::from_utf8_lossy(&answer));
+        // Two plain forms in one run: the plain pass strips each.
+        let answer = [&b"a="[..], &once, b"&b=", &json_escaped(value, true), b" done"].concat();
+        assert_eq!(strip_value(&answer, value), [&b"a="[..], STRIPPED, b"&b=", STRIPPED, b" done"].concat());
+        // One plain form alone keeps the run around it.
+        assert_eq!(strip_value(&[&b"a="[..], &once, b"&b=2 done"].concat(), value), [&b"a="[..], STRIPPED, b"&b=2 done"].concat());
+    }
+
     #[test]
     fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
@@ -740,7 +770,7 @@ mod tests {
             out.extend(strip.finish());
             assert_eq!(out, whole, "parts of {size}");
         }
-        assert!(!whole.windows(value.len()).any(|w| w == value.as_slice()));
+        assert_eq!(whole, [&b"start "[..], STRIPPED, b" mid ", STRIPPED, b" end"].concat());
     }
 
     #[test]

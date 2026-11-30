@@ -57,13 +57,14 @@ fn a_dropped_deposit_leaves_the_same_bytes_masked_for_a_deposit_that_was_kept() 
     let first = deposit(&mut ks, SecretValue::from_text(&value), None).unwrap();
     let second = deposit(&mut ks, SecretValue::from_text(&value), None).unwrap();
     let kept = put_deposited(&ks, second, put_ask()).unwrap().record;
+    let kept_handle = Handle(kept.id).text();
     // The second put commits; the first is refused. The sweep drops the first only.
     let read = move |secret: &SecretId| -> Result<Option<CustodyRecord>, Refusal> { Ok((*secret == kept.id).then(|| kept.clone())) };
     let swept = sweep_deposits(&mut ks, &BTreeSet::new(), &read).unwrap();
     assert_eq!((swept.kept, swept.dropped), (1, 1));
     assert!(!ks.holds_wrapping_key(&first.0) && ks.holds_wrapping_key(&second.0));
-    assert_ne!(ks.mask_known_values(&value), value, "the kept bytes stay masked");
+    assert_eq!(ks.mask_known_values(&value), kept_handle, "the kept bytes stay masked, as the kept value");
     drop(ks);
     let ks = Keystore::open(folder.path()).unwrap();
-    assert_ne!(ks.mask_known_values(&value), value, "also after the keystore is opened again");
+    assert_eq!(ks.mask_known_values(&value), kept_handle, "also after the keystore is opened again");
 }

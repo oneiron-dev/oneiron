@@ -28,7 +28,7 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
     let kept = keep(&mut ks, &v1, false);
     let (rotated, _) = rotate(&mut ks, &kept, SecretValue::from_text(&v2), id("owner"), Moment(30)).unwrap();
     let table = RequestTable::default();
-    let ask = || UseAsk { granted: Some(binding()), request: OutsideRequest { host: "api.example.com".into(), method: "POST".into(), path: "/v1/send".into() }, hold: None };
+    let ask = || UseAsk { granted: Some(binding()), request: OutsideRequest { host: binding().destination.host.clone(), method: "POST".into(), path: "/v1/send".into() }, hold: None };
 
     let mut port = Echo { old: v1.clone(), fail: false, sent: 0 };
     let answer = String::from_utf8(use_through(&ks, &rotated, admit_use(&rotated, ask(), &table).unwrap(), &mut port).unwrap()).unwrap();
@@ -53,7 +53,7 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
 fn a_use_whose_path_is_not_plain_is_refused_before_the_value_is_read() {
     let mut ks = Keystore::in_memory();
     let record = keep(&mut ks, &fake_openai_key('p'), false);
-    let ask = |path: &str| UseAsk { granted: Some(binding()), request: OutsideRequest { host: "api.example.com".into(), method: "POST".into(), path: path.into() }, hold: None };
+    let ask = |path: &str| UseAsk { granted: Some(binding()), request: OutsideRequest { host: binding().destination.host.clone(), method: "POST".into(), path: path.into() }, hold: None };
     for path in ["/v1/../admin", "/v1/./send", "/v1/%2e%2e/admin", "/v1//send", "v1/send", "/v1/send#x", "/v1\\send", "/v1/se nd"] {
         assert_eq!(admit_use(&record, ask(path), &RequestTable::default()).unwrap_err().word, words::PATH_NOT_PLAIN, "{path}");
     }

@@ -393,7 +393,17 @@ pub enum LendBasis {
     FurtherGrant(Id),
     OwnerYes(Id),
     /// No basis was named, and the Owner had relaxed the risky Setting `secret.lend_needs_basis`.
+    /// Secret writes it on a lend's row and receipt; a caller that names it is refused at
+    /// [`lend_under`]: a caller's basis never says that a guard is relaxed, the Gate hands in the
+    /// guard in force apart.
     GuardRelaxed,
+}
+
+impl LendBasis {
+    /// The relaxed Setting under which a lend with no basis went, when it did.
+    pub fn relaxed_setting(&self) -> Option<core_base::register::Name> {
+        matches!(self, LendBasis::GuardRelaxed).then_some(KEY_LEND_NEEDS_BASIS)
+    }
 }
 
 /// On what a reveal stands: "a caller under a covering Grant, or with an Owner's yes".
@@ -402,7 +412,21 @@ pub enum RevealBasis {
     CoveringGrant(Id),
     OwnerYes(Id),
     /// No basis was named, and the Owner had relaxed the risky Setting `secret.reveal_needs_basis`.
+    /// Secret writes it on a reveal's receipt; a caller that names it is refused at
+    /// [`reveal_under`], as [`LendBasis::GuardRelaxed`].
     GuardRelaxed,
+}
+
+impl RevealBasis {
+    /// The relaxed Setting under which a reveal with no basis went, when it did.
+    pub fn relaxed_setting(&self) -> Option<core_base::register::Name> {
+        matches!(self, RevealBasis::GuardRelaxed).then_some(KEY_REVEAL_NEEDS_BASIS)
+    }
+}
+
+/// The refusal of a caller that names a relaxed guard as its own basis.
+fn caller_named_relaxed_guard(word: core_base::register::Name, key: core_base::register::Name) -> Refusal {
+    refused_by_setting(word, key, "a caller's basis never says that a guard is relaxed: send no basis, and the guard in force decides")
 }
 
 /// Why a lend ended (step 3, 1.2: "at the lend's cutoff (`tick`), at the end of the work, or on a
@@ -666,11 +690,14 @@ pub fn reveal(record: &CustodyRecord, ask: RevealAsk) -> Result<RevealOpened, Re
 
 /// [`reveal`] under the values in force of Secret's Settings, which the Gate reads: with
 /// `reveal_needs_basis` on (the default) a reveal that names no basis is refused, and the refusal
-/// names the Setting that would let it through.
+/// names the Setting that would let it through; with it relaxed, the receipt's basis is
+/// [`RevealBasis::GuardRelaxed`], which names that Setting. The caller's basis and the guards in
+/// force come apart: a caller that names the relaxed guard itself is refused, whatever the guard.
 pub fn reveal_under(record: &CustodyRecord, ask: RevealAsk, guards: &LeavingGuards) -> Result<RevealOpened, Refusal> {
     must_be_kept(record)?;
     let state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Reveal, ValueState::Kept)?;
     let basis = match ask.basis {
+        Some(RevealBasis::GuardRelaxed) => return Err(caller_named_relaxed_guard(words::REVEAL_WITHOUT_BASIS, KEY_REVEAL_NEEDS_BASIS)),
         Some(basis) => basis,
         None if !guards.reveal_needs_basis => RevealBasis::GuardRelaxed,
         None => return Err(refused_by_setting(words::REVEAL_WITHOUT_BASIS, KEY_REVEAL_NEEDS_BASIS, "a reveal needs a covering Grant or an Owner's yes")),
@@ -752,12 +779,15 @@ pub fn lend(record: &CustodyRecord, ask: LendAsk) -> Result<LendOpened, Refusal>
 
 /// [`lend`] under the values in force of Secret's Settings, which the Gate reads: with
 /// `lend_needs_basis` on (the default) a lend that names no basis is refused, and the refusal names
-/// the Setting that would let it through.
+/// the Setting that would let it through; with it relaxed, the lend's basis is
+/// [`LendBasis::GuardRelaxed`], which names that Setting. A caller that names the relaxed guard
+/// itself is refused, whatever the guard.
 pub fn lend_under(record: &CustodyRecord, ask: LendAsk, guards: &LeavingGuards) -> Result<LendOpened, Refusal> {
     must_be_kept(record)?;
     let value_state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Lend, ValueState::Kept)?;
     let lend_state = LEND_LIFE.go(LendState::Absent, LendMove::Lend, LendState::Open)?;
     let basis = match ask.basis {
+        Some(LendBasis::GuardRelaxed) => return Err(caller_named_relaxed_guard(words::LEND_WITHOUT_BASIS, KEY_LEND_NEEDS_BASIS)),
         Some(basis) => basis,
         None if !guards.lend_needs_basis => LendBasis::GuardRelaxed,
         None => return Err(refused_by_setting(words::LEND_WITHOUT_BASIS, KEY_LEND_NEEDS_BASIS, "a lend needs a further Grant or an Owner's yes")),

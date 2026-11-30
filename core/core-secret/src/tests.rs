@@ -76,6 +76,10 @@ mod second_reading;
 mod leaving_guards;
 /// The broker's outside request, a port the host fills.
 mod broker_port;
+/// A caller's basis never says that a guard is relaxed; the guards in force are handed in apart.
+mod caller_basis;
+/// Equal bytes of two kept values: one share of the index per id.
+mod equal_bytes;
 
 // ---- the fixed surface --------------------------------------------------------------------
 
