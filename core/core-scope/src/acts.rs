@@ -9,7 +9,7 @@
 // CHOICE[T1]: a roster's head and each line of its change log travel as the payload of one signed act each; the fold judges every move again from values the Gate hands in.
 
 use crate::log::{Change, ChangeId, ChangeWhat};
-use crate::room::RoomRoster;
+use crate::room::{Changed, RoomRoster};
 use crate::thread::PrivateThread;
 use crate::{Actor, ActorKind, VaultStanding, words};
 use core_base::fingerprint::Id;
@@ -42,6 +42,27 @@ pub fn head_payload<T: Serialize>(roster: &T) -> Vec<u8> {
 /// The payload of the act that carries `line` of the roster `roster`, in the stored form.
 pub fn line_payload(roster: Id, line: &Change) -> Vec<u8> {
     head_payload(&LineOfAct { roster, line: line.clone() })
+}
+
+impl Changed<RoomRoster> {
+    /// The kind and the payload of the signed act that carries this change: the one call a body
+    /// makes after its move. A roster's first line (it knew no line) is carried by its making.
+    pub fn as_act(&self) -> (Name, Vec<u8>) {
+        match self.line.knew().is_empty() {
+            true => (ACT_ROOM_MADE, head_payload(&self.roster)),
+            false => (ACT_ROOM_LINE, line_payload(self.roster.room(), &self.line)),
+        }
+    }
+}
+
+impl Changed<PrivateThread> {
+    /// As for a room: the start of the thread, or one line of its audience.
+    pub fn as_act(&self) -> (Name, Vec<u8>) {
+        match self.line.knew().is_empty() {
+            true => (ACT_THREAD_STARTED, head_payload(&self.roster)),
+            false => (ACT_THREAD_LINE, line_payload(self.roster.thread(), &self.line)),
+        }
+    }
 }
 
 /// What the Gate proved of the one an act's signer writes for, at that act (People, Grant and
@@ -344,12 +365,16 @@ mod tests {
     fn what_a_line_knew_is_found_through_the_acts_of_another_roster() {
         let (owner, member, guest) = (id("owner"), id("member"), id("guest"));
         let place = |name: &str| Place { relationship: Axis::One(id(name)), ..Place::whole_world(id("world")) };
-        let made = RoomRoster::make_at(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap().roster;
-        let room = made.room();
+        let making = RoomRoster::make_at(place("the room's place"), RoomRoles::shipped(), &human(owner), Moment(1)).unwrap();
+        let (made, room) = (making.roster.clone(), making.roster.room());
         let added = made.add(&human(owner), member, History::Full, None, Moment(2)).unwrap();
         let removed = added.roster.remove(&human(owner), member, Moment(3)).unwrap();
-        let thread = PrivateThread::start_in(&added.roster, place("the thread's place"), &human(owner), VaultStanding::Other, Moment(4)).unwrap().roster;
+        let start = PrivateThread::start_in(&added.roster, place("the thread's place"), &human(owner), VaultStanding::Other, Moment(4)).unwrap();
+        let thread = start.roster.clone();
         let in_thread = thread.add_by(&human(owner), VaultStanding::Other, guest, History::FromNow, Moment(5)).unwrap();
+        // A body's one call after its move gives the act that carries the change.
+        assert_eq!((making.as_act(), added.as_act()), ((ACT_ROOM_MADE, head_payload(&made)), (ACT_ROOM_LINE, line_payload(room, &added.line))));
+        assert_eq!((start.as_act(), in_thread.as_act()), ((ACT_THREAD_STARTED, head_payload(&thread)), (ACT_THREAD_LINE, line_payload(thread.thread(), &in_thread.line))));
         let a1 = act(ACT_ROOM_MADE, 1, head_payload(&made), &[]);
         let a2 = act(ACT_ROOM_LINE, 2, line_payload(room, &added.line), &[&a1]);
         let a3 = act(ACT_ROOM_LINE, 3, line_payload(room, &removed.line), &[&a2]);
