@@ -399,6 +399,8 @@ fn pack_part() -> NotionPart {
 fn gate_part() -> NotionPart {
     let mut p = empty("gate");
     p.part.kinds = crate::kinds::kinds();
+    // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
+    p.part.keys = vec![core_setting::undo_send_window_key()];
     p.part.effects = vec![effect(effects::GATE)];
     p.part.ports_offered = vec![PortDecl {
         name: ports::SANDBOX_RUNNER,
