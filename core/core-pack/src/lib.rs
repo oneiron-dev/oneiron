@@ -212,8 +212,8 @@ pub mod verbs {
 /// Gate puts the core's declaration together from every notion's part.
 pub fn declaration_part() -> Declaration {
     use verbs::*;
-    // Check-in's class of reversible work (ARCH-0082 "The act table"), by name (TRIAL[pack-1]).
-    let reversible = Name::new("checkin.class.reversible_work");
+    // Check-in's class of reversible work (ARCH-0082 "The act table"), from Check-in's one list (card T15).
+    let reversible = core_decls::checkin::classes::REVERSIBLE_WORK;
     let form_decl = Name::new("pack.declaration");
     let form_name = Name::new("pack.name");
     let form_row = Name::new("pack.catalogue_row");

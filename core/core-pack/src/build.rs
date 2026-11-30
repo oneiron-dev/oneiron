@@ -65,14 +65,12 @@ pub struct Tables {
     pub core_powers_without_verb: Vec<NameUsed>,
 }
 
-// TRIAL[seam-classes]: card T15 puts Check-in's class names in a seam crate below Pack; until then a class resolves when it sits under Check-in's prefix for classes, or under the declaring pack's own name (a declaration has no item for a pack's own classes yet).
-const CHECKIN_CLASS_PREFIX: Name = Name::new("checkin.class");
-
-/// The tables of names, read off the lists of a build (card T15): an effect, a port and a Setting key resolve where
-/// one declaration declares them; a power is a verb's name, or one of the core's powers of the role table.
+/// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
+/// (`core_decls::checkin::classes`); an effect, a port and a Setting key resolve where one declaration declares them;
+/// a power is a verb's name, or one of the core's powers of the role table.
 fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool) -> bool {
     match table {
-        NameTable::CheckinClass => name.is_under(&CHECKIN_CLASS_PREFIX),
+        NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
         NameTable::Effect => effect,
         // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
         NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name),
@@ -496,9 +494,6 @@ impl TablesBuilder {
             let own = own_prefixes(decl);
             for used in decl.unresolved(self) {
                 let under = |p: &Name| used.name.is_under(p);
-                if used.table == NameTable::CheckinClass && own.iter().any(under) {
-                    continue; // TRIAL[seam-classes]
-                }
                 if decl.name == CORE && used.table == NameTable::Power {
                     core_powers.push(used); // TRIAL[pack-core-powers]
                     continue;
@@ -532,7 +527,7 @@ impl TablesBuilder {
             NameTable::Power => self.verbs.keys().chain(core_decls::grant::powers::CORE).collect(),
             NameTable::Port => self.ports.keys().collect(),
             NameTable::SettingKey => self.keys.keys().collect(),
-            NameTable::CheckinClass => Vec::new(),
+            NameTable::CheckinClass => core_decls::checkin::classes::ALL.iter().collect(),
         };
         let shared = |n: &Name| n.as_str().chars().zip(name.as_str().chars()).take_while(|(a, b)| a == b).count();
         names.into_iter().max_by_key(|n| (shared(n), std::cmp::Reverse((*n).clone()))).cloned()
@@ -585,3 +580,6 @@ impl TablesBuilder {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
