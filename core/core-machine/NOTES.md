@@ -1,8 +1,9 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
-`cargo check -p core-machine` after a warm one-line edit: **0.28 s**. `cargo test -p core-machine`: **1.06 s** (42 tests).
-Lines of Rust: **3,784** (2,348 of code, 1,436 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
-machine that other builders shared, Tue 1 Dec 2026.
+`cargo check -p core-machine` after a warm one-line edit: **0.44 s**. `cargo test -p core-machine`: **2.12 s** (43 tests).
+Lines of Rust: **3,811** (2,348 of code, 1,463 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
+machine that other builders shared, Tue 1 Dec 2026; two earlier measures of the same hour gave 0.28 and 0.32 s for the
+check and 0.98 and 1.06 s for the tests.
 
 ## Core wave, first run (cards T26, T2, T23; the stored form)
 
@@ -71,7 +72,9 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 - MA7: `tests_one_name_and_ends::a_vault_used_before_its_rooting_keeps_one_machine_name` (a machine is its own only by its key).
 - MA8: `tests::the_home_pick_needs_a_class_and_the_later_of_two_picks_stands` (a held, conflicted or removed machine is not
   picked; the fallback when no pick stands is Replica's).
-- MA12: `tests::the_first_machine_is_signed_by_the_root_and_our_hosts_key_answers_only_for_a_hosted_machine`.
+- MA12: `tests::the_first_machine_is_signed_by_the_root_and_our_hosts_key_answers_only_for_a_hosted_machine` (it starts its
+  own machine, and its answer for another is held) and
+  `tests_one_name_and_ends::our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for`.
 - MA16: `tests::ma_1_a_machine_joins_only_on_the_owners_yes` (a machine's own key admits no machine).
 - Fell away with the code they guarded: MA4 (no link credential in the core: a key pairs once), MA9, MA11, MA13, MA14, MA15
   (the enrolment's network calls, its display, the link's renewal and a machine's addresses are the host's: nothing below the
@@ -99,7 +102,7 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
 
 ### Size of this run
 
-- Before: 3,174 lines (2,079 of code, 1,095 of tests), 31 tests. After: 3,784 (2,348 of code, 1,436 of tests), 42 tests.
+- Before: 3,174 lines (2,079 of code, 1,095 of tests), 31 tests. After: 3,811 (2,348 of code, 1,463 of tests), 43 tests.
 - The 269 added lines of code: `merge.rs` 85 (57 of them moved out of `acts.rs`), `signature.rs` 36, the end of a
   machine's standing about 60, the receiving key about 45, the one name about 25, People's answer about 25, the stored
   form's two readers 14, the rest comments. About 30 of them are the two old signatures kept for the Gate

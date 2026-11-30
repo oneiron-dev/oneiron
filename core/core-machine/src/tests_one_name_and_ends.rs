@@ -271,3 +271,30 @@ fn every_order_of_a_small_log_gives_one_part_once_its_ends_are_held() {
     assert_eq!(answers, vec![seen.id()]);
     assert_eq!(parts[0].state(&laptop), MachineState::Removed);
 }
+
+#[test]
+fn our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for() {
+    let mut ks = core_secret::Keystore::in_memory();
+    let owner_key = ks.generate();
+    let host = ks.generate();
+    let host_pub = ks.public(&host).unwrap();
+    let mut w = World::with(ks, owner_key, core_people::Rooting::Hosted { host: host_pub }, MachineClass::Hosted);
+    let hosted = first_machine_draft(&w.ks, &w.home_key, w.vault, w.owner, MachineClass::Hosted).unwrap();
+    let a = w.sign_next(&host, hosted);
+    w.fold(&a, PLAIN).unwrap();
+    let give = ActDraft::of(core_grant::fold::act_kinds::GIVE, &pairing_give(w.home, Reach::Vault, None));
+    let g = w.sign_next(&w.owner_key.clone(), give);
+    w.fold_grant(&g).unwrap();
+    // The Owner's own laptop: paired and answered for with the Owner's key.
+    let (laptop, _, _) = w.pair(4, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours }), None);
+    assert_eq!(w.part.class_in_force(&laptop), Some(MachineClass::Yours));
+    // Our host's key: no new answer over the Owner's, and no removal under either reason.
+    let demote = w.sign_next(&host, World::profile(laptop, w.owner, MachineClass::Rented, 2));
+    assert_eq!(word(w.fold(&demote, PLAIN)), words::CARRIED_OVER_ANSWER);
+    for reason in [RemovalReason::ByOwner, RemovalReason::GaveUp] {
+        let remove = w.sign_next(&host, removal(laptop, reason));
+        assert_eq!(word(w.fold(&remove, PLAIN)), words::NOT_AN_OWNER);
+    }
+    assert_eq!(w.part.class_in_force(&laptop), Some(MachineClass::Yours));
+    assert!(w.part.is_in(&laptop) && w.part.ends_held(&laptop).next().is_none());
+}
