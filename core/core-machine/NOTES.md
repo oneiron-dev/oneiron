@@ -1,8 +1,38 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
-`cargo check -p core-machine` after a warm one-line edit: **0.34 s**. `cargo test -p core-machine`: **1.46 s** (52 tests).
-Lines of Rust: **4,360** (2,599 of code, 1,761 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
-machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the same edit: 2.55 s).
+`cargo check -p core-machine` after a warm one-line edit: **0.69 s**. `cargo test -p core-machine`: **2.98 s** (57 tests).
+Lines of Rust: **4,562** (2,772 in the crate's files of code, 1,790 in its test files). From `tools/crate_seconds.sh
+core-machine`, 4 jobs, on a build machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the
+same edit: 3.31 s).
+
+## Core wave, third run (the second reader's findings on the second run; the old fixes named in the tests)
+
+Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, third run. Before this run: 4,360 lines (2,712 in files of code,
+1,648 in test files), 53 tests. Where this section and the sections below differ, this one holds.
+
+- **The guard before the removal of the last full copy takes Replica's proof as a value.** A level is not fullness
+  (Replica's `export_fullness` tells them apart). `ProvedFullCopies` (the machines Replica proved full, and the parents
+  it judged at) is handed in; with nothing handed no machine counts as a surviving full copy, and a proof judged at
+  other parents counts for nothing. The machine that keeps everything is the home (`MachinePart::effective_home`: the
+  pick that is in, else the machine that made the vault, card T26) or a machine Replica proved full. ONE guard,
+  `removal_leaves_a_full_copy(part, copies, parents, allowed, machine)`, for the local removal (the Gate asks it with
+  the heads it signs on and Setting's `allows_removing_last_full_copy`) and for a signed end that arrives
+  (`machine.removed` and `machine.job_ended` ask it in the fold, with `Handed::full_copies` and
+  `Handed::last_copy_allowed`). An end the Gate already proved and held is not judged again (card T2).
+- **The level guard still reads the raw pick** (`TRIAL[machine-32]`): reading the effective home there turns the walk's
+  item 8 red (it lowers the level of the machine that made the vault before any pick). The removal guard reads the
+  effective home.
+- **The device class is inside the joining machine's proof of possession.** `pairing_message` signs the class too;
+  `answer_pin_as` gives the answer of a host that declares a class (`answer_pin` stays, a computer). A class changed
+  after the joining machine signed is refused by the redeem and by the fold of `machine.paired`.
+- **The home pick follows the risky mark of `machine.home_pick`.** `machine.home_picked` counts for an Owner, or for a
+  person when Setting's verdict for that key is handed in (`Handed::home_pick_allowed`: a Grant of the Owner's that
+  names it, or the mark moved to normal). A machine's key never picks.
+- **The old fixes named in the tests.** Each property of brief 12's table that still holds is named in the doc comment
+  of the test that holds it (`Old-fix property MA<n>`): MA1, MA2, MA3, MA4 (its half), MA5, MA6, MA7, MA8, MA10, MA12,
+  MA16, MA17. The ones that fell away are in the table below, unchanged.
+- **Where a stopwatch or a counter will hang:** `removal::removal_leaves_a_full_copy` (machines of the proof scanned,
+  one set built from the parents per call).
 
 ## Core wave, second run (the second reader's findings; cards T26, T2, T23; the risky marks; property MA3)
 
@@ -102,7 +132,7 @@ join-one-name, join-ends | CROSS-NOTION | heavy | UNCHANGED: the Gate's calls (b
 |---|---|
 | MA1 | `tests::ma_1_a_machine_joins_only_on_the_owners_yes`; `tests_one_name_and_ends::a_machines_statement_is_signed_and_checked_through_one_key_path` (each proof is checked with the machine's key in the part as it is now). "A conflicting connection identity" fell away: the connection is the host's transport. |
 | MA2 | `tests::the_joining_machine_checks_the_pairing_act_against_what_it_answered`; `tests::ma_4_pairing_alone_never_makes_a_machine_run_work` (the pin gives no power). |
-| MA3 | `tests_second_run::ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phone_and_no_other_label_reads`. |
+| MA3 | `tests_second_run::ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phone_and_no_other_label_reads`; `tests_third_run::the_device_class_a_joining_host_declares_is_inside_its_proof_of_possession` (third run). |
 | MA4 | Fell away: the core holds no link credential, and a key pairs once (`machine.known_key`). Its half "fresh proof over this redemption": `tests_one_name_and_ends::a_pairing_proof_holds_for_one_redemption_only`. |
 | MA5 | `merge::tests::answers_made_apart_that_say_otherwise_leave_no_role_until_one_saw_both_whatever_their_revisions`; `tests::ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both`. |
 | MA6 | `tests::a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answer_over_an_owner`; `tests_second_pass::a_machine_paired_with_no_answer_is_answered_later_by_the_owner`; `tests_second_run::a_machine_whose_sign_in_proves_the_owner_cannot_confirm_what_it_said_of_itself`. |
@@ -219,7 +249,7 @@ machine-3 | CROSS-NOTION | medium | CHANGED: the arm is read only under `SignerP
   link): `tests_one_name_and_ends::a_pairing_proof_holds_for_one_redemption_only`. The old pairing's other fixes are not
   Machine's now: the invitation's code is People's, the reach of messages is Grant's, the mesh endpoint and the link's
   credential are the host's.
-- Not held: MA3 (machine-22).
+- MA3: held since the second run (the table of the second run above; machine-22 is closed).
 - The display names (the DROP of brief 12): nothing of them is in this crate; a rename cannot reach a machine's id, which is
   made from its key alone (`MachineId::of_key`).
 
