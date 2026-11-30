@@ -24,7 +24,8 @@ pub const KIND_ROOT_APPOINTED: Name = Name::new("vault.root_appointed");
 /// A join of branches: an act whose parents are several heads, that changes nothing else.
 pub const KIND_BRANCHES_JOINED: Name = Name::new("vault.branches_joined");
 
-/// Vault's own kinds of signed act.
+/// Vault's own kinds of signed act. None of the four is an end of standing (card T2): each makes, moves or keeps the
+/// root, or joins branches; a hand-over takes the root from one key only to give it to another.
 // CHOICE[C7]: Vault holds the frame and these four kinds; every other kind's rule is its notion's, and the Gate folds.
 // CHOICE[C24]: Vault does not answer "is this an owner's proof"; Grant does, with People.
 pub const ACT_KINDS: &[Name] = &[KIND_FIRST_ACT, KIND_ROOT_HANDED_ON, KIND_ROOT_APPOINTED, KIND_BRANCHES_JOINED];
@@ -266,6 +267,20 @@ pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> R
         Ok(())
     } else {
         Err(Refusal::new(words::NOT_VAULT_KIND, format!("{kind} is not a kind of Vault's")))
+    }
+}
+
+/// The owner's ruling of 1 Dec 2026: the holder of the root always stays. An end of standing (card T2) that would
+/// take standing from the key that is the root now counts for nothing: the root leaves only by a hand-over, which
+/// settles by VA-6. So two Owners removing each other never leave the vault without an Owner: the root's holder
+/// stays, in every arrival order. The Gate asks this with the keys an end would take standing from, before the end
+/// is proved.
+pub fn end_spares_root(part: &VaultPart, taken: &[PublicKey]) -> Result<(), Refusal> {
+    match part.root {
+        Some(root) if taken.contains(&root.key) => {
+            Err(Refusal::new(words::ROOT_STAYS, "an end does not take standing from the root's holder; the root is handed on"))
+        }
+        _ => Ok(()),
     }
 }
 

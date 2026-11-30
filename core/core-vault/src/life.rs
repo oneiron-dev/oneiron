@@ -18,7 +18,7 @@ pub const INVARIANTS: &[Invariant] = &[
     Invariant { id: "VA-8", says: "A restore of old data never rolls back who may do what, and opens only the newest key store." },
     Invariant { id: "VA-9", says: "Two machines that hold the same set of signed acts read the same folded state, whatever order the acts arrived in." },
     Invariant { id: "VA-10", says: "A signed act is folded in the commit that stores it; a row that states a permission gives nothing until its act counts." },
-    Invariant { id: "VA-11", says: "A power is live for an act only when its start is among the act's ancestors and every end of it held here has the act among its own ancestors." },
+    Invariant { id: "VA-11", says: "A power is live for an act only when its start is among the act's ancestors and every proved end of it held here has the act among its own ancestors." },
     Invariant { id: "VA-12", says: "A vault with no root yet is one machine: nothing of it travels and nothing arrives." },
     Invariant { id: "VA-13", says: "Deleting the vault and erasing it are two acts: a deleted vault can be returned while its backups are kept; an erased one cannot." },
 ];
@@ -86,7 +86,11 @@ pub enum ActState {
     /// Held aside: an act it builds on is not here, or its signer is not known yet.
     Waiting,
     Counted,
+    /// Counts for nothing, and is kept in the log as a proposal, shown to its writer, with one tap to make it
+    /// again (card T2).
     CountsForNothing,
+    /// An end of standing proved on its own branch: it holds whichever branch wins (card T2).
+    Proved,
     /// Set aside as not valid by the frame. Nothing is written.
     Refused,
 }
@@ -101,6 +105,10 @@ pub enum ActMove {
     NeedsArrive,
     /// A late act lands before this one in the fold order and the fold is made again (VA-9).
     Refold,
+    /// An end of standing is proved on its own branch: its signer's standing among the end's own ancestors (card T2).
+    Prove,
+    /// A proved end arrives that had not seen this act (card T2).
+    ProvedEndArrives,
 }
 
 pub static ACT_LIFE: Life<ActState, ActMove> = Life {
@@ -117,6 +125,11 @@ pub static ACT_LIFE: Life<ActState, ActMove> = Life {
         // TRIAL[vault-4]: the table has no row for a verdict that changes when the fold is made again after a late act.
         Row { from: ActState::Counted, by: ActMove::Refold, to: ActState::CountsForNothing, keeps: &["VA-9"] },
         Row { from: ActState::CountsForNothing, by: ActMove::Refold, to: ActState::Counted, keeps: &["VA-9"] },
+        // Card T2, the design mend of 1 Dec: "framed, an end | prove | proved; or counts for nothing".
+        Row { from: ActState::Framed, by: ActMove::Prove, to: ActState::Proved, keeps: &["VA-9", "VA-11"] },
+        Row { from: ActState::Framed, by: ActMove::Prove, to: ActState::CountsForNothing, keeps: &["VA-9", "VA-10"] },
+        // Card T2: "counted | a proved end arrives that had not seen it | counts for nothing: a proposal".
+        Row { from: ActState::Counted, by: ActMove::ProvedEndArrives, to: ActState::CountsForNothing, keeps: &["VA-9", "VA-11"] },
     ],
 };
 

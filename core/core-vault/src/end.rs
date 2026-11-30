@@ -42,13 +42,15 @@ fn end_key() -> RowKey {
     RowKey::new(TABLE_END, END_KEY)
 }
 
+/// The vault's end row, read through the one reader of its stored form.
 pub fn end(view: &dyn View) -> Option<VaultEnd> {
-    view.get(&end_key())?.read()
+    view.get(&end_key())?.read_in_form().ok()
 }
 
 fn write(view: &dyn View, value: &VaultEnd) -> Batch {
     let is = view.get(&end_key()).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);
-    Batch::new().expect(end_key(), is).put(Draft::of(end_key(), KIND_END, log_place(), value))
+    let row = Draft::in_form(end_key(), KIND_END, log_place(), value).expect("the end row has a stored form");
+    Batch::new().expect(end_key(), is).put(row)
 }
 
 fn state(view: &dyn View) -> (EndState, Option<VaultEnd>) {

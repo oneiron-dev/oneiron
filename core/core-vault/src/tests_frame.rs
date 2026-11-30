@@ -696,3 +696,152 @@ fn va_8_a_restore_never_rolls_back_the_log() {
     assert!(act.travels());
     assert_eq!(act.over_live, OverLive::Live);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Card T2: an end of standing, proved on its own branch
+// ---------------------------------------------------------------------------------------------
+
+const KIND_KEY_REMOVED: Name = Name::new("people.key_removed");
+
+fn every_order(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for rest in every_order(n - 1) {
+        for at in 0..=rest.len() {
+            let mut o = rest.clone();
+            o.insert(at, n - 1);
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// A small log: the first act f (root key k); u, an act of key u on f; e1, an end signed by k on f; e2, an end signed
+/// by k on e1 (it waits on its parent when it comes first); e3, an end signed by key j on f (e1 and e3 are two ends
+/// of one moment).
+fn a_log_with_ends() -> (Chain, [SignedAct; 4], [PublicKey; 3]) {
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (u, up) = key(&mut ks);
+    let (j, jp) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [7; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().id());
+    let act_u = signed(&ks, &u, v, OTHER_KIND, &1u8, 1, vec![f]);
+    let e1 = signed(&ks, &k, v, KIND_KEY_REMOVED, &up, 2, vec![f]);
+    let e2 = signed(&ks, &k, v, KIND_KEY_REMOVED, &jp, 3, vec![e1.id()]);
+    let e3 = signed(&ks, &j, v, KIND_KEY_REMOVED, &kp, 1, vec![f]);
+    (chain, [act_u, e1, e2, e3], [kp, up, jp])
+}
+
+#[test]
+fn t2_every_arrival_order_of_a_small_log_gives_the_same_ends_and_the_same_reach() {
+    let (chain, acts, _) = a_log_with_ends();
+    let [u, e1, e2, e3] = acts.clone().map(|a| a.id());
+    let mut seen: Option<(Vec<ActId>, Ancestry)> = None;
+    for order in every_order(acts.len()) {
+        let mut m = Machine::new();
+        m.apply(chain.rooting_batch(&m.view()).unwrap());
+        for &i in &order {
+            let arrival = m.receive(&acts[i]).unwrap();
+            if i == 2 && !log::in_log(&m.view(), &e1) {
+                assert!(matches!(arrival, Arrival::HeldAside(_)), "an end that comes before its parent waits for it");
+            }
+        }
+        let view = m.view();
+        assert!(log::held_all(&view).is_empty(), "nothing stays held once every parent is here ({order:?})");
+        let held = log::acts(&view);
+        let ancestry = Ancestry::of(&held);
+        let fold = ancestry.order(&BTreeSet::new()).acts;
+        match &seen {
+            None => seen = Some((fold, ancestry)),
+            Some((f0, a0)) => {
+                assert_eq!(&fold, f0, "Vault's order is the same in every arrival order ({order:?})");
+                assert_eq!(&ancestry, a0, "the ancestry is the same in every arrival order ({order:?})");
+            }
+        }
+    }
+    let (_, a) = seen.unwrap();
+    // An end reaches the act of its moment it had not seen; two ends of one moment reach each other, in both id orders.
+    assert!(a.reaches(&e1, &u) && a.reaches(&e3, &u));
+    assert!(a.reaches(&e1, &e3) && a.reaches(&e3, &e1));
+    // An end does not reach what it had seen, nor itself.
+    assert!(!a.reaches(&e2, &e1) && !a.reaches(&e1, &e1) && !a.reaches(&e1, &chain.first().id()));
+    // Each end is proved on its own branch: its ancestors, and nothing of the other branches.
+    let b2 = a.branch_of(&e2);
+    assert!(b2.contains(&e1) && b2.contains(&chain.first().id()));
+    assert!(!b2.contains(&u) && !b2.contains(&e3) && !b2.contains(&e2));
+    assert_eq!(a.branch_of(&e3).len(), 1, "e3's branch is the first act alone");
+    assert_eq!(a.reached_by(&e1), { let mut v = vec![u, e2, e3]; v.sort(); v });
+}
+
+#[test]
+fn t2_a_counted_act_a_proved_end_had_not_seen_stays_in_the_log_as_a_proposal() {
+    let (chain, acts, _) = a_log_with_ends();
+    let mut m = Machine::new();
+    m.apply(chain.rooting_batch(&m.view()).unwrap());
+    for a in &acts {
+        m.receive(a).unwrap();
+    }
+    let (u, e1) = (acts[0].id(), acts[1].id());
+    let b = log::record_verdict(&m.view(), &u, Verdict::Counted).unwrap();
+    m.apply(b);
+    let b = log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap();
+    m.apply(b);
+    let b = log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap();
+    m.apply(b);
+    assert_eq!(log::verdict(&m.view(), &u), Some(Verdict::CountsForNothing(KIND_KEY_REMOVED)));
+    assert!(log::in_log(&m.view(), &u), "the act is kept, as a proposal its writer can make again");
+    assert!(log::record_reached(&m.view(), &u, KIND_KEY_REMOVED).unwrap().is_empty(), "a second end changes nothing more");
+    assert_eq!(log::verdict(&m.view(), &e1), Some(Verdict::Counted), "a proved end holds");
+    assert!(log::record_proof(&m.view(), &e1, Verdict::Counted).unwrap().is_empty());
+}
+
+#[test]
+fn the_holder_of_the_root_always_stays_when_two_owners_remove_each_other() {
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let (j, jp) = key(&mut ks);
+    let chain = start::start_a(&ks, &k, [9; 32], Moment(1)).unwrap();
+    let (v, f) = (chain.vault(), chain.first().clone());
+    // Two Owners of one moment: k (the root's holder) puts j out, j puts k out.
+    let k_takes_j = signed(&ks, &k, v, KIND_KEY_REMOVED, &jp, 2, vec![f.id()]);
+    let j_takes_k = signed(&ks, &j, v, KIND_KEY_REMOVED, &kp, 1, vec![f.id()]);
+    let takes = |id: ActId| if id == k_takes_j.id() { jp } else { kp };
+    for order in every_order(2) {
+        let two = [&k_takes_j, &j_takes_k];
+        let mut log = vec![f.clone()];
+        log.extend(order.iter().map(|&i| two[i].clone()));
+        let (part, verdicts) = fold(&log, None);
+        assert!(verdicts.iter().all(|(_, r)| r.is_ok()));
+        assert_eq!(part.root().map(|r| r.key), Some(kp));
+        for (id, _) in verdicts.iter().skip(1) {
+            let r = end_spares_root(&part, &[takes(*id)]);
+            if takes(*id) == kp {
+                assert_eq!(r.unwrap_err().word, words::ROOT_STAYS, "the root's holder stays ({order:?})");
+            } else {
+                assert!(r.is_ok(), "the other Owner's end holds ({order:?})");
+            }
+        }
+    }
+    // Once the root is handed on to j, the root's holder is j.
+    let handed = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: jp }, 2, vec![f.id()]);
+    let (part, _) = fold(&[f, handed], None);
+    assert_eq!(end_spares_root(&part, &[jp]).unwrap_err().word, words::ROOT_STAYS);
+    assert!(end_spares_root(&part, &[kp]).is_ok());
+}
+
+#[test]
+fn t1_vault_hands_on_the_parts_of_a_verified_act_only() {
+    let (chain, acts, _) = a_log_with_ends();
+    let parts = acts[1].parts().expect("a verified act has parts");
+    assert_eq!(parts.id, acts[1].id().0);
+    assert_eq!(parts.vault.map(|v| v.0), Some(chain.vault().0));
+    assert_eq!(parts.signer, acts[1].body.signer.id());
+    assert_eq!(parts.parents.iter().map(|p| ActId(p.0)).collect::<Vec<_>>(), acts[1].body.parents);
+    assert_eq!((parts.seq, &parts.kind, &parts.payload), (2, &KIND_KEY_REMOVED, &acts[1].body.payload));
+    let mut forged = acts[1].clone();
+    forged.body.seq = 9;
+    assert!(forged.parts().is_none());
+}

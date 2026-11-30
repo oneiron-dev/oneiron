@@ -38,10 +38,11 @@ pub mod start;
 pub use life::INVARIANTS;
 pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
 pub use order::{Ancestry, Order, fold_order, refold_from};
-pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, fold_act, fold_frame};
+pub use part::{ACT_KINDS, Handed, RootedBy, VaultPart, end_spares_root, fold_act, fold_frame};
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
+use core_rows::act::{ActParts, ParentRef, VaultRef};
 use core_rows::scope::Moment;
 use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,24 @@ impl SignedAct {
         core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
     }
 
+    /// Card T1: this act as `core_rows`' one plain value, for every notion's `FoldRule`. `None` unless the signature
+    /// is the signer's over the body: only Vault's verification hands an act on.
+    pub fn parts(&self) -> Option<ActParts> {
+        if !self.verify() {
+            return None;
+        }
+        Some(ActParts {
+            id: self.id().0,
+            vault: self.body.vault.map(|v| VaultRef(v.0)),
+            kind: self.body.kind.clone(),
+            signer: self.body.signer.id(),
+            seq: self.body.seq,
+            parents: self.body.parents.iter().map(|p| ParentRef(p.0)).collect(),
+            at: self.body.at,
+            payload: self.body.payload.clone(),
+        })
+    }
+
     /// Reads the payload as a value of the kind's declared form.
     pub fn read<T: for<'a> Deserialize<'a>>(&self) -> Option<T> {
         postcard::from_bytes(&self.body.payload).ok()
@@ -153,6 +172,7 @@ pub mod words {
     pub const CHECKPOINT_QUORUM: Name = Name::new("vault.checkpoint_quorum");
     pub const NO_END_ASKED: Name = Name::new("vault.no_end_asked");
     pub const WAIT_NOT_OVER: Name = Name::new("vault.wait_not_over");
+    pub const ROOT_STAYS: Name = Name::new("vault.root_stays");
 }
 
 /// Every word a refusal of the Vault can end in.
@@ -163,7 +183,7 @@ pub fn words() -> Vec<Name> {
         FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
         APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
-        NO_END_ASKED, WAIT_NOT_OVER,
+        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS,
     ]
 }
 
