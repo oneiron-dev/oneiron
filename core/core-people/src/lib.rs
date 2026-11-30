@@ -36,19 +36,22 @@ pub mod person;
 pub mod proof;
 pub mod signer;
 pub mod start;
+pub mod whom;
 
 #[cfg(test)]
 mod tests;
 
 pub use acts::{
     ACT_KINDS, ActDraft, Handed, HoldRecord, KeyClass, KeyRecord, KeyState, OWNER_KEY_LIFE, Power,
-    Rooting, WAY_BACK_LIFE, WayBackState, fold_act, person_about, power_judged_for,
+    Rooting, WAY_BACK_LIFE, WayBackState, fold_act, fold_act_at, person_about, power_judged_for,
 };
 pub use invitation::{Invitation, InvitationId, InvitationState};
 pub use invitee::{PresentedInvitee, ProvedInvitee, prove_invitee};
 pub use person::{PERSON_LIFE, PersonMove, PersonState};
 pub use proof::{Challenge, Presented, ProofKind, Proved, Strength, prove};
-pub use signer::{Signer, SignerWanted, signer_for, signer_of};
+pub use signer::before_split::{Signer, signer_for};
+pub use signer::{SignerWanted, signer_of};
+pub use whom::{At, ProvedBy, SignerProves, SignerSeen, whom_signer_proves};
 
 use core_base::register::{Invariant, Name};
 use core_secret::PublicKey;
@@ -104,6 +107,8 @@ pub struct PeoplePart {
     key_acts: BTreeMap<PublicKey, (Option<ActId>, Option<ActId>)>,
     /// The invitations an invitee's accept has spent (PE-4 in the fold).
     accepted: BTreeSet<InvitationId>,
+    /// The second public key of each person's recovery root: the kit's, never the box's (card T24).
+    anchors: BTreeMap<PersonId, PublicKey>,
 }
 
 impl PeoplePart {
@@ -165,6 +170,22 @@ impl PeoplePart {
     /// One wait of a way back in.
     pub fn hold(&self, id: &ActId) -> Option<&HoldRecord> {
         self.holds.get(id)
+    }
+    /// The person whose live recovery root has `key` as its authority key.
+    pub fn recovery_root_holder(&self, key: &PublicKey) -> Option<PersonId> {
+        self.recovery_roots.iter().find(|(_, root)| *root == key).map(|(person, _)| *person)
+    }
+    /// True when the act is signed by a recovery root's authority key and shows the kit's second
+    /// signature: the printed kit, which signs as an owner key (card T24).
+    pub fn signed_by_kit(&self, body: &core_vault::ActBody) -> bool {
+        self.recovery_root_holder(&body.signer)
+            .and_then(|person| self.anchors.get(&person))
+            .is_some_and(|anchor| acts::kit_second_verifies(anchor, body))
+    }
+    /// True when the act is signed by a recovery root's authority key ALONE: what the recovery
+    /// box releases. It opens a hold and proves nobody for anything else (card T24).
+    pub fn signed_by_box(&self, body: &core_vault::ActBody) -> bool {
+        self.recovery_root_holder(&body.signer).is_some() && !self.signed_by_kit(body)
     }
     /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
     /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
@@ -306,8 +327,14 @@ pub mod words {
     pub const NO_RECOVERY_ROOT: Name = Name::new("people.no_recovery_root");
     /// The wait of a way back in is unknown, or no longer waiting (VA-5: a cancel is final).
     pub const HOLD_NOT_WAITING: Name = Name::new("people.hold_not_waiting");
-    /// The wait has not ended, by the act's clock or by this machine's own clock.
+    /// The landing's stamp is not past the wait's end.
     pub const WAIT_NOT_OVER: Name = Name::new("people.wait_not_over");
+    /// The hold's end is not its stamp plus the recovery wait in force (the Setting
+    /// `people.recovery_wait_ms`, risky: the Owner changes it).
+    pub const WAIT_NOT_IN_FORCE: Name = Name::new("people.wait_not_in_force");
+    /// The recovery root's authority key alone, the box's release, signed something other than
+    /// the opening of a hold (card T24).
+    pub const BOX_OPENS_A_HOLD_ONLY: Name = Name::new("people.box_opens_a_hold_only");
     /// The switch back to web sign-in exists only on our host.
     pub const NOT_HOSTED: Name = Name::new("people.not_hosted");
     /// The invitation is not on this machine's rows.
@@ -356,7 +383,7 @@ pub fn words() -> Vec<Name> {
         WAIT_NOT_OVER, NOT_HOSTED, INVITATION_UNKNOWN, INVITATION_CLOSED, INVITATION_RAN_OUT,
         INVITATION_NOT_OVER, WRONG_MACHINE, ADMISSION_MISMATCH, BAD_PROOF, KEY_NOT_BOUND, PROOF_TOO_WEAK,
         NOT_OWNER_GRADE, NO_OWNER_IN, NO_WAY_TO_OWN, RECOVERY_ROOT_MISSING, ROW_MISSING,
-        INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF,
+        INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF, WAIT_NOT_IN_FORCE, BOX_OPENS_A_HOLD_ONLY,
     ]
 }
 
@@ -366,6 +393,7 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", PersonId::PURPOSE),
         ("people", InvitationId::PURPOSE),
         ("people", acts::PURPOSE_KEY_POSSESSION),
+        ("people", acts::PURPOSE_KIT_SECOND),
         ("people", proof::PURPOSE_CALLER_PROOF),
         ("people", proof::PURPOSE_SIGN_IN_VOUCH),
         ("people", invitee::PURPOSE_INVITATION_SECRET),
@@ -408,7 +436,7 @@ pub const INVARIANTS: &[Invariant] = &[
     Invariant { id: "VA-4", says: "The way back in never falls silently to a weaker proof." },
     Invariant {
         id: "VA-5",
-        says: "While the way back in waits, any other key of the owner or the kit can cancel, and a cancel is final.",
+        says: "A way back in opened with what the recovery box released is held for the wait in force. It lands only by the settling machine's act, after the end. Before that any owner key or the kit cancels it, and a cancel is final. The box's key signs nothing but the opening of a hold.",
     },
     Invariant { id: "VA-7", says: "No staff override." },
 ];

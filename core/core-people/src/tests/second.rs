@@ -168,7 +168,8 @@ fn the_fold_judges_an_invitees_accept_from_the_log_alone() {
     // The inviter's key removed before the accept: its yes no longer stands.
     let ok = v.w.ks.public(&oh).unwrap();
     let removal = remove_key(&v.part, v.first, ok).unwrap();
-    v.fold(&rh, removal, &v.as_owner()).unwrap();
+    let h = v.as_owner();
+    v.fold_kit(&rh, removal, &h).unwrap();
     assert_eq!(word(judge(&v.part, &good, &power)), words::NO_VOUCHER);
 }
 
@@ -400,7 +401,7 @@ fn case(kind: &Name, s: Signer) -> Case {
                 let (v, oh, _) = start_a();
                 (v, oh)
             }
-            RecoveryRoot => {
+            Kit => {
                 let (v, _, rh) = start_a();
                 (v, rh)
             }
@@ -435,12 +436,12 @@ fn case(kind: &Name, s: Signer) -> Case {
                 let draft = remove_key(&v.part, m, mk).unwrap();
                 Case { h: v.handed(), v, by: mh, draft }
             }
-            OwnerGradeKey | RecoveryRoot => {
+            OwnerGradeKey | Kit => {
                 let (mut v, oh, rh) = start_a();
                 let h = v.as_owner();
                 let (_, sk) = v.enrol(&oh, v.first, KeyClass::Device, &h).unwrap();
                 let draft = remove_key(&v.part, v.first, sk).unwrap();
-                Case { v, by: if s == RecoveryRoot { rh } else { oh }, draft, h }
+                Case { v, by: if s == Kit { rh } else { oh }, draft, h }
             }
             OurHost => {
                 let (mut v, hh) = start_b();
@@ -479,7 +480,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let draft = set_recovery_root(&v.part, v.first, nrk, Some(poss)).unwrap();
         let by = match s {
             ActingKey => oh,
-            RecoveryRoot => rh,
+            Kit => rh,
             _ => panic!("no case for {k} by {s:?}"),
         };
         return Case { h: v.as_owner(), v, by, draft };
@@ -491,7 +492,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let poss = v.w.possession(&nh, v.first, KeyClass::Device);
         let draft = start_way_back_by_sign_in(&v.part, v.first, nk, KeyClass::Device, poss, vec![], Moment(100), 1_000).unwrap().act;
         let by = match s {
-            RecoveryRoot => rh,
+            Box => rh,
             ActingKey => dh,
             _ => panic!("no case for {k} by {s:?}"),
         };
@@ -502,7 +503,7 @@ fn case(kind: &Name, s: Signer) -> Case {
         let draft = cancel_way_back(&v.part, hold).unwrap();
         let by = match s {
             ActingKey => dh,
-            RecoveryRoot => rh,
+            Kit => rh,
             _ => panic!("no case for {k} by {s:?}"),
         };
         return Case { h: Handed { now: Moment(200), ..v.as_owner() }, v, by, draft };
@@ -555,7 +556,8 @@ fn every_kind_counts_when_signed_as_signer_of_says_and_not_by_the_plain_acting_k
         assert_eq!(wanted.counted.first(), Some(&wanted.ordinary), "{kind}: the ordinary signer comes first");
         for s in wanted.counted {
             let Case { mut v, by, draft, h } = case(kind, *s);
-            if let Err(e) = v.fold(&by, draft, &h) {
+            let folded = if *s == Signer::Kit { v.fold_kit(&by, draft, &h) } else { v.fold(&by, draft, &h) };
+            if let Err(e) = folded {
                 panic!("{kind} signed by {s:?} should count: {e:?}");
             }
         }
@@ -582,8 +584,8 @@ fn the_draft_says_its_signer_where_the_kind_alone_does_not() {
     // The rooting's admissions are the root's.
     let rooting = rooting_admissions(&v.part).remove(0);
     assert_eq!(signer_for(&v.part, &rooting), Some(Signer::VaultRoot));
-    // The way back in by sign-in is the recovery root's, whatever key the caller proved with.
-    assert_eq!(signer_of(&KIND_WAY_BACK_HELD).map(|w| w.ordinary), Some(Signer::RecoveryRoot));
+    // The way back in by sign-in is opened by what the recovery box releases, whatever key the caller proved with.
+    assert_eq!(signer_of(&KIND_WAY_BACK_HELD).map(|w| w.ordinary), Some(Signer::Box));
     let other = ActDraft::of(core_base::register::Name::new("grant.give"), &());
     assert_eq!(signer_for(&v.part, &other), None);
 }
@@ -675,7 +677,7 @@ fn removing_the_owner_key_that_roots_the_vault_ends_only_its_binding() {
     assert_eq!(v.rooting.root_key(), Some(ok));
     let h = v.as_owner();
     let removal = remove_key(&v.part, v.first, ok).unwrap();
-    let removal = v.fold(&rh, removal, &h).unwrap();
+    let removal = v.fold_kit(&rh, removal, &h).unwrap();
     assert_eq!(v.part.person_of_key(&ok), None);
     assert_eq!(v.part.key_standing_acts(&ok).1, Some(removal.id()));
     // ARCH-0043 #owner-enrol: "only that person's binding on the root ends, the root stays the
