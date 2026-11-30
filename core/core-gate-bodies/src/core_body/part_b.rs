@@ -13,7 +13,7 @@
 //! lower move needs a handle the fixed `CoreVerbFn` does not hand (the keystore, a key, a file key,
 //! a whole view), or a signed act before its rows:
 //! - `people::invite_draft` (sign the admission WITHOUT appending, then `InviteDraft::batch`);
-//! - `secret::put_with_keystore`, `secret::rotate_with_keystore`, `secret::erase_with_keystore`;
+//! - `secret::put_deposited`, `secret::rotate_deposited`, `secret::erase_rows` with `finish_erase_witnessed`;
 //! - `secret::use_outside_body`, `secret::lend_outside_body`, `secret::reveal_outside_body` (the answer AND
 //!   Secret's ticket, consumed after the commit: `broker::place`, `custody::hand_over` against `ProofOfCommit`);
 //! - `replica::export_outside_body`, `replica::import_outside_body`, `replica::seal_image_outside_body`,
