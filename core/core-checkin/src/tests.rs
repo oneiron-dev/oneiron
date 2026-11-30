@@ -377,9 +377,9 @@ fn the_owners_own_two_acts_skip_the_ask() {
     // The ask stays for everyone else and for agents.
     let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
     assert!(matches!(decide_for(&export, &deputy, &yes(), &m, None, 2), Decision::Ask(_)));
-    // Another guarded act on the Owner's own proof.
+    // Another guarded act is held for the Owner's one confirm on his own proof (card T10).
     let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
-    assert_eq!(decide_for(&transfer, &owner, &yes(), &m, None, 2), Decision::Go(GoBasis::OwnersOwnProof));
+    assert!(matches!(decide_for(&transfer, &owner, &yes(), &m, None, 2), Decision::Ask(p) if p.to == AskTo::OwnProof(person("olga"))));
 }
 
 #[test]

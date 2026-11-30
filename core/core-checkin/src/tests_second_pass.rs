@@ -5,6 +5,7 @@ use core_schedule::JobDeclRules;
 use super::*;
 use core_decls::setting::Value;
 use core_setting::Direction;
+use core_decls::setting::SetBy;
 use core_rows::store::Op;
 
 fn owners_values<'a>(owners: &[&str], candidates: &'a BTreeMap<PersonId, Candidate>) -> LadderValues<'a> {
@@ -89,14 +90,15 @@ fn an_owners_erase_with_one_owner_is_held_for_his_own_confirm() {
     assert_eq!(word(answer(&v.view(), &given(ask, "ai", Reply::ApproveOnce), &live(), &here(1))), words::PROOF_NOT_ACCEPTED);
     assert!(answer(&v.view(), &keyed(ask, "ai"), &live(), &here(1)).unwrap().settlement.is_some());
 
-    // His deny drops his own act; the other C rows still go on his own proof (checkin-20).
+    // His deny drops his own act; every other C row is held for his one confirm too (card T10).
     let mut v = Vault::new();
     let Decision::Ask(plan) = decide_for(&a, &olga, &yes(), &m, None, 1) else { panic!("held") };
     let ask = v.open(&plan, &a, &by, ladder_for(&plan, &a, &by, &["olga"]), 0);
     v.apply(answer(&v.view(), &given(ask, "olga", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(2))), words::NOT_A_GO);
     let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
-    assert_eq!(decide_for(&transfer, &olga, &yes(), &m, None, 1), Decision::Go(GoBasis::OwnersOwnProof));
+    let Decision::Ask(plan) = decide_for(&transfer, &olga, &yes(), &m, None, 1) else { panic!("his transfer is held for his confirm") };
+    assert_eq!((plan.to, plan.proof.window_ms), (AskTo::OwnProof(person("olga")), None));
 }
 
 #[test]
@@ -409,19 +411,92 @@ fn checkins_jobs_may_be_taken_again() {
 
 #[test]
 fn a_setting_that_loosens_a_security_control_reaches_the_guarded_effect() {
-    let guard = Name::new("vault.guard.second_factor");
-    let controls: BTreeSet<Name> = [guard.clone()].into_iter().collect();
+    // Card T15: the mark of the key in force says it, not a list handed in.
     let off: BTreeSet<Name> = [effects::SECURITY_CONTROL_OFF].into_iter().collect();
-    assert_eq!(setting_change_reaches(&guard, Direction::Loosens, &controls), off);
-    assert_eq!(setting_change_reaches(&guard, Direction::CannotCompare, &controls), off, "cannot tell is loose");
-    assert!(setting_change_reaches(&guard, Direction::Tightens, &controls).is_empty(), "tightening is free");
-    assert!(setting_change_reaches(&Name::new("line.cap"), Direction::Loosens, &controls).is_empty(), "not a security control");
+    assert_eq!(setting_change_reaches(SetBy::Risky, Direction::Loosens), off);
+    assert_eq!(setting_change_reaches(SetBy::Risky, Direction::CannotCompare), off, "cannot tell is loose");
+    assert!(setting_change_reaches(SetBy::Risky, Direction::Tightens).is_empty(), "tightening is free");
+    assert!(setting_change_reaches(SetBy::Normal, Direction::Loosens).is_empty(), "a normal key is no security control");
 
     // The Gate adds what it reaches to the act, and the floor meets it.
     let mut set = act(Name::new("setting.set"), &[], Undo::Undoable);
-    set.reaches.extend(setting_change_reaches(&guard, Direction::Loosens, &controls));
+    set.reaches.extend(setting_change_reaches(SetBy::Risky, Direction::Loosens));
     let admin = actor("ada", PersonKind::Human, roles::ADMIN);
     let m = mode_in_force(&ModeRows::default(), &shipped_role_defaults(), &set, &admin, &chain_of("p1", None));
     assert_eq!((m.mode, m.floor), (Mode::AlwaysAsk, true));
     assert!(matches!(decide_for(&set, &admin, &yes(), &m, Some(port::Sureness::Sure), 1), Decision::Ask(p) if p.to == AskTo::Ladder));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Card T10: the nine guards as risky Settings; card T15: a guard met by what a change does
+// ---------------------------------------------------------------------------------------------
+
+fn decide_guarded(act: &Act, actor: &Actor, owners: usize, guards: &Guards) -> Decision {
+    let classes = act_classes();
+    let class = classes.iter().find(|c| c.class == act.class);
+    let (m, yes) = (mode_in(Mode::NeverAsk), yes());
+    let input = DecideIn { act, actor, power: &yes, mode: &m, class, standing: None, model: None, live_owners: owners, veto_window_ms: 7 * DAY_MS as u64 };
+    decide_with_guards(&input, guards)
+}
+
+/// T10's door: a guard the Owner switched off lets his own act go with a receipt; the veto window of
+/// two or more Owners is a Setting of its own, which the switch never skips.
+#[test]
+fn a_guard_switched_off_lets_the_owners_own_act_go_but_never_skips_the_veto_window() {
+    let olga = actor("olga", PersonKind::Human, roles::OWNER);
+    let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
+    let on = Guards::default();
+    assert!(matches!(decide_guarded(&transfer, &olga, 1, &on), Decision::Ask(p) if p.to == AskTo::OwnProof(person("olga"))));
+    let off = |g: GuardedEffect| Guards { off: [g].into_iter().collect(), granted: BTreeSet::new() };
+    assert_eq!(decide_guarded(&transfer, &olga, 1, &off(GuardedEffect::OwnershipTransfer)), Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::OwnershipTransfer])));
+    // Another guard switched off does not reach this act.
+    assert!(matches!(decide_guarded(&transfer, &olga, 1, &off(GuardedEffect::Erase)), Decision::Ask(_)));
+    let Decision::Ask(plan) = decide_guarded(&erase(), &olga, 2, &off(GuardedEffect::Erase)) else { panic!("the window still runs") };
+    assert_eq!((plan.to, plan.proof.answer, plan.proof.window_ms), (AskTo::OtherOwners, None, Some(7 * DAY_MS as u64)));
+}
+
+/// T10's door: a Grant of the Owner's that names a guard lets another actor act with no ask; a guard
+/// it does not name still goes to the Owner as an ask.
+#[test]
+fn a_grant_of_the_owners_that_names_a_guard_covers_another_actor() {
+    let dep = actor("dep", PersonKind::Human, roles::DEPUTY);
+    let transfer = act(classes::OWNERSHIP_TRANSFER, &[effects::OWNERSHIP_TRANSFER], Undo::Unstated);
+    let granted = |g: GuardedEffect| Guards { off: BTreeSet::new(), granted: [g].into_iter().collect() };
+    assert_eq!(decide_guarded(&transfer, &dep, 1, &granted(GuardedEffect::OwnershipTransfer)), Decision::Go(GoBasis::GuardGranted(vec![GuardedEffect::OwnershipTransfer])));
+    assert!(matches!(decide_guarded(&transfer, &dep, 1, &granted(GuardedEffect::Erase)), Decision::Ask(p) if p.to == AskTo::Ladder));
+    // The switch is the Owner's own: it covers no other actor.
+    let off = Guards { off: [GuardedEffect::OwnershipTransfer].into_iter().collect(), granted: BTreeSet::new() };
+    assert!(matches!(decide_guarded(&transfer, &dep, 1, &off), Decision::Ask(_)));
+}
+
+/// T10: each guard is a risky Setting, on by default, read off only from a `false` in force.
+#[test]
+fn each_guard_is_a_risky_setting_that_asks_by_default() {
+    let decls = setting_keys();
+    let switches: Vec<_> = GuardedEffect::ALL.into_iter().filter_map(GuardedEffect::switch_key).collect();
+    assert_eq!(switches.len(), 8, "an agent's widening asks the people it affects; no Owner's switch speaks for them");
+    for key in &switches {
+        let decl = decls.iter().find(|d| &d.name == key).expect("declared");
+        assert_eq!((decl.set_by, decl.default.clone()), (SetBy::Risky, Value::Bool(true)));
+    }
+    let erase_key = GuardedEffect::Erase.switch_key().unwrap();
+    let read = |v: Option<Value>| guards_off(&|k: &Name| if k == &erase_key { v.clone() } else { None });
+    assert_eq!(read(Some(Value::Bool(false))), [GuardedEffect::Erase].into_iter().collect());
+    assert!(read(Some(Value::Int(0))).is_empty(), "an unreadable value reads as on");
+    assert!(read(None).is_empty());
+}
+
+/// checkin-20, card T15: a mode row meets the guard by what it does: an Owner's loosening of a guarded
+/// effect switches a security control off; a tightening of the same effect reaches nothing.
+#[test]
+fn a_mode_row_reaches_the_guard_only_when_it_loosens_a_guarded_effect() {
+    let olga = person("olga");
+    let row = |author: Author, mode: Mode| {
+        let (about, at, whom) = (Subject::Effect(effects::ERASE), Reach::At(project_place("p1")), Whom::Role(roles::DEPUTY));
+        ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode, author }
+    };
+    let off: BTreeSet<Name> = [effects::SECURITY_CONTROL_OFF].into_iter().collect();
+    assert_eq!(row_change_reaches(&RowChange::Put(row(Author::OwnerLoosening(olga), Mode::NeverAsk))), off);
+    assert!(row_change_reaches(&RowChange::Put(row(Author::PolicyHolder(olga), Mode::AlwaysAsk))).is_empty(), "a tightening is free");
+    assert!(row_change_reaches(&RowChange::Clear(row(Author::OwnerLoosening(olga), Mode::NeverAsk).id)).is_empty());
 }

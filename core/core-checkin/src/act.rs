@@ -10,6 +10,7 @@ use core_base::fingerprint::Id;
 use core_grant::Reach;
 use core_people::{PersonId, PersonKind};
 use core_base::register::Name;
+use core_decls::setting::SetBy;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -80,6 +81,23 @@ impl GuardedEffect {
         matches!(self, GuardedEffect::SignAsVault | GuardedEffect::ProtectedRefMoveOrDelete)
     }
 
+    /// The risky Setting that switches this guard (card T10): `true`, the default, asks; the Owner
+    /// may switch it off, and only he (or a Grant of his that names the key) moves it. An agent's
+    /// widening of a world has none: it asks the people it affects, for whom no Owner's switch speaks.
+    pub fn switch_key(self) -> Option<Name> {
+        Some(match self {
+            GuardedEffect::SignAsVault => Name::new("checkin.guard.sign_as_vault"),
+            GuardedEffect::VaultDelete => Name::new("checkin.guard.vault_delete"),
+            GuardedEffect::Erase => Name::new("checkin.guard.erase"),
+            GuardedEffect::OwnershipTransfer => Name::new("checkin.guard.ownership_transfer"),
+            GuardedEffect::KeysOrRecoveryChange => Name::new("checkin.guard.keys_or_recovery_change"),
+            GuardedEffect::SecurityControlOff => Name::new("checkin.guard.security_control_off"),
+            GuardedEffect::SecretsOutInBulk => Name::new("checkin.guard.secrets_out_in_bulk"),
+            GuardedEffect::ProtectedRefMoveOrDelete => Name::new("checkin.guard.protected_ref_move_or_delete"),
+            GuardedEffect::WorldWideningByAgent => return None,
+        })
+    }
+
     /// The effects an Owner's explicit row can never loosen.
     pub fn never_loosened(self) -> bool {
         matches!(self, GuardedEffect::WorldWideningByAgent)
@@ -95,17 +113,13 @@ pub fn undeclared_guarded(declared: &BTreeSet<Name>, reached: &BTreeSet<Name>) -
     reached.iter().filter(|n| !declared.contains(*n)).filter_map(GuardedEffect::of_name).collect()
 }
 
-/// The guarded effects one change of a Setting reaches, for the Gate to add to the act's
-/// `reaches` before [`crate::decide`] (verbs-a-15). "Security-control disable" is a C row
-/// (ARCH-0082 `#catastrophe-floor`); a change reaches it when its key is a security control and
-/// the change loosens it, "cannot tell" included ("Anything else is loose", ARCH-0086 1.5). A
-/// tightening reaches nothing, so it lands as before.
-///
-/// Which keys are security controls Check-in cannot know: the key's declaration can, and Setting's
-/// `KeyDecl` has no field for it. The list is handed in, from the declarations of the keys.
-// TRIAL[checkin-28]: no declaration says which Setting keys are security controls (a field of Setting's `KeyDecl` that does not exist); the Gate hands the list in, and until a declaration carries it the list is empty and the floor is not met through `setting.set`.
-pub fn setting_change_reaches(key: &Name, direction: core_setting::Direction, security_controls: &BTreeSet<Name>) -> BTreeSet<Name> {
-    if direction.is_loose() && security_controls.contains(key) {
+/// The guarded effects one change of a Setting reaches: Setting's side of the Gate's `reaches(input,
+/// state)` (card T15), values in. "Switching a security control off" is the loosening of a risky
+/// Setting, "cannot tell" included ("Anything else is loose", ARCH-0086 1.5); the mark is the one in
+/// force for the key (`core_setting` reads it, the Owner moves it). A tightening, or any change of a
+/// normal key, reaches nothing, so it lands as before.
+pub fn setting_change_reaches(mark: SetBy, direction: core_setting::Direction) -> BTreeSet<Name> {
+    if direction.is_loose() && mark == SetBy::Risky {
         [effects::SECURITY_CONTROL_OFF].into_iter().collect()
     } else {
         BTreeSet::new()
