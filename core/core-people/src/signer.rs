@@ -6,8 +6,8 @@
 
 use crate::acts::{
     ActDraft, Admitted, KIND_HUMAN_BINDING, KIND_INVITEE_ACCEPTED, KIND_KEY_ENROLLED, KIND_KEY_REMOVED,
-    KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH, KIND_WAY_BACK_CANCELLED,
-    KIND_WAY_BACK_HELD, KIND_WAY_BACK_LANDED, KeyRemoval,
+    KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH, KIND_WAY_BACK_CANCEL_REQUESTED,
+    KIND_WAY_BACK_ENDED, KIND_WAY_BACK_HELD, KeyRemoval,
 };
 use crate::PeoplePart;
 use core_base::register::Name;
@@ -38,7 +38,8 @@ pub enum Signer {
     /// act, so the Gate's check of the signer's standing at the parents must let it through and
     /// leave the judgement to People's rule (the invitee's accept).
     NewKey,
-    /// A machine of the vault (the landing of a wait, at `tick`).
+    /// The machine that settles a hold: the machine at the vault's root. It alone signs the
+    /// hold's end and, for a landing, the enrolment and the removals the hold names (card T24).
     Machine,
 }
 
@@ -77,20 +78,21 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
     } else if *k == KIND_PERSON_PUT_OUT {
         wanted(ActingKey, &[ActingKey, OurHost])
     } else if *k == KIND_KEY_ENROLLED {
-        // Another key of theirs; the kit; our host while the account vouches; start A's root enrolling itself.
-        wanted(ActingKey, &[ActingKey, Kit, OurHost, VaultRoot])
+        // Another key of theirs; the kit; our host while the account vouches; start A's root
+        // enrolling itself; the settling machine, for the key a landed hold names.
+        wanted(ActingKey, &[ActingKey, Kit, OurHost, VaultRoot, Machine])
     } else if *k == KIND_KEY_REMOVED {
-        wanted(ActingKey, &[ActingKey, OwnerGradeKey, Kit, OurHost])
+        wanted(ActingKey, &[ActingKey, OwnerGradeKey, Kit, OurHost, Machine])
     } else if *k == KIND_HUMAN_BINDING {
         wanted(NamedKey, &[NamedKey])
     } else if *k == KIND_RECOVERY_ROOT_SET {
         wanted(ActingKey, &[ActingKey, Kit])
     } else if *k == KIND_WAY_BACK_HELD {
         wanted(Box, &[Box])
-    } else if *k == KIND_WAY_BACK_CANCELLED {
+    } else if *k == KIND_WAY_BACK_CANCEL_REQUESTED {
         wanted(ActingKey, &[ActingKey, Kit])
-    } else if *k == KIND_WAY_BACK_LANDED {
-        // Only the machine the hold names settles it (card T24).
+    } else if *k == KIND_WAY_BACK_ENDED {
+        // The settler alone: no key of a person signs the end of a hold (card T24).
         wanted(Machine, &[Machine])
     } else if *k == KIND_SIGN_IN_SWITCH {
         wanted(OwnerGradeKey, &[OwnerGradeKey])

@@ -126,6 +126,11 @@ pub fn rewrite_rows(view: &dyn View, part: &GrantPart, vault_place: &Place) -> B
 /// log's). In a rooted vault `grant.grant` is a view of the fold made on each machine (it stays on
 /// one machine, [`crate::kinds`]), so a row the part does not hold is stale, never early. Rows of
 /// [`TABLE_PASS`] and [`TABLE_GUEST`] travel and may run ahead of their act: they are not deleted.
+///
+/// This is the ONE function for a refold of a rooted vault: the rows to write and the keys to
+/// delete (`Want::Delete`) in one batch. A give that was projected and that a newly arrived end
+/// now reaches is no longer in the part, and its former standing row is among the deletes (GR24,
+/// GR22). Not for a vault with no root: there the rows are the state.
 pub fn rewrite_rows_with_deletes(view: &dyn View, part: &GrantPart, vault_place: &Place) -> Batch {
     let wanted: BTreeSet<RowKey> = wanted_rows(part, vault_place).into_keys().collect();
     let mut batch = rewrite_rows(view, part, vault_place);

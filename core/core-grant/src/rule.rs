@@ -2,7 +2,7 @@
 //! of Grant's kinds of signed act ends (card T2: "Each kind of signed act gets one field in the
 //! Register: the standing it ends, or none").
 
-use crate::fold::{self, ACT_KINDS, GrantPart, Handed, SignerProves, act_kinds};
+use crate::fold::{self, ACT_KINDS, GrantPart, Handed, SignerProves};
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
 
@@ -42,17 +42,6 @@ impl FoldRule for GrantRule {
         fold::fold_parts(part, act, handed.proves, &handed.handed)
     }
     fn ends(&self, kind: &Name) -> Option<Name> {
-        use act_kinds as k;
-        if *kind == k::TAKE_BACK || *kind == k::LAPSE || *kind == k::NARROW {
-            Some(standing::GRANT)
-        } else if *kind == k::PASS_TAKE_BACK || *kind == k::PASS_END {
-            Some(standing::PASS)
-        } else if *kind == k::GUEST_TAKE_BACK {
-            Some(standing::GUEST)
-        } else if *kind == k::PACT_END {
-            Some(standing::PACT)
-        } else {
-            None
-        }
+        crate::ends::standing_ended_by(kind)
     }
 }
