@@ -32,12 +32,12 @@ mod trigger;
 #[cfg(test)]
 mod tests;
 
-pub use core_decls::schedule::{ArmBy, Backoff, JobDecl, LapseAfter, Late, RunsOn, When};
+pub use core_decls::schedule::{ArmBy, Backoff, JobDecl, JobPlace, LapseAfter, Late, RunsOn, When};
 pub use declaration::{BackoffRules, JobDeclRules};
 pub use due::{AfterAbsence, Away, DueItem, Verdict, after_absence, due, index_faults, next_wake, started};
 pub use moves::{
-    arm, arm_again_from_changed_key, arm_jobs_in_force, arm_retry, ask_for_run_now, disarm, fail, finish, lapse,
-    rebase, refuse, start, stop_at_budget,
+    arm, arm_again_from_changed_key, arm_jobs_in_force, arm_retry, ask_for_run_now, disarm, fail, finish,
+    first_due_rows, lapse, rebase, refuse, start, stop_at_budget,
 };
 pub use row::{ArmedBy, Arming, DueKey, DueRow, Retry, ThisCopy, state_of};
 pub use trigger::{RETRY_CAP_MS, RETRY_FIRST_MS, Trigger, TriggerRules, retry_after};

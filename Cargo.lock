@@ -737,6 +737,7 @@ dependencies = [
  "core-rows",
  "core-store",
  "postcard",
+ "proptest",
  "serde",
  "tempfile",
 ]

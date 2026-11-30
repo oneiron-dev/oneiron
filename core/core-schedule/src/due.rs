@@ -4,7 +4,8 @@
 use crate::row::{ArmedBy, DueKey, DueRow, Retry, ThisCopy, parse_index_key};
 use crate::trigger::Trigger;
 use crate::{TABLE_DUE, TABLE_DUE_INDEX};
-use core_rows::scope::{Moment, Place};
+use core_base::register::Name;
+use core_rows::scope::{Location, Moment, Place};
 use core_rows::store::View;
 use std::collections::BTreeSet;
 
@@ -22,8 +23,15 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DueItem {
     pub key: DueKey,
-    /// Where the firing's act is judged (TRIAL[schedule-9]).
+    /// Where the firing is judged (card T5): the vault's own level, or the place of the job's subject.
+    pub location: Location,
+    /// The place the Store keeps the row at (TRIAL[schedule-9]).
+    // TRIAL[join-T5]: Run and the Gate's tick read this place to write the run's rows and judge the firing; they move to `location`.
     pub place: Place,
+    /// The power the run needs from its pack's own Grant; `None`: a job of the core (card T17).
+    pub power: Option<Name>,
+    /// A run can make money leave: the Gate holds the amount on a Line before the run (card T17).
+    pub paid: bool,
     /// The occurrence it serves.
     pub occurrence: Moment,
     /// When it became due: its occurrence, a resumed run's time, or a run asked for now.
@@ -43,7 +51,10 @@ impl DueItem {
     fn of(key: DueKey, place: Place, row: &DueRow, now: Moment) -> DueItem {
         DueItem {
             key,
+            location: row.location,
             place,
+            power: row.power.clone(),
+            paid: row.paid,
             occurrence: row.next_due,
             due_at: row.due_at(),
             trigger: row.trigger.clone(),
@@ -66,20 +77,16 @@ impl DueItem {
     }
 }
 
-/// What is due at `now`, in due order (SC-3: "in due order"): a scan of the due index from its
-/// start, which stops at the first entry later than `now`. A row whose run is in flight is not
+/// What is due at `now`, in due order (SC-3: "in due order"): a range of the due index from its
+/// start up to `now` (its key begins with the due time, so key order is due order). A row whose run is in flight is not
 /// due; on a copy that has not joined, a row that came with the image is not due (SC-5).
-///
-/// TRIAL[schedule-8]: `View` scans by prefix only; the scan reads the whole index and stops in memory.
 pub fn due(view: &dyn View, now: Moment, copy: &ThisCopy) -> Vec<DueItem> {
     let mut out = Vec::new();
-    for (index_key, _) in view.scan(&TABLE_DUE_INDEX, &[]) {
+    let after_now = now.0.checked_add(1).map(u64::to_be_bytes);
+    for (index_key, _) in view.scan_range(&TABLE_DUE_INDEX, &[], after_now.as_ref().map(|b| &b[..]), usize::MAX) {
         let Some((at, key)) = parse_index_key(&index_key) else { continue };
-        if at > now {
-            break;
-        }
         let Some(stored) = view.get(&key.row_key()) else { continue };
-        let Some(row) = stored.read::<DueRow>() else { continue };
+        let Some(row) = DueRow::from_row(&stored) else { continue };
         // An entry that is not the row's own time is stale; `index_faults` names it.
         if row.due_at() != at || row.started_at.is_some() || !row.may_start_on(copy) {
             continue;
@@ -95,7 +102,7 @@ pub fn started(view: &dyn View) -> Vec<(DueKey, Moment)> {
     view.scan(&TABLE_DUE, &[])
         .into_iter()
         .filter_map(|(bytes, stored)| {
-            let row = stored.read::<DueRow>()?;
+            let row = DueRow::from_row(&stored)?;
             Some((DueKey::parse(&bytes)?, row.started_at?))
         })
         .collect()
@@ -107,7 +114,7 @@ pub fn started(view: &dyn View) -> Vec<(DueKey, Moment)> {
 pub fn next_wake(view: &dyn View, copy: &ThisCopy) -> Option<Moment> {
     view.scan(&TABLE_DUE_INDEX, &[]).into_iter().find_map(|(index_key, _)| {
         let (at, key) = parse_index_key(&index_key)?;
-        let row = view.get(&key.row_key())?.read::<DueRow>()?;
+        let row = DueRow::from_row(&view.get(&key.row_key())?)?;
         (row.wakes_stopped_vault && row.started_at.is_none() && row.may_start_on(copy) && row.due_at() == at)
             .then_some(at)
     })
@@ -120,7 +127,7 @@ pub fn index_faults(view: &dyn View) -> Vec<String> {
     let present: BTreeSet<Vec<u8>> = view.scan(&TABLE_DUE_INDEX, &[]).into_iter().map(|(k, _)| k).collect();
     let mut wanted = BTreeSet::new();
     for (bytes, stored) in view.scan(&TABLE_DUE, &[]) {
-        match (DueKey::parse(&bytes), stored.read::<DueRow>()) {
+        match (DueKey::parse(&bytes), DueRow::from_row(&stored)) {
             (Some(key), Some(row)) => {
                 let entry = key.index_key(row.due_at()).key;
                 if !present.contains(&entry) {
