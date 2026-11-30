@@ -42,10 +42,11 @@ pub use deposit::{
 pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
 pub use export::{
     ArchiveKey, CarriedCustody, CustodySection, ExportAsk, ExportBasis, ExportOpened, ImportAsk, PURPOSE_ARCHIVED_VALUES, PendingExport,
-    SealedValues, export_values, import_kept_value, import_values, prepare_export, write_custody_handles, write_custody_section,
+    SealedValues, export_values, import_kept_value, import_values, prepare_export, write_custody_handles, write_custody_section, write_custody_section_under,
 };
 pub use handing::{LendHandedOver, NoRecipient, NoSandbox, RevealHandedOver, RevealRecipient, Sandbox, cleanup_seen_by, hand_over_to, hand_reveal_to};
 
+use crate::settings::{KEY_LEND_NEEDS_BASIS, KEY_REVEAL_NEEDS_BASIS, LeavingGuards, refused_by_setting};
 use crate::envelope::wipe_vec;
 use crate::keystore::witness::CommitWitness;
 use crate::{Keystore, LendId, SecretId, WrapKeyHandle, words};
@@ -391,6 +392,8 @@ pub enum LendTarget {
 pub enum LendBasis {
     FurtherGrant(Id),
     OwnerYes(Id),
+    /// No basis was named, and the Owner had relaxed the risky Setting `secret.lend_needs_basis`.
+    GuardRelaxed,
 }
 
 /// On what a reveal stands: "a caller under a covering Grant, or with an Owner's yes".
@@ -398,6 +401,8 @@ pub enum LendBasis {
 pub enum RevealBasis {
     CoveringGrant(Id),
     OwnerYes(Id),
+    /// No basis was named, and the Owner had relaxed the risky Setting `secret.reveal_needs_basis`.
+    GuardRelaxed,
 }
 
 /// Why a lend ended (step 3, 1.2: "at the lend's cutoff (`tick`), at the end of the work, or on a
@@ -656,11 +661,20 @@ pub struct RevealOpened {
 /// Reveal (row "reveal"): "a receipt of who, where and why. It cannot be taken back". The bytes
 /// come later, from [`hand_reveal`], once the counted record is committed.
 pub fn reveal(record: &CustodyRecord, ask: RevealAsk) -> Result<RevealOpened, Refusal> {
+    reveal_under(record, ask, &LeavingGuards::DEFAULTS)
+}
+
+/// [`reveal`] under the values in force of Secret's Settings, which the Gate reads: with
+/// `reveal_needs_basis` on (the default) a reveal that names no basis is refused, and the refusal
+/// names the Setting that would let it through.
+pub fn reveal_under(record: &CustodyRecord, ask: RevealAsk, guards: &LeavingGuards) -> Result<RevealOpened, Refusal> {
     must_be_kept(record)?;
     let state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Reveal, ValueState::Kept)?;
-    let basis = ask
-        .basis
-        .ok_or_else(|| Refusal::new(words::REVEAL_WITHOUT_BASIS, "a reveal needs a covering Grant or an Owner's yes"))?;
+    let basis = match ask.basis {
+        Some(basis) => basis,
+        None if !guards.reveal_needs_basis => RevealBasis::GuardRelaxed,
+        None => return Err(refused_by_setting(words::REVEAL_WITHOUT_BASIS, KEY_REVEAL_NEEDS_BASIS, "a reveal needs a covering Grant or an Owner's yes")),
+    };
     let mut next = record.clone();
     next.state = state;
     next.reveals += 1;
@@ -733,12 +747,21 @@ fn pending_for(lend: &LendRecord) -> PendingLend {
 /// are handed over (SE-7). The Gate commits `record`, `lend` and the receipt in one commit, then
 /// calls [`hand_over`] with that commit's proof.
 pub fn lend(record: &CustodyRecord, ask: LendAsk) -> Result<LendOpened, Refusal> {
+    lend_under(record, ask, &LeavingGuards::DEFAULTS)
+}
+
+/// [`lend`] under the values in force of Secret's Settings, which the Gate reads: with
+/// `lend_needs_basis` on (the default) a lend that names no basis is refused, and the refusal names
+/// the Setting that would let it through.
+pub fn lend_under(record: &CustodyRecord, ask: LendAsk, guards: &LeavingGuards) -> Result<LendOpened, Refusal> {
     must_be_kept(record)?;
     let value_state = KEPT_VALUE_LIFE.go(record.state, ValueMove::Lend, ValueState::Kept)?;
     let lend_state = LEND_LIFE.go(LendState::Absent, LendMove::Lend, LendState::Open)?;
-    let basis = ask
-        .basis
-        .ok_or_else(|| Refusal::new(words::LEND_WITHOUT_BASIS, "a lend needs a further Grant or an Owner's yes"))?;
+    let basis = match ask.basis {
+        Some(basis) => basis,
+        None if !guards.lend_needs_basis => LendBasis::GuardRelaxed,
+        None => return Err(refused_by_setting(words::LEND_WITHOUT_BASIS, KEY_LEND_NEEDS_BASIS, "a lend needs a further Grant or an Owner's yes")),
+    };
     // CHOICE[C15]: a paid value is lent only against the hold the Gate made on the payer's line.
     if record.paid && ask.hold.is_none() {
         return Err(Refusal::new(words::PAID_WITHOUT_HOLD, "a paid value is lent only against a hold on its line (LN-4)"));

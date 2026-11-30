@@ -72,6 +72,8 @@ mod two_phases;
 mod keystore_file;
 /// The second reader's lines on custody that need a test of their own.
 mod second_reading;
+/// The guards before a secret leaves, Secret's Settings.
+mod leaving_guards;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

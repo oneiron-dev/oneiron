@@ -59,6 +59,7 @@ pub mod custody;
 pub mod envelope;
 mod keystore;
 pub mod scan;
+pub mod settings;
 
 pub use custody::{
     CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState, LentValue,
@@ -259,6 +260,8 @@ pub mod words {
     pub const LEND_WITHOUT_BASIS: Name = Name::new("secret.lend_without_basis");
     /// A reveal names neither a covering Grant nor an Owner's yes.
     pub const REVEAL_WITHOUT_BASIS: Name = Name::new("secret.reveal_without_basis");
+    /// The Setting `secret.archive_carries_values` is off: the archive carries handles only.
+    pub const ARCHIVE_VALUES_OFF: Name = Name::new("secret.archive_values_off");
     /// The end of a lend is not later than now.
     pub const LEND_END_NOT_LATER: Name = Name::new("secret.lend_end_not_later");
     /// The lend is not open.
@@ -341,6 +344,7 @@ pub fn words() -> Vec<Name> {
         PAID_WITHOUT_HOLD,
         LEND_WITHOUT_BASIS,
         REVEAL_WITHOUT_BASIS,
+        ARCHIVE_VALUES_OFF,
         LEND_END_NOT_LATER,
         LEND_NOT_OPEN,
         WRONG_SECRET,
