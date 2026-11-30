@@ -7,7 +7,7 @@
 //! The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
 //! machine that showed it (MA-5).
 
-use crate::{MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
+use crate::{DeviceClass, MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
 use core_base::register::Name;
 use core_rows::scope::Place;
@@ -32,14 +32,23 @@ pub struct MachineRow {
     pub class_in_force: Option<MachineClass>,
     pub owner: Option<PersonId>,
     pub home_pick: bool,
+    /// The device class the profile records; a computer is not written.
+    #[serde(default, skip_serializing_if = "DeviceClass::is_computer")]
+    pub device: DeviceClass,
 }
 
 impl MachineRow {
     /// The one reader of a machine row. Its body is the stored form (`core_rows::form`, fields by
     /// name); a body that does not read is an error, not an absent row.
     pub fn from_row(row: &Row) -> Result<MachineRow, FormError> {
+        of_kind(row, &KIND_MACHINE)?;
         row.read_in_form()
     }
+}
+
+/// A row of another kind is not read as this one, whatever its body holds.
+pub(crate) fn of_kind(row: &Row, kind: &Name) -> Result<(), FormError> {
+    if row.kind == *kind { Ok(()) } else { Err(FormError::Unreadable(format!("a row of kind {} is not a row of kind {kind}", row.kind))) }
 }
 
 pub(crate) fn profile_kind() -> KindDecl {
@@ -65,6 +74,7 @@ pub fn machine_row(part: &MachinePart, machine: &MachineId) -> Option<MachineRow
         class_in_force: part.class_in_force(machine),
         owner: part.owner_of(machine),
         home_pick: part.home_pick().is_some_and(|(h, _)| h == *machine),
+        device: part.device_class(machine).unwrap_or_default(),
         record,
     })
 }

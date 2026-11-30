@@ -35,6 +35,7 @@
 
 pub mod acts;
 pub mod answers;
+pub mod hand_over;
 pub mod merge;
 pub mod naming;
 pub mod pairing;
@@ -49,27 +50,30 @@ mod tests;
 mod tests_one_name_and_ends;
 #[cfg(test)]
 mod tests_second_pass;
+#[cfg(test)]
+mod tests_second_run;
 
-pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, SignerProves, ends, fold_act};
+pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
+pub use hand_over::NextHome;
 pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
 pub use pairing::{
     ChallengeBoundPin, NotGivenByPairing, PAIRING_DOES_NOT_GIVE, PAIRING_GIVES, PairingAnswer, PairingLink,
-    PairingLinkId, ReceivingKey, Redeemed, TemporaryUse, receiving_key_draft,
+    PairingLinkId, Redeemed, TemporaryUse, receiving_key_draft,
 };
-pub use removal::{grants_ended_by_removal, job_end_drafts, removal_plan};
+pub use removal::{grants_ended_by_removal, job_end_drafts, removal_leaves_a_full_copy, removal_plan};
 pub use signature::{check_statement, sign_statement};
 pub use settings::{
-    HomeCandidate, KEY_HOME_PICK, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, home_candidate,
-    residence_draft, residence_from_setting, residence_within_grant,
+    HomeCandidate, KEY_HOME_PICK, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel,
+    ResidenceLevelRow, home_candidate, home_keeps_everything, residence_draft, residence_from_setting, residence_within_grant,
 };
 
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::GrantPart;
 use core_people::PersonId;
-use core_base::register::{Invariant, Life, Name, Row};
+use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_rows::scope::Moment;
-use core_secret::PublicKey;
+use core_secret::{PublicKey, ReceivingKey};
 use core_decls::setting::Value;
 use core_setting::SettingPart;
 use core_rows::store::KindDecl;
@@ -100,6 +104,31 @@ pub enum MachineClass {
     Rented,
     Hosted,
     ExecutionNode,
+}
+
+/// What kind of device a machine is, as its host declared it before the vault opened: the profile
+/// records it from the machine's first act (`machine.first_machine`, `machine.paired`), and the
+/// signature of the root or of the Owner on that act is the approval. A computer unless the host
+/// says phone; a signed payload with any other value does not read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceClass {
+    #[default]
+    Computer,
+    Phone,
+}
+
+impl DeviceClass {
+    /// Reads a host's label: no label is a computer, and a label other than these two is refused.
+    pub fn of_label(label: Option<&str>) -> Result<DeviceClass, Refusal> {
+        match label {
+            None | Some("computer") => Ok(DeviceClass::Computer),
+            Some("phone") => Ok(DeviceClass::Phone),
+            Some(other) => Err(Refusal::new(words::DEVICE_CLASS_UNKNOWN, format!("a device class is computer or phone, not {other}"))),
+        }
+    }
+    pub(crate) fn is_computer(&self) -> bool {
+        *self == DeviceClass::Computer
+    }
 }
 
 /// How much of the vault a machine keeps: the number of one of the six residence levels, in the
@@ -232,15 +261,18 @@ pub(crate) struct Facts {
     pub(crate) job_ended: Option<JobEnded>,
     /// The key the machine receives sealed things with, as the machine itself stated it.
     #[serde(default)]
-    pub(crate) receives: Option<pairing::ReceivingKey>,
+    pub(crate) receives: Option<ReceivingKey>,
+    /// The device class its first act recorded.
+    #[serde(default)]
+    pub(crate) device: DeviceClass,
 }
 
 impl Facts {
     pub(crate) fn admitted(admission: Admission, started_by: ActId, answers: Vec<Answer>, temporary: Option<TemporaryUse>) -> Facts {
-        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None }
+        Facts { admission, started_by: Some(started_by), ended_by: None, answers, temporary, job_ended: None, receives: None, device: DeviceClass::Computer }
     }
     pub(crate) fn by_hand() -> Facts {
-        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None }
+        Facts { admission: Admission::ByHand, started_by: None, ended_by: None, answers: Vec::new(), temporary: None, job_ended: None, receives: None, device: DeviceClass::Computer }
     }
 }
 
@@ -356,10 +388,16 @@ impl MachinePart {
         settings::residence_in_force(&Value::Int(i64::from(record.residence.0)), grants, machine, now)
     }
 
-    /// The key to seal for a machine: the receiving key in its signed profile, while it is in (card
-    /// T26). A removed machine is sealed nothing.
-    pub fn receiving_key(&self, machine: &MachineId) -> Option<&pairing::ReceivingKey> {
+    /// The key to seal for a machine: the public receiving key in its signed profile (Secret's type,
+    /// what `core_secret::seal_for_machine` takes), while it is in (card T26). A removed machine is
+    /// sealed nothing. The fixed [`MachineRecord`] has no field for it; this is the profile's reader.
+    pub fn receiving_key(&self, machine: &MachineId) -> Option<&ReceivingKey> {
         self.facts.get(machine).filter(|_| self.is_in(machine)).and_then(|f| f.receives.as_ref())
+    }
+
+    /// The device class in a machine's profile, in or removed: what its first act recorded.
+    pub fn device_class(&self, machine: &MachineId) -> Option<DeviceClass> {
+        self.facts.get(machine).filter(|_| self.machines.contains_key(machine)).map(|f| f.device)
     }
 
     /// The end of a temporary machine's job, as the log says it (`machine.job_ended`).
@@ -455,11 +493,19 @@ impl MachinePart {
     }
 
     /// RP-14 as card T2 amends it: "a write of a removed machine that its remover had not seen is
-    /// not taken in". `seen_by` answers, for one proved end of the machine's standing, whether that
-    /// end's signer had the write when it signed (Replica's fact: the point of the machine's rows
-    /// the remover held). A machine with no end held: every write is taken in.
-    pub fn takes_write_of(&self, machine: &MachineId, seen_by: impl Fn(&ActId) -> bool) -> bool {
-        self.ends_held(machine).all(seen_by)
+    /// not taken in". `ends_that_saw` is Replica's fact, as a value: the proved ends of the machine's
+    /// standing whose signer had the write when it signed (the point of the machine's rows that
+    /// remover held). The write is taken in when every end held here is among them. A machine with
+    /// no end held: every write is taken in.
+    pub fn takes_write_of(&self, machine: &MachineId, ends_that_saw: &BTreeSet<ActId>) -> bool {
+        self.ends_held(machine).all(|end| ends_that_saw.contains(end))
+    }
+
+    /// The machine that made the vault: the one its rooting commit names, in or removed. It is the
+    /// home "at first, until the Owner picks another" (card T26); [`MachinePart::home`] still
+    /// gives only the pick.
+    pub fn first_machine(&self) -> Option<MachineId> {
+        self.facts.iter().find(|(_, f)| f.admission == Admission::FirstMachine).map(|(m, _)| *m)
     }
 
     /// The pick of the home machine, with the act that made it, whether or not that machine is still in.
@@ -584,6 +630,15 @@ pub mod words {
     pub const BAD_SIGNATURE: Name = Name::new("machine.bad_signature");
     /// The home machine keeps everything: its level is the full copy until the home is moved.
     pub const HOME_KEEPS_EVERYTHING: Name = Name::new("machine.home_keeps_everything");
+    /// No other machine that is in keeps everything: the risky Setting
+    /// `machine.remove_last_full_copy` lets the removal through.
+    pub const LAST_FULL_COPY: Name = Name::new("machine.last_full_copy");
+    /// The machine has stated no receiving key, so nothing can be sealed for it.
+    pub const NO_RECEIVING_KEY: Name = Name::new("machine.no_receiving_key");
+    /// A device class is computer or phone.
+    pub const DEVICE_CLASS_UNKNOWN: Name = Name::new("machine.device_class_unknown");
+    /// The next home's profile is not the one the hand-over was sealed for (card T26).
+    pub const PROFILE_CHANGED: Name = Name::new("machine.profile_changed");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -592,7 +647,7 @@ pub mod words {
         GRANT_NOT_WHOLE_VAULT, HOLDS_NOTHING, RESIDENCE_UNKNOWN, NOT_AN_AGENT, NOT_NAMED_THERE, LACKS_POWER,
         SIGNER_NOT_JOINED, SAME_IMAGE, PAIRING_GIVES_ONLY, THIS_MACHINE_NOT_IN, PIN_MISMATCH, ALREADY_ANSWERED,
         NOT_TEMPORARY, NOT_ITS_JOB, NOT_THE_ONE_MACHINE, HOME_KEEPS_EVERYTHING,
-        BAD_SIGNATURE,
+        BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
     ];
 }
 

@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 pub const KEY_RESIDENCE: Name = Name::new("machine.residence");
 /// The pick of the home machine, read as a Setting at each machine: true at the picked machine.
 pub const KEY_HOME_PICK: Name = Name::new("machine.home_pick");
+/// Whether a machine may be removed while no other machine that is in keeps everything. Off by
+/// default; the guard is [`crate::removal::removal_leaves_a_full_copy`].
+pub const KEY_REMOVE_LAST_FULL_COPY: Name = Name::new("machine.remove_last_full_copy");
 
 /// The six residence levels (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default),
 /// follow worlds, recent N months, predicted, full copy"), in the page's order.
@@ -140,7 +143,10 @@ pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
     },
 ];
 
-/// The two keys, at the place "a machine".
+/// Machine's keys: the level and the home pick at the place "a machine", and the vault's switch
+/// for the removal of the last full copy. The two that guard a loss that cannot be undone are
+/// declared risky (changed only by the Owner, or under a Grant of his that names the key): handing
+/// the home over and removing a machine can each end with data that has no other copy.
 ///
 /// Both are declared with no order (ARCH-0086 1.5 `none`): the narrowest row decides, so the
 /// machine's own row is read as it is ("full copy" reads as full copy) and a machine with no row
@@ -157,14 +163,17 @@ pub fn setting_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(KEY_RESIDENCE, ResidenceLevel::DEFAULT.value(), ResidenceLevel::Thin.value(), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine]),
-        // The one of the two that guards a loss that cannot be undone: the home is the machine that
-        // keeps everything, and a pick of a copy that is not full (RP-8 is a default) leaves rows
-        // behind on a machine that may never come back. So it is the risky one; the level is normal:
-        // a lower level drops copies of rows that the home still holds.
-        // TRIAL[join-risky-home-pick]: the mark `.risky()` belongs on this key and is not set: the Gate's test of the risky mark (`core-gate`, `tables::joins_bodies`) takes this key as one that starts normal and must take another first.
+        // Risky: the home is the machine that keeps everything, and a pick of a copy that is not
+        // full (RP-8 is a default) leaves rows behind on a machine that may never come back. The
+        // level above is normal: a lower level drops copies of rows that the home still holds.
         KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Machine])
-            .sync(Sync::Install),
+            .sync(Sync::Install)
+            .risky(),
+        // Risky: with it on, a removal may leave the vault with no machine that keeps everything.
+        KeyDecl::new(KEY_REMOVE_LAST_FULL_COPY, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
+            .at(&[PlaceKind::Vault])
+            .risky(),
     ]
 }
 
@@ -181,7 +190,30 @@ pub fn residence_slot(machine: &MachineId) -> SlotId {
 
 fn machine_keys() -> KeyTable {
     KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k)))
-        .expect("Machine's two keys are declared once and hold together (tested)")
+        .expect("Machine's keys are declared once and hold together (tested)")
+}
+
+/// True when Setting's part says the vault lets its last full copy be removed
+/// ([`KEY_REMOVE_LAST_FULL_COPY`]). No act on the slot, or a value that does not read: false, the
+/// strictest (SG-2).
+pub fn allows_removing_last_full_copy(setting: &SettingPart) -> bool {
+    let slot = SlotId { key: KEY_REMOVE_LAST_FULL_COPY, place: SettingPlace::Vault };
+    matches!(setting.read(&slot, &machine_keys(), &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+}
+
+/// The picked home keeps everything (RP-8): a lower level there would drop rows no other machine
+/// is known to hold. The verdict for every path that changes a machine's level: the verb
+/// ([`residence_draft`]), a generic set or clear of [`KEY_RESIDENCE`] at the machine's place, and
+/// the fold of a signed Setting act on that slot. The way through is the risky Setting
+/// [`KEY_HOME_PICK`]: move the home, then lower the level.
+pub fn home_keeps_everything(part: &MachinePart, machine: &MachineId, level: ResidenceLevel) -> Result<(), Refusal> {
+    if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == *machine) {
+        return Err(Refusal::new(
+            words::HOME_KEEPS_EVERYTHING,
+            "this machine is the picked home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
+        ));
+    }
+    Ok(())
 }
 
 /// The level Setting's part says for a machine: the read of its slot by Setting's own rule (an
@@ -212,14 +244,7 @@ pub fn residence_draft(
 ) -> Result<ActDraft, Refusal> {
     crate::acts::live_machine(part, &machine)?;
     residence_within_grant(level, grants, &machine, now)?;
-    // The picked home keeps everything (RP-8): a lower level there would drop rows no other machine
-    // is known to hold. The Setting that lets it through is the risky `machine.home_pick`.
-    if level != ResidenceLevel::FullCopy && part.home_pick().is_some_and(|(home, _)| home == machine) {
-        return Err(Refusal::new(
-            words::HOME_KEEPS_EVERYTHING,
-            "this machine is the picked home and keeps everything: move the home with the Setting machine.home_pick, then lower its level",
-        ));
-    }
+    home_keeps_everything(part, &machine, level)?;
     let slot = residence_slot(&machine);
     let write = SlotWrite::set(KEY_RESIDENCE, slot.place, &level.value(), setting.heads(&slot));
     Ok(ActDraft { kind: ACT_SET, payload: SettingActPayload { writes: vec![write] }.encode() })

@@ -19,7 +19,7 @@
 
 use crate::acts::{KIND_PAIRED, KIND_PROFILE, KIND_REMOVED, KIND_RESTORED_COPY_JOINED, Paired, ProfileAnswer, Removal, RemovalReason, RestoredCopyJoined};
 use crate::rows::{KIND_LINK, TABLE_LINK};
-use crate::{MachineClass, MachineId, MachinePart, powers, words};
+use crate::{DeviceClass, MachineClass, MachineId, MachinePart, powers, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_grant::fold::{Give, act_kinds as grant_kinds};
 use core_decls::grant::{Holder, HolderKind};
@@ -27,7 +27,7 @@ use core_grant::{GrantKind, GrantPart, Reach};
 use core_people::{ActDraft, PersonId};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_secret::{KeyHandle, Keystore, PublicKey, ReceivingKey, Signature};
 use core_rows::form::FormError;
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_vault::checkpoint::PairingPin;
@@ -115,6 +115,7 @@ impl PairingLink {
     /// The one reader of a link's waiting row. Its body is the stored form (`core_rows::form`,
     /// fields by name).
     pub fn from_row(row: &Row) -> Result<PairingLink, FormError> {
+        crate::rows::of_kind(row, &KIND_LINK)?;
         row.read_in_form()
     }
     /// What the joining machine receives: the link's QR payload.
@@ -141,17 +142,12 @@ impl ChallengeBoundPin {
     }
 }
 
-/// The public half of the key a machine receives sealed things with (card T26: "two keys from its
-/// first commit, one to sign and one to receive what is sealed for it"). The old home seals what
-/// the next home lacks under a fresh key wrapped for this key, read from the next home's signed
-/// profile ([`MachinePart::receiving_key`]); a file key never travels (SE-10).
-// TRIAL[join-seal-key]: the key-agreement suite is Secret's and is not in this tree: these are the public key's bytes as Secret will write them, and Machine reads none of them. Secret's seal takes this value for `to`; its type replaces this one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceivingKey(#[serde(with = "core_rows::form::bytes")] pub Vec<u8>);
-
-/// The draft of `machine.receiving_key`: the machine states its receiving key. The Gate signs it
-/// with the machine's own signing key, which is the proof; the keystore holds both keys before
-/// the first commit.
+/// The draft of `machine.receiving_key`: the machine states the public half of the key it receives
+/// sealed things with (card T26: "two keys from its first commit, one to sign and one to receive
+/// what is sealed for it"; the key is Secret's `ReceivingKey`, from `Keystore::receiving_key`). The
+/// Gate signs it with the machine's own signing key, which is the proof; the keystore holds both
+/// keys before the first commit. A hand-over seals for it (`core_secret::seal_for_machine`), read
+/// from the signed profile by [`MachinePart::receiving_key`]; a file key never travels (SE-10).
 pub fn receiving_key_draft(machine: MachineId, key: ReceivingKey) -> ActDraft {
     ActDraft::of(crate::acts::KIND_RECEIVING_KEY, &crate::acts::ReceivingKeyStated { machine, key })
 }
@@ -163,6 +159,9 @@ pub struct PairingAnswer {
     pub link: PairingLinkId,
     pub key: PublicKey,
     pub possession: Signature,
+    /// The device class the joining machine's host declares: a computer from [`answer_pin`]; a
+    /// phone's host sets it. The Owner's signature on `machine.paired` approves it.
+    pub device: DeviceClass,
 }
 
 /// What [`redeem`] gives the Gate: the batch that removes the link's row (expecting it exactly as
@@ -230,7 +229,7 @@ pub fn answer_pin(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoundPi
     let public = keystore.public(key)?;
     let message = pairing_message(&offer.link, &offer.challenge, &offer.print(), &public);
     let (_, possession) = crate::signature::sign_statement(keystore, key, PURPOSE_PAIRING_POSSESSION, &message)?;
-    Some(PairingAnswer { link: offer.link, key: public, possession })
+    Some(PairingAnswer { link: offer.link, key: public, possession, device: DeviceClass::Computer })
 }
 
 /// On the machine that showed the link: checks the joining machine's answer and gives the batch and
@@ -260,6 +259,7 @@ pub fn redeem(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer) 
         possession: answer.possession.clone(),
         admitted_on: this_machine,
         temporary: link.temporary,
+        device: answer.device,
     };
     let mut acts = vec![
         ActDraft::of(KIND_PAIRED, &paired),
@@ -332,9 +332,14 @@ pub fn check_own_pairing(offer: &ChallengeBoundPin, my_key: &PublicKey, act: &Si
 /// The draft of `machine.first_machine` for the rooting commit: this machine signs its own identity
 /// for the vault the rooting names.
 pub fn first_machine_draft(keystore: &Keystore, key: &KeyHandle, vault: VaultId, owner: PersonId, class: MachineClass) -> Option<ActDraft> {
+    first_machine_draft_on(keystore, key, vault, owner, class, DeviceClass::Computer)
+}
+
+/// The same draft for a first machine whose host declared its device class ([`DeviceClass::of_label`]).
+pub fn first_machine_draft_on(keystore: &Keystore, key: &KeyHandle, vault: VaultId, owner: PersonId, class: MachineClass, device: DeviceClass) -> Option<ActDraft> {
     let public = keystore.public(key)?;
     let possession = keystore.sign(key, PURPOSE_PAIRING_POSSESSION, &first_machine_message(Some(vault), &public))?;
-    Some(ActDraft::of(crate::acts::KIND_FIRST_MACHINE, &crate::acts::FirstMachine { key: public, possession, owner, class }))
+    Some(ActDraft::of(crate::acts::KIND_FIRST_MACHINE, &crate::acts::FirstMachine { key: public, possession, owner, class, device }))
 }
 
 /// The draft of `machine.restored_copy_joined`: a restored install proves its new key.

@@ -18,6 +18,8 @@ use core_decls::grant::{Holder, HolderKind};
 use core_grant::{GrantId, GrantPart, GrantState};
 use core_people::ActDraft;
 use core_base::register::Refusal;
+use core_rows::scope::Moment;
+use core_setting::SettingPart;
 
 /// The standing Grants whose holder is a machine that was removed: ended by the removal, though
 /// Grant's part still lists them as standing until take-backs count. Every reader of a machine's
@@ -87,4 +89,29 @@ pub fn job_end_drafts(
         out.extend(take_backs(grants, machine));
     }
     Ok(out)
+}
+
+/// True when `machine` keeps everything as far as Machine knows: it is the picked home, or with no
+/// pick that is in the machine that made the vault (card T26: "at first the machine that made the
+/// vault"), or its level in force is the full copy. Whether such a copy is proved full is
+/// Replica's (RP-8).
+fn keeps_everything(part: &MachinePart, grants: &GrantPart, machine: &MachineId, now: Moment) -> bool {
+    let home = part.home_pick().map(|(home, _)| home).filter(|home| part.is_in(home)).or_else(|| part.first_machine());
+    (home == Some(*machine) && part.is_in(machine)) || part.level_in_force(machine, grants, now) == Some(crate::ResidenceLevel::FullCopy)
+}
+
+/// The guard before a removal that can end with data that has no other copy: removing a machine
+/// that keeps everything while no other machine that is in does. Refused with
+/// `machine.last_full_copy` unless the risky Setting `machine.remove_last_full_copy` is on
+/// ([`crate::settings::allows_removing_last_full_copy`]). The Gate asks it before it signs the
+/// drafts of [`removal_plan`] or of `pairing::removal_drafts`.
+pub fn removal_leaves_a_full_copy(part: &MachinePart, grants: &GrantPart, setting: &SettingPart, machine: &MachineId, now: Moment) -> Result<(), Refusal> {
+    let another = || part.everyone_in().iter().any(|m| m != machine && keeps_everything(part, grants, m, now));
+    if !keeps_everything(part, grants, machine, now) || another() || crate::settings::allows_removing_last_full_copy(setting) {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        words::LAST_FULL_COPY,
+        "no other machine that is in keeps everything: give another machine the full copy first, or switch on the Setting machine.remove_last_full_copy",
+    ))
 }

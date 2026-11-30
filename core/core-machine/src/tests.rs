@@ -386,6 +386,7 @@ fn ma_5_a_pairing_link_works_once_on_the_machine_that_showed_it() {
         possession: other_reply.possession,
         admitted_on: w.home,
         temporary: None,
+        device: DeviceClass::Computer,
     };
     let b = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &replay));
     assert_eq!(word(w.fold(&b, PLAIN)), words::LINK_USED);
@@ -660,6 +661,7 @@ fn a_machine_stands_for_an_act_only_when_its_pairing_is_among_the_acts_ancestors
     let paired = signed[0].id();
     let sees = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![w.head.unwrap()], 20);
     assert!(w.part.stood_for(&laptop, &sees.id(), &sees.body.parents, &w.ancestry_with(&sees)));
+    assert!(w.part.stood_at(&laptop, &sees.body.parents, &w.ancestry_with(&sees)), "the form the Gate still calls");
     // An act that did not see the pairing: the laptop's key speaks for no machine there.
     let first = w.acts[0].id();
     let blind = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![first], 20);
@@ -713,7 +715,9 @@ fn words_kinds_and_purposes_are_declared_once() {
     }
     check_purposes_distinct(&purposes()).unwrap();
     let keys = setting_keys();
-    assert!(keys.iter().all(|k| k.places == vec![core_decls::setting::PlaceKind::Machine]));
+    use core_decls::setting::PlaceKind;
+    // The level and the home pick sit at a machine; the switch for the removal of the last full copy is the vault's.
+    assert!(keys.iter().all(|k| k.places == vec![if k.name == KEY_REMOVE_LAST_FULL_COPY { PlaceKind::Vault } else { PlaceKind::Machine }]));
     KeyTable::build(keys.into_iter().map(|k| (Name::new("machine"), k))).unwrap();
 }
 

@@ -12,7 +12,14 @@ use core_grant::Reach;
 use core_people::ActDraft;
 use core_rows::scope::Moment;
 use core_rows::store::{RowKey, View};
+use core_secret::ReceivingKey;
 use core_vault::{Ancestry, SignedAct};
+use std::collections::BTreeSet;
+
+/// A receiving key of a keystore of its own: each call gives another machine's.
+fn receiving_key() -> ReceivingKey {
+    core_secret::Keystore::in_memory().receiving_key().unwrap()
+}
 
 fn removal(machine: MachineId, reason: RemovalReason) -> ActDraft {
     ActDraft::of(KIND_REMOVED, &Removal { machine, reason })
@@ -87,8 +94,9 @@ fn a_removal_reaches_an_act_it_had_not_seen_in_both_orders_and_spares_one_it_saw
     assert!(act_first.stood_for(&laptop, &seen.id(), &seen.body.parents, &all));
     assert!(!act_first.stood_for(&laptop, &unseen.id(), &unseen.body.parents, &all));
     // RP-14: a write of the removed machine is taken in only when its remover had seen it.
-    assert!(act_first.takes_write_of(&laptop, |_| true) && !act_first.takes_write_of(&laptop, |_| false));
-    assert!(act_first.takes_write_of(&w.home, |_| false), "a machine with no end held loses no write");
+    let (saw_it, saw_nothing) = (BTreeSet::from([end.id()]), BTreeSet::new());
+    assert!(act_first.takes_write_of(&laptop, &saw_it) && !act_first.takes_write_of(&laptop, &saw_nothing));
+    assert!(act_first.takes_write_of(&w.home, &saw_nothing), "a machine with no end held loses no write");
     // Its Grants end with it.
     assert_eq!(grants_ended_by_removal(&act_first, &w.grants).len(), 1);
 }
@@ -148,6 +156,7 @@ fn the_two_rows_are_written_in_the_stored_form_and_read_by_their_one_reader() {
     let link = w.show(7, Reach::Vault, None, None);
     let row = w.store.snapshot().get(&RowKey::by_id(TABLE_LINK, link.id.0)).unwrap();
     assert_eq!(row.body[0], core_rows::form::FORM_V1);
+    let link_id = link.id;
     assert_eq!(PairingLink::from_row(&row), Ok(link));
     let batch = rewrite_rows(&w.store.snapshot(), &w.part, &place());
     crate::tests::apply(&mut w.wh, batch).unwrap();
@@ -155,12 +164,8 @@ fn the_two_rows_are_written_in_the_stored_form_and_read_by_their_one_reader() {
     assert_eq!(row.body[0], core_rows::form::FORM_V1);
     assert_eq!(MachineRow::from_row(&row).ok(), machine_row(&w.part, &w.home));
     // A link row is not a machine row: the strict reader says so, it does not give an absent row.
-    let link_row = w.store.snapshot().get(&RowKey::by_id(TABLE_LINK, link_id(7, &w).0)).unwrap();
+    let link_row = w.store.snapshot().get(&RowKey::by_id(TABLE_LINK, link_id.0)).unwrap();
     assert!(MachineRow::from_row(&link_row).is_err());
-}
-
-fn link_id(n: u8, w: &World) -> PairingLinkId {
-    PairingLinkId::of(&[&[n; 32], &w.home.0.to_stored()])
 }
 
 #[test]
@@ -173,6 +178,14 @@ fn the_picked_home_keeps_everything_until_the_home_is_moved() {
     let lower = residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1));
     assert_eq!(word(lower), words::HOME_KEEPS_EVERYTHING);
     residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::FullCopy, Moment(1)).unwrap();
+    // The way through: the Owner moves the home to another machine; the old home's level is then his to lower.
+    let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
+    let (laptop, _, signed) = w.pair(1, Reach::Vault, yours, None);
+    w.fold_grant(&signed[1]).unwrap();
+    let moved = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: laptop }));
+    w.fold(&moved, PLAIN).unwrap();
+    residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1)).unwrap();
+    assert_eq!(word(residence_draft(&w.part, &setting, &w.grants, laptop, ResidenceLevel::Shallow, Moment(1))), words::HOME_KEEPS_EVERYTHING);
 }
 
 #[test]
@@ -198,14 +211,14 @@ fn a_machines_statement_is_signed_and_checked_through_one_key_path() {
 fn a_machine_states_its_receiving_key_itself_and_it_is_never_replaced() {
     let mut w = World::start_a();
     let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
-    let key = ReceivingKey(vec![7; 48]);
+    let key = receiving_key();
     // The Owner cannot say which key a machine receives with: the machine's signing key binds it.
     let by_owner = w.sign_next(&w.owner_key.clone(), receiving_key_draft(laptop, key.clone()));
     assert_eq!(word(w.fold(&by_owner, PLAIN)), words::SIGNER_NOT_ALLOWED);
     let stated = w.sign_next(&laptop_key, receiving_key_draft(laptop, key.clone()));
     w.fold(&stated, PLAIN).unwrap();
     assert_eq!(w.part.receiving_key(&laptop), Some(&key), "what a hand-over seals for");
-    let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, ReceivingKey(vec![8; 48])));
+    let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, receiving_key()));
     assert_eq!(word(w.fold(&other, PLAIN)), words::KNOWN_KEY);
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
     // A removed machine is sealed nothing.
@@ -234,6 +247,7 @@ fn a_pairing_proof_holds_for_one_redemption_only() {
         possession: reply.possession.clone(),
         admitted_on: w.home,
         temporary: None,
+        device: DeviceClass::Computer,
     };
     let act = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &paired));
     assert_eq!(word(w.fold(&act, PLAIN)), words::BAD_POSSESSION);
@@ -252,7 +266,7 @@ fn every_order_of_a_small_log_gives_one_part_once_its_ends_are_held() {
     let by_owner = w.sign(&w.owner_key.clone(), removal(laptop, RemovalReason::ByOwner), vec![base], 20);
     let gave_up = w.sign(&laptop_key, removal(laptop, RemovalReason::GaveUp), vec![base], 20);
     let unseen = w.sign(&laptop_key, World::profile(laptop, w.owner, MachineClass::Yours, 2), vec![base], 20);
-    let key = w.sign(&laptop_key, receiving_key_draft(laptop, ReceivingKey(vec![1; 8])), vec![base], 20);
+    let key = w.sign(&laptop_key, receiving_key_draft(laptop, receiving_key()), vec![base], 20);
     let acts = [&by_owner, &gave_up, &unseen, &key];
     let held = [(laptop, &by_owner), (laptop, &gave_up)];
     let mut parts = Vec::new();

@@ -1,9 +1,141 @@
 # core-machine: notes of the builder (notion 11, Machine)
 
-`cargo check -p core-machine` after a warm one-line edit: **0.44 s**. `cargo test -p core-machine`: **2.12 s** (43 tests).
-Lines of Rust: **3,811** (2,348 of code, 1,463 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
-machine that other builders shared, Tue 1 Dec 2026; two earlier measures of the same hour gave 0.28 and 0.32 s for the
-check and 0.98 and 1.06 s for the tests.
+`cargo check -p core-machine` after a warm one-line edit: **0.34 s**. `cargo test -p core-machine`: **1.46 s** (52 tests).
+Lines of Rust: **4,360** (2,599 of code, 1,761 of tests). From `tools/crate_seconds.sh core-machine`, 4 jobs, on a build
+machine that other builders shared, Tue 1 Dec 2026 (the workspace's check after the same edit: 2.55 s).
+
+## Core wave, second run (the second reader's findings; cards T26, T2, T23; the risky marks; property MA3)
+
+Tue 1 Dec 2026. Builder: Claude Fable 5.2. Brief 12 of the move plan, second run. Before this run: 3,811 lines (2,348 of
+code), 43 tests. The first run's notes are below, unchanged; where the two differ, this section holds.
+
+### What this run built
+
+- **The fold in the seam's form** (card T1, card T2). `MachineFold` implements `core_rows::act::FoldRule`: `kinds`,
+  `fold_act` over an act's plain parts, and `ends`: the kinds `machine.removed` and `machine.job_ended` end the standing
+  `machine.standing` (`STANDING_MACHINE`). WHICH machine an act ends is still read from the act by `acts::ends`. Both doors
+  (`fold_act(&SignedAct)` and the seam's) read the act through one private view, so there is one rule. The seam's parts
+  carry the signer by key id; Machine's rules need the key, so `Handed::signer_key` hands it in for that door only.
+- **Secret's receiving key.** The stand-in type is gone: `machine.receiving_key` carries `core_secret::ReceivingKey` (a
+  payload whose bytes are not a whole key of the suite does not read). `MachinePart::receiving_key(&machine)` is the reader
+  of the profile's key for `core_secret::seal_for_machine`. The fixed `MachineRecord` did not gain a field: its literal is
+  written in other crates.
+- **The hand-over's judgement of the next home** (card T26: "B must still be in, with its profile unchanged, at the send and
+  at the adopt"; `hand_over.rs`). `MachinePart::next_home(&b)` gives the value a hand-over is sealed for (`NextHome`: the
+  name, the signing key, the receiving key, whose it is and what for, and the answer in force); it refuses a machine that is
+  out, has a proved end held, has no answer of an Owner's, or has stated no receiving key. `next_home_unchanged(&sealed_for)`
+  is the verdict at the send and at the adopt, each against its own part: `machine.removed`, or `machine.profile_changed`
+  (the way through: seal again for the profile as it is now).
+- **The risky marks.** `machine.home_pick` is declared risky. A third key, `machine.remove_last_full_copy` (off, at the
+  vault), is declared risky, with its guard `removal::removal_leaves_a_full_copy`: a machine that keeps everything (the
+  picked home; with no pick the machine that made the vault, `MachinePart::first_machine`; or a level in force of full
+  copy) is not removed while no other machine that is in keeps everything, unless the Setting is on. `machine.residence`
+  stays normal. `settings::home_keeps_everything` is the picked-home guard as a verdict of its own, for every path that
+  changes a level.
+- **A machine's word on the confirmation path** (card T23, PE-13; the second reader). The key of the machine a carried
+  answer is about does not confirm it, whoever People says that key's sign-in proves (`machine.carried_over_answer`).
+- **The device class** (property MA3). `DeviceClass` (computer, phone) rides `machine.first_machine` and `machine.paired`;
+  the root's or the Owner's signature on that act approves it; none given is a computer; `DeviceClass::of_label` refuses
+  any other label, and a signed payload with any other value does not read. The machine row shows it.
+- **RP-14 as values.** `takes_write_of(machine, ends_that_saw)` takes the set of ends that saw the write, not a callback.
+- **The rows' readers check their kind**: `MachineRow::from_row` and `PairingLink::from_row` refuse a row of another kind.
+
+### The second reader's findings on this crate's files
+
+| where | taken | what |
+|---|---|---|
+| `acts.rs`, the confirmation path (medium) | yes | the guard above, with its test |
+| `settings.rs`, the home pick's mark (medium) | yes | declared risky; the Gate's test of the mark takes this key as a normal one and fails until it takes another |
+| `lib.rs`, the callback of RP-14 (medium) | yes | a set of ends as a value |
+| `pairing.rs`, links written before the stored form (medium) | no | no vault holds a row of the new format yet |
+| `rows.rs`, machine rows written before the stored form (medium) | no | the same |
+| `acts.rs`, the end's extractor and the seam (low) | yes | `MachineFold::ends`; the mark `seam-ends` is gone |
+| `tests.rs`, the positive case of `stood_at` (low) | yes | one assertion added |
+| `tests_one_name_and_ends.rs`, "until the home is moved" (low) | yes | the test moves the home and lowers the old home's level |
+| `rows.rs`, readers that add no check (low) | yes | they check the row's kind |
+| `signature.rs`, the check Replica writes again (low) | no change here | `check_statement` is the one check; the call is Replica's |
+| `tests_one_name_and_ends.rs`, the link's id written again (low) | yes | the test reads `link.id` |
+
+### Points of this run, in the fixed form
+
+seam-ends | CONTRACT-GAP | medium | CLOSED: `MachineFold` gives the seam's `ends` per kind; `acts::ends` reads which machine.
+join-seal-key | TYPE-GAP | medium | CLOSED: the receiving key is Secret's type.
+join-risky-home-pick | CROSS-NOTION | medium | CLOSED in this crate: the key is declared risky; the Gate's test of the mark must take another key.
+machine-26 | CROSS-NOTION | medium | the mark of `machine.home_pick` is read where a Setting is set; the act that moves the home (`machine.home_picked`) stays Owner-only whatever the mark, so a Grant of the Owner's that names the key, or a mark moved to normal, does not reach the act.
+machine-27 | CROSS-NOTION | medium | "keeps everything" in the guard before a removal is Machine's reading (the home, the level in force); a copy proved full is Replica's and would come in as a value.
+machine-28 | TABLE-GAP | light | a machine's device class is fixed at its first act; the old engine's class-only revision of a standing profile is not built.
+machine-29 | CONTRACT-GAP | medium | `MachinePart::home()` still gives only the pick; card T26's "at first the machine that made the vault" is `first_machine()`, read by the removal guard alone.
+machine-30 | TYPE-GAP | light | the seam's act parts carry the signer by key id; Machine's rules need the key, handed in as `Handed::signer_key`.
+machine-31 | CONTRADICTION | medium | `home()` passes over a pick that is out, not one that is held or in conflict: a picked home whose answers later conflict stays the home, against MA-3 ("no role until settled") and the old election; passing over it needs a fallback (machine-29), and card T26 says the home moves only by a hand-over.
+machine-32 | DOCS-DIFFER | light | the old engine recorded a pick of a machine that was not eligible and its election passed over it until it was; here such a pick is refused at the fold and the Owner picks again.
+machine-21 | CONTRADICTION | medium | UNCHANGED: the receiving key rides an act of its own; a paired machine states it after it adopts its pairing.
+join-people-answer | CROSS-NOTION | medium | UNCHANGED: People's one answer is not in this tree; the stand-in stays under its mark.
+join-one-name, join-ends | CROSS-NOTION | heavy | UNCHANGED: the Gate's calls (below).
+
+### What the Gate must call (its builder reads this)
+
+1. `MachinePart::one_machine_of_key(&PublicKey) -> MachinePart` where the fold's context makes the part of a vault with no
+   root, and `MachineId::of_key(&PublicKey) -> MachineId` wherever this machine's id falls back to the storage id; the
+   rooting reuses the key the copy already holds. Then `one_machine(storage id)` goes.
+2. For each act with `core_machine::ends(&SignedAct) -> Option<MachineId>` (kinds: `MachineFold.ends(&kind)`), proved on
+   its own branch on a part that holds no end: `MachinePart::hold_end(&mut self, MachineId, ActId)` before the pass in
+   Vault's order.
+3. `MachinePart::stood_for(&self, &MachineId, &ActId, &[ActId], &Ancestry) -> bool` with the act's id, at both places
+   that ask `stood_at`. Then `stood_at` goes.
+4. `settings::home_keeps_everything(&MachinePart, &MachineId, ResidenceLevel) -> Result<(), Refusal>` before the verb that
+   sets a level (or `residence_draft`, which holds it), before a generic set or clear of `machine.residence` at a
+   machine's place, and where the fold takes a signed Setting act on that slot.
+5. `Handed::signer_proves` from People's one answer at the act's parents.
+6. `pairing::receiving_key_draft(MachineId, ReceivingKey) -> ActDraft`, signed with the machine's own signing key: in the
+   rooting commit, and as a joined machine's first act. `MachinePart::receiving_key(&MachineId)` for the seal.
+7. `MachinePart::next_home(&MachineId) -> Result<NextHome, Refusal>` where the old home seals;
+   `MachinePart::next_home_unchanged(&NextHome) -> Result<(), Refusal>` at the send and at the adopt.
+8. `removal::removal_leaves_a_full_copy(&MachinePart, &GrantPart, &SettingPart, &MachineId, Moment) -> Result<(), Refusal>`
+   before the drafts of a removal are signed.
+9. `MachinePart::ends_held(&MachineId)` and `takes_write_of(&MachineId, &BTreeSet<ActId>) -> bool` where a removed
+   machine's writes are received (the end the part names is the least id of the ends held, not a cut in time).
+10. A phone's host sets `PairingAnswer::device`; the rooting uses `pairing::first_machine_draft_on(.., DeviceClass)`.
+
+### The old engine's fixes, as properties (brief 12): one table
+
+| id | held by, or why it fell away |
+|---|---|
+| MA1 | `tests::ma_1_a_machine_joins_only_on_the_owners_yes`; `tests_one_name_and_ends::a_machines_statement_is_signed_and_checked_through_one_key_path` (each proof is checked with the machine's key in the part as it is now). "A conflicting connection identity" fell away: the connection is the host's transport. |
+| MA2 | `tests::the_joining_machine_checks_the_pairing_act_against_what_it_answered`; `tests::ma_4_pairing_alone_never_makes_a_machine_run_work` (the pin gives no power). |
+| MA3 | `tests_second_run::ma3_the_profile_records_the_device_class_a_computer_unless_the_host_says_phone_and_no_other_label_reads`. |
+| MA4 | Fell away: the core holds no link credential, and a key pairs once (`machine.known_key`). Its half "fresh proof over this redemption": `tests_one_name_and_ends::a_pairing_proof_holds_for_one_redemption_only`. |
+| MA5 | `merge::tests::answers_made_apart_that_say_otherwise_leave_no_role_until_one_saw_both_whatever_their_revisions`; `tests::ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both`. |
+| MA6 | `tests::a_carried_answer_is_held_until_an_owner_confirms_it_and_a_machine_cannot_answer_over_an_owner`; `tests_second_pass::a_machine_paired_with_no_answer_is_answered_later_by_the_owner`; `tests_second_run::a_machine_whose_sign_in_proves_the_owner_cannot_confirm_what_it_said_of_itself`. |
+| MA7 | `tests_one_name_and_ends::a_vault_used_before_its_rooting_keeps_one_machine_name` (a machine is its own only by its key). |
+| MA8 | IN PART. Held at the pick: `tests_second_run::ma8_the_home_is_picked_by_an_owner_among_machines_in_and_answered_and_our_hosts_key_picks_none`; `tests::the_home_pick_needs_a_class_and_the_later_of_two_picks_stands`. NOT held after the pick: a picked home whose answers later conflict stays the home (machine-31). The fallback order when no pick stands is not Machine's (card T26: started at tick, judged by Replica). |
+| MA9 | Fell away: what an enrolment displays is the host's, and pairing issues no credential (it gives a Grant). |
+| MA10 | By construction, no test of its own: an answer acknowledges the answers among its act's ancestors (`saw`, read from the frame; exercised by the merge test of MA5). "An unanswered root request" has no counterpart here. |
+| MA11 | Fell away: the core holds no credential to renew; a link's renewal is the host's. |
+| MA12 | `tests::the_first_machine_is_signed_by_the_root_and_our_hosts_key_answers_only_for_a_hosted_machine`; `tests_one_name_and_ends::our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for`. |
+| MA13 | Fell away: a machine's addresses are the host's; no binding of addresses is in the core. |
+| MA14 | Fell away: endpoint lookups and dial receipts are the host's. |
+| MA15 | Fell away: the enrolment's network call is the host's (nothing below the host has a network). |
+| MA16 | `tests::ma_1_a_machine_joins_only_on_the_owners_yes` (a machine's own key admits no machine). |
+| MA17 | `tests_one_name_and_ends::a_machines_statement_is_signed_and_checked_through_one_key_path` (standing is read from the part afresh at each call; a removed machine states nothing). "The exact stored birth bytes" is Vault's: an act's id is the fingerprint of its bytes. |
+| one key path; a versioned domain | the same test; the domain of the signed bytes is Secret's framing of the purpose. |
+| a display rename changes no id, route, holder or standing | Fell away with the display names (a DROP): the crate holds no display name, and a machine's id is made from its key alone. |
+
+The old pairing's numbered fixes in `authority/slip_pairing/redeem.rs`, `issue.rs` and `mod.rs`, read in this run: the
+re-pairing that replaces a credential only, the endpoint bound with the pairing, the slip a device's selector names and
+the reach of a slip's messages are the host's or fell away with the credential; the invitation a pairing code binds is
+People's (card T23); "a logged enrolment proof is no fresh evidence" is the test of MA4's half above; "the first serving
+start pairs its first device as a never-profiled install does" is the rooting's first machine.
+
+### Where a stopwatch or a counter will hang (added in this run)
+
+`MachineFold::fold_act` (parents copied per act); `hand_over::next_home_unchanged` (one read of the answers per send and
+per adopt); `removal::removal_leaves_a_full_copy` (machines scanned, one Grant judgement each).
+
+### Size of this run
+
+Lines of Rust 3,811 to 4,360: code 2,348 to 2,599 (251 added: the seam's form 55, the hand-over's judgement 60, the two
+guards and the third key 50, the device class 45, the rest readers and words); tests 1,463 to 1,761 (9 tests added, 43
+to 52). No outside crate, no `cfg`, feature or environment variable added. No file of the old engine was brought.
 
 ## Core wave, first run (cards T26, T2, T23; the stored form)
 
