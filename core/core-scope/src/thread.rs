@@ -55,6 +55,35 @@ pub struct ThreadFacts {
 
 const PURPOSE_THREAD: Purpose = Purpose::new("scope.thread.id");
 
+/// One thing being in a private thread lets a member see, with the id of the thread beside the
+/// place. A place has four axes and none names a thread: two threads of one room may sit at one
+/// place with different audiences, so a place never says whose audience a reader is judged by.
+/// The sight is given out only for the thread it names ([`ThreadSight::in_thread`]).
+// OPEN[scope-thread-of-a-row]: a row carries a place and no thread, so the design has no sentence for which private thread a row at a shared place was written in; until a row names its thread, the Gate can keep two threads apart by the call's destination only, and someone in both carries one thread's rows into the other through their own sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadSight {
+    thread: Id,
+    sight: Sight,
+}
+
+impl ThreadSight {
+    pub fn thread(&self) -> Id {
+        self.thread
+    }
+
+    /// The sight, for a read or a showing in the thread `thread`; nothing in any other thread,
+    /// whatever place that one sits at.
+    pub fn in_thread(&self, thread: &Id) -> Option<Sight> {
+        (self.thread == *thread).then_some(self.sight)
+    }
+}
+
+/// What `who` may see in the thread `thread`, from the sights of every thread they are in
+/// ([`PrivateThread::thread_sights_of`]): only the sights that name that thread.
+pub fn sights_in_thread(of_every_thread: &[ThreadSight], thread: &Id) -> Vec<Sight> {
+    of_every_thread.iter().filter_map(|s| s.in_thread(thread)).collect()
+}
+
 /// The stored audience of one private thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateThread {
@@ -266,12 +295,16 @@ impl PrivateThread {
         Roster { of: self.thread, members }
     }
 
-    /// What being in the thread lets `who` see: the thread's place, in each window (SP-3).
+    /// What being in the thread lets `who` see: the thread's place, in each window (SP-3), each
+    /// with the thread's id beside it. The call a reader's scope is made from.
+    pub fn thread_sights_of(&self, who: &Id) -> Vec<ThreadSight> {
+        let sight = |w: &crate::Window| ThreadSight { thread: self.thread, sight: Sight { place: self.place, window: *w, floor: level::RESTRICTED } };
+        self.fold().get(who).map(|f| f.windows.iter().map(sight).collect()).unwrap_or_default()
+    }
+
+    // TRIAL[join-scope-12]: the sights without their thread, kept for the Gate's reader until it names the thread a call is in ([`Self::thread_sights_of`], [`sights_in_thread`]); through this one two threads at one place are one.
     pub fn sights_of(&self, who: &Id) -> Vec<Sight> {
-        self.fold()
-            .get(who)
-            .map(|f| f.windows.iter().map(|w| Sight { place: self.place, window: *w, floor: level::RESTRICTED }).collect())
-            .unwrap_or_default()
+        self.thread_sights_of(who).into_iter().map(|s| s.sight).collect()
     }
 
     /// The merge of two machines' copies of one thread's audience (SP-4).
@@ -293,6 +326,17 @@ impl PrivateThread {
             return Err(Refusal::new(words::OTHER_ROSTER, "a thread's audience holds the log of another roster"));
         }
         Ok(t)
+    }
+
+    /// The audience of the thread `thread`, from the stored row its id is the key of. This is how
+    /// a thread's roster is found: by the thread's id, never by a place (two threads may share
+    /// one). A row that holds another thread's audience is refused.
+    pub fn of_thread(thread: &Id, bytes: &[u8]) -> Result<PrivateThread, Refusal> {
+        let t = Self::from_bytes(bytes)?;
+        match t.thread == *thread {
+            true => Ok(t),
+            false => Err(Refusal::new(words::OTHER_ROSTER, format!("the row read for the thread {thread} holds the audience of another thread"))),
+        }
     }
 }
 

@@ -50,6 +50,8 @@ pub mod stricter;
 pub mod thread;
 
 #[cfg(test)]
+mod two_threads;
+#[cfg(test)]
 mod test_values;
 
 use core_base::fingerprint::Id;
