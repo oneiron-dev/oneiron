@@ -284,7 +284,7 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
     let mut value = open_version(keystore, record, admitted.version)?;
     if !watchable(&value) {
         wipe_vec(&mut value);
-        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the value is too short, holds `%` or the redaction mark, or is not visible ASCII: its stripping from an answer could not be sure, so it is not placed"));
+        return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the value is too short, holds `%` or the redaction mark, lies inside the mark, or is not visible ASCII: its stripping from an answer could not be sure, so it is not placed"));
     }
     let (header_name, header_value) = match &record.placement {
         Placement::BearerHeader => {
@@ -342,12 +342,17 @@ pub const STRIPPED: &[u8] = b"[redacted]";
 /// The fewest bytes a value the broker places may have: a shorter one is found by chance in answers.
 pub const MIN_PLACED_LEN: usize = 8;
 
-/// True when every form of `value` can be found again in an answer, so a placed value can be stripped.
+/// True when every form of `value` can be found again in an answer, so a placed value can be
+/// stripped, and no stripped answer holds it.
 /// [`place`] refuses a value that is not; the Gate can ask it at a put meant for the broker, so the
 /// Owner learns it then and not at the first use.
 // PORTED FROM crates/oneiron-broker/src/strip.rs (the watchable rule): a key outside the URL-byte alphabet, holding `%`, shorter than 8 or holding the redaction mark is refused, never injected.
 pub fn watchable(value: &[u8]) -> bool {
-    value.len() >= MIN_PLACED_LEN && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%') && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
+    value.len() >= MIN_PLACED_LEN
+        && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%')
+        && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
+        // A value inside the mark would stand in every stripped answer.
+        && !STRIPPED.windows(value.len()).any(|w| w == value)
 }
 
 /// Removes every form of `value` from `answer`: the raw bytes (so also `Bearer <value>`), its JSON
@@ -853,6 +858,7 @@ mod tests {
             seed ^= seed << 17;
             (seed % below as u64) as usize
         };
+        assert!(!watchable(b"redacted") && !watchable(b"[redacted"), "a value inside the mark is refused: every stripped answer would hold it");
         let alphabet: Vec<u8> = (0x21..=0x7e).filter(|b| *b != b'%').collect();
         for case in 0..4000 {
             let value: Vec<u8> = (0..8 + next(17)).map(|_| alphabet[next(alphabet.len())]).collect();
