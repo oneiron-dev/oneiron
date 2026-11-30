@@ -60,10 +60,11 @@ pub fn read_end(view: &dyn View) -> Result<Option<VaultEnd>, Refusal> {
 }
 
 // PORTED FROM crates/oneiron-server/src/server/deletion.rs @ fc850abbb26 (the deletion marker read before serving).
-/// VA4: whether the vault serves requests and ordinary background work. A deleted, gone or erased vault does not;
-/// an end row that cannot be read fails closed. While an end waits or is held, the vault still serves.
-pub fn serves(view: &dyn View) -> Result<(), Refusal> {
-    match read_end(view)?.map(|e| e.state) {
+/// VA4: whether the vault serves requests and ordinary background work, judged on the end row as read
+/// (`serves(read_end(view)?.as_ref())`: an end row that cannot be read fails closed there). A deleted, gone or erased
+/// vault does not serve; while an end waits or is held, the vault still serves.
+pub fn serves(end: Option<&VaultEnd>) -> Result<(), Refusal> {
+    match end.map(|e| e.state) {
         None | Some(EndState::Rooted | EndState::Waiting | EndState::Held) => Ok(()),
         Some(state) => Err(Refusal::new(words::DELETED, format!("the vault is {state:?}: it serves nothing"))),
     }

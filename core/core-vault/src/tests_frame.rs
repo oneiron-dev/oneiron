@@ -1013,12 +1013,14 @@ fn va2_a_join_of_branches_changes_nothing_but_its_signers_number() {
 fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() {
     let (_, acts) = branches();
     let full = fold_order(&acts, &BTreeSet::new()).acts;
+    let ancestry = Ancestry::of(&acts);
     for p in 0..=full.len() {
         let covered: BTreeSet<ActId> = full[..p].iter().copied().collect();
         assert_eq!(fold_order(&acts, &covered).acts, full[p..].to_vec(), "prefix of {p}");
+        assert!(ancestry.covers_a_prefix(&covered), "prefix of {p}");
     }
     // Every set closed under ancestry: where Vault says it is a prefix, going on from it is the full replay's order.
-    let ancestry = Ancestry::of(&acts);
+    let mut not_prefixes = 0;
     let ids: Vec<ActId> = acts.iter().map(|a| a.id()).collect();
     for bits in 0u32..(1 << ids.len()) {
         let covered: BTreeSet<ActId> = (0..ids.len()).filter(|i| bits & (1 << i) != 0).map(|i| ids[i]).collect();
@@ -1028,23 +1030,26 @@ fn va10_the_order_from_a_checkpoint_of_a_prefix_is_the_tail_of_the_full_order() 
         let tail: Vec<ActId> = full.iter().filter(|a| !covered.contains(a)).copied().collect();
         if ancestry.covers_a_prefix(&covered) {
             assert_eq!(fold_order(&acts, &covered).acts, tail);
+        } else {
+            not_prefixes += 1;
         }
     }
+    assert!(not_prefixes > 0, "a checkpoint that a late act sorting before it makes no prefix is told apart");
 }
 
 #[test]
 fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     let mut m = Machine::new();
-    assert!(end::serves(&m.view()).is_ok());
+    assert!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).is_ok());
     m.apply(end::ask(&m.view(), EndAct::Delete, Moment(10)).unwrap());
-    assert!(end::serves(&m.view()).is_ok(), "while the end waits, the vault serves");
+    assert!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).is_ok(), "while the end waits, the vault serves");
     m.apply(end::land(&m.view(), Moment(10)).unwrap());
-    assert_eq!(end::serves(&m.view()).unwrap_err().word, words::DELETED);
+    assert_eq!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).unwrap_err().word, words::DELETED);
     let mut broken = Machine::new();
     let key = core_rows::store::RowKey::new(end::TABLE_END, b"vault".as_slice());
     let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9] };
     broken.apply(Batch::new().put(row));
-    assert_eq!(end::serves(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
+    assert_eq!(end::read_end(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
     assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");
 }
 
