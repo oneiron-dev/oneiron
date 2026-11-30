@@ -1,6 +1,6 @@
 # core-gate: notes of the cut in three (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p core-gate` after a warm one-line edit **0.48 s** | `cargo test -p core-gate` **7.79 s** after an edit (5.93 s with nothing to build) | **21,430** lines of Rust (10,566 without tests; the walk is 3,553 of the test lines).
+Three numbers: `cargo check -p core-gate` after a warm one-line edit **0.48 s** | `cargo test -p core-gate` **7.79 s** after an edit (5.93 s with nothing to build) | **21,435** lines of Rust (10,571 without tests; the walk is 3,553 of the test lines).
 Measured by hand (`tools/crate_seconds.sh` is not there yet): nelly, 8 jobs, load 12 to 22 from other builders, median of 3, a private const appended to `src/call.rs` before each run (the edit `price_cut.py` makes). `cargo check --workspace` after the same edit: 0.47 s. The uncut Gate, same machine, same way, same hour: check 0.99 to 1.04 s, `cargo check --workspace` 0.96 s, `cargo test -p core-gate` 8.84 to 10.22 s (6.5 s with nothing to build).
 
 What this crate is now: the four entries (`open`, `call`, `tick`, `receive`), the one writer (`commit`), the ports, the signing, the tables of declarations and the walk. Every `impl Gate` is here. `core-gate-read` and `core-gate-bodies` were cut out of it with no line of behaviour changed. The trial's `NOTES-*.md` beside this file are as they were and name files by the paths of the one crate. Tests: 237 pass, 12 ignored, 1 doc test, names kept.

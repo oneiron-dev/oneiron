@@ -1,6 +1,6 @@
 # core-gate-bodies: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p core-gate-bodies` after a warm one-line edit **0.71 s** | `cargo test -p core-gate-bodies` **1.73 s** after an edit (0.47 s with nothing to build) | **5,797** lines of Rust (4,056 without tests).
+Three numbers: `cargo check -p core-gate-bodies` after a warm one-line edit **0.71 s** | `cargo test -p core-gate-bodies` **1.73 s** after an edit (0.47 s with nothing to build) | **5,800** lines of Rust (4,061 without tests).
 Measured by hand (`tools/crate_seconds.sh` is not there yet): nelly, 8 jobs, load 12 to 22 from other builders, median of 3, a private const appended to `src/core_body/memory.rs` before each run (the edit `price_cut.py` makes). `cargo check --workspace` after the same edit: 1.18 s (this crate, then `core-gate`). The uncut Gate, same machine, same way, same hour: check 0.99 to 1.04 s, `cargo check --workspace` 0.96 s, `cargo test -p core-gate` 8.84 to 10.22 s (6.5 s with nothing to build).
 
 What this crate is: the core's own verbs, cut out of the trial's `core-gate` with no line of behaviour changed. `src/core_body/` as it was (17 files, the `#[path]` layout of `part_a.rs` and `part_b.rs` kept); new: `lib.rs`. It names `core-gate-read` and never `core-gate`, not as a dev-dependency either. Tests: 76 pass, names kept (`core_body::...`).
