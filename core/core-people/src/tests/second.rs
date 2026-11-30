@@ -690,3 +690,37 @@ fn removing_the_owner_key_that_roots_the_vault_ends_only_its_binding() {
     let a = Admitted { person: PersonId::of(&[b"late"]), kind: PersonKind::Human, invitation: None, rooting: true, first: false };
     assert_eq!(word(v.fold(&oh, ActDraft::of(KIND_PERSON_ADMITTED, &a), &h)), words::NOT_THE_ROOTING);
 }
+
+// ---------------------------------------------------------------------------------------------
+// 6. Card T23: an accept is the invitee's own, by a key, once, on the machine the invitation names
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn t23_an_accept_replayed_on_another_machine_admits_nobody() {
+    let (mut v, oh, _) = start_a();
+    let id = v.invite_by_link(&oh, v.first, PersonKind::Human, None);
+    let (inv, _) = read_invitation(&v.store.snapshot(), &id).unwrap();
+    assert_eq!(inv.proof.as_ref().map(|p| p.asks), Some(ProofAsked::Key), "the invitation records the proof it asks for");
+    let (nh, nk) = v.w.key();
+    // What the invitee presented here, shown again to another machine: that machine admits
+    // nobody for this invitation (PE-5), whatever is presented.
+    let here = ch_at(v.w.vault, 20, "here");
+    let presented = v.present(&nh, id, SECRET, &here);
+    let there = ch_at(v.w.vault, 20, "there");
+    assert_eq!(word(prove_invitee(&v.store.snapshot(), &presented, &there)), words::WRONG_MACHINE);
+    // The signed accept, carried to another machine's door.
+    let proved = prove_invitee(&v.store.snapshot(), &presented, &here).unwrap();
+    let draft = invitee_accept_draft(&v.store.snapshot(), &proved, SECRET, KeyClass::Device).unwrap();
+    let accept = v.w.sign(&nh, draft, 20);
+    let replayed = accept_by_invitee(&v.store.snapshot(), &proved, Some(accept.clone()), machine("there"), Moment(20), place());
+    assert_eq!(word(replayed), words::WRONG_MACHINE);
+    // On the machine it names it counts once; the same act arriving again changes nothing.
+    let power = v.with_power();
+    let acc = accept_by_invitee(&v.store.snapshot(), &proved, Some(accept.clone()), machine("here"), Moment(20), place()).unwrap();
+    fold_act(&mut v.part, &accept, &power).unwrap();
+    apply(&mut v.wh, acc.batch).unwrap();
+    assert_eq!(v.part.person_of_key(&nk), Some(acc.person));
+    assert_eq!(word(fold_act(&mut v.part, &accept, &power)), words::INVITATION_CLOSED);
+    assert_eq!(word(accept_by_invitee(&v.store.snapshot(), &proved, Some(accept), machine("here"), Moment(21), place())), words::INVITATION_CLOSED);
+    assert_eq!(v.part.everyone_in().len(), 2, "one record for the invitee");
+}

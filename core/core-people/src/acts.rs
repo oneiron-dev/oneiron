@@ -37,7 +37,8 @@ pub const KIND_RECOVERY_ROOT_SET: Name = Name::new("people.recovery_root_set");
 pub const KIND_WAY_BACK_HELD: Name = Name::new("people.way_back_held");
 /// The wait of a way back in cancelled (TRIAL[people-2]).
 pub const KIND_WAY_BACK_CANCELLED: Name = Name::new("people.way_back_cancelled");
-/// The wait of a way back in ended, and what it held landed (TRIAL[people-2], TRIAL[people-12]).
+/// The wait of a way back in ended, and what it held landed: a signed act of the machine that
+/// settles the hold (TRIAL[people-2]; card T24).
 pub const KIND_WAY_BACK_LANDED: Name = Name::new("people.way_back_landed");
 /// "Switch back to web sign-in", made with a key (TRIAL[people-2]).
 pub const KIND_SIGN_IN_SWITCH: Name = Name::new("people.sign_in_switch");
