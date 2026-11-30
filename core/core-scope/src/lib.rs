@@ -15,7 +15,9 @@
 //! - the rosters Scope keeps (step 3, 1.1): a room's ([`room`], with its roles as data in
 //!   [`roles`]) and a private thread's ([`thread`]), each the fold of a change log ([`log`]) whose
 //!   merge keeps SP-4; pure moves that give the new roster and the line it adds;
-//! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4);
+//! - the scope given to a contact, a reader outside the vault ([`contact`], seam 4), and the one
+//!   spelling of the address a contact is found by ([`address`]);
+//! - the relationship key of a row as a set, and its meet ([`relationship`]);
 //! - the audience rule ([`audience`]) and the route out ([`route`]), seam 4;
 //! - the stricter of two, once, for Setting and Grant ([`stricter`]);
 //! - the reader's scope from proved facts, the meet of everyone an answer reaches, and the reader
@@ -27,12 +29,14 @@
 //! Scope reads no clock and starts nothing; moments are handed in.
 // OPEN[C-07]: when a new subject is a world or a new vault is hidden here: it changes what `Place::world` names and nothing outside this crate.
 
+pub mod address;
 pub mod ancestry;
 pub mod audience;
 pub mod contact;
 pub mod disclosure;
 pub mod log;
 pub mod reader;
+pub mod relationship;
 pub mod roles;
 pub mod room;
 pub mod route;
@@ -187,6 +191,8 @@ pub mod words {
     pub const PERSON_ERASED: Name = Name::new("scope.person_erased");
     /// A line carried by a signed act names a mover the act's signer does not write for.
     pub const LINE_BY_ANOTHER: Name = Name::new("scope.line_by_another");
+    /// A text handed in as a mail address is none.
+    pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
 }
 
 /// Every word of [`words`].
@@ -215,6 +221,7 @@ pub fn words() -> Vec<Name> {
         FULL_HISTORY_FROM_OUTSIDE,
         PERSON_ERASED,
         LINE_BY_ANOTHER,
+        ADDRESS_NOT_MAIL,
     ]
 }
 
