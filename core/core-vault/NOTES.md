@@ -1,7 +1,7 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.48 s | tests: 2.20 s | lines of Rust: 3,010 (2,010 code, 1,000 tests)
-(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026; the whole workspace checks again in 4.99 s.)
+Check after a one-line edit: 0.31 s | tests: 2.22 s | lines of Rust: 3,102 (2,032 code, 1,070 tests)
+(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026; the whole workspace checks again in 3.73 s.)
 
 ## Core wave, first run (1 Dec 2026): points, one per line
 
@@ -16,6 +16,7 @@ b07-8 | TYPE-GAP | light | A checkpoint's header is no row of Vault's: it travel
 b07-9 | FAULT | medium | VA4: an end row that does not read made the vault look not deleted (`end()` gave `None`). Now `read_end` and `serves` refuse (`vault.end_unreadable`) and every move of the end refuses over such a row.
 b07-10 | CROSS-NOTION | medium | OWN-OPEN, Vault's share: `VaultPart::root_way_remains(kit_anchor)` (a root key stands, or the kit's anchor can appoint one); the Gate's `check_ways_remain` runs People's share only and must add this one when Vault's part changed.
 b07-11 | SILENT | light | One act's signature is checked up to three times on its way (`append`'s frame, `fold_frame`, `parts`); card T2 asks for once: a verified value handed from `append` to the fold is a join with the Gate.
+b07-14 | CONTRACT-GAP | medium | Vault's own rule stays `part::fold_act(part, &SignedAct, handed)`, not `core_rows::act::FoldRule`: `ActParts` carries the signer by its key's id, and Vault's root is a key (the first act's signer becomes it). Moving onto `FoldRule` needs the root kept by key id (a join with the Gate's readers of `VaultPart::root`) or the key in `ActParts` (a seam).
 b07-12 | CROSS-NOTION | medium | P-256 and passkey signatures (old `crates/oneiron-authority/src/authority/crypto.rs`) have no format in `core-secret` (format 1 is Ed25519); Secret adds a format beside it, and Vault, which verifies only through `core_secret::verify`, needs no change. The old vectors belong with that format.
 b07-13 | TYPE-GAP | light | `TRIAL[vault-7]` waits on seam-T5: `Location::Vault` exists (card T5), the Store still keeps every row at a Place.
 
