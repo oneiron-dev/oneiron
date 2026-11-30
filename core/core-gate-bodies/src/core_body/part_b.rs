@@ -70,7 +70,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 }
 
 /// The words a refusal of a part-B body can end in (joined into `crate::words::words()` at the merge).
-pub(crate) mod words {
+pub mod words {
     use core_base::register::Name;
     /// The input's frame or its arguments do not decode as the verb's input form.
     pub use core_gate_read::judge::words::INPUT_UNREADABLE;
@@ -102,14 +102,14 @@ pub(crate) mod words {
     ];
 }
 
-pub(crate) fn words() -> Vec<Name> {
+pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 
 /// The effects part B's verbs reach that are no guarded act. Each write names at least one (a
 /// write that names none would meet no guarded row: `pack.write_without_effect`). The nine guarded
 /// effects are Check-in's names (`core_checkin::effects`), declared once for the core by G2.
-pub(crate) mod effects {
+pub mod effects {
     use core_base::register::Name;
     pub const ROSTER: Name = Name::new("people.roster");
     pub const KEYS: Name = Name::new("people.keys");
@@ -128,7 +128,7 @@ pub(crate) mod effects {
 }
 
 /// Part B's own effects as declarations (none of them guarded).
-pub(crate) fn effect_decls() -> Vec<EffectDecl> {
+pub fn effect_decls() -> Vec<EffectDecl> {
     effects::ALL.iter().map(|n| EffectDecl { name: n.clone(), guarded: false }).collect()
 }
 
@@ -172,12 +172,12 @@ pub(crate) fn write(
 pub use core_gate_read::judge::args;
 
 /// The output bytes of a body: its output form, in postcard.
-pub(crate) fn output<T: Serialize>(value: &T) -> Vec<u8> {
+pub fn output<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("an output of plain data encodes")
 }
 
 /// A lower crate's draft of a signed act (People's form, which Machine uses too) as the Gate's.
-pub(crate) fn act(d: core_people::ActDraft) -> ActDraft {
+pub fn act(d: core_people::ActDraft) -> ActDraft {
     ActDraft { kind: d.kind, payload: d.payload }
 }
 
@@ -187,7 +187,7 @@ pub(crate) fn draft<T: Serialize>(kind: Name, payload: &T) -> ActDraft {
 }
 
 /// The proved actor as a person.
-pub(crate) fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
+pub fn person_of(cx: &ActContext) -> Result<PersonId, Refusal> {
     cx.actor
         .as_person()
         .ok_or_else(|| Refusal::new(words::ACTOR_NOT_A_PERSON, "this verb is a person's act, and the actor is a machine or a pack"))
@@ -205,7 +205,7 @@ pub(crate) fn needs_root(verb: &Name, facts: &CoreFacts<'_>) -> Result<(), Refus
 
 /// The 32 bytes a move wants as a nonce or a challenge, from the act's own id.
 // TRIAL[verbs-b-1]: a body has no randomness (rule 3); a nonce or a pairing challenge is taken from the act's id, which the host makes and which is unique per act (GA-3), but not secret.
-pub(crate) fn bytes_of_act(cx: &ActContext) -> [u8; 32] {
+pub fn bytes_of_act(cx: &ActContext) -> [u8; 32] {
     let stored = cx.act.to_stored();
     let mut out = [0u8; 32];
     out.copy_from_slice(&stored[1..]);

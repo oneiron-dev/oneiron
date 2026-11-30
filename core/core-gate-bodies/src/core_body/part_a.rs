@@ -66,7 +66,7 @@ pub(crate) fn declarations() -> Vec<VerbDecl> {
 /// The effects part A's verbs reach that are named by a notion of part A. None of them is guarded;
 /// the guarded ones are Check-in's.
 #[allow(dead_code)]
-pub(crate) fn effects() -> Vec<EffectDecl> {
+pub fn effects() -> Vec<EffectDecl> {
     let plain = |name| EffectDecl { name, guarded: false };
     vec![
         plain(memory::EFFECT_CONTENT),
@@ -80,13 +80,13 @@ pub(crate) fn effects() -> Vec<EffectDecl> {
 
 /// The kinds of row part A writes that no notion gives as a `KindDecl`: Scope's.
 #[allow(dead_code)]
-pub(crate) fn kinds() -> Vec<KindDecl> {
+pub fn kinds() -> Vec<KindDecl> {
     scope::kinds()
 }
 
 /// The purposes of the ids part A's bodies make.
 #[allow(dead_code)]
-pub(crate) fn purposes() -> Vec<Name> {
+pub fn purposes() -> Vec<Name> {
     vec![Name::new(scope::PURPOSE_ROOM.as_str()), Name::new(scope::PURPOSE_THREAD.as_str())]
 }
 
@@ -120,7 +120,7 @@ pub mod words {
 
 /// Every word of [`words`], for the merge into the Gate's `words()`.
 #[allow(dead_code)]
-pub(crate) fn words() -> Vec<Name> {
+pub fn words() -> Vec<Name> {
     words::ALL.to_vec()
 }
 

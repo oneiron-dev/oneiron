@@ -32,6 +32,7 @@ core-run = { path = "core/core-run" }
 core-checkin = { path = "core/core-checkin" }
 core-pack = { path = "core/core-pack" }
 core-gate-read = { path = "core/core-gate-read" }
+core-gate-bodies = { path = "core/core-gate-bodies" }
 core-gate = { path = "core/core-gate" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }

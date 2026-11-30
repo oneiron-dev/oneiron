@@ -24,6 +24,7 @@ core-run = { workspace = true }
 core-checkin = { workspace = true }
 core-pack = { workspace = true }
 core-gate-read = { workspace = true }
+core-gate-bodies = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 

@@ -1,0 +1,30 @@
+[package]
+name = "core-gate-bodies"
+description = "Notion 19, Gate, the core's own verbs: each a declaration and a body that answers with a batch. Names core-gate-read, never core-gate."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-base = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+core-memory = { workspace = true }
+core-people = { workspace = true }
+core-setting = { workspace = true }
+core-grant = { workspace = true }
+core-machine = { workspace = true }
+core-project = { workspace = true }
+core-line = { workspace = true }
+core-schedule = { workspace = true }
+core-replica = { workspace = true }
+core-checkin = { workspace = true }
+core-pack = { workspace = true }
+core-gate-read = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

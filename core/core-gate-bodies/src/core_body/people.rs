@@ -176,7 +176,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 
 /// The invite's draft, for both starts: the invitation and, in a rooted vault, the admission the
 /// inviter signs. Admitted on this machine (PE-5, CHOICE C53 in People).
-pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<InviteDraft, Refusal> {
+pub fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<InviteDraft, Refusal> {
     let a: InviteArgs = args(&INVITE, input)?;
     let inviter = person_of(cx)?;
     core_people::invitation::invite(
@@ -195,7 +195,7 @@ pub(crate) fn invite_draft(cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>)
 /// A one-time due row of the core's `job` about `subject` at `at`, for the act's own commit (step
 /// 3, 1.6: "The Gate writes a due row of Schedule for it, so that `tick` runs it out"; 1.4: the wait
 /// of a way back in ends at `tick`). Nothing to write when the row is armed already.
-pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_base::fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
+pub fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, subject: core_base::fingerprint::Id, at: Moment) -> Result<Batch, Refusal> {
     let Some(decl) = facts.tables.jobs.get(job) else {
         return Err(Refusal::new(core_schedule::words::NOT_ARMED, format!("the core's declaration holds no job {job}, so its deadline cannot be armed")));
     };
@@ -208,7 +208,7 @@ pub(crate) fn arm_deadline(view: &dyn View, facts: &CoreFacts<'_>, job: &Name, s
 
 /// The due row of an invitation's end, disarmed in the commit of its answer (an accept, a
 /// decline, a withdrawal): the deadline lives while the invitation waits.
-pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
+pub fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &InvitationId) -> Result<Batch, Refusal> {
     let key = core_schedule::DueKey::new(core_gate_read::jobs::INVITATION_END, Some(invitation.0));
     if view.get(&key.row_key()).is_none() {
         return Ok(Batch::new());
@@ -217,7 +217,7 @@ pub(crate) fn disarm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invi
 }
 
 /// The due row of an invitation's end, armed in the invite's commit.
-pub(crate) fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
+pub fn arm_invitation_end(view: &dyn View, facts: &CoreFacts<'_>, invitation: &core_people::Invitation) -> Result<Batch, Refusal> {
     arm_deadline(view, facts, &core_gate_read::jobs::INVITATION_END, invitation.id.0, invitation.ends_at)
 }
 

@@ -241,6 +241,7 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-checkin",
+ "core-gate-bodies",
  "core-gate-read",
  "core-grant",
  "core-line",
@@ -251,6 +252,32 @@ dependencies = [
  "core-project",
  "core-replica",
  "core-run",
+ "core-schedule",
+ "core-scope",
+ "core-secret",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "core-gate-bodies"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-checkin",
+ "core-gate-read",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-memory",
+ "core-pack",
+ "core-people",
+ "core-project",
+ "core-replica",
  "core-schedule",
  "core-scope",
  "core-secret",

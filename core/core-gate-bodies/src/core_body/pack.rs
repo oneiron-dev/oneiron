@@ -303,7 +303,7 @@ fn remove(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
 /// The catalogue as an agent is told it on this machine: each pack says what it is here, by the
 /// table of verbs (the core, always active, and every installed pack), else by Pack's own rule over
 /// the bodies this machine has (PK-4).
-pub(crate) fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[BodyHere]) -> CatalogueListing {
+pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[BodyHere]) -> CatalogueListing {
     let mut out = listing(view, Some(bodies));
     for entry in &mut out.packs {
         if let Some(here) = verbs.here_of(&entry.name) {
@@ -315,7 +315,7 @@ pub(crate) fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bod
 
 /// Every verb that can be called on this machine: the table of verbs, without a verb whose body is
 /// not here (DESIGN.md 4.3 item 12: such a verb would be passed on, which is not built).
-pub(crate) fn verbs_here(verbs: &crate::verbs::VerbTable) -> Vec<VerbListed> {
+pub fn verbs_here(verbs: &crate::verbs::VerbTable) -> Vec<VerbListed> {
     verbs
         .iter()
         .filter(|row| !matches!(row.body, crate::verbs::VerbBody::NotHere))

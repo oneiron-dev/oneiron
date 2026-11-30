@@ -42,7 +42,17 @@ pub mod verbs {
 
 pub mod commit; // G5: the only use of the Store's write handle
 
-pub mod core_body; // the core's own verbs, declared like a pack's
+/// The core's own verbs, declared like a pack's: the crate `core-gate-bodies`, under the paths it had in this crate. Replica's
+/// steps that need the Gate itself are added here under their old path ([`core_body::part_b::replica`]).
+pub mod core_body {
+    pub use core_gate_bodies::core_body::{all, part_a};
+
+    pub mod part_b {
+        pub use core_gate_bodies::core_body::part_b::*;
+
+        pub mod replica;
+    }
+}
 
 pub mod call; // G6
 pub mod open; // G6
