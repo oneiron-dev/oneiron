@@ -17,7 +17,8 @@ impl KnownZones {
 
     /// The rules of the zone named `zone`, when it is known here.
     pub fn offsets(&self, zone: &str) -> Option<&ZoneOffsets> {
-        self.0.get(zone)
+        // A zone named with no offsets has no rules: it is not known, so a move refuses and leaves its row.
+        self.0.get(zone).filter(|rules| !rules.offsets.is_empty())
     }
 }
 
@@ -143,5 +144,20 @@ mod tests {
             assert_eq!(date.days_since_epoch(), days);
         }
         assert_eq!(CivilDate { year: 2026, month: 11, day: 15 }.weekday(), Weekday::Sunday);
+    }
+}
+
+#[cfg(test)]
+mod known_zones {
+    use super::*;
+
+    /// The door: a zone named with no rules is not a known zone, so a move refuses instead of ending the series.
+    #[test]
+    fn a_zone_named_with_no_offsets_is_not_known() {
+        let mut zones = KnownZones(BTreeMap::new());
+        zones.0.insert("Asia/Tokyo".to_string(), ZoneOffsets { offsets: Vec::new() });
+        assert!(zones.offsets("Asia/Tokyo").is_none());
+        zones.0.insert("Asia/Tokyo".to_string(), ZoneOffsets::fixed(9 * 3600));
+        assert!(zones.offsets("Asia/Tokyo").is_some());
     }
 }
