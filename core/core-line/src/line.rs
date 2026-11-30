@@ -5,29 +5,29 @@ use crate::LineId;
 use crate::rows::{LineRow, UnitClass};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
-use core_setting::{KeyTable, ReadAt, value_in_force};
+use core_decls::setting::{CompareRule, KeyDecl, Value};
+use core_setting::{KeyTable, ReadAt, Source, value_in_force};
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The Setting that holds the cap of every capped line: a map from a line's id (hex) to its cap
-/// in the line's unit. A line with no entry has a cap of zero.
+/// The Setting that holds the caps someone switched on: a map from a line's id (hex) to its cap
+/// in the line's unit. A line with no entry has no cap.
 pub const KEY_CAP: Name = Name::new("line.cap");
 
-/// Line's one setting key (handle D3). Its default refuses work, so it names its carrier: a cash
-/// line starts at zero until he raises it ("Credit freely, cash asks", ARCH-0085 6.3; DESIGN.md
-/// part 5, money).
-// TRIAL[line-2]: a cap per line needs a key with items (ARCH-0086 `item`); built one Map key with no order, whose missing entry reads zero.
+/// Line's one setting key (handle D3). Its default is the empty map: no line has a cap until
+/// somebody switches one on ("you should be able to set up some rationing regime if you wanted to
+/// but not by default", the owner's ruling of 30 Nov 2026 on brakes), so the default refuses no
+/// work.
+// TRIAL[line-2]: a cap per line needs a key with one value per item (card T28; ARCH-0086 `item`); core-decls has no such form yet, so one Map key with no order is built.
 pub fn cap_key() -> KeyDecl {
     KeyDecl::new(KEY_CAP, Value::Map(BTreeMap::new()), Value::Map(BTreeMap::new()), CompareRule::NotComparable)
-        .refuses_work(WorkBound::Cap, Some(Carrier::Loss(Loss::MoneyLeaving)))
 }
 
 /// The cap in force on one line, as a value handed to [`crate::hold`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cap {
-    /// A credit line: it spends freely.
+    /// No cap is switched on: the line is never refused for a cap.
     Uncapped,
     /// Held plus spent may reach this amount, in the line's unit, and not pass it.
     AtMost(u64),
@@ -39,20 +39,18 @@ pub fn cap_entry(line: &LineId) -> String {
 }
 
 /// Reads the cap in force on `line` from the Setting, at the vault (Line reads Setting itself:
-/// step 2, 4.3). A missing entry, an entry that is not a whole number, or a value that cannot be
-/// read gives zero: the strictest, never "no limit".
+/// step 2, 4.3). No entry is no cap, for every unit. An entry that is there but is not a whole
+/// number, or a row of the Setting that cannot be read, gives zero: a cap somebody switched on
+/// is never read as off.
 pub fn cap_in_force(view: &dyn View, keys: &KeyTable, line: &LineRow) -> Result<Cap, Refusal> {
-    if !line.unit.is_capped() {
-        return Ok(Cap::Uncapped);
-    }
     let in_force = value_in_force(view, keys, &KEY_CAP, &ReadAt::vault())?;
-    let cap = in_force
-        .value
-        .as_map()
-        .and_then(|m| m.get(&cap_entry(&line.line)))
-        .and_then(Value::as_int)
-        .map_or(0, |n| u64::try_from(n).unwrap_or(0));
-    Ok(Cap::AtMost(cap))
+    if matches!(in_force.source, Source::Unreadable(_) | Source::Conflict) {
+        return Ok(Cap::AtMost(0));
+    }
+    let Some(entry) = in_force.value.as_map().and_then(|m| m.get(&cap_entry(&line.line))) else {
+        return Ok(Cap::Uncapped);
+    };
+    Ok(Cap::AtMost(entry.as_int().and_then(|n| u64::try_from(n).ok()).unwrap_or(0)))
 }
 
 /// A maximum the caller's Grant carries on a line: the line's id and a number (step 2, 4.2: "an
@@ -79,7 +77,9 @@ pub enum Charged {
 pub enum HoldNeed {
     /// No hold: the effect meets no check of Line.
     NoHold(NoHoldBecause),
-    /// A hold before the effect; `capped` is false for credit, which spends freely.
+    /// A hold before the effect. `capped` is true for every unit: any line may carry a cap that
+    /// somebody switched on, and none carries one by default.
+    // TRIAL[join-capped]: the field is kept for the Gate's pattern (core-gate-read's `Money::Hold`); it says nothing since every line is read the same way.
     Hold { capped: bool },
 }
 
@@ -91,15 +91,16 @@ pub enum NoHoldBecause {
     OwnersOwnMachine,
 }
 
-/// Whether a quoted effect needs a hold at all, from the unit, who is charged and whether money
-/// can leave (the verb's declaration, D2). Free work on his own machines never meets this check
-/// (DESIGN.md 3.16).
-pub fn needs_hold(unit: UnitClass, charged: Charged, money_can_leave: bool) -> HoldNeed {
+/// Whether a quoted effect needs a hold at all, from who is charged and whether money can leave
+/// (the verb's declaration, D2). The free route is declared (`Charged::OwnersOwnMachine`), never
+/// inferred from the caller; free work on his own machines never meets this check (DESIGN.md
+/// 3.16).
+pub fn needs_hold(_unit: UnitClass, charged: Charged, money_can_leave: bool) -> HoldNeed {
     if !money_can_leave {
         return HoldNeed::NoHold(NoHoldBecause::MoneyCannotLeave);
     }
     match charged {
         Charged::OwnersOwnMachine => HoldNeed::NoHold(NoHoldBecause::OwnersOwnMachine),
-        Charged::Payer(_) => HoldNeed::Hold { capped: unit != UnitClass::Credit },
+        Charged::Payer(_) => HoldNeed::Hold { capped: true },
     }
 }

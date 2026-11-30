@@ -7,6 +7,7 @@
 
 use crate::issuer::{IssuerIs, IssuerRequest, ThisMachine, issuer_is, must_be_here};
 use crate::line::{Cap, GrantMaximum};
+use crate::payer::{Caller, judge_payer};
 use crate::rows::{
     CountRow, HeldFor, HoldRow, LineRow, NotHappened, WorkRow, as_seen, count_key, count_draft, hold_draft, hold_key,
     line_key, load_count, load_hold, load_line, overflow, read_line_count, unreadable, work_draft, work_key,
@@ -84,14 +85,14 @@ pub enum HoldAnswer {
     AskIssuer(IssuerRequest),
 }
 
-/// Holds the quoted amount on its line (the table's first row).
+/// Holds the quoted amount on its line (the table's first row), with the maximum of the Grant
+/// handed in looked up by the line named.
 ///
 /// Refused when held plus spent plus the amount would pass the cap in force (handed in, read by
 /// [`crate::cap_in_force`]), when the amount passes the maximum the caller's Grant carries on this
 /// line, when this act already has another hold, or when this piece of work has a hold that is
 /// held (LN-2, LN-6). A line whose issuer is not in the vault starts nothing (LN-7).
-// CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
-// CHOICE[C75]: a step that runs again as a new act takes a new hold and pays again, inside the cap.
+// TRIAL[join-payer]: the Gate still calls this form, which looks the maximum up by the line named and never asks the payer; `hold_as` is the mend.
 pub fn hold(
     view: &dyn View,
     here: &ThisMachine,
@@ -99,7 +100,29 @@ pub fn hold(
     cap: Cap,
     grant: Option<&GrantMaximum>,
 ) -> Result<HoldAnswer, Refusal> {
+    hold_within(view, here, request, cap, |_| Ok(grant.filter(|g| g.line == request.line).map(|g| g.maximum)))
+}
+
+/// Holds the quoted amount on its line for `caller` (the table's first row): the caller and the
+/// line's payer are judged as values first ([`judge_payer`]). A line that is another payer's and
+/// that no Grant of the caller names is refused with the payer to ask, and nothing is held; a
+/// maximum the caller's Grants carry on the line bounds the hold, whoever pays.
+// CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
+// CHOICE[C75]: a step that runs again as a new act takes a new hold and pays again, inside the cap.
+pub fn hold_as(view: &dyn View, here: &ThisMachine, caller: &Caller, request: &HoldRequest, cap: Cap) -> Result<HoldAnswer, Refusal> {
+    hold_within(view, here, request, cap, |line| judge_payer(caller, line).maximum())
+}
+
+/// The first row of the table, once the maximum of one hold is known from the line.
+fn hold_within(
+    view: &dyn View,
+    here: &ThisMachine,
+    request: &HoldRequest,
+    cap: Cap,
+    maximum_on: impl FnOnce(&LineRow) -> Result<Option<u64>, Refusal>,
+) -> Result<HoldAnswer, Refusal> {
     let (line_seen, line) = load_line(view, &request.line)?;
+    let maximum = maximum_on(&line)?;
     if request.unit != line.unit {
         return Err(Refusal::new(words::UNIT_MISMATCH, "the amount is quoted in another unit than the line's"));
     }
@@ -128,12 +151,12 @@ pub fn hold(
         }
         None => None,
     };
-    if let Some(g) = grant.filter(|g| g.line == request.line) {
+    if let Some(maximum) = maximum {
         // TRIAL[line-3]: the Grant's maximum bounds one hold (today's per-job maximum), a second check beside the cap.
-        if request.amount > g.maximum {
+        if request.amount > maximum {
             return Err(Refusal::new(
                 words::OVER_GRANT_MAXIMUM,
-                format!("the amount {} passes the maximum of {} the caller's Grant carries on this line", request.amount, g.maximum),
+                format!("the amount {} passes the maximum of {maximum} the caller's Grant carries on this line", request.amount),
             ));
         }
     }
@@ -168,15 +191,10 @@ pub fn hold(
 }
 
 /// LN-2: held plus spent plus the amount within the cap as it stands at this commit. Held counts
-/// as neither spent nor free: it is in the sum until it is settled or given back.
+/// as neither spent nor free: it is in the sum until it is settled or given back. A line with no
+/// cap switched on is never refused for a cap.
 fn check_room(view: &dyn View, line: &LineRow, amount: u64, cap: Cap) -> Result<(), Refusal> {
-    let cap = match cap {
-        Cap::Uncapped if line.unit.is_capped() => {
-            return Err(Refusal::new(words::CAP_MISSING, "this line has a cap and none was read"));
-        }
-        Cap::Uncapped => return Ok(()),
-        Cap::AtMost(cap) => cap,
-    };
+    let Cap::AtMost(cap) = cap else { return Ok(()) };
     let count = read_line_count(view, &line.line)?;
     let after = count.held.checked_add(count.spent).and_then(|s| s.checked_add(amount));
     match after {
