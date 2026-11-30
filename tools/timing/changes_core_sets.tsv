@@ -1,0 +1,41 @@
+crates	changes	placed_from	prs
+-	101	-	8552 10050 7627 7820 8100 10232 9037 9072 9862 10323 8054 10398 10442 9841 9877 9903 9427 9429 10262 10263 7454 8275 8393 9882 10453 10458 10463 10464 10481 10610 7845 7975 9167 9761 7662 9708 7707 7855 7944 8141 9755 9851 10030 10611 9247 9119 7830 7862 7877 7883 8298 8873 9229 9605 10039 10043 10214 10519 10520 10546 10548 7744 8019 9914 10603 8462 8820 9905 10156 7806 8538 10074 8444 10572 8352 9338 10595 10606 7698 10288 7663 9317 9636 10160 7660 9254 9286 8899 8456 8556 8867 10489 7593 9677 9395 9791 7613 8079 10274 9589 9253
+grant	13	grant	7848 8360 8589 8608 9052 9716 9890 9975 9978 9989 9992 8304 8064
+gate-read	9	gate	8843 9197 9328 9425 9856 10246 10270 10594 7603
+scope	9	scope	8104 9071 9118 9279 9362 9735 10260 7705 7741
+gate	8	gate	8163 8282 8569 8664 9210 10411 10553 10429
+memory	7	memory	7801 8287 8996 9214 9980 10176 8708
+replica	7	replica	7793 8686 9594 9846 9881 9883 10560
+setting	7	setting	10250 8344 9792 9845 8937 10357 10306
+run	5	run	8586 9531 9863 7890 10501
+secret	5	secret	7450 9433 9678 7749 7864
+store	5	store	9280 9390 9484 9507 9658
+checkin	3	checkin	7714 7834 7821
+checkin,gate	3	checkin,gate	9628 9859 9912
+machine	3	machine	9144 10226 8055
+people	3	people	9148 9713 10189
+vault	3	vault	8005 9852 10532
+checkin,run	2	checkin,run	8792 7916
+gate-bodies	2	gate	10284 10051
+memory,replica	2	memory,replica	8280 10027
+secret,vault	2	secret,vault	10187 10327
+base	1	fingerprint	8155
+checkin,gate-read	1	checkin,gate	10358
+checkin,grant,scope	1	checkin,grant,scope	8340
+checkin,setting	1	checkin,setting	9106
+decls,pack,pack-api,secret	1	pack,secret	8082
+gate,replica,run,schedule	1	gate,replica,run,schedule	10257
+gate-read,grant	1	gate,grant	7674
+gate-read,run	1	gate,run	10623
+grant,replica	1	grant,replica	9602
+grant,scope	1	grant,scope	8609
+grant,setting	1	grant,setting	7816
+machine,vault	1	machine,vault	9474
+memory,people	1	memory,people	7900
+memory,replica,store	1	memory,replica,store	10631
+memory,scope	1	memory,scope	10265
+memory,store	1	memory,store	10614
+pack,pack-api	1	pack	9805
+pack,replica,run,schedule	1	pack,replica,run,schedule	10310
+project	1	project	8402
+replica,setting	1	replica,setting	10247
