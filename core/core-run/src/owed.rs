@@ -48,7 +48,8 @@ pub struct OwedOutcome<'a> {
     pub request_key: &'a [u8],
     /// The act's place: the entry runs there.
     pub place: Place,
-    /// The machines that may call the entry (they hold the pack's body); this machine is one.
+    /// The machines that may call the entry beside this one (they hold the pack's body): one of
+    /// them may take the delivery over. The machine that records the outcome is always named.
     pub named: BTreeSet<MachineId>,
     /// The act that sent, and the pack's own Grant, under which the entry runs.
     pub started_under: StartedUnder,
@@ -59,12 +60,16 @@ pub struct OwedOutcome<'a> {
 /// outcomes. An outcome recorded twice gives the try that exists and an empty batch.
 pub fn owe_outcome(view: &dyn View, here: &Here, owed: OwedOutcome<'_>, lease_ms: u64) -> Result<(TryId, Batch), Refusal> {
     let work = owed_work(owed.request_key);
+    // The record of an outcome never waits for a pack (GA-1): the machine that records it is
+    // named whatever was handed in, so this move has no refusal of its own for a new outcome.
+    let mut named = owed.named;
+    named.insert(here.machine);
     let new = NewWork {
         work,
         kind: WorkKind::new(KIND_OUTCOME_OWED_WORK).may_be_taken_again(),
         place: owed.place,
         paid: false,
-        named: owed.named,
+        named,
         root: None,
         started_under: owed.started_under,
         parent: None,

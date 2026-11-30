@@ -39,6 +39,47 @@ fn rn_8_a_park_judged_on_a_view_older_than_the_page_is_woken_only_by_a_change_af
     assert_eq!(waking_by_commit(&view, &[change(judged_on + 3), change(own + 1)], Moment(5)), woken);
 }
 
+/// The same door through the Store's own feed, read in capped pages by a reader that began one
+/// commit after the view the park was judged on.
+#[test]
+fn rn_8_over_the_stores_own_pages_a_park_is_woken_by_the_page_that_holds_its_release_and_by_no_earlier_one() {
+    use core_rows::store::Op;
+    const READER: &[u8] = b"test.waits";
+    let mut a = Bench::a();
+    let t = a.running(new_work("w", effect()), 0);
+    let held = other_row(b"h").key;
+    let parks = park(&a.view(), &a.here(1), a.tr(t).reference(), WaitFor::Row(held.clone()));
+    a.apply(Ok(Batch::new().put(other_row(b"h"))), 1);
+    let from = a.view().seq();
+    a.write.apply(Change { expects: vec![], ops: vec![Op::Resync { reader: READER.to_vec(), through: from, at: Moment(1) }] }).expect("the reader takes its place");
+    for now in 2..=3 {
+        a.apply(Ok(Batch::new().put(other_row(b"h"))), now);
+    }
+    a.apply(parks, 4);
+    let own = a.view().written_at(&crate::wait::wait_key(t)).expect("the wait's commit");
+    a.apply(Ok(Batch::new().put(other_row(b"h"))), 5);
+    let view = a.view();
+    let (mut pages, mut woke_on, mut the_page_reading_woke_early) = (0, Vec::new(), false);
+    loop {
+        let page = a.store.read_feed(READER, 2).expect("the reader has a place");
+        if page.items.is_empty() {
+            break;
+        }
+        let entries: Vec<FeedEntry> = page.items.iter().map(|i| i.entry.clone()).collect();
+        let release_in_page = entries.iter().any(|e| e.key == held && e.seq > own);
+        assert_eq!(!waking_by_commit(&view, &entries, Moment(6)).is_empty(), release_in_page, "page {pages}: {entries:?}");
+        if release_in_page {
+            woke_on.push(pages);
+        }
+        the_page_reading_woke_early |= !release_in_page && !waking(&view, &entries, Moment(6)).is_empty();
+        a.write.apply(Change { expects: vec![], ops: vec![Op::Acknowledge { reader: READER.to_vec(), through: page.through, at: Moment(6) }] }).expect("acknowledged");
+        pages += 1;
+    }
+    assert!(pages >= 2, "the feed came in more than one page");
+    assert_eq!(woke_on.len(), 1, "exactly the page with the release wakes the try");
+    assert!(the_page_reading_woke_early, "the reading without commit numbers wakes on a page before the park");
+}
+
 #[test]
 fn a_settlement_takes_every_try_that_carries_its_hold_out_of_the_index_also_the_try_its_own_batch_closes() {
     let mut a = Bench::a();
