@@ -20,6 +20,8 @@ use core_rows::store::{Batch, Change, Draft, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod rooting;
+
 const P: Purpose = Purpose::new("test.project");
 fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
@@ -665,9 +667,9 @@ fn the_home_rooms_roster_is_the_projects_seats() {
     assert_eq!((role("lou"), role("bob"), role("mia"), role("dan")), (Some(roles::LEAD), Some(roles::BOARD), Some(roles::MEMBER), None));
 }
 
-/// The door of start B's rooting (the trial points project-2 and gate-g6-16), narrowed and not
-/// wired (`OPEN[rooting-proof]`): the key handed as the vault's root seals the root project for the
-/// Owner the rooting names, who holds no key yet, once, at the rooting; the same key does not seal
+/// The door of start B's rooting (the trial points project-2 and gate-g6-16, `CHOICE[rooting-proof]`):
+/// the key that signed People's first admission seals the root project for the person it
+/// admitted, who holds no key yet, once, at the rooting; the same key does not seal
 /// for anyone else, seals no second time, and makes no other revision count.
 #[test]
 fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_key() {
@@ -679,19 +681,19 @@ fn start_b_the_vaults_root_key_seals_the_root_project_for_an_owner_who_holds_no_
     let host = v.handles[&person("nia")].clone();
     let host_key = v.keys.public(&host).expect("our host's key");
     v.people.unbind_key(&host_key);
-    let rooting = core_people::Rooting::Hosted { host: host_key };
+    let first = core_people::FirstAdmission { act: core_vault::ActId::of(&[b"the rooting"]), root: host_key, person: ann };
     let mut m = Machine::new("one");
     let (root, batch) = first_commit(&m.view(), ann, PersonKind::Human, vault_place(), Moment(1)).expect("the first commit");
     m.apply(batch);
 
     let body = draft_seal(&m.view(), root, Moment(2), &v.handed()).expect("a seal's draft");
     let by_root = SignedRevision::sign(body.clone(), ann, &v.keys, &host).expect("our host's key signs");
-    let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the root handed in, the key speaks for nobody");
+    let refused = seal(&m.view(), &by_root, &v.handed()).expect_err("without the first admission handed in, the key speaks for nobody");
     assert_eq!(refused.word, words::KEY_NOT_SIGNERS);
     let for_bob = SignedRevision::sign(body, person("bob"), &v.keys, &host).expect("signed");
-    let handed = v.handed().rooted_by(&rooting, ann);
+    let handed = v.handed().admitted_first(Some(first));
     assert_eq!(seal(&m.view(), &for_bob, &handed).expect_err("bob is no Owner").word, words::KEY_NOT_SIGNERS);
-    let mut for_another_owner = v.handed().rooted_by(&rooting, ann);
+    let mut for_another_owner = v.handed().admitted_first(Some(first));
     for_another_owner.owners.persons.insert(person("bob"));
     assert_eq!(seal(&m.view(), &for_bob, &for_another_owner).expect_err("bob is an Owner the rooting does not name").word, words::KEY_NOT_SIGNERS);
 

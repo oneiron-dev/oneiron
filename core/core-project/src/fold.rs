@@ -25,7 +25,7 @@ use crate::revision::{GoalRecord, Proof, RevisionId, RevisionKind, Revision, Sig
 use crate::{ProjectId, Seats, words};
 use core_base::fingerprint::Id;
 use core_grant::GrantPart;
-use core_people::{PeoplePart, PersonId, Rooting};
+use core_people::{FirstAdmission, PeoplePart, PersonId};
 use core_secret::PublicKey;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
@@ -60,28 +60,26 @@ impl<'a> Handed<'a> {
         Handed::new(people, core_grant::owners(grant, people), rooted)
     }
 
-    /// The values with the vault's root key and the Owner its rooting names handed in. Whether
-    /// the vault is rooted stays as handed. Not called by the Gate: see `OPEN[rooting-proof]` at
-    /// [`root_seals_for_owner`].
-    pub fn rooted_by(mut self, rooting: &Rooting, first_owner: PersonId) -> Handed<'a> {
-        self.owners.root_key = rooting.root_key();
-        self.owners.first_owner = Some(first_owner);
+    /// The values with People's first admission handed in ([`core_people::PeoplePart::first_admission`]):
+    /// the act by which the rooting admitted the first person and the key that signed it. Whether
+    /// the vault is rooted stays as handed. The Gate's one call: `.admitted_first(people.first_admission())`.
+    pub fn admitted_first(mut self, first: Option<FirstAdmission>) -> Handed<'a> {
+        self.owners.first = first;
         self
     }
 }
 
 /// Who speaks as an Owner. Draft ch 1, Vault: the vault "begins with one fixed first act that
 /// needs no Grant: the id, the first Owner, the root project, the first way back in"; its signer,
-/// the vault's root key, speaks for the Owners when it seals. In start B that key is our host's,
-/// which vouches for a first Owner who holds no key yet.
+/// the vault's root AT the rooting, seals the root project for that first Owner. In start B that
+/// key is our host's, which vouches for a first Owner who holds no key yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Owners {
     /// The Owners, by Grant's answer.
     pub persons: BTreeSet<PersonId>,
-    /// The key that signed the vault's first act; `None` before the rooting.
-    pub root_key: Option<PublicKey>,
-    /// The Owner the vault's first act names; `None` before the rooting.
-    pub first_owner: Option<PersonId>,
+    /// People's first admission: the person the rooting admitted and the key that signed it. It
+    /// never changes, also not at a hand-over of the home. `None` before the rooting.
+    pub first: Option<FirstAdmission>,
 }
 
 impl Owners {
@@ -92,7 +90,7 @@ impl Owners {
 
 impl FromIterator<PersonId> for Owners {
     fn from_iter<I: IntoIterator<Item = PersonId>>(persons: I) -> Owners {
-        Owners { persons: persons.into_iter().collect(), root_key: None, first_owner: None }
+        Owners { persons: persons.into_iter().collect(), first: None }
     }
 }
 
@@ -122,15 +120,15 @@ pub fn signer_of(revision: &SignedRevision, handed: &Handed) -> Result<PersonId,
     }
 }
 
-/// Whether a revision signed by `key` is the vault's root sealing at the rooting: a seal that
-/// supersedes no earlier seal (the seal made at the rooting), signed by the key handed as the
-/// vault's root, naming as its signer the Owner the rooting names, who is still an Owner. It is
-/// meant for start B, where our host's key speaks for no person and the first Owner holds no key.
-// OPEN[rooting-proof]: NOT WIRED, and must not be wired as it stands; the Gate hands no root key, so this is false today. Two faults found by the second reader of the first run: (1) a root key handed in speaks for the first Owner for as long as it is handed, also after that Owner's own key has ended our host's stand-in, so our host could seal again; (2) the value the Gate would hand, the vault's rooting (`Folded::rooting()`), is the CURRENT custody key, so a hand-over of the home would make the next fold drop the first seal and accept the new key's. The design's answer (a proof of the first seal that outlives custody) waits for cards T23 and T26. Narrowed here as far as needs no design decision: only a seal naming no earlier seal, only for the Owner the rooting names.
+/// Whether a revision signed by `key` is the seal made at the rooting: a seal that supersedes no
+/// earlier seal, signed by the key that signed People's first admission, naming as its signer the
+/// person that admission admitted, who is still an Owner. It is meant for start B, where our host's
+/// key speaks for no person and the first Owner holds no key yet. The custody key the vault holds
+/// now plays no part.
+// CHOICE[rooting-proof]: the root seal is proved by People's first admission (`PeoplePart::first_admission`), a value written once from the log. The two faults of the earlier open mark are closed: (1) our host cannot seal again for the first Owner, since only a seal that names no earlier seal counts this way, and `moves::seal` refuses a seal that does not name every seal held, so after the rooting's seal no second one qualifies; (2) a hand-over of the home changes nothing here, since the key is the one that signed the first admission, not the custody key of today: the first seal keeps counting and a seal by the new custody key does not.
 pub fn root_seals_for_owner(revision: &SignedRevision, key: &PublicKey, owners: &Owners) -> bool {
     matches!(&revision.body.kind, RevisionKind::Seal { seen } if seen.is_empty())
-        && owners.root_key.as_ref() == Some(key)
-        && owners.first_owner == Some(revision.signer)
+        && owners.first.is_some_and(|f| f.root == *key && f.person == revision.signer)
         && owners.contains(&revision.signer)
 }
 

@@ -25,3 +25,4 @@ postcard = { workspace = true }
 core-store = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+core-vault = { workspace = true }

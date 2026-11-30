@@ -102,7 +102,7 @@ pub enum Proof {
     Signed { key: PublicKey, signature: Signature },
     /// Not signed: counts only in a vault with no root, where the one machine's rows stand in for
     /// the fold (step 2, 4.5 start C). The first commit's root birth is one.
-    // TRIAL[project-2]: on a bare node nobody holds a key, so a signed history cannot start there; unsigned revisions count only while the vault has no root, and the rooting seals each project: by the Owner's key in start A, by the vault's root key for the first Owner in start B (`fold::root_seals_for_owner`, not wired: `OPEN[rooting-proof]`).
+    // TRIAL[project-2]: on a bare node nobody holds a key, so a signed history cannot start there; unsigned revisions count only while the vault has no root, and the rooting seals each project: by the Owner's key in start A, by the key that signed People's first admission, for the person it admitted, in start B (`fold::root_seals_for_owner`, `CHOICE[rooting-proof]`).
     Unsigned,
 }
 
