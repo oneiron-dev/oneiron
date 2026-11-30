@@ -208,7 +208,9 @@ fn refuse(word: Name, why: impl Into<String>) -> Result<Taken, Refusal> {
 /// for it, and nothing is written again.
 // PORTED FROM crates/oneiron/src/sync/quarantine/writes_batch.rs @ fc850abbb26 (FIX 2691: a divergent copy meets this vault's copy at every pass; one record per rejection, under its key and a digest of the row). The record keeps the unit whole for a person here, not a hash: card RP-11's "kept for review" (`SetAsideBody`).
 fn put_aside(view: &dyn View, batch: Batch, key: &RowKey, row: &Row, why: Name) -> Batch {
-    if view.get(&set_aside_key(key, row)).is_some() {
+    // The same row set aside for another reason since: the record takes the reason of this pass.
+    let stands = view.get(&set_aside_key(key, row)).and_then(|r| r.read_in_form::<SetAsideBody>().ok());
+    if stands.is_some_and(|s| s.why == why) {
         return batch;
     }
     batch.put(set_aside_draft(key, row, why))
@@ -303,6 +305,11 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             None => set_aside(view, &c.key, &c.row, words::UNIT_UNREADABLE),
         };
     }
+    // A roster (a room's, a private thread's) is made on every machine from counted acts, by
+    // Scope's signed fold: a roster row that arrives is neither installed nor merged.
+    if c.key.table == core_scope::TABLE_ROOM || c.key.table == core_scope::TABLE_THREAD {
+        return refuse(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives");
+    }
     let kind = h.kinds.get(&c.row.kind);
     if let Some(k) = kind
         && k.table != c.key.table
@@ -341,7 +348,8 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             taken.carried.push(Op::Put { key: c.key.clone(), row: c.row.clone() });
             landed = true;
         }
-        Some(held) => match merge_rows(rule, &c.key, &held, &c.row) {
+        // A record of a hand-over never goes back (card T26); any other row by its kind's rule.
+        Some(held) => match crate::copies::handover_that_stands(&c.key, &held, &c.row).map_or_else(|| merge_rows(rule, &c.key, &held, &c.row), Ok) {
             Ok(Merged::Keep) => {}
             Ok(Merged::Take(row)) => {
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));

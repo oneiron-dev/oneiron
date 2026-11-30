@@ -5,6 +5,52 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## Core wave, run 3 (a cancel the next home decides, receipts that travel compared, rosters never taken from a row)
+
+check_s: 0.53 | test_s: 2.21 | rust_lines: 10375 (from `tools/crate_seconds.sh core-replica`, run on the build
+machine beside other builds, not on the measuring machine)
+
+What changed, in one place each:
+- The cancel of a hand-over (card T26, `copies::home`). The next home decides between "adopted" and "cancel taken", and
+  the old home only relays: it stays frozen until it holds the next home's signed word. Four steps, each one batch:
+  `offer_leaves` (the old home signs that the sealed offer leaves, before the image is given out; `adopt` takes only an
+  offer that carries this word, so while the old home's record lacks it no machine was ever able to adopt);
+  `cancel_handover` (the old home's own write, only while the offer never left); `take_cancel` (the next home, not yet
+  adopted, writes "cancel taken" under its signature, and from then on refuses the offer); `cancel_taken` (the old home
+  checks that signature against Machine's record and serves again). `HandOverRecord` carries the two words as optional
+  fields. The property has its own test, `copies/tests/handover_orders.rs`: from every shape the two copies can reach,
+  every step is tried, so every order of the six steps, each any number of times, is covered; never two machines that
+  do home work. With the check in `cancel_handover` taken out, the test fails at "leave, cancel on A, arrive, adopt".
+- The compare leaves out no kind by name. `compared` reads the declarations the Gate hands in: a receipt that travels is
+  compared, and a receipt of an arrival is left out when its kind is declared to stay on one machine (card T21,
+  `gate.receipt_of_arrival`). `LEFT_OUT_OF_THE_COMPARE` and its mark `TRIAL[join-t21-arrival-kind]` are gone.
+- The record of a hand-over travels as a row. In the receive the record that has gone further stands (sealed, then
+  sealed and left, then decided), whatever the two machines' clocks say (`copies::home::handover_that_stands`): a
+  machine that took the cancel never holds the offer as open again because a stale "sealed" row arrived after.
+- A roster (a room's, a private thread's) is never taken from a row that arrives: `receive` refuses a row of either
+  table with `replica.local_authority`, neither installing nor merging it. Every machine makes its rosters from counted
+  acts by Scope's signed fold. The two union rules of `merge` are gone with their code.
+- A row set aside again for another reason: the record takes the reason of the last pass (`receive::put_aside`).
+- `judge_compare_as_held_now`: the judgement of a compare with the copy's level in force and its Grant's reach as the
+  Gate reads them now, beside `judge_compare` (which reads the holding row, else Machine's uncapped record).
+- `copies::purposes` lists every purpose of the part: the row's travelling version, the legal copy's binding, and the
+  two new words of a hand-over were missing or new.
+
+Points, in the fixed form:
+- b16-3-1 | CROSS-NOTION | heavy | until the Gate folds Scope's four act kinds into the roster tables, a roster made on one machine reaches no other: Replica no longer carries it in
+- b16-3-2 | CONTRACT-GAP | heavy | until the Gate writes receipts of arrivals under a kind declared to stay on one machine, a home that took anything in lists them, and no copy compares as full with it
+- b16-3-3 | CONTRACT-GAP | medium | a record of a hand-over that arrives as a row is taken by how far it has gone and is not checked against the signatures it carries: `cancel_taken` and `adopt` check them, the receive does not, so a machine in the vault can still send a forged "decided" record (before this run: by a later stamp)
+- b16-3-4 | SILENT | light | the old home keeps no row "cancel asked": the cancel is durable on the next home alone, and the Gate sends it until it holds an answer
+- b16-3-5 | CONTRACT-GAP | light | `behind::units_for_peer` still lists rows of the two roster tables as structure; the receiver refuses them
+
+Old-fix properties touched by this run (the table of run 2 below stands for the rest): RP28 and RP9 are held by
+`a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`, `rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption`
+and `in_every_order_of_offer_adopt_cancel_and_their_arrivals_never_two_homes_serve` and
+`a_decided_hand_over_never_goes_back_to_sealed_on_a_stale_row_whatever_the_clocks_say`; RP30 also by
+`a_copy_that_lacks_a_receipt_that_travels_is_not_full`; RP11 (the set-aside record) also by
+`a_row_set_aside_again_for_another_reason_names_the_new_reason`; RP2 holds for rows and marks, and a roster is no
+longer part of it (`a_roster_row_that_arrives_is_neither_installed_nor_merged`).
+
 ## Core wave, run 2 (the second reader's findings on card T26, and the ports)
 
 check_s: 0.53 | test_s: 1.94 | rust_lines: 9988 (from `tools/crate_seconds.sh core-replica`, run on the build
@@ -14,17 +60,17 @@ What changed, in one place each:
 - The judgement of a compare reads the copy's level from its holding row, else from Machine's record of it.
 - The compare (`copies::home`): a row is listed by what travels of it (`travelling_version`): a signed act by its own id,
   any other row by its kind, place and body, never by the stamp a machine gave it (`Row::version` holds the stamp, and a
-  machine stamps an arriving act with its own commit). `LEFT_OUT_OF_THE_COMPARE` leaves out the Gate's receipts by name
-  until the Gate declares arrivals a kind of their own (card T21). The home countersigns only a record of its own point,
+  machine stamps an arriving act with its own commit). `LEFT_OUT_OF_THE_COMPARE` left out the Gate's receipts by name
+  (run 3: gone; the kind's declaration decides). The home countersigns only a record of its own point,
   its time included. A pick while the home is away stands only on the last compare the picked copy keeps.
 - `adopt` and `cancel_handover` judge the hand-over's record this copy holds, not the one handed in: the first sealed offer
-  is refused once the cancel landed, and a cancel is not made twice.
+  is refused once the cancel landed, and a cancel is not made twice. (Run 3: the next home decides a cancel; see above.)
 - The sealed copy for a legal order is sealed for the Owner alone (`SealForOwner`, Secret's seal over the Owner's
   receiving key), bound to the order and the source copy (`legal_copy_binding`).
 - A unit set aside is kept once: sent again, it writes nothing (`receive::put_aside`).
 
 Points, in the fixed form:
-- b16-2-1 | CONTRACT-GAP | heavy | `LEFT_OUT_OF_THE_COMPARE` (`TRIAL[join-t21-arrival-kind]`) leaves out every `gate.receipt` row, the receipts of calls with those of arrivals, because Replica cannot read the Gate's receipt; it empties when the Gate gives arrivals the local kind `gate.receipt_of_arrival`
+- b16-2-1 (closed in run 3 on Replica's side, see b16-3-2) | CONTRACT-GAP | heavy | `LEFT_OUT_OF_THE_COMPARE` (`TRIAL[join-t21-arrival-kind]`) leaves out every `gate.receipt` row, the receipts of calls with those of arrivals, because Replica cannot read the Gate's receipt; it empties when the Gate gives arrivals the local kind `gate.receipt_of_arrival`
 - b16-2-2 | CROSS-NOTION | heavy | Secret's `seal_for_machine` and `Keystore::open_sealed_for_this_machine` (hand-in b05-1) are not in this tree: `SealForMachine`, `OpenSealedHere` and the new `SealForOwner` stay traits the Gate implements; Secret's seal answers an `Envelope`, which the Gate writes to bytes
 - b16-2-3 | TYPE-GAP | medium | the hand-over image still carries every row (`TRIAL[seam-with-the-home]`, SEAM-1); adopting it restores Secret's custody rows by `OverLive::Live`, so a custody row the next home lacks is not taken: a custody transfer step is Secret's (second reader, `image.rs:384`)
 - b16-2-4 | SILENT | light | a set-aside unit sent again gives `Outcome::SetAside` with an empty batch; the Gate commits nothing for it
@@ -74,7 +120,7 @@ The old-fix properties of brief 16 (each held by a named test, or why it fell aw
 - RP9: `rp_7_dropping_a_local_copy_is_never_a_delete`.
 - RP10: `the_home_goes_from_a_to_b_and_back`, `rp_9_the_old_home_freezes_*`, `the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_hand_over`.
 - RP11: `rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged`, `a_unit_set_aside_and_sent_again_is_kept_once_and_not_written_again`.
-- RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices: `two_copies_in_step_are_each_full_after_both_took_rows_in`.
+- RP12: `rp_12_a_restored_copy_that_has_not_joined_sends_nothing_and_confirms_no_erase`; local choices stay local: `the_home_goes_from_a_to_b_and_back` (the next home takes no choice of the old home's install), `rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install`, `two_copies_in_step_are_each_full_after_both_took_rows_in`.
 - RP13: `a_restore_over_a_live_vault_takes_content_keeps_live_*`. RP16: `a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing`, `a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refuses_the_whole` (the restore lands and the job is due at its next time).
 - RP14: `rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on`. RP28: `a_cancel_before_the_adopt_shuts_b_out_and_a_serves_again`.
 - RP15: `an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit`; clearing the work is the Gate's tick.
@@ -87,6 +133,8 @@ The old-fix properties of brief 16 (each held by a named test, or why it fell aw
 - RP23, RP25: `an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows`.
 - RP24, RP26: held by the types (an image is read from one `WholeView`; a status read takes a view and returns a value).
 - RP30: `two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps`.
+- ME20 (named by the brief's piece "sealed legal hold is not an import source", outside its table): `a_legal_copy_is_sealed_for_the_owner_alone_and_never_comes_back_in` (the sealed bytes read as no image, so no way back in restores them into a live vault).
+- MA14 (named by the brief's piece "what each machine holds, kept as history", outside its table): Machine's property and a host detail (an endpoint lookup that attributes dial receipts); the machine history itself fell away into Vault's log, no second store; no Replica test.
 
 ## Core wave, run 1 (card T26 and the joins of the move)
 
@@ -603,7 +651,7 @@ kept as they were.
   protected row kept as evidence while the row stays. `relink` and `drop_set_aside` for a person.
 - **The merge** (`src/merge.rs`), said in the module head: by identity (an immutable row; two contents under one identity:
   the smaller version stands on every machine and the other is set aside, RP-10), by the later stamp (moment, machine id,
-  version), by the union of a change log with Scope's own fold (room roster, thread audience), by the stronger mark (redacted,
+  version), by the union of a change log with Scope's own fold (room roster, thread audience; gone in the core wave's run 3: a roster row that arrives is refused), by the stronger mark (redacted,
   deleted, erased; two erase marks join: earlier moment, further stage, union of reach and confirmations). A merged row takes
   the later stamp, so both machines hold the same row, stamp included. `mark_delete`: Replica's delete mark for a row outside
   Memory's tables.

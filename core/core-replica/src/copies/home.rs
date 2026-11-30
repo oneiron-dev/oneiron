@@ -10,7 +10,7 @@
 //! copy holds every one of them at that version (it may hold more), and both machines sign the
 //! fingerprint of that list. Rows are compared by id and by what travels of them, never by stored
 //! bytes nor by the stamp a machine gave them ([`travelling_version`]), and a row that stays on one
-//! machine (a receipt of an arrival, card T21) is no part of it. The record names
+//! machine (a receipt of an arrival, by its kind's declaration, card T21) is no part of it. The record names
 //! the home's point: a copy is full AS OF that point ([`super::Fullness::FullAsOf`]). The level
 //! counts too, read from the crate's one table (`crate::RESIDENCE_LEVELS`): a machine whose own
 //! holding row names a level that may not become the home is refused.
@@ -45,6 +45,8 @@ pub const PURPOSE_HOME_POINT: Purpose = Purpose::new("replica.home_point");
 pub const PURPOSE_COMPARE: Purpose = Purpose::new("replica.compare_with_home");
 pub const PURPOSE_HANDOVER_IMAGE: Purpose = Purpose::new("replica.home_handover_image");
 pub const PURPOSE_WHAT_TRAVELS: Purpose = Purpose::new("replica.what_travels_of_a_row");
+pub const PURPOSE_OFFER_LEFT: Purpose = Purpose::new("replica.home_handover_left");
+pub const PURPOSE_CANCEL_TAKEN: Purpose = Purpose::new("replica.home_handover_cancel_taken");
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -63,15 +65,13 @@ pub trait OpenSealedHere {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>>;
 }
 
-/// Kinds the compare leaves out by name, though their declaration says they travel.
-// TRIAL[join-t21-arrival-kind]: the Gate writes its receipts of arrivals under `gate.receipt`, a kind declared to travel, and never sends them (card T21 gives them the local kind `gate.receipt_of_arrival`, not built yet). Replica cannot tell an arrival's receipt from another without the Gate's type, so until the Gate's `KindDecl` keeps arrivals on one machine the compare leaves out the whole kind by name; then this list is emptied and the declaration decides.
-pub const LEFT_OUT_OF_THE_COMPARE: [Name; 1] = [Name::new("gate.receipt")];
-
 /// Whether a row is part of what the compare covers: a kind that travels (or one this machine does
-/// not know), not one of [`LEFT_OUT_OF_THE_COMPARE`], and not a record of a hand-over, which each
-/// side writes at its own moment.
+/// not know), and not a record of a hand-over, which each side writes at its own moment. The
+/// declarations the Gate hands in decide and no kind is left out by name: a receipt that travels is
+/// compared, and a receipt of an arrival is left out because its kind (card T21,
+/// `gate.receipt_of_arrival`) is declared to stay on one machine.
 fn compared(kinds: &[KindDecl], key: &RowKey, kind: &Name) -> bool {
-    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER && !LEFT_OUT_OF_THE_COMPARE.contains(kind)
+    declaration(kinds, &[], kind).is_none_or(|d| d.travels()) && key.table != TABLE_HOME_HANDOVER
 }
 
 /// What travels of a row, as one id: a signed act by its own id; any other row by its kind, its
@@ -230,6 +230,22 @@ pub fn judge_compare(view: &dyn View, machines: &MachinePart, record: &CompareRe
         return Err(refuse(words::COMPARE_NOT_SIGNED, "the record of the compare is not signed by both machines it names"));
     }
     level_may_become_home(level_of(view, machines, c.copy))
+}
+
+/// [`judge_compare`], with what the Gate knows of the copy now (card T26, "What full is"): the
+/// level in force (the Setting as its Grant caps it today, never the uncapped one of Machine's
+/// record) and what its Grant carries. A record signed before the Grant narrowed no longer makes
+/// its copy full.
+pub fn judge_compare_as_held_now(view: &dyn View, machines: &MachinePart, record: &CompareRecord, level: crate::Level, carries: &crate::Carriage) -> Result<(), Refusal> {
+    judge_compare(view, machines, record)?;
+    let row = crate::level_row(level);
+    if !row.may_become_home {
+        return Err(refuse(words::NOT_A_FULL_COPY, format!("the machine holds \"{}\" now, a level that does not become the home", row.name)));
+    }
+    if !carries.is_whole_vault() {
+        return Err(refuse(words::NOT_A_FULL_COPY, "the machine's Grant does not reach the whole vault now"));
+    }
+    Ok(())
 }
 
 fn compare_key(copy: MachineId, home: MachineId) -> RowKey {
@@ -436,6 +452,8 @@ fn frozen(id: Id, from: MachineId, to: MachineId, compare: Id, image: SavedImage
         at: now,
         sealed_by_from: Some(sealed_by_from),
         adopted_by_to: None,
+        left_by_from: None,
+        cancel_taken_by_to: None,
     };
     let draft = handover_draft(&record);
     let batch = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
@@ -472,16 +490,22 @@ pub fn hand_over(
     frozen(handover_id(facts.me, facts.to, now), facts.me, facts.to, facts.mark.id(), image, keystore, key, now)
 }
 
+/// The record this copy holds of a hand-over.
+fn held(view: &dyn View, id: Id) -> Option<Result<HandOverRecord, Refusal>> {
+    let read = |r: Row| r.read_in_form::<HandOverRecord>().map_err(|_| refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read"));
+    view.get(&handover_key(id)).map(read)
+}
+
 /// The record this copy holds of a hand-over, when it holds one: what decides, not the record a
 /// caller hands in. A sealed offer that was cancelled (or adopted) since is refused, though the
 /// offer itself still says "sealed, not yet adopted". A copy that holds no record yet takes the
 /// one that came with the image.
 fn still_waiting(view: &dyn View, record: &HandOverRecord) -> Result<(), Refusal> {
-    match view.get(&handover_key(record.id)).map(|r| r.read_in_form::<HandOverRecord>()) {
-        None => Ok(()),
-        Some(Ok(held)) if held == *record => Ok(()),
-        Some(Ok(held)) => Err(refuse(words::HANDOVER_STATE, format!("this copy holds the hand-over as {:?}, not as the offer handed in", held.state))),
-        Some(Err(_)) => Err(refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read")),
+    match held(view, record.id).transpose()? {
+        Some(h) if h.state != HomeState::SealedNotYetAdopted => {
+            Err(refuse(words::HANDOVER_STATE, format!("this copy holds the hand-over as {:?}, not as the offer handed in", h.state)))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -489,9 +513,35 @@ fn expect_record(view: &dyn View, id: Id) -> Expected {
     view.get(&handover_key(id)).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent)
 }
 
+fn put_record(view: &dyn View, next: HandOverRecord) -> (HandOverRecord, Batch) {
+    let draft = handover_draft(&next);
+    let batch = Batch::new().expect(draft.key.clone(), expect_record(view, next.id)).put(draft);
+    (next, batch)
+}
+
+fn signed_word(machines: &MachinePart, by: MachineId, purpose: Purpose, id: Id, word: &Option<Signature>) -> bool {
+    matches!((machines.record(&by), word), (Some(r), Some(s)) if core_secret::verify(&r.key, purpose, &id.to_stored(), s))
+}
+
+/// On the old home, before the Gate gives the sealed image to the host: its signed word that the
+/// offer leaves, in a batch that lands first. [`adopt`] takes only an offer that carries this word,
+/// so while this machine's own record lacks it no machine was ever able to adopt, and from this
+/// write on a cancel needs the next home's word ([`take_cancel`], [`cancel_taken`]).
+pub fn offer_leaves(view: &dyn View, record: &HandOverRecord, keystore: &Keystore, key: &KeyHandle) -> Result<(HandOverRecord, Batch), Refusal> {
+    let waits = |h: &HandOverRecord| h.state == HomeState::SealedNotYetAdopted && h.left_by_from.is_none();
+    let Some(here) = held(view, record.id).transpose()?.filter(waits) else {
+        return Err(refuse(words::HANDOVER_STATE, "this machine holds no sealed offer that has not left yet"));
+    };
+    let left = keystore
+        .sign(key, PURPOSE_OFFER_LEFT, &here.id.to_stored())
+        .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the home machine's key is not here"))?;
+    Ok(put_record(view, HandOverRecord { left_by_from: Some(left), ..here }))
+}
+
 /// B adopts: it opens what A sealed for it with its own keystore (card T26), takes all of it in
 /// one write (the restore's batches and the record, joined by the Gate into one commit) and signs
-/// that it did. The rows land under B's own file key, as every row B stores.
+/// that it did. The rows land under B's own file key, as every row B stores. Refused once this
+/// copy took a cancel of the offer, and for an offer without A's word that it left.
 #[allow(clippy::too_many_arguments)]
 pub fn adopt(
     view: &dyn WholeView,
@@ -509,6 +559,9 @@ pub fn adopt(
     }
     still_waiting(view, record)?;
     HOME_LIFE.go(record.state, HomeMove::Adopt, HomeState::HomeIsB)?;
+    if !signed_word(machines, record.from, PURPOSE_OFFER_LEFT, record.id, &record.left_by_from) {
+        return Err(refuse(words::HANDOVER_STATE, "the offer does not carry the old home's word that it left"));
+    }
     let from_key = machines.record(&record.from).map(|r| r.key);
     let sealed_ok = match (from_key, &record.sealed_by_from) {
         (Some(k), Some(sig)) => {
@@ -525,27 +578,78 @@ pub fn adopt(
     let adopted = keystore
         .sign(key, PURPOSE_ADOPTED, &record.id.to_stored())
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "this machine's key is not here"))?;
-    let mut next = record.clone();
-    next.state = HomeState::HomeIsB;
-    next.adopted_by_to = Some(adopted);
-    let draft = handover_draft(&next);
-    let b = Batch::new().expect(draft.key.clone(), expect_record(view, record.id)).put(draft);
+    let (next, b) = put_record(view, HandOverRecord { state: HomeState::HomeIsB, adopted_by_to: Some(adopted), ..record.clone() });
     restored.steps.push((super::RestoreStep::Record, b));
     Ok((next, restored))
 }
 
-/// The owner cancels a hand-over that is sealed and not yet adopted: B is shut out first (the
-/// record no longer waits for it), then A serves again.
+/// The owner cancels a hand-over whose offer never left this machine: no machine was able to adopt
+/// it, so this machine serves again by its own write. Once the offer left ([`offer_leaves`]) this is
+/// refused: the next home decides ([`take_cancel`]) and this machine stays frozen until it holds
+/// that machine's word ([`cancel_taken`]) or its adoption.
 pub fn cancel_handover(view: &dyn View, record: &HandOverRecord) -> Result<Batch, Refusal> {
     if record.state != HomeState::SealedNotYetAdopted {
         return Err(refuse(words::HANDOVER_STATE, "only a hand-over that is not yet adopted can be cancelled"));
     }
     still_waiting(view, record)?;
+    if held(view, record.id).transpose()?.as_ref().unwrap_or(record).left_by_from.is_some() {
+        return Err(refuse(words::HANDOVER_STATE, "the offer left this machine: the next home takes the cancel before this one serves again"));
+    }
     HOME_LIFE.go(record.state, HomeMove::Cancel, HomeState::HomeIsA)?;
-    let mut next = record.clone();
-    next.state = HomeState::HomeIsA;
-    let draft = handover_draft(&next);
-    Ok(Batch::new().expect(draft.key.clone(), expect_record(view, record.id)).put(draft))
+    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, ..record.clone() }).1)
+}
+
+/// On the next home: takes the owner's cancel of an offer it has not adopted, under its signature.
+/// From this write on its record no longer waits, so [`adopt`] refuses the offer; the signed record
+/// goes back to the old home. A copy that adopted already refuses, and its adoption stands.
+pub fn take_cancel(view: &dyn View, record: &HandOverRecord, me: MachineId, keystore: &Keystore, key: &KeyHandle) -> Result<(HandOverRecord, Batch), Refusal> {
+    if record.state != HomeState::SealedNotYetAdopted || record.to != me {
+        return Err(refuse(words::HANDOVER_STATE, "this machine has no hand-over waiting for it to cancel"));
+    }
+    still_waiting(view, record)?;
+    HOME_LIFE.go(record.state, HomeMove::Cancel, HomeState::HomeIsA)?;
+    let taken = keystore
+        .sign(key, PURPOSE_CANCEL_TAKEN, &record.id.to_stored())
+        .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "this machine's key is not here"))?;
+    Ok(put_record(view, HandOverRecord { state: HomeState::HomeIsA, cancel_taken_by_to: Some(taken), ..record.clone() }))
+}
+
+/// On the old home, frozen: the next home's signed word that it took the cancel ([`take_cancel`])
+/// lets this machine serve again. Nothing else does once the offer left.
+pub fn cancel_taken(view: &dyn View, taken: &HandOverRecord, machines: &MachinePart) -> Result<Batch, Refusal> {
+    let frozen_here = |h: &HandOverRecord| h.state == HomeState::SealedNotYetAdopted && h.from == taken.from && h.to == taken.to;
+    if held(view, taken.id).transpose()?.filter(frozen_here).is_none() {
+        return Err(refuse(words::HANDOVER_STATE, "this machine holds no sealed offer of that hand-over"));
+    }
+    if taken.state != HomeState::HomeIsA || !signed_word(machines, taken.to, PURPOSE_CANCEL_TAKEN, taken.id, &taken.cancel_taken_by_to) {
+        return Err(refuse(words::HANDOVER_STATE, "the cancel is not signed as taken by the machine the offer went to"));
+    }
+    Ok(put_record(view, taken.clone()).1)
+}
+
+/// How far a record of a hand-over has gone: sealed, sealed and left, decided.
+fn progress(r: &HandOverRecord) -> u8 {
+    match (r.state, r.left_by_from.is_some()) {
+        (HomeState::SealedNotYetAdopted, false) => 0,
+        (HomeState::SealedNotYetAdopted, true) => 1,
+        _ => 2,
+    }
+}
+
+/// Which of two rows of one hand-over stands when they meet in the receive: the record that has
+/// gone further, whatever the two machines' clocks say, so a decided hand-over never goes back to
+/// "sealed" on a stale row (and the offer is never open again on the machine that took its
+/// cancel). None for another table, or when neither has gone further: the kind's own rule decides.
+pub(crate) fn handover_that_stands(key: &RowKey, held: &Row, arriving: &Row) -> Option<crate::Merged> {
+    if key.table != TABLE_HOME_HANDOVER {
+        return None;
+    }
+    let (h, a) = (held.read_in_form::<HandOverRecord>().ok()?, arriving.read_in_form::<HandOverRecord>().ok()?);
+    match progress(&h).cmp(&progress(&a)) {
+        std::cmp::Ordering::Less => Some(crate::Merged::Take(arriving.clone())),
+        std::cmp::Ordering::Greater => Some(crate::Merged::Keep),
+        std::cmp::Ordering::Equal => None,
+    }
 }
 
 /// The home machine cannot be reached and the owner picks another (card T26, "Who is the home"):
@@ -573,6 +677,8 @@ pub fn pick_another(view: &dyn WholeView, facts: &HandOverOnCompare<'_>, unreach
         at: now,
         sealed_by_from: None,
         adopted_by_to: None,
+        left_by_from: None,
+        cancel_taken_by_to: None,
     };
     let draft = handover_draft(&record);
     Ok((record.clone(), Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft)))
