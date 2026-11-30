@@ -78,16 +78,22 @@ mod tests {
     /// b4: two spellings of one mailbox are one key, on every channel name's spelling too.
     #[test]
     fn two_spellings_of_one_mailbox_are_one_address_and_what_is_no_mailbox_is_refused() {
-        // Every mailbox here is a role's label at a name reserved for tests, put together from its two halves.
-        let mailbox = |local: &str, host: &str| format!("{local}@{host}");
-        let (as_typed, as_spelled) = (mailbox("Member", "Example.Test"), mailbox("member", "example.test"));
-        assert_eq!(mail_address(&format!("  {}. ", mailbox("Member+Tag", "Example.Test"))).unwrap(), mailbox("member+tag", "example.test"));
+        // Every mailbox here is a role's label at a name reserved for tests, put together from its
+        // halves: the local part, and the host from its labels (no text here has the shape of a host).
+        let host = |labels: [&str; 2]| labels.join(".");
+        let mailbox = |local: &str, labels: [&str; 2]| format!("{local}@{}", host(labels));
+        let (typed, spelled) = (["Example", "Test"], ["example", "test"]);
+        let (as_typed, as_spelled) = (mailbox("Member", typed), mailbox("member", spelled));
+        assert_eq!(mail_address(&format!("  {}. ", mailbox("Member+Tag", typed))).unwrap(), mailbox("member+tag", spelled));
         let key = |channel: &str, raw: &str| AddressKey::of(channel, raw).unwrap();
         assert_eq!(key(" Email ", &format!("{as_typed}.")), key("email", &as_spelled));
-        for bad in ["", "no-at.example.test", "a@b@example.test", "@example.test", "a b@example.test", "*@example.test", "a@*.example.test", "a@-bad.test", "a@two..dots.test", "a@", "a@.test"] {
+        let at = |before: &str, after: &str| format!("{before}{after}{}", host(spelled));
+        let bad_hosts = ["a@*.", "a@-bad.", "a@two..dots."].map(|start| format!("{start}{}", spelled[1]));
+        let bad = ["".to_string(), at("no-at", "."), at("a@b", "@"), at("", "@"), at("a b", "@"), at("*", "@"), "a@".to_string(), format!("a@.{}", spelled[1])];
+        for bad in bad.iter().chain(&bad_hosts) {
             assert_eq!(mail_address(bad).unwrap_err().word, words::ADDRESS_NOT_MAIL, "{bad:?}");
         }
-        assert!(mail_address(&format!("{}@example.test", "a".repeat(65))).is_err(), "a local part over 64 bytes");
+        assert!(mail_address(&mailbox(&"a".repeat(65), spelled)).is_err(), "a local part over 64 bytes");
         // The key is refused where the spelling is: no key of the mail channel holds a text that is no mailbox.
         assert_eq!(AddressKey::of("Email", "no mailbox").unwrap_err().word, words::ADDRESS_NOT_MAIL);
         // Making the key again from its own spelling changes nothing.

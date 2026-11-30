@@ -55,6 +55,35 @@ pub struct ThreadFacts {
 
 const PURPOSE_THREAD: Purpose = Purpose::new("scope.thread.id");
 
+/// One thing being in a private thread lets a member see, with the id of the thread beside the
+/// place. A place has four axes and none names a thread: two threads of one room may sit at one
+/// place with different audiences, so a place never says whose audience a reader is judged by.
+/// The sight is given out only for the thread it names ([`ThreadSight::in_thread`]).
+// OPEN[scope-thread-of-a-row]: a row carries a place and no thread, so the design has no sentence for which private thread a row at a shared place was written in; until a row names its thread, the Gate can keep two threads apart by the call's destination only, and someone in both carries one thread's rows into the other through their own sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadSight {
+    thread: Id,
+    sight: Sight,
+}
+
+impl ThreadSight {
+    pub fn thread(&self) -> Id {
+        self.thread
+    }
+
+    /// The sight, for a read or a showing in the thread `thread`; nothing in any other thread,
+    /// whatever place that one sits at.
+    pub fn in_thread(&self, thread: &Id) -> Option<Sight> {
+        (self.thread == *thread).then_some(self.sight)
+    }
+}
+
+/// What `who` may see in the thread `thread`, from the sights of every thread they are in
+/// ([`PrivateThread::thread_sights_of`]): only the sights that name that thread.
+pub fn sights_in_thread(of_every_thread: &[ThreadSight], thread: &Id) -> Vec<Sight> {
+    of_every_thread.iter().filter_map(|s| s.in_thread(thread)).collect()
+}
+
 /// The stored audience of one private thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateThread {
@@ -65,13 +94,15 @@ pub struct PrivateThread {
     place: Place,
     starter: Id,
     log: ChangeLog,
+    /// The id of the call that started the thread, when its start named one ([`Self::start_seeded`]).
+    seed: Option<Id>,
 }
 
 impl PrivateThread {
     /// A new private thread; its starter is in it and sees its whole history.
     pub fn start(thread: Id, room: Id, place: Place, starter: &Actor, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         THREAD_LIFE.go(ThreadState::NotIn, ThreadMove::Add, ThreadState::In)?;
-        let empty = PrivateThread { thread, room, place, starter: starter.who, log: ChangeLog::new(thread) };
+        let empty = PrivateThread { thread, room, place, starter: starter.who, log: ChangeLog::new(thread), seed: None };
         let (log, line) = empty.log.write(at, starter.who, Basis::Outside, ChangeWhat::Add { who: starter.who, history: History::Full, role: None });
         Ok(Changed { roster: PrivateThread { log, ..empty }, line })
     }
@@ -79,17 +110,27 @@ impl PrivateThread {
     /// The id of the thread `starter` starts in `room` at `place` at `at`: the fingerprint of its
     /// start, as [`RoomRoster::id_of`] is a room's.
     pub fn id_of(room: &Id, place: &Place, starter: &Id, at: Moment) -> Id {
-        Id::of(PURPOSE_THREAD, &[&room.to_stored(), &encode(place), &starter.to_stored(), &at.0.to_le_bytes()])
+        Self::id_seeded(room, place, starter, at, None)
     }
 
-    /// [`Self::start`], checked, of the thread whose id its start gives ([`Self::id_of`]): the call
-    /// a body makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
+    fn id_seeded(room: &Id, place: &Place, starter: &Id, at: Moment, seed: Option<&Id>) -> Id {
+        crate::room::making_id(PURPOSE_THREAD, &[&room.to_stored(), &encode(place), &starter.to_stored(), &at.0.to_le_bytes()], seed)
+    }
+
+    /// [`Self::start_seeded`] with no seed.
+    pub fn start_in(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        Self::start_seeded(room, place, starter, standing, at, None)
+    }
+
+    /// [`Self::start`], checked, of the thread whose id is the fingerprint of its start and of
+    /// `seed` (the id of the body's call, as for [`RoomRoster::make_seeded`]): the call a body
+    /// makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
     /// the room as the starter's act knew it. For every starter the room is known there (the
     /// vault's Owner too); the starter is in it, or is the vault's Owner; and the thread's place
     /// is one made for it, which shares no row with the room's: a place inside the room's would
     /// show the thread to the room, and a place that covers the room's would show the room's rows
     /// to someone in the thread who is not in the room.
-    pub fn start_in(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+    pub fn start_seeded(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment, seed: Option<Id>) -> Result<Changed<PrivateThread>, Refusal> {
         if room.log().is_empty() {
             return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a thread is started in the room {}, which the start was written after no act of", room.room())));
         }
@@ -99,7 +140,8 @@ impl PrivateThread {
         if place.stricter(room.place()).is_some() {
             return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of a thread shares rows with the place of its room {}", room.room())));
         }
-        Self::start(Self::id_of(&room.room(), &place, &starter.who, at), room.room(), place, starter, at)
+        let started = Self::start(Self::id_seeded(&room.room(), &place, &starter.who, at, seed.as_ref()), room.room(), place, starter, at)?;
+        Ok(Changed { roster: PrivateThread { seed, ..started.roster }, line: started.line })
     }
 
     pub fn thread(&self) -> Id {
@@ -108,11 +150,16 @@ impl PrivateThread {
     pub fn room(&self) -> Id {
         self.room
     }
+    /// Where the thread's rows are written. Never a key to find a thread by: two threads may sit
+    /// at one place ([`Self::of_thread`] reads a thread by its id).
     pub fn place(&self) -> &Place {
         &self.place
     }
     pub fn starter(&self) -> Id {
         self.starter
+    }
+    pub fn seed(&self) -> Option<Id> {
+        self.seed
     }
     pub fn log(&self) -> &ChangeLog {
         &self.log
@@ -266,17 +313,21 @@ impl PrivateThread {
         Roster { of: self.thread, members }
     }
 
-    /// What being in the thread lets `who` see: the thread's place, in each window (SP-3).
+    /// What being in the thread lets `who` see: the thread's place, in each window (SP-3), each
+    /// with the thread's id beside it. The call a reader's scope is made from.
+    pub fn thread_sights_of(&self, who: &Id) -> Vec<ThreadSight> {
+        let sight = |w: &crate::Window| ThreadSight { thread: self.thread, sight: Sight { place: self.place, window: *w, floor: level::RESTRICTED } };
+        self.fold().get(who).map(|f| f.windows.iter().map(sight).collect()).unwrap_or_default()
+    }
+
+    // TRIAL[join-scope-12]: the sights without their thread, kept for the Gate's reader until it names the thread a call is in ([`Self::thread_sights_of`], [`sights_in_thread`]); through this one two threads at one place are one.
     pub fn sights_of(&self, who: &Id) -> Vec<Sight> {
-        self.fold()
-            .get(who)
-            .map(|f| f.windows.iter().map(|w| Sight { place: self.place, window: *w, floor: level::RESTRICTED }).collect())
-            .unwrap_or_default()
+        self.thread_sights_of(who).into_iter().map(|s| s.sight).collect()
     }
 
     /// The merge of two machines' copies of one thread's audience (SP-4).
     pub fn merge(&self, other: &PrivateThread) -> Result<PrivateThread, Refusal> {
-        if self.thread != other.thread || self.room != other.room || self.place != other.place || self.starter != other.starter {
+        if self.thread != other.thread || self.room != other.room || self.place != other.place || self.starter != other.starter || self.seed != other.seed {
             return Err(Refusal::new(words::OTHER_ROSTER, format!("two copies of the thread {} differ in more than their logs", self.thread)));
         }
         Ok(PrivateThread { log: self.log.merge(&other.log)?, ..self.clone() })
@@ -294,20 +345,29 @@ impl PrivateThread {
         }
         Ok(t)
     }
+
+    /// The audience of the thread `thread`, from the stored row its id is the key of. This is how
+    /// a thread's roster is found: by the thread's id, never by a place (two threads may share
+    /// one). A row that holds another thread's audience is refused.
+    pub fn of_thread(thread: &Id, bytes: &[u8]) -> Result<PrivateThread, Refusal> {
+        let t = Self::from_bytes(bytes)?;
+        match t.thread == *thread {
+            true => Ok(t),
+            false => Err(Refusal::new(words::OTHER_ROSTER, format!("the row read for the thread {thread} holds the audience of another thread"))),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActorKind, Axis, Window};
+    use crate::test_values::human;
+    use crate::{Axis, Window};
     use core_base::register::WORD_NO_SUCH_MOVE;
 
     const P: Purpose = Purpose::new("test.scope.thread");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
-    }
-    fn human(s: &str) -> Actor {
-        Actor { who: id(s), kind: ActorKind::Human }
     }
 
     #[test]
@@ -321,30 +381,30 @@ mod tests {
     fn anyone_in_the_thread_the_owner_or_an_admin_adds_and_removes_and_from_outside_five_facts_show() {
         use VaultStanding::{Admin, Other, Owner};
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
-        let t = t.add_by(&human("first"), Other, id("second"), History::Full, Moment(2)).unwrap().roster;
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human(id("first")), Moment(1)).unwrap().roster;
+        let t = t.add_by(&human(id("first")), Other, id("second"), History::Full, Moment(2)).unwrap().roster;
         // The second is in the thread and did not start it.
-        let t = t.add_by(&human("second"), Other, id("third"), History::Full, Moment(3)).unwrap().roster;
+        let t = t.add_by(&human(id("second")), Other, id("third"), History::Full, Moment(3)).unwrap().roster;
         // Someone outside with no standing in the vault changes nothing and is told nothing of it.
-        assert_eq!(t.add_by(&human("fourth"), Other, id("fourth"), History::FromNow, Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
-        assert_eq!(t.remove_by(&human("fourth"), Other, id("second"), Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.add_by(&human(id("fourth")), Other, id("fourth"), History::FromNow, Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(t.remove_by(&human(id("fourth")), Other, id("second"), Moment(4)).unwrap_err().word, words::NOT_A_MEMBER);
         assert_eq!(t.facts(Other), None);
         // An Admin from outside walks in from now, and hands on no history; the Owner may.
-        assert_eq!(t.add_by(&human("outsider"), Admin, id("outsider"), History::Full, Moment(5)).unwrap_err().word, words::FULL_HISTORY_FROM_OUTSIDE);
-        let t = t.add_by(&human("outsider"), Admin, id("outsider"), History::FromNow, Moment(5)).unwrap().roster;
+        assert_eq!(t.add_by(&human(id("outsider")), Admin, id("outsider"), History::Full, Moment(5)).unwrap_err().word, words::FULL_HISTORY_FROM_OUTSIDE);
+        let t = t.add_by(&human(id("outsider")), Admin, id("outsider"), History::FromNow, Moment(5)).unwrap().roster;
         assert_eq!(t.sights_of(&id("outsider"))[0].window, Window { from: Some(Moment(5)), until: None });
-        let t = t.add_by(&human("owner"), Owner, id("newcomer"), History::Full, Moment(6)).unwrap().roster;
+        let t = t.add_by(&human(id("owner")), Owner, id("newcomer"), History::Full, Moment(6)).unwrap().roster;
         assert_eq!(t.sights_of(&id("newcomer"))[0].window, Window::ALWAYS);
-        let t = t.remove_by(&human("owner"), Owner, id("second"), Moment(7)).unwrap().roster;
+        let t = t.remove_by(&human(id("owner")), Owner, id("second"), Moment(7)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::Out);
         let facts = ThreadFacts { thread: id("thread"), starter: id("first"), started: Moment(1), changed: Moment(7), members: 4 };
         assert_eq!((t.facts(Admin), t.facts(Owner)), (Some(facts), Some(facts)));
         // A later line from a machine whose clock reads earlier does not move the day it started.
-        let t = t.add_by(&human("owner"), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
+        let t = t.add_by(&human(id("owner")), Owner, id("latecomer"), History::FromNow, Moment(0)).unwrap().roster;
         assert_eq!(t.facts(Owner).unwrap().started, Moment(1));
         // An Admin stands on their standing in the vault for what an Admin may do from outside the
         // thread, in it or not; handing on the full history stands on their place in the thread.
-        let by_the_admin = |history| t.add_by(&human("outsider"), Admin, id("one more"), history, Moment(8)).unwrap().line.on();
+        let by_the_admin = |history| t.add_by(&human(id("outsider")), Admin, id("one more"), history, Moment(8)).unwrap().line.on();
         assert_eq!((by_the_admin(History::FromNow), by_the_admin(History::Full)), (Basis::Outside, Basis::Roster));
     }
 
@@ -356,8 +416,8 @@ mod tests {
         use VaultStanding::{Other, Owner};
         let world = Place::whole_world(id("world"));
         let room_place = Place { relationship: Axis::One(id("the room's place")), ..world };
-        let room = RoomRoster::make_at(room_place, crate::roles::RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster;
-        let start = |place, starter: &str, standing| PrivateThread::start_in(&room, place, &human(starter), standing, Moment(2)).map(|t| t.roster);
+        let room = RoomRoster::make_at(room_place, crate::roles::RoomRoles::shipped(), &human(id("first")), Moment(1)).unwrap().roster;
+        let start = |place, starter: &str, standing| PrivateThread::start_in(&room, place, &human(id(starter)), standing, Moment(2)).map(|t| t.roster);
         let word = |r: Result<PrivateThread, Refusal>| r.unwrap_err().word;
         assert_eq!(word(start(room_place, "first", Other)), words::THREAD_PLACE_IN_ROOM);
         assert_eq!(word(start(Place { facet: Axis::One(id("a facet")), ..room_place }, "first", Other)), words::THREAD_PLACE_IN_ROOM, "inside the room's");
@@ -370,25 +430,25 @@ mod tests {
         assert_eq!(start(own, "outsider", Owner).unwrap().starter(), id("outsider"), "the vault's Owner starts one without being in the room");
         // The room as the start's act knew it holds no line: nobody starts a thread there.
         let unknown = room.as_known_by(&[]);
-        assert_eq!(PrivateThread::start_in(&unknown, own, &human("first"), Owner, Moment(2)).unwrap_err().word, words::LOG_INCOMPLETE);
+        assert_eq!(PrivateThread::start_in(&unknown, own, &human(id("first")), Owner, Moment(2)).unwrap_err().word, words::LOG_INCOMPLETE);
     }
 
     #[test]
     fn the_starter_adds_and_removes_and_a_member_leaves() {
         let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human("first"), Moment(1)).unwrap().roster;
-        let t = t.add(&human("first"), id("second"), History::FromNow, Moment(5)).unwrap().roster;
-        assert_eq!(t.add(&human("second"), id("third"), History::Full, Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
-        assert_eq!(t.remove(&human("second"), id("first"), Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
-        assert_eq!(t.add(&human("first"), id("second"), History::Full, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        let t = t.add(&human("first"), id("third"), History::Full, Moment(6)).unwrap().roster;
+        let t = PrivateThread::start(id("thread"), id("room"), place, &human(id("first")), Moment(1)).unwrap().roster;
+        let t = t.add(&human(id("first")), id("second"), History::FromNow, Moment(5)).unwrap().roster;
+        assert_eq!(t.add(&human(id("second")), id("third"), History::Full, Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
+        assert_eq!(t.remove(&human(id("second")), id("first"), Moment(6)).unwrap_err().word, words::NOT_THE_STARTER);
+        assert_eq!(t.add(&human(id("first")), id("second"), History::Full, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        let t = t.add(&human(id("first")), id("third"), History::Full, Moment(6)).unwrap().roster;
         assert_eq!(t.roster().member(&id("third")).unwrap().window, Window::ALWAYS);
         assert_eq!(t.roster().member(&id("second")).unwrap().window, Window { from: Some(Moment(5)), until: None });
-        let t = t.leave(&human("third"), Moment(7)).unwrap().roster;
+        let t = t.leave(&human(id("third")), Moment(7)).unwrap().roster;
         assert_eq!(t.state_of(&id("third")), ThreadState::Out);
-        let t = t.remove(&human("first"), id("second"), Moment(8)).unwrap().roster;
+        let t = t.remove(&human(id("first")), id("second"), Moment(8)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::Out);
-        let t = t.add(&human("first"), id("second"), History::FromNow, Moment(9)).unwrap().roster;
+        let t = t.add(&human(id("first")), id("second"), History::FromNow, Moment(9)).unwrap().roster;
         assert_eq!(t.state_of(&id("second")), ThreadState::In);
         assert_eq!(t.state_of(&id("fourth")), ThreadState::NotIn);
         assert_eq!(PrivateThread::from_bytes(&t.to_bytes()).unwrap(), t);

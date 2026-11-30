@@ -79,6 +79,17 @@ pub struct RoomRoster {
     place: Place,
     roles: RoomRoles,
     log: ChangeLog,
+    /// The id of the call that made the room, when its making named one ([`Self::make_seeded`]).
+    seed: Option<Id>,
+}
+
+/// The fingerprint of a making: its parts, and the seed of the call that made it when it named
+/// one. A making that names no seed keeps the id it had without one.
+pub(crate) fn making_id(purpose: Purpose, parts: &[&[u8]], seed: Option<&Id>) -> Id {
+    let seed = seed.map(Id::to_stored);
+    let mut all = parts.to_vec();
+    all.extend(seed.iter().map(|s| &s[..]));
+    Id::of(purpose, &all)
 }
 
 impl RoomRoster {
@@ -88,7 +99,7 @@ impl RoomRoster {
     // OPEN[C-01]: when a project carries a default world, the world of a room's place comes from its project; until then the Gate hands the place in.
     pub fn make(room: Id, place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
         roles.check()?;
-        let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room) };
+        let empty = RoomRoster { room, place, roles, log: ChangeLog::new(room), seed: None };
         ROOM_LIFE.go(RoomState::NotIn, RoomMove::Add, RoomState::In)?;
         let role = empty.roles.first().cloned();
         let (log, line) = empty.log.write(at, maker.who, Basis::Outside, ChangeWhat::Add { who: maker.who, history: History::Full, role });
@@ -99,17 +110,33 @@ impl RoomRoster {
     /// making. So one id is one making: two acts that make the same id carry the same room, and
     /// neither the order they arrive in nor a second maker chooses its place or its roles.
     pub fn id_of(place: &Place, roles: &RoomRoles, maker: &Id, at: Moment) -> Id {
-        Id::of(PURPOSE_ROOM, &[&encode(place), &encode(roles), &maker.to_stored(), &at.0.to_le_bytes()])
+        Self::id_seeded(place, roles, maker, at, None)
     }
 
-    /// [`Self::make`] of the room whose id its making gives ([`Self::id_of`]): the call a body
-    /// makes, and the one the fold of `scope.room.made` judges a room by.
+    fn id_seeded(place: &Place, roles: &RoomRoles, maker: &Id, at: Moment, seed: Option<&Id>) -> Id {
+        making_id(PURPOSE_ROOM, &[&encode(place), &encode(roles), &maker.to_stored(), &at.0.to_le_bytes()], seed)
+    }
+
+    /// [`Self::make`] of the room whose id its making gives ([`Self::id_of`]), with no seed.
     pub fn make_at(place: Place, roles: RoomRoles, maker: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
-        Self::make(Self::id_of(&place, &roles, &maker.who, at), place, roles, maker, at)
+        Self::make_seeded(place, roles, maker, at, None)
+    }
+
+    /// [`Self::make`] of the room whose id is the fingerprint of its making and of `seed`: the
+    /// call a body makes, with the id of its call (known before any act is signed) as the seed,
+    /// and the one the fold of `scope.room.made` judges a room by. One maker's two makings at one
+    /// place with one role table in one moment are two rooms when their calls differ, and the
+    /// same call made again is the same room.
+    pub fn make_seeded(place: Place, roles: RoomRoles, maker: &Actor, at: Moment, seed: Option<Id>) -> Result<Changed<RoomRoster>, Refusal> {
+        let made = Self::make(Self::id_seeded(&place, &roles, &maker.who, at, seed.as_ref()), place, roles, maker, at)?;
+        Ok(Changed { roster: RoomRoster { seed, ..made.roster }, line: made.line })
     }
 
     pub fn room(&self) -> Id {
         self.room
+    }
+    pub fn seed(&self) -> Option<Id> {
+        self.seed
     }
     pub fn place(&self) -> &Place {
         &self.place
@@ -312,7 +339,7 @@ impl RoomRoster {
 
     /// The merge of two machines' copies of one room's roster (SP-4).
     pub fn merge(&self, other: &RoomRoster) -> Result<RoomRoster, Refusal> {
-        if self.room != other.room || self.place != other.place || self.roles != other.roles {
+        if self.room != other.room || self.place != other.place || self.roles != other.roles || self.seed != other.seed {
             return Err(Refusal::new(words::OTHER_ROSTER, format!("two copies of the room {} differ in more than their logs", self.room)));
         }
         Ok(RoomRoster { log: self.log.merge(&other.log)?, ..self.clone() })
@@ -360,6 +387,7 @@ impl RoleRules for RoomRoles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_values::human;
     use crate::roles::{ADMIN, MEMBER, OWNER};
     use crate::{Axis, Window};
     use core_base::fingerprint::Purpose;
@@ -369,15 +397,12 @@ mod tests {
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
     }
-    fn human(s: &str) -> Actor {
-        Actor { who: id(s), kind: ActorKind::Human }
-    }
     fn agent(s: &str) -> Actor {
         Actor { who: id(s), kind: ActorKind::Agent }
     }
     fn room() -> RoomRoster {
         let place = Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) };
-        RoomRoster::make(id("room"), place, RoomRoles::shipped(), &human("first"), Moment(1)).unwrap().roster
+        RoomRoster::make(id("room"), place, RoomRoles::shipped(), &human(id("first")), Moment(1)).unwrap().roster
     }
 
     #[test]
@@ -391,29 +416,29 @@ mod tests {
     fn members_move_as_their_role_allows() {
         let r = room();
         assert_eq!(r.role_of(&id("first")), Some(OWNER));
-        let r = r.add(&human("first"), id("second"), History::FromNow, None, Moment(5)).unwrap().roster;
+        let r = r.add(&human(id("first")), id("second"), History::FromNow, None, Moment(5)).unwrap().roster;
         assert_eq!(r.role_of(&id("second")), Some(MEMBER));
         // A member may add; a member may not remove nor give a role.
-        let r = r.add(&human("second"), id("third"), History::Full, None, Moment(6)).unwrap().roster;
-        assert_eq!(r.remove(&human("second"), id("third"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        assert_eq!(r.add(&human("second"), id("fourth"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
-        assert_eq!(r.set_role(&human("second"), id("third"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        let r = r.add(&human(id("second")), id("third"), History::Full, None, Moment(6)).unwrap().roster;
+        assert_eq!(r.remove(&human(id("second")), id("third"), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.add(&human(id("second")), id("fourth"), History::Full, Some(ADMIN), Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.set_role(&human(id("second")), id("third"), ADMIN, Moment(7)).unwrap_err().word, words::ROLE_LACKS_POWER);
         // Someone outside the room has no role at all.
-        assert_eq!(r.add(&human("outsider"), id("newcomer"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(r.add(&human(id("outsider")), id("newcomer"), History::Full, None, Moment(7)).unwrap_err().word, words::NOT_A_MEMBER);
         // The owner sets roles; an undeclared role is refused.
-        let r = r.set_role(&human("first"), id("second"), ADMIN, Moment(8)).unwrap().roster;
+        let r = r.set_role(&human(id("first")), id("second"), ADMIN, Moment(8)).unwrap().roster;
         assert_eq!(r.role_of(&id("second")), Some(ADMIN));
-        assert_eq!(r.set_role(&human("first"), id("second"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
-        let r = r.remove(&human("second"), id("third"), Moment(9)).unwrap().roster;
+        assert_eq!(r.set_role(&human(id("first")), id("second"), Name::new("x.guest"), Moment(8)).unwrap_err().word, words::UNKNOWN_ROLE);
+        let r = r.remove(&human(id("second")), id("third"), Moment(9)).unwrap().roster;
         assert_eq!(r.state_of(&id("third")), RoomState::Out);
         // A move that is not a row of the table is refused by the table.
-        assert_eq!(r.remove(&human("first"), id("third"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        assert_eq!(r.add(&human("first"), id("second"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
-        let r = r.leave(&human("second"), Moment(11)).unwrap().roster;
+        assert_eq!(r.remove(&human(id("first")), id("third"), Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.add(&human(id("first")), id("second"), History::Full, None, Moment(10)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        let r = r.leave(&human(id("second")), Moment(11)).unwrap().roster;
         assert_eq!(r.state_of(&id("second")), RoomState::Out);
-        assert_eq!(r.leave(&human("second"), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
+        assert_eq!(r.leave(&human(id("second")), Moment(12)).unwrap_err().word, WORD_NO_SUCH_MOVE);
         // Someone who left may be added again.
-        let r = r.add(&human("first"), id("second"), History::FromNow, None, Moment(13)).unwrap().roster;
+        let r = r.add(&human(id("first")), id("second"), History::FromNow, None, Moment(13)).unwrap().roster;
         assert_eq!(r.state_of(&id("second")), RoomState::In);
         let names: Vec<Id> = r.roster().members.iter().map(|m| m.who).collect();
         assert!(names.contains(&id("first")) && names.contains(&id("second")) && !names.contains(&id("third")));
@@ -428,7 +453,7 @@ mod tests {
     fn the_owner_of_the_vault_holds_every_power_in_a_room_they_are_not_in() {
         use VaultStanding::{Admin, Other, Owner};
         let r = room();
-        let outside = human("the owner of the vault");
+        let outside = human(id("the owner of the vault"));
         assert_eq!(r.state_of(&outside.who), RoomState::NotIn);
         for standing in [Admin, Other] {
             assert_eq!(r.add_by(&outside, standing, id("guest"), History::Full, None, Moment(2)).unwrap_err().word, words::NOT_A_MEMBER);
@@ -438,7 +463,7 @@ mod tests {
         let r = r.set_role_by(&outside, Owner, id("guest"), MEMBER, Moment(3)).unwrap().roster;
         assert_eq!(r.role_of(&id("guest")), Some(MEMBER));
         // A member's own standing as an Owner of the vault lifts the limit of their role in the room.
-        assert_eq!(r.remove_by(&human("guest"), Other, id("first"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
+        assert_eq!(r.remove_by(&human(id("guest")), Other, id("first"), Moment(4)).unwrap_err().word, words::ROLE_LACKS_POWER);
         let r = r.remove_by(&outside, Owner, id("first"), Moment(4)).unwrap().roster;
         assert_eq!((r.state_of(&id("first")), r.state_of(&outside.who)), (RoomState::Out, RoomState::NotIn), "the Owner moved the room and is still not in it");
         // The table still holds: nobody removes someone who is not in.
@@ -461,7 +486,7 @@ mod tests {
         assert_eq!((joined.state_of(&id("helper")), joined.role_of(&id("helper"))), (RoomState::In, Some(MEMBER)));
         assert_eq!(joined.sights_of(&id("helper"))[0].window, Window { from: Some(Moment(3)), until: None }, "from now, never the history");
         // The Setting is about agents: a person is in a room when someone there adds them.
-        assert_eq!(r.join_by_itself(&human("passer-by"), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
+        assert_eq!(r.join_by_itself(&human(id("passer-by")), true, Moment(3)).unwrap_err().word, words::NOT_A_MEMBER);
         // An erased agent stays out, and joining twice is no move of the table.
         assert_eq!(r.erase(id("helper"), id("first"), Moment(4)).roster.join_by_itself(&agent("helper"), true, Moment(5)).unwrap_err().word, words::PERSON_ERASED);
         assert_eq!(joined.join_by_itself(&agent("helper"), true, Moment(6)).unwrap_err().word, WORD_NO_SUCH_MOVE);
@@ -473,7 +498,7 @@ mod tests {
         let err = r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2)).unwrap_err();
         assert_eq!(err.word, words::AGENT_NEVER_JOINS_ALONE);
         // A member adds it (by a mention or a task given there).
-        let r = r.add(&human("first"), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
+        let r = r.add(&human(id("first")), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
         assert_eq!(r.state_of(&id("helper")), RoomState::In);
         assert_eq!(r.roster().member(&id("helper")).unwrap().window, Window { from: Some(Moment(3)), until: None });
     }

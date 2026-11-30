@@ -1,8 +1,72 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.28 s | `cargo test -p core-scope`: 1.45 s | lines of Rust: 4,305 (2,512 above the test modules, 1,793 in them)
+`cargo check -p core-scope` after a warm one-line edit: 0.28 s | `cargo test -p core-scope`: 1.08 s | lines of Rust: 4,575 (2,603 above the test modules, 1,972 in them and in the two files of tests)
 
-(`tools/crate_seconds.sh core-scope` at the end of the fourth run of the core wave, on a shared build machine at 4 jobs. At the end of the third run: 0.41 s, 1.02 s, 4,051 lines, of which 2,380 above the test modules by the same count; at the end of the second: 0.25 s, 0.85 s, 3,739 lines.)
+(`tools/crate_seconds.sh core-scope` at the end of the fifth run of the core wave, on a shared build machine at 4 jobs. At the end of the fourth run: 0.28 s, 1.45 s, 4,305 lines, of which 2,512 above the test modules; at the end of the third run: 0.41 s, 1.02 s, 4,051 lines, of which 2,380 above the test modules by the same count; at the end of the second: 0.25 s, 0.85 s, 3,739 lines.)
+
+## Core wave, fifth run: two threads at one place, the seed of a making, the table of old-fix properties
+
+**Two private threads of one room at one place.** A place has four axes and none is a thread. `start_in` compares a thread's place with its room's only (it is handed no list of the other threads), so two threads of one room may sit at one place and hold different people. Until this run a thread's sight was the bare place, and whoever looked a roster up by that place found the first thread there: a reader of one thread could be judged by the other thread's audience. Mended inside this crate:
+
+- A sight on a private thread names the thread: `thread::ThreadSight` holds the thread's id beside the sight, and gives the sight out only for the thread it names (`ThreadSight::in_thread`; `thread::sights_in_thread` over the sights of every thread a reader is in). `PrivateThread::thread_sights_of` makes them.
+- A thread's audience is read by the thread's id, never found by a place: `PrivateThread::of_thread(thread, bytes)` reads the stored row under that id and refuses a row that holds another thread (`scope.other_roster`). In the fold, `Rosters::threads` is keyed by the thread's id.
+- The fold holds one roster for each thread: a thread's id is the fingerprint of its start, so a second roster under the id of a thread (another place, another starter) is refused (`scope.log_line_altered`) and the part stays as it was.
+- Tests, in `src/two_threads.rs`: `two_threads_of_one_room_with_different_rosters_never_share_a_reader`, `the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_same_thread`, `the_release_of_a_threads_five_facts_gives_no_sight_of_its_rows`.
+
+What this run could not close, and marked:
+
+- `// OPEN[scope-thread-of-a-row]` (`thread.rs`): a row carries a place and no thread. The design has no sentence for which private thread a row at a shared place was written in. With the sight named, the Gate keeps two threads apart by the destination of the call; someone who is in both threads still carries a row of one into the other through their own sight, because the row does not say which thread it is of. Either a row names its thread, or a thread's place is allocated so that no two threads share one: that is a sentence of the design (chapter 6, "Private threads and who sees them").
+- `// TRIAL[join-scope-12]` (`thread.rs`): `PrivateThread::sights_of`, the sights without their thread, stays for the Gate's reader, which calls it today. Through it two threads at one place are one. It goes when the Gate calls `thread_sights_of`.
+
+For the Gate's builder (the three calls):
+
+1. The reader's scope (`core-gate-read/src/judge.rs`, the loop over the thread table): collect `thread.thread_sights_of(&holder.id)` apart from the plain sights, and for a call in the thread `t` add only `core_scope::thread::sights_in_thread(&thread_sights, &t)`.
+2. The destination's roster (`core-gate-read/src/judge.rs`, `destination_roster`): the frame names the destination's id, and a thread's roster is `PrivateThread::of_thread(&t, &row.body)?.roster()`, with `row` the row of `TABLE_THREAD` under the key of `t`. No scan, no comparison of places.
+3. The bodies that make a room and start a thread: `RoomRoster::make_seeded(place, roles, &maker, at, Some(call))` and `PrivateThread::start_seeded(&room, place, &starter, standing, at, Some(call))`, with `call` the id of the body's call (`ActContext::act`).
+
+**The seed of a making.** A room's id was the fingerprint of place, role table, maker and moment, a thread's of room, place, starter and moment: two makings by one maker in one moment of the clock were one roster. `RoomRoster::make_seeded` and `PrivateThread::start_seeded` take the id of the call that makes the roster as a seed: it is known before any act is signed, the same on a retry of the call, and different for two calls. The seed is the last field of the stored roster and part of the id's fingerprint; the fold makes a roster anew with the seed its head carries, so a head that carries a seeded id without its seed is refused. A making without a seed keeps the id it had (`make_at`, `start_in`). The field is always written: a roster's row is a positional form, where a field left out cannot be read back. Test: `acts::tests::two_makings_in_one_moment_are_two_rosters_when_their_calls_differ`.
+
+**The property of one making** (`a_roster_is_one_making_in_every_order_of_arrival`) now runs over a graph of the shape a vault's log takes: every act is written after an act of the log, and the numbers of one key rise by one along its own ancestry, so the acts written without knowing of each other are by three keys of one mover.
+
+Small: the notes of the four kinds name the checked makings; one `test_values::human` for the fold's tests; the mailbox fixture is put together from labels, so no text of the test has the shape of a host.
+
+## Old-fix properties
+
+The thirty properties of the old engine's fixes that brief 04 names (SC1 to SC30), each with the test that holds it here, or the line why it fell away. A test's doc comment or name carries the id.
+
+Held by a test of this crate:
+
+- SC1: `sp_1_what_a_room_may_show_is_worked_out_from_its_roster_at_each_read`, `sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown`.
+- SC2: `t1_a_line_of_a_roster_is_a_signed_act_and_the_acts_fold_to_the_same_log_on_every_machine`, `members_move_as_their_role_allows`, `a_roster_is_one_making_in_every_order_of_arrival`.
+- SC3: `two_threads_of_one_room_with_different_rosters_never_share_a_reader`, `anyone_in_the_thread_the_owner_or_an_admin_adds_and_removes_and_from_outside_five_facts_show`.
+- SC4: `sp_3_someone_removed_is_shown_nothing_written_after_the_removal`, `a_reader_added_from_now_is_refused_what_was_written_before`.
+- SC5: `sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round`.
+- SC6: `sc_6_the_scope_of_an_audience_admits_a_row_exactly_when_the_audience_rule_lets_it_be_shown`.
+- SC7, SC8: `sc_7_the_met_scope_admits_exactly_what_every_reader_admits`.
+- SC10, SC12, SC13, SC14: `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets`.
+- SC15: `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band` (where a row was written is another type than what a read is bounded by).
+- SC16: `sc_16_someone_more_present_narrows_what_a_turn_may_draw_on_and_never_widens_it`, `a_row_travels_only_where_its_world_and_band_allow_and_again_before_a_fallback`.
+- SC17: `sc_17_a_kept_result_is_served_only_while_its_row_and_every_recorded_source_are_still_readable`.
+- SC18, Scope's own writes: `the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_same_thread` (the mover is judged at the roster before anything changes; a refused act leaves every roster as it was). The other half fell to the Gate: a write of another notion's rows is authorised at every place it touches in the Gate's commit (`core-gate`), in one transaction of the Store.
+- SC19, Scope's half: `ni_1_what_a_reader_may_not_read_does_not_reach_it_and_does_not_change_what_it_gets` (one admission for every row asked, wherever it was taken from). The overlay itself fell to another crate: `core-store` holds the one overlay there is (`overlay.rs`, an off-record stretch over one moment of the store), and who may open one is the Gate's.
+- SC20, SC24: `all_a_set_and_nobody_are_three_keys_and_a_set_is_sorted_once`, `the_meet_of_two_relationship_keys_holds_exactly_what_both_hold`.
+- SC21, SC23: `t6_a_place_compares_along_the_chain_of_its_own_project_and_of_no_other`, `t6_an_ancestor_reached_by_two_paths_stands_once_and_the_order_is_the_same_on_every_machine`.
+- SC22: `sc_22_a_row_is_born_where_its_act_sits_and_a_later_write_does_not_move_it_or_lower_its_band`.
+- SC25, SC27: the tests named `sc_25_` and `sc_27_` in `addressed.rs`.
+- SC26: `a_row_of_unproved_sources_reaches_nobody_and_the_owner_is_no_exception`.
+- SC28: `the_release_of_a_threads_five_facts_gives_no_sight_of_its_rows`, for the one named exception Scope gives (a private thread's five facts, shown to the vault's Owner and Admins). The old fix itself was about a mechanism that no longer exists: a read exception that lifted one named restriction (a row held for legal non-use). The new design has no such restriction and no exception by name; when a notion brings one, Scope's part is one line in `reader::readable`.
+
+Held by a type and no test of its own:
+
+- SC11: `reader::readable` gives only admitted rows, so ranking, counting and paging have nothing else to work on; the continuation is the Gate's.
+- SC30: `reader::Asked::body` may be a key; a body is loaded only for a `Readable`.
+
+Fell away:
+
+- SC9: another crate holds it. The Gate (`core-gate-read`) makes the reader's scope and serves the rows from one snapshot of the Store for each call; Scope is handed values of that one view and reads nothing itself.
+- SC29: it was about a mechanism that no longer exists. The old engine kept worlds and facets as records with a move that retired them (old `crates/oneiron/src/workspace_roster/project/`). In the new core a world and a facet are ids on the axes of a place (`core_rows::scope::Place`); nothing retires one, so no retirement has facets to take along. If a world becomes a record with a life (`OPEN[C-07]` in `lib.rs`), the property comes back with that record's owner.
+
+Through the real Gate the properties of the twin-vault harness (SC3, SC4, SC10 to SC15, SC19, SC27) are the Gate's builders' to hold; here they are held over values.
 
 ## Core wave, fourth run: the fold of rosters mended before the Gate wires it
 
