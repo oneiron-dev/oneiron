@@ -70,10 +70,26 @@ fn start_a() -> Gate {
     Gate::open(args).unwrap_or_else(|r| panic!("start A opens: {r}"))
 }
 
-/// A way back in for the first person, opened at `ms` by the recovery root's key and naming
-/// `settler`, with its landing armed for the end of the wait in the same commit. Gives the hold,
+/// A device key of the first person's, enrolled at `ms` by the key this machine acts with.
+fn enrolled_device(gate: &mut Gate, ms: u64) -> core_secret::PublicKey {
+    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+    let first = gate.folded.people.first_person().expect("a first person");
+    let device = gate.keystore.generate();
+    let key = gate.keystore.public(&device).expect("the device's key");
+    let statement = possession_message(gate.folded.vault.vault(), first, key, KeyClass::Device);
+    let possession = gate.keystore.sign(&device, PURPOSE_KEY_POSSESSION, &statement).expect("the device's key signs its possession");
+    let draft = core_people::keys::enrol_key(&gate.folded.people, first, key, KeyClass::Device, Some(possession)).expect("the enrolment is drafted");
+    let act = settle::core_act(gate, draft.kind, draft.payload, Moment(ms)).expect("the owner's key signs the enrolment");
+    let mut c = CoreCommit::new(gate, VERB_TICK, b"a device's key");
+    c.acts.push(act);
+    land(gate, c, at(ms)).expect("the enrolment lands");
+    key
+}
+
+/// A way back in for the first person, opened at `ms` by the recovery root's key, naming
+/// `settler` and the keys to `remove`, with its landing armed for the end of the wait in the same commit. Gives the hold,
 /// the new key and the end of the wait.
-fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, core_secret::PublicKey, Moment) {
+fn hold_naming(gate: &mut Gate, settler: Id, ms: u64, remove: Vec<core_secret::PublicKey>) -> Result<(core_vault::ActId, core_secret::PublicKey, Moment), Refusal> {
     use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS, possession_message};
     let first = gate.folded.people.first_person().expect("a first person");
     let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
@@ -82,7 +98,7 @@ fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, cor
     let statement = possession_message(gate.folded.vault.vault(), first, new_key, KeyClass::Device);
     let possession = gate.keystore.sign(&new, PURPOSE_KEY_POSSESSION, &statement).expect("the new key signs its possession");
     let wait = number_in_force(gate, &RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS as i64).expect("the wait in force");
-    let ask = core_people::keys::WayBackAsk { person: first, new_key, class: KeyClass::Device, possession, remove: Vec::new() };
+    let ask = core_people::keys::WayBackAsk { person: first, new_key, class: KeyClass::Device, possession, remove };
     let start = core_people::keys::open_hold(&gate.folded.people, ask, Moment(ms), wait, settler).expect("the hold opens");
     let act = settle::signed_by(gate, core_secret::KeyHandle(root.id()), start.act.kind, start.act.payload, Moment(ms)).expect("the recovery root signs the hold");
     let hold = act.id();
@@ -91,14 +107,16 @@ fn hold_naming(gate: &mut Gate, settler: Id, ms: u64) -> (core_vault::ActId, cor
     let armed = due::arm_once(gate, &pass, &people_jobs::JOB_WAY_BACK_LANDING, hold.0, start.due).expect("the landing arms").expect("no landing was armed before");
     let mut c = CoreCommit::new(gate, people_jobs::JOB_WAY_BACK_LANDING, b"the hold").batch(armed);
     c.acts.push(act);
-    land(gate, c, at(ms)).expect("the hold and its landing's due row land");
-    (hold, new_key, start.due)
+    land(gate, c, at(ms))?;
+    Ok((hold, new_key, start.due))
 }
 
-/// Card T24: the one end of a way back in is the settling machine's. The machine a hold names
-/// lands it at the tick after the wait, signed by the key of its own profile (the fold counts a
-/// landing from no other key: the key this machine acts with is the root's). A copy that is not
-/// the named settler writes nothing at that tick, and the hold goes on waiting.
+/// Card T24: the one end of a way back in is the settling machine's, and the settling machine is
+/// the machine at the vault's root. That machine lands the hold at the tick after the wait, signed
+/// by the key of its own profile (the fold counts a landing from no other key: the key this machine
+/// acts with is the root's). A hold that names any other machine counts for nothing in the fold, so
+/// nothing of its commit lands. A copy that is not the named settler writes nothing at that tick,
+/// and the hold goes on waiting.
 #[test]
 fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
     let mut settler = start_a();
@@ -106,18 +124,48 @@ fn t24_only_the_machine_a_hold_names_lands_it_and_with_its_own_key() {
     let first = settler.folded.people.first_person();
     let own_key = settler.folded.machine.record(&core_machine::MachineId(me)).expect("this machine's profile").key;
     assert_ne!(settler.signing_key.and_then(|k| settler.keystore.public(&k)), Some(own_key), "the acting key is the root's, not the machine's");
-    let (hold, new_key, due) = hold_naming(&mut settler, me, 2_000);
+    let lost = enrolled_device(&mut settler, 1_500);
+    assert_eq!(settler.folded.people.person_of_key(&lost), first);
+    let (hold, new_key, due) = hold_naming(&mut settler, me, 2_000, vec![lost]).expect("the hold and its landing's due row land");
     let report = settler.tick(at(due.0 + 1), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(settler.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Landed));
+    // The landing is one commit of three acts of this machine's own key: the end of the hold, then
+    // the enrolment and the removal, each naming that end among its parents.
+    let landed = settler.folded.people.hold(&hold).expect("the hold");
+    assert_eq!(landed.state, core_people::acts::WayBackState::Landed);
+    let end = landed.ended_by.expect("a landed hold keeps its one end");
+    let view = settler.store.snapshot();
+    let heads = core_vault::log::heads(&view);
+    let last = core_vault::log::act(&view, &heads[0]).expect("the last act of the landing");
+    let mut after_the_end = vec![last.clone()];
+    after_the_end.extend(last.body.parents.iter().filter(|p| **p != end).filter_map(|p| core_vault::log::act(&view, p)));
+    assert_eq!((heads.len(), after_the_end.len()), (1, 2), "the removal, after the enrolment, after the end");
+    assert!(after_the_end.iter().all(|a| a.body.signer == own_key && a.body.parents.contains(&end)), "each act of the landing is bound to its end");
+    drop(view);
     assert_eq!(settler.folded.people.person_of_key(&new_key), first, "the new key speaks for the person");
+    assert_eq!(settler.folded.people.person_of_key(&lost), None, "the lost key speaks for nobody");
 
+    // A hold that names a machine that is not at the vault's root: People's rule refuses it.
     let mut other = start_a();
+    let root_machine = other.machine;
     let elsewhere = Id::of(PURPOSE_TICK, &[b"a machine that is not this one"]);
-    let (hold, new_key, due) = hold_naming(&mut other, elsewhere, 2_000);
-    let report = other.tick(at(due.0 + 1), TickBudget::default());
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting), "another copy settles nothing");
+    let before = other.seq();
+    let refused = hold_naming(&mut other, elsewhere, 2_000, Vec::new()).expect_err("a hold names the machine at the vault's root or counts for nothing");
+    assert_eq!(refused.word, core_people::words::HOLD_NAMES_NO_SETTLER);
+    assert_eq!(other.seq(), before, "nothing of the refused commit landed");
+
+    // The same vault as another copy sees it: the hold names the root machine, and this Gate is not it.
+    let (hold, new_key, due) = hold_naming(&mut other, root_machine, 3_000, Vec::new()).expect("the hold lands");
+    let before = other.seq();
+    let item = core_schedule::due(&other.store.snapshot(), Moment(u64::MAX), &core_schedule::ThisCopy { id: other.copy.storage, joined: other.copy.joined })
+        .into_iter()
+        .find(|d| d.key.subject == Some(hold.0))
+        .expect("the landing's due row");
+    other.machine = elsewhere;
+    let moved = people_jobs::way_back_landing(&mut other, &item, at(due.0 + 1)).expect("a copy that is not the settler is not refused");
+    assert!(moved.acts.is_empty() && moved.batch.is_empty() && moved.clear.is_empty(), "another copy settles nothing");
+    assert_eq!(other.seq(), before);
+    assert_eq!(other.folded.people.hold(&hold).map(|h| h.state), Some(core_people::acts::WayBackState::Waiting));
     assert_eq!(other.folded.people.person_of_key(&new_key), None);
 }
 
@@ -205,4 +253,52 @@ fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_
     let work = core_run::read_work(&g.store.snapshot(), core_run::owed_work(&request_key)).expect("the owed work");
     assert_eq!(work.latest().map(|t| t.id), Some(first_try), "no further try was made");
     assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1);
+}
+
+const WANTED_ONCE: Name = Name::new("trial.wanted_once");
+
+fn wanted_once_decl() -> core_decls::schedule::JobDecl {
+    use core_decls::schedule::{JobDecl, RunsOn, When};
+    JobDecl { runs_on: RunsOn::HomeMachine, ..JobDecl::new(WANTED_ONCE, When::Deadline).may_be_taken_again() }
+}
+
+fn wanted_once_move(_: &mut Gate, _: &core_schedule::DueItem, _: Times) -> Result<due::CoreMove, Refusal> {
+    Ok(due::CoreMove::default())
+}
+
+const WANTED_ONCE_JOBS: &[CoreJob] =
+    &[CoreJob { job: WANTED_ONCE, what: "the test's job wanted once in the vault", declare: Some(wanted_once_decl), taken_again: true, run: wanted_once_move }];
+
+/// Card T13: "a job wanted once always has its machine: the machine that made the vault is the home
+/// until the home moves". In a rooted vault where no home was picked, the machine that made the
+/// vault is the home in force: it claims a job wanted once at the tick and runs it to its end. A
+/// Gate that stands as any other machine is not the home, and the tick's one answer says so.
+#[test]
+fn t13_with_no_home_picked_the_machine_that_made_the_vault_claims_a_job_wanted_once() {
+    let mut g = start_a();
+    let me = g.machine;
+    assert!(g.folded.machine.home_pick().is_none(), "no home was picked");
+    assert!(due::home_in_force(&g, &g.store.snapshot()), "the machine that made the vault is the home in force");
+    g.machine = Id::of(PURPOSE_TICK, &[b"a machine that is not the home"]);
+    assert!(!due::home_in_force(&g, &g.store.snapshot()), "no other machine is");
+    g.machine = me;
+
+    let mut report = TickReport::default();
+    let pass = Pass { times: at(2_000), budget: usize::MAX, used: 0, core_jobs: WANTED_ONCE_JOBS, report: &mut report, stop_after: None, stopped: false };
+    let subject = Id::of(PURPOSE_TICK, &[b"work wanted once"]);
+    let armed = due::arm_once(&g, &pass, &WANTED_ONCE, subject, Moment(2_100)).expect("the job arms").expect("it was not armed before");
+    let c = CoreCommit::new(&g, VERB_TICK, b"a job wanted once").batch(armed);
+    land(&mut g, c, at(2_000)).expect("the due row lands");
+    let item = core_schedule::due(&g.store.snapshot(), Moment(u64::MAX), &core_schedule::ThisCopy { id: g.copy.storage, joined: g.copy.joined })
+        .into_iter()
+        .find(|d| d.key.job == WANTED_ONCE)
+        .expect("the due row of the job");
+    let work = core_run::work_of_due(&item);
+    assert!(core_run::read_work(&g.store.snapshot(), work).is_none(), "nothing is claimed before it is due");
+
+    let report = tick_with(&mut g, at(2_200), TickBudget::default(), WANTED_ONCE_JOBS);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let view = g.store.snapshot();
+    let tr = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)).expect("the home claimed it");
+    assert_eq!((tr.machine(), tr.closed_as()), (core_machine::MachineId(me), Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done))));
 }

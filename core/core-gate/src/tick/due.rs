@@ -183,7 +183,7 @@ pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, R
             }
         }
     }
-    let home = home_work_here(gate, &view);
+    let home = home_in_force(gate, &view);
     let arming = core_schedule::Arming {
         now: pass.times.recording,
         place: crate::open::vault_place(),
@@ -193,13 +193,26 @@ pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, R
     core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)
 }
 
-/// May this machine do work that needs the home machine (RP-9): the one decision for arming a job
-/// wanted once in the vault and for claiming it. Replica's hand-over of the home decides where one
-/// names this machine (not while this machine is frozen in a hand-over it began, nor before it
-/// adopted one that goes to it); with no home picked, as before, the work is this machine's.
-pub(super) fn home_work_here(gate: &Gate, view: &dyn View) -> bool {
+/// THE one answer of the tick to "is this machine the home in force" (cards T13 and T26; RP-9): for
+/// arming a job wanted once in the vault, for claiming it, and for Run's owed outcomes. Card T13: "a
+/// job wanted once always has its machine: the machine that made the vault is the home until the
+/// home moves". Where a home is picked (or the vault has no root and one machine), Replica's
+/// hand-over of the home decides: not while this machine is frozen in a hand-over it began, nor
+/// before it adopted one that goes to it. With no pick, Machine's `effective_home`: the machine
+/// that made the vault, while it is in, and no other machine.
+// TRIAL[join-T26-frozen-home]: a hand-over that the machine that made the vault began BEFORE any pick is not read here: Replica's `home_work_allowed` takes "is the home" from the pick alone; once it reads Machine's `effective_home`, this function is its one call.
+pub(crate) fn home_in_force(gate: &Gate, view: &dyn View) -> bool {
+    let me = MachineId(gate.machine);
     let machines = &gate.folded.machine;
-    machines.home().is_none() || core_replica::copies::home_work_allowed(view, machines, MachineId(gate.machine))
+    if machines.home().is_some() {
+        return core_replica::copies::home_work_allowed(view, machines, me);
+    }
+    machines.effective_home() == Some(me)
+}
+
+/// [`home_in_force`] as Run takes it.
+pub(crate) fn run_home(gate: &Gate, view: &dyn View) -> core_run::Home {
+    if home_in_force(gate, view) { core_run::Home::ThisMachine } else { core_run::Home::NotThisMachine }
 }
 
 pub(super) fn this_copy(gate: &Gate) -> ThisCopy {
@@ -297,10 +310,14 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let holder = worker(gate);
     let view = gate.store.snapshot();
     // A home-only job on a machine that Replica's hand-over holds back is a state, not a fault.
-    if job.runs_on == core_decls::schedule::RunsOn::HomeMachine && !home_work_here(gate, &view) {
+    let home_only = job.runs_on == core_decls::schedule::RunsOn::HomeMachine;
+    if home_only && !home_in_force(gate, &view) {
         return;
     }
-    if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine) {
+    // TRIAL[join-T13-run-is-home]: Run's own "is this the home" (`core_run::due`, `is_home`) reads the pick alone, so with no home picked it refused every job wanted once, on the machine that made the vault too, and the tick said nothing: armed, never claimed. The tick's one answer has decided above; until Run reads Machine's `effective_home`, a job wanted once is handed to Run's other checks (in the vault, the join) as a job this machine may run.
+    let decided = core_decls::schedule::JobDecl { runs_on: core_decls::schedule::RunsOn::EveryMachine, ..job.clone() };
+    let job_for_run = if home_only { &decided } else { job };
+    if let Err(r) = core_run::may_claim_here(&view, item, job_for_run, here.machine, here.copy, &gate.folded.machine) {
         // Waiting for the join and the home machine's own jobs are states, not faults.
         if r.word != core_run::words::WAITS_FOR_JOIN && r.word != core_run::words::HOME_MACHINE_ONLY {
             pass.refuse(r);
@@ -321,7 +338,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let start = core_run::DueStart { act, holder, lease_ms, paid: false, hold: None };
     // Commit A: the start marker, the claim and "started", before the work exists (Run's
     // `claim_due_and_start`, run-12: one commit where there were two).
-    let claim = match core_run::claim_due_and_start(&view, &here, item, job, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
+    let claim = match core_run::claim_due_and_start(&view, &here, item, job_for_run, &gate.folded.machine, start, armer_grant_live(gate, item, now)) {
         Ok(claim) => claim,
         Err(r) if r.word == core_run::words::GRANT_GONE => {
             // CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made.

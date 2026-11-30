@@ -787,6 +787,14 @@ fn signer_machine(f: &Folded, act: &SignedAct) -> Option<MachineId> {
     f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
 }
 
+/// Card T24: the machine at the vault's root as the act knew it: the machine the rooting commit
+/// names, while it stood for the act. A hold counts only when it names this machine to settle it.
+// TRIAL[join-T24-root-handed-on]: after a hand-over of the root (VA-6) the card has the new root's machine settle; Vault's part names the new root by its key and Machine's part names no machine for it, so the machine that made the vault stays the answer until Machine says which machine holds a handed-on root.
+fn root_machine_at(f: &Folded, act: &SignedAct) -> Option<MachineId> {
+    let m = f.machine.first_machine()?;
+    f.machine.stood_for(&m, &act.id(), &act.body.parents, &f.values.ancestry).then_some(m)
+}
+
 /// Grant's judgement of the signer for `power` over the whole vault, at the act's parents, made
 /// with the role table read once for this state.
 fn signer_holds(f: &Folded, act: &SignedAct, power: &Name) -> Power {
@@ -908,6 +916,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
         h.signer_machine = machine.map(|m| m.0);
+        h.root_machine = root_machine_at(s, act).map(|m| m.0);
         h.recovery_wait = recovery_wait_at(s, cx, act);
         h
     };
@@ -988,21 +997,31 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
         Some(at) => (&at.people, &at.values.role_value, at.rooting()),
         None => (&f.people, &f.values.role_value, f.rooting()),
     };
+    // The owner's ruling of 1 Dec 2026 (the holder of the root always stays), in Grant's own rule: the
+    // person whose key roots the vault in this state. Of two Owners who take each other's Owner
+    // Grant back at one moment, the take-back of the root holder's is the one that counts for nothing.
+    let root_holder = {
+        let s: &Folded = proved_at.unwrap_or(f);
+        s.vault.root().and_then(|r| s.people.person_of_key(&r.key))
+    };
     let handed = core_grant::fold::Handed { people, role_table, chain: &chain, history: &history, rooting };
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
-    core_grant::fold_act_proved(&mut f.grant, act, &proves, &handed)
+    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)
 }
 
 fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
-    let (power, proves) = {
+    let (power, proves, last_copy_allowed) = {
         let s: &Folded = proved_at.unwrap_or(f);
+        // Setting's risky `machine.remove_last_full_copy`, for Machine's one guard of a signed removal that arrives.
+        // TRIAL[join-machine-full-copies]: Replica's proof of the machines that are full at the act's parents (`Handed::full_copies`) and Setting's verdict on `machine.home_pick` for the signer (`Handed::home_pick_allowed`) are not handed yet: no machine counts as a surviving full copy, and only an Owner picks the home. The switch is read from Setting's part as folded so far, which is the part at the act's parents on the trunk and at the tip (as `TRIAL[join-t24-wait]`).
+        let last_copy_allowed = core_machine::settings::allows_removing_last_full_copy(&s.setting);
         let power = (act.body.kind == core_machine::acts::KIND_AGENT_NAMED).then(|| signer_holds(s, act, &core_machine::powers::NAME_AGENT));
         // Card T23: People's one answer; Machine keeps no rule of its own of who a key speaks for.
         let proves = match signer_person(s, act) {
             Some(p) => core_machine::SignerProves::Person(p),
             None => core_machine::SignerProves::Nobody,
         };
-        (power, proves)
+        (power, proves, last_copy_allowed)
     };
     // The values of the state folded so far, or of a proved end's own branch; Machine's part is
     // folded in place (Machine's rule leaves it as it was when it refuses).
@@ -1017,6 +1036,7 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     // Replica's: only this machine's own copy is known to have joined (RP-15).
     h.signer_joined = MachineId::of_key(&act.body.signer).0 == cx.machine && cx.copy.joined;
     h.signer_proves = proves;
+    h.last_copy_allowed = last_copy_allowed;
     core_machine::fold_act(&mut f.machine, act, &h)?;
     // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
     f.machine.follow_setting(&f.setting);
@@ -1512,15 +1532,12 @@ mod tests {
     }
 
     fn give_payload(holder: Holder, power: Name) -> Vec<u8> {
-        grant_payload(&Give {
-            holder,
-            role: None,
-            powers: [power].into(),
-            reach: Reach::Vault,
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        })
+        grant_payload(&give_of(holder, power))
+    }
+
+    /// A give of one power over the whole vault.
+    fn give_of(holder: Holder, power: Name) -> Give {
+        Give { holder, role: None, powers: [power].into(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None }
     }
 
     fn second() -> Second {
@@ -1563,16 +1580,25 @@ mod tests {
     }
 
     /// The log folded again, as at `open`. "Anything faster must equal it": the fold with the
-    /// chain's shorter way is compared here, on every log a test opens, with the reference alone,
-    /// by the state and by the word on every act.
+    /// chain's shorter way is compared here with the reference alone, by the state and by the word
+    /// on every act.
     fn opened(m: &TestMachine) -> Folded {
+        opened_as(m, true)
+    }
+
+    /// The log folded again, as at `open`, by the way the Gate folds; `with_reference`: compared
+    /// with the reference alone. The reference is a function of the acts a log holds, never of the
+    /// order they arrived in: one comparison holds for every arrival order of the same acts.
+    fn opened_as(m: &TestMachine, with_reference: bool) -> Folded {
         let read = m.read();
         let cx = FoldContext::of(&read);
         let (f, words) = fold_log(&read.snapshot, &cx).expect("the log folds at open");
-        let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
-        assert_same(&reference, &f);
-        let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
-        assert_eq!(plain(reference_words), plain(words), "the words on the acts");
+        if with_reference {
+            let (reference, reference_words) = fold_log_by_the_reference(&read.snapshot, &cx).expect("the reference folds");
+            assert_same(&reference, &f);
+            let plain = |w: Vec<(ActId, Judged)>| w.into_iter().map(|(id, j)| (id, j.verdict, j.end)).collect::<Vec<_>>();
+            assert_eq!(plain(reference_words), plain(words), "the words on the acts");
+        }
         f
     }
 
@@ -1925,7 +1951,7 @@ mod tests {
                     m.tick();
                 }
             }
-            assert_same(&opened(&m), &m.folded);
+            assert_same(&opened_as(&m, first.is_none()), &m.folded);
             match &first {
                 Some(f) => {
                     assert_same(&f.folded, &m.folded);
@@ -2219,52 +2245,64 @@ mod tests {
 
     /// Grant's rows at a fold made again (the second reader's line on Grant's second run): a give
     /// made under an Owner's Grant counts and its row stands; the take-back of that Owner's Grant, of
-    /// the same moment, arrives late and reaches the give. The give then counts for nothing, no
-    /// standing row of it is left, and where the fold made again no longer holds the give at all (the
-    /// take-back sorts first) its row is DELETED. Rounds with new keys until that order was met.
+    /// the same moment, arrives late and reaches the give. The give then counts for nothing and no
+    /// standing row of it is left: Grant folds a reached give into an ENDED entry whichever of the
+    /// two Vault's order meets first, so the row is rewritten as ended and Grant's rows are the
+    /// part's. Shown for a give that sorts before the take-back and for one that sorts after it
+    /// (the same give at another place, until both orders of the two ids were met).
     #[test]
     fn a_standing_grant_row_that_a_late_take_back_reaches_is_deleted_when_the_log_is_folded_again() {
-        let mut deleted = false;
-        for round in 0..64 {
-            if deleted {
+        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
+        let make_owner = Give {
+            holder: Holder::person(p2),
+            role: Some(core_grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let owner_give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
+        assert_eq!(m.take(&owner_give), FoldOutcome::Counted);
+        let owner_grant = GrantId::of(&[&owner_give.id().0.to_stored()]);
+        acts.push(owner_give);
+        let heads = log::heads(&m.view());
+        let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: owner_grant }), heads.clone());
+        let k2_pub = a.s.ks.public(&k2).expect("the second Owner's key");
+        let k2_seq = a.s.seq.get(&k2_pub).copied().unwrap_or(0);
+        let holder = Holder::person(first_person());
+        let (mut give_first, mut take_first) = (false, false);
+        for n in 0..64 {
+            if give_first && take_first {
                 break;
             }
-            let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
-            let make_owner = Give {
-                holder: Holder::person(p2),
-                role: Some(core_grant::roles::OWNER),
-                powers: BTreeSet::new(),
-                reach: Reach::Vault,
-                kind: GrantKind::Ordinary,
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            let owner_give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
-            assert_eq!(m.take(&owner_give), FoldOutcome::Counted);
-            let owner_grant = GrantId::of(&[&owner_give.id().0.to_stored()]);
-            acts.push(owner_give);
-            let heads = log::heads(&m.view());
-            let under = a.s.sign(&k2, a.vault, grant_kinds::GIVE, give_payload(Holder::person(first_person()), powers::READ), heads.clone());
-            let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: owner_grant }), heads);
+            // The same give, by the same key with the same number, at another place: another id.
+            a.s.seq.insert(k2_pub, k2_seq);
+            let give = Give { reach: Reach::At(Place::whole_world(id(&format!("a world {n}")))), ..give_of(holder, powers::READ) };
+            let under = a.s.sign(&k2, a.vault, grant_kinds::GIVE, grant_payload(&give), heads.clone());
+            let sorts_first = under.id() < take.id();
+            if if sorts_first { give_first } else { take_first } {
+                continue;
+            }
             let under_grant = GrantId::of(&[&under.id().0.to_stored()]);
             let row = RowKey::by_id(core_grant::rows::TABLE_GRANT, under_grant.0);
             let mut late = TestMachine::new(&tables(), false);
             late.take_all(&acts);
             assert_eq!(late.take(&under), FoldOutcome::Counted, "under the Owner's Grant the give counts");
-            assert!(late.view().get(&row).is_some(), "the row of the give stands");
+            assert!(core_grant::rows::part_from_rows(&late.view()).0.standing_of(&holder).iter().any(|g| g.id == under_grant), "the row of the give stands");
             assert_eq!(late.take(&take), FoldOutcome::Counted);
-            assert!(matches!(log::verdict(&late.view(), &under.id()), Some(Verdict::CountsForNothing(_))), "the take-back reaches the give, round {round}");
-            let standing = late.folded.grant.standing_of(&Holder::person(first_person()));
-            assert!(!standing.iter().any(|g| g.id == under_grant), "the give no longer stands");
+            assert!(matches!(log::verdict(&late.view(), &under.id()), Some(Verdict::CountsForNothing(_))), "the take-back reaches the give (the give sorts first: {sorts_first})");
+            assert!(!late.folded.grant.standing_of(&holder).iter().any(|g| g.id == under_grant), "the give no longer stands");
             let owed = core_grant::rows::rewrite_rows_with_deletes(&late.view(), &late.folded.grant, &vault_place());
             assert!(owed.is_empty(), "Grant's rows are the part's: nothing to put, nothing to delete");
-            if late.folded.grant.grant(&under_grant).is_none() {
-                assert!(late.view().get(&row).is_none(), "the standing row the take-back reaches is deleted");
-                deleted = true;
-            }
-            every_arrival_order(&acts, &[take, under]);
+            let (of_rows, unreadable) = core_grant::rows::part_from_rows(&late.view());
+            assert!(unreadable.is_empty() && !of_rows.standing_of(&holder).iter().any(|g| g.id == under_grant), "no standing row of the give is left");
+            assert_eq!(late.view().get(&row).is_some(), late.folded.grant.grant(&under_grant).is_some(), "a row for an entry the part holds, none for one it does not");
+            every_arrival_order(&acts, &[take.clone(), under]);
+            give_first |= sorts_first;
+            take_first |= !sorts_first;
         }
-        assert!(deleted, "the order in which the fold made again drops the give was met");
+        assert!(give_first && take_first, "both orders of the two ids were met");
     }
 
     /// The owner's ruling of 1 Dec 2026 with card T2: the holder of the root always stays. A member

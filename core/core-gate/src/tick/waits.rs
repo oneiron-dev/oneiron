@@ -231,6 +231,22 @@ pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId) -> bool {
         || tr.record().grant.is_some_and(|grant| !grant_stands(&gate.folded.grant, &GrantId(grant)))
 }
 
+/// Why the firing `work` may not run its body again, if it may not, in Run's words: the ruling's
+/// check ([`firing_revoked`]), then Run's fence as a waiting firing has it (the work's latest try is
+/// still open and this machine's: a try that lapsed, was taken again elsewhere or ended is not run
+/// on). What `markers::inner_acts_decided` asks before a waiting act's body runs again.
+pub(super) fn firing_stopped(gate: &Gate, work: core_run::WorkId) -> Option<core_base::register::Name> {
+    if firing_revoked(gate, work) {
+        return Some(core_run::words::GRANT_GONE);
+    }
+    let view = gate.store.snapshot();
+    let tr = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t))?;
+    if tr.state() == TryState::Closed {
+        return Some(core_run::words::TRY_CLOSED);
+    }
+    (tr.machine() != core_machine::MachineId(gate.machine)).then_some(core_run::words::NOT_THE_EXECUTOR)
+}
+
 /// False once the Grant was ended by anything but time: taken back, given up by its holder, or
 /// reached by the end of another Grant (Grant's `end_of` keeps the cause of each end, so a Grant
 /// taken back before its end by time still reads as taken back after that time has passed). A

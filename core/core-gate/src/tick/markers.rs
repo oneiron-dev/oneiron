@@ -16,7 +16,7 @@ use core_checkin::{AskId, AskRow, AskState, Reply};
 use core_base::fingerprint::Id;
 use core_memory::index::{Embedder, VectorFill};
 use core_base::register::{Name, Refusal};
-use core_rows::store::{Marker, RowKey};
+use core_rows::store::{Batch, Expected, Marker, RowKey};
 
 /// One family of markers and the function that drains it.
 // The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
@@ -301,6 +301,24 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
             _ => None,
         });
+        // The ruling "a Grant taken back ends a reserved job", and Run's fence, BEFORE the body runs
+        // again (the resume itself judges the pack, not the armer): a firing whose try was revoked,
+        // whose armer's Grant was taken back since it waited, or whose try is no longer this machine's
+        // open one does not go on. Its waiting row and the key of its call leave with the marker in
+        // one commit, and its try ends failed with Run's word.
+        if let Some((work, held)) = firing
+            && let Some(word) = super::waits::firing_stopped(gate, work)
+        {
+            match drop_waiting(gate, &inner, marker, pass.times) {
+                Ok(done) => {
+                    pass.landed(done);
+                    pass.drained(1);
+                    super::due::end_held_firing(gate, pass, work, held, core_run::EndHow::Failed { cause: word }, &[]);
+                }
+                Err(r) => pass.refuse(r),
+            }
+            continue;
+        }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
@@ -336,6 +354,19 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             super::due::end_held_firing(gate, pass, work, held, how, &super::due::asked_of(told));
         }
     }
+}
+
+/// A waiting act that may not run again is dropped: its row (as read) and the key of its call
+/// leave, and the marker that owed its continuation is cleared, in ONE commit of the core.
+// TRIAL[join-waiting-drop]: the call door has a drop for a held act (`call::drop_held_clearing`, with a receipt of the act and its key at the stage "ended") and none for a waiting one; until it has, the tick deletes the two rows itself and the act gets no receipt of its own.
+fn drop_waiting(gate: &mut Gate, inner: &HeldId, marker: Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+    let mut batch = Batch::new();
+    if let Some((row, version)) = crate::call::read_waiting(&gate.store.snapshot(), inner) {
+        let key = RowKey::by_id(crate::kinds::TABLE_WAITING, inner.0);
+        batch = batch.expect(key.clone(), Expected::Version(version)).delete(key).delete(RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0));
+    }
+    let c = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, &marker.key).batch(batch).clear(marker);
+    land(gate, c, times)
 }
 
 /// One settled ask. First G7-effect's own asks (about a send whose outcome is unknown):
@@ -652,13 +683,6 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// Whether this machine is the home in force, as Machine's fold stands at this moment (card T13: "the machine that
-/// made the vault is the home until the home moves"): Run takes work wanted once on the home alone.
-// TRIAL[join-T26-frozen-home]: a home that a hand-over has frozen should read as "not this machine" until the next home has adopted; the hand-over's record is not read here yet.
-pub(crate) fn home_in_force(gate: &Gate) -> core_run::Home {
-    if gate.folded.machine.effective_home() == Some(core_machine::MachineId(gate.machine)) { core_run::Home::ThisMachine } else { core_run::Home::default() }
-}
-
 /// Ends an owed outcome with no delivery, for the reason `why` names on the receipt
 /// ([`OUTCOME_PACK_REMOVED`], [`OUTCOME_LET_GO`]): Run's `outcome_no_longer_owed`, so no try follows
 /// on any machine and a delivery that runs cannot land. Who may let an outcome go is judged by the
@@ -666,7 +690,7 @@ pub(crate) fn home_in_force(gate: &Gate) -> core_run::Home {
 // TRIAL[join-T12-let-go]: no verb lets an owed outcome go yet (a core verb's body, judged as a guarded act of a holder of the pack's power, would call this with `OUTCOME_LET_GO`); the tick calls it for a removed pack.
 pub(crate) fn end_owed_outcome(gate: &mut Gate, request_key: &[u8], why: Name, times: Times) -> Result<crate::types::CommitDone, Refusal> {
     let view = gate.store.snapshot();
-    let batch = core_run::let_outcome_go(&view, &super::due::run_here(gate, times.authority), home_in_force(gate), request_key).map(core_run::LetGo::batch)?;
+    let batch = core_run::let_outcome_go(&view, &super::due::run_here(gate, times.authority), super::due::run_home(gate, &view), request_key).map(core_run::LetGo::batch)?;
     drop(view);
     land(gate, CoreCommit::new(gate, why, request_key).batch(batch), times)
 }
@@ -766,7 +790,9 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
         CallAnswer::Done { receipt, .. } => {
             pass.receipt(receipt);
             // The first end: the entry landed.
-            let batch = core_run::deliver_outcome(&gate.store.snapshot(), &here, home_in_force(gate), request_key, at, &holder)?;
+            let view = gate.store.snapshot();
+            let batch = core_run::deliver_outcome(&view, &here, super::due::run_home(gate, &view), request_key, at, &holder)?;
+            drop(view);
             pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch), pass.times)?);
             pass.drained(1);
         }
