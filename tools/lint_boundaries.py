@@ -5,7 +5,7 @@ What it does
   The checks of DESIGN.md 4.4 (the paragraph on compiled code: "a check of which crates may depend
   on a network client, a payment client or the disk"), step 2 part 4.1 rule 1, the Store's notes
   (store-15, store-17) and the Secret's notes (secret-5), and the builders' rules:
-  (a) HARD  outside crates/gate/src/commit.rs, the Store's own crate, tests, proofs/ and hosts/, no
+  (a) HARD  outside the Gate's commit door (core-gate: src/commit.rs, src/lib.rs, src/open.rs), the Store's own crate, tests, proofs/ and hosts/, no
             code names `WriteHandle`, `Store::open*`, `open_in_memory`, `open_lmdb`, `apply_proved(`,
             or `.apply(` on a write handle;
   (b) HARD  `impl ... CommitProof for` appears only in the Store's crate (tests anywhere are listed
@@ -17,8 +17,9 @@ What it does
   (d) soft  `unsafe` only inside an item under `#[allow(unsafe_code)]` with a reason (a comment on
             or just above the attribute, or a `SAFETY:` comment just above the `unsafe`);
   (e) HARD  no `todo!()`, `unimplemented!()` or `dbg!(` in code, tests included;
-  (f) HARD  the one word that BUILDERS.md bans by name (part "Code") appears nowhere in crates/,
-            packs/, proofs/, tools/ or any *.md file of the workspace (any case, inside other words);
+  (f) HARD  the one word that the builders' rules ban by name appears nowhere in core/, packs/, proofs/,
+            hosts/, import/, tools/ or any *.md file of the workspace (any case, inside other words); the
+            copied leaves (leaves/) keep the old engine's text and are not scanned for it;
   (g) soft  no `HashMap` or `HashSet` in a type that derives `Serialize` (or in an `impl Serialize`);
   (h) soft  no core or pack code reads a clock or random numbers (`SystemTime::now`,
             `Instant::now`, `getrandom`, `rand::`, ...), except Secret for random numbers; tests are
@@ -321,12 +322,17 @@ class Linter:
                 self.add("e", "HARD", f, f.line_of(m.start()), f"{m.group(1)}! in code")
 
     def rule_f(self) -> None:
-        tops = [self.ws.root / name for name in ("core", "leaves", "packs", "proofs", "hosts", "import", "tools")]
+        # The copied leaves (leaves/) keep the old engine's text and name outside interfaces by their own names
+        # (a platform's API): they are not scanned for the word.
+        tops = [self.ws.root / name for name in ("core", "packs", "proofs", "hosts", "import", "tools")]
+        leaves = (self.ws.root / "leaves").resolve()
         paths = []
         for top in tops:
             paths += list(self.ws.walk(top))
         paths += [p for p in self.ws.walk(self.ws.root, (".md",))]
         for path in dict.fromkeys(p.resolve() for p in paths):
+            if leaves in path.parents:
+                continue
             try:
                 raw = path.read_bytes()
             except OSError:

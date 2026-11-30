@@ -1,0 +1,62 @@
+[package]
+name = "leaf-keystore"
+description = "This-device-only key slots: the platform keystore behind one small trait, all backends (file, TPM, Apple, Windows) and the user-presence gate. Copied from the old engine's keystore crate. Names core-base for hex and no other crate of the core."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "leaf"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-base = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation = "0.10"
+security-framework = { version = "3.7", features = ["OSX_10_15"] }
+security-framework-sys = "2.17"
+
+# The macOS unlock sheet (LocalAuthentication); no SDK at build time.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "block2"] }
+
+# DPAPI, the session's lock record and the window the unlock prompt shows over; Windows Hello's prompt is a
+# Windows Runtime call, which windows-sys does not carry: it comes from the `windows` crate, with its
+# asynchronous-call types from `windows-future`. No SDK at build time.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT"] }
+windows-future = "0.3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+# CHOICE[test-keystore-feature]: kept from the old crate so that its three integration tests come over
+# unchanged. It builds the process-memory adapter (slots, sealed bytes and a counted auth-bound secret), the
+# scripted presence prompt and device PIN, the manual presence clocks, and the TPM tier on a socket.
+# 00-COMMON forbids a test door; removing this one is a PORT, not a copy: the lead rules (NOTES.md, K-1).
+test-keystore = []
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+# The presence layer's tests drive the scripted prompt and the manual clocks.
+[[test]]
+name = "user_presence"
+required-features = ["test-keystore"]
+
+# The sealed-bytes home's tests compare the file tier with the memory tier.
+[[test]]
+name = "sealed_bytes"
+required-features = ["test-keystore"]
+
+# The TPM tier's device PIN key, against a scripted chip on a socket and the memory tier's counter.
+[[test]]
+name = "linux_tpm_auth_bound"
+required-features = ["test-keystore"]
