@@ -161,15 +161,16 @@ impl Host {
         Turn { received: self.receive(), tick: self.tick(budget) }
     }
 
-    /// The one loop: a turn, then a sleep until the next moment something is due (never longer than `longest_sleep`,
-    /// and none while the tick's budget ran out), for as long as `go_on` says so after each turn.
+    /// The one loop: a turn, then a sleep until the next moment something is due (never longer than `longest_sleep`),
+    /// for as long as `go_on` says so after each turn. No sleep while the tick's budget ran out or the Gate says that
+    /// work is owed at once (`Gate::owes_work`): a host that drives calls itself turns again after a call the same way.
     pub fn run(&mut self, budget: TickBudget, longest_sleep: Duration, mut go_on: impl FnMut(&Turn) -> bool) {
         loop {
             let turn = self.turn(budget);
             if !go_on(&turn) {
                 return;
             }
-            if !turn.tick.more {
+            if !turn.tick.more && !self.gate.owes_work() {
                 std::thread::sleep(self.until(turn.tick.next_wake).min(longest_sleep));
             }
         }
@@ -188,8 +189,9 @@ impl Host {
         MachineId(self.gate.machine())
     }
 
-    /// How long from now until `wake`; with nothing due, as long as can be said.
+    /// How long from now until `wake`, on the clock the tick judges what is due by (the authority clock); with nothing
+    /// due, as long as can be said.
     fn until(&self, wake: Option<Moment>) -> Duration {
-        wake.map_or(Duration::MAX, |wake| Duration::from_millis(wake.0.saturating_sub(self.clock.now().recording.0)))
+        wake.map_or(Duration::MAX, |wake| Duration::from_millis(wake.0.saturating_sub(self.clock.now().authority.0)))
     }
 }

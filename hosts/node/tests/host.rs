@@ -106,7 +106,7 @@ fn a_tick_with_nothing_due_changes_nothing() {
     let mut host = m.open();
     m.at(1_100);
     let first = host.tick(TickBudget::default());
-    assert!(!first.more, "the work the making of the vault left owed is done in one tick");
+    assert!(!first.more && !host.gate().owes_work(), "the work the making of the vault left owed is done in one tick");
     let seq = host.gate().seq();
     m.at(1_200);
     let report = host.tick(TickBudget::default());
