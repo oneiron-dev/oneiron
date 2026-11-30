@@ -193,7 +193,7 @@ const STORED_FORM: bool = false;
 
 fn secret_row<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
     match STORED_FORM {
-        true => Draft { key, kind, place, body: core_secret::custody::row_body(value) },
+        true => Draft::new(key, kind, place, core_secret::custody::row_body(value)),
         false => Draft::of(key, kind, place, value),
     }
 }
@@ -547,6 +547,8 @@ mod tests {
         assert!(before.versions.iter().all(|v| ks.holds_wrapping_key(&v.wrap)));
         let stamp = core_rows::store::Stamp { who: id("ann"), when: core_rows::scope::Moment(300), basis: id("erase"), machine: bed.machine };
         let proof = bed.handle.apply_proved(core_rows::store::Change::from_batch(answer.batch, &stamp)).expect("the commit");
+        assert_eq!(read_record(&bed.store.snapshot(), s).unwrap().0.state, ValueState::Erased);
+        assert!(before.versions.iter().all(|v| ks.holds_wrapping_key(&v.wrap)), "the row says erased and the keys are still here");
         finish_erase_witnessed(&mut ks, pending, &proof).expect("the witnessed second phase");
         let (record, _) = read_record(&bed.store.snapshot(), s).unwrap();
         assert_eq!(record.state, ValueState::Erased);
@@ -625,6 +627,14 @@ mod tests {
         let mut row = snapshot.get(&custody_key(s)).unwrap();
         let record = custody_record_of(&row).expect("as written today");
         row.body = core_secret::custody::row_body(&record);
-        assert_eq!(custody_record_of(&row).map(|r| r.id), Some(s));
+        assert_eq!(custody_record_of(&row), Some(record), "the whole record, by either reader");
+        let lend = LendArgs { secret: s, holder: id("h"), target: LendTarget::Sandbox(id("sb")), until: Moment(10_000), basis: Some(LendBasis::OwnerYes(id("yes"))) };
+        let lent = bed.run(&verb("secret.lend"), person("ann"), "lend", &lend).unwrap();
+        let made: LendMade = postcard::from_bytes(&lent.output).unwrap();
+        bed.apply(lent.batch);
+        let mut row = bed.store.snapshot().get(&lend_key(made.lend)).unwrap();
+        let record = lend_record_of(&row).expect("as written today");
+        row.body = core_secret::custody::row_body(&record);
+        assert_eq!(lend_record_of(&row), Some(record));
     }
 }
