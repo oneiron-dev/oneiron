@@ -139,3 +139,111 @@ fn t23_a_holder_does_not_accept_an_invitation_that_asks_for_its_invitees_proof()
     assert_eq!(word(accept(&v.store.snapshot(), &id, machine("here"), Moment(20), place())), words::NOT_THE_INVITEE);
     assert_eq!(read_invitation(&v.store.snapshot(), &id).unwrap().0.state, InvitationState::Waiting);
 }
+
+#[test]
+fn t24_the_kit_as_a_caller_proves_its_owner_and_the_boxs_key_alone_does_not() {
+    let (mut v, hh) = start_b();
+    let (_, rh) = first_owner_key_on_host(&mut v, &hh);
+    let root = v.w.ks.public(&rh).unwrap();
+    let ch = challenge(60);
+    let sign = |v: &Vault, by: &KeyHandle, purpose, ch: &Challenge| v.w.ks.sign(by, purpose, &ch.message()).unwrap();
+    let signature = sign(&v, &rh, PURPOSE_CALLER_PROOF, &ch);
+    let second = sign(&v, &v.w.kits[&root], PURPOSE_KIT_CALLER, &ch);
+    // Both signatures over this challenge: the kit, owner-grade, as strong as a key.
+    let kit = prove(&v.part, &v.rooting, &ch, &Presented::Kit { key: root, signature: signature.clone(), second: second.clone() }).unwrap();
+    assert_eq!((kit.person, kit.strength, kit.owner_grade), (v.first, Strength::Key, true));
+    // The authority key's signature twice, a second signature for another challenge, or the
+    // second key's signature under the purpose of an act: each is the box at best, and refused.
+    let again = Presented::Kit { key: root, signature: signature.clone(), second: signature.clone() };
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &again)), words::BAD_PROOF);
+    let other = challenge(61);
+    let stale = Presented::Kit { key: root, signature: signature.clone(), second: sign(&v, &v.w.kits[&root], PURPOSE_KIT_CALLER, &other) };
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &stale)), words::BAD_PROOF);
+    let of_an_act = Presented::Kit { key: root, signature: signature.clone(), second: sign(&v, &v.w.kits[&root], PURPOSE_KIT_SECOND, &ch) };
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &of_an_act)), words::BAD_PROOF);
+    // A key that is no recovery root presents no kit.
+    let (dh, dk) = v.w.key();
+    let not_a_root = Presented::Kit { key: dk, signature: sign(&v, &dh, PURPOSE_CALLER_PROOF, &ch), second };
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &not_a_root)), words::KEY_NOT_BOUND);
+    // One signature by the authority key is what the box released: use only, never owning.
+    let boxed = prove(&v.part, &v.rooting, &ch, &Presented::Key { key: root, signature }).unwrap();
+    assert_eq!((boxed.strength, boxed.owner_grade), (Strength::HostWord, false));
+}
+
+/// Every order of `acts` in which each act comes after the acts it must follow (`after`: pairs of
+/// indexes, the first before the second).
+fn orders(n: usize, after: &[(usize, usize)]) -> Vec<Vec<usize>> {
+    fn go(n: usize, after: &[(usize, usize)], so_far: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if so_far.len() == n {
+            out.push(so_far.clone());
+            return;
+        }
+        for i in 0..n {
+            let ready = after.iter().all(|(first, then)| *then != i || so_far.contains(first));
+            if !so_far.contains(&i) && ready {
+                so_far.push(i);
+                go(n, after, so_far, out);
+                so_far.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(n, after, &mut Vec::new(), &mut out);
+    out
+}
+
+#[test]
+fn t24_two_machines_that_fold_the_requests_and_the_end_in_any_order_hold_the_same_part() {
+    use core_vault::Ancestry;
+    let (mut v, hh) = start_b();
+    let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
+    let power = v.as_owner();
+    let (_, spare) = v.enrol(&dh, v.first, KeyClass::Device, &power).unwrap();
+    let (nh, nk) = v.w.key();
+    let possession = v.w.possession(&nh, v.first, KeyClass::Device);
+    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession, remove: vec![spare] };
+    let start = open_hold(&v.part, ask, Moment(0), 1_000, machine("here")).unwrap();
+    let h = Handed { signer_machine: Some(machine("here")), recovery_wait: Some(1_000), ..v.as_owner() };
+    let held = v.w.sign(&rh, start.act, 0);
+    fold_act(&mut v.part, &held, &h).unwrap();
+    let hold = held.id();
+    let (mh, _) = v.w.key();
+    let sign_on = |w: &mut World, by: &KeyHandle, d: ActDraft, parents: Vec<core_vault::ActId>, at: u64| {
+        w.seq += 1;
+        let signer = w.ks.public(by).unwrap();
+        SignedAct::sign(d.body(Some(w.vault), signer, w.seq, parents, Moment(at)), &w.ks, by).unwrap()
+    };
+    let every_order_agrees = |base: &PeoplePart, acts: &[&SignedAct], after: &[(usize, usize)]| -> PeoplePart {
+        let ancestry = Ancestry::of([&held].into_iter().chain(acts.iter().copied()));
+        let parts: Vec<PeoplePart> = orders(acts.len(), after)
+            .into_iter()
+            .map(|order| {
+                let mut p = base.clone();
+                for i in order {
+                    fold_act_at(&mut p, acts[i], &h, &ancestry).unwrap_or_else(|e| panic!("every act counts in every order: {e:?}"));
+                }
+                p
+            })
+            .collect();
+        assert!(parts.len() > 1 && parts.windows(2).all(|w| w[0] == w[1]), "the same part in each of {} orders", parts.len());
+        parts[0].clone()
+    };
+    // Two requests that had not seen the landing (a device, the kit), and the landing's three acts.
+    let by_device = sign_on(&mut v.w, &dh, cancel_way_back(&v.part, hold).unwrap(), vec![hold], 300);
+    let by_kit = v.w.sign_kit_on(&rh, cancel_way_back(&v.part, hold).unwrap(), vec![hold], 400);
+    let mut landing = settle_hold(&v.part, hold, Moment(1_000)).unwrap();
+    assert_eq!(landing.len(), 3);
+    let end = sign_on(&mut v.w, &mh, landing.remove(0), vec![hold], 1_000);
+    let enrol = sign_on(&mut v.w, &mh, landing.remove(0), vec![end.id()], 1_000);
+    let removal = sign_on(&mut v.w, &mh, landing.remove(0), vec![end.id()], 1_000);
+    let landed = every_order_agrees(&v.part, &[&by_device, &by_kit, &end, &enrol, &removal], &[(2, 3), (2, 4)]);
+    assert_eq!((landed.hold(&hold).unwrap().state, landed.person_of_key(&nk), landed.person_of_key(&spare)), (WayBackState::Landed, Some(v.first), None));
+    assert!(landed.hold(&hold).unwrap().too_late(&by_device.id()) && landed.hold(&hold).unwrap().too_late(&by_kit.id()));
+    // The other end: the settling machine saw the device's request before the end, and cancelled.
+    // The kit's request, which it had not seen, changes nothing either way.
+    let mut seen = v.part.clone();
+    fold_act(&mut seen, &by_device, &h).unwrap();
+    let cancelled = sign_on(&mut v.w, &mh, settle_hold(&seen, hold, Moment(500)).unwrap().remove(0), vec![by_device.id()], 500);
+    let ended = every_order_agrees(&v.part, &[&by_device, &by_kit, &cancelled], &[(0, 2)]);
+    assert_eq!((ended.hold(&hold).unwrap().state, ended.person_of_key(&nk), ended.person_of_key(&spare)), (WayBackState::Cancelled, None, Some(v.first)));
+}

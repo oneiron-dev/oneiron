@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 pub const PURPOSE_CALLER_PROOF: Purpose = Purpose::new("people.caller_proof");
 /// The purpose under which our host signs that a person signed in, for one challenge.
 pub const PURPOSE_SIGN_IN_VOUCH: Purpose = Purpose::new("people.sign_in_vouch");
+/// The purpose under which the kit's second key signs a challenge beside the authority key.
+pub const PURPOSE_KIT_CALLER: Purpose = Purpose::new("people.kit_caller_proof");
 
 /// A challenge the Gate hands out once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,10 @@ impl Challenge {
 pub enum Presented {
     /// A signature over the challenge by a key.
     Key { key: PublicKey, signature: Signature },
+    /// The printed kit (card T24): the recovery root's authority key signs the challenge, and
+    /// the kit's second key signs it too, under [`PURPOSE_KIT_CALLER`]. Only the kit's seed makes
+    /// the second signature; the recovery box cannot.
+    Kit { key: PublicKey, signature: Signature, second: Signature },
     /// A sign-in vouched for by our host: our host's key signs that `person` signed in (start B).
     SignIn { person: PersonId, vouch: Signature },
     /// The one owner of a vault with no root, on its one machine, as this host proves its own
@@ -134,6 +140,20 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
                 strength: if limited { Strength::LimitedKey } else { Strength::Key },
                 owner_grade: rec.is_some_and(|r| r.owner_grade),
             })
+        }
+        Presented::Kit { key, signature, second } => {
+            // The kit proves its owner as an owner key does: it lands at once (card T24). Both
+            // signatures are over this challenge; the box's key alone never reaches this arm's answer.
+            let root = part.recovery_root_holder(key).filter(|p| part.person_of_key(key) == Some(*p));
+            let Some((person, anchor)) = root.and_then(|p| Some((p, part.kit_anchor_of(&p)?))) else {
+                return Err(Refusal::new(words::KEY_NOT_BOUND, "the key is no live recovery root of a person who is in"));
+            };
+            let message = challenge.message();
+            if !core_secret::verify(key, PURPOSE_CALLER_PROOF, &message, signature) || !core_secret::verify(&anchor, PURPOSE_KIT_CALLER, &message, second) {
+                return Err(Refusal::new(words::BAD_PROOF, "the kit's two signatures over the challenge do not both verify"));
+            }
+            let owner_grade = part.key_record(key).is_some_and(|r| r.owner_grade);
+            Ok(Proved { person, kind: ProofKind::Key { key: *key, class: KeyClass::RecoveryRoot }, strength: Strength::Key, owner_grade })
         }
         Presented::SignIn { person, vouch } => {
             let Rooting::Hosted { host } = rooting else {

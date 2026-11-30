@@ -458,6 +458,7 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", acts::PURPOSE_KIT_SECOND),
         ("people", proof::PURPOSE_CALLER_PROOF),
         ("people", proof::PURPOSE_SIGN_IN_VOUCH),
+        ("people", proof::PURPOSE_KIT_CALLER),
         ("people", invitee::PURPOSE_INVITATION_SECRET),
         ("people", invitee::PURPOSE_INVITER_ADMISSION),
         ("people", invitee::PURPOSE_INVITEE_PROOF),
