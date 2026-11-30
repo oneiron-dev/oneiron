@@ -16,7 +16,6 @@ use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnal
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::scope::Place;
-use core_scope::ScopeValue;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,26 +26,65 @@ pub const PURPOSE_TERM: Purpose = Purpose::new("memory.index.term");
 /// partition of derived rows.
 pub const PURPOSE_SOURCES: Purpose = Purpose::new("memory.index.sources");
 
-/// BM25's term-frequency saturation (Okapi; today's default, `crates/oneiron-store/src/config/bm25.rs`).
+/// The term-frequency saturation of the word score, one for the weighted sum of all channels.
 pub const BM25_K1: f64 = 1.2;
-/// BM25's length normalisation.
+/// The length normalisation of the surface channel.
 pub const BM25_B: f64 = 0.75;
 
-/// One posting: a term in one row. Carries the row's length, so scoring reads no other entry.
+// PORTED FROM crates/oneiron-store/src/config/bm25.rs @ fc850abbb26
+/// One channel of the analyzer as the word score weighs it: its weight in the one sum, and its
+/// length normalisation (`None`: the channel's length does not count).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelRule {
+    pub weight: f64,
+    pub b: Option<f64>,
+}
+
+/// The channels of the word index in their stored order (a posting and a word document count by
+/// channel in this order): the surface form, the stem, the overlay of normalised forms, and the
+/// character n-grams of text written without spaces. The weights are the old engine's default profile.
+pub const CHANNELS: [ChannelRule; 4] = [
+    ChannelRule { weight: 1.00, b: Some(BM25_B) },
+    ChannelRule { weight: 0.35, b: Some(0.65) },
+    ChannelRule { weight: 0.55, b: None },
+    ChannelRule { weight: 0.45, b: Some(0.30) },
+];
+
+/// A count for each channel of [`CHANNELS`].
+pub type ByChannel = [u32; 4];
+
+fn channel_of(channel: AnalyzerChannel) -> Option<usize> {
+    match channel {
+        AnalyzerChannel::Surface => Some(0),
+        AnalyzerChannel::Stem => Some(1),
+        AnalyzerChannel::NormalizedOverlay => Some(2),
+        AnalyzerChannel::CjkNgram => Some(3),
+        _ => None,
+    }
+}
+
+/// One posting: a term in one row. Carries the row's lengths, so scoring reads no other entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Posting {
     pub of: IndexedRow,
-    /// How often the term stands in the row's text.
-    pub frequency: u32,
-    /// The number of terms in the row's text.
-    pub length: u32,
+    /// How often the term stands in the row's text, in each channel.
+    pub frequency: ByChannel,
+    /// The length of the row's text in each channel.
+    pub length: ByChannel,
 }
 
-/// One word document: a row whose text is in the word index.
+/// One word document: a row whose text is in the word index, with its length in each channel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WordDocument {
     pub of: IndexedRow,
-    pub length: u32,
+    pub length: ByChannel,
+}
+
+impl WordDocument {
+    /// The length over all channels.
+    pub fn total(&self) -> u64 {
+        self.length.iter().map(|n| u64::from(*n)).sum()
+    }
 }
 
 /// The counts of one partition: how many word documents it holds and their total length. Since
@@ -70,7 +108,7 @@ pub struct WordCount {
 /// which read no dictionary and no file, so every machine cuts the same text into the same terms
 /// (ME28). A host that has dictionaries hands a fuller analyzer in with its manifest's hash; that
 /// port is not built.
-// TRIAL[memory-index-7]: one stream of terms (the analyzer's surface tokens and its CJK n-grams) scored as one channel; the old score weighs four channels (BM25F), and a dictionary analyzer is a port the host would fill.
+// TRIAL[memory-index-7]: the analyzer is the portable one for every vault; an analyzer with dictionaries is a port the host would fill, with its manifest's hash kept beside the index.
 static ANALYZER: std::sync::LazyLock<MultilingualAnalyzer> = std::sync::LazyLock::new(MultilingualAnalyzer::portable);
 
 // PORTED FROM crates/oneiron/src/store/text_index/index.rs @ fc850abbb26
@@ -84,14 +122,20 @@ pub fn tokenise(text: &str) -> Vec<String> {
     tokens.into_iter().filter(|t| matches!(t.channel, AnalyzerChannel::Surface | AnalyzerChannel::CjkNgram)).map(|t| t.term.into()).collect()
 }
 
-/// Each term of the text with how often it stands there.
-pub fn term_frequencies(text: &str) -> BTreeMap<String, u32> {
-    let mut out = BTreeMap::new();
-    for term in tokenise(text) {
-        let n: &mut u32 = out.entry(term).or_default();
-        *n = n.saturating_add(1);
+/// The text as the word index holds it: each term with how often it stands in each channel, and
+/// the text's length in each channel (the analyzer says which of its tokens count in a length).
+/// The same rule reads a row's text and a query's words.
+pub fn channel_terms(text: &str) -> (BTreeMap<String, ByChannel>, ByChannel) {
+    let mut tokens = Vec::new();
+    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
+    let (mut terms, mut length) = (BTreeMap::new(), ByChannel::default());
+    for token in tokens {
+        let Some(c) = channel_of(token.channel) else { continue };
+        let counts: &mut ByChannel = terms.entry(String::from(token.term)).or_default();
+        counts[c] = counts[c].saturating_add(1);
+        length[c] = length[c].saturating_add(u32::from(token.length_increment));
     }
-    out
+    (terms, length)
 }
 
 // TRIAL[memory-index-5]: postings are keyed by a term's fingerprint, not its text, because the feed keeps the keys of deleted rows.
@@ -161,33 +205,33 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
     out
 }
 
-/// The corpus the reader may see in `tables`: the number of word documents and their total length,
-/// summed over the documents whose rows the reader may see (fourth pass: each document is the
-/// count of its one row, so no count of rows the reader may not see is ever read).
-// TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on every search (cost in NOTES.md, fourth pass).
-fn corpus(view: &dyn View, scope: &ScopeValue, tables: &BTreeSet<Name>) -> (u64, u64) {
-    let (mut documents, mut length) = (0u64, 0u64);
-    for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.body::<WordDocument>() else { continue };
-        if doc.of.admitted(scope) {
-            documents = documents.saturating_add(1);
-            length = length.saturating_add(u64::from(doc.length));
-        }
-    }
-    (documents, length)
+/// The corpus a search is scored against: the word documents its reader may see, how many of
+/// them have text in each channel, and their total length in each channel.
+#[derive(Default)]
+struct Corpus {
+    documents: u64,
+    with: [u64; 4],
+    length: [u64; 4],
 }
 
-/// The corpus of `tables` in a view the Gate narrowed (third pass): every word document it gives
-/// (`super::entry_admitted` gives one where its reader may see the row). So the corpus is exactly
-/// the rows the reader may see, as [`corpus`] makes it from the reader's scope value.
-fn corpus_given(view: &dyn View, tables: &BTreeSet<Name>) -> (u64, u64) {
-    let (mut documents, mut length) = (0u64, 0u64);
+/// The corpus the reader may see in `tables`, summed over the word documents the narrowing admits
+/// (each document is the count of its one row, so no count of a row the reader may not see is
+/// ever read; behind a view the Gate narrowed, every document it gives).
+// TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on every search (cost in NOTES.md, fourth pass).
+fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) -> Corpus {
+    let mut corpus = Corpus::default();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
         let Some(doc) = row.body::<WordDocument>() else { continue };
-        documents = documents.saturating_add(1);
-        length = length.saturating_add(u64::from(doc.length));
+        if !narrowing.admits(&doc.of) {
+            continue;
+        }
+        corpus.documents = corpus.documents.saturating_add(1);
+        for c in 0..4 {
+            corpus.with[c] += u64::from(doc.length[c] > 0);
+            corpus.length[c] = corpus.length[c].saturating_add(u64::from(doc.length[c]));
+        }
     }
-    (documents, length)
+    corpus
 }
 
 /// The counts of every partition of `tables` (empty: every table) that the view gives, summed at
@@ -207,16 +251,19 @@ pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
             length: 0,
         });
         count.documents = count.documents.saturating_add(1);
-        count.length = count.length.saturating_add(u64::from(doc.length));
+        count.length = count.length.saturating_add(doc.total());
     }
     by_partition.into_values().collect()
 }
 
-/// Adds the BM25 score of every admitted row that holds a term of `text` to `scores`.
+// PORTED FROM crates/oneiron/src/bm25/scoring.rs @ fc850abbb26
+/// Adds the word score (BM25F) of every admitted row that holds a term of `text` to `scores`: for
+/// each term, one sum over the channels it stands in (each channel's frequency by its weight, over
+/// its own length normalisation), then one saturation, times the term's weight in the corpus.
 ///
-/// Every number is taken over admitted entries only: the document count and the mean length
-/// ([`corpus`]), and each term's document frequency (its admitted postings). Terms are taken in
-/// their sorted order, each once, so the sum is the same on every run.
+/// Every number is taken over admitted entries only: the document count and each channel's mean
+/// length ([`corpus`]), and each term's document frequency (its admitted postings). Terms are taken
+/// in their sorted order, each once, so the sum is the same on every run.
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
@@ -224,20 +271,15 @@ pub(super) fn score(
     text: &str,
     scores: &mut BTreeMap<RowKey, f64>,
 ) {
-    let terms: BTreeSet<String> = term_frequencies(text).into_keys().collect();
+    let terms = channel_terms(text).0;
     if terms.is_empty() {
         return;
     }
-    let (documents, length) = match narrowing {
-        Narrowing::Scope(scope) => corpus(view, scope, tables),
-        Narrowing::View => corpus_given(view, tables),
-    };
-    if documents == 0 {
-        return;
-    }
-    let n = documents as f64;
-    let mean_length = length as f64 / n;
-    for term in &terms {
+    let corpus = corpus(view, narrowing, tables);
+    // A channel's mean length is over the documents that have text in it; a channel no document
+    // has takes no length normalisation.
+    let mean: [f64; 4] = std::array::from_fn(|c| if corpus.with[c] == 0 { 0.0 } else { corpus.length[c] as f64 / corpus.with[c] as f64 });
+    for term in terms.keys() {
         let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
             .into_iter()
             .filter_map(|row| row.body::<Posting>())
@@ -247,15 +289,23 @@ pub(super) fn score(
             continue;
         }
         let df = postings.len() as f64;
-        // PORTED FROM crates/oneiron/src/bm25/scoring.rs @ fc850abbb26: the corpus is never taken as smaller than the
-        // rows a term is found in, so a count that fell behind its postings gives a low weight, never one below zero.
-        let n = n.max(df);
+        // The corpus is never taken as smaller than the rows a term is found in, so a count that fell
+        // behind its postings (or is gone) gives a low weight, never one at or below zero.
+        let n = (corpus.documents as f64).max(df);
         let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
         for p in postings {
-            let tf = f64::from(p.frequency);
-            let norm = if mean_length > 0.0 { 1.0 - BM25_B + BM25_B * f64::from(p.length) / mean_length } else { 1.0 };
-            let s = idf * tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * norm);
-            *scores.entry(p.of.row).or_default() += s;
+            let weighed: f64 = (0..4)
+                .map(|c| {
+                    let norm = match CHANNELS[c].b {
+                        Some(b) if mean[c] > 0.0 => 1.0 - b + b * f64::from(p.length[c]) / mean[c],
+                        _ => 1.0,
+                    };
+                    CHANNELS[c].weight * f64::from(p.frequency[c]) / norm
+                })
+                .sum();
+            if weighed > 0.0 {
+                *scores.entry(p.of.row).or_default() += idf * (BM25_K1 + 1.0) * weighed / (BM25_K1 + weighed);
+            }
         }
     }
 }

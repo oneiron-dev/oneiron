@@ -10,6 +10,9 @@ use core_scope::Sight;
 use core_rows::store::{Change, Committed, Op, Row, Stamp, words as store_words};
 use core_store::{Snapshot, Store, WriteHandle};
 
+/// The kernels' rules ported from the old engine: the word score over channels, the space of a vector.
+mod kernel;
+
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
 const LETTER: Name = Name::new("test.letter");
@@ -250,7 +253,7 @@ fn entries_for_twice_for_a_changed_row_leaves_one_set_of_entries() {
 
     let postings: Vec<Posting> = view.scan(&TABLE_POSTING, &[]).into_iter().filter_map(|(_, r)| r.read()).collect();
     assert_eq!(postings.len(), 1);
-    assert_eq!((postings[0].frequency, postings[0].length, postings[0].of.place), (1, 1, room("b")));
+    assert_eq!((postings[0].frequency[0], postings[0].length[0], postings[0].of.place), (1, 1, room("b")), "counted in the surface channel");
     assert_eq!(view.scan(&TABLE_DOCUMENT, &[]).len(), 1);
     assert!(view.scan(&TABLE_COUNT, &[]).is_empty(), "no shared count row is written (fourth pass)");
     let counts = counts_in(&view, &BTreeSet::new());
@@ -509,8 +512,8 @@ fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
     // Memory's analyzer): a word with an apostrophe inside stays one term, as in the old engine's index.
     assert_eq!(tokenise("The RIVER, the river's mill-2 Ärger"), ["the", "river", "the", "river's", "mill", "2", "ärger"]);
     assert!(tokenise(" ,.; ").is_empty());
-    let f = term_frequencies("a b a");
-    assert_eq!((f["a"], f["b"]), (2, 1));
+    let f = channel_terms("a b a").0;
+    assert_eq!((f["a"][0], f["b"][0]), (2, 1), "how often a term stands in the surface channel");
 }
 
 #[test]

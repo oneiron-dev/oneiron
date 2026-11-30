@@ -14,7 +14,7 @@
 use crate::stored::Body;
 use super::graph::{EdgeEntry, edge_key, edges_of};
 use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
-use super::words::{Posting, WordDocument, document_key, posting_key, term_frequencies, term_id};
+use super::words::{Posting, WordDocument, document_key, posting_key, channel_terms, term_id};
 use super::{INDEX_PREFIX, IndexDoc, IndexedRow, TABLE_DOCUMENT, TABLE_EDGE, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, WORK_VECTOR, encode_row_key};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -155,9 +155,8 @@ impl<'v> Upkeep<'v> {
         if indexed.words
             && let Some(text) = text
         {
-            let frequencies = term_frequencies(text);
-            let length = frequencies.values().fold(0u32, |a, b| a.saturating_add(*b));
-            for (term, frequency) in &frequencies {
+            let (terms, length) = channel_terms(text);
+            for (term, frequency) in &terms {
                 let term = term_id(term);
                 let posting = Posting { of: of.clone(), frequency: *frequency, length };
                 self.put(posting_key(&term, &encoded), &TABLE_POSTING, &of, &posting);
@@ -165,7 +164,7 @@ impl<'v> Upkeep<'v> {
             }
             // TRIAL[memory-25]: the word document is the count of its one row; no shared count row is written or read (gate-j7c-1).
             self.put(document_key(&of, &encoded), &TABLE_DOCUMENT, &of, &WordDocument { of: of.clone(), length });
-            list.length = Some(length);
+            list.length = Some(length.iter().fold(0u32, |a, b| a.saturating_add(*b)));
         }
         if let (Some(fingerprint), Some(text)) = (fingerprint, text) {
             let entry = TextEntry { of: of.clone(), text: text.to_string(), fingerprint };
