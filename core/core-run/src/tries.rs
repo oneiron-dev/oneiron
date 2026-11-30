@@ -419,7 +419,31 @@ pub fn park(view: &dyn View, here: &Here, at: TryRef, waits_for: WaitFor) -> Res
 
 /// Wake: `signal` is the one thing the try waits for (from [`waking`](crate::waking), or the
 /// person who paused it). The wait is marked used in the same batch, so it wakes once (RN-8).
+// TRIAL[join-run-24]: the signature the Gate's tick calls today. A try woken through it keeps the worker that parked it, which after a reopen is a worker of an earlier boot: the next `after_restart` of the process that woke it takes it for a try it found. The Gate's two calls become `wake_held_by`, then this one goes.
 pub fn wake(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease_ms: u64) -> Result<Batch, Refusal> {
+    woken(view, here, try_id, signal, lease_ms, None)
+}
+
+/// Wake, by the worker of this process that goes on with the try. The woken try is that worker's
+/// from here on, so the recovery of an earlier boot's tries ([`after_restart`]) leaves a try that
+/// this process woke after a reopen. The try, its number, its record (the act and the Grant) and
+/// its journal stay as they were: it resumes as the same act and is not started again (RN-1). A
+/// person's claim stays the person's.
+pub fn wake_held_by(
+    view: &dyn View,
+    here: &Here,
+    try_id: TryId,
+    signal: &WaitFor,
+    lease_ms: u64,
+    worker: Holder,
+) -> Result<Batch, Refusal> {
+    if worker.machine != here.machine || worker.person {
+        return Err(Refusal::new(words::NOT_THE_EXECUTOR, "a woken try goes on with a worker of its executor's machine"));
+    }
+    woken(view, here, try_id, signal, lease_ms, Some(worker))
+}
+
+fn woken(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease_ms: u64, worker: Option<Holder>) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     let executor = fence_only(&loaded, loaded.tr.value.reference(), here)?;
     lease_live(executor, here)?;
@@ -432,6 +456,9 @@ pub fn wake(view: &dyn View, here: &Here, try_id: TryId, signal: &WaitFor, lease
     let mut tr = loaded.tr.value.clone();
     TRY_LIFE.go(tr.state, TryMove::Wake, TryState::Running)?;
     tr.state = TryState::Running;
+    if tr.holder.is_some_and(|h| !h.person) && worker.is_some() {
+        tr.holder = worker;
+    }
     tr.lease_end = tr.holder.filter(|h| !h.person).map(|_| later(here.now, lease_ms));
     status(&mut work, &tr);
     Ok(use_wait(loaded.expect_unchanged(Batch::new()), &wait)
@@ -739,9 +766,17 @@ pub fn stop_confirmed(view: &dyn View, here: &Here, at: TryRef, holder: &Holder)
     Ok(batch.put(try_draft(loaded.tr.place(), &tr)).put(work_draft(loaded.work.place(), &work)))
 }
 
+/// The recheck of the Grant a try runs under, as a judgement on values: the Gate looks the Grant
+/// up and hands "it stands: yes or no". While it stands nothing changes (an empty batch). Once it
+/// does not, the claimed, running or parked try is ended by [`revoke`]. Who the starter is was
+/// proved once; whether the Grant stands is live.
+pub fn grant_rechecked(view: &dyn View, here: &Here, try_id: TryId, grant_stands: bool) -> Result<Batch, Refusal> {
+    if grant_stands { Ok(Batch::new()) } else { revoke(view, here, try_id) }
+}
+
 /// Stop, when the Grant the try started under is taken back (the core, at the recheck before each
-/// send and at each step; RN-10): closed as revoked, a stop asked for a running one. Its result
-/// does not land (RN-16); what it used is settled by Line.
+/// send and at each step; RN-10): a claimed, running or parked try is closed as revoked, a stop
+/// asked for a running one. Its result does not land (RN-16); what it used is settled by Line.
 pub fn revoke(view: &dyn View, here: &Here, try_id: TryId) -> Result<Batch, Refusal> {
     let loaded = Loaded::read(view, try_id)?;
     if loaded.tr.value.machine != here.machine {

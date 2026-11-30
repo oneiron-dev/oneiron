@@ -595,7 +595,7 @@ fn the_record_keeps_its_parent_its_renewals_and_what_its_view_served() {
         JournalEntry::Started { at, .. } => at,
     };
     assert_eq!(renewals(&a.view(), t1).into_iter().map(at).collect::<Vec<_>>(), vec![Moment(10), Moment(20)]);
-    let row = |k: &[u8]| Served { key: RowKey::new(Name::new("memory.row"), k.to_vec()), version: id("v"), place: place() };
+    let row = |k: &[u8]| Served { key: RowKey::new(Name::new("memory.row"), k.to_vec()), version: id("v"), place: place(), part: None };
     a.apply(record_served(&a.view(), &a.here(21), a.tr(t1).reference(), &[row(b"a"), row(b"b"), row(b"a")]), 21);
     assert_eq!(served(&a.view(), t1), vec![row(b"a"), row(b"b")]);
 }
@@ -762,4 +762,8 @@ fn a_job_wanted_once_in_the_vault_is_claimed_only_on_the_home_machine() {
 }
 
 // The second pass: its moves, tested on the same bench.
+mod old_fixes;
+mod paid_job;
+mod read_coverage;
+mod reopen;
 mod second_pass;

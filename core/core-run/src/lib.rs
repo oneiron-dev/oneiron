@@ -50,6 +50,7 @@ mod executor;
 mod occurrence;
 mod one_commit;
 mod paid;
+mod read_coverage;
 mod record;
 mod recovery;
 mod rows;
@@ -71,6 +72,7 @@ pub use occurrence::{
 };
 pub use one_commit::{claim_and_start, enqueue_and_start};
 pub use paid::{PaidTry, hold_for, may_claim_paid};
+pub use read_coverage::{Asked, Parts, ReadCoverage, ReadUnit, close_read, read_coverage_key, read_coverage_of};
 pub use recovery::{reclaim_unstarted, recover_after_restart, take_again_unconfirmed};
 pub use settings::{
     KEY_LEASE_MS, KEY_TAKE_OVER_WAIT_MS, LEASE_MS_DEFAULT, TAKE_OVER_WAIT_MS_DEFAULT, keys, lease_ms_of,
@@ -83,15 +85,15 @@ pub use executor::{
     take_over,
 };
 pub use record::{
-    Served, ServedNeed, drop_served, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
+    Served, ServedNeed, drop_served, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
     TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_key,
 };
 pub use tries::{
-    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, confirm, end, enqueue, give_back, lease_over,
-    next_try, park, ready, renew, result_lands, revoke, start, stop_confirmed, wake, write_off,
+    Asker, GrantNow, Landing, Started, after_restart, cancel, claim, confirm, end, enqueue, give_back, grant_rechecked,
+    lease_over, next_try, park, ready, renew, result_lands, revoke, start, stop_confirmed, wake, wake_held_by, write_off,
 };
 pub use wait::{WaitFor, WaitRow, read_wait, waking};
 
@@ -149,6 +151,9 @@ pub const TABLE_SERVED: Name = Name::new("run.served");
 pub const TABLE_SPAWN: Name = Name::new("run.spawn");
 /// Rows a pack declared as ending with one try (RN-17). Key: try id, then the row's key.
 pub const TABLE_OWNED: Name = Name::new("run.owned");
+/// The read coverage of each source by each try that was asked to read it. It travels. Key: the
+/// source, its version, the try.
+pub const TABLE_READ_COVERAGE: Name = Name::new("run.read_coverage");
 
 pub const KIND_WORK: Name = Name::new("run.work");
 pub const KIND_TRY: Name = Name::new("run.try");
@@ -159,6 +164,7 @@ pub const KIND_WAIT_INDEX: Name = Name::new("run.wait_index");
 pub const KIND_SERVED: Name = Name::new("run.served");
 pub const KIND_SPAWN: Name = Name::new("run.spawn");
 pub const KIND_OWNED: Name = Name::new("run.owned");
+pub const KIND_READ_COVERAGE: Name = Name::new("run.read_coverage");
 
 /// Work owed when a running try must be asked to stop (a cancel, a take-back). The marker's key
 /// is the try's stored id; `tick` sends the stop to the holder.
@@ -241,6 +247,8 @@ pub mod words {
     pub const ANOTHER_KIND: Name = Name::new("run.another_kind");
     /// The cause a try is closed with when a check could not tell how its effect ended.
     pub const OUTCOME_UNKNOWN: Name = Name::new("run.outcome_unknown");
+    /// The batch does not leave the try closed: read coverage is written only at the close.
+    pub const NOT_A_CLOSE: Name = Name::new("run.not_a_close");
 }
 
 /// Every word a refusal of the Run can end in.
@@ -284,6 +292,7 @@ pub fn words() -> Vec<Name> {
         NOT_UNCONFIRMED,
         ANOTHER_KIND,
         OUTCOME_UNKNOWN,
+        NOT_A_CLOSE,
     ]
 }
 
@@ -303,9 +312,14 @@ pub fn kinds() -> Vec<KindDecl> {
     work.over_live = OverLive::Live;
     // The proved parent is a fact of who is doing what (his, 23 Jul 2026: "stamp who's-doing-what on everything").
     let spawn = KindDecl::new(KIND_SPAWN, TABLE_SPAWN, Shape::Table);
+    // What a try was asked to read and what it was served travels with the work's row: a lens on
+    // any machine sums it by source. Written once, so a restore over a live vault keeps the live row.
+    let mut read_coverage = KindDecl::new(KIND_READ_COVERAGE, TABLE_READ_COVERAGE, Shape::Table);
+    read_coverage.over_live = OverLive::Live;
     vec![
         work,
         spawn,
+        read_coverage,
         one(
             KIND_TRY,
             TABLE_TRY,
@@ -464,6 +478,8 @@ pub static TRY_LIFE: Life<TryState, TryMove> = Life {
         LifeRow { from: TryState::Running, by: TryMove::Cancel, to: TryState::Stopping, keeps: &["RN-14"] },
         LifeRow { from: TryState::Unconfirmed, by: TryMove::Cancel, to: TryState::Unconfirmed, keeps: &["RN-4", "RN-14"] },
         LifeRow { from: TryState::Stopping, by: TryMove::StopConfirmed, to: TryState::Closed, keeps: &["RN-14"] },
+        // A Grant taken back ends a reserved job as it ends a running one (ruling of 1 Dec 2026): the claimed try has a row of its own.
+        LifeRow { from: TryState::Claimed, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Running, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Parked, by: TryMove::Stop, to: TryState::Closed, keeps: &["RN-10", "RN-16"] },
         LifeRow { from: TryState::Closed, by: TryMove::LandTheResult, to: TryState::Closed, keeps: &["RN-16"] },

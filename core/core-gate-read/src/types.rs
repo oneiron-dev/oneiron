@@ -113,6 +113,10 @@ pub struct ServedRow {
     pub version: Id,
     pub place: Place,
     pub written: Moment,
+    /// The part of the row's bytes that was given out, from and up to; `None`: the whole row.
+    /// Only the core's view can witness a part: Run's read coverage is summed from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<(u64, u64)>,
 }
 
 /// How an act ended, as a receipt says it.

@@ -118,19 +118,27 @@ pub(crate) fn drop_wait(batch: Batch, wait: &Stored<WaitRow>) -> Batch {
 /// The waits that the new feed entries and the moment `now` wake, each once, in try order, with
 /// the signal that wakes it (to hand to [`wake`](crate::wake)). A wait for a person is never in
 /// the answer (RN-8: "A restart alone wakes nothing that waits for a person").
+///
+/// A change wakes a wait only when it landed after the commit that wrote the wait (the park): a
+/// row written before the try parked on it is not its release. A wait that these entries do not
+/// hold was written before them, so every entry is after it.
 pub fn waking(view: &dyn View, entries: &[FeedEntry], now: Moment) -> Vec<(TryId, WaitFor)> {
+    let parked_at = |try_id: TryId| {
+        let wait = wait_key(try_id);
+        entries.iter().filter(|e| e.key == wait).map(|e| e.seq).max()
+    };
     let mut found: BTreeMap<TryId, WaitFor> = BTreeMap::new();
-    let mut look = |signal: WaitFor| {
+    let mut look = |signal: WaitFor, seq: u64| {
         let prefix = signal.signal();
         for (_, row) in view.scan(&TABLE_WAIT_INDEX, &prefix) {
-            if let Some(try_id) = row.read::<TryId>() {
+            if let Some(try_id) = row.read::<TryId>().filter(|t| parked_at(*t).is_none_or(|parked| seq > parked)) {
                 found.entry(try_id).or_insert_with(|| signal.clone());
             }
         }
     };
     for entry in entries {
-        look(WaitFor::Row(entry.key.clone()));
-        look(WaitFor::Kind(entry.kind.clone()));
+        look(WaitFor::Row(entry.key.clone()), entry.seq);
+        look(WaitFor::Kind(entry.kind.clone()), entry.seq);
     }
     // Due times: the index keeps them in time order under one tag; the scan stops at the first later one.
     for (key, row) in view.scan(&TABLE_WAIT_INDEX, &[3, 0, 0, 0, 8]) {

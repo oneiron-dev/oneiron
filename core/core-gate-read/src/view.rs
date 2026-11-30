@@ -157,6 +157,7 @@ impl NarrowedView {
             version: row.version(),
             place: row.place,
             written: row.stamp.when,
+            part: None,
         });
     }
 
