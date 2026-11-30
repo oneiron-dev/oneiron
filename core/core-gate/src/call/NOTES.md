@@ -1,8 +1,8 @@
 # Notes of the call (`src/call.rs` and `src/call/`), the Gate's third round
 
-Three numbers, measured with other builds on the machine, 4 jobs: `cargo check -p core-gate --tests` after a one-line edit
-of `call.rs` about 1 to 3 s; `cargo test -p core-gate` 20 s with its build, 7 to 10 s of that the 286 tests; lines of Rust of
-these files 2,727 without tests (2,393 before the round), the crate 24,784.
+Three numbers (`tools/crate_seconds.sh core-gate`, 4 jobs, other builds on the machine): `cargo check -p core-gate` after a
+warm one-line edit 0.93 s; `cargo test -p core-gate` 11.15 s; lines of Rust of the crate 24,787 (these files 2,731 without
+tests; 2,393 before the round).
 
 Each line: `id | kind | weight | one line`.
 
