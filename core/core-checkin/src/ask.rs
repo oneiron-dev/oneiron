@@ -367,6 +367,54 @@ fn marker_key(id: AskId) -> Vec<u8> {
     id.0.to_stored().to_vec()
 }
 
+/// What the Gate writes in a receipt about an ask (CK19, CK24): the rungs as fixed at opening and
+/// those skipped, how far it climbed, the outcome and the proof as they were observed, and the rung
+/// of whoever settled it; roles and kinds, never a person's id. An ask closed with no answer has no
+/// reply and no proof: nothing is invented for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskReceipt {
+    pub ask: AskId,
+    pub kind: crate::silence::AskKind,
+    pub class: Name,
+    pub rungs: Vec<RungKind>,
+    pub skipped: Vec<RungKind>,
+    /// The rung the ask had reached.
+    pub reached: u32,
+    pub state: AskState,
+    pub reply: Option<Reply>,
+    pub proof: Option<ProofKind>,
+    pub how: Option<SettledBy>,
+    /// The rungs of those who settled it, one per answerer, in the settlement's order.
+    pub answered_on: Vec<RungKind>,
+    pub closed: Option<Name>,
+    pub floor_version: u32,
+    pub opened_at: Moment,
+    pub settled_at: Option<Moment>,
+}
+
+/// The receipt's facts of one ask, read from its row.
+pub fn receipt_of(ask: &AskRow) -> AskReceipt {
+    let rung_of = |p: &PersonId| ask.rungs.iter().find(|r| r.people.contains(p)).map(|r| r.kind);
+    let s = ask.settlement.as_ref();
+    AskReceipt {
+        ask: ask.id,
+        kind: crate::silence::kind_of(ask),
+        class: ask.act.class.clone(),
+        rungs: ask.rungs.iter().map(|r| r.kind).collect(),
+        skipped: ask.skipped.clone(),
+        reached: ask.rung,
+        state: ask.state,
+        reply: s.map(|s| s.reply),
+        proof: s.and_then(|s| s.proof),
+        how: s.map(|s| s.how),
+        answered_on: s.map(|s| s.by.iter().filter_map(rung_of).collect()).unwrap_or_default(),
+        closed: ask.closed.clone(),
+        floor_version: crate::act::FLOOR_VERSION,
+        opened_at: ask.opened_at,
+        settled_at: s.map(|s| s.at),
+    }
+}
+
 pub(crate) const PURPOSE_ERASED: Purpose = Purpose::new("checkin.erased");
 
 /// The one id that stands in an ask where an erased person stood: the same for every erased person,

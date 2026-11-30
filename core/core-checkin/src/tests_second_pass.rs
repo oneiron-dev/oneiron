@@ -601,3 +601,24 @@ fn the_models_question_keeps_every_named_input() {
     }
     assert_eq!(q.labels, vec![port::labels::GO, port::labels::ASK]);
 }
+
+/// CK19 and CK24: the receipt's facts of an ask are what was observed (the rungs, the climb, the reply
+/// and proof, the rung of the answerer), with no person's id; an ask held with no answer has no reply.
+#[test]
+fn an_asks_receipt_records_what_was_observed_by_role_and_no_persons_id() {
+    let mut v = Vault::new();
+    let plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+    let mut ladder = two_rungs();
+    ladder.skipped = vec![RungKind::Lead];
+    let ask = v.open(&plan, &act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), &asker("ag"), ladder, 0);
+    let held = receipt_of(&v.ask(ask));
+    assert_eq!((held.reply, held.proof, held.how, held.answered_on.clone()), (None, None, None, Vec::new()), "nothing is invented");
+    v.apply(answer(&v.view(), &given(ask, "carol", Reply::ApproveOnce), &live(), &here(3)).unwrap().batch).unwrap();
+    let r = receipt_of(&v.ask(ask));
+    assert_eq!((r.rungs.clone(), r.skipped.clone(), r.reached), (vec![RungKind::Holders, RungKind::Owners], vec![RungKind::Lead], 0));
+    assert_eq!((r.reply, r.proof, r.how, r.answered_on.clone(), r.settled_at), (Some(Reply::ApproveOnce), Some(ProofKind::ConfirmByHand), Some(SettledBy::Answer), vec![RungKind::Holders], Some(Moment(3))));
+    let text = format!("{r:?}");
+    for who in ["ag", "bob", "carol", "olga"] {
+        assert!(!text.contains(&format!("{:?}", person(who).0)), "no id of {who} in the receipt");
+    }
+}
