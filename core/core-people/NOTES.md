@@ -1,6 +1,6 @@
 # core-people: notes of the builder
 
-check 0.32 s | tests 1.20 s | 4,972 lines of Rust (3,174 of code, 1,798 of tests)
+check 0.27 s | tests 1.16 s | 4,984 lines of Rust (3,180 of code, 1,804 of tests)
 
 (`tools/crate_seconds.sh core-people`, 4 jobs, on the shared build host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
@@ -50,6 +50,8 @@ Points of this run, `id | kind | weight | one line`:
 - people-36 | FAULT | heavy | Found and mended: on our host, while the account vouched, our host's OWN key could be enrolled for the first Owner and then bind itself (a binding "signed by the key it binds" was then our host's signature alone), which made a key our host holds an owner key. It is now refused at every enrolment (`require_not_hosts`, PE-13). Another key that our host makes and holds cannot be told from a person's by the fold; that is what "our host's word stands for the first Owner until the first owner key" means.
 - people-37 | DOCS-DIFFER | medium | `INVARIANTS` gained PE-12 and PE-13 of card T23. PE-12 is written in the reading built here, over keys; the card's sentence also names "a machine that may sign people in", which waits for the owner.
 - people-38 | CONTRACT-GAP | medium | As a caller, one signature by a recovery root's authority key (the box's release) proves its person for use only (`Strength::HostWord`, no owner grade): the data and ordinary use come back at once, as card T24 has it. The kit as a caller, with its two signatures over a challenge, has no form in `Presented`; a kit's act arrives signed.
+- people-39 | TABLE-GAP | medium | A landed way back and a new recovery root in an old one's place also end keys, and neither kind is an end by card T2 (each does more than take standing away): an act of a lost key written at the same moment as the landing still counts in fold order. `ended_since` names those keys, so the Gate can hold them as ends.
+- people-40 | TYPE-GAP | medium | The old fix "a proof for an Admin act is made only by the verifier" (PE12 of the brief) asks for a type nobody else can make. `Proved` has public fields and the Gate builds one by hand for an invitee; closing it is a join with the Gate's judge.
 - people-35 | DOCS-DIFFER | light | The recovery wait's Setting is named `people.recovery_wait_ms` (milliseconds: 0, 1 h, 24 h, 72 h) after the Gate's reader; card T24 gives the values in hours.
 
 Resolved in this run: `TRIAL[people-20]` (the kit and the box are told apart), `TRIAL[people-12]` (the landing is the settling
