@@ -231,3 +231,18 @@ pub struct Watch {
     #[serde(default)]
     pub changed: bool,
 }
+
+/// The definition as it is stored in the query entity's field `definition` (hex of postcard); the entity's label is
+/// the query's label and its id the query's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredDefinition {
+    pub owner: Id,
+    /// The bytes the entity's id was made from (Memory's id of the kind and this origin): a new version rewrites it.
+    pub origin: Vec<u8>,
+    pub entity_kind: Name,
+    pub filter: String,
+    pub matcher: Matcher,
+    pub version: u64,
+    pub seen_version: u64,
+    pub state: QueryState,
+}
