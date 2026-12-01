@@ -111,36 +111,31 @@ fn a_note_a_second_person_archived_is_told_to_labels_and_its_label_is_dropped() 
     assert_eq!(keys(&labels_of(&mut vault)), vec![kept.key], "the archived note's label is gone, the other stays");
 }
 
-/// A note the Owner erased, after `labels` was told of it and of its erase: the tables that still hold its key.
-fn tables_holding_the_key_of_an_erased_note() -> Vec<String> {
+/// The sentence as the lead ruled it for a pack's builder: an erase leaves no CONTENT anywhere and no row and no
+/// mark of the PACK'S (its label, the mark of what it was told). The core's own rows about acts (receipt lines,
+/// kept calls, measurements) and the erase's own mark and carry keep the erased row's id: an id is a fingerprint
+/// of where a thing came from, never of its content, and the erase names what it erased on every machine.
+#[test]
+fn a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs() {
+    const WORDS: &[u8] = b"sunflower seeds for the south wall";
     let mut vault = vault();
-    let (kept, erased) = (put(&mut vault, None, "keep this one"), put(&mut vault, None, "erase this one"));
+    let (kept, erased) = (put(&mut vault, None, "keep this one"), put(&mut vault, None, std::str::from_utf8(WORDS).expect("plain words")));
     vault.ticks(8);
-    let before = vault.tables_holding(&erased.key);
-    assert!(before.iter().any(|table| table.starts_with(KIND_LABEL.as_str())), "the scan sees the note's key in its label row first: {before:?}");
-    assert!(before.iter().any(|table| table.starts_with("gate.heard")), "and in the mark of what the pack was told: {before:?}");
+    // The scan sees what it looks for before the erase: the words in the record, the id in the pack's row and mark.
+    let (words_before, id_before) = (vault.tables_holding(WORDS), vault.tables_holding(&erased.key));
+    assert!(words_before.iter().any(|table| table.starts_with("memory.record")), "the words sit in the note's record: {words_before:?}");
+    let of_the_pack = |tables: &[String]| -> Vec<String> { tables.iter().filter(|table| table.starts_with("labels.") || table.starts_with("gate.heard")).cloned().collect() };
+    assert_eq!(of_the_pack(&id_before).len(), 2, "the note's id sits in the label row and in the mark of what the pack was told: {id_before:?}");
     vault.reopen();
     vault.erase(&erased, home());
     vault.ticks(8);
     assert_eq!(keys(&labels_of(&mut vault)), vec![kept.key], "the erased note's label is gone, the other stays");
-    vault.tables_holding(&erased.key)
-}
-
-#[test]
-fn a_note_the_owner_erased_is_told_to_labels_and_its_label_is_dropped() {
-    let after = tables_holding_the_key_of_an_erased_note();
-    let of_the_hearing: Vec<&String> = after.iter().filter(|table| table.starts_with("labels.") || table.starts_with("gate.heard")).collect();
-    assert!(of_the_hearing.is_empty(), "no row of the pack and no mark of what it was told holds the erased note's key: {of_the_hearing:?}");
-}
-
-/// The sentence as it was asked: no stored row at all holds the key of the erased note. The pack's rows and the
-/// mark of what it was told do not; rows of the core's own still do (the receipt lines of the acts that changed
-/// the note, the kept calls and their measurements, the erase mark, and what the erase carries to other machines).
-#[test]
-#[ignore = "rows of the core's own keep the key of an erased note (receipt lines, kept calls, measurements, the erase mark, the erase's carry): line NEED-NOW U-1 for the lead"]
-fn an_erase_leaves_no_key_of_the_note_in_any_row() {
-    let after = tables_holding_the_key_of_an_erased_note();
-    assert!(after.is_empty(), "no stored row holds the erased note's key: {after:?}");
+    let (words_after, id_after) = (vault.tables_holding(WORDS), vault.tables_holding(&erased.key));
+    assert!(words_after.is_empty(), "no stored row holds the note's words: {words_after:?}");
+    assert!(of_the_pack(&id_after).is_empty(), "no row of the pack and no mark of what it was told holds the note's id: {id_after:?}");
+    // What still holds the id is the core's own: rows about acts, and the erase's mark and carry.
+    let core_tables = ["gate.call", "gate.measurement", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.erase_carry", "replica.erase_confirmation"];
+    assert!(id_after.iter().all(|table| core_tables.iter().any(|core| table.starts_with(&format!("{core} ")))), "{id_after:?}");
 }
 
 #[test]
