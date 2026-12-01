@@ -273,15 +273,20 @@ impl LinearBody {
     // ---------------------------------------------------------------------------------------------
 
     fn task_changed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: TrackerChanged) -> Result<Answer, Refusal> {
-        let Some((row, link)) = self.link(cx, view, &told.task)? else { return done(&TrackerTold { mirrored: false }, Batch::new()) };
-        match told.how {
-            // Nothing of the task may stay: the link goes (read through the view first, as above).
-            TrackerHow::Gone => done(&TrackerTold { mirrored: false }, Batch::new().delete(link_key(&told.task))),
-            TrackerHow::Changed if link.opted_out => done(&TrackerTold { mirrored: false }, Batch::new()),
-            TrackerHow::Changed => {
+        if told.how == TrackerHow::Gone {
+            // Nothing of the task may stay: its link (an unbind may have taken it already) and its events go, each
+            // read through the view first.
+            let prefix = [&told.task.to_stored()[..], b"/"].concat();
+            let events = view.scan(&kinds::EVENT, &prefix).into_iter().map(|(key, _)| RowKey::new(kinds::EVENT, key));
+            let link = view.get(&link_key(&told.task)).map(|_| link_key(&told.task));
+            return done(&TrackerTold { mirrored: false }, link.into_iter().chain(events).fold(Batch::new(), Batch::delete));
+        }
+        match self.link(cx, view, &told.task)? {
+            Some((row, link)) if !link.opted_out => {
                 let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link })? };
                 done(&TrackerTold { mirrored: true }, batch)
             }
+            _ => done(&TrackerTold { mirrored: false }, Batch::new()),
         }
     }
 
