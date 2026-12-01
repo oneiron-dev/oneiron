@@ -29,3 +29,30 @@ fn a_job_armed_about_a_row_keeps_one_due_row_with_the_latest_due_time_and_the_ro
     let fixed = JobDecl::new(Name::new("booking.sweep"), When::Every { period_ms: 60_000 });
     assert_eq!(arm_about(&b.view(), &fixed, &one, m(900), &arming(100)).unwrap_err().word, words::WRONG_TRIGGER);
 }
+
+/// A row armed again while its run is in flight stays for the new due time when the run ends; a disarm that
+/// meets the run in flight forgets that arming, so the run's end leaves nothing armed.
+#[test]
+fn a_row_armed_again_in_flight_stays_for_its_new_time_unless_a_disarm_met_the_run() {
+    let job = JobDecl::new(Name::new("calendar.pull"), When::PerArming).at_its_subject();
+    let account = RowKey::new(Name::new("calendar.account"), b"one".to_vec());
+    let key = due_key_about(&job.name, &account);
+    for disarmed in [false, true] {
+        let mut b = Bench::new();
+        b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
+        b.apply(start(&b.view(), &key, m(100), &here()));
+        b.apply(arm_about(&b.view(), &job, &account, m(900), &arming(100)));
+        assert!(disarm(&b.view(), &key, m(100)).is_err(), "a row is not taken away under its run");
+        if disarmed {
+            b.apply(forget_arming_in_flight(&b.view(), &key, m(100)));
+        }
+        b.apply(finish(&b.view(), &key, m(110)));
+        let left: Vec<Moment> = b.row(&key).iter().map(|row| row.due_at()).collect();
+        assert_eq!(left, if disarmed { vec![] } else { vec![m(900)] }, "disarmed: {disarmed}");
+    }
+    // Nothing to forget: no row, and a row that is not started.
+    let mut b = Bench::new();
+    assert!(forget_arming_in_flight(&b.view(), &key, m(5)).unwrap().is_empty());
+    b.apply(arm_about(&b.view(), &job, &account, m(100), &arming(0)));
+    assert!(forget_arming_in_flight(&b.view(), &key, m(5)).unwrap().is_empty());
+}

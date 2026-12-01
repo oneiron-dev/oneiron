@@ -59,6 +59,10 @@ impl ActContext {
     /// itself names a pack's holder with (`core_decls::grant::pack_holder`): nothing of the input reaches it.
     /// A FILL is the act of whoever started the call it answers: an entry that fills a port for another pack's
     /// job is NOT the filler's own act (its actor is the first holder of the chain, the calling pack; need G1).
+    /// The answer says who STARTED the chain of calls, not who called last: inside the pack's own act, a verb of
+    /// another pack that calls back into this pack is still inside the pack's own act, with arguments that other
+    /// pack chose. A verb that must be reached by the core alone, with input the core made, is declared
+    /// `Callers::CoreOnly`; this function does not say that.
     /// It can NOT tell which of the pack's own acts this is (the body's `name` says that), and it says nothing of
     /// who the act is for (`for_whom`).
     pub fn is_own_act_of(&self, pack: &Name) -> bool {

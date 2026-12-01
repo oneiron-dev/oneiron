@@ -976,6 +976,11 @@ fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRe
         Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
+    // Need G4: nor from a try of a pack's work, which is run with no ask; its entry calls the verb that sends, and that verb asks.
+    if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
+        let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks", judged.verb.name));
+        return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+    }
     // Need G2: nothing leaves the vault as an effect from an act that asked nobody: the same call in the pack's ordinary job would be held for its ask.
     if f.heard.is_some() && !out.outside.is_empty() {
         let r = Refusal::new(words::HEARING_ENTRY_GUARDED, format!("the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks", judged.verb.name));

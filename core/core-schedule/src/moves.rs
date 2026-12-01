@@ -276,6 +276,20 @@ pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment,
     }
 }
 
+/// Need G81: a disarm that meets a run in flight. The row is not taken away under its run (the run's end takes a
+/// one-time row), but an arming made again while that run was in flight is forgotten, so the run's end leaves
+/// nothing armed. Nothing to write for a row that is not there, is not started, or was not armed again.
+pub fn forget_arming_in_flight(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {
+    let Some(found) = find(view, key)? else { return Ok(Batch::new()) };
+    if found.due.started_at.is_none() || !found.due.armed_again_in_flight {
+        return Ok(Batch::new());
+    }
+    found.go(now, Move::Arm, State::Started)?;
+    let mut row = found.due.clone();
+    row.armed_again_in_flight = false;
+    Ok(write(Some(&found), key, Some(&row), found.stored.place))
+}
+
 /// "Ask for a run now" (an Owner, or a holder of the power over the class of job; the Gate judges).
 /// A row whose time has come already is due: nothing to write.
 pub fn ask_for_run_now(view: &dyn View, key: &DueKey, now: Moment) -> Result<Batch, Refusal> {

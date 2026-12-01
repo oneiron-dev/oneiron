@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 /// write: in a table of its own, or a record Memory keeps for it) that its batch puts or its view gives, from a
 /// write. The due row names no armer: the firing is
 /// the pack's own act, judged under the power the job declares from the pack's own Grant, at the row's place.
-/// Of two moves for one job and row in one answer the last holds. A disarm of what is not armed, or of a row
-/// whose run is in flight (a one-time row goes with its run's end), writes nothing.
+/// Of two moves for one job and row in one answer the last holds. A disarm of what is not armed writes nothing; a
+/// disarm of a row whose run is in flight leaves the row to its run's end and forgets an arming made again meanwhile.
 pub(super) fn batch_of(gate: &Gate, view: &dyn View, owner: &Name, verb: &VerbDecl, batch: &Batch, arms: &[ArmMove], now: Moment) -> Result<Batch, Refusal> {
     let refuse = |why: String| Err(Refusal::new(words::ARM_REFUSED, why));
     if arms.is_empty() {
@@ -54,11 +54,17 @@ pub(super) fn batch_of(gate: &Gate, view: &dyn View, owner: &Name, verb: &VerbDe
                 let arming = core_schedule::Arming { now, place, this_copy: gate.copy.storage, armed_by: None };
                 out = out.and(core_schedule::arm_about(&gate.store.snapshot(), decl, about, *due_at, &arming)?);
             }
-            ArmMove::Disarm { .. } => match core_schedule::disarm(&gate.store.snapshot(), &core_schedule::due_key_about(job, about), now) {
-                Ok(batch) => out = out.and(batch),
-                Err(r) if r.word == core_schedule::words::NOT_ARMED || r.word == core_schedule::words::RUNNING => {}
-                Err(r) => return Err(r),
-            },
+            ArmMove::Disarm { .. } => {
+                let key = core_schedule::due_key_about(job, about);
+                let store = gate.store.snapshot();
+                match store.get(&key.row_key()).and_then(|row| core_schedule::DueRow::from_row(&row)) {
+                    // Not armed: no fault.
+                    None => {}
+                    // A run of the row is in flight: its end takes the row; an arming made again meanwhile is forgotten.
+                    Some(row) if row.started_at().is_some() => out = out.and(core_schedule::forget_arming_in_flight(&store, &key, now)?),
+                    Some(_) => out = out.and(core_schedule::disarm(&store, &key, now)?),
+                }
+            }
         }
     }
     Ok(out)

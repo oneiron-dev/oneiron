@@ -92,8 +92,13 @@ impl CompiledBody for TimerBody {
             let line = format!("{} own={} here={}", String::from_utf8_lossy(&about.key), cx.is_own_act_of(&TIMER), view.get(&about).is_some_and(|row| row.place == cx.place));
             let number = view.scan(&RANG, b"").len();
             let rang = Answer { batch: Batch::new().put(Draft::of(RowKey::new(RANG, format!("{number:04}").into_bytes()), RANG, cx.place, &line)), ..Answer::default() };
-            // An item named "hourly" asks for its next ring from inside this one.
-            return Ok(if about.key == b"hourly" { rang.arming(RING, about, Moment(cx.at.0 + 3_600_000)) } else { rang });
+            // An item named "hourly" asks for its next ring from inside this one; "last" asks and then disarms.
+            let again = |answer: Answer| answer.arming(RING, about.clone(), Moment(cx.at.0 + 3_600_000));
+            return Ok(match about.key.as_slice() {
+                b"hourly" => again(rang),
+                b"last" => again(rang).disarming(RING, about.clone()),
+                _ => rang,
+            });
         }
         let (what, due_at) = asked(input)?;
         let put = |name: &str| Batch::new().put(Draft::of(item(name), ITEM, cx.place, &name.to_string()));
@@ -315,16 +320,20 @@ fn g81_a_firing_that_arms_its_own_job_again_runs_once_for_each_due_time_until_it
     quiet_tick(&mut gate, hour + 5_000);
     quiet_tick(&mut gate, 2 * hour);
     assert_eq!((rang(&gate).len(), armed(&gate)), (2, vec![3 * hour]));
+    // A disarm from inside the firing itself is no fault: the run's end takes the row, and nothing stays armed.
+    done(set(&mut gate, "set last", &SET, "last", 2 * hour + 50, 2 * hour + 20));
+    quiet_tick(&mut gate, 2 * hour + 60);
+    assert_eq!((rang(&gate).len(), armed(&gate)), (3, vec![3 * hour]), "the item that disarmed itself rang once and is not armed");
     done(set(&mut gate, "unset hourly", &UNSET, "hourly", 0, 2 * hour + 100));
     quiet_tick(&mut gate, 9 * hour);
-    assert_eq!((rang(&gate).len(), armed(&gate).len()), (2, 0), "disarmed, the chain ends");
+    assert_eq!((rang(&gate).len(), armed(&gate).len()), (3, 0), "disarmed, the chain ends");
 
     // The same row, armed again for a due time that already fired for it.
     done(set(&mut gate, "set tea", &SET, "tea", 10 * hour, 9 * hour + 100));
     quiet_tick(&mut gate, 10 * hour);
-    assert_eq!(rang(&gate).len(), 3);
+    assert_eq!(rang(&gate).len(), 4);
     done(set(&mut gate, "set tea for the same time", &SET, "tea", 10 * hour, 10 * hour + 100));
     quiet_tick(&mut gate, 10 * hour + 200);
     quiet_tick(&mut gate, 11 * hour);
-    assert_eq!((rang(&gate).len(), armed(&gate).len()), (3, 0), "no second firing for the same row and due time, and no row left to be refused at every tick");
+    assert_eq!((rang(&gate).len(), armed(&gate).len()), (4, 0), "no second firing for the same row and due time, and no row left to be refused at every tick");
 }
