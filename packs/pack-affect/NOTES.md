@@ -9,8 +9,8 @@
    job, `affect.mark`) so that it ARMS `affect.rate.pay`, and write the rating with `sums::plan_rating`.
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 909 of tests (`src/tests.rs` 226,
-  `tests/affect/` 683). The old code it stands for: 3,316 lines (the brief), of which the state's 576 are not built.
+- Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 923 of tests (`src/tests.rs` 226,
+  `tests/affect/` 697); the budget tool counts 2,323 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are not built.
 - `cargo check -p pack-affect` after a one-line edit: 0.43 to 0.45 s (three runs); its tests, built and run after
   one more such edit: 3.2 s (a loaded machine).
   33 tests: 14 in `src/tests.rs` (properties and the declaration), 19 through the base host in ONE binary.
