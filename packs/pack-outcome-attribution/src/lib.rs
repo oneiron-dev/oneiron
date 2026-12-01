@@ -2,6 +2,7 @@
 //! spine's (see `PORTED.md`).
 
 pub mod amendment;
+pub mod floor_fit;
 pub mod labels;
 pub mod patterns;
 pub mod persistent_failure;
