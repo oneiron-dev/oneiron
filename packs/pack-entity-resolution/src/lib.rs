@@ -9,7 +9,7 @@ mod body;
 mod declaration;
 pub mod forms;
 pub mod rungs;
-mod tag_forms;
+pub mod tag_forms;
 
 #[cfg(test)]
 mod tests;

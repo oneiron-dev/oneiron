@@ -222,3 +222,9 @@ pub fn unsettled(link: &Link, at: core_pack_api::rows::scope::Moment) -> Option<
     let Earlier { binding, rung, confidence, state } = link.before.clone()?;
     Some(Link { binding, rung, confidence, state, before: None, at, ..link.clone() })
 }
+
+/// Two names are one key when they are equal with case and runs of white space set aside.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let fold = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+    fold(a) == fold(b)
+}

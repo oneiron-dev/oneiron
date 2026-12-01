@@ -1,10 +1,9 @@
 //! The pure parts: the rungs' rules as properties (the old linker's order, the vector rung's margin, the link served
 //! to one reader, settle and take back), and the declaration's pin.
 
-use crate::body::same_name;
 use crate::declaration;
 use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_key};
-use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords};
+use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords, same_name};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::Moment;

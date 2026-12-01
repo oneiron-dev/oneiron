@@ -15,11 +15,6 @@ use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePr
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Memory's verb that brings an archived entity back (a nested call of this pack's lookup; need NEW of the brief).
-pub const MEMORY_RESTORE: Name = Name::new("memory.restore");
-/// Memory's verb that puts one entity (the settle of "someone new"; a move of `MemoryCalls` as built).
-pub const MEMORY_PUT_ENTITY: Name = Name::new("memory.put_entity");
-
 /// The rungs, in the old linker's order (`T/save.rs`, `Linker::link`): the key, the hints, the sounds, the roles,
 /// and the vector that orders what is left.
 pub const RUNGS_IN_ORDER: [Name; 5] =
@@ -27,6 +22,8 @@ pub const RUNGS_IN_ORDER: [Name; 5] =
 
 /// Today's `linker.vector.margin` (`T/vector.rs` line 27), 0.05, in thousandths.
 pub const VECTOR_MARGIN_MILLI: i64 = 50;
+/// The cadence of the late pass: one day.
+pub const DAY_MS: u64 = 86_400_000;
 /// Today's `dreamer.identity.scan_turns`.
 pub const RECHECK_TURNS_PER_RUN: i64 = 2048;
 /// Today's `dreamer.identity.max_open_asks`.
@@ -51,13 +48,14 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.hears = vec![HEARD_OBSERVATION];
     d.jobs = vec![
-        JobDecl::hearing(verbs::HEAR).under_power(verbs::HEAR),
+        JobDecl::hearing(verbs::HEAR).under_power(powers::WORK),
         JobDecl::new(verbs::RECHECK, When::Setting(keys::RECHECK_EVERY)).on_the_home_machine().may_be_taken_again(),
     ];
     d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
-    // The Grant it asks for itself: its two entries, the read that shows it entities and observations, the tagger's
-    // read, and Memory's two verbs it calls nested.
-    d.grant_asked.powers = [verbs::HEAR, verbs::RECHECK, verbs::SETTLE, powers::READ, TAG_READ, MEMORY_RESTORE, MEMORY_PUT_ENTITY].into_iter().collect();
+    // The Grant it asks for itself: the power its entry that hears runs under (as the examples: Memory's write), the
+    // read that shows it entities, the tagger's read, and the late pass. Memory's restore of an archived entity is not
+    // asked: the lookup cannot find an archived entity until need G11 is built.
+    d.grant_asked.powers = [powers::WORK, powers::READ, TAG_READ, verbs::RECHECK].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("files/role_words.txt", ROLE_WORDS)];
     d
 }
@@ -95,7 +93,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let rungs = Value::List(RUNGS_IN_ORDER.iter().cloned().map(Value::Name).collect());
-    let nightly = Trigger::Civil { hour: 3, minute: 0, zone: "UTC".into(), days: Vec::new() }.to_value();
+    // One day from the install. "At night" needs a zone the vault's zone rules know; none is the vault's own here.
+    let nightly = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     vec![
         // The order counts: no list is stricter than another.
         KeyDecl::new(keys::RUNGS, rungs.clone(), rungs, CompareRule::NotComparable),

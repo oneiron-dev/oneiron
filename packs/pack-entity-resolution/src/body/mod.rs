@@ -4,7 +4,6 @@
 mod lookup;
 mod verbs;
 
-pub(crate) use lookup::same_name;
 
 use crate::forms::{Link, MentionAt, link_key};
 use crate::rungs::RoleWords;

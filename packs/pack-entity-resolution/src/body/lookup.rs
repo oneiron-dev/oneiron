@@ -4,7 +4,7 @@
 
 use super::{ResolveBody, SEARCH_CEILING, done, entity_key, link_of, observation_key, writer};
 use crate::forms::{Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, link_key, provisional_key};
-use crate::rungs::{self, Decided, Lookup};
+use crate::rungs::{self, Decided, Lookup, same_name};
 use crate::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput};
 use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -198,11 +198,6 @@ pub(super) fn tag_read(core: &dyn CoreCalls, turn: &RowKey) -> Option<Observatio
     read.turns.into_iter().find(|seen| seen.turn == *turn && seen.state == Freshness::Current).map(|seen| seen.observation)
 }
 
-/// Two names are one key when they are equal with case and runs of white space set aside.
-pub fn same_name(a: &str, b: &str) -> bool {
-    let fold = |s: &str| s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
-    fold(a) == fold(b)
-}
 
 /// The key's real entities for a name: what the core's search finds by the name's words, kept to entities whose
 /// label is that name. Need G11: the core's read by a field's exact value, with archived rows, is not built; the
