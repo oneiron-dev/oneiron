@@ -1,14 +1,14 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.74 to 1.67 s. `cargo test -p pack-tasks`: 4.3 to 7.3 s (29 tests: 16 of
-the declaration and the pure parts, 13 through the base host). Lines of Rust: 3,783, of which 2,848 are code and 935
-tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, three times, while many other builds
-ran (load above 80).
+`cargo check -p pack-tasks` after a one-line edit: 0.70 to 1.67 s. `cargo test -p pack-tasks`: 4.3 to 7.3 s (42 tests: 26
+of the declaration and the pure parts, 16 through the base host). Lines of Rust: 4,268, of which 2,981 are code and
+1,287 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, five times, while many other
+builds ran (load between 30 and 85).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
 task's state is READ from its facts, its results and its reports; it is stored nowhere. First build; a second run
-goes on from the list under "What is NOT done".
+goes on from the list under "What is NOT done". Every declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -40,8 +40,8 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 
 | Piece (mark) | Old files | Old lines | Here | Lines | State |
 | --- | --- | --- | --- | --- | --- |
-| The moves of a task (PORT) | `TV/highway*.rs` and folders, `lifecycle_facade.rs`, `cancel_settlement.rs`, `query_facade*`, `task_continuation.rs`, `external_attempt.rs` | 9,101 | `src/body/moves.rs`, `rows.rs`, `read.rs`, `mod.rs` | 857 | the table of moves is built; the old files were NOT compared line by line (see below) |
-| The fold of the facts (PORT) | `task_authority/mod.rs`, `binding_generation.rs`, `consult_executor.rs` | 1,165 | `src/facts.rs` | 218 | ported; second reading owed |
+| The moves of a task (PORT) | `TV/highway*.rs` and folders, `lifecycle_facade.rs`, `cancel_settlement.rs`, `query_facade*`, `task_continuation.rs`, `external_attempt.rs` | 9,101 | `src/body/moves.rs`, `rows.rs`, `read.rs`, `mod.rs` | 862 | the table of moves is built; the old files were NOT compared line by line (see below) |
+| The fold of the facts (PORT) | `task_authority/mod.rs`, `binding_generation.rs`, `consult_executor.rs` | 1,165 | `src/facts.rs` | 210 | ported; second reading owed |
 | The brief (PORT) | `TV/brief.rs`, `brief_history.rs` | 680 | `forms::Brief`, `rows::Meta` | about 40 | PART: the six parts are kept in the task entity's small facts; revisions wait for TASK-DOC |
 | The ask's rule (PORT) | `TV/ask_types.rs` and folder, `ask_settlement.rs` and folder, `ask_guard.rs` | 2,217 | `src/ask_rule.rs` | 228 | ported from the reducers; ask classes are not carried (below) |
 | The guard on an ask's text (PORT) | `TV/ask_label_guard.rs` | 205 | `src/ask_label_guard.rs` | 87 | ported whole: the table of kinds, the function words, the matching |
@@ -52,12 +52,12 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | Watcher tasks (PORT) | `TV/watch_task.rs` | 154 | `moves.rs` (`watch`, the arming in `create`) | about 15 | one armed job for the watcher's due time |
 | Habits, check-ins, the role tree (PORT) | `crates/oneiron/src/habit.rs`, `memory/structural/productivity.rs` | 469 | `src/tree.rs`, `moves.rs` (`checkin`) | 76 and about 25 | the nesting matrix and the streak's fold as the old code has them |
 | The port `tasks.tracker` (new; the old mirror's files are the pack `linear`'s) | none | 0 | `src/body/tracker.rs` | 51 | the hearing job and the call of the one filler |
-| The declaration, the row, the forms (REWRITE) | `TV/mod.rs`, `verb_kind.rs`, `consts.rs`, `wire_decode.rs`, `wire_encode.rs`, `create_spec.rs` | 2,159 | `src/lib.rs`, `declaration.rs`, `forms.rs` | 794 | done |
+| The declaration, the row, the forms (REWRITE) | `TV/mod.rs`, `verb_kind.rs`, `consts.rs`, `wire_decode.rs`, `wire_encode.rs`, `create_spec.rs` | 2,159 | `src/lib.rs`, `declaration.rs`, `forms.rs` | 784 | done |
 | Create, propose, re-hang (REWRITE) | `TV/create_*.rs`, `proposal_create.rs`, `subproject.rs` | 2,319 | `moves.rs` (`create`) | about 30 | create is built; a proposal is the core's rule; the hook `tasks.rehang` is NOT built |
 | The ask as a child task (REWRITE) | `TV/ask_facade*`, `ask_record*`, `ask_effect.rs`, `ask_intent.rs`, `ask_policy.rs`, `ask_preflight.rs`, `project_ask.rs`, `attendee_answer.rs` | 5,072 | `src/body/ask.rs` | 150 | done: one answer row for each word, one settlement expecting none, the cutoff as one armed job |
 | The consult as an ask between agents (REWRITE) | `TV/consult_ladder_facade*`, `consult_assignee_wait.rs`, `consult_fanout_facade.rs`, `context_board/consult_result.rs` | 1,538 | `ask.rs` (`consult`), `src/consult.rs` | about 10 | done: an ask with two options, an answer with evidence or "I cannot tell", "no answer came" at the cutoff |
 | The TASKS section (REWRITE) | `TV/presence_*.rs`, `board_task.rs`, `room_thread.rs`, `context_board/tasks/`, `task_kind.rs` | 3,294 | `src/body/section.rs` | 180 | PART: typed rows, counts, the layout's filters; the cases of `presence_scan.rs` were not walked |
-| In all | | 29,890 | the crate, tests apart | 2,848 | |
+| In all | | 29,890 | the crate, tests apart | 2,981 | |
 
 ### The numbered fixes of the old move files (an inventory for the second reading)
 
