@@ -50,7 +50,7 @@ pub(crate) const CONTENTS_VERSION: u8 = 3;
 const RECEIVING_KEY_LABEL: &[u8] = b"core-secret.receiving_key";
 pub(crate) const MACHINE_KEY_FILE: &str = "machine.key";
 pub(crate) const SEALED_FILE: &str = "keystore.sealed";
-const SEALED_NEXT_FILE: &str = "keystore.sealed.next";
+pub(crate) const SEALED_NEXT_FILE: &str = "keystore.sealed.next";
 const LOCK_FILE: &str = "keystore.lock";
 
 /// One entry of the index of known values: the length of the bytes, and for each kept value that

@@ -175,6 +175,22 @@ fn a_part_no_provider_makes_a_key_for_is_refused_in_the_catalogues_words_and_not
     assert!(Keystore::open(folder.path()).is_ok());
 }
 
+/// The promise behind "saved before the handle is given": a key the keystore could not write to
+/// its file is dropped again, so no later save keeps a private half whose public half nobody got.
+#[test]
+fn a_part_key_that_could_not_be_saved_is_not_kept() {
+    let folder = old_keystore_folder();
+    let contents_before = keystore_file_contents(folder.path());
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    // The place of the next file is taken by a folder: the write fails for every user.
+    let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
+    std::fs::create_dir(&in_the_way).unwrap();
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 33)).unwrap_err().word, words::KEYSTORE_IO);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    ks.save().unwrap();
+    assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
+}
+
 /// The promise of a later generation: a key of its own, saved before its handle is given, found
 /// again by its public half after the keystore is opened again, with the old contents untouched.
 #[test]
