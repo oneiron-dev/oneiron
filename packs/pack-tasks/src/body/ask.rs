@@ -32,6 +32,10 @@ impl Act<'_> {
     fn put_ask(&self, parent: Option<Id>, spec: AskSpec, context: Vec<Id>, parties: Option<Fact>) -> Result<Answer, Refusal> {
         self.guard(&spec)?;
         ask_rule::check(&spec, &ASK_LIMITS).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
+        // An "until" that has passed would settle the ask by its default at the next tick, before anyone read it.
+        if spec.until.is_some_and(|until| until <= self.cx.at) {
+            return Err(refuse(words::ASK_MALFORMED, "an ask's until must be in the future"));
+        }
         let parent = parent.map(|parent| self.load(parent)).transpose()?;
         if let Some(parent) = &parent {
             // The holder of a task asks for it, or its owner.

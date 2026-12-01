@@ -1,8 +1,8 @@
 # pack-tasks
 
 `cargo check -p pack-tasks` after a one-line edit: 0.70 to 1.67 s. `cargo test -p pack-tasks`: 4.3 to 7.3 s (44 tests: 28
-of the declaration and the pure parts, 16 through the base host). Lines of Rust: 4,326, of which 3,005 are code and
-1,321 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, six times, while many other
+of the declaration and the pure parts, 16 through the base host). Lines of Rust: 4,349, of which 3,020 are code and
+1,329 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, six times, while many other
 builds ran (load between 30 and 85).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
@@ -57,7 +57,7 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | The ask as a child task (REWRITE) | `TV/ask_facade*`, `ask_record*`, `ask_effect.rs`, `ask_intent.rs`, `ask_policy.rs`, `ask_preflight.rs`, `project_ask.rs`, `attendee_answer.rs` | 5,072 | `src/body/ask.rs` | 150 | done: one answer row for each word, one settlement expecting none, the cutoff as one armed job |
 | The consult as an ask between agents (REWRITE) | `TV/consult_ladder_facade*`, `consult_assignee_wait.rs`, `consult_fanout_facade.rs`, `context_board/consult_result.rs` | 1,538 | `ask.rs` (`consult`), `src/consult.rs` | about 10 | done: an ask with two options, an answer with evidence or "I cannot tell", "no answer came" at the cutoff |
 | The TASKS section (REWRITE) | `TV/presence_*.rs`, `board_task.rs`, `room_thread.rs`, `context_board/tasks/`, `task_kind.rs` | 3,294 | `src/body/section.rs` | 180 | PART: typed rows, counts, the layout's filters; the cases of `presence_scan.rs` were not walked |
-| In all | | 29,890 | the crate, tests apart | 3,005 | |
+| In all | | 29,890 | the crate, tests apart | 3,020 | |
 
 ### The numbered fixes of the old move files (an inventory for the second reading)
 
@@ -73,6 +73,13 @@ walked as a case yet but the ones marked "kept":
 - another pack's or dropped by the brief: 5993 (commitments), 4706 (a world-privacy request: Check-in's), 7494 (the
   relay of an answer), 7208 and 7212 (the follow-up cursor: the Dreamer's).
 - not sorted: 10183 (strict verified reuse of a done-means answer), 10184, 10185, 1877, 5349, 7083, 11921.
+
+The REFUSALS of the old move files were listed and compared at the end of the first run. Kept: a task's line is not
+blank; a due time and an ask's "until" are in the future; a failure names its cause and a give-back its reason; only
+a milestone parents a task; a parent that is no stored task is refused; only the holder reports. Not kept, on
+purpose: "completed at is later than the engine's clock" (the moment is the act's); the spend of a consult and a
+delegation's peer (another pack's). Found there and not built: the old report carried a brief's revision and a title's
+edit; no verb changes a task's line or brief here yet (a ruling is asked).
 
 ## What stays after an erase, and why
 

@@ -94,8 +94,17 @@ impl Act<'_> {
         done(&Moved { task, state, attempt }, batch)
     }
 
+    /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
+    fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
+        if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
+    }
+
     pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
+        self.not_blank("a task's line", &args.line)?;
         self.fits("the line", args.line.len(), ceilings::LINE_BYTES)?;
+        if args.due.is_some_and(|due| due <= self.cx.at) {
+            return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
+        }
         let brief = &args.brief;
         self.fits("the brief", brief.objective.len() + brief.intent.len() + [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when].iter().flat_map(|list| list.iter()).map(String::len).sum::<usize>(), ceilings::TEXT_BYTES)?;
         self.fits("a list of the brief", [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when].iter().map(|list| list.len()).max().unwrap_or(0), ceilings::LIST_ITEMS)?;
@@ -225,6 +234,7 @@ impl Act<'_> {
     }
 
     pub fn give_back(&self, args: NoteArgs) -> Result<Answer, Refusal> {
+        self.not_blank("the reason of a give-back", &args.text)?;
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
         let batch = Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, args.text, Vec::new())?);
@@ -282,6 +292,7 @@ impl Act<'_> {
 
     /// `tasks.fail`: the owner closes the task as failed. The result names no try.
     pub fn fail(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
+        self.not_blank("the cause of a failure", &args.text)?;
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
         self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;

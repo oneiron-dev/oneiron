@@ -62,6 +62,12 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     let milestone = tasks.create(None, &CreateArgs { role: Role::Milestone, parent: Some(goal), ..CreateArgs::line("beds ready by April") });
     let task = tasks.create(None, &CreateArgs { parent: Some(milestone), assignee: Some(bea.id), ..CreateArgs::line("dig the first bed") });
     assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { parent: Some(task), ..CreateArgs::line("a task under a task") }).word, words::ROLE_NOT_A_CHILD);
+    // A task has a line, and a due time that has not passed; a give-back names its reason and a failure its cause.
+    let past = core_pack_api::rows::scope::Moment(tasks.vault.now().saturating_sub(1));
+    assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs::line("  ")).word, words::INPUT_UNREADABLE);
+    assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { due: Some(past), ..CreateArgs::line("due yesterday") }).word, words::INPUT_UNREADABLE);
+    let asked_too_late = pack_tasks::forms::AskArgs { task: None, spec: super::harness::yes_or_no("was it yesterday?", &[bea.id], Some(past)) };
+    assert_eq!(tasks.refused(None, verbs::ASK, &asked_too_late).word, words::ASK_MALFORMED, "an until that has passed would settle the ask before anyone read it");
     // Decline: a report, no fact; the task stays assigned. Only the assignee accepts.
     assert_eq!(tasks.moved(Some(&bea), verbs::DECLINE, &note(task, "not this week")).state, TaskState::Assigned);
     assert_eq!(tasks.refused(Some(&cal), verbs::ACCEPT, &TaskRef { task }).word, words::NOT_ASSIGNEE);
@@ -71,6 +77,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     assert_eq!((tasks.get(None, task).state, tasks.get(None, task).blocked_on), (TaskState::Blocked, vec![goal]));
     assert_eq!(tasks.moved(Some(&bea), verbs::REPORT, &ReportArgs { task, text: "the frost is out".into(), blocked_on: Vec::new() }).state, TaskState::Taken);
     assert_eq!(tasks.refused(Some(&cal), verbs::GIVE_BACK, &note(task, "not mine")).word, words::NOT_HOLDER);
+    assert_eq!(tasks.refused(Some(&bea), verbs::GIVE_BACK, &note(task, " ")).word, words::INPUT_UNREADABLE, "a give-back names its reason");
     assert_eq!(tasks.moved(Some(&bea), verbs::GIVE_BACK, &note(task, "my back")).state, TaskState::Assigned);
     assert_eq!((tasks.get(None, task).state, tasks.get(None, task).holder), (TaskState::Assigned, None), "a try given back leaves the promise standing");
     // The owner gives it to someone else; the one replaced no longer accepts.
@@ -92,6 +99,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     // Fail and cancel are the owner's; an ended task takes no further move.
     let failing = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("order the netting") });
     assert_eq!(tasks.refused(Some(&bea), verbs::FAIL, &note(failing, "no stock")).word, words::NOT_OWNER);
+    assert_eq!(tasks.refused(None, verbs::FAIL, &note(failing, "")).word, words::INPUT_UNREADABLE, "a failure names its cause");
     assert_eq!(tasks.moved(None, verbs::FAIL, &note(failing, "no stock anywhere")).state, TaskState::Failed);
     assert_eq!((tasks.get(None, failing).state, tasks.refused(Some(&bea), verbs::ACCEPT, &TaskRef { task: failing }).word), (TaskState::Failed, words::NOT_IN_THAT_STATE));
     let cancelled = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("hire a rotavator") });
