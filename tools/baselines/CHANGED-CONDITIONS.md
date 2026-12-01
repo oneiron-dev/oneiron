@@ -65,3 +65,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   its declaration, the field that said it at the claim is gone.
 - core-line `the_tables_have_no_faults_and_name_every_invariant_they_keep`: the table of a hold has eight rows; a hold
   that was given back is no end: the same act run again takes its hold again (choice C75).
+
+## The encryption switch, piece 6: a recipient's key is a signed record, one per algorithm (the second core wave, Dec 2026)
+
+- core-machine `a_machine_states_its_receiving_key_itself_and_it_is_never_replaced`: the stated key is generation 1 of the
+  machine's key records for X25519 and for ML-KEM-1024; `machine.receiving_key` still never replaces it, and a new key
+  is a higher generation of a record (`machine.key_record_published`), staged until an Owner's act makes it active.

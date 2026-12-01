@@ -71,9 +71,9 @@ pub enum RecipientRole {
     /// The private half: generation 1 of X25519 and of ML-KEM-1024 are the two halves of the one
     /// receiving key, both made from the keystore's one receiving seed as before this piece (no
     /// stored byte changes; a seed that leaks gives both). Every other record, a higher generation
-    /// or another algorithm, has a seed of its own, drawn in the keystore and kept there under the
-    /// record's id: never derived from another record's seed, so a key treated as broken says
-    /// nothing of its successor. No private half leaves the keystore.
+    /// or another algorithm, has a seed of its own, drawn in the keystore and kept there under a
+    /// key handle of its own: never derived from another record's seed, so a key treated as
+    /// broken says nothing of its successor. No private half leaves the keystore.
     Machine,
     /// The recovery root of a vault the owner roots himself; the recipient's id is the root key's id.
     ///
