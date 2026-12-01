@@ -206,3 +206,14 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   row is written there by a body's delete today (Replica's delete mark is kept out of a body's batch: the entry
   above says why); the name stands in the list for the day it is. The test still holds that no stored row holds
   the note's words and that no row of the pack and no mark of what it was told holds the id.
+- core-gate `tick::hear_tests::g2_what_the_entry_writes_itself_is_not_told_back_to_it`: the Owner's write of the
+  note "echo", which the hearing's entry wrote at the vault's level, is now called at that place. Called in the
+  home world it would write over a row that stands outside the place the act was judged at, which the commit
+  check refuses (finding H7 of the read of the whole core). The test still holds that the entry is not told of
+  its own note and is told of another act's write of the same row.
+- core-gate `g1::t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds` and
+  `g1::the_door_asks_the_sure_model_port_once_and_only_under_ask_when_unsure` (the fan-out, the Gate's chain, second
+  run): the test's own firing of the job `gatecase.sweep`, a job at the vault's level, is made at the vault's own
+  place, where the tick fires it and where its row stands. Fired by hand in a world, it put that row again in the
+  world, which a job at the vault's level may no longer do at a place its act read nothing at (the second reading
+  of finding H7). Names, states and assertions are kept.

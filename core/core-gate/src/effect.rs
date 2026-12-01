@@ -60,7 +60,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
-pub(crate) use broker::clean_request;
+pub(crate) use broker::{clean_request, declared};
 pub(crate) use read::read_outside;
 pub(crate) use step::this_machine;
 
@@ -118,6 +118,11 @@ pub enum LookUp {
 /// `Failed` when the request surely did not leave; `Unknown` when it left and no answer came.
 /// What a status means is read here, not by the port: for an effect outside by `step.rs`
 /// (`far_sides_word`), and for a read outside by the body that asked.
+///
+/// The port's duty for the destination: it sends to the host the wire request names (`WireRequest::destination`)
+/// and nowhere else. A request that was not in the pack contract's form travels with an EMPTY destination and its
+/// raw bytes as the payload, and was held to no declared request of its pack: a port reads no destination out of
+/// that payload, and answers `Failed` for it.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
     /// What became of the request sent under `act`. A port keeps nothing in memory between a send and its look-up,
@@ -162,6 +167,8 @@ pub mod words {
     pub const ENVELOPE_MISSING: Name = Name::new("gate.envelope_missing");
     /// A request through an operation declared a read outside is not one the pack's table of request classes sorts as a read.
     pub const READ_NOT_A_READ: Name = Name::new("gate.read_outside_not_a_read");
+    /// A pack's request that names no kept login is one no row of the pack's own table of request classes covers.
+    pub const REQUEST_NOT_DECLARED: Name = Name::new("gate.request_not_declared");
     /// A request a body handed in carries a login of its own: the header a login is placed in, or a value the keystore knows.
     pub const REQUEST_CARRIES_LOGIN: Name = Name::new("gate.request_carries_a_login");
     /// A body called a port operation its verb did not list in its declaration (`VerbDecl::ports`).
@@ -194,6 +201,7 @@ pub mod words {
             ENVELOPE_RECIPIENTS_DIFFER,
             ENVELOPE_MISSING,
             READ_NOT_A_READ,
+            REQUEST_NOT_DECLARED,
             REQUEST_CARRIES_LOGIN,
             OPERATION_NOT_DECLARED,
             READ_OUTCOME_UNKNOWN,
