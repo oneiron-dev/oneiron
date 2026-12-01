@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[path = "shared/replay.rs"]
+#[path = "../tests/shared/replay.rs"]
 mod shared;
 use shared::replay;
 
@@ -64,7 +64,7 @@ impl rand_core::TryCryptoRng for Fixed {}
 
 fn kat(name: &str, field: &str) -> Vec<u8> {
     let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("vectors/kat.json")).expect("kat.json");
+        serde_json::from_str(include_str!("../tests/vectors/kat.json")).expect("kat.json");
     hex::decode(vectors[name][field].as_str().expect("field")).expect("hex")
 }
 
@@ -79,12 +79,12 @@ fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
 
 // ---- piece 3: sealing to a list of parts and opening it ----
 
-#[path = "capsule_parts/sealing.rs"]
+#[path = "capsule_parts_tests/sealing.rs"]
 mod sealing;
 
 // ---- the two key-free readers a caller above the leaf asks before a key ----
 
-#[path = "capsule_parts/header_ref.rs"]
+#[path = "capsule_parts_tests/header_ref.rs"]
 mod header_ref;
 
 // ---- test-only parts: values a test hands in, never rows ----
@@ -222,8 +222,8 @@ impl PartProvider for SharedSecretPart {
 /// The two test-only parts: values this test made, handed in where a function takes
 /// parts.
 static TEST_PARTS: [Algorithm<'static>; 2] = [
-    Algorithm::new(MegabytePart::FACTS, &MegabytePart),
-    Algorithm::new(
+    Algorithm::stand_in(MegabytePart::FACTS, &MegabytePart),
+    Algorithm::stand_in(
         SharedSecretPart::FACTS,
         &SharedSecretPart(SharedSecretPart::FIXED),
     ),
@@ -467,7 +467,7 @@ fn a_rows_provider_is_reached_only_through_its_checked_calls() {
     }
     // A part whose facts differ from the sizes its own provider states fails its
     // self-test: a handed-in part cannot claim other sizes than its code has.
-    let claimed = Algorithm::new(
+    let claimed = Algorithm::stand_in(
         AlgorithmFacts {
             sizes: SHARED_SECRET_SIZES,
             ..MegabytePart::FACTS
@@ -513,7 +513,7 @@ fn one_byte_over_or_under_each_size_is_refused_before_the_provider_runs() {
     for part in every_part() {
         let sizes = part.facts.sizes;
         let counting = Counting(AtomicUsize::new(0), sizes);
-        let door = Algorithm::new(part.facts, &counting);
+        let door = Algorithm::stand_in(part.facts, &counting);
         let key = vec![0u8; sizes.public_key + 1];
         let secret = vec![0u8; sizes.secret_key + 1];
         let capsule = vec![0u8; sizes.encapsulation + 1];
@@ -583,7 +583,7 @@ impl PartProvider for Short {
 fn a_provider_that_makes_a_wrong_size_is_refused_at_the_door() {
     let sizes = MEGABYTE_SIZES;
     let short = Short(sizes);
-    let door = Algorithm::new(MegabytePart::FACTS, &short);
+    let door = Algorithm::stand_in(MegabytePart::FACTS, &short);
     let refusal = Some(Error::Primitive("a part's provider made a wrong size"));
     assert_eq!(door.generate_key(&mut draw_from(&mut rng())).err(), refusal);
     let key = vec![0u8; sizes.public_key];
@@ -618,7 +618,7 @@ fn the_catalogue_is_closed_and_a_test_part_is_never_a_row() {
         assert!(algorithm(part.facts.id).is_err());
     }
     // A value that claims a row's id is still not the row.
-    let claimed = Algorithm::new(
+    let claimed = Algorithm::stand_in(
         AlgorithmFacts {
             id: AlgorithmId::X25519,
             ..MegabytePart::FACTS
@@ -892,7 +892,7 @@ fn a_test_part_parses_only_when_it_is_handed_in() {
         assert_eq!(list.check(&TEST_PARTS), Ok(()));
     }
     // A handed-in part that claims a row's id does not replace the row's length.
-    let claimed = Algorithm::new(
+    let claimed = Algorithm::stand_in(
         AlgorithmFacts {
             id: X,
             ..MegabytePart::FACTS

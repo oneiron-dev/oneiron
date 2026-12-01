@@ -15,8 +15,16 @@
 //! Every refusal is a typed [`Error`]. No error, `Debug` or `Display` output carries
 //! key bytes or plaintext; secret types zeroize on drop.
 
+/// The crate's own tests name it as a caller does.
+#[cfg(test)]
+extern crate self as leaf_crypto;
+
 mod catalogue;
 mod codec;
+/// The tests that seal to stand-in parts and open them: inside the crate, where
+/// alone a stand-in that a list's seal and open take can be made.
+#[cfg(test)]
+mod capsule_parts_tests;
 mod envelope;
 mod error;
 mod keys;

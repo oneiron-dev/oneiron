@@ -41,7 +41,7 @@ fn a_list_read_without_its_class_shows_its_header_and_opens_nothing() {
 #[test]
 fn the_ids_of_an_envelope_are_judged_before_any_draw_and_any_step() {
     let stepping: &'static Stepping = Box::leak(Box::new(Stepping::new(false)));
-    let part = Algorithm::new(Stepping::facts(0x7f01), stepping);
+    let part = Algorithm::stand_in(Stepping::facts(0x7f01), stepping);
     let keys = keys_of(&[&part], b"ids");
     let class = CapsuleClass::BetweenYourMachines;
     let long = [0x61u8; 65];
@@ -79,7 +79,7 @@ fn a_part_under_a_rows_id_that_is_not_the_row_is_refused_on_both_sides() {
     let stepping: &'static Stepping = Box::leak(Box::new(Stepping::new(false)));
     // X25519's four sizes are the stand-in's, so the stand-in passes for the row
     // wherever only the facts are read.
-    let claimed = Algorithm::new(*facts_of(X).expect("row"), stepping);
+    let claimed = Algorithm::stand_in(*facts_of(X).expect("row"), stepping);
     let class = CapsuleClass::KeptForYears;
     let keys = keys_of(&parts(&[X, M]), b"the row");
     let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
@@ -93,7 +93,7 @@ fn a_part_under_a_rows_id_that_is_not_the_row_is_refused_on_both_sides() {
     assert_eq!(open_list(&envelope, &with, class).err(), refusal);
     assert_eq!(stepping.steps(), 0, "the other code ran");
 
-    let own = Algorithm::new(Stepping::facts(0x7f01), stepping);
+    let own = Algorithm::stand_in(Stepping::facts(0x7f01), stepping);
     let keys = keys_of(&[&own], b"its own id");
     let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
     assert_eq!(

@@ -117,8 +117,8 @@ impl CapsuleList {
 
     /// The count and the law of the list: 1 to [`MAX_PARTS`] parts, every id known,
     /// in rising order, none twice, every encapsulation of its row's length. `extra`
-    /// are parts the caller hands in beside the engine's catalogue; a row is never
-    /// replaced by one.
+    /// are stand-ins of this crate's own tests beside the engine's catalogue; a row
+    /// is never replaced by one, and a part a caller made is not looked at.
     pub fn check(&self, extra: &[Algorithm<'_>]) -> Result<()> {
         self.check_by(&|id| handed_in(extra, id))
     }
@@ -275,9 +275,11 @@ pub(super) fn check_order(before: Option<AlgorithmId>, next: AlgorithmId) -> Res
 /// reader's handed-in parts, or the parts a sender seals to.
 pub(super) type Extra<'a> = &'a dyn Fn(AlgorithmId) -> Option<AlgorithmFacts>;
 
-/// The facts of `id` among the parts a caller handed in.
+/// The facts of `id` among the parts a caller handed in: a stand-in of this crate's
+/// own tests. A part a caller made is not looked at, so its id stays unknown.
 pub(super) fn handed_in(extra: &[Algorithm<'_>], id: AlgorithmId) -> Option<AlgorithmFacts> {
-    let part = extra.iter().find(|part| part.facts.id == id)?;
+    let stands_in = |part: &&Algorithm<'_>| part.facts.id == id && part.is_stand_in();
+    let part = extra.iter().find(stands_in)?;
     Some(part.facts)
 }
 

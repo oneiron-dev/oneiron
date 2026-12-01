@@ -36,6 +36,8 @@ const fn row<const WIPE: usize>(
             bytes: WIPE,
             run: zeroize::zeroize_stack::<WIPE>,
         },
+        #[cfg(test)]
+        stand_in: false,
     }
 }
 

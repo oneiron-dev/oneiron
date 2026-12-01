@@ -346,7 +346,7 @@ mod refusal {
             sizes: SIZES,
             combiner_key: CombinerKey::Whole,
         };
-        Algorithm::new(facts, provider)
+        Algorithm::stand_in(facts, provider)
     }
 
     /// The promise: when one part's step succeeds and a later one fails, the seal

@@ -806,11 +806,13 @@ impl Envelope {
         Self::parse_for_inspection(bytes, &[])
     }
 
-    /// [`Self::parse`] for a reader that holds parts which are no rows of the
-    /// catalogue (a test's megabyte part, a test's shared-secret part): a part of a
-    /// capsule's list is looked up in the catalogue first and then in `extra`, so a
-    /// row is never replaced. `extra` reaches nothing but the lengths this one call
-    /// checks; [`Self::parse`] and [`Header::parse_prefix`] know the catalogue alone.
+    /// [`Self::parse`] for this crate's own tests, which hold stand-ins that are no
+    /// rows of the catalogue (a megabyte part, a shared-secret part). A part of a
+    /// capsule's list is looked up in the catalogue first and then among the
+    /// stand-ins in `extra`, so a row is never replaced; a part a caller made
+    /// ([`Algorithm::new`]) is not looked at, so for every caller `extra` changes
+    /// nothing. `extra` reaches nothing but the lengths this one call checks;
+    /// [`Self::parse`] and [`Header::parse_prefix`] know the catalogue alone.
     ///
     /// No class is asked for, so a capsule in the list form that is read here is
     /// for inspection alone: its header can be looked at, and every open of it is
@@ -824,7 +826,9 @@ impl Envelope {
     /// role: a list that is stamped with another class is refused
     /// ([`Error::ClassMismatch`]) on the borrowed bytes, before a part, the header
     /// or the ciphertext is copied. A capsule of `0x0101` and every other wrap carry
-    /// no class and parse as in [`Self::parse`].
+    /// no class and parse as in [`Self::parse`]. `extra` is as in
+    /// [`Self::parse_for_inspection`]: a list with an id outside the catalogue is
+    /// [`Error::UnknownAlgorithm`] here, whatever a caller hands in.
     pub fn parse_as_class(
         bytes: &[u8],
         class: CapsuleClass,

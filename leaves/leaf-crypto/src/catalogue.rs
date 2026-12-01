@@ -9,10 +9,11 @@
 //!
 //! The table is closed. [`catalogue`] is the only door to the engine's rows and it
 //! returns a `'static` slice: no function, `cfg`, feature or environment variable
-//! adds a row. A part that is not a row (a test's megabyte part, a test's
-//! shared-secret part) exists only as an [`Algorithm`] value that its maker hands to
-//! a function taking parts; the functions that read the engine's catalogue never see
-//! it.
+//! adds a row. The seal and the open of a list take rows and nothing else: a part a
+//! caller made ([`Algorithm::new`]) under an id of no row is an unknown algorithm to
+//! them and to every reader of a list. A stand-in that is not a row (a test's megabyte
+//! part, a test's shared-secret part) is made by this crate's own tests alone, with
+//! a constructor that only its test build holds.
 //!
 //! Design: the adaptive switch, version 2, part 7 ("The catalogue, our marks, and
 //! what counts in his vault") and part 3 ("The record a capsule carries").
@@ -165,8 +166,8 @@ pub trait PartProvider: Sync {
 
 /// One part as a value: the facts of a row and its provider. The rows of
 /// [`catalogue`] are the engine's; any other value is its maker's own
-/// ([`Algorithm::new`]), is never found by an id, and neither seals nor opens under
-/// the id of a row ([`Algorithm::require_the_row`]). The provider is private: its
+/// ([`Algorithm::new`]), is never found by an id, and neither seals a list nor
+/// opens one ([`Algorithm::require_the_row`]). The provider is private: its
 /// code is reached only through the methods here, and every length that goes in and
 /// every length that comes out is the row's, or the call is refused. A row is
 /// neither `Clone` nor `Copy`, and the catalogue hands it out by shared reference,
@@ -175,6 +176,10 @@ pub struct Algorithm<'a> {
     pub facts: AlgorithmFacts,
     provider: &'a dyn PartProvider,
     wipe: StackWipe,
+    /// A stand-in of this crate's own tests: the one part beside the rows that the
+    /// seal and the open of a list take.
+    #[cfg(test)]
+    stand_in: bool,
 }
 
 /// The parts a capsule of exchange `0x0101` is read as, in the order its bytes carry
@@ -276,27 +281,6 @@ impl AlgorithmFacts {
     pub fn check_encapsulation(&self, len: usize) -> Result<()> {
         exact("part encapsulation", len, self.sizes.encapsulation)
     }
-}
-
-impl<'a> Algorithm<'a> {
-    /// A part that is no row of the catalogue: its maker's facts and provider. It is
-    /// a value its maker hands to a function that takes parts; no read of the
-    /// catalogue finds it.
-    pub const fn new(facts: AlgorithmFacts, provider: &'a dyn PartProvider) -> Self {
-        Self {
-            facts,
-            provider,
-            wipe: StackWipe::NONE,
-        }
-    }
-
-    /// Refuses a part that stands under the id of a row of the catalogue and is not
-    /// that row itself: a known id always runs the catalogue's own code, and a part
-    /// its maker built ([`Self::new`]) is taken only under an id no row has. A row
-    /// is neither `Clone` nor `Copy`, so the catalogue's row is the one value at the
-    /// row's address.
-    pub fn require_the_row(&self) -> Result<()> {
-        let at = |part: &Algorithm<'_>| std::ptr::from_ref(part).cast::<()>();
 
     /// Refuses a public key length that is not the row's. The one place this length
     /// is checked.
@@ -309,8 +293,51 @@ impl<'a> Algorithm<'a> {
     pub(crate) fn check_secret_key(&self, len: usize) -> Result<()> {
         exact("part secret key", len, self.sizes.secret_key)
     }
+}
+
+impl<'a> Algorithm<'a> {
+    /// A part that is no row of the catalogue: its maker's facts and provider. Its
+    /// maker runs its steps through the methods here; no read of the catalogue finds
+    /// it, and the seal and the open of a list refuse it
+    /// ([`Self::require_the_row`]).
+    pub const fn new(facts: AlgorithmFacts, provider: &'a dyn PartProvider) -> Self {
+        Self {
+            facts,
+            provider,
+            wipe: StackWipe::NONE,
+            #[cfg(test)]
+            stand_in: false,
+        }
+    }
+
+    /// [`Self::new`] for this crate's own tests: a stand-in that a list's seal and
+    /// open take under an id no row has. Only the crate's test build holds it.
+    #[cfg(test)]
+    pub(crate) const fn stand_in(facts: AlgorithmFacts, provider: &'a dyn PartProvider) -> Self {
+        let mut part = Self::new(facts, provider);
+        part.stand_in = true;
+        part
+    }
+
+    /// Whether this is a stand-in of the crate's own tests; never, in any other build.
+    pub(crate) const fn is_stand_in(&self) -> bool {
+        #[cfg(test)]
+        return self.stand_in;
+        #[cfg(not(test))]
+        false
+    }
+
+    /// The judge of every part a list is sealed to or opened with: it is a row of
+    /// the catalogue. A part under an id no row has is [`Error::UnknownAlgorithm`];
+    /// one under the id of a row that is not that row itself is
+    /// [`Error::PartNotTheRow`]: a known id always runs the catalogue's own code. A
+    /// row is neither `Clone` nor `Copy`, so the catalogue's row is the one value
+    /// at the row's address.
+    pub fn require_the_row(&self) -> Result<()> {
+        let at = |part: &Algorithm<'_>| std::ptr::from_ref(part).cast::<()>();
         match algorithm(self.facts.id) {
             Ok(row) if at(row) != at(self) => Err(Error::PartNotTheRow(self.facts.id.0)),
+            Err(unknown) if !self.is_stand_in() => Err(unknown),
             _ => Ok(()),
         }
     }

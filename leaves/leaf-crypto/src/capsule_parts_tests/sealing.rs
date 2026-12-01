@@ -296,7 +296,7 @@ fn every_parts_step_runs_even_when_one_fails() {
     let bad = [const { Stepping::new(true) }; 3];
     let ids = [0x7f01u16, 0x7f02, 0x7f03];
     let part =
-        |from: &'static [Stepping; 3], i: usize| Algorithm::new(Stepping::facts(ids[i]), &from[i]);
+        |from: &'static [Stepping; 3], i: usize| Algorithm::stand_in(Stepping::facts(ids[i]), &from[i]);
     let good: &'static [Stepping; 3] = Box::leak(Box::new(good));
     let bad: &'static [Stepping; 3] = Box::leak(Box::new(bad));
     let honest = [0, 1, 2].map(|i| part(good, i));
@@ -382,7 +382,7 @@ impl rand_core::TryCryptoRng for Failing {}
 fn a_list_is_refused_before_any_step_runs() {
     let counted: &'static [Stepping; 9] = Box::leak(Box::new([const { Stepping::new(false) }; 9]));
     let made: Vec<Algorithm<'_>> = (0..9)
-        .map(|i| Algorithm::new(Stepping::facts(0x7f01 + i as u16), &counted[i]))
+        .map(|i| Algorithm::stand_in(Stepping::facts(0x7f01 + i as u16), &counted[i]))
         .collect();
     let all: Vec<&Algorithm<'_>> = made.iter().collect();
     let ran = || counted.iter().map(Stepping::steps).sum::<usize>();
@@ -458,8 +458,8 @@ fn a_shared_secret_part_changes_the_capsules_key_when_its_secret_changes() {
     other_secret[31] ^= 0x01;
     let (one, other) = (SharedSecretPart([0x33; 32]), SharedSecretPart(other_secret));
     let (one, other) = (
-        Algorithm::new(SharedSecretPart::FACTS, &one),
-        Algorithm::new(SharedSecretPart::FACTS, &other),
+        Algorithm::stand_in(SharedSecretPart::FACTS, &one),
+        Algorithm::stand_in(SharedSecretPart::FACTS, &other),
     );
     let rows = parts(&[X, M]);
     let keys_one = keys_of(&[rows[0], rows[1], &one], b"paired");
@@ -645,7 +645,7 @@ fn print_the_inputs_of_the_part_list_vectors() {
 #[test]
 fn the_fixed_randomness_vectors_of_the_four_lists_hold() {
     let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../vectors/part_list_vectors.json")).expect("json");
+        serde_json::from_str(include_str!("../../tests/vectors/part_list_vectors.json")).expect("json");
     let text = |vector: &serde_json::Value, field: &str| {
         vector[field]
             .as_str()

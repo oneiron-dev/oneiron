@@ -59,7 +59,7 @@ fn part(id: u16, provider: &Counting) -> Algorithm<'_> {
         sizes: SIZES,
         combiner_key: CombinerKey::Whole,
     };
-    Algorithm::new(facts, provider)
+    Algorithm::stand_in(facts, provider)
 }
 
 /// The door: a supplied key whose length is not its row's, for the first part or a
