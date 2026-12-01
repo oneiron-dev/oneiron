@@ -227,6 +227,10 @@ impl<'a> ScopedMemory<'a> {
     /// the row's own key and the erase marks of the keys it hangs on. A kind whose table is not under `pack` is
     /// refused before anything is read, and of what is read through `side` the body is answered one word and
     /// no byte (`crate::body_moves::put_table_row`).
+    /// That refusal reads the table's NAME on a kind the body hands in: it is a first refusal and not the
+    /// judgement of whose kind it is. A kind of a pack whose name begins with this pack's and a dot (`a.b` beside
+    /// `a`) passes it. The Gate's commit check, which asks the register who declared the kind, stays the judge of
+    /// every batch this door answers.
     pub fn for_reader_with_side_rows(reader: ReaderScope, side: SideRows<'a>, pack: Name) -> ScopedMemory<'a> {
         ScopedMemory { reader, side: Some((side, pack)) }
     }
