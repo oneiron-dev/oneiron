@@ -89,7 +89,7 @@ fn t12_a_verb_that_reads_recipients_journals_no_effect_outside_without_its_envel
 #[test]
 fn mail_3_a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_kept() {
     let body = [&[0xff, 0xfe, 0x00][..], FAKE_KEY.as_bytes(), &[0xff, 0x80][..]].concat();
-    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: FarAnswer { status: 200, body }.encode() }]);
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: FarAnswer { status: 200, body, ..Default::default() }.encode() }]);
     let mut g = gate(&script);
     keep_what_was_sent(&mut g);
     kept_secret(&mut g);

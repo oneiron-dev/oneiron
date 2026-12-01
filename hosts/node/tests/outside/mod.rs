@@ -127,7 +127,7 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
     host.close();
     assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the far side's status and body");
     assert!(m.a_stored_body_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
     assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     let mut host = open(reaching(&m, &service, None, ANSWERED));
@@ -177,7 +177,7 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
     assert_eq!(Some(seen[1].path.as_str()), seen[0].header(ACT_HEADER).map(|id| format!("/sent/{id}")).as_deref());
     assert_eq!(seen[1].header("authorization"), seen[0].header("authorization"), "a look-up carries the login as the send did");
     host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the answer the look-up found");
+    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the answer the look-up found");
 }
 
 /// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,
@@ -240,7 +240,7 @@ struct Counted(AtomicUsize);
 impl OutsidePort for Counted {
     fn send(&self, _act: Id, _request: &[u8]) -> SendOutcome {
         self.0.fetch_add(1, Ordering::SeqCst);
-        SendOutcome::Sent { answer: FarAnswer { status: 200, body: Vec::new() }.encode() }
+        SendOutcome::Sent { answer: FarAnswer { status: 200, body: Vec::new(), ..Default::default() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         LookUp::CannotTell
