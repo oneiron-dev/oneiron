@@ -1,0 +1,20 @@
+[package]
+name = "pack-browser-automation"
+description = "Browser and screen automation: the pure rules of the client (the class of a control, the mask of secret fields)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The pure modules here take values and give values; the
+# spine builder adds the declaration and the body on top of them (PORTED.md).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# A page's address parsed for its path (the class of a control on a payment page), as the old crate did; the version
+# of the workspace's lock file, which the old crate's `url = "2"` also resolves to.
+url = "2"
