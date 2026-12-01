@@ -147,6 +147,7 @@ impl WireBody {
             }
             Wire::Embed => (if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi }).build_request(request),
             Wire::ImageOpenrouter => image_request::openrouter_build_image_request(request),
+            Wire::ImageOpenai if request.route.codec == "openai.image" => media::openai_image_request(request),
             // A video is a job read until it is done: several requests, not built yet.
             Wire::ImageGemini if request.route.codec == "gemini.image" => media::gemini_image_request(request),
             // Not wired yet: the codec of each is in a module of its own; its call here comes with the spine's next step.
@@ -184,6 +185,7 @@ impl WireBody {
                 shape.vectors(&json, count).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: shape.usage(&json), model_answered: None }))
             }
             Wire::ImageGemini => media::gemini_image_answer(&json),
+            Wire::ImageOpenai => image_request::openai_prepare_image(request, &request.model).and_then(|prepared| media::openai_image_answer(json, &prepared.fields)),
             Wire::ImageOpenrouter => {
                 image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: None, model_answered: None }))
             }

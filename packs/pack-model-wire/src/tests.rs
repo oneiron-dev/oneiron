@@ -175,3 +175,39 @@ mod gemini_image_answer {
         assert_eq!(gemini_image_answer(&body).unwrap_err().class, FailureClass::Empty);
     }
 }
+
+mod openai_image_answer {
+    use crate::forms::{FailureClass, ImageContent, Part};
+    use crate::media::openai_image_answer;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn fields(format: Option<&str>) -> BTreeMap<String, Value> {
+        format.map(|format| BTreeMap::from([("output_format".to_string(), json!(format))])).unwrap_or_default()
+    }
+
+    #[test]
+    fn one_image_is_shown_as_the_type_its_format_asked_for_and_png_when_none() {
+        let body = || json!({ "created": 1, "data": [{ "b64_json": "cG5n", "revised_prompt": "x" }] });
+        let (parts, terminal) = openai_image_answer(body(), &fields(None)).expect("an image");
+        assert_eq!(parts, vec![Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "cG5n".into() } }]);
+        assert_eq!(terminal.usage, None, "no usage is guessed");
+        let (parts, _) = openai_image_answer(body(), &fields(Some("webp"))).expect("an image");
+        assert!(matches!(&parts[0], Part::Image { media_type, .. } if media_type == "image/webp"));
+        assert_eq!(openai_image_answer(body(), &fields(Some("gif"))).unwrap_err().class, FailureClass::InvalidRequest);
+    }
+
+    #[test]
+    fn an_answer_without_exactly_one_whole_image_is_empty() {
+        for body in [
+            json!({ "data": [] }),
+            json!({ "data": [{ "b64_json": "cG5n" }, { "b64_json": "cG5n" }] }),
+            json!({ "data": [{ "url": "https://images.example.com/1.png" }] }),
+            json!({ "data": [{ "b64_json": "" }] }),
+            json!({ "data": [{ "b64_json": "not base64!" }] }),
+            json!([]),
+        ] {
+            assert_eq!(openai_image_answer(body.clone(), &fields(None)).unwrap_err().class, FailureClass::Empty, "{body}");
+        }
+    }
+}
