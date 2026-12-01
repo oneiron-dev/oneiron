@@ -180,6 +180,10 @@ fn an_erase_of_a_rule_row_with_the_pack_switched_off_leaves_no_row_that_holds_it
     assert_eq!(c.vault.tables_holding(b"stand-in note 9c1d"), Vec::<String>::new(), "nor the words of the revision that named it as its source");
     c.vault.reopen();
     assert_eq!(found(&mut c), 0, "and the core's search no longer finds it");
+    // Memory's side rows of the record went with it: no lineage row and no record still names its id.
+    let naming = c.vault.tables_holding(&key.key);
+    c.vault.reopen();
+    assert!(!naming.iter().any(|t| t.contains("lineage") || t.contains("archive") || t.starts_with("memory.record")), "{naming:?}");
 }
 
 

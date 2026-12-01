@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, HOOK_BEFORE_SEND, PACK, keys, kinds, sends, verbs, word
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
@@ -54,6 +54,8 @@ pub(crate) fn declared_kinds() -> Vec<KindDecl> {
     // pack's own table. The Owner removes a rule by its record's key with Memory's delete or erase.
     let mut rule = KindDecl::new(kinds::RULE, TABLE_RECORD, Shape::Record);
     rule.indexed = Indexed { words: true, vector: false, graph: false };
+    // A Record kind repeats Memory's own list of what goes with an erase (the guide, part 3).
+    rule.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let in_force = KindDecl::new(kinds::RULE_IN_FORCE, kinds::TABLE_RULE_IN_FORCE, Shape::Table);
     let claim = |name: Name| {
         let mut k = KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
