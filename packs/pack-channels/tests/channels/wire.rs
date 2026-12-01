@@ -11,9 +11,9 @@ use core_gate::types::CallId;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::secret::{RequestClass, RequestShape};
+use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
 use pack_channels::forms::{DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Sent, names as form};
 use pack_channels::port;
 use proofs_host::{Route, Service, decode, done, holds};
@@ -31,6 +31,22 @@ const LOOKUP: Name = Name::new("wire-platform.lookup");
 const OUTCOME: Name = Name::new("wire-platform.outcome");
 const ROWS: Name = Name::new("wire-platform.sent_rows");
 const UNREADABLE: Name = Name::new("wire-platform.unreadable");
+const CONNECT: Name = Name::new("wire-platform.connect");
+/// A made-up login: never a real token.
+const LOGIN: &[u8] = b"stand-in-token-0001-of-the-wire-platform";
+
+/// The platform pack's own account row for one channel identity: the HANDLE of a kept login and the account it
+/// is bound to. Never the login's value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Account {
+    identity: Id,
+    login: Id,
+    account: Id,
+}
+
+fn account_key(identity: Id) -> RowKey {
+    RowKey::new(SENT, [b"account/".as_slice(), &identity.to_stored()].concat())
+}
 
 /// What the platform pack keeps of one send, by the send's key: what became of it. No word of the message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +67,7 @@ fn declaration() -> Declaration {
     let mut encode = VerbDecl::write(ENCODE, form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(port::PLATFORM, port::ENCODE).calling(WIRE, WIRE_SEND);
     encode.on_outcome = Some(OUTCOME);
     d.verbs = vec![
+        VerbDecl::write(CONNECT, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(DESCRIBE, form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
         encode,
         VerbDecl::read(LOOKUP, form::LOOKUP_REQUEST, form::LOOKED_UP).filling(port::PLATFORM, port::LOOKUP),
@@ -59,6 +76,7 @@ fn declaration() -> Declaration {
     d.ports_filled = vec![port::PLATFORM];
     d.grant_asked.powers = [DESCRIBE, ENCODE, LOOKUP, OUTCOME].into_iter().collect();
     d.words.error_words = vec![UNREADABLE];
+    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::ADMIN, powers: vec![CONNECT] }];
     d
 }
 
@@ -88,6 +106,10 @@ impl CompiledBody for WirePlatform {
         let encoded = |value: &dyn erased::Encode| value.bytes();
         if name == &DESCRIBE {
             return answer(encoded(&super::platform::carried(PACK.as_str())), Batch::new());
+        }
+        if name == &CONNECT {
+            let account: Account = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            return answer(Vec::new(), Batch::new().put(Draft::of(account_key(account.identity), SENT, cx.place, &account)));
         }
         if name == &LOOKUP {
             let LookupRequest { key, .. } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -127,7 +149,10 @@ impl CompiledBody for WirePlatform {
             return answer(encoded(&known), Batch::new());
         }
         let body = format!("{{\"chat_id\":\"{}\",\"text\":\"{}\"}}", send.thread, send.text).into_bytes();
-        let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: PATH.into(), query: Vec::new(), headers: vec![("content-type".to_string(), "application/json".to_string())], body, login: None, look_up: None };
+        // The login is never in this pack's hands: its account row for the identity that speaks holds the handle
+        // of a kept login, the frame names it, and the broker places the value.
+        let login = view.get(&account_key(send.identity)).and_then(|row| row.read::<Account>()).map(|account| LoginUse { login: account.login, account: account.account, destination: Destination { host: HOST.into(), subdomains: false } });
+        let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: PATH.into(), query: Vec::new(), headers: vec![("content-type".to_string(), "application/json".to_string())], body, login, look_up: None };
         core.call_port(&PortCall::new(WIRE, WIRE_SEND), &frame.encode(), None).journalled()?;
         let batch = Batch::new().put(Draft::of(RowKey::by_id(SENT, send.key), SENT, cx.place, &Kept::Leaving)).put(Draft::of(by_act(cx.act), SENT, cx.place, &send.key));
         answer(encoded(&Encoded::Leaving), batch)
@@ -218,4 +243,35 @@ fn a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look
     assert_eq!(call(&mut vault), sent);
     vault.ticks(4);
     assert_eq!(service.seen().len(), 1, "one send for one act, before the close and after the reopen");
+}
+
+/// Sentence 8, the half of a secret leaving: the platform's login is placed by the broker from the platform
+/// pack's own row, and it is in no row of the vault, in no request this pack makes and in no answer it gives.
+#[test]
+fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_nothing_this_pack_holds() {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination as Bound, Placement};
+    let service = a_service_that_takes_messages();
+    let mut vault = vault_reaching(&service);
+    // The Owner keeps the login with the core's own verb, bound to the platform pack's send entry at its host,
+    // and tells the platform pack which kept login speaks for the identity.
+    let account = Id::of(core_pack_api::base::fingerprint::Purpose::new("channels.test"), &[b"the platform account"]);
+    let binding = Binding { account, destination: Bound { host: HOST.into(), subdomains: false }, purpose: ENCODE };
+    let kept: PutDone = vault.owner(name("secret.put"), &PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: LOGIN.to_vec() }, core_vault::log::log_place());
+    let connected = vault.owner_answer(CONNECT, &Account { identity: identity(), login: kept.secret.0, account }, home());
+    vault.done_or_confirmed(connected, &CONNECT);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), "chat-42", home()));
+    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
+    assert_eq!(sent.state, DeliveryState::Sending);
+    vault.ticks(4);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+    // The far side saw the login, placed by the broker: the request left with it.
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), LOGIN].concat().as_slice()), "the broker placed the kept login");
+    // And no stored row holds a byte of it: not this pack's, not the platform pack's, not the Gate's.
+    assert_eq!(vault.tables_holding(LOGIN), Vec::<String>::new(), "no row holds the login");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some("4711")), "{rows:?}");
 }
