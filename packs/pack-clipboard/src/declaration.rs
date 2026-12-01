@@ -7,7 +7,7 @@ use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -29,7 +29,7 @@ pub const PRIVATE_MARKS: [&str; 2] = ["org.nspasteboard.ConcealedType", "com.agi
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![clip_kind(), KindDecl::new(kinds::DELETE_ASKED, kinds::TABLE_DELETE_ASKED, Shape::Table)];
+    d.kinds = vec![clip_kind(), asked_kind()];
     d.effects = vec![EffectDecl { name: EFFECT_CLIP_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -60,6 +60,13 @@ fn clip_kind() -> KindDecl {
     clip
 }
 
+/// A clip's `asked` row is written from its clip: read by whoever reads the clip, and by no other caller's view.
+fn asked_kind() -> KindDecl {
+    let mut asked = KindDecl::new(kinds::DELETE_ASKED, kinds::TABLE_DELETE_ASKED, Shape::Table);
+    asked.readers = ReaderRule::ReadersOfSources;
+    asked
+}
+
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_CLIP_ROWS];
     vec![
@@ -68,9 +75,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
         // A removed clip has no copy left here: the core's delete, no way back of this pack's.
         VerbDecl::write(verbs::REMOVE, form::REMOVE_ARGS, form::REMOVED, DELETE_ITEMS, Undo::Unstated, &fx),
-        // CHOICE[cleanup-class]: the job's own act writes nothing; every clip it removes is an act of the core's
-        // `memory.delete` inside it, judged and asked with the core's class (mail's fetch forgets a copy the same way).
-        // Declared `delete_items` the job itself was held at every firing, before it had selected anything.
+        // CHOICE[cleanup-class], ruled by the lead: reversible work on ONE condition, which a test proves: the verb's
+        // own batch removes nothing, and every removal is an inner call of the core's `memory.delete`, judged by the
+        // Gate under the delete's own class and asked. When the core lets a person's own Setting approve these
+        // deletes (CLIP-N1), the approval is the core's rule, and this verb's class is judged again; if the job ever
+        // deletes in its own batch its class is `delete_items`.
         VerbDecl::write(verbs::CLEANUP, form::CLEANUP_ARGS, form::CLEANED, REVERSIBLE_WORK, Undo::Unstated, &fx),
     ]
 }
@@ -81,7 +90,6 @@ fn declared_keys() -> Vec<KeyDecl> {
     let every = Trigger::Every { period_ms: CLEANUP_EVERY_MS, first: None }.to_value();
     // The job reads the values of its one act at the vault: the clean-up's keys sit at the vault alone.
     vec![
-        KeyDecl::new(keys::CLEANUP_DELETE_AT_ONCE, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         KeyDecl::new(keys::TRANSIENT_IS_PRIVATE, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter)
             .at(&[Vault, Person])
             .risky(),

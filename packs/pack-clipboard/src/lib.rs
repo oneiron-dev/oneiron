@@ -11,8 +11,10 @@ pub mod forms;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_body;
 
-pub use body::{ClipboardBody, is_private};
+pub use body::{ClipboardBody, MARKS_CEILING, is_private};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -26,8 +28,9 @@ pub mod kinds {
     /// One clip: a record of Memory's shape (the copied text, indexed by words; the copying machine's time in its
     /// fields). Two copies of the same text are two clips.
     pub const CLIP: Name = Name::new("clipboard.clip");
-    /// One row per clip whose delete by the clean-up waits on the Owner's word: no content, keyed `<clip id>/asked`,
-    /// deleted and erased with its clip. A pass skips such a clip, so the Owner is asked once per clip.
+    /// One row per clip whose delete waits on the Owner's word: no content, keyed `<clip id>/asked`, written from its
+    /// clip, read by the readers of its clip and by nobody else, deleted and erased with its clip. The clean-up
+    /// skips such a clip, so its job asks once per clip; `clipboard.remove` never reads it as a stop.
     pub const DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
     pub const TABLE_DELETE_ASKED: Name = Name::new("clipboard.delete_asked");
 }
@@ -37,7 +40,7 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Keep one ordinary text copy as a clip at the call's place (the host's watcher calls it as the person).
     pub const CAPTURE: Name = Name::new("clipboard.capture");
-    /// The clips at the call's place, newest first by the core's order.
+    /// The clips at the call's place, newest first by the recording clock of the machine each capture was applied on.
     pub const LIST: Name = Name::new("clipboard.list");
     /// The clips at the call's place whose words match.
     pub const FIND: Name = Name::new("clipboard.find");
@@ -56,8 +59,6 @@ pub const JOB_CLEANUP: Name = verbs::CLEANUP;
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// RISKY. False: on low disk a machine first drops its own copy of clips another machine holds.
-    pub const CLEANUP_DELETE_AT_ONCE: Name = Name::new("clipboard.cleanup.delete_at_once");
     /// RISKY. True: a copy marked only as transient goes the private way.
     pub const TRANSIENT_IS_PRIVATE: Name = Name::new("clipboard.transient_is_private");
     /// RISKY. The marks of a copy that make it private: such a copy is refused and writes no clip.
@@ -68,7 +69,7 @@ pub mod keys {
     pub const CLEANUP_SIZE_BYTES: Name = Name::new("clipboard.cleanup.size_bytes");
     /// Clips older than this many days are cleaned; absent: nothing is cleaned by age.
     pub const CLEANUP_AGE_DAYS: Name = Name::new("clipboard.cleanup.age_days");
-    /// The low-disk arm of the clean-up on or off.
+    /// The low-disk arm of the clean-up on or off. The arm does nothing until a job is handed the free room (G159).
     pub const CLEANUP_LOW_DISK: Name = Name::new("clipboard.cleanup.low_disk");
     /// The free room under which the low-disk arm acts (5 GiB, the old engine's number).
     pub const CLEANUP_LOW_DISK_FREE_BYTES: Name = Name::new("clipboard.cleanup.low_disk_free_bytes");
@@ -89,7 +90,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("clipboard.input_unreadable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("clipboard.no_such_entry");
-    pub const ERROR_ALL: &[Name] = &[PRIVATE_COPY, CAPTURE_OFF, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+    /// A capture with more type marks than the ceiling in code (`MARKS_CEILING`).
+    pub const TOO_MANY_MARKS: Name = Name::new("clipboard.too_many_marks");
+    pub const ERROR_ALL: &[Name] = &[PRIVATE_COPY, CAPTURE_OFF, INPUT_UNREADABLE, NO_SUCH_ENTRY, TOO_MANY_MARKS];
 }
 
 /// The compiled body a host adds beside [`declaration`].

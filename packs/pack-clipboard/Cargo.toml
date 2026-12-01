@@ -17,7 +17,9 @@ postcard = { workspace = true }
 core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-grant = { workspace = true }
+core-memory = { workspace = true }
 core-setting = { workspace = true }
+core-store = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

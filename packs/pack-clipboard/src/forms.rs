@@ -27,7 +27,8 @@ pub struct CaptureArgs {
     /// When the copying machine says the copy was made, in milliseconds since 1970 on ITS clock: kept and shown,
     /// never used to order clips.
     pub copied_at_ms: u64,
-    /// The copy's type marks as the pasteboard gave them (`org.nspasteboard.ConcealedType`, ...).
+    /// The copy's type marks as the pasteboard gave them (`org.nspasteboard.ConcealedType`, ...): at most
+    /// `MARKS_CEILING` (1,024), more is refused `clipboard.too_many_marks`.
     pub marks: Vec<String>,
 }
 
@@ -37,7 +38,9 @@ pub struct Captured {
     pub clip: Id,
 }
 
-/// A position in the core's order of clips: the stamp's moment, then the clip's id.
+/// A clip's position in the order of clips: the moment of its write on the recording clock of the machine the capture
+/// was applied on (the row's stamp), then the clip's id. Across machines it follows those clocks, not the log's order
+/// (CLIP-N5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ClipPosition {
     pub written: Moment,
@@ -58,7 +61,7 @@ pub struct ClipSeen {
     pub text: String,
     /// The copying machine's own time (a claim of that machine; shown, not ordered by).
     pub copied_at_ms: u64,
-    /// Where the clip stands in the core's order (the stamp of its write).
+    /// Where the clip stands in the list's order (the stamp of its write: the applying machine's recording clock).
     pub position: ClipPosition,
     /// The machine the capture was applied on.
     pub machine: Id,
@@ -86,18 +89,20 @@ pub enum RemoveArgs {
     All,
 }
 
-/// What `remove` answers: the clips whose rows its batch deletes.
+/// What `remove` answers: the clips the core's delete removed in this call, and the clips whose delete waits on a
+/// word (each lands by itself after that word; a second remove of such a clip asks again).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removed {
     pub removed: Vec<Id>,
+    pub waiting: Vec<Id>,
 }
 
 /// `clipboard.cleanup`: the job's verb takes nothing of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CleanupArgs {}
 
-/// What the clean-up answers: the clips it deleted, the clips whose copy on this machine it dropped, and the clip
-/// text bytes it selected (not bytes freed on disk).
+/// What the clean-up answers: the clips the core's delete removed in this firing, the clips whose copy on this
+/// machine it dropped (none until G159), and the clip text bytes it selected (not bytes freed on disk).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Cleaned {
     pub deleted: Vec<Id>,
