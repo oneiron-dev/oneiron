@@ -199,3 +199,9 @@ tests assert no depth that a build's frame layout decides, so they hold or fail 
   WITHOUT its bytes and that its delete did not reach the second machine. It now holds the opposite: the row is on
   the second machine with its bytes, a stretch of them is read back there, and after the delete on the first
   machine neither machine holds the row, a use or a file of the bytes. The name is kept.
+- proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
+  a body's plain delete of a row whose kind travels now leaves Replica's delete mark (Replica's join line I), so
+  that the delete reaches every machine. The pack `labels` keys its label row by the note's id and deletes it when
+  it hears the erase: the mark of that delete, a row of the core's in `replica.delete_mark`, holds the label's key.
+  The list of the core's own tables that may still hold the id gains that table. The test still holds that no
+  stored row holds the note's words and that no row of the pack and no mark of what it was told holds the id.
