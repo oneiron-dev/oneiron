@@ -569,6 +569,27 @@ pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, pe
     Ok(out)
 }
 
+/// Need G80, the read of the contract (`core_pack_api::CoreCalls::setting_at_row`): the value in force of `key`, a
+/// key the pack `owner` declared, at the row `row` of the kind `kind` (`person: None`) or one person's value there,
+/// read through the view the Gate made for the act. `view.get` narrows: a row the act's view does not give reads
+/// as a row that is not there. A value at a pack's row has no making and is never signed, so Setting is handed
+/// none. It can NOT read a key of another pack, nor a row of a kind the key does not name.
+pub fn setting_at_row(view: &NarrowedView, machine: Id, owner: &Name, key: &Name, kind: &Name, row: &RowKey, person: Option<Id>) -> Result<Value, Refusal> {
+    let keys = &view.tables().keys;
+    if keys.owner_of(key) != Some(owner) {
+        return Err(Refusal::new(core_setting::words::UNKNOWN_KEY, format!("the pack {owner} declares no setting key {key}")));
+    }
+    let held = view.get(row);
+    let (row_place, _) = core_setting::slot_at_row(keys, key, kind, row, held.as_ref(), None, person)?;
+    let place = *row_place.place();
+    let chain = match place.project {
+        Axis::One(project) => core_project::parent_chain(view.whole(), ProjectId(project))?,
+        Axis::Whole => ParentChain::alone(place),
+    };
+    let at = ReadAt { chain, person, machine: Some(machine), item: None, row: Some(row_place) };
+    Ok(value_in_force(view.whole(), keys, key, &at)?.value)
+}
+
 // ---------------------------------------------------------------------------------------------
 // (f) Scope: what a reader may see at this moment
 // ---------------------------------------------------------------------------------------------

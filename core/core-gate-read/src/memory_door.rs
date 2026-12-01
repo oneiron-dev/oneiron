@@ -27,6 +27,12 @@ impl NarrowedView {
 }
 
 impl ActMemory<'_> {
+    /// The view the Gate made for the act: for the Gate's own reads on the body's behalf, never handed to the body
+    /// under another type than the one it already holds.
+    pub fn act_view(&self) -> &NarrowedView {
+        self.0
+    }
+
     /// The register's declaration of the kind a body names, when the calling pack declared it. The kind the body
     /// hands in is read for its name alone: a declaration of the body's own making changes no rule.
     fn own_kind(&self, handed: &KindDecl) -> Result<&KindDecl, Refusal> {

@@ -296,6 +296,15 @@ impl CoreCalls for GateCalls<'_> {
         &self.header.memory
     }
 
+    // Need G80: the calling pack's own key at a row of its own kind, read through the act's own view and snapshot.
+    fn setting_at_row(&self, key: &Name, kind: &Name, row: &RowKey, person: Option<core_base::fingerprint::Id>) -> Result<core_decls::setting::Value, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let machine = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?.machine;
+        crate::judge::setting_at_row(self.header.memory.act_view(), machine, &self.pack, key, kind, row, person)
+    }
+
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
         // every later call of the core by this body answers that refusal and starts nothing, whatever the body did

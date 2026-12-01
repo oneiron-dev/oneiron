@@ -323,6 +323,9 @@ fn land_with_outcomes(
     // f. What a changed key's hook owes: for the batch, the fold's views and the arriving rows.
     let owed = hook::owed(&before, &gate.tables, &batch, &plan.arrived, times.recording)?;
     batch = batch.and(owed);
+    // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
+    let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
+    batch = batch.and(leaving);
 
     // e. The key of the call.
     if let Some(request) = request {
