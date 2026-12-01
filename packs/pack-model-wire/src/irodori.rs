@@ -122,10 +122,12 @@ pub fn resume_text(pending: &PendingText) -> Option<String> {
     pending.text.get(pending.spoken_bytes..).filter(|rest| !rest.is_empty()).map(str::to_owned)
 }
 
-/// Old `handle_pcm`: mono PCM16LE, not empty, whole samples; never sliced, whatever its size. The old check of the
-/// configured rate, the chunk order and the generation are the walk's (no input here).
-pub fn normalize_pcm(audio: ServerAudio<'_>) -> WireResult<NormalizedPcm> {
-    if audio.channels != 1 || audio.encoding != AudioEncoding::Pcm16Le || audio.bytes.is_empty() || audio.bytes.len() % 2 != 0 {
+/// Old `handle_pcm`: mono PCM16LE AT THE RATE THE SERVER WAS CONFIGURED FOR (`configured_rate`, the old
+/// `metadata.sample_rate`), not empty, whole samples; never sliced, whatever its size. Audio at another rate is
+/// refused, never handed on to be played at the wrong speed. The old checks of the chunk order and of the answer
+/// matched to its submission need the state of the open session (need G25): not carried here.
+pub fn normalize_pcm(audio: ServerAudio<'_>, configured_rate: u32) -> WireResult<NormalizedPcm> {
+    if audio.sample_rate != configured_rate || audio.channels != 1 || audio.encoding != AudioEncoding::Pcm16Le || audio.bytes.is_empty() || audio.bytes.len() % 2 != 0 {
         return Err(invalid("expected mono PCM16LE at the configured rate"));
     }
     Ok(NormalizedPcm { sample_rate: audio.sample_rate, pcm16le: audio.bytes.to_vec() })
@@ -172,7 +174,11 @@ mod tests {
     #[test]
     fn pcm_is_mono_pcm16le_of_whole_samples_and_never_sliced() {
         let big = vec![0u8; 2 * 1024 * 1024 + 2];
-        let audio = |encoding, channels, bytes: &[u8]| normalize_pcm(ServerAudio { encoding, sample_rate: 24_000, channels, bytes }).map(|pcm| pcm.pcm16le.len());
+        let audio = |encoding, channels, bytes: &[u8]| normalize_pcm(ServerAudio { encoding, sample_rate: 24_000, channels, bytes }, 24_000).map(|pcm| pcm.pcm16le.len());
+        // Audio at another rate than the server was configured for is refused (old `handle_pcm`).
+        let at_48k = ServerAudio { encoding: AudioEncoding::Pcm16Le, sample_rate: 48_000, channels: 1, bytes: &[1, 2] };
+        assert_eq!(normalize_pcm(at_48k, 24_000).unwrap_err().class, FailureClass::InvalidRequest);
+        assert!(normalize_pcm(at_48k, 48_000).is_ok());
         assert_eq!(audio(AudioEncoding::Pcm16Le, 1, &big), Ok(big.len()));
         assert!(audio(AudioEncoding::PcmF32Le, 1, &[0; 4]).is_err());
         assert!(audio(AudioEncoding::Pcm16Le, 2, &[0; 4]).is_err());
