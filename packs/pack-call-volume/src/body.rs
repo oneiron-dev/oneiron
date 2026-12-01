@@ -14,7 +14,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -143,9 +143,9 @@ impl VolumeBody {
 
     /// The ask of the last rung: one question of `tasks` to the people that may answer. Answers the ask's id, or
     /// `None` when it was not made (held, refused, nobody to name): the question stays open for the next sweep.
-    fn ask_person(&self, core: &dyn CoreCalls, who: Vec<Id>) -> Option<Id> {
+    fn ask_person(&self, core: &dyn CoreCalls, who: Vec<Id>) -> Result<Option<Id>, HeldAct> {
         if who.is_empty() {
-            return None;
+            return Ok(None);
         }
         let option = |v: Verdict| AskOption { id: v.option().to_string(), then: String::from("the question is answered; nothing else changes") };
         let spec = AskSpec {
@@ -159,9 +159,14 @@ impl VolumeBody {
             default: DefaultBranch::AskMe,
             consult: false,
         };
+        // A held ask is waited on (the sweep's act runs again when it is decided and gets the same inner act):
+        // left open, it would be asked a second time by the next sweep.
+        // OPEN[vol-not-at-hand]: `DoneNotAtHand` (the ask was applied, its id is not at hand) leaves the question
+        // open; reachable only once VOL-ROLE-HOLDERS names whom to ask.
         match core.call_verb(&outside::TASKS_ASK, &encode(&AskArgs { task: None, spec })) {
-            InnerCall::Done(bytes) => postcard::from_bytes::<Asked>(&bytes).ok().map(|a| a.ask),
-            _ => None,
+            InnerCall::Done(bytes) => Ok(postcard::from_bytes::<Asked>(&bytes).ok().map(|a| a.ask)),
+            InnerCall::Held(held) => Err(held),
+            _ => Ok(None),
         }
     }
 
@@ -201,10 +206,13 @@ impl VolumeBody {
                     }
                     // G9: the typed path is not built; `rung` never answers it while `typed_path` is false.
                     Rung::Typed => None,
-                    Rung::Person => self.ask_person(core, self.answerers()).map(|ask| {
-                        swept.asked += 1;
-                        QuestionState::Asked { ask }
-                    }),
+                    Rung::Person => match self.ask_person(core, self.answerers()) {
+                        Ok(asked) => asked.map(|ask| {
+                            swept.asked += 1;
+                            QuestionState::Asked { ask }
+                        }),
+                        Err(held) => return Ok(Answer::waiting_on(held)),
+                    },
                 },
                 QuestionState::Asked { ask } => self.settled(view, ask).map(|(verdict, by)| {
                     swept.answered += 1;
