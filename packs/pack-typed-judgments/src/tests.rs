@@ -262,6 +262,29 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
     assert_eq!((level_score(1.0, 5.0, 0, 5), level_score(1.0, 5.0, 4, 5), level_score(1.0, 5.0, 2, 5)), (1.0, 5.0, 3.0));
 }
 
+fn generated(text: &str) -> CallAnswered {
+    CallAnswered { parts: vec![Part::Text { text: text.into(), signature: None }], finish: Finish::Stop, usage: None, served: served() }
+}
+
+#[test]
+fn a_generated_reply_answers_its_heaviest_label_at_its_share_and_never_guesses_a_score() {
+    use crate::generated::{generate_request, read_generated};
+    let noul = question(AnswerContract::Noul);
+    let asked = generate_request(&noul, "{}", "judge.rung.large", None, Some("Does this need more thinking?")).expect("a request");
+    assert!(asked.schema.as_deref().is_some_and(|s| s.contains("think_more")));
+    let read = |q: &DecisionQuestion, t: &str| read_generated(q, Rung::Large, &generated(t));
+    let answered = |r: Read| match r { Read::Answer(a) => (a.answer, a.chance_permille, a.think_more_permille), other => panic!("{other:?}") };
+    assert_eq!(answered(read(&noul, r#"{"q":{"yes":1,"no":1},"think_more":{"q":0.4}}"#)), (DecisionAnswer::Noul(true), Some(500), Some(400)), "a tie reads yes");
+    assert_eq!(answered(read(&noul, r#"{"q":{"yes":1,"no":3}}"#)), (DecisionAnswer::Noul(false), Some(250), None), "P(yes) whichever way it reads");
+    assert_eq!(answered(read(&noul, r#"{"q":{"yes":-1,"no":0}}"#)).0, DecisionAnswer::Abstain, "no weight abstains");
+    assert_eq!(answered(read(&noul, "not json")).0, DecisionAnswer::Abstain);
+    let score = question(AnswerContract::Score { min: 0.0, max: 10.0 });
+    assert_eq!(answered(read(&score, r#"{"q":{"score":7.5,"probability":0.8}}"#)).0, DecisionAnswer::Score(7.5));
+    assert_eq!(answered(read(&score, r#"{"q":{"score":11,"probability":0.8}}"#)).0, DecisionAnswer::Abstain, "out of range is never guessed");
+    let capped = CallAnswered { finish: Finish::Length, ..generated("{}") };
+    assert!(matches!(read_generated(&noul, Rung::Large, &capped), Read::TokenCap { .. }));
+}
+
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
     LabelledAnswer {
         question: "example.question.is_spam".into(),

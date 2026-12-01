@@ -15,6 +15,9 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The generating rung's reply is JSON text, read as the old code read it (`R/generated.rs`, serde_json 1); already in
+# the workspace's lock file. Its recursion limit is the ceiling on a reply's depth.
+serde_json = { workspace = true }
 
 # The tests: pure parts and the declaration in `src/tests.rs`; the pack in a real, rooted vault through the base host
 # in `tests/typed_judgments/` (one binary), with the set-up of `proofs-host`.

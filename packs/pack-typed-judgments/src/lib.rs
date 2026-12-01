@@ -13,12 +13,13 @@
 //! - the words [`words::ANSWERED`] and [`words::ABSTAINED`] (receipts) and its refusals.
 //!
 //! The pure parts: [`values`] (the value types, copied), [`walk`] (the order of the rungs and the one step up),
-//! [`rung_read`] (a rung as a provider), [`note`] (the note beside an answer), [`tournament`] (wide choices), [`fit`] (isotonic fit of raw chances), [`state`] (a state cut to a size).
+//! [`rung_read`] (a rung as a provider), [`generated`] (the generating rung), [`note`] (the note beside an answer), [`tournament`] (wide choices), [`fit`] (isotonic fit of raw chances), [`state`] (a state cut to a size).
 
 mod body;
 mod declaration;
 pub mod fit;
 pub mod forms;
+pub mod generated;
 pub mod model_forms;
 pub mod note;
 pub mod rung_read;
