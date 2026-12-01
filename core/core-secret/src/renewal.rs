@@ -7,7 +7,7 @@
 //! what a move gives back. Nothing here is in a pack's hands: a pack names a login by its handle and no more.
 // PORTED FROM crates/oneiron/src/connector_key/setup.rs @ fc850abbb26 (`exchange_google_refresh`: the form of a renewal names the client by `client_id`, and by `client_secret` when it has one) and crates/oneiron/src/connector_key/setup/microsoft_code.rs (a refresh that answers with a newer refresh value is written back to custody).
 
-use crate::custody::{CustodyReceipt, CustodyRecord, Handle, PendingHandle, SecretValue, deposit, must_be_kept, open_version, rotate_deposited};
+use crate::custody::{CustodyReceipt, CustodyRecord, Handle, PendingHandle, SecretValue, deposit_from, must_be_kept, open_version, rotate_deposited};
 use crate::envelope::wipe_vec;
 use crate::{Keystore, words};
 use core_base::register::{Name, Refusal};
@@ -399,15 +399,16 @@ pub(crate) fn must_not_be_ended(record: &CustodyRecord) -> Result<(), Refusal> {
 
 /// The first phase of keeping a replaced value (card T27: what adds is saved in the keystore first): the new kept
 /// value that the issuer's answer names is deposited for this login, and taken out of `bought`. `None`: the answer
-/// names none, or names the value custody already holds, and nothing is replaced. The Gate then commits
+/// names none, or names the value custody already holds, and nothing is replaced. Every random byte of the
+/// deposit comes from `draw`, the host's ([`crate::custody::deposit_from`]). The Gate then commits
 /// [`replace_deposited`]; a deposit that no committed record names is swept, as a rotation's is.
-pub fn deposit_replaced(keystore: &mut Keystore, record: &CustodyRecord, bought: &mut Bought) -> Result<Option<PendingHandle>, Refusal> {
+pub fn deposit_replaced(keystore: &mut Keystore, record: &CustodyRecord, bought: &mut Bought, draw: &mut crate::Draw<'_>) -> Result<Option<PendingHandle>, Refusal> {
     let Some(new) = bought.replaced.take() else { return Ok(None) };
     must_renew_itself(record)?;
     let mut held = open_version(keystore, record, record.version())?;
     let same = held == new.bytes();
     wipe_vec(&mut held);
-    if same { Ok(None) } else { deposit(keystore, new, Some(record.id)).map(Some) }
+    if same { Ok(None) } else { deposit_from(keystore, new, Some(record.id), draw).map(Some) }
 }
 
 /// The second phase, the row the Gate commits: the deposit becomes the next version of the SAME kept value (the

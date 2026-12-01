@@ -29,7 +29,7 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
     // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
     // the commitment is the typed key's own.
-    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
+    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose", &mut getrandom::SysRng))
 }
 
 /// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the

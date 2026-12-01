@@ -345,6 +345,11 @@ pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose
     seal_for(policy, &CapsuleContext::between_machines(Protects::Payload), to, purpose, binding, plain)
 }
 
+/// [`seal_for_machine`] with every random byte of the seal from the draw handed in (the host's), as [`seal_for_from`].
+pub fn seal_for_machine_from(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], draw: &mut leaf_crypto::Draw<'_>) -> Result<Sealing, Refusal> {
+    seal_for_from(policy, &CapsuleContext::between_machines(Protects::Payload), to, purpose, binding, plain, draw)
+}
+
 /// The ONE place that seals to a public key. `policy` is the read of the vault's crypto policy
 /// made for this seal. The capsule's class is worked out here and never handed in whole:
 /// `context.by_role` is the class the recipient's role in its signed key record gives, and
@@ -385,8 +390,8 @@ pub fn seal_for_from(policy: &PolicyRead, context: &CapsuleContext, to: &Receivi
 
 /// [`seal_for`] for a typed entry of this crate that made the commitment itself from the key it wraps, where the
 /// bytes sealed are a form of that key and not the key (a world key split by its pad). No caller outside reaches it.
-pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    seal_registered_from(policy, context, to, purpose, binding, plain, false, &mut getrandom::SysRng)
+pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+    seal_registered_from(policy, context, to, purpose, binding, plain, false, rng)
 }
 
 /// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
@@ -453,6 +458,11 @@ impl Secret32 {
         let mut s = Secret32([0u8; 32]);
         fill_random(&mut s.0);
         s
+    }
+    /// [`Secret32::fresh`] from a draw handed in; `None`, with nothing left behind, when it gives no bytes.
+    pub(crate) fn fresh_from(rng: &mut (impl TryCryptoRng + ?Sized)) -> Option<Secret32> {
+        let mut s = Secret32([0u8; 32]);
+        rng.try_fill_bytes(&mut s.0).ok().map(|()| s)
     }
     /// A second holder of the same 32 bytes (each wipes its own on drop).
     pub(crate) fn copy(&self) -> Secret32 {

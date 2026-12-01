@@ -25,7 +25,7 @@ pub mod part_keys;
 pub mod witness;
 
 use crate::codec::{Reader, Writer};
-use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, fresh_bytes32, open_for_machine, open_with, seal_with, wipe, wipe_vec};
+use crate::envelope::{Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe, wipe_vec};
 use crate::{KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -227,6 +227,12 @@ impl Keystore {
         self.save_from(&mut getrandom::SysRng)
     }
 
+    /// [`Keystore::save`] with every random byte of the file's seal from the draw handed in (the host's). Refused,
+    /// with the file as it was, when the draw gives no bytes.
+    pub fn save_with(&mut self, draw: &mut crate::Draw<'_>) -> Result<(), Refusal> {
+        self.save_from(&mut crate::envelope::DrawRng(draw))
+    }
+
     /// [`Keystore::save`] with every random byte of the file's seal from `rng`: an entry that is handed a draw
     /// saves from that draw. Refused, with the file as it was, when `rng` gives no bytes.
     pub(crate) fn save_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
@@ -372,19 +378,30 @@ impl Keystore {
     // -- crate-private custody work --------------------------------------------------------------
 
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
-    pub(crate) fn make_wrapping_key(&mut self) -> WrapKeyHandle {
-        let handle = WrapKeyHandle::of(&[&fresh_bytes32()]);
-        self.wrapping.insert(handle, Secret32::fresh());
+    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes.
+    pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<WrapKeyHandle> {
+        let (seed, key) = (Secret32::fresh_from(rng)?, Secret32::fresh_from(rng)?);
+        let handle = WrapKeyHandle::of(&[&seed.0]);
+        self.wrapping.insert(handle, key);
         self.unsaved = true;
-        handle
+        Some(handle)
     }
 
-    pub(crate) fn seal_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Option<Envelope> {
-        self.wrapping.get(wrap).map(|k| seal_with(&k.0, purpose, binding, plain))
+    /// Seals under a kept wrapping key, every random byte of the seal from `rng`. `None` when the key is not kept
+    /// here, and when `rng` gives no bytes.
+    pub(crate) fn seal_under_from(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Envelope> {
+        self.wrapping.get(wrap).and_then(|k| crate::envelope::seal_with_from(&k.0, purpose, binding, plain, rng).ok())
     }
 
     pub(crate) fn open_under(&self, wrap: &WrapKeyHandle, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Option<Vec<u8>> {
         self.wrapping.get(wrap).and_then(|k| open_with(&k.0, purpose, binding, sealed.as_bytes()))
+    }
+
+    /// Takes back a wrapping key that [`Keystore::make_wrapping_key_from`] made in this same move and that
+    /// nothing names: the keystore is as it was before, also in whether it is saved.
+    pub(crate) fn forget_wrapping_key_just_made(&mut self, wrap: &WrapKeyHandle, saved_before: bool) {
+        self.wrapping.remove(wrap);
+        self.unsaved = !saved_before;
     }
 
     /// Retires a wrapping key: what was sealed under it can never be opened again (SE-6).
@@ -401,9 +418,11 @@ impl Keystore {
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its
     /// entry for `secret` when it is known already. Gives the entry's fingerprint: the caller holds
     /// one reference of `secret`.
-    pub(crate) fn remember_value(&mut self, secret: SecretId, value: &[u8]) -> Option<Id> {
+    /// The index's key, where this is the first value, comes from `rng`: `None`, with nothing remembered, when
+    /// it gives no bytes.
+    pub(crate) fn remember_value_from(&mut self, secret: SecretId, value: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Id> {
         if self.index_key.is_none() {
-            self.index_key = Some(Secret32::fresh());
+            self.index_key = Some(Secret32::fresh_from(rng)?);
         }
         let len = u32::try_from(value.len()).expect("a kept value is shorter than 4 GiB");
         let fp = self.fingerprint(value)?;
@@ -516,7 +535,12 @@ impl Keystore {
     }
 
     pub(crate) fn save_changes(&mut self) -> Result<(), Refusal> {
-        if self.unsaved { self.save() } else { Ok(()) }
+        self.save_changes_from(&mut getrandom::SysRng)
+    }
+
+    /// [`Keystore::save_changes`] with every random byte of the file's seal from `rng`.
+    pub(crate) fn save_changes_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
+        if self.unsaved { self.save_from(rng) } else { Ok(()) }
     }
 
     /// Masks every known value in `text`: each place where a value this keystore has kept (any

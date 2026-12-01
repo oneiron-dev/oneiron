@@ -52,8 +52,8 @@ fn equal_bytes_of_two_values_stay_masked_as_a_value_that_holds_them_in_any_order
                     let secret = values[who];
                     match step {
                         Step::Deposit => {
-                            let wrap = ks.make_wrapping_key();
-                            let known = ks.remember_value(secret, value.as_bytes());
+                            let wrap = ks.make_wrapping_key_from(&mut getrandom::SysRng).unwrap();
+                            let known = ks.remember_value_from(secret, value.as_bytes(), &mut getrandom::SysRng);
                             ks.add_deposit(wrap, secret, Vec::new(), known);
                             pending[who] = Some(wrap);
                             *holds.entry(secret).or_default() += 1;

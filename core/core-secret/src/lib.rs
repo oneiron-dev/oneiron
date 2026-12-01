@@ -76,7 +76,7 @@ pub use custody::{
     CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState,
     SecretValue, ValueState, committed_body_digest,
 };
-pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_machine};
+pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 pub use inventory::{CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
@@ -422,6 +422,8 @@ pub mod words {
     pub const KEYSTORE_PART_KEYS_NOT_READ: Name = Name::new("secret.keystore_part_keys_not_read");
     /// A seal was told that it wraps a key, and the bytes it was handed are not that key.
     pub const WRAP_NOT_OF_ITS_KEY: Name = Name::new("secret.wrap_not_of_its_key");
+    /// The draw handed to a deposit gave no random bytes; nothing was kept.
+    pub const DRAW_GAVE_NO_BYTES: Name = Name::new("secret.draw_gave_no_bytes");
     /// A seal's declared class is neither the class the recipient's role gives nor the raise to "kept for years".
     pub const DECLARED_CLASS_CONFLICTS: Name = Name::new("secret.declared_class_conflicts");
     /// An issuer answered, as a login's short-lived value, the login's kept value or the secret of its client.
@@ -500,6 +502,7 @@ pub fn words() -> Vec<Name> {
         KEYSTORE_PART_KEYS_NOT_READ,
         WRAP_NOT_OF_ITS_KEY,
         KEY_RECORDS_NOT_ONE_ACTIVE_SET,
+        DRAW_GAVE_NO_BYTES,
         DECLARED_CLASS_CONFLICTS,
         SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE,
     ]

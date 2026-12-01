@@ -37,8 +37,8 @@ mod export;
 mod handing;
 
 pub use deposit::{
-    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, ResolvedDeposit, deposit, deposit_travelled, put_deposited, put_resolved, resolve_deposit, rotate_deposited, rotate_resolved,
-    seal_value_for_custody, sweep_deposits,
+    DepositsSwept, PURPOSE_TRAVELLING_VALUE, PendingDeposit, PendingHandle, ResolvedDeposit, deposit, deposit_from, deposit_travelled, put_deposited, put_resolved, resolve_deposit, rotate_deposited, rotate_resolved,
+    seal_value_for_custody, seal_value_for_custody_from, sweep_deposits,
 };
 pub use erase_after_commit::{ErasePrepared, EraseTicket, KeysRetired, WORK_RETIRE_KEYS, finish_erase, prepare_erase, resume_erases, resume_retires, retire_after};
 pub use export::{
@@ -489,7 +489,7 @@ pub fn put(keystore: &mut Keystore, value: SecretValue, ask: PutAsk) -> Result<K
 /// keystore before any row names the key.
 fn put_as(keystore: &mut Keystore, id: SecretId, value: SecretValue, ask: PutAsk) -> Result<Kept, Refusal> {
     let state = KEPT_VALUE_LIFE.go(ValueState::Absent, ValueMove::Put, ValueState::Kept)?;
-    let pending = deposit::deposit_for(keystore, &value, Some(id), false)?;
+    let pending = deposit::deposit_for(keystore, &value, Some(id), false, &mut getrandom::SysRng)?;
     deposit::kept_from(&deposit::resolve_deposit(keystore, pending)?, id, state, ask)
 }
 
