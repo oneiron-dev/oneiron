@@ -303,16 +303,28 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
-        /// The line diff is exact: one proposal composed over its base gives its postimage, whatever it changed.
+        /// The line diff is exact and shortest: one proposal over its base gives its postimage with the fewest changed lines.
         #[test]
-        fn one_proposal_over_its_base_gives_its_postimage(
+        fn one_proposal_over_its_base_gives_its_postimage_by_a_shortest_diff(
             base in proptest::collection::vec(0_u8..4, 0..24),
             post in proptest::collection::vec(0_u8..4, 0..24),
         ) {
             let render = |lines: &[u8]| lines.iter().map(|line| format!("l{line}\n")).collect::<String>().into_bytes();
+            // The fewest lines deleted and inserted, by the longest common subsequence.
+            let mut common = vec![vec![0_usize; post.len() + 1]; base.len() + 1];
+            for i in (0..base.len()).rev() {
+                for j in (0..post.len()).rev() {
+                    common[i][j] = if base[i] == post[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
+                }
+            }
+            let fewest = base.len() + post.len() - 2 * common[0][0];
             let (base, post) = (render(&base), render(&post));
             match LineComposition::new(&base, &post) {
-                Some(composition) => prop_assert_eq!(composition.output(), post),
+                Some(composition) => {
+                    prop_assert_eq!(composition.output(), post);
+                    let edits: usize = composition.runs.iter().map(|run| run.end - run.start + run.replacement.split_inclusive(|byte| *byte == b'\n').count()).sum();
+                    prop_assert_eq!(edits, fewest, "the line diff is a shortest one");
+                }
                 None => prop_assert_eq!(base, post),
             }
         }
