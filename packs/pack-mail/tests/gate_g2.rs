@@ -188,6 +188,17 @@ fn a_second_reader_does_not_see_hidden_mail() {
     assert_eq!((read.word.clone(), read.why), (pack_mail::words::NO_SUCH_OUTGOING, unknown.why), "a hidden draft is answered as one that is not there");
     let from_anns = pack_mail::forms::DraftArgs { outgoing: None, account: Vault::account(), recipients: Vec::new(), subject: "hello".into(), text: "from Ann's account".into(), answers: None };
     assert_eq!(refused(vault.call_as(&ben, verbs::DRAFT_PUT, &from_anns, elsewhere())).word, pack_mail::words::NO_SUCH_ACCOUNT, "he drafts nothing from an account out of his reach");
+    // The verbs that reach the service or bring mail in name an account or a message by its id: each answers him
+    // as for a thing that is not there, and nothing is asked of the service for him.
+    let asked = vault.service.seen().len();
+    let message = vault.find("herons")[0].message.message;
+    let part = pack_mail::forms::AttachmentRef { message, part: "1".into() };
+    assert_eq!(refused(vault.call_as(&ben, verbs::ATTACHMENT_READ, &part, elsewhere())).word, pack_mail::words::NO_SUCH_ATTACHMENT);
+    let search = pack_mail::forms::SearchArgs { account: Vault::account(), query: "herons".into(), count: None };
+    assert_eq!(refused(vault.call_as(&ben, verbs::MESSAGE_SEARCH, &search, elsewhere())).word, pack_mail::words::NO_SUCH_ACCOUNT);
+    let import = pack_mail::forms::ImportArgs { account: Vault::account(), archive: "a.mbox".into(), from: 0, bytes: Vec::new() };
+    assert_eq!(refused(vault.call_as(&ben, verbs::ARCHIVE_IMPORT, &import, elsewhere())).word, pack_mail::words::NO_SUCH_ACCOUNT);
+    assert_eq!(vault.service.seen().len(), asked, "none of his calls reached the mail service");
     let accounts = vault.call_as(&ben, verbs::ACCOUNT_LIST, &(), elsewhere());
     assert!(matches!(accounts, CallAnswer::Done { ref output, .. } if output == &[0]), "and the list of accounts shows him none: {accounts:?}");
     assert_eq!(vault.find("herons").len(), 1, "the Owner still finds it");
