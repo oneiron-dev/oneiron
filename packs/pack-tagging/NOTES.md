@@ -138,6 +138,13 @@ NOT carried, each with its reason:
 - After talk is erased or deleted, the turns left with no observation are armed by the entry that hears the erase,
   in the same pass (FIX 11314 of the old `tagging/tags.rs`), within `tag.remark.turns_per_run`. A pack that was
   switched off during the erase is told of it with the next change it hears.
+- FIX 3859 of the old `tagging/tags.rs` (a turn one of whose MESSAGES this machine lacks is not read as a fragment:
+  its tag pass waits until the row is back): NOT CARRIED. A message the act is not given is left out and the turn is
+  read from the messages that are there. In the form this pack reads, a turn keeps naming a message that was
+  deleted, so "it names more messages than it shows" cannot tell "not here yet" from "gone for good"; the rule needs
+  the pack `talk`'s names and what the core says of a row another machine holds (need G13). FIX 10169 (a mood read
+  from text the turn no longer shows stays readable, said to be stale) is carried for an edit (`tag.read` answers
+  the observation as stale) and is stricter for a deleted message (the observation is withheld, see above).
 - On a vault with two machines the entry that hears runs on the home machine only; another machine with a tagger
   arms its turns at its own run of `tag.remark` (the guide's mistake 17; need G13).
 
