@@ -1,5 +1,7 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
+Three numbers now (the fan-out: need TAG-N7; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-schedule`, on the builders' host, other builders on the machine): `cargo check -p core-schedule` after a warm one-line edit **0.38 s** (the workspace's 3.69 s) | `cargo test -p core-schedule` **0.85 s** (38 tests) | **2,878** lines of Rust. Under both budgets (10 s, 40,000 lines). The point is in the part "The fan-out" at the end.
+
 Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-schedule`, on the builders' host, other builders on the machine): `cargo check -p core-schedule` after a warm one-line edit **0.15 s** | `cargo test -p core-schedule` **0.49 s** | **2,698** lines of Rust. Added: a job that hears is armed like a deadline (the core gives its moment), and its declaration is refused unless it runs on the home machine, at the vault's level, armed by the core alone.
 
 Figures (core wave, fourth run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.17 s

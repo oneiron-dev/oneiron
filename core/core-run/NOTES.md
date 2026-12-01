@@ -1,5 +1,7 @@
 # core-run: the builder's notes (notion 16, Run)
 
+Three numbers now (the fan-out: need TAG-N7, audits M33 and M23; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-run`, on the builders' host, other builders on the machine): `cargo check -p core-run` after a warm one-line edit **1.51 s** (the workspace's 3.79 s) | `cargo test -p core-run` **7.87 s** (90 tests) | **7,772** lines of Rust. Under both budgets (10 s, 40,000 lines). The points are in the part "The fan-out" at the end.
+
 Three numbers now (the Gate's seventh round; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-run` after a warm one-line edit **0.37 s** (the workspace's 2.26 s) | `cargo test -p core-run` **3.06 s** (81 tests) | **7,220** lines of Rust (7,219 before).
 
 - G7-R1 | CONTRACT-GAP | medium | `take_over_wait` is not joined: no step of the Gate's tick takes a lapsed try over, so "the home goes first" is held by this crate's tests alone (`TRIAL[join-run-take-over-wait]`).
