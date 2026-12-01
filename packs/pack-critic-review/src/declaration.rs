@@ -44,7 +44,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::hearing(verbs::OUTCOME_HEARD).under_power(verbs::OUTCOME_HEARD)];
     d.words = Words {
         purposes: purposes::ALL.to_vec(),
-        receipt_words: words::RECEIPTS.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };

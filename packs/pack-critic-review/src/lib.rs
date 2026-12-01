@@ -91,7 +91,8 @@ pub mod others {
     pub const UNIT_MICRO_USD: Name = Name::new("model.unit.micro_usd");
 }
 
-/// The words a refusal or a receipt of this pack can say.
+/// The words a refusal of this pack can end in. (The brief's receipt words are not declared: the contract gives a
+/// body no way to put a word on its receipt, and a declared word that no code says is untrue.)
 pub mod words {
     use core_pack_api::base::register::Name;
     /// An outcome with no anchor while `critic.outcome.needs_anchor` is on.
@@ -113,12 +114,6 @@ pub mod words {
 
     pub const ERRORS: &[Name] =
         &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NO_SUCH_SUBJECT, NOT_A_CRITIC_HERE, ROW_UNREADABLE, NO_SUCH_ENTRY];
-
-    pub const REVIEWING: Name = Name::new("critic.reviewing");
-    pub const FOUND: Name = Name::new("critic.found");
-    pub const TRIAGED: Name = Name::new("critic.triaged");
-    pub const ANCHORED: Name = Name::new("critic.anchored");
-    pub const RECEIPTS: &[Name] = &[REVIEWING, FOUND, TRIAGED, ANCHORED];
 }
 
 /// The purposes its fingerprints are made for (an id is made from who named the thing and by what).
