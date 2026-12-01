@@ -871,4 +871,131 @@ mod tests {
             assert_eq!(render.state, state(vec![("pace", token("brisk")), ("north", SelfUiStateValue::Bool(false))]));
         }
     }
+
+    mod interpolation_state_key {
+        //! A text block's interpolation reads one `$state` key the card declares, of a kind with one text form
+        //! (a number, a text, a token); a card, or a decoded render, whose text reads any other key is refused.
+        use crate::wire::atom::{FiniteF64, LensAtom, LensNode, LensText, LensTextSpan, TextBlockAtom};
+        use crate::wire::generated_ui::{
+            GeneratedLens, GeneratedUiCard, GeneratedUiRender, GeneratedUiStateSnapshot, SelfUiStateValue,
+        };
+        use crate::wire::wire_ids::{LensAtomId, LensHandleName, LensRenderId, SelfUiStateKey};
+        use serde_json::json;
+
+        fn text(value: &str) -> LensText {
+            LensText::new(value).expect("lens text")
+        }
+
+        fn number(value: f64) -> SelfUiStateValue {
+            SelfUiStateValue::Number(FiniteF64::new(value).expect("finite number"))
+        }
+
+        /// The designed foot of a store table: `12 of 14 in`, where 12 follows the picks.
+        fn foot_count_root(key: &str) -> LensNode {
+            LensNode::new(
+                LensAtomId::new("foot").expect("atom id"),
+                LensAtom::TextBlock(TextBlockAtom {
+                    spans: vec![
+                        LensTextSpan::Interpolation {
+                            key: LensHandleName::new(key).expect("interpolation key"),
+                            fallback: text("12"),
+                        },
+                        LensTextSpan::Literal(text(" of 14 in")),
+                    ],
+                }),
+            )
+        }
+
+        fn state(entries: Vec<(&str, SelfUiStateValue)>) -> GeneratedUiStateSnapshot {
+            entries
+                .into_iter()
+                .map(|(key, value)| (SelfUiStateKey::new(key).expect("state key"), value))
+                .collect()
+        }
+
+        fn foot_count_card(
+            key: &str,
+            state: GeneratedUiStateSnapshot,
+        ) -> Result<GeneratedUiCard, impl std::fmt::Debug> {
+            let tree = GeneratedLens::new(foot_count_root(key)).expect("generated lens");
+            GeneratedUiCard::interactive(
+                LensRenderId::new("stores-card").expect("card id"),
+                tree,
+                Vec::new(),
+                state,
+            )
+        }
+
+        fn foot_count_render() -> GeneratedUiRender {
+            foot_count_card("picked", state(vec![("picked", number(12.0))]))
+                .expect("a card whose interpolation reads a declared $state key")
+                .render()
+                .expect("render")
+        }
+
+        #[test]
+        fn interpolation_reading_a_declared_state_key_renders() {
+            let render = foot_count_render();
+            let wire = serde_json::to_value(&render).expect("serialize render");
+            assert_eq!(
+                wire["nodes"][0]["atom"]["props"]["spans"][0],
+                json!({ "type": "interpolation", "value": { "key": "picked", "fallback": "12" } }),
+                "the span keeps its key: the client reads $state[key]"
+            );
+            assert_eq!(
+                wire["$state"]["picked"],
+                json!({ "type": "number", "value": 12.0 })
+            );
+            serde_json::from_value::<GeneratedUiRender>(wire).expect("the render decodes again");
+        }
+
+        #[test]
+        fn interpolation_of_an_undeclared_state_key_is_refused() {
+            assert!(
+                foot_count_card("picked", GeneratedUiStateSnapshot::default()).is_err(),
+                "a card whose text reads a $state key it never declared must not assemble"
+            );
+            assert!(
+                foot_count_card("picked", state(vec![("total", number(14.0))])).is_err(),
+                "the interpolation key must be the declared key itself"
+            );
+        }
+
+        #[test]
+        fn interpolation_of_a_bool_state_value_is_refused() {
+            let card = foot_count_card(
+                "picked",
+                state(vec![("picked", SelfUiStateValue::Bool(true))]),
+            );
+            assert!(card.is_err(), "a bool $state value has no single text form");
+        }
+
+        #[test]
+        fn interpolation_reading_text_or_token_state_assembles() {
+            let as_text = foot_count_card(
+                "picked",
+                state(vec![("picked", SelfUiStateValue::Text(text("twelve")))]),
+            );
+            assert!(as_text.is_ok(), "a text value draws as itself");
+            let as_token = serde_json::from_value::<SelfUiStateValue>(json!({
+                "type": "token",
+                "value": "reading-b"
+            }))
+            .expect("token state value");
+            assert!(
+                foot_count_card("picked", state(vec![("picked", as_token)])).is_ok(),
+                "a token value draws as itself"
+            );
+        }
+
+        #[test]
+        fn decoded_render_naming_an_undeclared_key_is_refused() {
+            let mut wire = serde_json::to_value(foot_count_render()).expect("serialize render");
+            wire["$state"] = json!({});
+            assert!(
+                serde_json::from_value::<GeneratedUiRender>(wire).is_err(),
+                "a render whose text reads an undeclared $state key must not decode"
+            );
+        }
+    }
 }
