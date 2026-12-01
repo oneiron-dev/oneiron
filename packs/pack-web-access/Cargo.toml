@@ -31,5 +31,6 @@ core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }
+core-memory = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

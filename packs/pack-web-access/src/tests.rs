@@ -230,3 +230,113 @@ mod declared_keys {
         assert!(hash("a").bytes().all(|b| b.is_ascii_hexdigit()));
     }
 }
+
+/// The plain read through the body, on a bench whose exit answers as a web server would (the old cases of
+/// `crates/oneiron-web-fetch/src/web_fetch/tests.rs`: a page, a redirect, a 404, a body over the ceiling, an address
+/// of the floor, a login). The bench stands where the Gate and the host stand; the real vault cannot send the plain
+/// read yet (need G26).
+mod plain_read_on_a_bench {
+    use crate::forms::{FetchArgs, Page};
+    use crate::*;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+    use core_pack_api::rows::store::{Row, RowKey, View};
+    use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
+    use std::cell::RefCell;
+
+    struct NoRows;
+    impl View for NoRows {
+        fn get(&self, _key: &RowKey) -> Option<Row> {
+            None
+        }
+        fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            Vec::new()
+        }
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    /// The exit answers each GET with the next far answer; a filler of `web.render` is not installed.
+    struct Exit {
+        answers: RefCell<Vec<FarAnswer>>,
+        sent: RefCell<Vec<RequestFrame>>,
+    }
+
+    impl CoreCalls for Exit {
+        fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
+            core_pack_api::InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no {verb} here")))
+        }
+        fn stage_blob(&self, _bytes: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "no bytes here"))
+        }
+        fn read_blob(&self, _view: &dyn View, _row: &RowKey, _hash: &core_pack_api::rows::store::BlobHash, _range: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "no bytes here"))
+        }
+        fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
+            if call.port != ports::EXIT {
+                return PortAnswer::Refused(Refusal::new(Name::new("pack.route_halted"), "not installed"));
+            }
+            self.sent.borrow_mut().push(RequestFrame::read(request).expect("the pack sends the contract's frame"));
+            let mut answers = self.answers.borrow_mut();
+            if answers.is_empty() { PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, "no more answers")) } else { PortAnswer::Answered(answers.remove(0).encode()) }
+        }
+        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+            &core_memory::narrowed::NarrowedMemory
+        }
+    }
+
+    const ARTICLE: &str = "<html><head><title>Herons</title></head><body><article><p>The grey heronry stands by the weir, and the words of this page run long enough for readability to keep them as an article with more words after these words, and then more words again so that the page is well over the least text a renderer must give.</p><p>A second paragraph tells of the herons that fish the shallows below the mill race in the early morning, standing still for a long time before they strike at the water.</p></article></body></html>";
+
+    fn fetch(address: &str, answers: Vec<FarAnswer>) -> (Result<Page, Refusal>, Vec<RequestFrame>) {
+        let exit = Exit { answers: RefCell::new(answers), sent: RefCell::new(Vec::new()) };
+        let person = Id::of(Purpose::new("web.bench"), &[b"a person"]);
+        let place = Place::whole_world(Id::of(Purpose::new("web.bench"), &[b"a world"]));
+        let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
+        let cx = ActContext { actor: Holder::person(person), for_whom: Holder::person(person), place, settings, at: Moment(7), act: person, scope: ScopeValue::nothing(person, Moment(7)) };
+        let input = ActInput { args: postcard::to_allocvec(&FetchArgs { address: address.into() }).unwrap(), ..ActInput::default() }.encode();
+        let out = body().call(&verbs::FETCH, &cx, &NoRows, &input, &exit).map(|answer| postcard::from_bytes::<Page>(&answer.output).expect("a page"));
+        (out, exit.sent.into_inner())
+    }
+
+    fn ok(html: &str) -> FarAnswer {
+        FarAnswer { status: 200, body: html.as_bytes().to_vec() }
+    }
+
+    /// A 200 page: six fields from the plain read, one GET with the host's port, path and query, no login, no header.
+    #[test]
+    fn a_page_is_read_in_one_get_and_answers_six_fields() {
+        let (page, sent) = fetch("http://pages.example.com:8080/heron?lang=en#top", vec![ok(ARTICLE)]);
+        let page = page.expect("read");
+        assert_eq!((page.title.as_str(), page.renderer.as_str(), page.at, page.address.as_str()), ("Herons", "plain", Moment(7), "http://pages.example.com:8080/heron?lang=en"));
+        assert!(page.text.contains("grey heronry"));
+        let [get] = sent.as_slice() else { panic!("one request: {sent:?}") };
+        assert_eq!((get.method.as_str(), get.host.as_str(), get.path.as_str(), get.query.clone()), ("GET", "pages.example.com:8080", "/heron", vec![("lang".to_string(), "en".to_string())]));
+        assert!(get.login.is_none() && get.headers.is_empty() && get.body.is_empty());
+    }
+
+    /// A redirect is not followed with no `Location` at hand, a 404 and a 429 are no page, a body over the ceiling is
+    /// not read: each is a failure of the plain read, after one request, and no other renderer is installed.
+    #[test]
+    fn a_redirect_without_location_a_404_a_429_and_a_body_over_the_ceiling_are_no_page() {
+        let over = "a".repeat(8 * 1024 * 1024 + 1);
+        for (answer, says) in [(FarAnswer { status: 301, body: Vec::new() }, "NoLocation"), (FarAnswer { status: 404, body: Vec::new() }, "404"), (FarAnswer { status: 429, body: Vec::new() }, "429"), (ok(&over), "web.fetch.max_bytes")] {
+            let (page, sent) = fetch("https://pages.example.com/heron", vec![answer]);
+            let refusal = page.expect_err("no page");
+            assert_eq!(refusal.word, words::NO_RENDERER_SUCCEEDED);
+            assert!(refusal.why.contains(says), "{says}: {}", refusal.why);
+            assert_eq!(sent.len(), 1);
+        }
+    }
+
+    /// An address of the floor and an address with a login are refused before anything leaves.
+    #[test]
+    fn an_address_of_the_floor_or_with_a_login_sends_nothing() {
+        let (floor, sent) = fetch("http://[::ffff:169.254.169.254]/latest/meta-data", vec![ok(ARTICLE)]);
+        assert_eq!((floor.unwrap_err().word, sent.len()), (words::DESTINATION_REFUSED, 0));
+        let (login, sent) = fetch("https://user:pw@pages.example.com/", vec![ok(ARTICLE)]);
+        assert_eq!((login.unwrap_err().word, sent.len()), (words::LOGIN_IN_ADDRESS, 0));
+    }
+}
