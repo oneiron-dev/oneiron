@@ -53,19 +53,31 @@ struct Watching;
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if !WATCHING.get() {
-            // SAFETY: the caller's contract is the system allocator's.
-            return unsafe { System.alloc(layout) };
-        }
-        ALLOCATED.set(ALLOCATED.get() + layout.size());
+        let watching = WATCHING.get();
         // SAFETY: the caller's contract is the system allocator's.
-        let ptr = unsafe { System.alloc_zeroed(layout) };
-        if layout.align() == 1 && !ptr.is_null() {
-            BORN.with(|born| match born.iter().find(|slot| slot.get().1 == 0) {
-                Some(slot) => slot.set((ptr as usize, layout.size())),
-                None => UNTRACKED.set(UNTRACKED.get() + 1),
-            });
-        }
+        let ptr = unsafe {
+            if watching {
+                System.alloc_zeroed(layout)
+            } else {
+                System.alloc(layout)
+            }
+        };
+        BORN.with(|born| {
+            // An entry at this address is of a block another thread freed: it says
+            // nothing of the block handed out now.
+            let stale = born.iter().filter(|slot| slot.get().0 == ptr as usize);
+            stale.for_each(|slot| slot.set((0, 0)));
+            if !watching || ptr.is_null() {
+                return;
+            }
+            ALLOCATED.set(ALLOCATED.get() + layout.size());
+            if layout.align() == 1 {
+                match born.iter().find(|slot| slot.get().1 == 0) {
+                    Some(slot) => slot.set((ptr as usize, layout.size())),
+                    None => UNTRACKED.set(UNTRACKED.get() + 1),
+                }
+            }
+        });
         ptr
     }
 
