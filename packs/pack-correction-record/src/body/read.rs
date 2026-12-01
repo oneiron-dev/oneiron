@@ -105,14 +105,15 @@ pub(crate) fn streak(cx: &ActContext, view: &dyn View, args: StreakArgs) -> Resu
     Ok(done(&streak_of(&settled)))
 }
 
-/// `correction.pairs`: the proposed and the final bodies of changed work the caller may read. Every pair is checked
-/// in this one view before a byte of it is read (FIX 9796, FIX 10194); a pair an end of which this act cannot read
-/// is left out and counted under its reason, and the read goes on (old `reservoir/eligibility.rs`: only storage, I/O
-/// and the owner's proof fail an export, and those are not this read's).
+/// `correction.pairs`: the proposed and the final bodies of changed work the caller may read. The records come from
+/// this act's one view; each end is then read through `documents.read` with the caller's limits (the old single
+/// check of every pair before a byte is read, FIX 9796 and FIX 10194, is not carried: see NOTES.md). A pair an end of
+/// which this act cannot read is left out and counted under the word its read ended in, and the read goes on (old
+/// `reservoir/eligibility.rs`: only storage, I/O and the owner's proof fail an export, and those are not this read's).
 pub(crate) fn pairs(body: &CorrectionBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PairsArgs) -> Result<Answer, Refusal> {
     let count = args.count.map_or(READ_BOUND, |n| (n as usize).min(READ_BOUND));
-    // Read and counted: whether a withheld pair is left out (on wins). With it on, a pair whose end the governed read
-    // withholds is counted under `correction.end_not_readable`.
+    // On (it wins): a pair that cannot be read is left out and counted under its reason. Off: such a pair refuses the
+    // read rather than letting it answer short. A pair the view withholds whole is never seen (need CORR-WITHHELD).
     let leave_out = body.setting(cx, &keys::PAIRS_LEAVE_OUT_WITHHELD).and_then(|v| v.as_bool()).unwrap_or(true);
     let mut out = Pairs::default();
     let mut left: BTreeMap<String, u32> = BTreeMap::new();
