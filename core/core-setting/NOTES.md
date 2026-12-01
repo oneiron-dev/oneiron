@@ -1,6 +1,6 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.43 s. Tests (`cargo test -p core-setting`): 1.38 s. Lines of Rust: 5,973 (code 3,254; tests 2,719 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 3.84 s.
+Check after a warm one-line edit: 0.40 s. Tests (`cargo test -p core-setting`): 1.27 s. Lines of Rust: 6,068 (code 3,267; tests 2,801 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs; the same edit across the workspace 3.93 s.
 
 ## The second core wave: a value at a row of a pack's own kind, after the third reading (need G80; fixed form `id | kind | weight | one line`)
 
