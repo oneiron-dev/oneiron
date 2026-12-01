@@ -35,9 +35,10 @@ struct CardRow {
     change: CardChange,
 }
 
-/// The keys of a card's rows begin with their turn's key, then `/card/<card>/`: they go with the turn.
+/// The keys of a card's rows begin with their turn's key, then `/card/<the turn's table>/<card>/`: they go with
+/// the turn, and two turns of two tables that share a key's bytes do not share a card.
 fn card_prefix(turn: &RowKey, card: &str) -> Vec<u8> {
-    [turn.key.as_slice(), b"/card/", card.as_bytes(), b"/"].concat()
+    [turn.key.as_slice(), b"/card/", turn.table.as_str().as_bytes(), b"/", card.as_bytes(), b"/"].concat()
 }
 
 /// The state the rows that stand give: an archive wins, then a response, then a whole card.
