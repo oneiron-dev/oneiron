@@ -767,6 +767,21 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
     }
 }
 
+/// The hold of an act, taken before the act is called: the tick's firing of a job declared paid (card T17), whose
+/// work is claimed only with its hold (LN-4). The act is admitted and judged as [`run`] does it and its hold is
+/// committed by [`hold_money`]; the act's own run then finds that hold (LN-6: one per act). A repeat of an act that
+/// landed or is held takes nothing: its hold was taken when it first ran.
+pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<(), Refusal> {
+    let mut f = match admit(gate, req, origin, false, times) {
+        Ok(flight) => flight,
+        Err(CallAnswer::Refused { refusal, .. }) => return Err(refusal),
+        Err(_) => return Ok(()),
+    };
+    let read = gate.read_state(times);
+    let judged = judge_flight(gate, &read, &f, false)?;
+    hold_money(gate, &read, &mut f, &judged, times)
+}
+
 /// What a body answered, with what the Gate made of it.
 pub(crate) struct BodyOut {
     output: Vec<u8>,
