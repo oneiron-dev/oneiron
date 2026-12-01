@@ -17,7 +17,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole, RequestFrame};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, OutcomeTold, OutsideOutcome, PortCall, Recipient, RecipientRole};
 use std::collections::BTreeMap;
 
 /// The outgoing row inside the call's place; a row out of reach is answered exactly as one that is not there.
@@ -158,11 +158,9 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
     let envelope = BoundEnvelope { row: record_key(RecordId(row.draft)), revision: args.draft_version, recipients, account: row.account, attachments: Vec::new() };
-    // The send carries its look-up: the search of the sent mail for this Message-ID, as the old wire asked what
-    // became of a send. The Gate asks it, with the send's login, when nobody heard the send's answer.
-    let asked = gmail::find_sent(&message_id);
-    let look_up = LookUpFrame { method: asked.method, path: asked.path, query: asked.query, headers: asked.headers };
-    let request = with_login(RequestFrame { look_up: Some(look_up), ..gmail::send(&raw, thread.as_deref()) }, row.account, &account);
+    // The send carries its look-up (the search of the sent mail for this Message-ID): the Gate asks it, with the
+    // send's login, when nobody heard the send's answer.
+    let request = with_login(gmail::send(&raw, thread.as_deref(), &message_id), row.account, &account);
     let journalled = core.call_port(&PortCall { port: ports::SERVICE, operation: ports::SEND }, &request.encode(), Some(&envelope)).journalled()?;
     row.state = OutgoingState::Sending;
     row.sent_under = Some((journalled.act, journalled.number));
@@ -185,15 +183,12 @@ pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Re
     }
     match told.outcome {
         OutsideOutcome::Sent { answer } => {
-            // "Sent" is written only when the answer proves it: the service's id of the message, from its answer
-            // to the send (which names the thread too) or from the match a look-up found. A success that names
-            // no message settles as not confirmed, with its word.
-            let answer = FarAnswer::read(&answer);
-            let sent = answer.as_ref().and_then(gmail::read_sent);
-            row.provider_thread = sent.as_ref().and_then(|sent| sent.thread.clone());
-            row.provider_id = sent.map(|sent| sent.id).or_else(|| answer.as_ref().and_then(gmail::read_found_sent).flatten());
-            match row.provider_id {
-                Some(_) => row.state = OutgoingState::Sent,
+            // "Sent" is written only when the answer proves it: the service's name of the message, from its answer
+            // to the send or from the match a look-up found. A success that names no message settles as not
+            // confirmed, with its word.
+            let named = FarAnswer::read(&answer).and_then(|answer| gmail::read_sent(&answer).or_else(|| gmail::read_found_sent(&answer).flatten()));
+            match named {
+                Some(sent) => (row.state, row.provider_id, row.provider_thread) = (OutgoingState::Sent, Some(sent.id), sent.thread),
                 None => (row.state, row.failed_with) = (OutgoingState::NotConfirmed, Some(words::SENT_NOT_PROVED)),
             }
         }

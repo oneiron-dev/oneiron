@@ -11,7 +11,7 @@ use crate::parse::{base64_bytes, base64_url};
 use crate::words;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::{FarAnswer, RequestFrame};
+use core_pack_api::{FarAnswer, LookUpFrame, RequestFrame};
 use serde_json::{Value, json};
 
 /// The host every request of this wire goes to.
@@ -99,19 +99,24 @@ pub fn history(anchor: &str, page: Option<&str>) -> Option<RequestFrame> {
     Some(get("/history", query))
 }
 
-/// One send: the message's RFC 5322 bytes, in the thread it answers when it answers one.
-pub fn send(raw: &[u8], thread: Option<&str>) -> RequestFrame {
+/// One send: the message's RFC 5322 bytes, in the thread it answers when it answers one. The request carries its
+/// look-up ([`find_sent`] by the Message-ID the bytes carry): what is asked of the service when nobody heard the
+/// send's answer.
+pub fn send(raw: &[u8], thread: Option<&str>, message_id: &str) -> RequestFrame {
     let mut body = json!({ "raw": base64_url(raw) });
     if let Some(thread) = thread {
         body["threadId"] = Value::from(thread);
     }
     let headers = vec![("content-type".to_string(), "application/json".to_string())];
-    RequestFrame { host: HOST.into(), method: "POST".into(), path: format!("{USER}/messages/send"), headers, body: body.to_string().into_bytes(), ..RequestFrame::default() }
+    RequestFrame { host: HOST.into(), method: "POST".into(), path: format!("{USER}/messages/send"), headers, body: body.to_string().into_bytes(), look_up: Some(find_sent(message_id)), ..RequestFrame::default() }
 }
 
-/// The search of a sent message by the Message-ID its send carried: how the old wire asked what became of a send.
-pub fn find_sent(message_id: &str) -> RequestFrame {
-    get("/messages", vec![("q", format!("rfc822msgid:{message_id}")), ("labelIds", "SENT".to_string()), ("maxResults", "1".to_string())])
+/// The search of the mailbox's sent mail for the Message-ID a send carried: how the old wire asked what became of
+/// a send (old `channel_identity_provider/gmail/http.rs`, `search_sent`). It is asked of the send's own host with
+/// the send's own login.
+pub fn find_sent(message_id: &str) -> LookUpFrame {
+    let query = [("q", format!("rfc822msgid:{message_id}")), ("labelIds", "SENT".to_string()), ("maxResults", "1".to_string())];
+    LookUpFrame { method: "GET".into(), path: format!("{USER}/messages"), query: query.map(|(name, value)| (name.to_string(), value)).to_vec(), headers: Vec::new() }
 }
 
 /// The account as its service names it.
@@ -222,9 +227,11 @@ pub fn read_sent(answer: &FarAnswer) -> Option<Sent> {
     Some(Sent { id: value.get("id")?.as_str()?.to_string(), thread: text(value.get("threadId")) })
 }
 
-/// The answer to [`find_sent`]: the service's id of the sent message, `Some(None)` when it has none, `None` when
-/// the answer does not say.
-pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<String>> {
+/// The answer to [`find_sent`], as the old reconciliation read it (old `channel_identity_provider/gmail/send.rs`,
+/// `lookup_sent`): the sent message the search found, with its thread; `Some(None)` when the search answered with
+/// none; `None` when the answer does not say (no success, no JSON, `messages` that is no list, a first entry whose
+/// id is not a message id).
+pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<Sent>> {
     if !(200..300).contains(&answer.status) {
         return None;
     }
@@ -233,7 +240,7 @@ pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<String>> {
         None => Some(None),
         Some(messages) => match messages.as_array()?.first() {
             None => Some(None),
-            Some(message) => Some(Some(message.get("id")?.as_str()?.to_string())),
+            Some(message) => Some(Some(Sent { id: plain_id(message.get("id")).ok()?, thread: text(message.get("threadId")) })),
         },
     }
 }

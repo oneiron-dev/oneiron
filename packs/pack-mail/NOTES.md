@@ -171,9 +171,9 @@ failed send: authoritative lookup or owner decision before another attempt"):
 
 | the service's answer | reading | why |
 |---|---|---|
-| 2xx, `messages` holds a message with an `id` | taken: the answer stands as the send's | the mailbox's sent mail holds the Message-ID: the service took the send. The outcome entry reads the service's id of the message from it and writes "sent" |
+| 2xx, `messages` holds a message whose `id` is a message id | taken: the answer stands as the send's | the mailbox's sent mail holds the Message-ID: the service took the send. The outcome entry reads the service's id of the message and of its thread from it and writes "sent" |
 | 2xx, JSON with no `messages` or an empty list | not there | "an empty answer from a search that answered is not sent" (the old rule, FIX 4747). The search is the provider's own word on its sent mail, asked after the send's deadline ran out |
-| anything else: a status that is no success (401 included: a look-up does not renew a login), a body that is no JSON, `messages` that is no list, a first entry without an id | cannot tell | "a search that did not answer cannot tell": the Owner is asked; nothing is sent again on an answer that does not read |
+| anything else: a status that is no success (401 included: a look-up does not renew a login), a body that is no JSON, `messages` that is no list, a first entry whose id is not a message id | cannot tell | "a search that did not answer cannot tell": the Owner is asked; nothing is sent again on an answer that does not read |
 
 What an empty list means: the service's search of the sent mail found no message with this Message-ID at the moment it
 was asked. The pack reads it as "the send did not arrive", as the old code did, and the Gate then sends the SAME request
@@ -181,9 +181,8 @@ again (same act, same Message-ID; `core-gate`'s rule for "not there"). What that
 a sent message as soon as the send is taken. If the provider's index were behind, the second request would deliver a
 second copy carrying the same Message-ID. The old code accepted this, no brief names a wait before the look-up, and the
 pack adds none; the stricter reading is one line (`NotThere` to `CannotTell` in `read_look_up`: the Owner is then asked
-each time). A send settled by a look-up has the service's id of the message and not its thread (the wire's reader gives
-the id alone), and "sent" is written only when an answer names the message: a success that names none settles as "not
-confirmed" with the word `mail.sent_not_proved`.
+each time). "Sent" is written only when an answer names the message, the send's own or the look-up's match: a success
+that names none settles as "not confirmed" with the word `mail.sent_not_proved`.
 
 ## What stops a send, and what a send was approved with (`body/send.rs`)
 

@@ -233,7 +233,7 @@ fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
     vault.ticks(6);
     assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen()), (1, 1), "one send; the look-up is a read");
     let row = vault.rows_of::<OutgoingRow>(&pack_mail::kinds::TABLE_OUTGOING).remove(0);
-    assert_eq!((row.state, row.provider_id.as_deref()), (OutgoingState::Sent, Some("sent1")), "settled from what the look-up found");
+    assert_eq!((row.state, row.provider_id.as_deref(), row.provider_thread.as_deref()), (OutgoingState::Sent, Some("sent1"), Some("tsent1")), "settled from what the look-up found");
     let asked = look_ups_seen(&vault);
     let message_id = row.message_id.expect("the send's Message-ID").replace('@', "%40");
     assert!(asked.len() == 1 && asked[0].contains(&format!("q=rfc822msgid%3A{message_id}")) && asked[0].contains("maxResults=1"), "one search of the sent mail by the Message-ID the send carried: {asked:?}");

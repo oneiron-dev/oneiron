@@ -77,10 +77,13 @@ fn every_request_the_wire_shapes_is_listed_once_with_its_class() {
         (gmail::list(100, Some(1_796_000_000), Some("2")), RequestClass::Read),
         (gmail::message("18c2f0a1b3d4e5f6").expect("a plain id"), RequestClass::Read),
         (gmail::history("100", None).expect("a history id"), RequestClass::Read),
-        (gmail::find_sent("abc@example.com"), RequestClass::Read),
         (gmail::search("from:bob (herons OR egrets)", 20, None).expect("a balanced query"), RequestClass::Read),
-        (gmail::send(b"From: a@example.com\r\n\r\nhello", Some("t1")), RequestClass::Send),
+        (gmail::send(b"From: a@example.com\r\n\r\nhello", Some("t1"), "abc@example.com"), RequestClass::Send),
     ];
+    // The look-up a send carries is asked as a request of its own: the search of the sent mail, class read.
+    let look_up = shaped.last().and_then(|(send, _)| send.look_up_request()).expect("a send carries its look-up");
+    assert_eq!((look_up.method.as_str(), look_up.query[0].1.as_str(), look_up.body.len()), ("GET", "rfc822msgid:abc@example.com", 0));
+    let shaped: Vec<(RequestFrame, RequestClass)> = shaped.into_iter().chain([(look_up, RequestClass::Read)]).collect();
     for (request, class) in &shaped {
         let rows: Vec<_> = table.shapes.iter().filter(|row| row.host == request.host && row.method == request.method && core_secret::broker::path_matches(&row.path, &request.path)).collect();
         assert_eq!(rows.iter().map(|row| row.class).collect::<Vec<_>>(), [*class], "{} {}", request.method, request.path);
@@ -134,7 +137,7 @@ fn the_mail_services_answers_read_as_values_and_its_refusals_end_in_the_packs_wo
     assert_eq!(word(gmail::read_history(&answer(429, "{}"))), words::RATE_LIMITED);
     assert_eq!(word(gmail::read_history(&answer(200, "not json"))), words::ANSWER_UNREADABLE);
     assert_eq!(gmail::read_sent(&answer(200, r#"{"id":"s1","threadId":"t9","labelIds":["SENT"]}"#)).map(|sent| (sent.id, sent.thread)), Some(("s1".to_string(), Some("t9".to_string()))));
-    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"messages":[{"id":"s1"}]}"#)), Some(Some("s1".to_string())));
+    assert_eq!(gmail::read_found_sent(&answer(200, r#"{"messages":[{"id":"s1","threadId":"t9"}]}"#)), Some(Some(gmail::Sent { id: "s1".into(), thread: Some("t9".into()) })));
     assert_eq!(gmail::read_found_sent(&answer(200, r#"{"resultSizeEstimate":0}"#)), Some(None), "Gmail answers a search that finds nothing with 200 and no message");
     assert_eq!(gmail::read_found_sent(&answer(503, "")), None, "an answer that does not say");
 }
@@ -151,7 +154,7 @@ fn the_look_up_of_a_send_reads_found_as_taken_none_as_not_there_and_the_rest_as_
     assert_eq!(read(200, r#"{"messages":[{"id":"s1","threadId":"t9"}],"resultSizeEstimate":1}"#), LookUpVerdict::Taken(found.clone()));
     assert_eq!(read(200, r#"{"resultSizeEstimate":0}"#), LookUpVerdict::NotThere, "Gmail answers a search that finds nothing with 200 and no list");
     assert_eq!(read(200, r#"{"messages":[]}"#), LookUpVerdict::NotThere);
-    for (status, body) in [(503, ""), (401, r#"{"error":{"code":401}}"#), (404, "{}"), (200, "not json"), (200, r#"{"messages":"many"}"#), (200, r#"{"messages":[{"threadId":"t9"}]}"#)] {
+    for (status, body) in [(503, ""), (401, r#"{"error":{"code":401}}"#), (404, "{}"), (200, "not json"), (200, r#"{"messages":"many"}"#), (200, r#"{"messages":[{"threadId":"t9"}]}"#), (200, r#"{"messages":[{"id":"../s1"}]}"#)] {
         assert_eq!(read(status, body), LookUpVerdict::CannotTell, "{status} {body}");
     }
     assert_eq!(crate::body().read_look_up(&crate::ports::LIST, &found), LookUpVerdict::CannotTell, "only the send is looked up");
