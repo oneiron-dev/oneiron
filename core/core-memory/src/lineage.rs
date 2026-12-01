@@ -345,8 +345,9 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
     longer.strip_prefix(key).is_some_and(|rest| !key_in_parts(longer) || rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
 }
 
-/// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
-/// step: of each kind named there, also a kind of another installed pack, the rows whose key
+/// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85) and by what other
+/// kinds in force declare of it (`KindDecl::goes_with`: a pack's row about a person goes with that person), one
+/// step: of each kind named so, also a kind of another installed pack, the rows whose key
 /// hangs on `row`'s whole key ([`hangs_on`]; when that key starts with a stored id, as a claim's key
 /// starts with its subject) and the rows whose lineage names `row`. Of Memory's own tables only the content
 /// tables are read: a side row (a lineage row, an archive mark, a mark) goes with its row by its key
@@ -366,15 +367,18 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
 /// a mark that kept its kind.
 fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool, said: Option<&Name>) -> Vec<(RowKey, Reach)> {
+    // The kinds whose rows go with a row of `kind`: those its own declaration names (`erased_with`), and those
+    // that name it from their side (`goes_with`). A kind that is not in force names none, and none goes with it.
     fn named_by<'k>(kinds: &'k Register<KindDecl>, kind: &Name) -> BTreeSet<&'k Name> {
-        kinds.get(kind).into_iter().flat_map(|kind| &kind.erased_with).collect()
+        let Some(declared) = kinds.get(kind) else { return BTreeSet::new() };
+        declared.erased_with.iter().chain(kinds.iter().filter(|other| other.what.goes_with.contains(kind)).map(|other| &other.name)).collect()
     }
     let kept = || mark_of(view, row).and_then(|mark| mark.kept_kind().cloned()).or_else(|| said.cloned());
     // The row's kind: read from the row while it is held; for an erase of a gone row, the kind its mark kept.
     let kind = view.get(row).map(|held| held.kind).or_else(|| for_an_erase.then(kept).flatten());
     let named: BTreeSet<&Name> = match kind {
         Some(kind) if !for_an_erase || kinds.get(&kind).is_some() => named_by(kinds, &kind),
-        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| named_by(kinds, &kind.name)).collect(),
         _ => BTreeSet::new(),
     };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };

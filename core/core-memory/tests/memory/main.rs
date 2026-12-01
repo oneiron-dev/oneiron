@@ -13,6 +13,7 @@ mod erased_with;
 mod fifth_mend;
 mod fourth_pass;
 mod fourth_reading;
+mod goes_with;
 mod old_fix_properties;
 mod paging;
 mod restore_sealed;
