@@ -272,8 +272,8 @@ pub fn evaluate(filter: &Filter, evidence: &Evidence, hidden: &Hidden) -> Option
 fn compare_values(values: &[(String, String)], name: &str, cmp: Comparison, operand: &str, hidden: bool) -> Option<bool> {
     let seen = matches(values, name, cmp, operand);
     if cmp == Comparison::NotEq {
-        // "No live value equals": a hidden value can only make it false.
-        witnessed(!seen, hidden).map(|equal| !equal)
+        // "No live value equals": `seen` is "a value equals"; a hidden value can only make it false.
+        witnessed(seen, hidden).map(|equal| !equal)
     } else {
         witnessed(seen, hidden)
     }

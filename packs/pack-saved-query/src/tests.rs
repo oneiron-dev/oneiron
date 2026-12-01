@@ -1,7 +1,16 @@
-//! The declaration and the pure parts, on their own.
+//! The declaration and the pure parts, on their own. Each property is a rule of an old file the port keeps.
 
-use crate::{body, declaration};
+use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
+use crate::filter::{self, Comparison, Evidence, Filter, Hidden, MAX_DEPTH, MAX_TEXT_BYTES, RANKED_OPERATORS, Refused};
+use crate::forms::{Matcher, QueryState, QueryView};
+use crate::{body, declaration, kinds};
 use core_pack_api::CompiledBody;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use proptest::prelude::*;
+
+const TEST: Purpose = Purpose::new("savedquery.unit_test");
 
 #[test]
 fn the_declaration_validates_and_the_body_is_pinned_to_it() {
@@ -9,4 +18,133 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     core_pack::validate(&d).expect("the saved-query pack's declaration validates");
     assert_eq!(body().pin(), d.pin());
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
+    // CHOICE[SQ-2]: changes travel, verdicts do not.
+    let travels = |name: Name| d.kinds.iter().find(|k| k.name == name).expect("declared").travels();
+    assert!(!travels(kinds::VERDICT) && travels(kinds::CHANGE));
+}
+
+fn field(name: &str, cmp: &str, value: &str) -> String {
+    format!(r#"{{"op":"field","name":"{name}","cmp":"{cmp}","value":"{value}"}}"#)
+}
+
+proptest! {
+    /// Old filter.rs lines 22 to 35 (SQ-I2): every ranked operator is refused by name, alone or nested at any depth.
+    #[test]
+    fn a_ranked_operator_is_refused_by_name_at_any_depth(which in 0..RANKED_OPERATORS.len(), depth in 0usize..6) {
+        let op = RANKED_OPERATORS[which];
+        let mut text = format!(r#"{{"op":"{op}","k":3}}"#);
+        for _ in 0..depth {
+            text = format!(r#"{{"op":"all","terms":[{},{text}]}}"#, field("city", "exists", ""));
+        }
+        prop_assert!(matches!(filter::parse(&text), Err(Refused::Ranked(_))));
+        // A claim predicate spelt as a ranked operator is refused the same way (old `validate_per_entity_decidable`).
+        let predicate = format!(r#"{{"op":"claim","predicate":"{op}","cmp":"exists"}}"#);
+        prop_assert!(matches!(filter::parse(&predicate), Err(Refused::Ranked(_))));
+    }
+
+    /// Old `witnessed`: a hidden dependency makes an unwitnessed term undecided, never false; a witnessed one holds.
+    #[test]
+    fn a_hidden_claim_makes_an_unwitnessed_term_undecided_and_a_negation_never_passes_on_it(seen in any::<bool>()) {
+        let term = Filter::Claim { predicate: "tier".into(), cmp: Comparison::Eq, value: "gold".into() };
+        let claims = if seen { vec![("tier".to_string(), "gold".to_string())] } else { Vec::new() };
+        let evidence = Evidence { claims, ..Evidence::default() };
+        let hidden = Hidden { claims: true, ..Hidden::default() };
+        let plain = filter::evaluate(&term, &evidence, &hidden);
+        prop_assert_eq!(plain, if seen { Some(true) } else { None });
+        prop_assert_eq!(filter::evaluate(&Filter::Not(Box::new(term)), &evidence, &hidden), plain.map(|v| !v));
+    }
+
+    /// Old NotEq: "no live value equals". Two values, one equal: not both Eq and NotEq; a hidden value can only make
+    /// NotEq false, so with one hidden and none equal it is undecided.
+    #[test]
+    fn not_eq_is_no_live_value_equals(other in "[a-z]{1,6}") {
+        prop_assume!(other != "gold");
+        let values = vec![("tier".to_string(), "gold".to_string()), ("tier".to_string(), other.clone())];
+        let evidence = Evidence { claims: values, ..Evidence::default() };
+        let term = |cmp| Filter::Claim { predicate: "tier".into(), cmp, value: "gold".into() };
+        prop_assert_eq!(filter::evaluate(&term(Comparison::Eq), &evidence, &Hidden::default()), Some(true));
+        prop_assert_eq!(filter::evaluate(&term(Comparison::NotEq), &evidence, &Hidden::default()), Some(false));
+        let none_equal = Evidence { claims: vec![("tier".to_string(), other)], ..Evidence::default() };
+        prop_assert_eq!(filter::evaluate(&term(Comparison::NotEq), &none_equal, &Hidden { claims: true, ..Hidden::default() }), None);
+    }
+
+    /// Old `validate_bounded_text`: a name over 512 bytes, empty, or with a control character is refused.
+    #[test]
+    fn a_name_out_of_bounds_is_refused(extra in 1usize..64) {
+        let long = "a".repeat(MAX_TEXT_BYTES + extra);
+        prop_assert!(matches!(filter::parse(&field(&long, "exists", "")), Err(Refused::Unreadable(_))));
+        prop_assert!(filter::parse(&field(&"a".repeat(MAX_TEXT_BYTES), "exists", "")).is_ok());
+    }
+
+    /// Numbers compare as numbers; a value or an operand that is no number satisfies no order (old `as_f64`).
+    #[test]
+    fn an_order_compares_numbers_only(value in -1000i64..1000, bound in -1000i64..1000) {
+        let evidence = Evidence { fields: vec![("age".into(), value.to_string()), ("age".into(), "n/a".into())], ..Evidence::default() };
+        let term = |cmp, b: String| Filter::Field { name: "age".into(), cmp, value: b };
+        prop_assert_eq!(filter::evaluate(&term(Comparison::Lt, bound.to_string()), &evidence, &Hidden::default()), Some(value < bound));
+        prop_assert_eq!(filter::evaluate(&term(Comparison::Gte, bound.to_string()), &evidence, &Hidden::default()), Some(value >= bound));
+        prop_assert_eq!(filter::evaluate(&term(Comparison::Gt, "many".into()), &evidence, &Hidden::default()), Some(false));
+    }
+
+    /// A longer "why" is cut, not refused, on a character boundary.
+    #[test]
+    fn a_why_is_cut_on_a_character_boundary(text in "\\PC{0,80}", max in 0usize..64) {
+        let cut = cut_why(&text, max);
+        prop_assert!(cut.len() <= max && text.starts_with(&cut));
+    }
+}
+
+#[test]
+fn a_filter_deeper_than_its_ceiling_is_refused() {
+    let mut text = field("city", "exists", "");
+    for _ in 0..=MAX_DEPTH {
+        text = format!(r#"{{"op":"not","term":{text}}}"#);
+    }
+    assert!(matches!(filter::parse(&text), Err(Refused::Unreadable(_))));
+}
+
+fn definition(filter_text: &str) -> Definition {
+    Definition::read(QueryView {
+        query: Id::of(TEST, &[b"query"]),
+        owner: Id::of(TEST, &[b"owner"]),
+        label: "q".into(),
+        entity_kind: Name::new("memory.contact"),
+        filter: filter_text.into(),
+        matcher: Matcher::Hard { expression: field("city", "exists", "") },
+        version: 1,
+        seen_version: 0,
+        state: QueryState::Active,
+    })
+    .expect("a filter of the grammar")
+}
+
+#[test]
+fn a_hidden_dependency_fails_closed_before_a_kept_verdict_and_a_failing_filter_spends_no_judge() {
+    let d = definition(r#"{"op":"not","term":{"op":"claim","predicate":"blocked","cmp":"exists"}}"#);
+    let hidden = Hidden { claims: true, ..Hidden::default() };
+    assert!(hidden_undecides(&d, &Evidence::default(), &hidden), "SQ-I4: undecided before the kept verdict is looked at");
+    assert_eq!(decide(&d, &Evidence::default(), &hidden), Decision::Undecided(crate::evidence::WHY_DEPENDENCY_UNREADABLE));
+    let mut judged = definition(&field("city", "eq", "Berlin"));
+    judged.view.matcher = Matcher::Judge { rubric: "is a good fit".into(), rubric_version: "1".into() };
+    judged.matcher = None;
+    let lyon = Evidence { fields: vec![("city".into(), "Lyon".into())], ..Evidence::default() };
+    assert_eq!(decide(&judged, &lyon, &Hidden::default()), Decision::Decided { matched: false, why: crate::evidence::WHY_FILTER_NO });
+    let berlin = Evidence { fields: vec![("city".into(), "Berlin".into())], ..Evidence::default() };
+    assert_eq!(decide(&judged, &berlin, &Hidden::default()), Decision::Judge, "the judge is reached only from the filter's yes");
+}
+
+#[test]
+fn the_fingerprint_moves_with_the_version_the_scope_and_the_evidence_it_reads_only() {
+    let d = definition(&field("city", "eq", "Berlin"));
+    let place = Place::whole_world(Id::of(TEST, &[b"w"]));
+    let other_place = Place::whole_world(Id::of(TEST, &[b"w2"]));
+    let entity = Id::of(TEST, &[b"e"]);
+    let ev = |city: &str| Evidence { fields: vec![("city".into(), city.into())], ..Evidence::default() };
+    let base = fingerprint(&d, &place, entity, &place, &ev("Berlin"));
+    assert_eq!(base, fingerprint(&d, &place, entity, &place, &ev("Berlin")), "the same rows give the same fingerprint");
+    assert_ne!(base, fingerprint(&d, &place, entity, &place, &ev("Lyon")));
+    assert_ne!(base, fingerprint(&d, &other_place, entity, &place, &ev("Berlin")), "a change of reach moves it");
+    let mut v2 = definition(&field("city", "eq", "Berlin"));
+    v2.view.version = 2;
+    assert_ne!(base, fingerprint(&v2, &place, entity, &place, &ev("Berlin")), "a new version moves it");
 }
