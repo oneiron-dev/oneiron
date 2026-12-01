@@ -157,6 +157,8 @@ pub struct ToolReply {
     pub content: Value,
     pub structured_content: Option<Value>,
     pub is_error: bool,
+    /// The JSON-RPC error a tool server answered with, in place of a result.
+    pub rpc_error: Option<Value>,
 }
 
 /// What one HTTP answer comes to.
@@ -211,7 +213,7 @@ pub fn http_reply(status: u16, bytes: &[u8]) -> ToolReply {
     }
     let structured_content =
         success.then(|| serde_json::from_slice::<Value>(bytes).ok()).flatten().filter(Value::is_object);
-    ToolReply { content: Value::Array(content), structured_content, is_error: !success }
+    ToolReply { content: Value::Array(content), structured_content, is_error: !success, rpc_error: None }
 }
 
 /// The seconds a `Retry-After` value asks for: delta-seconds, or an HTTP date less `now_unix_secs` (zero once it
