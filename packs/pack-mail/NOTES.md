@@ -1,7 +1,7 @@
 # pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; four runs)
 
-Three numbers (fourth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.1 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 67 tests) | **7,389** lines of Rust: 2,414 of the pack's own, 2,466 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 5 to 7: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.36 and 0.37 s), the tests 6.12, 6.08 and 6.08 s. The fourth run added 56 lines of code and removed 44, and added 96 lines of tests and removed 6.
+Three numbers (fourth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.1 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 68 tests) | **7,409** lines of Rust: 2,414 of the pack's own, 2,486 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 2 to 4: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.38 and 0.37 s), the tests 6.12, 6.16 and 6.14 s. The fourth run added 56 lines of code and removed 44, and added 116 lines of tests and removed 6.
 The third run's numbers: check **0.27 s**, tests **5.8 s**, **7,287** lines (2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers).
 Its three measurements, taken with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
 The second run's numbers: check **0.26 s**, tests **5.5 s**, **7,044** lines (2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers).
@@ -93,7 +93,7 @@ login rotated to another mailbox between two steps of a copy (nothing more is co
 the ask and the approval of a send (nothing leaves); a
 person with no role refused and a member's powers by the preset alone.
 
-## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 24 tests)
+## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 25 tests)
 
 What the fetch step keeps of the old importer (old `mail_pack/importer.rs`, `landing.rs`, `provider_delete.rs`), each
 held by a test of its own: two messages that differ in a recipient or in an attachment's bytes are two; a duplicate on
@@ -148,7 +148,8 @@ The fourth run's lines (the second reading of the third run):
   than the job's interval (the test sets three intervals). Whether the default should be longer is the Owner's value
   to set and the lead's line to weigh.
 - The change feed restores a copy labelled deleted only when its record is still there, as the listing after a lost
-  anchor does; a copy whose record was erased keeps its label and the service is asked nothing for it.
+  anchor does; a copy whose record was erased keeps its label and the service is asked nothing for it (its test was
+  red with the guard taken out).
 - The count of the added messages of a page of the change feed has its test: one message a window, and a message
   that arrives between two firings lands last, none read twice.
 
@@ -319,9 +320,7 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   service (page tokens, formats, `internalDate` as the fallback of a missing Date, the thread key's scope by account,
   two unused exports of the parsers), except the table's line on a 403, which is corrected above.
 - NOT DONE of the second reading of the third run (fourth run): the pace of the profile read of a send and of an open,
-  and of the open's read of its message (neither opens a pace; the lead holds that line as open); a test of its own
-  for the guard of the change feed's restoration (the guard is built as the reading says; the listing's guard has no
-  test of its own either); a rest after the other words a step can be refused with (a refused login, a server's
+  and of the open's read of its message (neither opens a pace; the lead holds that line as open); a rest after the other words a step can be refused with (a refused login, a server's
   error): they are counted now and do not rest, since the lead's word names the two that do; a search by hand that is
   refused commits nothing, so its requests are still not counted.
 - The re-judging of claims drawn from a copy the service deleted (the old pull request 7672): not mail's. Mail writes
