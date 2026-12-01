@@ -1,12 +1,12 @@
+// PORTED FROM crates/oneiron/src/merge_queue/plan.rs @ fc850abbb26
 //! The plan of checks of a repository: a checked-in file read from the BASE commit, never from the tree it checks,
 //! so a change cannot edit its own checks.
 //! Rules over values: no row, no view, no clock and no Setting inside.
-// PURE MODULE B: signatures only; the port stands for the old `merge_queue/plan.rs`.
-#![allow(unused_variables)]
 
 use crate::check_inputs::CheckCommand;
 use crate::contract_oracle::ContractSpec;
 use crate::forms::CheckPhase;
+use core_pack_api::base::fingerprint::file_hash;
 use std::collections::BTreeMap;
 
 /// The path of the plan in a repository's tree, as the old records name it.
@@ -28,8 +28,13 @@ pub struct CheckPlan {
 
 /// Decodes plan bytes (JSON; an unknown field is refused). A plan that does not decode is a configuration need
 /// (`CheckOutcome::CouldNotRun`), never a red verdict. The error names the line and the column.
+///
+/// NOT PORTED YET: the old reader is `serde_json` (the old plan's command form also carries `env_allowlist`,
+/// `platform`, `secret_taint_refs` and `class`), which this crate does not name; one line for the lead. Until then
+/// every plan is a configuration need: the check could not run, and nothing passes.
 pub fn decode(bytes: &[u8]) -> Result<CheckPlan, String> {
-    todo!()
+    let _ = bytes;
+    Err(format!("{PLAN_PATH} cannot be read yet: the JSON reader is not in this crate"))
 }
 
 /// The plan's shape rules, the first broken one as a configuration reason: schema 1; a nonempty fast and slow
@@ -37,12 +42,60 @@ pub fn decode(bytes: &[u8]) -> Result<CheckPlan, String> {
 /// contract outputs; a program in every argv; no NUL in an argv or environment entry, no empty name and no `=` in
 /// a name; every declared output a safe relative path, none under git administration; no secret named.
 pub fn validate(plan: &CheckPlan) -> Result<(), String> {
-    todo!()
+    if plan.schema_version != PLAN_SCHEMA {
+        return Err(format!("{PLAN_PATH} schema_version must be {PLAN_SCHEMA}"));
+    }
+    if plan.fast.is_empty() {
+        return Err(format!("{PLAN_PATH} declares no fast command"));
+    }
+    if plan.slow.is_empty() {
+        return Err(format!("{PLAN_PATH} declares no slow command"));
+    }
+    if !plan.contract_outputs.keys().eq(plan.contracts.outputs.iter()) {
+        return Err(format!("{PLAN_PATH} contract_outputs must name all and only contracts.outputs"));
+    }
+    plan.fast.iter().chain(&plan.slow).chain(plan.contract_outputs.values()).try_for_each(validate_command)
+}
+
+/// One command's rules, in the old order: a program; an argv and environment the checker can pass; safe declared
+/// outputs, none under git administration; no secret.
+fn validate_command(command: &CheckCommand) -> Result<(), String> {
+    if command.argv.first().is_none_or(String::is_empty) {
+        return Err(format!("{PLAN_PATH} has a command with no program"));
+    }
+    let nul = command.argv.iter().chain(command.env.keys()).chain(command.env.values()).any(|text| text.contains('\0'));
+    if nul || command.env.keys().any(|name| name.is_empty() || name.contains('=')) {
+        return Err(format!("{PLAN_PATH} has an argv or environment entry the checker cannot pass"));
+    }
+    for output in &command.declared_outputs {
+        if !safe_output_path(output) {
+            return Err(format!("{PLAN_PATH} declares an unsafe output path {output:?}"));
+        }
+        if output.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+            return Err(format!("{PLAN_PATH} declares an output under git administration"));
+        }
+    }
+    // The checker injects no secret: a plan that names one needs a door this checker does not have.
+    if !command.secrets.is_empty() {
+        return Err(format!("{PLAN_PATH} names a secret; the queue checker injects none"));
+    }
+    Ok(())
+}
+
+/// The old declared-output rule (`build_cache::DeclaredOutputPath::parse`): no NUL and no backslash, no `:` in the
+/// first part (no drive or scheme), and no empty, `.` or `..` part (so no absolute path and no way up).
+fn safe_output_path(path: &str) -> bool {
+    !path.contains(['\0', '\\'])
+        && !path.split('/').next().is_some_and(|first| first.contains(':'))
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
 /// The ordered commands of one phase.
 pub fn phase(plan: &CheckPlan, phase: CheckPhase) -> &[CheckCommand] {
-    todo!()
+    match phase {
+        CheckPhase::Fast => &plan.fast,
+        CheckPhase::Slow => &plan.slow,
+    }
 }
 
 /// The plan as it was frozen: the exact bytes read from the base commit, and their digest.
@@ -54,10 +107,132 @@ pub struct FrozenPlan {
 
 /// Freezes exact plan bytes (the digest is the core's `fingerprint::file_hash`).
 pub fn freeze(bytes: Vec<u8>) -> FrozenPlan {
-    todo!()
+    let digest = file_hash(&bytes);
+    FrozenPlan { bytes, digest }
 }
 
 /// The frozen plan, decoded and validated, after its bytes are checked against the frozen digest.
 pub fn thaw(frozen: &FrozenPlan) -> Result<CheckPlan, String> {
-    todo!()
+    if file_hash(&frozen.bytes) != frozen.digest {
+        return Err("the frozen check plan no longer matches its digest".to_owned());
+    }
+    let plan = decode(&frozen.bytes)?;
+    validate(&plan)?;
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(program: &str) -> CheckCommand {
+        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
+    }
+
+    fn plan() -> CheckPlan {
+        let mut contracts = ContractSpec::default();
+        contracts.outputs.insert("api".to_owned());
+        CheckPlan {
+            schema_version: PLAN_SCHEMA,
+            fast: vec![command("fast")],
+            slow: vec![command("slow")],
+            contract_outputs: BTreeMap::from([("api".to_owned(), command("print-api"))]),
+            contracts,
+        }
+    }
+
+    fn refused(change: impl FnOnce(&mut CheckPlan)) -> String {
+        let mut plan = plan();
+        change(&mut plan);
+        validate(&plan).expect_err("the plan breaks a rule")
+    }
+
+    /// FIX 6868: the plan's shape rules refuse in the old order, each as a configuration reason, never a red; an
+    /// empty list is a need, never an implicit pass.
+    #[test]
+    fn the_plan_rules_refuse_in_the_old_order() {
+        assert_eq!(validate(&plan()), Ok(()));
+        assert!(refused(|p| p.schema_version = 2).contains("schema_version must be 1"));
+        assert!(refused(|p| {
+            p.schema_version = 2;
+            p.fast.clear();
+        })
+        .contains("schema_version"));
+        assert!(refused(|p| p.fast.clear()).contains("no fast command"));
+        assert!(refused(|p| p.slow.clear()).contains("no slow command"));
+        assert!(refused(|p| {
+            p.fast.clear();
+            p.slow.clear();
+        })
+        .contains("no fast command"));
+        assert!(refused(|p| {
+            p.contract_outputs.clear();
+        })
+        .contains("all and only"));
+        assert!(refused(|p| {
+            p.contract_outputs.insert("extra".to_owned(), command("x"));
+        })
+        .contains("all and only"));
+    }
+
+    /// Every command of the fast, slow and contract-output lists: a program; no NUL, no empty name and no `=` in a
+    /// name; every declared output a safe relative path, none under `.git` in any letter case; no secret named.
+    #[test]
+    fn a_command_the_checker_cannot_pass_refuses_the_plan() {
+        let with = |change: fn(&mut CheckCommand)| {
+            let mut bad = command("tool");
+            change(&mut bad);
+            for place in 0..3 {
+                let mut plan = plan();
+                match place {
+                    0 => plan.fast.push(bad.clone()),
+                    1 => plan.slow.push(bad.clone()),
+                    _ => {
+                        plan.contract_outputs.insert("api".to_owned(), bad.clone());
+                    }
+                }
+                assert!(validate(&plan).is_err(), "refused in list {place}: {bad:?}");
+            }
+        };
+        with(|c| c.argv.clear());
+        with(|c| c.argv[0].clear());
+        with(|c| c.argv.push("a\0b".to_owned()));
+        with(|c| drop(c.env.insert("NAME".to_owned(), "v\0".to_owned())));
+        with(|c| drop(c.env.insert(String::new(), "v".to_owned())));
+        with(|c| drop(c.env.insert("A=B".to_owned(), "v".to_owned())));
+        for path in ["/abs", "a//b", "./a", "a/../b", "..", "a\\b", "c:/x", "x:y/z", "a\0", "out/"] {
+            let mut plan = plan();
+            plan.fast[0].declared_outputs.push(path.to_owned());
+            assert!(validate(&plan).expect_err(path).contains("unsafe output path"), "{path}");
+        }
+        for path in [".git/x", "out/.GIT/hooks", "a/.Git"] {
+            let mut plan = plan();
+            plan.slow[0].declared_outputs.push(path.to_owned());
+            assert!(validate(&plan).expect_err(path).contains("git administration"), "{path}");
+        }
+        let mut plan = plan();
+        plan.fast[0].declared_outputs = vec!["target/out.txt".to_owned(), "z/x:y".to_owned(), ".gitignore".to_owned()];
+        assert_eq!(validate(&plan), Ok(()));
+        plan.fast[0].secrets.push("stand-in-secret".to_owned());
+        assert!(validate(&plan).expect_err("a secret").contains("names a secret"));
+    }
+
+    #[test]
+    fn a_phase_is_its_own_ordered_list() {
+        let plan = plan();
+        assert_eq!(phase(&plan, CheckPhase::Fast), &plan.fast[..]);
+        assert_eq!(phase(&plan, CheckPhase::Slow), &plan.slow[..]);
+    }
+
+    /// FIX 6868: the plan is decoded from the frozen bytes only; bytes that no longer match their digest refuse
+    /// before any decoding.
+    #[test]
+    fn frozen_bytes_that_no_longer_match_their_digest_refuse() {
+        let frozen = freeze(b"{}".to_vec());
+        assert_eq!(frozen.digest, core_pack_api::base::fingerprint::file_hash(b"{}"));
+        let mut changed = frozen.clone();
+        changed.bytes.push(b' ');
+        assert_eq!(thaw(&changed), Err("the frozen check plan no longer matches its digest".to_owned()));
+        assert!(thaw(&frozen).is_err(), "a plan that does not decode is a configuration need");
+    }
 }
