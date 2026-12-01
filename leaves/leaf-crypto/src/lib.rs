@@ -55,7 +55,7 @@ pub use crate::envelope::{
 pub use crate::error::{Error, Result};
 pub use crate::keys::{
     Argon2Cost, HYBRID_PUBLIC_KEY_LEN, HybridPublicKey, HybridSecretKey, Kek, PartSecret,
-    Passphrase, RecoverySecret,
+    Passphrase, RecoverySecret, StretchedPassphrase,
 };
 pub use crate::nonce::NonceLedger;
 pub use crate::record::{
