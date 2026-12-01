@@ -4,6 +4,7 @@
 mod second;
 mod settled;
 mod sign_in;
+mod vouch_subject;
 mod hold_binding;
 mod proved_end;
 mod way_back;
@@ -107,6 +108,10 @@ impl World {
     }
     fn sign_in(&self, host: &KeyHandle, person: PersonId, ch: &Challenge) -> Presented {
         Presented::SignIn { person, vouch: self.ks.sign(host, PURPOSE_SIGN_IN_VOUCH, &ch.sign_in_message(person)).unwrap() }
+    }
+    /// Our host's vouch that `person` signed in to the account `subject` (join line D16).
+    fn sign_in_to(&self, host: &KeyHandle, person: PersonId, subject: Id, ch: &Challenge) -> Presented {
+        Presented::Account { person, subject, vouch: self.ks.sign(host, PURPOSE_SIGN_IN_VOUCH, &ch.account_sign_in_message(person, &subject)).unwrap() }
     }
     fn next_nonce(&mut self) -> [u8; 32] {
         self.nonce += 1;

@@ -42,9 +42,17 @@ impl Challenge {
     pub fn message(&self) -> Vec<u8> {
         postcard::to_allocvec(self).expect("a challenge encodes")
     }
-    /// The bytes our host signs to vouch that `person` signed in, for this challenge.
+    /// The bytes our host signs to vouch that `person` signed in, for this challenge, naming no
+    /// account: read only for a person whose record binds none ([`Presented::SignIn`]).
     pub fn sign_in_message(&self, person: PersonId) -> Vec<u8> {
         postcard::to_allocvec(&(self, person)).expect("a sign-in vouch encodes")
+    }
+    /// The bytes our host signs to vouch that `person` signed in to the account `subject` at this
+    /// machine, for this challenge (join line D16). `subject` is the machine's own opaque name for
+    /// the account, the value [`crate::AccountBound::subject`] keeps: an id, so the vouch and the
+    /// record are compared as they stand and no name a sign-in gave reaches the proof.
+    pub fn account_sign_in_message(&self, person: PersonId, subject: &Id) -> Vec<u8> {
+        postcard::to_allocvec(&(self, person, subject)).expect("a sign-in vouch encodes")
     }
 }
 
@@ -57,8 +65,15 @@ pub enum Presented {
     /// the kit's second key signs it too, under [`PURPOSE_KIT_CALLER`]. Only the kit's seed makes
     /// the second signature; the recovery box cannot.
     Kit { key: PublicKey, signature: Signature, second: Signature },
-    /// A sign-in vouched for by our host: our host's key signs that `person` signed in (start B).
+    /// A sign-in vouched for by our host, naming no account: our host's key signs that `person`
+    /// signed in (start B). It proves only a person whose record binds no account: the first Owner.
+    /// An invitee's host presents this form too, with the vouch of
+    /// [`crate::invitee::prove_invitee_by_vouch`], which [`prove`] never takes.
     SignIn { person: PersonId, vouch: Signature },
+    /// A sign-in to the account `subject` at this machine, vouched for by our host
+    /// ([`Challenge::account_sign_in_message`]). It proves the person whose record binds that
+    /// account, and nobody through another account of the same machine (join line D16).
+    Account { person: PersonId, subject: Id, vouch: Signature },
     /// The one owner of a vault with no root, on its one machine, as this host proves its own
     /// owner (start C). The host's own way (an account of the system, a local socket) is a host's.
     OneMachine,
@@ -164,24 +179,8 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
             let owner_grade = part.key_record(key).is_some_and(|r| r.owner_grade);
             Ok(Proved { person, kind: ProofKind::Key { key: *key, class: KeyClass::RecoveryRoot }, strength: Strength::Key, owner_grade })
         }
-        Presented::SignIn { person, vouch } => {
-            let Rooting::Hosted { host } = rooting else {
-                return Err(Refusal::new(words::NOT_HOSTED, "a sign-in vouches only on our host"));
-            };
-            if !core_secret::verify(host, PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(*person), vouch) {
-                return Err(Refusal::new(words::BAD_PROOF, "our host's vouch does not verify"));
-            }
-            if !part.is_in(person) {
-                return Err(Refusal::new(words::PERSON_NOT_IN, "the signed-in person is not in"));
-            }
-            // PE-12: our host's word proves the first Owner, and a person whose record binds an account at this machine.
-            let first = part.first_person() == Some(*person);
-            if !first && part.account_of(person).is_none_or(|a| a.machine != challenge.machine) {
-                return Err(Refusal::new(words::NOT_SIGNED_IN_HERE, "the person's record binds no account at this machine"));
-            }
-            // The sign-in proves for use. It vouches for owning only for the first Owner, and only while the vault asks for no owner key (PE-7).
-            Ok(Proved { person: *person, kind: ProofKind::SignIn, strength: Strength::HostWord, owner_grade: first && !part.owner_key_required() })
-        }
+        Presented::SignIn { person, vouch } => signed_in(part, rooting, challenge, *person, None, vouch),
+        Presented::Account { person, subject, vouch } => signed_in(part, rooting, challenge, *person, Some(subject), vouch),
         Presented::OneMachine => {
             if *rooting != Rooting::None {
                 return Err(Refusal::new(words::ROOTED, "a rooted vault takes no one-machine proof"));
@@ -193,4 +192,31 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
             Ok(Proved { person, kind: ProofKind::OneMachine, strength: Strength::HostWord, owner_grade: true })
         }
     }
+}
+
+/// A sign-in our host vouches for, naming the account's `subject` or none.
+fn signed_in(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, person: PersonId, subject: Option<&Id>, vouch: &Signature) -> Result<Proved, Refusal> {
+    let Rooting::Hosted { host } = rooting else {
+        return Err(Refusal::new(words::NOT_HOSTED, "a sign-in vouches only on our host"));
+    };
+    let message = subject.map_or_else(|| challenge.sign_in_message(person), |s| challenge.account_sign_in_message(person, s));
+    if !core_secret::verify(host, PURPOSE_SIGN_IN_VOUCH, &message, vouch) {
+        return Err(Refusal::new(words::BAD_PROOF, "our host's vouch does not verify"));
+    }
+    if !part.is_in(&person) {
+        return Err(Refusal::new(words::PERSON_NOT_IN, "the signed-in person is not in"));
+    }
+    // PE-12: our host's word proves the first Owner, and a person whose record binds an account at this machine.
+    let first = part.first_person() == Some(person);
+    match part.account_of(&person).filter(|a| a.machine == challenge.machine) {
+        // Join line D16: the vouch names the account the record binds, and no other of this machine.
+        Some(bound) if subject != Some(&bound.subject) => {
+            return Err(Refusal::new(words::OTHER_ACCOUNT, "our host's vouch names another account than the person's record binds at this machine, or none"));
+        }
+        Some(_) => {}
+        None if first => {}
+        None => return Err(Refusal::new(words::NOT_SIGNED_IN_HERE, "the person's record binds no account at this machine")),
+    }
+    // The sign-in proves for use. It vouches for owning only for the first Owner, and only while the vault asks for no owner key (PE-7).
+    Ok(Proved { person, kind: ProofKind::SignIn, strength: Strength::HostWord, owner_grade: first && !part.owner_key_required() })
 }
