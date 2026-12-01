@@ -363,26 +363,46 @@ impl<'a> Landing<'a> {
             return Ok(());
         }
         let changes = gmail::read_history(&read_outside(core, ports::HISTORY, request, id, account)?)?;
-        for id in &changes.added {
+        // Where the last step stopped inside this page: what it applied is committed, and is not asked for again.
+        // The feed only grows at its end, so the entries before these counts are the ones already applied.
+        let (mut added, mut relabelled) = pace.cursor.feed_done;
+        let mut spent = false;
+        for id in changes.added.iter().skip(added as usize) {
             if !self.from_service(id, account, pace, false)? {
-                return Ok(());
+                spent = true;
+                break;
             }
+            added += 1;
         }
         // Every restoration of the page is staged before any of its deletes, so that a record one occurrence came
         // back to is not forgotten for another occurrence that left on the same page.
-        let mut left = Vec::new();
-        for id in changes.relabelled.iter().collect::<BTreeSet<_>>() {
-            match self.relabelled(id, account, pace)? {
-                None => return Ok(()),
-                Some(true) => left.push(id),
-                Some(false) => {}
+        let (mut asked, mut left) = (BTreeSet::new(), Vec::new());
+        for id in changes.relabelled.iter().skip(relabelled as usize) {
+            if spent {
+                break;
             }
+            if asked.insert(id) {
+                match self.relabelled(id, account, pace)? {
+                    None => spent = true,
+                    Some(true) => left.push(id),
+                    Some(false) => {}
+                }
+            }
+            relabelled += u32::from(!spent);
         }
-        for id in left.into_iter().chain(&changes.deleted) {
+        for id in left {
             self.deleted_at_service(id)?;
         }
-        // The anchor moves only when the feed's last page was applied: a page read again is applied from its start.
-        pace.cursor.page = changes.next;
+        // A window that did not pay for the whole page keeps its place in it, committed with what it applied.
+        if spent {
+            pace.cursor.feed_done = (added, relabelled);
+            return Ok(());
+        }
+        for id in &changes.deleted {
+            self.deleted_at_service(id)?;
+        }
+        // The anchor moves only when the feed's last page was applied to its end.
+        (pace.cursor.page, pace.cursor.feed_done) = (changes.next, (0, 0));
         if pace.cursor.page.is_none() {
             pace.cursor.anchor = changes.anchor.or(Some(anchor));
         }

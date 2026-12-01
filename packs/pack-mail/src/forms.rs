@@ -86,6 +86,10 @@ pub struct CursorRow {
     /// Set while the copies that listing did not name are settled: the last id asked of the service (empty at
     /// the start of the settling).
     pub settled_to: Option<String>,
+    /// Where the copy stands inside the page of the change feed it is on, when one window of the pace did not pay
+    /// for the whole page: how many of the page's added messages and how many of its label changes are applied
+    /// and committed. Both are zero at the start of a page.
+    pub feed_done: (u32, u32),
 }
 
 /// The labelled state of one message's copy.

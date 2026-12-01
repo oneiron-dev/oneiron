@@ -402,3 +402,23 @@ fn a_record_one_occurrence_came_back_to_is_not_forgotten_for_another_that_left_o
     assert_eq!((state_of(&mut vault, "d1").map(|state| state.state), state_of(&mut vault, "d2").map(|state| state.state)), (Some(CopyState::Present), Some(CopyState::DeletedAtService)));
     assert_eq!(vault.find("herons").len(), 1, "the record stays");
 }
+
+/// A page of the change feed whose label changes cost more than one window of the pace pays for is worked through
+/// across firings: the progress inside the page is committed with the changes it covers, so each firing goes on
+/// where the last one stopped, no label change is asked for twice, and the anchor moves when the page ends.
+#[test]
+fn a_page_of_the_change_feed_larger_than_one_window_is_worked_through_and_nothing_is_asked_twice() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE), ("m3", "INBOX", &with_sheet("QUFBQQ=="))]);
+    // The profile costs 1 unit, a page of the feed 2, a message's labels 5: 9 units a minute pay for one label
+    // change a window.
+    done(vault.set(None, keys::PACE_UNITS_A_MINUTE, Setting::Int(9)), &keys::PACE_UNITS_A_MINUTE);
+    for id in ["m1", "m2", "m3"] {
+        relabels(&vault, id, &["INBOX", "STARRED"]);
+    }
+    for _ in 0..4 {
+        vault.fetch();
+    }
+    let cursor = cursor_of(&mut vault);
+    assert_eq!((cursor.anchor.as_deref(), cursor.feed_done), (Some("103"), (0, 0)), "the page was applied to its end and the anchor moved: {cursor:?}");
+    assert_eq!(requests_of(&vault, "format=minimal"), 3, "each label change was asked for once");
+}
