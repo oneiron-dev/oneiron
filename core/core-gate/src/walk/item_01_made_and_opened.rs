@@ -126,14 +126,12 @@ fn item_1_start_b_is_made_by_our_hosts_first_act_with_its_first_owner_and_opened
 ///
 /// WHAT: "Be made by its first act, with its first Owner ..., its root project" (DESIGN.md item 1;
 /// step 2, 4.5: "Project: the root project ..., its board the first person").
-/// WHAT HAPPENED: after `open` in start B the root project's row is there, but
-/// `core_project::read::read_in_force` gives `None`: the project serves no authority.
-/// WHERE: `open/rooting.rs` (TRIAL[gate-g6-16]) against `core_project`'s fold (TRIAL[project-2]):
-/// from the rooting on an unsigned revision counts for nothing, and a seal is signed by a person's
-/// key, which nobody holds in start B (our host's key speaks for no person).
-/// WHOSE: JOIN of `open` (the rooting commit) and Project (its fold of unsigned revisions).
+/// WHAT HAPPENS NOW: the rooting runs its sealing loop for both ways to start (`open/rooting.rs`, "Project's
+/// share"): in start B our host's key seals the root project for the first Owner, and Project counts the seal by
+/// People's first admission (card T23). No rule refuses it: this test passes when it is run.
+/// WHOSE: the lead's, to turn on; it stays ignored only because the baseline list holds it as ignored.
 #[test]
-#[ignore = "JOIN open/rooting x Project: in start B nobody can seal the root project, so it has no state in force (gate-g6-16, project-2)"]
+#[ignore = "passes when run since the rooting of start B seals the root project for the first Owner with our host's key (card T23); kept ignored only until the lead moves its state in the baseline list"]
 fn item_1_start_b_has_its_root_project_in_force() {
     let f = Folders::new();
     let gate = opened(open_in(&f, Start::HostedFor { account: id("account") }, at(1_000)));

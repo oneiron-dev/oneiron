@@ -7,12 +7,14 @@ use crate::kinds::{
     TABLE_RECEIPT_OF_ARRIVAL,
 };
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
+use crate::view::Reader;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Register};
 use core_rows::scope::Place;
 use core_rows::store::{KindDecl, Op, Row, RowKey, Stamp, View};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use core_scope::ScopeValueRules;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose a line's key is made under.
 pub(super) const PURPOSE_LINE: Purpose = Purpose::new("gate.receipt_line");
@@ -87,21 +89,43 @@ fn line_key(receipt: &ReceiptId, of: &RowKey, here: bool) -> RowKey {
     RowKey::new(if here { TABLE_RECEIPT_LINE_HERE } else { TABLE_RECEIPT_LINE }, [receipt.0.to_stored(), row.to_stored()].concat())
 }
 
+/// The lines of one receipt that the view gives, each with the row it is stored as (its place, its stamp).
+fn lines(view: &dyn View, id: &ReceiptId) -> impl Iterator<Item = (Row, ReceiptLine)> {
+    let under = id.0.to_stored();
+    let rows: Vec<Row> = [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].into_iter().flat_map(|table| view.scan(&table, &under)).map(|(_, row)| row).collect();
+    rows.into_iter().filter_map(|row| row.read::<ReceiptLine>().map(|line| (row, line)))
+}
+
 /// The head with the lines the view gives, as the keys they name, in key order. The Store's own view gives
 /// every line; a narrowed view gives the lines of the rows its reader may read, and nothing counts the others.
 fn with_lines(view: &dyn View, mut head: Receipt) -> Receipt {
-    let under = head.id.0.to_stored();
-    let lines = [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].into_iter().flat_map(|table| view.scan(&table, &under));
-    head.changed = lines.filter_map(|(_, row)| row.read::<ReceiptLine>()).map(|line| line.key).collect();
+    head.changed = lines(view, &head.id).map(|(_, line)| line.key).collect();
     head.changed.sort();
     head
+}
+
+/// The head of a receipt as stored, when the view holds it: one that travels, or this machine's receipt of an arrival.
+fn head(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
+    view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()
 }
 
 /// A receipt as stored, when the view holds its head: one that travels, or this machine's receipt of an
 /// arrival; with the lines the view gives.
 pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
-    let head = view.get(&receipt_key(id)).or_else(|| view.get(&key_for(id, ReceiptEnd::Received)))?.read()?;
-    Some(with_lines(view, head))
+    Some(with_lines(view, head(view, id)?))
+}
+
+/// A receipt as one reader may see it (card T21): what the caller of an act is handed, at the first answer and at
+/// a repeat. The head is the act's own and is given as stored. Of the lines, only those the reader's scope admits
+/// by Scope's own rule: the place the line sits at (the place of the row it names), the moment it was written and
+/// the read class it names (a line that names none is judged by place and moment). `view` is the Gate's own view
+/// of the store; the reader is handed in as a value. A line the reader is not shown is neither named nor counted.
+pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Option<Receipt> {
+    let mut seen = head(view, id)?;
+    let admitted = |row: &Row, line: &ReceiptLine| reader.value_over(&BTreeSet::from([row.place.world])).admits(&row.place, row.stamp.when, line.read_class.unwrap_or(0));
+    seen.changed = lines(view, id).filter(|(row, line)| admitted(row, line)).map(|(_, line)| line.key).collect();
+    seen.changed.sort();
+    Some(seen)
 }
 
 /// Every receipt whose head the view gives: those that travel, then this machine's receipts of arrivals.

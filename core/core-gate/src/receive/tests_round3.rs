@@ -73,18 +73,17 @@ fn a_vector_row_that_arrives_owes_memorys_vector_work_and_no_other_row_does() {
     assert!(vector_upkeep(&view, &[put(row(core_rows::memory::TABLE_RECORD, b"a record"))], &Batch::new()).wants.is_empty(), "a record owes none");
 
     // The same vector, held already: its landing changes nothing and owes nothing.
-    struct Holding<'a>(&'a dyn View, RowKey, Row);
-    impl View for Holding<'_> {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            if *key == self.1 { Some(self.2.clone()) } else { self.0.get(key) }
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.0.scan(table, prefix)
-        }
-        fn seq(&self) -> u64 {
-            self.0.seq()
-        }
-    }
-    let held = Holding(&view, vector.0.clone(), vector.1.clone());
-    assert!(vector_upkeep(&held, &[put(vector)], &Batch::new()).wants.is_empty(), "a vector held as it arrives owes none");
+    let mut held = crate::open::overlay::Overlay::new(&view);
+    held.take_in(Batch::new().put(Draft::new(vector.0.clone(), vector.1.kind.clone(), vector.1.place, vector.1.body.clone())));
+    assert!(vector_upkeep(&held, &[put(vector.clone())], &Batch::new()).wants.is_empty(), "a vector held as it arrives owes none");
+
+    // A vector of another space, held for the row: its node leaves that space's graph in the batch of the landing.
+    let space = index::unnamed_space();
+    let of = index::IndexedRow { row: RowKey::new(core_rows::memory::TABLE_RECORD, b"a row".to_vec()), place: vector.1.place, written: Moment(40), level: 0, sources: Vec::new() };
+    let entry = index::VectorEntry { of, vector: vec![1.0], text: f.a.machine, space };
+    let mut other = crate::open::overlay::Overlay::new(&view);
+    other.take_in(Batch::new().put(core_memory::stored::draft(vector.0.clone(), index::TABLE_VECTOR, vector.1.place, &entry)));
+    let upkeep = vector_upkeep(&other, &[put(vector)], &Batch::new());
+    assert!(upkeep.wants.contains(&Want::Delete(index::node_key(&space, b"a row"))), "the held vector's node leaves the graph of its space");
+    assert_eq!(owed(&upkeep), vec![(index::WORK_VECTOR, b"a row".to_vec())], "and the vector work is owed, so the fill links the node that arrived");
 }

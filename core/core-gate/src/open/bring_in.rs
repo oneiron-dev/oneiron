@@ -16,7 +16,7 @@
 
 use super::overlay::Overlay;
 use super::{MadeWith, plan_of, read_back, read_local, rebuild_with};
-use crate::folded::{FoldContext, Folded};
+use crate::folded::FoldContext;
 use crate::tables::core_decl;
 use crate::types::{CallId, Origin, ReceiptEnd, Times};
 use crate::{Gate, commit};
@@ -72,7 +72,7 @@ impl Gate {
         // an Owner there.
         let mut laid = Overlay::new(&view);
         laid.take_in(first.batch());
-        let folded = Folded::at_open(&laid, &FoldContext { tables: &self.tables, times, machine: self.machine, copy: &self.copy })?;
+        let folded = super::fold_at_open(&laid, &FoldContext { tables: &self.tables, times, machine: self.machine, copy: &self.copy })?;
         // Whom the key proves is People's one answer (card T23), asked of the archive's own log as it stands: the
         // person must be an Owner there by Grant's answer, and the proof must carry owner-grade acts. The recovery
         // box's key alone, a limited key and a key of a person who is out prove no owner.

@@ -474,6 +474,8 @@ fn rp_2_the_same_units_in_two_orders_leave_both_stores_with_equal_rows() {
     assert!(raw(&f.b, &n3).is_none() && raw(&f.c, &n3).is_none(), "the delete mark keeps the row out in both orders (RP-3)");
 }
 
+/// GA13, its second part: a row that arrives is judged against the rows staged before it in the same receive (each
+/// is laid on the run's view before the next is read), so two rows of one partition leave the counts the writer had.
 #[test]
 fn two_rows_of_one_partition_that_arrive_in_one_receive_leave_the_writers_shared_counts() {
     let mut f = fixture(true, Reach::Vault);
