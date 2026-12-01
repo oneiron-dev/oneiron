@@ -101,9 +101,18 @@ words with the body switched off. What does stay:
   obeyed: until the need lands the Owner of a personal vault sets `tasks.refusal` to `veto`.
 - THE SECOND READING OF THE PORTS against the old files, as far as it came in the second run. Compared to the end:
   `TV/ask_settlement/reducers.rs` (269 lines) and `TV/ask_label_guard.rs` (205). Read in part: `TV/ask_settlement.rs`
-  (lines 226 to 345 of 707: when a cut is made and what it records). NOT REACHED: the rest of `ask_settlement.rs`,
-  `TV/ask_guard.rs` (517; its header and its list of functions only), `task_authority/mod.rs` (1,016) beside
-  `src/facts.rs`, and `state`, `tree`. The next reader starts with those.
+  (lines 226 to 345 of 707: when a cut is made and what it records) and `task_authority/mod.rs` (the fold itself:
+  lines 1 to 43, 196 to 300, 339 to 463 and 884 to 1,014 of 1,016) beside `src/facts.rs`. NOT REACHED: the rest of
+  `ask_settlement.rs`, `TV/ask_guard.rs` (517; its header and its list of functions only), the rest of
+  `task_authority/mod.rs` (the fact's stored form and its writing door, the suppressed and removed carriers), and
+  `state`, `tree`. The next reader starts with those.
+  FOUND IN THE OLD FOLD AND NOT MENDED (a ruling is asked, L35): the old read of a task's facts was STRICT: a row
+  that claims to be a fact and is malformed, or whose body names another task, FAILED THE READ CLOSED, and a fact
+  this vault never admitted was "not a fact never made". Here such a row is skipped ("a row that proves nothing
+  moves nothing"): it gives nobody a power, but a Cancelled fact that does not read is not seen, and a build that
+  does not know a later fact reads another state than one that does. Also different, by the lead's ruling: of two
+  ACCEPTS the old fold let the latest stand; of two TAKES the first by the stamp holds here (within one assignee
+  the latest try still stands).
   Found and mended: WHEN an ask settles (only "first" at the first word; every other rule when all asked have
   spoken, or at "until"), so a tie is a tie whichever word came first.
   Found and NOT carried, each for want of a place in the published form of an ask (a line for the lead, L28): the
