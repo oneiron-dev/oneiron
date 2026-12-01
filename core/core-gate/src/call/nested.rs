@@ -51,6 +51,9 @@ pub(crate) struct PortFacts<'g> {
     pub route: Option<Route>,
     /// The rows the body's view served so far.
     pub shown: Box<dyn Fn() -> Vec<Shown> + 'g>,
+    /// The act went with no ask as a pack's own work under its standing Grant (a firing of its job, the hearing
+    /// of an outcome, or a fill inside one): a fill it starts is judged by the same rule, on the filler's entry.
+    pub own_work: bool,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -159,7 +162,8 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, self.times) {
+        let inside_own_work = self.header.own_work && fills.is_some();
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, inside_own_work, self.times) {
             CallAnswer::Done { output, .. } => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
