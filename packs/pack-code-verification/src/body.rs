@@ -256,10 +256,11 @@ struct QueueStatusHead {
 
 /// The listing of a statement list with the verdict file of the same tree (pure).
 pub fn listing(list: &StatementList, file: &VerdictFile, autoharness: bool) -> Vec<ListedStatement> {
+    let rows: std::collections::BTreeMap<(&str, &str), &VerdictRow> = file.rows.iter().map(|r| ((r.statement.file.as_str(), r.statement.symbol.as_str()), r)).collect();
     list.entries
         .iter()
         .map(|e| {
-            let row = file.rows.iter().find(|r| r.statement.file == e.statement.file && r.statement.symbol == e.statement.symbol).map(verdict::judged);
+            let row = rows.get(&(e.statement.file.as_str(), e.statement.symbol.as_str())).map(|r| verdict::judged(r));
             let rust = e.statement.file.ends_with(".rs");
             match row {
                 Some(r) => ListedStatement {
