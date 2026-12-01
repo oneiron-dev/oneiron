@@ -326,6 +326,9 @@ fn land_with_outcomes(
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
+    // Need G81: what is armed about a row ends in the commit by which the row leaves.
+    let disarmed = crate::call::arming::disarmed_with(&before, &gate.tables, &batch, &plan.arrived, times.recording);
+    batch = batch.and(disarmed);
 
     // e. The key of the call.
     if let Some(request) = request {
