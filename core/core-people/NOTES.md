@@ -1,6 +1,6 @@
 # core-people: notes of the builder
 
-check 0.35 s | tests 0.84 s | 6,483 lines of Rust (3,875 of code, 2,608 of tests)
+check 0.30 s | tests 1.39 s | 6,608 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
@@ -13,6 +13,7 @@ Fixed form: `id | kind | weight | one line`. Where this section and the next dif
 - cw2p2-2 | CROSS-NOTION | medium | A put-out reaches an act a machine made for the person that had not seen it only when the put-out is held: in the part, or handed in proved by the Gate (`SignerSeen::put_out_by`). Where the fold meets the act first and nothing is handed, the act still counts: the Gate must hand its proved ends.
 - cw2p2-3 | CONTRACT-GAP | medium | With no root `LinkInviteDraft::asking_account` is refused (`people.no_root`). `accept_by_account` with no act and the row fields `account_machine`, `account_subject` stay in the code and are reached by no invitation; they go, or are used, when a rooting signs the bindings it finds.
 - cw2p2-4 | FAULT | medium | People's fold refuses an act signed by a key the roster holds for a person when its frame names another actor (`people.key_not_bound`).
+- cw2p2-7 | TYPE-GAP | light | The invitation's row keeps its signed admission in Vault's stored form of an act (`core_vault::stored::opt`), so a row written before the frame could name an actor reads back.
 - cw2p2-5 | CONTRACT-GAP | light | NOT MENDED: `AccountBound::subject` is written and read by no judgement. Both proofs compare the machine only; which account signed in is the host's word. To compare it, the caller's proof (`Presented::SignIn`) and `SignerSeen` each need the signed-in subject handed in.
 - cw2p2-6 | CONTRACT-GAP | light | NOT MENDED: with no root the row's `key` field binds a key into the part and writes no roster record (`person.rs`, `part_from_rows`), unlike every signed binding.
 

@@ -1,13 +1,15 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.57 s. Tests (`cargo test -p core-grant`): 0.89 s. Lines of Rust: 6,602 (code 3,929 outside the fifteen test files, tests 2,673). From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host, Tue 1 Dec 2026 (the second core wave).
+Check after a warm one-line edit: 0.35 s. Tests (`cargo test -p core-grant`): 1.78 s. Lines of Rust: 6,773. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the mend of card T23).
 
 
 ## Second core wave: the mend of card T23 after its second reading
 
-- cw2p2-g1 | CROSS-NOTION | heavy | Grant's value of People's answer carries owner-grade as its own fact (`SignerProves::Person::owner_grade`). An OWNING act by an actor proved by a machine's word that is not owner-grade is refused with `grant.owner_key_required`: a give of the Owner's role, and every taking of an Owner's Grant (a take-back, the holder's own giving up). Everything else the actor's Grants cover rides the sign-in, the three other Owner-only acts too (a support Grant, a pact, a guest Grant).
-- cw2p2-g2 | CONTRACT-GAP | medium | The Owner's role is given only to a person who holds a key the give had seen bound (`holds_a_key`), with the same word. A key's own grade (limited, not owner-grade) is not read by Grant: People judges it for its own acts.
-- cw2p2-g3 | CONTRACT-GAP | medium | The power to sign people in is not declared yet. When it is, a give that carries it is an OWNING act and takes the same check (`owning`) in `give`.
+- cw2p2-g1 | CROSS-NOTION | heavy | Grant's value of People's answer carries owner-grade as its own fact (`SignerProves::Person::owner_grade`, People's `SignerProves::owner_grade`). An OWNING act by an actor whose proof is not owner-grade is refused with `grant.owner_key_required`: a give of the Owner's role, and every taking of an Owner's Grant (a take-back, the holder's own giving up). The check (`fold::owning`) reads that one fact and never how the actor was proved. Everything else the actor's Grants cover rides the sign-in, the three other Owner-only acts too (a support Grant, a pact, a guest Grant).
+- cw2p2-g2 | CROSS-NOTION | medium | The same check holds for a KEY People says is not owner-grade (a limited key; a key enrolled before its person was an Owner): it gives and takes no Owner's role. Grant's tests and the tests of the Gate's three crates pass with it.
+- cw2p2-g3 | CONTRACT-GAP | medium | "An invitation to be an Owner asks for a key" is built as a stand-in, marked `TRIAL[cw2-p1-people-2]` in `fold::give`: the Owner's role is refused to a person whose record binds an account and who holds no key the give had seen (`holds_a_key`). The card's rule is every person with no key; three tests of the Gate's crates make such a person an Owner, and their set-up binds a key first before the stand-in can go.
+- cw2p2-g4 | CONTRACT-GAP | medium | The power to sign people in is not declared yet. When it is, a give that carries it is an OWNING act and takes the same check (`fold::owning`) in `give`.
+- cw2p2-g5 | FAULT | light | Two tests drew a fixed small count of random ids and asserted that both orders occurred (`t23_two_machines_fold_a_sign_in_act_and_a_take_back_of_one_moment_to_one_state`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`); both now run until both sides are met.
 
 ## Second core wave (Tue 1 Dec 2026): card T23 as the owner ruled it (fixed form `id | kind | weight | one line`)
 
