@@ -641,7 +641,10 @@ fn encapsulation_draw(part: &Algorithm<'_>) -> Vec<u8> {
 fn vector_keys() -> Keys<'static> {
     let pair = |part: &'static Algorithm<'static>| {
         let draw = vector_draw(&format!("vector key {}", part.facts.name), 112);
-        (part, part.generate_key(&mut replay(draw)).expect("key"))
+        (
+            part,
+            part.generate_key(&mut replay(&draw[..])).expect("key"),
+        )
     };
     Keys(catalogue().iter().map(pair).collect())
 }
@@ -684,7 +687,7 @@ fn print_the_inputs_of_the_part_list_vectors() {
     let mut inputs = serde_json::Map::new();
     for (part, pair) in [&keys.0[1], &keys.0[3]] {
         let sealed = part
-            .encapsulate(&pair.public_key, &mut replay(encapsulation_draw(part)))
+            .encapsulate(&pair.public_key, &mut replay(&encapsulation_draw(part)[..]))
             .expect("encapsulate");
         let mut row = serde_json::Map::new();
         row.insert(

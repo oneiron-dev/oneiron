@@ -6,6 +6,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+#[path = "shared/replay.rs"]
+mod shared;
+use shared::replay;
+
 use leaf_crypto::{
     Algorithm, AlgorithmId, CapsuleClass, Envelope, Error, PartRecipient, Purpose, SealKey,
     SealParams, SuiteId, algorithm, seal,
@@ -122,17 +126,6 @@ fn watched<T>(sought: &[u8], step: impl FnOnce() -> T) -> (T, usize, usize) {
     SOUGHT.set((std::ptr::null(), 0));
     assert_eq!(UNTRACKED.replace(0), 0, "byte buffers the watch lost");
     (out, ALLOCATED.get(), LEFT_BEHIND.get())
-}
-
-/// A draw that hands out `bytes` in order and fails when they run out.
-fn replay(bytes: &[u8]) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> + '_ {
-    let mut rest = bytes;
-    move |buf| {
-        let (head, tail) = rest.split_at_checked(buf.len()).ok_or(Error::Rng)?;
-        buf.copy_from_slice(head);
-        rest = tail;
-        Ok(())
-    }
 }
 
 fn pattern(len: usize, salt: usize) -> Vec<u8> {

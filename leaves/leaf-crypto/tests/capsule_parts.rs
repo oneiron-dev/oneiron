@@ -4,6 +4,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "shared/replay.rs"]
+mod shared;
+use shared::replay;
+
 use leaf_crypto::{
     Algorithm, AlgorithmFacts, AlgorithmId, Argon2Cost, CapsuleClass, CapsuleList, CapsulePart,
     CombinerKey, Draw, Envelope, Error, Family, Group, Header, HybridSecretKey,
@@ -62,17 +66,6 @@ fn kat(name: &str, field: &str) -> Vec<u8> {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("vectors/kat.json")).expect("kat.json");
     hex::decode(vectors[name][field].as_str().expect("field")).expect("hex")
-}
-
-/// A draw that hands out `bytes` in order.
-fn replay(bytes: Vec<u8>) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
-    let mut at = 0;
-    move |buf| {
-        let end = at + buf.len();
-        buf.copy_from_slice(bytes.get(at..end).ok_or(Error::Rng)?);
-        at = end;
-        Ok(())
-    }
 }
 
 fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
@@ -315,13 +308,13 @@ fn ml_kem_1024_meets_the_acvp_vectors_through_the_interface() {
     let part = algorithm(AlgorithmId::ML_KEM_1024).expect("row");
     let mut seed = kat("mlkem1024_keygen", "d");
     seed.extend(kat("mlkem1024_keygen", "z"));
-    let keys = part.generate_key(&mut replay(seed)).expect("key");
+    let keys = part.generate_key(&mut replay(&seed[..])).expect("key");
     assert_eq!(keys.public_key, kat("mlkem1024_keygen", "ek"));
 
     let sealed = part
         .encapsulate(
             &kat("mlkem1024_encap", "ek"),
-            &mut replay(kat("mlkem1024_encap", "m")),
+            &mut replay(&kat("mlkem1024_encap", "m")),
         )
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation, kat("mlkem1024_encap", "c"));
@@ -400,7 +393,7 @@ fn the_frodokem_row_is_the_standard_kind_and_carries_its_salt() {
         .map(|i| i.wrapping_mul(5).wrapping_add(1))
         .collect();
     let sealed = part
-        .encapsulate(&keys.public_key, &mut replay(drawn.clone()))
+        .encapsulate(&keys.public_key, &mut replay(&drawn[..]))
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation.len(), 21_632 + 64);
     assert_eq!(sealed.encapsulation[21_632..], drawn[32..]);
@@ -408,7 +401,7 @@ fn the_frodokem_row_is_the_standard_kind_and_carries_its_salt() {
     let mut other = drawn.clone();
     other[95] ^= 1;
     let resealed = part
-        .encapsulate(&keys.public_key, &mut replay(other))
+        .encapsulate(&keys.public_key, &mut replay(&other[..]))
         .expect("encapsulate");
     assert!(resealed.shared_secret.expose() != sealed.shared_secret.expose());
 }
@@ -1170,9 +1163,7 @@ fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
     let mut rest = &bundle[..];
     for (id, private) in halves {
         let part = algorithm(id).expect("row");
-        let keys = part
-            .generate_key(&mut replay(private.to_vec()))
-            .expect("key");
+        let keys = part.generate_key(&mut replay(&private[..])).expect("key");
         let (public, tail) = rest.split_at(part.facts.sizes.public_key);
         rest = tail;
         assert_eq!(keys.public_key, public, "{}", part.facts.name);
