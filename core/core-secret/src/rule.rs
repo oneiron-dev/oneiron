@@ -23,7 +23,8 @@ pub use leaf_crypto::{AlgorithmFacts, AlgorithmId, Family, Group, PartKind};
 pub const GRAMMAR_V1: i64 = 1;
 
 /// The default list the build declares, for every class: today's two parts, which meet [`Rule::default_of_the_build`].
-pub const DEFAULT_LIST: [AlgorithmId; 2] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024];
+/// The leaf names the pair, once; this is that item under the name the policy reads it by.
+pub const DEFAULT_LIST: [AlgorithmId; 2] = leaf_crypto::KEM_X25519_MLKEM1024_V1_PARTS;
 
 const GRAMMAR: &str = "grammar";
 const LINES: &str = "lines";
@@ -75,20 +76,30 @@ fn shape(why: impl Into<String>) -> Unreadable {
     Unreadable::Shape(why.into())
 }
 
-/// The parts of `list` that count: each one's facts, without the algorithms counted as nothing. A list that
-/// names an algorithm the catalogue does not have, or one algorithm twice, is unreadable.
-fn counted<'c>(list: &[AlgorithmId], counted_as_nothing: &[AlgorithmId], catalogue: &'c [AlgorithmFacts]) -> Result<Vec<&'c AlgorithmFacts>, Unreadable> {
-    let mut parts = Vec::with_capacity(list.len());
+/// Reads a list as it is written: every algorithm one of the catalogue's, none twice, in rising order of id (the
+/// one order the leaf's parser takes). Nothing is allocated here, and the walk ends at the first fault, so a list
+/// that passes is no longer than the catalogue.
+pub(crate) fn check_list(list: &[AlgorithmId], catalogue: &[AlgorithmFacts]) -> Result<(), Unreadable> {
     for (at, id) in list.iter().enumerate() {
-        let facts = catalogue.iter().find(|facts| facts.id == *id).ok_or(Unreadable::UnknownAlgorithm(*id))?;
+        if !catalogue.iter().any(|facts| facts.id == *id) {
+            return Err(Unreadable::UnknownAlgorithm(*id));
+        }
         if list[..at].contains(id) {
             return Err(Unreadable::RepeatedAlgorithm(*id));
         }
-        if !counted_as_nothing.contains(id) {
-            parts.push(facts);
+        if at > 0 && list[at - 1] > *id {
+            return Err(shape(format!("a list names its algorithms in rising order of id; {:#06x} stands after {:#06x}", id.0, list[at - 1].0)));
         }
     }
-    Ok(parts)
+    Ok(())
+}
+
+/// The parts of `list` that count: each one's facts, without the algorithms counted as nothing. A list that
+/// names an algorithm the catalogue does not have, one algorithm twice, or its algorithms in another order than
+/// rising is unreadable, and is found so before anything is allocated for it.
+fn counted<'c>(list: &[AlgorithmId], counted_as_nothing: &[AlgorithmId], catalogue: &'c [AlgorithmFacts]) -> Result<Vec<&'c AlgorithmFacts>, Unreadable> {
+    check_list(list, catalogue)?;
+    Ok(catalogue.iter().filter(|facts| list.contains(&facts.id) && !counted_as_nothing.contains(&facts.id)).collect())
 }
 
 /// The level at which a line asks its parts to differ.
@@ -317,11 +328,12 @@ impl Rule {
     /// count outside 1 to 4, "different" outside 2 to the count) and a family or a group that no algorithm of
     /// the catalogue has.
     pub fn new(mut lines: Vec<Line>, catalogue: &[AlgorithmFacts]) -> Result<Rule, Unreadable> {
-        lines.sort_by_cached_key(|line| line.to_value());
-        lines.dedup();
+        // Counted as handed in: a line said twice is one line of the rule, and five lines are five.
         if !(1..=4).contains(&lines.len()) {
             return Err(shape(format!("a rule has 1 to 4 lines, not {}", lines.len())));
         }
+        lines.sort_by_cached_key(|line| line.to_value());
+        lines.dedup();
         lines.iter().try_for_each(|line| line.check(catalogue))?;
         Ok(Rule { lines })
     }
@@ -357,21 +369,13 @@ impl Rule {
         }
         let map = entries(value, &[GRAMMAR, LINES], "a rule")?;
         let stored = map.get(LINES).and_then(Value::as_list).ok_or_else(|| shape("a rule holds a list of lines"))?;
+        if !(1..=4).contains(&stored.len()) {
+            return Err(shape(format!("a rule has 1 to 4 lines, not {}", stored.len())));
+        }
         if !stored.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(shape("the lines of a stored rule stand in their one order, none twice"));
         }
         Rule::new(stored.iter().map(|line| Line::read(line, catalogue)).collect::<Result<Vec<Line>, Unreadable>>()?, catalogue)
-    }
-
-    /// The stored bytes of the rule: the stored form of its value (`core_rows::form`).
-    pub fn to_stored(&self) -> Vec<u8> {
-        core_rows::form::encode(&self.to_value()).expect("a rule's value is names, whole numbers, lists and maps: it has canonical bytes")
-    }
-
-    /// Reads stored bytes through the one strict reader, then as [`Rule::read`] does.
-    pub fn read_stored(stored: &[u8], catalogue: &[AlgorithmFacts]) -> Result<Rule, Unreadable> {
-        let value: Value = core_rows::form::decode(stored).map_err(|refused| shape(refused.to_string()))?;
-        Rule::read(&value, catalogue)
     }
 
     /// Does this list meet the rule, given what is counted as nothing? Strike from the list every part whose

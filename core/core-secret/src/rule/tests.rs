@@ -201,7 +201,6 @@ fn a_rule_in_an_unknown_grammar_version_or_with_an_unknown_name_is_unreadable() 
     let default = Rule::default_of_the_build().to_value();
     let later = with(&default, GRAMMAR, Value::Int(2));
     assert_eq!(Rule::read(&later, &build), Err(Unreadable::GrammarVersion(2)));
-    assert_eq!(Rule::read_stored(&core_rows::form::encode(&later).unwrap(), &build), Err(Unreadable::GrammarVersion(2)));
     assert_eq!(Rule::read(&with(&later, "or", Value::Bool(true)), &build), Err(Unreadable::GrammarVersion(2)), "under an unknown version nothing else is read");
     assert_eq!(Rule::read(&with(&default, GRAMMAR, Value::Int(0)), &build), Err(Unreadable::GrammarVersion(0)));
 
@@ -212,7 +211,6 @@ fn a_rule_in_an_unknown_grammar_version_or_with_an_unknown_name_is_unreadable() 
         let written = Rule::new(vec![line], &parts).unwrap();
         assert_eq!(Rule::read(&written.to_value(), &parts), Ok(written.clone()));
         assert_eq!(Rule::read(&written.to_value(), &build), Err(Unreadable::UnknownName(Name::new(name))));
-        assert_eq!(Rule::read_stored(&written.to_stored(), &build), Err(Unreadable::UnknownName(Name::new(name))));
         assert_eq!(Rule::new(vec![line], &build), Err(Unreadable::UnknownName(Name::new(name))));
     }
     // A name that is no family at all, and a family's name where a group is asked.
@@ -232,7 +230,6 @@ fn a_stored_rule_reads_back_as_itself_and_no_other_writing_of_it_is_read() {
     let four_lines = rule(&[ONE_CLASSICAL, TWO_GROUPS, Line::at_least(1, PartKind::SharedSecret), Line::at_least(1, PartKind::PostQuantum).of(Of::Group(Group::Codes))]);
     for written in every_line(&parts).into_iter().map(|line| rule(&[line])).chain([four_lines.clone(), Rule::default_of_the_build()]) {
         assert_eq!(Rule::read(&written.to_value(), &parts), Ok(written.clone()), "{written}");
-        assert_eq!(Rule::read_stored(&written.to_stored(), &parts), Ok(written.clone()), "{written}");
     }
     let refused = |value: Value, why: &str| assert!(matches!(Rule::read(&value, &parts), Err(Unreadable::Shape(_))), "read although {why}");
     let with = |value: &Value, entry: &str, to: Option<Value>| {
@@ -275,13 +272,8 @@ fn a_stored_rule_reads_back_as_itself_and_no_other_writing_of_it_is_read() {
     refused(lines(vec![with(&by_groups, DIFFERENT, Some(Value::Name(Name::new("algorithms"))))]), "a line states an unknown level");
     let both = with(&with(&by_groups, OF_FAMILY, Some(Value::Name(Name::new("module-lattice")))), OF_GROUP, Some(Value::Name(Name::new("lattices"))));
     refused(lines(vec![both]), "a line names a family and a group");
-    // The bytes: another version of the stored form, bytes cut short, and no bytes.
-    let bytes = four_lines.to_stored();
-    let other_form: Vec<u8> = std::iter::once(bytes[0] + 1).chain(bytes[1..].iter().copied()).collect();
-    for stored in [&other_form[..], &bytes[..bytes.len() - 1], &[]] {
-        assert!(matches!(Rule::read_stored(stored, &parts), Err(Unreadable::Shape(_))));
-    }
     assert!(matches!(Rule::new(vec![], &parts), Err(Unreadable::Shape(_))));
+    assert!(matches!(Rule::new(vec![ONE_CLASSICAL; 5], &parts), Err(Unreadable::Shape(_))), "five copies of one line are five lines");
     assert!(matches!(Rule::new(vec![Line::at_least(2, PartKind::Classical).from_different(3, Level::Families)], &parts), Err(Unreadable::Shape(_))));
 }
 
@@ -297,6 +289,53 @@ fn a_list_with_an_unknown_or_a_repeated_algorithm_is_unreadable() {
     assert_eq!(stands_on(&[X25519, ML_KEM, ML_KEM], &[], &build), Err(Unreadable::RepeatedAlgorithm(ML_KEM)));
     assert_eq!(stands_on(&[PAIRING], &[], &build), Err(Unreadable::UnknownAlgorithm(PAIRING)));
     assert_eq!(Rule::default_of_the_build().meets(&DEFAULT_LIST, &[GOPPA], &build), Ok(true));
+    // A list is written in rising order of id, the one order the leaf's parser takes; another order is not read.
+    assert!(matches!(Rule::default_of_the_build().meets(&[ML_KEM, X25519], &[], &build), Err(Unreadable::Shape(_))));
+    assert!(matches!(stands_on(&[ML_KEM, X25519], &[], &build), Err(Unreadable::Shape(_))));
+    // The first fault ends the reading, however long the list: nothing is set aside for a list that is refused.
+    let mut long = vec![GOPPA];
+    long.resize(1 << 20, X25519);
+    assert_eq!(two_classical.meets(&long, &[], &build), Err(Unreadable::UnknownAlgorithm(GOPPA)));
+    long[0] = X25519;
+    assert_eq!(two_classical.meets(&long, &[], &build), Err(Unreadable::RepeatedAlgorithm(X25519)));
+}
+
+/// Families are counted, never algorithms: two parts of one family are one family, and three families in two
+/// groups are two groups. The fixture has two ids in one family and three groups within one kind.
+#[test]
+fn two_parts_of_one_family_are_one_family_and_three_groups_are_met_only_by_three() {
+    let no_row = |id, name, family| AlgorithmFacts { id: AlgorithmId(id), name, kind: PartKind::PostQuantum, family, sizes: PartSizes { public_key: 0, secret_key: 0, encapsulation: 0, shared_secret: 32 }, combiner_key: CombinerKey::Whole };
+    let mut parts = catalogue_facts();
+    let (second_module, curve) = (AlgorithmId(0x03f2), AlgorithmId(0x03f3));
+    parts.push(no_row(second_module.0, "test-second-module-lattice", Family::ModuleLattice));
+    parts.push(no_row(curve.0, "test-post-quantum-curve", Family::EllipticCurve));
+    let line = |count, different, level| Rule::new(vec![Line::at_least(count, PartKind::PostQuantum).from_different(different, level)], &parts).unwrap();
+    let two = Rule::new(vec![Line::at_least(2, PartKind::PostQuantum)], &parts).unwrap();
+    let same_family = [ML_KEM, second_module];
+    assert_eq!(two.meets(&same_family, &[], &parts), Ok(true));
+    assert_eq!(line(2, 2, Level::Families).meets(&same_family, &[], &parts), Ok(false), "two algorithms of one family are one family");
+    assert_eq!(line(3, 2, Level::Families).meets(&[ML_KEM, FRODO, second_module], &[], &parts), Ok(true));
+    assert_eq!(line(3, 3, Level::Families).meets(&[ML_KEM, FRODO, second_module], &[], &parts), Ok(false));
+    assert_eq!(stands_on(&same_family, &[], &parts).unwrap().all.len(), 1);
+    // Three groups within the kind: lattices, codes, curves.
+    assert_eq!(line(3, 3, Level::Groups).meets(&[ML_KEM, HQC, curve], &[], &parts), Ok(true));
+    assert_eq!(line(3, 3, Level::Groups).meets(&[ML_KEM, FRODO, HQC], &[], &parts), Ok(false), "three families in two groups");
+    assert_eq!(line(3, 3, Level::Families).meets(&[ML_KEM, FRODO, HQC], &[], &parts), Ok(true));
+    assert_eq!(line(4, 3, Level::Groups).meets(&[ML_KEM, FRODO, HQC, second_module], &[], &parts), Ok(false), "four algorithms in two groups");
+    // Over every list of these six parts: one more part never fails a list that met, for every line that asks for difference.
+    for (count, different) in [(2, 2), (3, 2), (3, 3), (4, 2), (4, 3), (4, 4)] {
+        for level in [Level::Families, Level::Groups] {
+            let rule = line(count, different, level);
+            for mask in 0..1usize << parts.len() {
+                let met = rule.meets(&list_of(mask, &parts), &[], &parts).unwrap();
+                let families: BTreeSet<Family> = parts.iter().enumerate().filter(|(bit, part)| mask >> bit & 1 == 1 && part.kind == PartKind::PostQuantum).map(|(_, part)| part.family).collect();
+                let groups: BTreeSet<Group> = families.iter().map(|family| family.group()).collect();
+                let post_quantum = parts.iter().enumerate().filter(|(bit, part)| mask >> bit & 1 == 1 && part.kind == PartKind::PostQuantum).count();
+                let differ = if level == Level::Families { families.len() } else { groups.len() };
+                assert_eq!(met, post_quantum >= count as usize && differ >= different as usize, "{rule} over {mask:06b}");
+            }
+        }
+    }
 }
 
 /// The "stands on" line is worked out from the list, without the algorithms counted as nothing: the families
