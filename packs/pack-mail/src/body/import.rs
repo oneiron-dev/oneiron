@@ -9,16 +9,15 @@ use crate::parse::MboxReader;
 use crate::{kinds, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::rows::store::{Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
-use std::collections::BTreeSet;
 
 /// `mail.archive.import`: lands the messages of one stretch at the account's place and keeps how far the import
 /// of this archive has come. A message is named by its archive and where it starts in it, so the same stretch
 /// names the same messages. A message larger than the bound is passed over and counted.
 pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ImportArgs) -> Result<Answer, Refusal> {
     let (account, _) = account_row(cx, view, args.account)?;
-    let mut landing = Landing { body, cx, view, core, account: args.account, place: account.place, batch: Batch::new(), written: BTreeSet::new(), out: Default::default() };
+    let mut landing = Landing::new(body, cx, view, core, args.account, account.place);
     let mut reader = MboxReader::new(&args.bytes[..], args.from, body.import_bounds(cx));
     let mut read = 0u32;
     loop {
