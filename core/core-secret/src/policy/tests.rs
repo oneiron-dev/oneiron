@@ -263,10 +263,12 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     let read = policy_read(&machine(&second.heard()));
     assert_eq!(read.standing, PolicyStanding::Settled);
     let years = Some(CapsuleClass::KeptForYears);
-    for (by_role, declared) in [(CapsuleClass::BetweenYourMachines, None), (CapsuleClass::BetweenYourMachines, years), (CapsuleClass::KeptForYears, years), (CapsuleClass::ToSomeoneElse, years)] {
-        let sealed = seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
-        assert_eq!(stamped(&sealed), (SuiteId(0x0001), Some(SuiteId(0x0101)), 2), "the revision is the object epoch");
-        assert_eq!(ks.open_sealed_as(&read, declared, T, b"thing", &sealed).unwrap(), b"plain");
+    let sealed = seal_for(&read, &CapsuleContext::between_machines(Protects::Payload), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
+    assert_eq!(stamped(&sealed), (SuiteId(0x0001), Some(SuiteId(0x0101)), 2), "the revision is the object epoch");
+    assert_eq!(ks.open_sealed_for_this_machine(&read, T, b"thing", &sealed).unwrap(), b"plain");
+    // A capsule of another class than its purpose's is not written in the form that carries no class.
+    for (by_role, declared) in [(CapsuleClass::BetweenYourMachines, years), (CapsuleClass::KeptForYears, years), (CapsuleClass::ToSomeoneElse, years)] {
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
 }
 
@@ -303,8 +305,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
     ];
     for (read, why) in waits {
         let (role, years) = (CapsuleClass::KeptForYears, Some(CapsuleClass::KeptForYears));
-        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
-        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
+        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
@@ -713,6 +715,63 @@ fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_
     }
 }
 
+/// The reading of the inventory's hand-in, HIGH: only a higher OUTER grammar makes a value a later build's. A rule
+/// of an unknown grammar inside a policy of this build's grammar is malformed: it counts for no signer, on no
+/// build, so a holder of a Grant cannot make the policy in force unreadable with it.
+#[test]
+fn a_rule_of_an_unknown_grammar_inside_a_policy_of_this_grammar_is_malformed_and_counts_for_no_signer() {
+    let start = Chain::new();
+    let mut rule = Rule::default_of_the_build().to_value().as_map().unwrap().clone();
+    rule.insert("grammar".to_string(), Value::Int(2));
+    let mut kept = next(&Policy::default_of_the_build()).classes[KEPT].to_value().as_map().unwrap().clone();
+    kept.insert("rule".to_string(), Value::Map(rule));
+    let nested = edited("classes", Some("kept-for-years"), Some(Value::Map(kept)));
+    for by_owner in [true, false] {
+        assert_eq!(start.word(&nested, by_owner), Some(words::POLICY_UNREADABLE), "by the Owner: {by_owner}");
+        let heard = machine(&[&act("a nested rule of a later grammar", &nested, &[], by_owner)]);
+        assert_eq!(read(&heard), read(&machine(&[])), "the policy in force is as it was");
+    }
+}
+
+/// The reading of the inventory's hand-in, MED: the signature line of a later build's value is read from the fields
+/// every grammar keeps. An act that asks the NEXT act for a signature format this build does not make is refused
+/// in a higher grammar too: had it counted, this build could sign no act after it, the Owner's among them.
+#[test]
+fn a_later_grammars_value_that_asks_for_a_signature_format_this_build_does_not_make_is_refused() {
+    let start = Chain::new();
+    let mut asks = of_a_later_grammar(2).as_map().unwrap().clone();
+    asks.insert("signed_as".to_string(), Value::Int(2));
+    let asks = Value::Map(asks);
+    for by_owner in [true, false] {
+        assert_eq!(start.word(&asks, by_owner), Some(words::POLICY_SIGNATURE_FORMAT_NOT_MADE), "by the Owner: {by_owner}");
+    }
+    assert_eq!(start.word(&of_a_later_grammar(2), true), None, "the same value asking for the format this build makes counts");
+}
+
+/// The reading of the inventory's hand-in, MED: a policy's list is checked on the borrowed values, and only a list
+/// that passed is collected. The check gives no list: a list with an id twice, a falling pair, an id of more than
+/// two bytes or an algorithm of no row is refused where it stands, and nothing after that place is looked at.
+#[test]
+fn a_policys_list_is_checked_on_the_borrowed_values_before_it_is_collected() {
+    let stored = |ids: &[i64]| ids.iter().map(|id| Value::Int(*id)).collect::<Vec<Value>>();
+    let catalogue = rule::catalogue_facts();
+    let looked_at = std::cell::RefCell::new(Vec::new());
+    let each = |id: u16| {
+        looked_at.borrow_mut().push(id);
+        Ok(())
+    };
+    let checked: Result<(), Unreadable> = checked_ids(&stored(&[0x0301, 0x0302]), 4, "a list", &each);
+    assert!(checked.is_ok() && *looked_at.borrow() == [0x0301, 0x0302]);
+    for (what, ids, seen) in [("an id twice", &[0x0301, 0x0301, 0x0302][..], &[0x0301][..]), ("a falling pair", &[0x0302, 0x0301, 0x0303], &[0x0302]), ("an id of three bytes", &[0x0301, 0x10000, 0x0302], &[0x0301]), ("more than there can be", &[1, 2, 3, 4, 5], &[])] {
+        looked_at.borrow_mut().clear();
+        assert!(matches!(checked_ids(&stored(ids), 4, "a list", &each), Err(Unreadable::Shape(_))), "{what}");
+        assert_eq!(*looked_at.borrow(), seen, "{what}: nothing past the fault is looked at");
+    }
+    // A list of algorithms: an id of no row is refused by the same walk, as the algorithm it names.
+    assert_eq!(algorithms(&stored(&[0x0301, 0x0302]), 4, "a list", &catalogue), Ok(vec![X25519, ML_KEM]));
+    assert_eq!(algorithms(&stored(&[0x0301, 0x03fe, 0x0302]), 4, "a list", &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x03fe))));
+}
+
 /// The door of the policy's lists (the second reading of piece 5): a list is bounded before it is collected, and
 /// what is counted as nothing or withdrawn is a row of the catalogue as a part of a list is.
 #[test]
@@ -765,27 +824,27 @@ fn the_first_act_states_revision_2_and_after_an_unread_head_only_the_owners_next
     }
 }
 
-/// The door of the class (the second reading of piece 5): a capsule is read under the class its seal wrote it
-/// under. Today's capsule carries no class, so both ends work the class out alike: "between your machines" for a
-/// machine's key, raised to "kept for years" by what the purpose declares. A seal whose class the open would not
-/// work out is not written in the unstamped form. So a capsule kept for years does not open once its point left
-/// that class, although the same point is still read between machines.
+/// The door of the class (the second reading of piece 5, and the reading of the inventory's hand-in, HIGH): a
+/// capsule is read under the class its seal wrote it under. Today's capsule carries no class, so the seal and
+/// every open take the class from ONE fixed mapping of the capsule's purpose, which its authentication binds
+/// ([`crate::policy::unstamped_class`]): no caller hands a class to an open. A seal whose class is not the one its
+/// purpose maps to is not written in the unstamped form. So no capsule that was sealed as "kept for years" exists
+/// that a second door could read "between your machines" after its point left its own class.
 #[test]
 fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
     let mut ks = Keystore::in_memory();
     let to = ks.receiving_key().unwrap();
     let shut = Chain::new().then("window", window()).then("closed", closed());
     let (first, third) = (PolicyRead::never_changed(), policy_read(&machine(&shut.heard())));
-    // No unstamped capsule claims a class its open would not work out: such a seal waits for the list form.
-    for by_role in [CapsuleClass::KeptForYears, CapsuleClass::ToSomeoneElse] {
-        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared: None, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
-    }
-    // A purpose that declares "kept for years": sealed at A@1, and read under that class where it is opened.
+    // No unstamped capsule claims a class its open would not work out: such a seal waits for the list form, by
+    // the recipient's role and by what the purpose declares alike.
     let years = Some(CapsuleClass::KeptForYears);
-    let kept = seal_for(&first, &CapsuleContext { declared: years, ..CapsuleContext::between_machines(Protects::Payload) }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
-    assert_eq!(ks.open_sealed_as(&first, years, T, b"thing", &kept).unwrap(), b"plain");
-    assert_eq!(ks.open_sealed_as(&third, years, T, b"thing", &kept).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "its point left kept for years");
-    // A capsule between machines at the same point still opens: that class reads A@1 at revision 3.
+    for (by_role, declared) in [(CapsuleClass::KeptForYears, None), (CapsuleClass::ToSomeoneElse, None), (CapsuleClass::BetweenYourMachines, years)] {
+        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+    }
+    // Every purpose maps to the one class of the unstamped form, and a capsule between machines is read under it:
+    // it opens where that class reads its point (A@1 at revision 3).
+    assert_eq!(crate::policy::unstamped_class(T), CapsuleClass::BetweenYourMachines);
     let between = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &between).unwrap(), b"plain");
 }

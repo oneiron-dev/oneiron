@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
-use crate::policy::PolicyRead;
+use crate::policy::{PolicyRead, WaitsFor};
 use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad, seal_world_key};
 use crate::{Keystore, SecretValue};
 use core_rows::form;
@@ -27,7 +27,9 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
 
 /// A wrap of `key` under the purpose `ELSEWHERE`: the same key in another wrapping.
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
-    made(seal_for(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
+    // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
+    // the commitment is the typed key's own.
+    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
 }
 
 /// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the
@@ -41,10 +43,10 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
     let policy = PolicyRead::never_changed();
     let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
     let years = CapsuleContext { declared: Some(CapsuleClass::KeptForYears), ..CapsuleContext::between_machines(Protects::Payload) };
-    let (between, kept) = (DeclaredClass::BetweenYourMachines, DeclaredClass::KeptForYears);
+    let between = DeclaredClass::BetweenYourMachines;
+    assert_eq!(seal_for(&policy, &years, &to, HAND_OVER, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "a purpose declared kept for years makes no capsule without a class, so none to register");
     let doors = [
         ("seal_for_machine", made(seal_for_machine(&policy, &to, HAND_OVER, b"thing", b"plain")), StoredKind::Payload, between, HAND_OVER.as_str()),
-        ("seal_for, under a purpose declared kept for years", made(seal_for(&policy, &years, &to, HAND_OVER, b"thing", b"plain")), StoredKind::Payload, kept, HAND_OVER.as_str()),
         ("seal_for, a key in a container", alias(&policy, key.key_commitment(), Protects::KeyInContainer, &to), StoredKind::InContainer, between, ELSEWHERE.as_str()),
         ("seal_world_key", made(seal_world_key(&policy, &to, &binding_of(&key), &key, &pad)), StoredKind::KeyWrap, between, "secret.world_key_wrap"),
         ("seal_value_for_custody", made(crate::custody::seal_value_for_custody(&policy, &to, &SecretValue::from_text("stand-in-token-0001"), b"request")), StoredKind::Payload, between, "secret.travelling_value"),
@@ -54,7 +56,8 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
         assert_eq!(registration.capsule, Id::of(PURPOSE_CAPSULE, &[capsule.as_bytes()]), "{door}");
         assert_eq!((registration.kind, registration.class, registration.purpose.as_str()), (*kind, *class, *purpose), "{door}");
         assert_eq!((&registration.list[..], registration.epoch, registration.cipher), (&[0x0301, 0x0302][..], 1, 0x0001), "{door}: its point and its payload cipher");
-        assert_eq!((registration.recipient, &registration.key_records), (to.id(), &records), "{door}: its recipient and key records");
+        assert_eq!(registration.recipient, to.id(), "{door}: its recipient");
+        assert!(registration.key_records.is_empty() && records.len() == 2, "{door}: no signed key record was handed in, and that is its own case: never the keystore's handle in an id's place");
         let key_of = if *kind == StoredKind::Payload { KeyCommitment(registration.capsule) } else { key.key_commitment() };
         assert_eq!(registration.key, key_of, "{door}: a wrap stands under its key, a payload under its own capsule");
         assert!(matches!(in_inventory(capsule, Some(registration)), Ok(InInventory::Registered(found)) if found == registration), "{door}");
@@ -152,6 +155,54 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     }
 }
 
+/// The reading of the inventory's hand-in, HIGH: a registration's key records are the ids of the recipient's SIGNED
+/// key records, which the caller of the seal reads above Secret and hands in. A record counts only for the part
+/// whose algorithm and public bytes it states. Where a part has none, "no record handed" is registered as its own
+/// case: the list is empty, and no handle of a keystore stands in an id's place.
+#[test]
+fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle() {
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    let policy = PolicyRead::never_changed();
+    let parts = to.parts();
+    let record_id = |name: &str| Id::of(PURPOSE_CAPSULE_BOUND_TO, &[name.as_bytes()]);
+    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), algorithm: *algorithm, public: &public[..] }).collect();
+    let registered = |records: &[HandedKeyRecord]| made(seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain")).1;
+    let handles: Vec<Id> = parts.iter().map(|(algorithm, public)| ks.part_key(*algorithm, public).expect("this keystore holds the part").0).collect();
+
+    // Every part's record handed in, in any order: their ids, in the list's order.
+    let in_the_lists_order = vec![handed[0].id, handed[1].id];
+    assert_eq!(registered(&handed).key_records, in_the_lists_order);
+    assert_eq!(registered(&[handed[1], handed[0]]).key_records, in_the_lists_order);
+    assert!(in_the_lists_order.iter().all(|id| !handles.contains(id)));
+    // None handed, one part's alone, or a record that states another key's bytes or another algorithm: none registered.
+    let other_bytes = vec![0x5a; handed[0].public.len()];
+    let of_another_key = HandedKeyRecord { public: &other_bytes, ..handed[0] };
+    let of_another_algorithm = HandedKeyRecord { algorithm: handed[1].algorithm, ..handed[0] };
+    for short in [&[][..], &handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]]] {
+        assert!(registered(short).key_records.is_empty(), "{short:?}");
+    }
+}
+
+/// The reading of the inventory's hand-in, MED: the door that seals for any caller takes no label for a key
+/// beside other bytes. A seal that says it wraps a key is made only where the bytes sealed ARE that key, so the
+/// one read groups keys and not labels: unrelated plain is not registered as a way to a key, and a key is not
+/// registered under another key's commitment. A payload is any plain.
+#[test]
+fn a_seal_that_says_it_wraps_a_key_is_refused_unless_the_bytes_sealed_are_that_key() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let policy = PolicyRead::never_changed();
+    let (key, other): ([u8; 32], [u8; 32]) = (Keystore::random(32).try_into().unwrap(), Keystore::random(32).try_into().unwrap());
+    for kind in [Protects::Key, Protects::KeyInContainer] {
+        let wraps = |commitment: KeyCommitment, plain: &[u8]| seal_for(&policy, &CapsuleContext::between_machines(kind(commitment)), &to, ELSEWHERE, b"thing", plain);
+        assert_eq!(made(wraps(KeyCommitment::of(&key), &key)).1.key, KeyCommitment::of(&key));
+        for (what, plain) in [("unrelated plain", &b"the key, they say"[..]), ("another key", &other), ("the key with a byte more", &[&key[..], &[0]].concat())] {
+            assert_eq!(wraps(KeyCommitment::of(&key), plain).unwrap_err().word, words::WRAP_NOT_OF_ITS_KEY, "{what}");
+        }
+    }
+    assert!(matches!(seal_for_machine(&policy, &to, HAND_OVER, b"thing", &key).unwrap(), Sealing::Sealed(_)), "a payload is any plain");
+}
+
 /// Seam 3 (`pack-capsule-class`): the class a pack's declaration states for a sealed format reaches the seal, the
 /// open and the registration, so the pack's capsule is in the inventory under its class from its first byte. The
 /// declaration's class and the header's are one notion: each of the three maps to one of the three.
@@ -167,8 +218,14 @@ fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     let mut ks = Keystore::in_memory();
     let to = ks.receiving_key().unwrap();
     let policy = PolicyRead::never_changed();
+    // A declared class other than the one today's form can state makes no capsule: the seal waits for the list
+    // form, whose header carries the class. No open takes a class from its caller.
     let declared = declared_class(&formats, HAND_OVER);
+    assert_eq!(seal_for(&policy, &CapsuleContext { declared, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt));
+    // A purpose declared "between your machines" is sealed, registered under that class, and opened by the one door.
+    let between = [SealedFormatDecl { purpose: Name::new("test.inventory.hand_over"), class: DeclaredClass::BetweenYourMachines }];
+    let declared = declared_class(&between, HAND_OVER);
     let (capsule, registration) = made(seal_for(&policy, &CapsuleContext { declared, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain"));
-    assert_eq!(registration.class, DeclaredClass::KeptForYears);
-    assert_eq!(ks.open_sealed_as(&policy, declared, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
+    assert_eq!(registration.class, DeclaredClass::BetweenYourMachines);
+    assert_eq!(ks.open_sealed_for_this_machine(&policy, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
 }

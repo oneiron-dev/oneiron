@@ -189,9 +189,19 @@ impl Keystore {
             let sealed = fs::read(&sealed_path).map_err(|e| io_refusal("read its file", e))?;
             let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
                 .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
-            let read = ks.decode(&plain);
+            // The part keys end the contents and are read last, strictly; a tail this build does not read has its own word.
+            let read = match ks.decode(&plain) {
+                None => Err(Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form")),
+                Some(mut tail) => match part_keys::decode(&mut tail) {
+                    Some(keys) => {
+                        ks.part_keys = keys;
+                        Ok(())
+                    }
+                    None => Err(Refusal::new(words::KEYSTORE_PART_KEYS_NOT_READ, "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it")),
+                },
+            };
             wipe_vec(&mut plain);
-            read.ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form"))?;
+            read?;
         }
         ks.disk = Some(Disk { folder: folder.to_path_buf(), machine_key, _lock: lock });
         if !sealed_exists {
@@ -214,13 +224,20 @@ impl Keystore {
 
     /// Writes the whole keystore to its folder, atomically. Nothing to do in memory.
     pub fn save(&mut self) -> Result<(), Refusal> {
+        self.save_from(&mut getrandom::SysRng)
+    }
+
+    /// [`Keystore::save`] with every random byte of the file's seal from `rng`: an entry that is handed a draw
+    /// saves from that draw. Refused, with the file as it was, when `rng` gives no bytes.
+    pub(crate) fn save_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<(), Refusal> {
         let Some(disk) = &self.disk else {
             self.unsaved = false;
             return Ok(());
         };
         let plain = self.encode();
-        let sealed = seal_with(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf);
+        let sealed = crate::envelope::seal_with_from(&disk.machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &plain.buf, rng);
         drop(plain);
+        let sealed = sealed.map_err(|_| Refusal::new(words::KEYSTORE_IO, "the draw handed in gave no random bytes for the keystore file's seal; nothing was written"))?;
         write_replace(&disk.folder, sealed.as_bytes())?;
         self.unsaved = false;
         Ok(())
@@ -288,28 +305,22 @@ impl Keystore {
         leaf_crypto::HybridSecretKey::from_seed(&seed.0, RECEIVING_KEY_LABEL).ok()
     }
 
-    /// Opens what [`crate::seal_for_machine`] sealed for this machine's receiving key, for the same
-    /// `purpose` and `binding` (card T26: "adopt opens with this machine's keystore"). `policy` is
-    /// the read of the vault's crypto policy made for this open: a capsule whose point (list, object
-    /// epoch) it does not read for the class "between your machines" is refused with
-    /// `secret.capsule_point_not_read` BEFORE the private key is derived, and is not consumed.
-    /// Refused with `secret.not_sealed_for_this_machine` when this keystore has no receiving key,
-    /// or the envelope was sealed for another machine, purpose or thing, or was changed.
+    /// Opens what [`crate::seal_for`] sealed for this machine's receiving key, for the same `purpose`
+    /// and `binding` (card T26: "adopt opens with this machine's keystore"): the ONE open of a
+    /// capsule. `policy` is the read of the vault's crypto policy made for this open. The capsule is
+    /// read under the class its seal wrote it under, which for a capsule that carries none is the
+    /// one fixed mapping of its purpose ([`crate::policy::unstamped_class`]); no caller hands a
+    /// class in. A capsule whose point (list, object epoch) the policy does not read for that class
+    /// is refused with `secret.capsule_point_not_read` BEFORE the private key is derived, and is not
+    /// consumed. Refused with `secret.not_sealed_for_this_machine` when this keystore has no
+    /// receiving key, or the envelope was sealed for another machine, purpose or thing, or was
+    /// changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        self.open_sealed_as(policy, None, purpose, binding, sealed)
-    }
-
-    /// [`Keystore::open_sealed_for_this_machine`] for a purpose whose capsules have a declared class
-    /// (`declared`: what the purpose or a pack's declaration of the sealed format states, the same
-    /// value its seal was handed). The capsule is read under the class its seal wrote it under: the
-    /// one both ends work out for a capsule that carries none ([`crate::policy::unstamped_class`]).
-    /// It opens nothing that the other door does not: only what was sealed for this machine's key.
-    pub fn open_sealed_as(&self, policy: &crate::PolicyRead, declared: Option<crate::CapsuleClass>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
-        // Before any key: every part is a capsule, and the policy reads each one's point and payload cipher.
-        let points = sealed.capsule_points().ok_or_else(not_for_this_machine)?;
-        let class = crate::policy::unstamped_class(declared);
-        if !points.iter().all(|point| policy.reads(class, point)) {
+        // Before any key, and before a ciphertext or a list is copied: every part is a capsule, and the policy
+        // reads each one's point and payload cipher, asked on the borrowed frames and headers.
+        let class = crate::policy::unstamped_class(purpose);
+        if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
@@ -602,7 +613,7 @@ impl Keystore {
         w
     }
 
-    fn decode(&mut self, plain: &[u8]) -> Option<()> {
+    fn decode<'p>(&mut self, plain: &'p [u8]) -> Option<Reader<'p>> {
         let mut r = Reader::new(plain);
         if r.u8()? != CONTENTS_VERSION {
             return None;
@@ -652,8 +663,7 @@ impl Keystore {
             };
             self.deposits.insert(wrap, Deposited { secret, sealed, known });
         }
-        self.part_keys = part_keys::decode(&mut r)?;
-        r.is_done().then_some(())
+        Some(r)
     }
 }
 

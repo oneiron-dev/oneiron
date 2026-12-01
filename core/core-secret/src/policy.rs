@@ -63,13 +63,18 @@ pub fn class_of(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> Capsul
     if declared == Some(CapsuleClass::KeptForYears) { CapsuleClass::KeptForYears } else { by_role }
 }
 
-/// The class of a capsule that carries none (today's exchange `0x0101`), as BOTH its seal and its open work it out:
-/// between your machines, because the one keystore that opens such a capsule is a machine's of the same Owner,
-/// raised to kept for years by what its purpose declares. One fixed class per purpose. A capsule of any other class
-/// needs the list form, whose header carries the class under its authentication; the open of that form requires
-/// the stamped class to be the one worked out here from the recipient's role and the purpose.
-pub fn unstamped_class(declared: Option<CapsuleClass>) -> CapsuleClass {
-    class_of(CapsuleClass::BetweenYourMachines, declared)
+/// The class of a capsule that carries none (today's exchange `0x0101`), by its PURPOSE alone: the ONE fixed mapping
+/// that the seal and every open use. It is this build's, and no caller hands a class to either door; a capsule's
+/// authentication binds its purpose, so what a purpose maps to cannot be changed for a capsule that exists.
+///
+/// The mapping: EVERY purpose maps to "between your machines", because the one keystore that opens such a capsule
+/// is a machine's of the same Owner (the three sealed today: `secret.world_key_wrap`, `secret.travelling_value`
+/// and the hand-over's image for the next home). No purpose maps to "kept for years" or "to someone else": a
+/// capsule of those classes, by its recipient's role or by what its purpose declares ([`class_of`]), is not
+/// written in this form at all. Its seal waits for the list form, whose header carries the class under its
+/// authentication.
+pub fn unstamped_class(_purpose: core_base::fingerprint::Purpose) -> CapsuleClass {
+    CapsuleClass::BetweenYourMachines
 }
 
 /// The exchange id the leaf writes a list as. Today's two parts are `0x0101`; every other list is the list form,
@@ -156,26 +161,40 @@ fn list<'v>(map: &'v BTreeMap<String, Value>, entry: &str) -> Result<&'v [Value]
     map.get(entry).and_then(Value::as_list).ok_or_else(|| shape(format!("{entry} is a list")))
 }
 
-/// Ids as stored: no more than `most`, asked before anything is collected; whole numbers of two bytes in rising
-/// order, none twice.
-fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
+fn id_of(stored: &Value) -> Option<u16> {
+    stored.as_int().and_then(|n| u16::try_from(n).ok())
+}
+
+/// The one walk over ids as stored, on the borrowed values, and it gives no list: no more than `most`; whole
+/// numbers of two bytes in rising order, none twice; each one passing `each`. It ends at the first fault.
+fn checked_ids(stored: &[Value], most: usize, what: &str, each: &dyn Fn(u16) -> Result<(), Unreadable>) -> Result<(), Unreadable> {
     if stored.len() > most {
         return Err(shape(format!("{what} names more ids than the {most} there can be")));
     }
-    let ids = stored.iter().map(|id| id.as_int().and_then(|n| u16::try_from(n).ok())).collect::<Option<Vec<u16>>>();
-    let ids = ids.ok_or_else(|| shape(format!("{what} holds ids of two bytes")))?;
-    if !ids.windows(2).all(|pair| pair[0] < pair[1]) {
-        return Err(shape(format!("{what} names its ids in rising order, none twice")));
+    let mut before = None;
+    for value in stored {
+        let id = id_of(value).ok_or_else(|| shape(format!("{what} holds ids of two bytes")))?;
+        if before.is_some_and(|before| before >= id) {
+            return Err(shape(format!("{what} names its ids in rising order, none twice")));
+        }
+        each(id)?;
+        before = Some(id);
     }
-    Ok(ids)
+    Ok(())
+}
+
+/// Ids as stored, collected once after [`checked_ids`] passed them.
+fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
+    checked_ids(stored, most, what, &|_| Ok(()))?;
+    Ok(stored.iter().filter_map(id_of).collect())
 }
 
 /// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every
-/// build), every one a row of the catalogue.
+/// build), in rising order, none twice, every one a row of the catalogue; collected once after the walk passed.
 fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    let list: Vec<AlgorithmId> = ids(stored, most, what)?.into_iter().map(AlgorithmId).collect();
-    rule::check_list(&list, catalogue)?;
-    Ok(list)
+    let a_row = |id: u16| if catalogue.iter().any(|facts| facts.id.0 == id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) };
+    checked_ids(stored, most, what, &a_row)?;
+    Ok(stored.iter().filter_map(id_of).map(AlgorithmId).collect())
 }
 
 fn ids_value(ids: impl Iterator<Item = u16>) -> Value {
@@ -224,8 +243,14 @@ impl ClassPolicy {
 
     fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<ClassPolicy, Unreadable> {
         let map = entries(value, &[RULE, WRITTEN, READ, LEAVING], "a class")?;
+        // Only the policy's own grammar says that a later build wrote the value ([`check`]). A rule of another
+        // grammar inside a policy of this one is malformed: no build writes it.
+        let rule = Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue).map_err(|unreadable| match unreadable {
+            Unreadable::GrammarVersion(version) => shape(format!("a class's rule states grammar {version} inside a policy of grammar {}", rule::GRAMMAR_V1)),
+            other => other,
+        })?;
         Ok(ClassPolicy {
-            rule: Rule::read(map.get(RULE).ok_or_else(|| shape("a class states its rule"))?, catalogue)?,
+            rule,
             written: algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?,
             read: spans(list(map, READ)?, catalogue)?,
             leaving: spans(list(map, LEAVING)?, catalogue)?,
@@ -449,9 +474,10 @@ impl Policy {
 /// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     conditions(before, after, signer)?;
-    match after.map(|after| Policy::read(after, &rule::catalogue_facts())) {
-        Some(Ok(new)) if new.signed_as > crate::SIGNATURE_FORMAT => {
-            let why = format!("the act asks the next act for signature format {}; this build makes format {} and could sign no act after it", new.signed_as, crate::SIGNATURE_FORMAT);
+    // Read from the fields every grammar keeps, so the line of a later build's value is held to as well.
+    match after.and_then(kept_fields) {
+        Some((_, signed_as)) if signed_as > crate::SIGNATURE_FORMAT => {
+            let why = format!("the act asks the next act for signature format {signed_as}; this build makes format {} and could sign no act after it", crate::SIGNATURE_FORMAT);
             Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
         }
         _ => Ok(()),

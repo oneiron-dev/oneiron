@@ -354,7 +354,7 @@ fn a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open()
     for (count, entries) in [(0u32, 0), (2, 2), (2, 1)] {
         let tail = [&count.to_le_bytes()[..], &entry.repeat(entries)].concat();
         let refusal = Keystore::open(old_keystore_folder_with_tail(&tail).path()).unwrap_err();
-        assert_eq!(refusal.word, words::KEYSTORE_DAMAGED, "{count} stated, {entries} written");
+        assert_eq!(refusal.word, words::KEYSTORE_PART_KEYS_NOT_READ, "{count} stated, {entries} written");
     }
     assert!(Keystore::open(old_keystore_folder_with_tail(&[&1u32.to_le_bytes()[..], &entry].concat()).path()).is_ok(), "one whole entry reads");
 }
@@ -377,9 +377,53 @@ fn a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_or
         ("the two entries in falling order", 2, [&second[..], &first[..]].concat()),
         ("a count far above the entries", u32::MAX, one.clone()),
     ];
+    // Each is refused with the word that says it is the part keys this build does not read (a build before the
+    // strict reader took the first and the fifth): the file is left as it is, for the build that wrote it.
     for (what, count, entries) in refused {
-        assert_eq!(with(count, &[&entries]).unwrap_err().word, words::KEYSTORE_DAMAGED, "{what}");
+        let folder = old_keystore_folder_with_tail(&[&count.to_le_bytes()[..], &entries[..]].concat());
+        let before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+        let refusal = Keystore::open(folder.path()).unwrap_err();
+        assert_eq!(refusal.word, words::KEYSTORE_PART_KEYS_NOT_READ, "{what}");
+        assert!(refusal.why.contains("left as it is"), "{what}: {}", refusal.why);
+        assert_eq!(std::fs::read(folder.path().join(SEALED_FILE)).unwrap(), before, "{what}: no stored byte changed");
     }
+}
+
+/// The reading of the inventory's hand-in, MED: a tail that declares one entry and holds two whole ones is refused
+/// by the walk over the borrowed bytes, before any key is copied: the reader of the part keys gives nothing for it.
+#[test]
+fn a_keystore_tail_that_holds_more_than_it_declares_is_refused_before_a_key_is_copied() {
+    let (one, other) = (tail_entry(TEST_PART.0, &[7; 32], &[9; 32]), tail_entry(TEST_PART.0, &[8; 32], &[9; 32]));
+    let read = |tail: Vec<u8>| crate::keystore::part_keys::decode(&mut crate::codec::Reader::new(&tail)).map(|keys| keys.len());
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one].concat()), Some(1));
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one, &other].concat()), None, "one entry declared, two held");
+    assert_eq!(read([&1u32.to_le_bytes()[..], &one, &[0u8][..]].concat()), None, "one byte past the entries");
+}
+
+/// The reading of the inventory's hand-in, MED: where a draw is handed in, every random byte comes from it. A seal
+/// to a public key made twice from the same draw is the same capsule byte for byte (its seal id and the leaf's
+/// seal draw from it), and it opens. The save that the making of a part key reaches draws from the handed-in draw
+/// too: two keystores of the same file make the same key from the same draw and are then the same file.
+#[test]
+fn a_seal_and_the_save_of_a_part_key_draw_every_random_byte_from_the_draw_handed_in() {
+    let mut ks = Keystore::in_memory();
+    let (to, policy) = (ks.receiving_key().unwrap(), crate::PolicyRead::never_changed());
+    let context = crate::CapsuleContext::between_machines(crate::Protects::Payload);
+    let sealed = |seed: u8| crate::envelope::seal_for_from(&policy, &context, &to, T, b"thing", b"plain", &mut repeatable_draw(seed)).unwrap().sealed().unwrap().into_parts().0;
+    assert_eq!(sealed(1).as_bytes(), sealed(1).as_bytes(), "the same draw, the same capsule");
+    assert_ne!(sealed(1).as_bytes(), sealed(2).as_bytes());
+    assert_eq!(ks.open_sealed_for_this_machine(&policy, T, b"thing", &sealed(1)).unwrap(), b"plain");
+
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    drop(Keystore::open(one.path()).unwrap());
+    for file in [MACHINE_KEY_FILE, SEALED_FILE] {
+        std::fs::copy(one.path().join(file), other.path().join(file)).unwrap();
+    }
+    let file_after_a_part_key = |folder: &std::path::Path| {
+        Keystore::open(folder).unwrap().make_part_key(TEST_PART, &mut repeatable_draw(7)).unwrap();
+        std::fs::read(folder.join(SEALED_FILE)).unwrap()
+    };
+    assert_eq!(file_after_a_part_key(one.path()), file_after_a_part_key(other.path()), "the save drew from the draw handed in");
 }
 
 /// The handle of a key of the test's part with this public half, as the keystore works it out.

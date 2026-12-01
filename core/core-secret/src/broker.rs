@@ -9,6 +9,7 @@
 
 use crate::custody::{CustodyReceipt, CustodyRecord, KEPT_VALUE_LIFE, ValueMove, ValueState, must_be_kept, open_version};
 use crate::envelope::wipe_vec;
+use crate::renewal::{RenewalClient, must_not_be_ended};
 use crate::{Keystore, SecretId, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -77,6 +78,25 @@ pub enum Placement {
     /// of a caller: it is sent in the body of one request to `issuer` at `path` ([`renewal_request`]) and buys
     /// a short-lived value, which goes into `authorization: Bearer <short-lived value>` ([`place_renewed`]).
     BearerRenewed { issuer: Destination, path: String },
+    /// As [`Placement::BearerRenewed`], for a login that was given to a client the issuer knows: the renewal
+    /// names the client by its id, and a confidential client by its secret too ([`RenewalClient`]). A variant of
+    /// its own, added last: a placement also travels positionally (a put's args, a custody row), where a variant
+    /// cannot grow a field.
+    BearerRenewedByClient { issuer: Destination, path: String, client: RenewalClient },
+    /// The secret of a confidential client at `issuer`, a kept value of its own. It goes in the body of a renewal
+    /// to this issuer, for a login whose placement names it by its handle, and into no request of a caller.
+    ClientSecret { issuer: Destination },
+}
+
+impl Placement {
+    /// The issuer, the path and the client of a login that renews itself; `None` for a value that does not.
+    pub fn renewal(&self) -> Option<(&Destination, &str, Option<&RenewalClient>)> {
+        match self {
+            Placement::BearerRenewed { issuer, path } => Some((issuer, path, None)),
+            Placement::BearerRenewedByClient { issuer, path, client } => Some((issuer, path, Some(client))),
+            Placement::BearerHeader | Placement::Header(_) | Placement::ClientSecret { .. } => None,
+        }
+    }
 }
 
 /// How a request was sorted.
@@ -292,24 +312,28 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
     }
     must_be_kept(record)?;
+    let header = match &record.placement {
+        Placement::BearerHeader => None,
+        Placement::Header(name) => Some(name.to_ascii_lowercase()),
+        // The rule of a login that renews itself and of a client's secret: the kept value goes to its issuer and
+        // nowhere else. Refused before the value is opened.
+        Placement::BearerRenewed { .. } | Placement::BearerRenewedByClient { .. } | Placement::ClientSecret { .. } => {
+            return Err(Refusal::new(words::WRONG_SECRET, "the kept value of a login that renews itself, and the secret of its client, are never placed in a request: the short-lived value a renewal buys is"));
+        }
+    };
     let mut value = open_version(keystore, record, admitted.version)?;
     if !watchable(&value) {
         wipe_vec(&mut value);
         return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the value is too short, holds `%` or the redaction mark, lies inside the mark, or is not visible ASCII: its stripping from an answer could not be sure, so it is not placed"));
     }
-    let (header_name, header_value) = match &record.placement {
-        Placement::BearerHeader => {
+    let (header_name, header_value) = match header {
+        Some(name) => (name, value.clone()),
+        None => {
             // Sized once: a buffer that grows leaves an unwiped copy behind.
             let mut v = Vec::with_capacity(7 + value.len());
             v.extend_from_slice(b"Bearer ");
             v.extend_from_slice(&value);
             ("authorization".to_string(), v)
-        }
-        Placement::Header(name) => (name.to_ascii_lowercase(), value.clone()),
-        // The rule of a login that renews itself: its kept value goes to its issuer and nowhere else.
-        Placement::BearerRenewed { .. } => {
-            wipe_vec(&mut value);
-            return Err(Refusal::new(words::WRONG_SECRET, "the kept value of a login that renews itself is never placed in a request: the short-lived value it buys is"));
         }
     };
     let r = admitted.request;
@@ -317,8 +341,9 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
 }
 
 /// The one request by which a login that renews itself buys its short-lived value: where it goes, and its body,
-/// which holds the kept value (`grant_type=refresh_token&refresh_token=<the value, percent-encoded>`). It prints
-/// nothing and is wiped when dropped.
+/// which holds the kept value and, when the login names a client, the client's id and secret
+/// (`grant_type=refresh_token&refresh_token=<the value>&client_id=<id>&client_secret=<secret>`, each
+/// percent-encoded). It prints no byte of its body and is wiped when dropped.
 pub struct RenewalRequest {
     pub issuer: Destination,
     pub path: String,
@@ -338,28 +363,83 @@ impl Drop for RenewalRequest {
     }
 }
 
+impl fmt::Debug for RenewalRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RenewalRequest(POST {}{}, a body of {} bytes)", self.issuer.host, self.path, self.body.len())
+    }
+}
+
+/// `&name=` and the percent-encoded value, onto a body sized before; the encoded copy made here is wiped.
+fn push_form_field(body: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    let mut encoded = percent_encoded(value, b"0123456789ABCDEF");
+    body.extend_from_slice(name);
+    body.extend_from_slice(&encoded);
+    wipe_vec(&mut encoded);
+}
+
+/// The secret of the confidential client a login names, opened for one renewal to `issuer`. `client` is the custody
+/// record the Gate read by the handle `named`. Refused with `secret.client_not_connected`, which says what to
+/// connect, when that record is not in custody; and with `secret.wrong_secret` when it is not kept as the secret
+/// of a client at this issuer: a login cannot send any other kept value to its issuer by naming it.
+fn open_client_secret(keystore: &Keystore, issuer: &Destination, named: crate::Handle, client: Option<&CustodyRecord>) -> Result<Vec<u8>, Refusal> {
+    let Some(client) = client.filter(|c| c.id == named.0 && c.state == ValueState::Kept) else {
+        return Err(Refusal::new(words::CLIENT_NOT_CONNECTED, format!("the login names the secret of its client as {}, and no such value is in custody: connect the client's secret for the issuer {} (a put with the placement of a client's secret, or a rotation of that value), then use the login again", named.text(), issuer.host)));
+    };
+    if client.placement != (Placement::ClientSecret { issuer: issuer.clone() }) {
+        return Err(Refusal::new(words::WRONG_SECRET, format!("the value {} is not kept as the secret of a client at the issuer {}: it does not go there", named.text(), issuer.host)));
+    }
+    open_version(keystore, client, client.version())
+}
+
 /// The renewal of the value an admitted use names. `None`: the value does not renew itself, and [`place`] places it.
-pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, admitted: &AdmittedUse) -> Result<Option<RenewalRequest>, Refusal> {
-    let Placement::BearerRenewed { issuer, path } = &record.placement else { return Ok(None) };
+/// `client` is the custody record of the client's secret, which the Gate reads by the handle the login's placement
+/// names ([`RenewalClient::secret`]); `None` where the login names no confidential client. The body goes to the
+/// issuer the login's placement names and nowhere else; it can NOT reach a kept value that is not this login's or
+/// the secret of a client at this same issuer.
+pub fn renewal_request(keystore: &Keystore, record: &CustodyRecord, client: Option<&CustodyRecord>, admitted: &AdmittedUse) -> Result<Option<RenewalRequest>, Refusal> {
+    let Some((issuer, path, named)) = record.placement.renewal() else { return Ok(None) };
     if record.id != admitted.secret {
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value"));
     }
     must_be_kept(record)?;
-    let mut value = open_version(keystore, record, admitted.version)?;
-    let mut body = Vec::with_capacity(39 + 3 * value.len());
-    body.extend_from_slice(b"grant_type=refresh_token&refresh_token=");
-    body.extend_from_slice(&percent_encoded(&value, b"0123456789ABCDEF"));
+    must_not_be_ended(record)?;
+    let client_id = named.map_or("", RenewalClient::id);
+    let mut client_secret = match named.and_then(RenewalClient::secret) {
+        Some(handle) => open_client_secret(keystore, issuer, handle, client)?,
+        None => Vec::new(),
+    };
+    let mut value = match open_version(keystore, record, admitted.version) {
+        Ok(value) => value,
+        Err(refused) => {
+            wipe_vec(&mut client_secret);
+            return Err(refused);
+        }
+    };
+    // Sized once: a buffer that grows leaves an unwiped copy behind.
+    let sized = b"grant_type=refresh_token&refresh_token=&client_id=&client_secret=".len() + 3 * (value.len() + client_id.len() + client_secret.len());
+    let mut body = Vec::with_capacity(sized);
+    body.extend_from_slice(b"grant_type=refresh_token");
+    push_form_field(&mut body, b"&refresh_token=", &value);
     wipe_vec(&mut value);
-    Ok(Some(RenewalRequest { issuer: issuer.clone(), path: path.clone(), body }))
+    if named.is_some() {
+        push_form_field(&mut body, b"&client_id=", client_id.as_bytes());
+    }
+    if !client_secret.is_empty() {
+        push_form_field(&mut body, b"&client_secret=", &client_secret);
+        wipe_vec(&mut client_secret);
+    }
+    assert!(body.len() <= sized, "the body of a renewal never grows past the size it was given");
+    Ok(Some(RenewalRequest { issuer: issuer.clone(), path: path.to_string(), body }))
 }
 
 /// Places the short-lived value a renewal bought into the request of an admitted use of a login that renews
 /// itself. The answer is then stripped of the short-lived value AND of the kept one. The admission is consumed.
 pub fn place_renewed(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, short_lived: &[u8]) -> Result<PlacedRequest, Refusal> {
-    if record.id != admitted.secret || !matches!(record.placement, Placement::BearerRenewed { .. }) {
+    if record.id != admitted.secret || record.placement.renewal().is_none() {
         return Err(Refusal::new(words::WRONG_SECRET, "the record is of another value, or of one that does not renew itself"));
     }
     must_be_kept(record)?;
+    must_not_be_ended(record)?;
     if !watchable(short_lived) {
         return Err(Refusal::new(words::VALUE_NOT_WATCHABLE, "the short-lived value the issuer gave could not be stripped from an answer for sure, so it is not placed"));
     }

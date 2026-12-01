@@ -19,7 +19,7 @@ fn a_renewed_logins_kept_value_goes_to_its_issuer_only_and_an_answer_is_stripped
     // The kept value is never placed in a caller's request.
     assert_eq!(place(&ks, &record, admitted()).unwrap_err().word, words::WRONG_SECRET);
     // It goes to the issuer the Owner named at the put, in the body.
-    let renewal = renewal_request(&ks, &record, &admitted()).unwrap().expect("a login that renews itself");
+    let renewal = renewal_request(&ks, &record, None, &admitted()).unwrap().expect("a login that renews itself");
     assert_eq!((&renewal.issuer, renewal.path.as_str(), renewal.body()), (&issuer, "/token", format!("grant_type=refresh_token&refresh_token={refresh}").as_bytes()));
     // What is placed is the short-lived value, and an answer that says either value back holds neither.
     let placed = place_renewed(&ks, &record, admitted(), short_lived.as_bytes()).unwrap();
@@ -31,5 +31,5 @@ fn a_renewed_logins_kept_value_goes_to_its_issuer_only_and_an_answer_is_stripped
     assert_eq!(place_renewed(&ks, &record, admitted(), b"short").unwrap_err().word, words::VALUE_NOT_WATCHABLE);
     let plain = keep(&mut ks, &fake_openai_key('R'), false);
     let use_of_plain = admit_use(&plain, UseAsk { granted: Some(binding()), request: OutsideRequest { host: binding().destination.host.clone(), method: "GET".into(), path: "/messages".into() }, hold: None }, &table).unwrap();
-    assert!(renewal_request(&ks, &plain, &use_of_plain).unwrap().is_none());
+    assert!(renewal_request(&ks, &plain, None, &use_of_plain).unwrap().is_none());
 }

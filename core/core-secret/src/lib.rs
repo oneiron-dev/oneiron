@@ -66,6 +66,7 @@ pub mod envelope;
 pub mod inventory;
 mod keystore;
 pub mod policy;
+pub mod renewal;
 pub mod rule;
 pub mod scan;
 pub mod settings;
@@ -77,7 +78,7 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_machine};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
-pub use inventory::{CapsuleContext, InInventory, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
+pub use inventory::{CapsuleContext, HandedKeyRecord, InInventory, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
@@ -413,6 +414,14 @@ pub mod words {
     pub const POLICY_LIFT_NOT_THE_OWNERS_ALONE: Name = Name::new("secret.policy_lift_not_the_owners_alone");
     /// Condition 8: an act under a Grant does more than tighten.
     pub const POLICY_GRANT_ONLY_TIGHTENS: Name = Name::new("secret.policy_grant_only_tightens");
+    /// A login names the secret of its client, and that value is not in custody, or the issuer refused the client.
+    pub const CLIENT_NOT_CONNECTED: Name = Name::new("secret.client_not_connected");
+    /// The issuer ended a login that renews itself: no request is made for it until the Owner connects it again.
+    pub const LOGIN_ENDED: Name = Name::new("secret.login_ended");
+    /// The keystore file opens, and the part keys at its end are not as this build writes them.
+    pub const KEYSTORE_PART_KEYS_NOT_READ: Name = Name::new("secret.keystore_part_keys_not_read");
+    /// A seal was told that it wraps a key, and the bytes it was handed are not that key.
+    pub const WRAP_NOT_OF_ITS_KEY: Name = Name::new("secret.wrap_not_of_its_key");
 }
 
 /// Every word of [`words`].
@@ -480,6 +489,10 @@ pub fn words() -> Vec<Name> {
         POLICY_LEAVES_WITHOUT_CLOSE,
         POLICY_LIFT_NOT_THE_OWNERS_ALONE,
         POLICY_GRANT_ONLY_TIGHTENS,
+        CLIENT_NOT_CONNECTED,
+        LOGIN_ENDED,
+        KEYSTORE_PART_KEYS_NOT_READ,
+        WRAP_NOT_OF_ITS_KEY,
     ]
 }
 

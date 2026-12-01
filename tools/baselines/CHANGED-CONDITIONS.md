@@ -94,3 +94,18 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-memory `the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's list holds 24 words, each once
   (it held 23): `memory.side_rows_not_handed` is added (a door that was handed no side rows refuses a plain row's
   put), and the test names it.
+- core-secret `a_capsule_is_read_under_the_class_its_seal_wrote_it_under`, `a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its_revision`,
+  `every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registration` and
+  `a_packs_declared_class_reaches_the_seal_the_open_and_the_registration`: a capsule that carries no class is of the
+  one class its purpose maps to in this build, "between your machines" for every purpose, and no open takes a class
+  from its caller (`Keystore::open_sealed_as` is gone). A purpose declared "kept for years" made such a capsule
+  before; now its seal waits for the list form (the reading of the inventory's hand-in, HIGH on `keystore.rs`).
+- core-secret `every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registration`: a registration's
+  `key_records` are the ids of the recipient's signed key records that the seal's caller hands in; with none handed
+  the list is empty. It held the keystore's handles of the parts before, which are no record's id (the reading of
+  the inventory's hand-in, HIGH on `inventory.rs`).
+- core-secret `a_keystore_file_whose_part_key_is_of_no_row_or_of_another_length_or_out_of_order_does_not_open` and
+  `a_keystore_file_with_an_empty_or_a_repeated_list_of_part_keys_does_not_open`: a keystore file that opens and whose
+  part keys are not as this build writes them is refused with `secret.keystore_part_keys_not_read`, which says that
+  the file is left as it is for the build that wrote it; it was `secret.keystore_damaged` (the reading of the
+  inventory's hand-in, MED on `part_keys.rs`, the stricter tail).

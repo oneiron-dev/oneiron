@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, the inventory's registration half, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.38 s**; `cargo test -p core-secret` **2.99 s**; lines of Rust **11,298**
-(`cargo check --workspace` after such an edit: 4.01 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
-(`src/inventory.rs` and `src/inventory/tests.rs` are new). Before this run: 10,418 (the crypto policy). Before that: 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
+**The three numbers (second core wave, the renewal's client and the mends of the inventory's reading, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
+`cargo check -p core-secret` after a warm one-line edit **0.47 s**; `cargo test -p core-secret` **2.95 s**; lines of Rust **12,251**
+(`cargo check --workspace` after such an edit: 4.05 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
+(`src/renewal.rs` and `src/tests/renewal_client.rs` are new.) Before this run: 11,298 (the inventory's registration half). Before that: 10,418 (the crypto policy), 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
@@ -758,3 +758,34 @@ inv-9 | DOCS-DIFFER | light | the design's "where it lives" is here the purpose 
 Twelve faults were put into the inventory's code and run against its tests: ten failed a test at once, and the two
 that passed (a registration bound to its purpose alone; a key's commitment made under the capsule's purpose) each
 fail a line of the tests since.
+
+## Second core wave: the client of a login that renews itself, and the mends of the inventory's reading
+
+Builder r1-renewal-1, Tue 1 Dec 2026. Two pieces: `src/renewal.rs` with its tests (`src/tests/renewal_client.rs`), and
+ten mends of the second reading of the inventory's hand-in, one commit each, each test written first.
+
+Old code read for the renewal (the old engine at fc850abbb26): `crates/oneiron/src/connector_key/setup.rs`
+(`exchange_google_refresh`, `StoredGoogleGrant`, `GrantAccess`) and `crates/oneiron/src/connector_key/setup/microsoft_code.rs`
+(`refresh_stored_microsoft_grant_at`). What they did, and what is here:
+- The old grant was ONE kept value, a JSON text of the refresh value, the client's id and the client's secret. Here the
+  client's secret is a kept value of its own (`Placement::ClientSecret { issuer }`), the login's placement names it by
+  its handle (`Placement::BearerRenewedByClient`), and the id stands in the row.
+- The old form of the renewal is kept: `grant_type`, `refresh_token`, `client_id`, and `client_secret` when there is one,
+  in the body, percent-encoded.
+- The old engine exchanged at every call and kept no short-lived value ("presented once and never kept"), so it had
+  no rule of expiry. Here: `renewal_due`, with the Setting `secret.renew_ahead_seconds`.
+- The old Microsoft refresh wrote a newer refresh value back to custody after the door returned. Here:
+  `deposit_replaced`, then `replace_deposited`, in the two phases of card T27.
+
+ren-1 | CONTRACT-GAP | medium | a placement cannot change after its put: a login whose client's secret was ERASED (not rotated) is connected again by a new put, under a new handle
+ren-2 | SILENT | medium | an issuer that replaces the kept value at every renewal adds one version entry (without sealed bytes) to the custody row and one fingerprint to the keystore's index per renewal; dropping the entries of versions whose keys are retired is a custody change of its own
+ren-3 | TYPE-GAP | light | the issuer's answer is read for three members without a JSON parser (none below the host): a value with an escape in it reads as absent, and a member of the same name inside a nested object is taken
+ren-4 | CONTRACT-GAP | medium | a replaced value whose commit is lost is dropped by the sweep of deposits; the old value is then sent once more, and an issuer that refuses it ends the login. The Gate can keep the deposit across a reopen by naming it in its open act
+ren-5 | SILENT | light | after `end_login` the wrapping key of the ended version stays in the keystore until the Owner's rotation retires it (`retire_after` keeps the newest version's key of a kept value); the row holds no sealed bytes of it
+ren-6 | DOCS-DIFFER | light | the renewal sends no `scope` (the old Microsoft refresh sent the stored one): the issuer keeps the scope the login was granted
+ren-7 | CROSS-NOTION | medium | `secret.renew_ahead_seconds` is declared beside its rule (`renewal::renew_ahead_key`) and is not in `settings::setting_keys`; until the Gate's table declares it, the Gate reads the default of 60 seconds
+ren-8 | CROSS-NOTION | heavy | the Gate's renewal step is as it was: it hands in no client's record, reads the answer itself, keeps no expiry and commits no replaced value. A login of a confidential client is refused there with `secret.client_not_connected` until the join
+inv-10 | CONTRADICTION | medium | a purpose declared "kept for years" makes no capsule today: a capsule without a class has the one class of its purpose, "between your machines", so seam 3 reaches the seal as a wait and no registration until the list form is sealed
+inv-11 | TYPE-GAP | medium | CHOICE: a key's commitment stays core-base's one digest (`Id::of`), whose BLAKE3 state is not wiped when it ends, so the last block of the key stays in the hasher's buffer until that memory is used again. The framing of an id is core-base's rule and is not written a second time here; Secret wipes the key's own buffers. Needed: a digest for secret input in core-base (blake3's `zeroize` feature), then `KeyCommitment::of` and `WorldKey::commitment` call it
+inv-12 | TYPE-GAP | medium | inv-8 is mended in part: `seal_for_from` seals to a public key with every random byte from the draw handed in, and the save that `make_part_key` reaches draws from its draw (`envelope::DrawRng` gives a draw to the leaf's seal; `rand_core` is a direct dependency for the trait). The entries WITHOUT a draw (`seal_for`, `seal_for_machine`, `seal_world_key`, `seal_value_for_custody`, `Keystore::save`) still draw from the operating system: their callers in the Gate's bodies hand no draw yet
+inv-13 | CONTRACT-GAP | light | a world key's wrap seals a form of the key (split by its pad), so it goes through the crate's inner door `seal_registered`; every caller outside the crate seals a wrap only around the key's own 32 bytes

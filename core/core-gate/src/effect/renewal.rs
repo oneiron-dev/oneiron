@@ -72,7 +72,8 @@ pub(super) fn place_for(gate: &Gate, port: &dyn OutsidePort, leaving: &Leaving, 
     let (mut value, bought) = match held {
         Some(value) => (value, false),
         None => {
-            let Some(renewal) = renewal_request(&gate.keystore, record, &admitted)? else {
+            // TRIAL[cw2-r1-renewal-1]: no client's record is handed in yet; the join reads it by the handle the login's placement names.
+            let Some(renewal) = renewal_request(&gate.keystore, record, None, &admitted)? else {
                 return place(&gate.keystore, record, admitted);
             };
             // A renewal that fails changes nothing: the value this Gate holds stays for the requests it still serves.
