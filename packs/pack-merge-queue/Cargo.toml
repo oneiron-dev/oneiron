@@ -18,6 +18,8 @@ postcard = { workspace = true }
 # the base host (`tests/queue/`). Only the tests see these crates.
 [dev-dependencies]
 core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-secret = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }

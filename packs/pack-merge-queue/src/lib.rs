@@ -109,19 +109,13 @@ pub mod keys {
 /// The one effect its writes reach: the queue's rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("queue.rows");
 
-/// The names of other packs this pack leans on, as their briefs and published names give them.
+/// The names of other packs this pack leans on, as their briefs give them.
 pub mod leaned {
     use core_pack_api::base::register::Name;
-    // NAMES[code-history]: the verbs and the power of the pack `code`, from its brief's declaration.
+    // NAMES[code-history]: the two verbs of the pack `code` the queue's step calls, from its brief's declaration.
+    // The power of each is its own name: a build declares no power `code.head.advance`.
     pub const CODE_COMMIT_RECORD: Name = Name::new("code.commit.record");
     pub const CODE_POINTER_ADVANCE: Name = Name::new("code.pointer.advance");
-    pub const CODE_HEAD_ADVANCE: Name = Name::new("code.head.advance");
-    pub const CODE_CONFLICT_RECORD: Name = Name::new("code.conflict.record");
-    /// The published verb of the pack `tasks`.
-    pub const TASKS_CREATE: Name = Name::new("tasks.create");
-    // NAMES[code-workspace]: the verbs of the pack `workspace`, from its brief's declaration.
-    pub const WORKSPACE_OPEN: Name = Name::new("workspace.open");
-    pub const WORKSPACE_CLOSE: Name = Name::new("workspace.close");
 }
 
 /// The purposes of the ids the pack makes.

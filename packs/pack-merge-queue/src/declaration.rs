@@ -53,21 +53,11 @@ pub fn declaration() -> Declaration {
     d.words.error_words = words::ERRORS.to_vec();
     d.words.role_presets = role_presets();
     // The Grant the pack asks for itself: its own work's entry, the core's read power (its step reads the rows it
-    // drives through its own view), and the verbs of other packs its step calls.
-    // CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack holds `code.head.advance` and writes no pointer row.
-    d.grant_asked.powers = [
-        verbs::STEP,
-        powers::READ,
-        leaned::CODE_COMMIT_RECORD,
-        leaned::CODE_POINTER_ADVANCE,
-        leaned::CODE_HEAD_ADVANCE,
-        leaned::CODE_CONFLICT_RECORD,
-        leaned::TASKS_CREATE,
-        leaned::WORKSPACE_OPEN,
-        leaned::WORKSPACE_CLOSE,
-    ]
-    .into_iter()
-    .collect();
+    // drives through its own view), and the two verbs of `code-history` its step calls. A build refuses a Grant
+    // that names a power nobody in it declares, so a verb is asked for here only when this body calls it.
+    // CHOICE[MQ-4]: "the head is the queue's" is a Grant: the pack holds the power of `code.pointer.advance` and
+    // writes no pointer row.
+    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
