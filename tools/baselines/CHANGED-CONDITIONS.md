@@ -171,3 +171,8 @@ Each test below proves the same promise at the door that hands to a port, with a
   member is proved by our host's vouch that NAMES the account her record binds (`Presented::Account`, join line D16).
   A vouch that names no account, or another account of the same machine, proves nobody whose record binds one. What
   the test held of the accept, of the machine's word and of the put-out stands.
+- core-gate `walk::item_08_settings_and_schedule::item_8_every_setting_is_changed`: the key `vault.crypto_policy` is
+  in the tables (the encryption switch's join line C1). It has no value "set to its strictest": an act states the
+  whole policy at the next revision, and Secret's supplied check refuses every other. For that one key the test
+  sets the next revision of the declared default; every other key is set as before, and the test still holds that
+  every key changes and reads back as set.

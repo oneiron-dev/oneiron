@@ -227,7 +227,7 @@ fn bench() -> Gate {
     let decls: Vec<VerbDecl> = core_verbs.iter().map(|v| v.decl.clone()).collect();
     let core = merged_core(&decls);
     let compiled = vec![notes(), other()];
-    let tables = core_pack::put_together(&core, &compiled).expect("the core and the test packs put together");
+    let tables = crate::tables::put_together(&core, &compiled).expect("the core and the test packs put together");
     let (store, mut w) = Store::open_in_memory();
     w.set_kinds(&tables.kinds).expect("the kinds are handed to the Store");
     let copy = CopyState { storage: id("copy"), joined: true };
@@ -707,7 +707,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     let core_verbs = crate::core_body::all();
     let decls: Vec<VerbDecl> = core_verbs.iter().map(|v| v.decl.clone()).collect();
     let core = merged_core(&decls);
-    let tables = core_pack::put_together(&core, &[]).expect("the core alone");
+    let tables = crate::tables::put_together(&core, &[]).expect("the core alone");
     let (store, mut w) = Store::open_in_memory();
     w.set_kinds(&tables.kinds).expect("kinds");
     let copy = CopyState { storage: id("copy"), joined: true };

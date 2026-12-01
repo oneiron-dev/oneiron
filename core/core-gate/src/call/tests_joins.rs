@@ -978,7 +978,7 @@ fn the_words_and_purposes_of_call_and_effect_join_the_cores_declaration() {
     let missing: Vec<Name> = super::words().into_iter().chain(crate::effect::words()).filter(|w| !core.words.error_words.contains(w)).collect();
     assert!(missing.is_empty(), "since the join tables.rs holds both lists: {missing:?}");
     core_pack::validate(&core).expect("the core declares them under its own name");
-    core_pack::put_together(&core, &[]).expect("and puts together alone");
+    crate::tables::put_together(&core, &[]).expect("and puts together alone");
     let purposes = crate::tables::core_purposes();
     core_base::fingerprint::check_purposes_distinct(&purposes).expect("no purpose is declared twice");
     for p in super::purposes().into_iter().chain(crate::effect::purposes()) {

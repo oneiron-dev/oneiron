@@ -257,6 +257,19 @@ pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
     [key(keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT), key(keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)]
 }
 
+/// The rules the core's notions supply for keys they own (Setting's seam 2), handed to the table of keys beside the
+/// declarations at every build of the Gate's tables. Today one: Secret's order and check of the encryption policy
+/// (`vault.crypto_policy`, the encryption switch's join line C1). A key of a pack cannot name one.
+pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::SuppliedRule)> {
+    core_secret::policy::supplied_rules()
+}
+
+/// Pack's build of the tables with the supplied rules of the core's notions: the Gate's one way to put tables
+/// together, since the core's own declaration names a supplied rule.
+pub(crate) fn put_together(core: &Declaration, compiled: &[Declaration]) -> Result<Tables, Refusal> {
+    core_pack::put_together_with(core, compiled, &supplied_rules())
+}
+
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
 /// Gate keeps of a send only what proves it; on, it keeps the request and the answer until the row the send was
 /// bound to is erased.
@@ -315,6 +328,9 @@ fn vault_part() -> NotionPart {
     p.part.effects = vec![effect(effects::VAULT)];
     p.part.words.error_words = core_vault::words();
     p.part.words.purposes = purpose_names(&core_vault::purposes());
+    // The encryption policy registered in a vault (the encryption switch's join line C1): the key is the vault's by
+    // its name, `vault.crypto_policy`; its declaration, its order and its check are Secret's ([`supplied_rules`]).
+    p.part.keys = vec![core_secret::policy::key()];
     p
 }
 
@@ -841,7 +857,7 @@ pub fn build_tables(core: &Declaration, compiled: &[Declaration], catalogue: &dy
 /// 3. each of them that fits is taken, in name order, until no more fits; one that clashes or
 ///    names what nobody declares is left out with its refusal and the vault still opens (PK-5).
 pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue: &dyn View) -> Result<OpenedTables, Refusal> {
-    core_pack::put_together(core, compiled)?;
+    put_together(core, compiled)?;
     check_core_purposes()?;
 
     let (rows, unreadable) = core_pack::read_catalogue(catalogue);
@@ -901,7 +917,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         for decl in pending {
             let mut trial: Vec<Declaration> = compiled.iter().chain(taken.iter()).cloned().collect();
             trial.push(decl.clone());
-            match core_pack::put_together(core, &trial) {
+            match put_together(core, &trial) {
                 Ok(_) => taken.push(decl),
                 Err(refusal) => rest.push((decl, refusal)),
             }
@@ -913,7 +929,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         pending = rest.into_iter().map(|(d, _)| d).collect();
     }
 
-    let (mut tables, more) = core_pack::open_tables(core, compiled, &taken)?;
+    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
     left_out.extend(more);
     tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1097,7 +1113,7 @@ pub(crate) mod tests {
             panic!("validate refuses the core's own declaration: {r}");
         }
         check_core(&core_decls()).expect("the core checks: no name, purpose or act kind twice");
-        core_pack::put_together(&core, &[]).expect("the core alone is a build");
+        put_together(&core, &[]).expect("the core alone is a build");
         assert_eq!(core.name, CORE);
         // The vocabulary that can read the first bytes (step 2, 4.5).
         assert!(core.kinds.iter().any(|k| k.name == core_vault::log::KIND_SIGNED_ACT), "the kind of a signed act");
@@ -1433,7 +1449,7 @@ pub(crate) mod tests {
         let core = core();
         let installed = [alpha.clone(), relay.clone(), zeta.clone()];
         // Pack's own open refuses the whole vault for the one reference that does not resolve.
-        refused(core_pack::open_tables(&core, &[], &installed), pack_words::UNKNOWN_REFERENCE);
+        refused(core_pack::open_tables_with(&core, &[], &installed, &supplied_rules()), pack_words::UNKNOWN_REFERENCE);
         let opened = open_tables_from(&core, &[], &store.snapshot()).expect("the vault opens");
         assert_eq!(opened.left_out.iter().map(|(p, _)| p.name.clone()).collect::<Vec<_>>(), vec![n("relay")]);
         assert_eq!(opened.left_out[0].1.word, pack_words::UNKNOWN_REFERENCE);

@@ -186,7 +186,7 @@ fn mail_names_an_entry_now(g: &mut Gate) -> Name {
     let passed = core_pack::Verdict { hash: mail.content_hash(), passed: true };
     let on = core_pack::record_verdict(&g.store.snapshot(), &MAIL, passed, place()).expect("the verdict's rows");
     commit_rows(g, on, 201);
-    let later = core_pack::put_together(&core, &[mail]).expect("the later tables put together");
+    let later = crate::tables::put_together(&core, &[mail]).expect("the later tables put together");
     g.verbs = Arc::new(crate::verbs::build_verb_table(&later, &[], &[], &g.store.snapshot()).expect("the table of verbs built again"));
     entry
 }

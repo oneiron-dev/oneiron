@@ -1173,7 +1173,7 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     // Vault's frame verified the signature and made the parts: they are not made or checked again here.
     let parts = parts.ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
     let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
-    let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: false }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing; TRIAL[cw2-s1-setting-4]: the rooting's batch act is not proved here yet, so it is put to its key's supplied check as every other act
+    let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
     let mut setting = f.setting.clone();
     SettingFold.fold_act(&mut setting, &parts, &handed)?;
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
@@ -1199,6 +1199,22 @@ pub(crate) fn sign_in_changes_risky_settings(setting: &core_setting::SettingPart
     use core_setting::{SettingPlace, SlotId, SlotRead};
     let slot = SlotId { key: core_people::whom::SIGN_IN_CHANGES_RISKY_SETTINGS, place: SettingPlace::Vault };
     matches!(setting.read(&slot, keys, &SlotRead::NoRow), Some((SlotRead::Value(v), _)) if v.as_bool() == Some(true))
+}
+
+/// The encryption switch's join line C10, the rooting's fact Setting is handed (`SettingHanded::rootings_batch`): true
+/// only for the ONE batch act of the vault's rooting. It is of the kind `setting.batch`; the signer of the vault's
+/// first act signed it; its ancestors are exactly that signer's own acts before it (as many as its number less
+/// one: Vault's rule puts each signer's earlier acts among the ancestors of the next, so one act of another signer
+/// among them makes them more); and no other batch of that signer is among them. A later batch of the Owner's own
+/// is handed false and is put to every supplied check. Setting then counts the rooting's write of a key at the value
+/// the vault held before its root, so a vault rooted past the declared default reads what it had on every machine.
+fn is_the_rootings_batch(f: &Folded, act: &SignedAct, ancestors: &BTreeSet<Id>) -> bool {
+    let (ancestry, signer) = (&f.values.ancestry, act.body.signer.id());
+    let signed_the_first_act = f.vault.first().is_some_and(|first| ancestry.acts_of(&core_vault::part::KIND_FIRST_ACT, &signer).contains(&first));
+    act.body.kind == core_setting::ACT_BATCH
+        && signed_the_first_act
+        && ancestors.len() as u64 + 1 == act.body.seq
+        && !ancestry.acts_of(&core_setting::ACT_BATCH, &signer).iter().any(|batch| ancestors.contains(&batch.0))
 }
 
 /// True for an act of the rooting's own chain: the key that roots the vault signed it, and no batch of Setting's by
