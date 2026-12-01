@@ -124,7 +124,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             let per_machine: Vec<Vec<Blocker>> = offers.iter().map(|(machine, offer)| fit::fit(order, &pinned.pin, *machine, offer, now)).collect();
             let candidates: Vec<(Id, &OfferRow)> = offers.iter().zip(&per_machine).filter(|(_, reasons)| reasons.is_empty()).map(|((machine, offer), _)| (*machine, offer)).collect();
             if let Some((_, rule)) = place::place(order, &candidates, options.1) {
-                let placed = decide(call, slots::PLACE, rule);
+                // An order whose limits name one machine has nothing to choose: no decider is asked.
+                let placed = if order.limits.machines.len() == 1 { rule } else { decide(call, slots::PLACE, rule) };
                 let Some((machine, offer)) = offers.iter_mut().find(|(machine, _)| machine.to_hex() == placed.pick) else { continue };
                 let devices = fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
                 let key = attempt_key(id, n);

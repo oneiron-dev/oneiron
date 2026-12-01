@@ -38,7 +38,12 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     }
     // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held.
     let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
-    let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).filter(|quoted| quoted.amount <= *amount).ok_or_else(|| refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"))?;
+    // No quote: the cutoff is zero, or the sum leaves the range of the numbers. That is the order's cutoff to mend,
+    // not an amount that is short.
+    let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names a cutoff above zero whose quote can be counted"))?;
+    if quoted.amount > *amount {
+        return Err(refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"));
+    }
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
     let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new() };
     let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up) {
