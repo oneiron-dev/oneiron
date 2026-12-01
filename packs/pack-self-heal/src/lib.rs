@@ -2,6 +2,7 @@
 
 pub mod diagnostic;
 pub mod issue;
+pub mod proof;
 pub mod question;
 pub mod residue;
 pub mod rules;
