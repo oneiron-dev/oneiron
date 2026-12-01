@@ -4,6 +4,7 @@
 mod another_notions_row;
 mod asked_key;
 mod body_moves;
+mod claims_from_a_body;
 mod derived_again;
 mod document_read_back;
 mod edit_key;

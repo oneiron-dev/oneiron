@@ -14,12 +14,13 @@ use crate::index::Upkeep;
 use crate::lineage::{Held, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
-use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, check_origin, entity_id, entity_key, key_from_bytes};
+use crate::life::PresenceState;
+use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_key, entity_id, entity_key, key_from_bytes};
 use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::{Refusal, Register};
-use core_rows::memory::{NewClaim, NewEntity};
+use core_rows::memory::{NewClaim, NewEntity, SourcesSeen, claim_of_key};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
 
 /// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
@@ -130,6 +131,51 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
         return Err(not_shown());
     }
     crate::moves::state_claim(view, kind, cx, new)
+}
+
+/// The ONE answer for a claim a body's move may not change: none stands at the key, the key is no claim's, or the
+/// act's view does not give it. A body must not learn which.
+fn claim_not_shown() -> Refusal {
+    Refusal::new(words::NOT_SHOWN, "no claim this reader is shown stands at this key")
+}
+
+/// Accepts a claim held for approval (`crate::accept_claim`), for a body: the claim must be one the reader is
+/// SHOWN, and the writer a person. A claim is held so that a person looks at it (ARCH-0040, "the human gate"); a
+/// writer of another class is refused with the word of a model set over a person. The class is the one the Gate
+/// proved; Memory reads it as handed.
+pub fn accept_claim_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, subject: EntityId, id: ClaimId) -> Result<Batch, Refusal> {
+    if !shown(&claim_key(subject, id)) {
+        return Err(claim_not_shown());
+    }
+    if cx.writer.class != WriterClass::Human {
+        return Err(Refusal::new(words::MODEL_OVER_PERSON, "a claim held for approval is accepted by a person"));
+    }
+    crate::moves::accept_claim(view, kind, cx, subject, id)
+}
+
+/// Withdraws the believed claim at `key` (`crate::withdraw_claim`), for a body: the claim must be one the reader
+/// is SHOWN.
+pub fn withdraw_claim_shown(view: &dyn View, shown: IsShown<'_>, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+    let (subject, id) = claim_of_key(key).filter(|_| shown(key)).ok_or_else(claim_not_shown)?;
+    crate::moves::withdraw_claim(view, cx, subject, id)
+}
+
+/// How a reader stands to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys
+/// its writer handed in): shown to the reader, standing and withheld from it, or gone. `side` is the Gate's whole
+/// view; of what is read through it (the row's lineage, and whether each source stands) the body is answered three
+/// counts and no byte. `None` for a row that names no source. Whose row it is, is the caller's to judge first.
+pub fn sources_seen(side: SideRows<'_>, shown: IsShown<'_>, row: &RowKey) -> Option<SourcesSeen> {
+    let lineage = crate::lineage::lineage_of(side.0, row)?;
+    let stands = |source: &RowKey| side.0.get(source).is_some() && matches!(crate::presence(side.0, source), Some(PresenceState::Shown | PresenceState::Archived | PresenceState::Sealed));
+    let mut seen = SourcesSeen::default();
+    for source in &lineage.written_from {
+        match (shown(source), stands(source)) {
+            (true, _) => seen.shown += 1,
+            (false, true) => seen.withheld += 1,
+            (false, false) => seen.gone += 1,
+        }
+    }
+    Some(seen)
 }
 
 /// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took
