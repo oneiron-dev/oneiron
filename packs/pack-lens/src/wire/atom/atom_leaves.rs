@@ -103,9 +103,15 @@ impl GeneratedUiResultSetAtom {
     /// *hosts* that declaration stays the landed interactivity gate's decision, so this
     /// never lets a result set claim an action for itself.
     pub fn validate_against_actions(&self, actions: &[GeneratedUiActionDeclaration]) -> Result<()> {
-        self.validate()?;
-        // The declarations counted once by id, so each action-bar id is one look-up
-        // (a scan of every declaration per id would be quadratic in the input).
+        self.validate_against_declared_actions(&Self::declared_actions(actions))
+    }
+
+    /// The card's declarations counted once by id, so each action-bar id of every
+    /// result set is one look-up (a scan of every declaration per id would be
+    /// quadratic in the input). The card's gate builds it once for all its result sets.
+    pub(in crate::wire) fn declared_actions(
+        actions: &[GeneratedUiActionDeclaration],
+    ) -> HashMap<&str, (usize, &GeneratedUiActionDeclaration)> {
         let mut declared: HashMap<&str, (usize, &GeneratedUiActionDeclaration)> =
             HashMap::with_capacity(actions.len());
         for declaration in actions {
@@ -114,6 +120,15 @@ impl GeneratedUiResultSetAtom {
                 .or_insert((0, declaration))
                 .0 += 1;
         }
+        declared
+    }
+
+    /// [`Self::validate_against_actions`] over declarations already counted.
+    pub(in crate::wire) fn validate_against_declared_actions(
+        &self,
+        declared: &HashMap<&str, (usize, &GeneratedUiActionDeclaration)>,
+    ) -> Result<()> {
+        self.validate()?;
         for action_id in &self.action_bar {
             let Some(&(count, declaration)) = declared.get(action_id.as_str()) else {
                 return Err(Error::InvalidConfig(
