@@ -53,8 +53,9 @@ pub struct Envelope {
     /// The fingerprint of everything the tagger was shown: the turn, the earlier talk and, at a second reading,
     /// the later turns. `tag.read` answers [`Freshness::Stale`] when it no longer matches.
     pub input_hash: Id,
-    /// The fingerprint of the turn's own messages alone: whether the offsets still index the turn's words.
-    pub text_hash: Id,
+    /// The fingerprint of the turn's own messages alone, for a reading that was shown later turns (they move
+    /// with the conversation): whether the offsets still index the turn's words. `None` for a first reading.
+    pub text_hash: Option<Id>,
     pub reading: Reading,
     pub made_by: MadeBy,
     /// The model that answered, as `model.tag` names it; for held tags, the name the import gave.
@@ -112,12 +113,14 @@ pub struct Relation {
     pub confidence: f32,
 }
 
-/// The mood the tagger measured: of the whole turn, or of each window of a turn it read in several, or none.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Mood {
-    None,
-    Whole(Vad),
-    Parts(Vec<MoodPart>),
+/// The mood the tagger measured. A turn read in several windows has no measured mood of the whole of it: the
+/// mood the turn's earlier observation held stays in `whole`, marked `carried`, beside the windows' own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Mood {
+    pub whole: Option<Vad>,
+    /// True when `whole` is an earlier observation's, not this answer's: read it as stale.
+    pub carried: bool,
+    pub parts: Vec<MoodPart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

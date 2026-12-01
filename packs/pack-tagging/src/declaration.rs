@@ -21,7 +21,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub mod defaults {
     pub const CONTEXT: i64 = 256;
     pub const CONTEXT_MESSAGES_PER_TURN: i64 = 256;
-    pub const REGISTER_TURNS: i64 = 10_000;
     pub const LABEL_MAX_BYTES: i64 = 64;
     pub const AGAIN_AFTER: i64 = 2;
     pub const REMARK_TURNS_PER_RUN: i64 = 256;
@@ -53,12 +52,12 @@ pub fn declaration() -> Declaration {
     d.hears = vec![theirs::TURN, theirs::MESSAGE];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: words::RECEIPTS.to_vec(),
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::READ, verbs::STATUS, verbs::TURN, verbs::FORGET] }],
     };
     // The Grant the pack asks for itself: its three entries, the read that shows it the talk, the tag slot.
-    d.grant_asked.powers = [verbs::MARK, verbs::PAY, verbs::REMARK, powers::READ, theirs::MODEL_TAG].into_iter().collect();
+    d.grant_asked.powers = [verbs::MARK, verbs::PAY, verbs::REMARK, powers::READ, theirs::MODEL_TAG, theirs::MODEL_OFFERS].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -104,7 +103,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         map(keys::RELATIONS, crate::forms::shipped_relations()),
         int(keys::CONTEXT, defaults::CONTEXT),
         int(keys::CONTEXT_MESSAGES_PER_TURN, defaults::CONTEXT_MESSAGES_PER_TURN),
-        int(keys::REGISTER_TURNS, defaults::REGISTER_TURNS),
         int(keys::LABEL_MAX_BYTES, defaults::LABEL_MAX_BYTES),
         int(keys::AGAIN_AFTER, defaults::AGAIN_AFTER),
         KeyDecl::new(keys::REMARK_EVERY, daily.clone(), daily, CompareRule::NotComparable).on_change(arms_remark()),

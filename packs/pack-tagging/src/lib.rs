@@ -6,8 +6,12 @@
 //! the forms other packs read and call with are in [`forms`].
 
 mod body;
+pub mod check;
 mod declaration;
 pub mod forms;
+pub mod input;
+pub mod slot;
+pub mod talk;
 
 pub use body::TagBody;
 pub use declaration::declaration;
@@ -54,7 +58,6 @@ pub mod keys {
     pub const RELATIONS: Name = Name::new("tag.relations");
     pub const CONTEXT: Name = Name::new("tag.context");
     pub const CONTEXT_MESSAGES_PER_TURN: Name = Name::new("tag.context.messages_per_turn");
-    pub const REGISTER_TURNS: Name = Name::new("tag.register.turns");
     pub const LABEL_MAX_BYTES: Name = Name::new("tag.label.max_bytes");
     pub const AGAIN_AFTER: Name = Name::new("tag.again_after");
     pub const REMARK_EVERY: Name = Name::new("tag.remark.every");
@@ -67,10 +70,6 @@ pub const EFFECT_OBSERVATION_ROWS: Name = Name::new("tag.observation_rows");
 /// The words an act of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// Receipt: an observation was saved.
-    pub const SAVED: Name = Name::new("tag.saved");
-    /// Receipt: the observation's input changed since it was made.
-    pub const STALE: Name = Name::new("tag.stale");
     /// The tagger's answer failed the check of its structure; nothing was saved.
     pub const OUTPUT_REFUSED: Name = Name::new("tag.output_refused");
     /// No tagger serves the tag slot on this machine; the turn stays armed.
@@ -82,8 +81,11 @@ pub mod words {
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("tag.no_such_entry");
 
-    pub const RECEIPTS: &[Name] = &[SAVED, STALE];
-    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
+    /// `model.tag` refused for another reason (a hold on money refused, a failure of the provider): the word it
+    /// gave is in the sentence; nothing was saved and the turn stays armed.
+    pub const TAGGER_REFUSED: Name = Name::new("tag.tagger_refused");
+
+    pub const ERRORS: &[Name] = &[OUTPUT_REFUSED, NO_TAGGER_HERE, TAGGER_REFUSED, INPUT_UNREADABLE, NO_SUCH_TURN, NO_SUCH_ENTRY];
 }
 
 /// What this pack names of other packs: spelt here once, since its crate names no other pack's crate.
@@ -91,6 +93,8 @@ pub mod theirs {
     use core_pack_api::base::register::Name;
     // NAMES[model-routing]: the verb that serves the tag slot, and the purpose this pack binds by.
     pub const MODEL_TAG: Name = Name::new("model.tag");
+    /// The read that says which model the tag slot would be served by now.
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const TAG_PURPOSE: &str = "extraction";
     // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
     pub const TURN: Name = Name::new("talk.turn");

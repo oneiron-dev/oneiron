@@ -1,10 +1,29 @@
-//! The compiled body of the tag pack.
+//! The compiled body of the tag pack: the entry that hears turns (`tag.mark`), the job for one turn (`tag.pay`),
+//! the job that arms what is missing (`tag.remark`), a person's `tag.turn` and `tag.forget`, and the two reads.
+//!
+//! A body does not write: every entry answers output bytes and a batch. Both kinds of row are written with
+//! Memory's move for a table row with sources, so the view gives them only to whoever reads every source, and an
+//! erase of a source takes them. No row and no answer of a write holds a word of a turn.
 
-use crate::declaration::declaration;
-use crate::words;
+use crate::check::{check, kept};
+use crate::declaration::{declaration, defaults};
+use crate::forms::{
+    Envelope, ForgetArgs, ForgetOutput, Freshness, MadeBy, Marked, Observation, Outcome, ReadArgs, ReadOutput, Reading, StatusArgs, StatusOutput, TurnArgs, TurnArmed,
+    TurnObserved, TurnOutput,
+};
+use crate::input::{LABELS, Shown, WindowBounds, live_window};
+use crate::slot::{Bind, CallAnsweredHead, CallAsked, CallKind, Message, NO_TAGGER_WORDS, OffersAsked, OffersShownHead, Part, Role, TagAnswer};
+use crate::talk::{read_turn, turn_of_message};
+use crate::{PACK, keys, kinds, theirs, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{Filter, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeardChanges, HeardHow, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, armed_about, read_input};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 pub struct TagBody(Declaration);
 
@@ -20,16 +39,368 @@ impl Default for TagBody {
     }
 }
 
+/// The row an arming of `tag.pay` is about: which reading the turn waits for, since when, and for a second
+/// reading the later turns the tagger is shown. Keys and a moment: no word of a turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Armed {
+    pub reading: Reading,
+    pub armed_at: Moment,
+    pub later: Vec<RowKey>,
+}
+
+/// The row of this pack about a turn: the turn's own key bytes in the pack's table.
+pub fn own_key(kind: Name, turn: &RowKey) -> RowKey {
+    RowKey::new(kind, turn.key.clone())
+}
+
+fn turn_of(own: &RowKey) -> RowKey {
+    RowKey::new(TABLE_ENTITY, own.key.clone())
+}
+
+fn output<T: Serialize>(value: &T, batch: Batch) -> Answer {
+    Answer { output: postcard::to_allocvec(value).expect("plain data"), batch, ..Answer::default() }
+}
+
 impl CompiledBody for TagBody {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the tag pack has no entry named {name}")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let act = Act { decl: &self.0, cx, view, core };
+        match name.as_str() {
+            "tag.read" => act.read(act.args(name, input)?),
+            "tag.status" => act.status(act.args(name, input)?),
+            "tag.mark" => act.mark(HeardChanges::read(input)?),
+            "tag.pay" => act.pay(input),
+            "tag.remark" => act.remark(),
+            "tag.turn" => act.turn(act.args(name, input)?),
+            "tag.forget" => act.forget(act.args(name, input)?),
+            _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the tag pack has no entry named {name}"))),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+}
+
+/// One act: what the Gate handed the body for it.
+struct Act<'a> {
+    decl: &'a Declaration,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    fn args<T: DeserializeOwned>(&self, verb: &Name, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.decl.verbs.iter().find(|each| each.name == *verb).expect("a verb of the declaration");
+        let frame = read_input(decl, &self.cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+    }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.decl.kinds.iter().find(|kind| kind.name == *name).expect("a kind of the declaration")
+    }
+
+    fn int(&self, key: &Name, default: i64) -> usize {
+        usize::try_from(self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default)).unwrap_or(0)
+    }
+
+    fn on(&self) -> bool {
+        self.cx.settings.get(&keys::ON).and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    fn writer(&self) -> WriteContext {
+        WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
+    }
+
+    /// The fingerprint of the decode parameters in force: the label map, the relation map and the window.
+    fn labels_hash(&self) -> Id {
+        let value = |key: &Name| postcard::to_allocvec(&self.cx.settings.get(key)).expect("plain data");
+        Id::of(LABELS, &[&value(&keys::LABELS), &value(&keys::RELATIONS), &value(&keys::CONTEXT)])
+    }
+
+    fn observation(&self, turn: &RowKey) -> Option<(Place, Observation)> {
+        let row = self.view.get(&own_key(kinds::OBSERVATION, turn))?;
+        Some((row.place, row.read_in_form().ok()?))
+    }
+
+    fn armed(&self, turn: &RowKey) -> Option<Armed> {
+        self.view.get(&own_key(kinds::ARMED, turn))?.read_in_form().ok()
+    }
+
+    /// What a reading of `turn` shows the tagger now: the turn, the live window of earlier talk (the turns before
+    /// it are walked nearest first, `tag.context` of them at most) and the later turns of a second reading.
+    /// `None` for a turn that is gone, not shown to this act, or has no text.
+    fn shown(&self, turn: &RowKey, later: &[RowKey], with_window: bool) -> Option<Shown> {
+        let memory = self.core.memory();
+        let seen = read_turn(self.view, memory, turn)?;
+        let tokens = if with_window { self.int(&keys::CONTEXT, defaults::CONTEXT) } else { 0 };
+        let bounds = WindowBounds { tokens, messages_per_turn: self.int(&keys::CONTEXT_MESSAGES_PER_TURN, defaults::CONTEXT_MESSAGES_PER_TURN) };
+        let mut next = seen.follows.clone();
+        let earlier = std::iter::from_fn(|| {
+            let turn = read_turn(self.view, memory, next.as_ref()?)?;
+            next = turn.follows.clone();
+            Some(turn)
+        });
+        let context = live_window(earlier.take(bounds.tokens), bounds);
+        let following = later.iter().filter_map(|key| read_turn(self.view, memory, key)).filter(|turn| !turn.messages.is_empty());
+        Shown::of(seen, context, following.collect())
+    }
+
+    /// Asks the tag slot. `Ok(Err(held))`: the inner act waits for a person, and so does this one.
+    fn ask_tagger(&self, shown: &Shown, nobody_waits: bool) -> Result<Result<(String, TagAnswer), HeldAct>, Refusal> {
+        let text = serde_json::to_string(&shown.request).expect("plain data");
+        let asked = CallAsked {
+            bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()),
+            messages: vec![Message { role: Role::User, parts: vec![Part::Text { text, signature: None }] }],
+            tools: Vec::new(),
+            params: Default::default(),
+            schema: None,
+            deadline: None,
+            nobody_waits,
+        };
+        let unread = || Refusal::new(words::OUTPUT_REFUSED, "the answer of model.tag does not read as the tag slot's answer; nothing was saved");
+        match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => {
+                let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unread())?;
+                let Some(Part::Text { text, .. }) = head.parts.first() else { return Err(unread()) };
+                Ok(Ok((head.served_model, serde_json::from_str(text).map_err(|_| unread())?)))
+            }
+            InnerCall::Held(held) => Ok(Err(held)),
+            InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::TAGGER_REFUSED, "the tagger answered an earlier run of this act and its answer is not at hand; the turn stays armed")),
+            InnerCall::Refused(refusal) if NO_TAGGER_WORDS.contains(&refusal.word.as_str()) => {
+                Err(Refusal::new(words::NO_TAGGER_HERE, format!("no tagger serves the tag slot on this machine ({}); the turn stays armed", refusal.word)))
+            }
+            InnerCall::Refused(refusal) => Err(Refusal::new(words::TAGGER_REFUSED, format!("model.tag refused ({}); nothing was saved and the turn stays armed", refusal.word))),
+        }
+    }
+
+    /// The model the tag slot would be served by now, when `model.offers` says one.
+    fn tagger_now(&self) -> Option<String> {
+        let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
+        let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
+        let InnerCall::Done(bytes) = self.core.call_verb(&theirs::MODEL_OFFERS, &input) else { return None };
+        let (head, _) = postcard::take_from_bytes::<OffersShownHead>(&bytes).ok()?;
+        head.able.into_iter().next().map(|offer| offer.model)
+    }
+
+    /// Checks an answer and saves it as the turn's one observation, replacing the old one whole; a turn that
+    /// already holds an observation under the same envelope is left as it is. The reading is then done: the row
+    /// its arming was about goes, and the arming with it.
+    fn save(&self, shown: &Shown, reading: Reading, made_by: MadeBy, model: String, answer: &TagAnswer) -> Result<Answer, Refusal> {
+        let label_max = self.int(&keys::LABEL_MAX_BYTES, defaults::LABEL_MAX_BYTES);
+        check(shown, answer, label_max).map_err(|fault| {
+            Refusal::new(words::OUTPUT_REFUSED, format!("the tagger's answer breaks a rule of its form ({fault:?}; a label is at most {} = {label_max} bytes); nothing was saved", keys::LABEL_MAX_BYTES))
+        })?;
+        let turn = &shown.turn.key;
+        let held = self.observation(turn).map(|(_, held)| held);
+        let text_hash = (reading == Reading::Second).then_some(shown.text_hash);
+        let envelope = Envelope { input_hash: shown.hash, text_hash, reading, made_by, model, stack: answer.stack_sha16.clone(), labels_hash: self.labels_hash() };
+        let mut batch = Batch::new();
+        let outcome = if held.as_ref().is_some_and(|held| held.envelope == envelope) {
+            Outcome::Unchanged
+        } else {
+            let (mentions, relations, mood, context_links, speaker_links) = kept(shown, answer, held.and_then(|held| held.mood.whole));
+            let observation = Observation { envelope, mentions, relations, mood, context_links, speaker_links, observed_at: self.cx.at };
+            let draft = Draft::in_form(own_key(kinds::OBSERVATION, turn), kinds::OBSERVATION, shown.turn.place, &observation).expect("plain data");
+            batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), draft, &shown.sources())?;
+            Outcome::Saved
+        };
+        if self.armed(turn).is_some() {
+            batch = batch.delete(own_key(kinds::ARMED, turn));
+        }
+        Ok(output(&TurnOutput { turn: turn.clone(), outcome, mentions: answer.spans.len() as u32 }, batch))
+    }
+
+    /// A turn that is gone or has no text owes nothing: no row of this pack stands for it.
+    fn owes_nothing(&self, turn: &RowKey) -> Answer {
+        let mut batch = Batch::new();
+        for kind in [kinds::OBSERVATION, kinds::ARMED] {
+            if self.view.get(&own_key(kind.clone(), turn)).is_some() {
+                batch = batch.delete(own_key(kind, turn));
+            }
+        }
+        output(&TurnOutput { turn: turn.clone(), outcome: Outcome::OwesNothing, mentions: 0 }, batch)
+    }
+
+    /// One reading of one turn by the tag slot's model.
+    fn read_by_tagger(&self, turn: &RowKey, nobody_waits: bool) -> Result<Answer, Refusal> {
+        let armed = self.armed(turn);
+        let (reading, later) = armed.map_or((Reading::First, Vec::new()), |armed| (armed.reading, armed.later));
+        let Some(shown) = self.shown(turn, &later, true) else { return Ok(self.owes_nothing(turn)) };
+        match self.ask_tagger(&shown, nobody_waits)? {
+            Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer),
+            Err(held) => Ok(Answer::waiting_on(held)),
+        }
+    }
+
+    /// `tag.pay`: the job's firing for one armed turn, at the turn's place. Only the core's firing is taken: a
+    /// person tags a turn with `tag.turn`.
+    fn pay(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        if !self.cx.is_own_act_of(&PACK) {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "tag.pay is the entry of the pack's own job; a person tags a turn with tag.turn"));
+        }
+        let turn = turn_of(&armed_about(input)?);
+        if self.armed(&turn).is_none() {
+            return Ok(self.owes_nothing(&turn));
+        }
+        self.read_by_tagger(&turn, true)
+    }
+
+    /// `tag.turn`: a person tags one turn now, at the call's place; held tags land with no model call, checked
+    /// against the turn's own text exactly as a model's answer is.
+    fn turn(&self, args: TurnArgs) -> Result<Answer, Refusal> {
+        let seen = read_turn(self.view, self.core.memory(), &args.turn).filter(|turn| turn.place.is_inside(&self.cx.place));
+        if seen.is_none() {
+            return Err(Refusal::new(words::NO_SUCH_TURN, "no turn with that key is shown to you at this place"));
+        }
+        let Some(held) = args.held else { return self.read_by_tagger(&args.turn, false) };
+        let Some(shown) = self.shown(&args.turn, &[], false) else { return Ok(self.owes_nothing(&args.turn)) };
+        let answer: TagAnswer = serde_json::from_str(&held.answer).map_err(|_| Refusal::new(words::OUTPUT_REFUSED, "the held tags do not read as the tag slot's answer; nothing was saved"))?;
+        self.save(&shown, Reading::First, MadeBy::Held, held.model, &answer)
+    }
+
+    /// `tag.forget`: drops a turn's observation and the row its arming is about.
+    fn forget(&self, args: ForgetArgs) -> Result<Answer, Refusal> {
+        let mut batch = Batch::new();
+        for kind in [kinds::OBSERVATION, kinds::ARMED] {
+            let key = own_key(kind, &args.turn);
+            if self.view.get(&key).is_some_and(|row| row.place.is_inside(&self.cx.place)) {
+                batch = batch.delete(key);
+            }
+        }
+        Ok(output(&ForgetOutput { turn: args.turn, dropped: !batch.is_empty() }, batch))
+    }
+
+    /// Puts the row an arming is about and arms `tag.pay` for it, due at once.
+    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>) -> Result<Answer, Refusal> {
+        let key = own_key(kinds::ARMED, turn);
+        let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at: self.cx.at, later }).expect("plain data");
+        let put = self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))?;
+        Ok(Answer { batch: answer.batch.and(put), ..answer }.arming(verbs::PAY, key, self.cx.at))
+    }
+
+    /// `tag.mark`: the entry that hears turns and messages. A new or changed turn of a vault that is on is armed
+    /// for a first reading; a new turn makes the turn `tag.again_after` turns before it due for its second
+    /// reading, once. A turn that is erased, archived or no longer shown has its rows dropped. It refuses
+    /// nothing of a stretch: a change it cannot read is passed over, so the stretch is acknowledged.
+    fn mark(&self, heard: HeardChanges) -> Result<Answer, Refusal> {
+        let memory = self.core.memory();
+        let again_after = self.int(&keys::AGAIN_AFTER, defaults::AGAIN_AFTER);
+        let mut arm: Vec<(RowKey, Place, Reading, Vec<RowKey>)> = Vec::new();
+        let mut answer = Answer::default();
+        let mut marked = Marked::default();
+        for change in &heard.changes {
+            let turn = if change.kind == theirs::MESSAGE { turn_of_message(self.view, &change.key) } else { Some(change.key.clone()) };
+            let Some(turn) = turn else { continue };
+            let written = matches!(change.how, HeardHow::Written | HeardHow::Changed);
+            let Some(seen) = read_turn(self.view, memory, &turn).filter(|_| written) else {
+                let dropped = self.owes_nothing(&turn).batch;
+                marked.dropped += u32::from(!dropped.is_empty());
+                answer.batch = answer.batch.and(dropped);
+                continue;
+            };
+            if !self.on() {
+                continue;
+            }
+            if !arm.iter().any(|(armed, ..)| *armed == turn) {
+                // An edit keeps the reading the turn already waits for.
+                let (reading, later) = self.armed(&turn).map_or((Reading::First, Vec::new()), |armed| (armed.reading, armed.later));
+                arm.push((turn.clone(), seen.place, reading, later));
+            }
+            if change.kind == theirs::TURN && change.how == HeardHow::Written && again_after > 0 {
+                // Walk back `again_after` turns: the turn found there has that many later turns now.
+                let mut later = vec![turn.clone()];
+                let mut at = seen.follows.clone().and_then(|key| read_turn(self.view, memory, &key));
+                while let Some(earlier) = at.take() {
+                    if later.len() == again_after {
+                        let read_twice = self.observation(&earlier.key).is_some_and(|(_, held)| held.envelope.reading == Reading::Second);
+                        if !read_twice {
+                            arm.retain(|(armed, ..)| *armed != earlier.key);
+                            arm.push((earlier.key, earlier.place, Reading::Second, later));
+                        }
+                        break;
+                    }
+                    later.insert(0, earlier.key.clone());
+                    at = earlier.follows.and_then(|key| read_turn(self.view, memory, &key));
+                }
+            }
+        }
+        marked.armed = arm.len() as u32;
+        for (turn, place, reading, later) in arm {
+            answer = self.arm(answer, &turn, place, reading, later)?;
+        }
+        Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
+    }
+
+    /// `tag.remark`: arms the turns whose observation is missing, or was made under another label map or by
+    /// another tagger than the tag slot's now; `tag.remark.turns_per_run` of them in one run, the rest at the next.
+    fn remark(&self) -> Result<Answer, Refusal> {
+        let mut answer = Answer::default();
+        let mut marked = Marked::default();
+        if !self.on() {
+            return Ok(output(&marked, Batch::new()));
+        }
+        let own = self.cx.is_own_act_of(&PACK);
+        let limit = self.int(&keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN) as u32;
+        let (tagger, labels) = (self.tagger_now(), self.labels_hash());
+        let turns = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &Filter { kinds: vec![theirs::TURN], ..Filter::default() }, 0);
+        for seen in turns {
+            if marked.armed == limit {
+                break;
+            }
+            // A call by hand is cut to the call's place.
+            if !(own || seen.row.place.is_inside(&self.cx.place)) || self.armed(&seen.key).is_some() {
+                continue;
+            }
+            let current = self.observation(&seen.key).is_some_and(|(_, held)| {
+                let by_this_tagger = held.envelope.made_by == MadeBy::Held || tagger.as_ref().is_none_or(|now| *now == held.envelope.model);
+                held.envelope.labels_hash == labels && by_this_tagger
+            });
+            if !current {
+                answer = self.arm(answer, &seen.key, seen.row.place, Reading::First, Vec::new())?;
+                marked.armed += 1;
+            }
+        }
+        Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
+    }
+
+    /// `tag.read`: the observations of the asked turns that the view gives this caller at the call's place. One
+    /// whose input no longer matches what the turn reads as now is answered as stale, never withheld for it.
+    fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
+        let mut turns = Vec::new();
+        for turn in args.turns {
+            let Some((place, observation)) = self.observation(&turn) else { continue };
+            if !place.is_inside(&self.cx.place) {
+                continue;
+            }
+            let state = if self.is_current(&turn, &observation.envelope) { Freshness::Current } else { Freshness::Stale };
+            turns.push(TurnObserved { turn, state, observation });
+        }
+        Ok(output(&ReadOutput { turns }, Batch::new()))
+    }
+
+    /// Current when the envelope names the input the turn reads as now, with or without its window, or, for a
+    /// reading that was shown later turns, the turn's own text now. A turn that reads gone or empty is stale.
+    fn is_current(&self, turn: &RowKey, envelope: &Envelope) -> bool {
+        self.shown(turn, &[], true).is_some_and(|now| envelope.input_hash == now.hash || envelope.input_hash == now.text_hash || envelope.text_hash == Some(now.text_hash))
+    }
+
+    /// `tag.status`: the turns that wait for a reading on this machine, of those the view gives this caller.
+    fn status(&self, args: StatusArgs) -> Result<Answer, Refusal> {
+        let keys: Vec<RowKey> = if args.turns.is_empty() {
+            self.view.scan(&kinds::ARMED, &[]).into_iter().map(|(key, _)| RowKey::new(TABLE_ENTITY, key)).collect()
+        } else {
+            args.turns
+        };
+        let armed = keys.into_iter().filter_map(|turn| {
+            let row = self.view.get(&own_key(kinds::ARMED, &turn)).filter(|row| row.place.is_inside(&self.cx.place))?;
+            let armed: Armed = row.read_in_form().ok()?;
+            Some(TurnArmed { turn, reading: armed.reading, armed_at: armed.armed_at })
+        });
+        Ok(output(&StatusOutput { armed: armed.collect() }, Batch::new()))
     }
 }
