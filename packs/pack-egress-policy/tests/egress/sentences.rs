@@ -48,8 +48,11 @@ fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_
     assert_eq!(vault.sends_seen(), 1, "counted at the service: the send went out once");
     assert!(!vault.tables_holding(b"mail.message.send").is_empty(), "the scan sees the receipts of the send");
     assert!(vault.tables_holding(b"checkin.decide").is_empty(), "no receipt shows a call of the typed decision");
-    // The hook was handed the act (its pack's own Grant reaches the send) and said what it could judge.
-    assert!(!vault.tables_holding(words::NOT_JUDGED.as_str().as_bytes()).is_empty(), "the hook's note is on the act");
+    // The hook was handed the act (its pack's own Grant reaches the send) and said what it could judge: its note, in
+    // words found nowhere else (the word alone is also in the stored declaration), is on the act's measurement row.
+    let noted = vault.tables_holding(b"the hook was not handed the keys of egress");
+    assert_eq!(noted, ["gate.measurement (gate.measurement)"], "the hook's note is on the act");
+    assert!(vault.tables_holding(b"the hook was not run").is_empty());
 }
 
 /// Sentence 8.
@@ -76,7 +79,9 @@ fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_
     }
     assert!(vault.tables_holding(b"no-card-numbers").iter().any(|t| t.starts_with("setting")), "the Owner's rule stands");
     vault.reopen();
-    let before = vault.tables_holding(b"egress.on").len();
+    let before = vault.tables_holding(b"egress.on");
+    assert!(!before.iter().any(|t| t == "setting.change (setting.change)"), "no change of the switch before: {before:?}");
+    let before = before.len();
     vault.reopen();
     done(vault.set(None, keys::ON, Value::Bool(false)), &SET);
     let after = vault.tables_holding(b"egress.on");
@@ -140,6 +145,7 @@ fn a_route_to_help_writes_one_row_of_egress_help_with_its_tier_that_stays_once_o
     vault.reopen();
     // The erase reaches the row with this pack's body switched off.
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_egress_policy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    assert_eq!(help_rows(&mut vault).len(), 1, "switched off, its rows stay");
     vault.erase_confirmed(&about);
     vault.ticks_and_refusals(6);
     assert!(help_rows(&mut vault).is_empty(), "the erase of the source took its help row");
