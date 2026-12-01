@@ -710,7 +710,14 @@ pub struct Cooldown {
     pub machine: Id,
     pub until: Moment,
     pub why: CooldownWhy,
+    /// The refusals or failures in a row that the next rest's length counts.
     pub strikes: u32,
+    /// After a health rest: the answers since it ended, and when the first came. Stable again after
+    /// `model.health.stable_answers` of them over `model.health.stable_secs`.
+    pub answers: u32,
+    pub first_answer_at: Option<Moment>,
+    /// The moment the one probe after a health rest went out; none when none is out.
+    pub probe_since: Option<Moment>,
 }
 
 /// A row of `model.here`, keyed by machine and filler.
