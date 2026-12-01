@@ -67,6 +67,8 @@ pub enum Presented {
     Kit { key: PublicKey, signature: Signature, second: Signature },
     /// A sign-in vouched for by our host, naming no account: our host's key signs that `person`
     /// signed in (start B). It proves only a person whose record binds no account: the first Owner.
+    /// An invitee's host presents this form too, with the vouch of
+    /// [`crate::invitee::prove_invitee_by_vouch`], which [`prove`] never takes.
     SignIn { person: PersonId, vouch: Signature },
     /// A sign-in to the account `subject` at this machine, vouched for by our host
     /// ([`Challenge::account_sign_in_message`]). It proves the person whose record binds that

@@ -1,8 +1,8 @@
 # core-people: notes of the builder
 
-check 0.57 s | tests 1.50 s | 6,818 lines of Rust
+check 0.54 s | tests 3.39 s | 7,047 lines of Rust
 
-(`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
+(`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Wed 2 Dec 2026, with other builds running beside it: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
 
 ## Second core wave: what People owes the join of card T23 (the sixth piece)
