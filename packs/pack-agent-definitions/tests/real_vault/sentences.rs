@@ -156,3 +156,19 @@ fn a_fork_names_the_version_it_came_from() {
     assert_eq!(seen.fields.instructions, INSTRUCTIONS);
     assert_eq!(seen.fields.name, "Heron counter, south shore");
 }
+
+/// Retire is Memory's archive of every version: nothing new is made from it, it is not saved again or switched on,
+/// and a list shows it only when asked for retired ones.
+#[test]
+fn a_retired_definition_is_archived_and_is_neither_saved_again_nor_switched_on() {
+    let mut vault = Vault::installed();
+    let definition = vault.save_new(heron_counter()).made.definition;
+    let retired: Switched = vault.owner(verbs::RETIRE, &SwitchArgs { definition }, home());
+    assert!(retired.retired && !retired.on);
+    assert!(vault.core_search("herons").is_empty(), "the archived version is no longer found");
+    let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+    assert!(listed.is_empty(), "a plain list leaves it out");
+    let save = vault.owner_answer(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home());
+    assert_eq!(word_of(save), words::RETIRED.as_str());
+    assert_eq!(word_of(vault.owner_answer(verbs::SET_ON, &SwitchArgs { definition }, home())), words::RETIRED.as_str());
+}
