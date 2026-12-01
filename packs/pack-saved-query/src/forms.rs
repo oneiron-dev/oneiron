@@ -142,7 +142,7 @@ pub struct Verdict {
     pub matched: bool,
     /// Why, cut at `savedquery.verdict.why_max_bytes`.
     pub why: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` for a hard matcher. (A plain field: this form is also a postcard answer, which skips nothing.)
     pub judge: Option<JudgeEnvelope>,
 }
 

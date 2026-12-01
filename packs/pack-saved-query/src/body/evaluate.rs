@@ -134,8 +134,10 @@ impl Act<'_> {
         };
         let mut batch = Batch::new();
         for entity in entities {
-            let outcome = self.work_out(&query, &definition, entity, &mut answer, &mut batch)?;
+            let mut verdict = Batch::new();
+            let outcome = self.work_out(&query, &definition, entity, &mut answer, &mut verdict)?;
             if !changes {
+                batch = batch.and(verdict);
                 continue;
             }
             match outcome {
@@ -146,6 +148,7 @@ impl Act<'_> {
                 Outcome::OutsideScope => self.report(&query, entity, false, Cause::Scope, &mut answer, &mut batch)?,
                 Outcome::Undecided => {}
             }
+            batch = batch.and(verdict);
         }
         done(&answer, batch)
     }
@@ -179,10 +182,11 @@ impl Act<'_> {
         if self.cx.is_own_act_of(&PACK) {
             // NEEDS[G12]: a firing is the pack's own act at the query's place, not the owner's, and the pack's Grant
             // reads nothing of the owner's (it asks for no `memory.read`). It evaluates nothing and writes nothing:
-            // an evaluation with the wrong reach would report every member "left". It arms the next firing.
-            let about = armed_about(input)?;
-            let query = Id::from_stored(&about.key).ok_or_else(super::unreadable)?;
-            return Ok(self.arm_sweep(done(&EvaluateAnswer::default(), Batch::new())?, query));
+            // an evaluation with the wrong reach would report every member "left". It cannot arm the next firing
+            // either (the Gate refuses an arming for a row the act may not read): the sweep fires once after a put
+            // or a resume, until G12.
+            armed_about(input)?;
+            return done(&EvaluateAnswer::default(), Batch::new());
         }
         let args: SweepArgs = self.body.args(name, self.cx, input)?;
         self.run(args.query, args.version, None, args.after, true)
