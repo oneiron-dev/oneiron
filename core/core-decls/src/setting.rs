@@ -85,6 +85,13 @@ pub enum PlaceKind {
     /// id. An item's row sits at the level of the whole vault and meets the vault's row as a machine's does. Added last,
     /// so the bytes of every older place stay as they were.
     Item,
+    /// One row of a declared kind of the key's own pack (need G80: a mail account, a room, a platform): one value per
+    /// row, in force only while the row stands. The declaration names the kinds ([`KeyDecl::row_kinds`]). In the chain
+    /// it stands narrower than the project the row lies in. Added last, so the bytes of every older place stay.
+    Row,
+    /// One person at one such row: that person's own value there (an agent's posture in one room), narrower than the
+    /// row's value. Added last.
+    PersonAtRow,
 }
 
 /// The key's own rule for comparing two values: which of two is stricter. A closed list
@@ -295,6 +302,11 @@ pub struct KeyDecl {
     /// Added last and left out of the bytes when none, so a declaration written before it keeps its bytes and its pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_rule: Option<Name>,
+    /// The declared kinds of row, of the key's own pack, at whose rows the key takes a value ([`PlaceKind::Row`],
+    /// [`PlaceKind::PersonAtRow`]); a value at a row of any other kind is refused. Added last and left out of the
+    /// bytes when empty, so a declaration written before it keeps its bytes and its pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_kinds: Vec<Name>,
 }
 
 /// The end of a key's order where its absent value stands (card T30; old
@@ -325,6 +337,7 @@ impl KeyDecl {
             set_by: SetBy::Normal,
             absent: None,
             supplied_rule: None,
+            row_kinds: Vec::new(),
         }
     }
     pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
@@ -366,6 +379,13 @@ impl KeyDecl {
     /// key's rule is [`CompareRule::OrderedNeverMerged`].
     pub fn supplied_rule(mut self, name: Name) -> KeyDecl {
         self.supplied_rule = Some(name);
+        self
+    }
+
+    /// The declared kinds of row at whose rows the key takes a value (need G80). The places still say whether the row
+    /// holds one value ([`PlaceKind::Row`]), one per person ([`PlaceKind::PersonAtRow`]) or both.
+    pub fn rows_of(mut self, kinds: &[Name]) -> KeyDecl {
+        self.row_kinds = kinds.to_vec();
         self
     }
 
@@ -465,6 +485,20 @@ mod tests {
         assert_eq!((back.rule, back.supplied_rule.clone()), (CompareRule::OrderedNeverMerged, Some(Name::new("test.policy_rule"))));
         assert_eq!(back, ordered);
         assert!(!CompareRule::OrderedNeverMerged.has_meet() && CompareRule::OrderedNeverMerged.takes().is_none());
+    }
+
+    /// The door (need G80): a key's places at a row and the kinds of row it names travel in a declaration's stored
+    /// form, and a key that names no kind of row keeps the bytes it had before the field existed.
+    #[test]
+    fn a_keys_kinds_of_row_travel_in_the_stored_form_and_older_keys_keep_their_bytes() {
+        let keep = KeyDecl::new(Name::new("mail.copy.keep"), Value::Int(30), Value::Int(0), CompareRule::NotComparable);
+        let bytes = encode(&keep).unwrap();
+        assert!(!bytes.windows(9).any(|w| w == b"row_kinds"), "a key at no row does not name the field");
+        assert_eq!(decode::<KeyDecl>(&bytes).unwrap(), keep);
+        let per_account = keep.at(&[PlaceKind::Vault, PlaceKind::Row, PlaceKind::PersonAtRow]).rows_of(&[Name::new("mail.account")]);
+        let back = decode::<KeyDecl>(&encode(&per_account).unwrap()).unwrap();
+        assert_eq!(back, per_account);
+        assert!(back.admits(PlaceKind::Row) && back.admits(PlaceKind::PersonAtRow) && back.row_kinds == [Name::new("mail.account")]);
     }
 
     /// The door: a rule across keys has a stored form of its own; it reads back as written and names its keys. No
