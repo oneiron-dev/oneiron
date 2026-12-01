@@ -145,6 +145,11 @@ impl Tasks {
         self.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count()
     }
 
+    /// The bodies of the stored settlement rows that hang on this ask.
+    pub fn settlement_bytes(&mut self, ask: Id) -> Vec<Vec<u8>> {
+        self.stored().into_iter().filter(|(key, _)| key.table == kinds::SETTLEMENT && key.key.starts_with(&ask.to_stored())).map(|(_, row)| row.body).collect()
+    }
+
     /// The stored rows of the one settlement table that hang on this ask.
     pub fn settlements(&mut self, ask: Id) -> usize {
         self.stored().into_iter().filter(|(key, _)| key.table == kinds::SETTLEMENT && key.key.starts_with(&ask.to_stored())).count()

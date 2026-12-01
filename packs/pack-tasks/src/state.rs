@@ -24,7 +24,8 @@ pub enum TaskState {
     Done,
     Failed,
     Cancelled,
-    /// Two Assigned facts name different people: closed, nobody is picked.
+    /// Two Assigned facts name different people (two of the owner, or two takes that met): nobody is picked, both
+    /// are named, and the task's owner resolves it by `assign` or `reassign`. A result either wrote is kept.
     Forked,
     /// An ask that waits for its answers.
     Asked,
@@ -35,9 +36,10 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    /// True for a state no move leaves but a redo: done, failed, cancelled, forked, settled, withdrawn.
+    /// True for a state no move leaves but a redo: done, failed, cancelled, settled, withdrawn. A fork is no end:
+    /// its owner resolves it, or cancels the task.
     pub fn is_end(self) -> bool {
-        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Forked | TaskState::Settled | TaskState::Withdrawn)
+        matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Settled | TaskState::Withdrawn)
     }
     /// The state's word (`open`, `assigned`, `taken`, `blocked`, `unconfirmed`, `done`, `failed`, `cancelled`,
     /// `forked`, `asked`, `settled`, `withdrawn`).
@@ -107,8 +109,12 @@ pub struct ReportSeen {
 
 /// The tries that are closed: each one a result names, and each one a give-back or a refusal that gives back names.
 pub fn closed_tries(results: &[ResultSeen], reports: &[ReportSeen]) -> BTreeSet<Id> {
-    let given_back = reports.iter().filter(|report| matches!(report.kind, ReportKind::GivenBack | ReportKind::Refused)).filter_map(|report| report.attempt);
-    results.iter().filter_map(|result| result.attempt).chain(given_back).collect()
+    results.iter().filter_map(|result| result.attempt).chain(given_back_tries(reports)).collect()
+}
+
+/// The tries a give-back or a refusal that gives back closed: a take all of whose tries were given back is spent.
+pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
+    reports.iter().filter(|report| matches!(report.kind, ReportKind::GivenBack | ReportKind::Refused)).filter_map(|report| report.attempt).collect()
 }
 
 /// Of the results of one task, the one that closes it: "done" from a try whose Accepted counts, written by that

@@ -47,10 +47,11 @@ impl Act<'_> {
         done(&TasksSeen { more: next.is_some(), tasks: seen, unreadable: walked.unreadable, next }, Batch::new())
     }
 
-    /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent.
+    /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent, from the row after
+    /// `after`.
     pub fn tree(&self, args: TreeArgs) -> Result<Answer, Refusal> {
-        let walked = self.walk(None, ceilings::TASKS_WALKED, |_| true);
-        let (tasks, more, unreadable) = (walked.tasks, walked.next.is_some(), walked.unreadable);
+        let walked = self.walk(args.after, ceilings::TASKS_WALKED, |_| true);
+        let (tasks, next, unreadable) = (walked.tasks, walked.next, walked.unreadable);
         let states = Self::states(&tasks);
         let depth_most = if args.depth == 0 { ceilings::TREE_DEPTH } else { args.depth.min(ceilings::TREE_DEPTH) };
         let by_id: BTreeMap<Id, &Loaded> = tasks.iter().map(|task| (task.id, task)).collect();
@@ -72,6 +73,8 @@ impl Act<'_> {
                 stack.extend(children.get(&Some(id)).into_iter().flatten().rev().map(|child| (depth + 1, *child)));
             }
         }
-        done(&TasksSeen { tasks: out, more, unreadable, next: None }, Batch::new())
+        // Cut at the ceiling of one walk: `next` is where the next call goes on (its `after`); a task whose parent
+        // was in an earlier part hangs at the top of its own part.
+        done(&TasksSeen { tasks: out, more: next.is_some(), unreadable, next }, Batch::new())
     }
 }

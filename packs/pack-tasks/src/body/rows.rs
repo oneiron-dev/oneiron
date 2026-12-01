@@ -11,7 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
-use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Draft, Row, RowKey};
 use serde::Serialize;
@@ -27,10 +27,9 @@ pub mod ceilings {
     pub const WAITS_ON: usize = 256;
     /// The most tasks ONE call of `tasks.list` loads at a place; the answer then names where the next call goes on.
     pub const TASKS_READ: usize = 4_096;
-    /// The most tasks a tree, a section of the board and a cancel's look for open asks load at a place.
+    /// The most tasks a tree and a section of the board load at a place; the answer then says where it was cut.
     pub const TASKS_WALKED: usize = 65_536;
-    /// The rows of Memory's entity table one page of a walk asks the view for, and the most rows one walk passes.
-    pub const PAGE_ROWS: usize = 4_096;
+    /// The most tasks of a place one walk that goes on after a cursor asks Memory for.
     pub const ROWS_WALKED: usize = 1_048_576;
     /// The most check-ins of one habit a streak is made from; past it the answer says the streak is partial.
     pub const CHECKINS_READ: usize = 65_536;
@@ -175,10 +174,13 @@ pub struct Loaded {
     pub results: Vec<(state::ResultSeen, ResultRow)>,
     pub reports: Vec<(state::ReportSeen, ReportRow)>,
     pub answers: Vec<(ask_rule::WordSeen, AnswerRow)>,
-    /// What the ask settled to, READ from its words (`ask_rule::settled_at`), with the answers that settled it.
+    /// The ask's ONE settlement, as its stored row says it, with the answers that settled it. It is written once
+    /// and never worked out again: an ask whose words meet its rule and that has no stored settlement reads as
+    /// answered and not yet settled.
     pub settled: Option<(ask_rule::Settled, Vec<Id>)>,
-    /// A settlement row is stored: the settling's effects ran on some machine. It never overrules `settled`.
-    pub settlement_stored: bool,
+    /// The tries a result or a give-back closed, and of them those a give-back or a refusal closed.
+    pub closed: BTreeSet<Id>,
+    pub rules: FoldRules,
     pub standing: Standing,
     pub state: TaskState,
 }
@@ -222,17 +224,20 @@ fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
 }
 
 impl Act<'_> {
-    /// The rows of one kind that hang on a task, each with its own id from its key. A row that does not read as
-    /// its form is skipped: a row that proves nothing moves nothing.
-    fn parts<T: Serialize + DeserializeOwned>(&self, kind: &Name, task: Id) -> Vec<(Id, Row, T)> {
+    /// The rows of one kind that hang on a task inside the act's place, each with its own id from its key.
+    /// `None`: a row under the task's prefix does not read as its form, has no id for its own part or names another
+    /// task. The read of the task then FAILS: a row a later build wrote (a cancel, a result, a give-back) is never
+    /// skipped into "a live task" (the old fold's strict read, `task_authority/mod.rs`, `task_authority_facts_in`).
+    fn parts<T: Serialize + DeserializeOwned>(&self, kind: &Name, task: Id, names: impl Fn(&T) -> Id) -> Option<Vec<(Id, Row, T)>> {
         let prefix = [task.to_stored().as_slice(), b"/"].concat();
         self.view
             .scan(kind, &prefix)
             .into_iter()
-            .filter_map(|(key, row)| {
+            .filter(|(_, row)| self.everywhere || row.place.is_inside(&self.cx.place))
+            .map(|(key, row)| {
                 let own = Id::from_stored(key.get(prefix.len()..)?)?;
                 let body = row.read_in_form::<T>().ok()?;
-                (&row.kind == kind).then_some((own, row, body))
+                (&row.kind == kind && names(&body) == task).then_some((own, row, body))
             })
             .collect()
     }
@@ -243,84 +248,85 @@ impl Act<'_> {
     }
 
     /// Reads one task inside the call's place. A task that is not there, is outside the place or is not shown to
-    /// this act's reader answers as one that does not exist.
+    /// this act's reader answers as one that does not exist; one that stands and whose rows do not read is refused
+    /// as unreadable, never read as a task with fewer rows.
     pub fn load(&self, task: Id) -> Result<Loaded, Refusal> {
-        self.try_load(task).ok_or_else(|| refuse(words::NO_SUCH_TASK, "no task with that id at this place"))
+        self.try_load(task).ok_or_else(|| match self.task_row(task) {
+            Some(_) => refuse(words::ROW_UNREADABLE, "a row of this task does not read as its form: the task is not read past it"),
+            None => refuse(words::NO_SUCH_TASK, "no task with that id at this place"),
+        })
+    }
+
+    fn task_row(&self, task: Id) -> Option<Row> {
+        self.view.get(&task_key(task)).filter(|row| row.kind == kinds::TASK && (self.everywhere || row.place.is_inside(&self.cx.place)))
     }
 
     pub fn try_load(&self, task: Id) -> Option<Loaded> {
-        let row = self.view.get(&task_key(task)).filter(|row| row.kind == kinds::TASK && (self.everywhere || row.place.is_inside(&self.cx.place)))?;
+        let row = self.task_row(task)?;
         let body = row.read::<EntityBody>()?;
-        let meta = Meta::read(&body.fields)?;
-        let inside = |row: &Row| self.everywhere || row.place.is_inside(&self.cx.place);
-        let facts: Vec<FactSeen> =
-            self.parts::<FactRow>(&kinds::FACT, task).into_iter().filter(|(_, row, body)| inside(row) && body.task == task).map(|(id, row, body)| FactSeen { id, fact: body.fact, written_by: row.stamp.who, at: row.stamp.when }).collect();
+        let mut meta = Meta::read(&body.fields)?;
+        let facts: Vec<FactSeen> = self.parts::<FactRow>(&kinds::FACT, task, |row| row.task)?.into_iter().map(|(id, row, body)| FactSeen { id, fact: body.fact, written_by: row.stamp.who, at: row.stamp.when }).collect();
         let owner = facts.iter().find_map(|seen| if let Fact::Owner { owner } = &seen.fact { (seen.written_by == *owner).then_some(*owner) } else { None });
         let results: Vec<(state::ResultSeen, ResultRow)> = self
-            .parts::<ResultRow>(&kinds::RESULT, task)
+            .parts::<ResultRow>(&kinds::RESULT, task, |row| row.task)?
             .into_iter()
-            .filter(|(_, row, body)| inside(row) && body.task == task)
             .map(|(id, row, body)| (state::ResultSeen { id, attempt: body.attempt, outcome: body.outcome, by: self.writer_of(&row, owner), at: row.stamp.when }, body))
             .collect();
         let reports: Vec<(state::ReportSeen, ReportRow)> = self
-            .parts::<ReportRow>(&kinds::REPORT, task)
+            .parts::<ReportRow>(&kinds::REPORT, task, |row| row.task)?
             .into_iter()
-            .filter(|(_, row, body)| inside(row) && body.task == task)
             .map(|(id, row, body)| (state::ReportSeen { id, attempt: body.attempt, kind: body.kind, on: body.on.clone(), by: row.stamp.who, at: row.stamp.when }, body))
             .collect();
         let answers: Vec<(ask_rule::WordSeen, AnswerRow)> = self
-            .parts::<AnswerRow>(&kinds::ANSWER, task)
+            .parts::<AnswerRow>(&kinds::ANSWER, task, |row| row.ask)?
             .into_iter()
-            .filter(|(_, row, body)| inside(row) && body.ask == task)
             .map(|(id, row, body)| (ask_rule::WordSeen { id, by: row.stamp.who, option: body.option.clone(), at: row.stamp.when }, body))
             .collect();
-        let settlement_stored = self.view.get(&settlement_key(task)).is_some_and(|row| row.kind == kinds::SETTLEMENT && inside(&row) && row.read_in_form::<SettlementRow>().is_ok_and(|row| row.ask == task));
+        // The ONE settlement: the stored row is the state, on every machine that holds it. It is never worked out
+        // again from the words, so a word that arrives later (also from another machine) changes nothing.
+        let settled = match self.view.get(&settlement_key(task)).filter(|row| self.everywhere || row.place.is_inside(&self.cx.place)) {
+            Some(row) => Some(row.read_in_form::<SettlementRow>().ok().filter(|stored| row.kind == kinds::SETTLEMENT && stored.ask == task).map(|stored| (stored.how, stored.answers))?),
+            None => None,
+        };
         let (results_seen, reports_seen): (Vec<_>, Vec<_>) = (results.iter().map(|(seen, _)| seen.clone()).collect(), reports.iter().map(|(seen, _)| seen.clone()).collect());
         let closed = state::closed_tries(&results_seen, &reports_seen);
         // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
         let rules = FoldRules { lead: None, open_to_take: meta.open_to_take, is_ask: meta.role == Role::Ask };
-        let standing = facts::fold(&facts, &closed, &rules);
-        // An ask's settlement is the fold of its words, never the stored row: two machines that settled one ask
-        // apart read the same settlement once they hold the same rows.
-        let settled = meta.ask.as_ref().and_then(|spec| ask_rule::settled_at(spec, &answers.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>(), standing.cancelled_at, self.cx.at));
+        let standing = facts::fold(&facts, &closed, &state::given_back_tries(&reports_seen), &rules);
+        // Who may answer a consult is what the asker's ConsultAssignee fact proves; the entity's own field is
+        // display and never admission (the old `task_authority/mod.rs`, the note on `ConsultAssignee`).
+        if let Some(spec) = meta.ask.as_mut().filter(|spec| spec.consult) {
+            spec.who = standing.consult.and_then(|(_, assignee)| assignee).into_iter().collect();
+        }
         let state = state::state_of(meta.role, &standing, &results_seen, &reports_seen, &set_aside(&facts), settled.is_some());
-        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settled, settlement_stored, standing, state })
+        Some(Loaded { id: task, place: row.place, line: body.label, meta, facts, results, reports, answers, settled, closed, rules, standing, state })
     }
 
     /// The tasks at the call's place that this act's view gives, in the order of their keys, from the row after
-    /// `after`: the walk follows the view page by page until the table ends, `tasks_most` tasks were loaded or the
-    /// ceiling of rows passed is met; `next` then names the last row passed, where a next walk goes on, so that no
-    /// task is hidden behind the ones before it. Only the tasks `keep` picks are held. A row of the kind that does
-    /// not read as a task is counted, never dropped unsaid.
+    /// `after`: Memory is asked for this pack's own kind inside the place, at most `tasks_most` tasks are loaded,
+    /// and `next` then names the last one loaded, where a next walk goes on, so that no task is hidden behind the
+    /// ones before it. Only the tasks `keep` picks are held. A row of the kind that does not read as a task is
+    /// counted, never dropped unsaid.
+    // NEED[TASK-READ-AFTER]: Memory's filtered read takes no cursor, so a walk that goes on after one asks for the
+    // tasks of the place from the first and passes those before the cursor unloaded.
     pub fn walk(&self, after: Option<Id>, tasks_most: usize, keep: impl Fn(&Loaded) -> bool) -> Walked {
-        let after_key = |key: &[u8]| [key, &[0u8]].concat();
-        let mut from = after.map_or_else(Vec::new, |after| after_key(&after.to_stored()));
+        let filter = Filter { kinds: vec![kinds::TASK], inside: Some(self.cx.place), ..Filter::default() };
+        let most = if after.is_some() { ceilings::ROWS_WALKED } else { tasks_most + 1 };
+        let rows = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &filter, most);
+        let after = after.map(|after| after.to_stored().to_vec());
+        let mut keys = rows.iter().map(|seen| &seen.key).filter(|key| after.as_ref().is_none_or(|after| key.key > *after));
         let mut walked = Walked::default();
-        let (mut loaded, mut passed) = (0usize, 0usize);
-        loop {
-            let page = self.view.scan_range(&TABLE_ENTITY, &from, None, ceilings::PAGE_ROWS + 1);
-            let rows_follow = page.len() > ceilings::PAGE_ROWS;
-            let in_page = page.len().min(ceilings::PAGE_ROWS);
-            for (at, (key, row)) in page.iter().take(ceilings::PAGE_ROWS).enumerate() {
-                from = after_key(key);
-                passed += 1;
-                if row.kind == kinds::TASK && row.place.is_inside(&self.cx.place) {
-                    loaded += 1;
-                    match Id::from_stored(key).and_then(|task| self.try_load(task)) {
-                        Some(task) if keep(&task) => walked.tasks.push(task),
-                        Some(_) => {}
-                        None => walked.unreadable += 1,
-                    }
-                }
-                if (loaded >= tasks_most || passed >= ceilings::ROWS_WALKED) && (at + 1 < in_page || rows_follow) {
-                    walked.next = Id::from_stored(key);
-                    return walked;
-                }
-            }
-            if !rows_follow {
-                return walked;
+        let mut last = None;
+        for key in keys.by_ref().take(tasks_most) {
+            last = task_of_key(key);
+            match last.and_then(|task| self.try_load(task)) {
+                Some(task) if keep(&task) => walked.tasks.push(task),
+                Some(_) => {}
+                None => walked.unreadable += 1,
             }
         }
+        walked.next = last.filter(|_| keys.next().is_some());
+        walked
     }
 
     /// One task as a read gives it. `states`: the states of the tasks at hand, for "ready"; a task it waits on

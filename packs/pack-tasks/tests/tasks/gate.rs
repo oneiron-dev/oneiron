@@ -57,6 +57,26 @@ fn two_members_take_one_open_task_one_holds_it_and_the_other_is_refused_and_told
     assert_eq!(tasks.get(None, task).holder, Some(bea.id), "one holds it");
 }
 
+/// The declared undo of `tasks.take` is `tasks.give_back`: a take that is given back is spent, the task reads
+/// open again, and another member takes it; the first taker holds nothing of it any more.
+#[test]
+fn a_take_that_is_given_back_opens_the_task_again_and_another_member_takes_it() {
+    use pack_tasks::forms::NoteArgs;
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("turn the compost") });
+    tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task });
+    assert_eq!(tasks.refused(Some(&cal), verbs::TAKE, &TaskRef { task }).word, words::NOT_HOLDER, "while it is held nobody else takes it: the take below can fail");
+    assert_eq!(tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into() }).state, TaskState::Open, "the give-back answers the state the task then reads as");
+    let open = tasks.get(None, task);
+    assert_eq!((open.state, open.assignee, open.holder), (TaskState::Open, None, None), "given back: open for another taker");
+    assert_eq!(tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task }).state, TaskState::Taken);
+    let taken = tasks.get(None, task);
+    assert_eq!((taken.state, taken.assignee, taken.holder, taken.fork), (TaskState::Taken, Some(cal.id), Some(cal.id), None), "the spent take is no rival of the new one");
+    let refusal = tasks.refused(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "turned".into(), behind: None, judged: None });
+    assert_eq!(refusal.word, words::NOT_HOLDER, "the one who gave it back holds nothing of it: {}", refusal.why);
+}
+
 /// Sentence 3.
 #[test]
 fn an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement() {
@@ -70,12 +90,14 @@ fn an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_wor
     let decided = Some(Settled::Decided { option: "yes".into() });
     let seen = tasks.get(None, ask).ask.expect("an ask reads its form and words");
     assert_eq!((seen.settlement.clone(), seen.words.len()), (decided.clone(), 2), "the later word is kept and changes nothing");
-    assert_eq!(tasks.settlements(ask), 1);
+    // The one stored settlement row, byte for byte: a count of rows at its one key could never read two.
+    let written = tasks.settlement_bytes(ask);
+    assert_eq!(written.len(), 1);
     tasks.vault.close();
     tasks.vault.reopen();
     tasks.vault.tick_after(2 * HOUR_MS);
     tasks.vault.ticks(2);
-    assert_eq!((tasks.settlements(ask), tasks.get(None, ask).ask.expect("the ask").settlement), (1, decided), "past until, after a reopen, still one settlement and the same");
+    assert_eq!((tasks.settlement_bytes(ask), tasks.get(None, ask).ask.expect("the ask").settlement), (written, decided), "past until, after a reopen, still the one settlement as it was written");
 }
 
 /// Sentence 4.
@@ -234,6 +256,11 @@ fn two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_
             assert!(refusal.why.contains(&hex(named)), "the refusal names the task and both assignees: {}", refusal.why);
         }
     }
+    // The owner resolves the fork: `tasks.reassign` writes on it, in the place of the forked facts.
+    assert_eq!(tasks.moved(Some(&bea), verbs::REASSIGN, &AssignArgs { task, to: dan.id }).state, TaskState::Assigned);
+    let seen = tasks.get(Some(&bea), task);
+    assert_eq!((seen.state, seen.assignee, seen.fork), (TaskState::Assigned, Some(dan.id), None), "the owner's word stands in place of the fork");
+    assert_eq!(tasks.moved(Some(&dan), verbs::ACCEPT, &TaskRef { task }).state, TaskState::Taken, "and the one named goes on");
 }
 
 /// Sentence 5, for the rows given to `board.section`: the entry is reached as the port is called (the fixture
@@ -329,27 +356,33 @@ fn the_vaults_owner_may_force_the_cancel_of_a_task_he_did_not_make_and_a_member_
     assert_eq!(tasks.get(Some(&bea), task).state, TaskState::Cancelled);
 }
 
-/// Sentence 9.
+/// Sentence 9, by what the pack's OWN READS answer: `tasks.get` and the ask's read on the restored vault give the
+/// state, the settlement, how it settled and both words with their writers and which of them counted, the same as
+/// before the archive. (What a read answers is made from the rows' stamps too, so this fails where a restore
+/// changed a writer.)
 #[test]
 fn a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement() {
-    use pack_tasks::forms::{AnswerRow, SettlementRow};
+    use pack_tasks::forms::TaskSeen;
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
     let ask = tasks.ask_first(None, "shall the beds be dug this week?", &[bea.id, cal.id]);
     let _: Answered = tasks.done(Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
     let _: Answered = tasks.done(Some(&cal), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
-    let of_the_ask = |rows: Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)>| -> Vec<(String, Vec<u8>, Vec<u8>)> {
-        let mut rows: Vec<_> = rows.into_iter().filter(|(key, _)| key.key.starts_with(&ask.to_stored()) && (key.table.as_str().starts_with("tasks.") || key == &super::harness::task_row(ask))).map(|(key, row)| (key.table.to_string(), key.key, row.body)).collect();
-        rows.sort();
-        rows
+    let read = |vault: &mut proofs_host::Vault| {
+        // Read by a member with her own key on the device: the restored copy's keystore keeps no key of the Owner's.
+        let seen: TaskSeen = vault.done_by(Some(bea.key), verbs::GET, &TaskRef { task: ask }, super::harness::project());
+        let asked = seen.ask.expect("an ask reads its form, its words and its settlement");
+        let mut said: Vec<(Id, String, bool)> = asked.words.iter().map(|word| (word.by, word.option.clone(), word.counted)).collect();
+        said.sort();
+        (seen.state, seen.owner, asked.asker, asked.spec, asked.settlement, said)
     };
-    let before = tasks.stored();
-    let (answers, settlements): (Vec<AnswerRow>, Vec<SettlementRow>) = (hanging(&before, &kinds::ANSWER, ask), hanging(&before, &kinds::SETTLEMENT, ask));
-    assert_eq!((answers.len(), settlements.iter().map(|row| row.how.clone()).collect::<Vec<_>>()), (2, vec![Settled::Decided { option: "yes".into() }]), "what the restore must bring back is there");
+    let before = read(&mut tasks.vault);
+    let mut both_words = vec![(bea.id, "yes".to_string(), true), (cal.id, "no".to_string(), false)];
+    both_words.sort();
+    assert_eq!((before.0, before.4.clone(), before.5.clone()), (TaskState::Settled, Some(Settled::Decided { option: "yes".into() }), both_words), "what the restore must bring back is read");
     let files = tasks.vault.archive();
     let mut restored = tasks.vault.restore_on_a_new_machine(files);
-    let after = restored.stored_rows();
-    let (answers, settlements): (Vec<AnswerRow>, Vec<SettlementRow>) = (hanging(&after, &kinds::ANSWER, ask), hanging(&after, &kinds::SETTLEMENT, ask));
-    assert_eq!((answers.len(), settlements.iter().map(|row| row.how.clone()).collect::<Vec<_>>()), (2, vec![Settled::Decided { option: "yes".into() }]), "the restored copy holds both answers and the one settlement");
-    assert_eq!(of_the_ask(after), of_the_ask(before), "the ask, its facts, its answers and its settlement came back byte for byte");
+    assert_eq!(read(&mut restored), before, "the restored vault's own reads answer the settled ask as before: its state, its asker, its form, how it settled, and both words with their writers");
+    let listed: pack_tasks::forms::TasksSeen = restored.done_by(Some(cal.key), verbs::LIST, &pack_tasks::forms::ListArgs::default(), super::harness::project());
+    assert_eq!(listed.tasks.iter().map(|(_, seen)| (seen.task, seen.state)).collect::<Vec<_>>(), [(ask, TaskState::Settled)], "and the list gives it as settled");
 }

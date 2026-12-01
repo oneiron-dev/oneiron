@@ -101,10 +101,11 @@ const WAITS_SHOWN: usize = 4;
 const ATTENTION_ROWS: usize = 8;
 
 impl Act<'_> {
-    /// True when the task is one of `person`'s: it owns it, is assigned to it, holds it, or is asked by it.
+    /// True when the task is one of `person`'s: it owns it, is assigned to it, is one of the two a fork names,
+    /// holds it, or is asked by it.
     fn is_of(task: &Loaded, person: Id) -> bool {
         let standing = &task.standing;
-        standing.owner == Some(person) || standing.assignee == Some(person) || standing.holder.is_some_and(|holder| holder.by == person) || task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person))
+        standing.owner == Some(person) || standing.assignee == Some(person) || standing.fork.is_some_and(|(one, other)| one == person || other == person) || standing.holder.is_some_and(|holder| holder.by == person) || task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person))
     }
 
     /// The verbs of this pack the reader may call with the row, by the task's state and the reader's part in it.
@@ -163,7 +164,8 @@ impl Act<'_> {
         }
         // Only the reader's live tasks are held: the walk passes every task of the place, so none is hidden
         // behind ended ones.
-        let tasks = self.walk(None, super::rows::ceilings::TASKS_WALKED, |task| !task.state.is_end() && Self::is_of(task, reader)).tasks;
+        let walked = self.walk(None, super::rows::ceilings::TASKS_WALKED, |task| !task.state.is_end() && Self::is_of(task, reader));
+        let (tasks, cut_after) = (walked.tasks, walked.next);
         let states: BTreeMap<Id, TaskState> = tasks.iter().map(|task| (task.id, task.state)).collect();
         let live: Vec<&Loaded> = tasks.iter().collect();
         let total = live.len() as u64;
@@ -172,7 +174,10 @@ impl Act<'_> {
         for task in &live {
             by_state.entry(task.state).or_default().push(task);
         }
-        let counts = by_state.iter().take(8).map(|(state, tasks)| Count { label: state.word().to_string(), count: tasks.len() as u64, rows: tasks.iter().filter(|task| !Self::verbs_for(task, reader).is_empty()).take(ATTENTION_ROWS).map(|task| task_key(task.id)).collect() }).collect();
+        let mut counts: Vec<Count> = by_state.iter().take(8).map(|(state, tasks)| Count { label: state.word().to_string(), count: tasks.len() as u64, rows: tasks.iter().filter(|task| !Self::verbs_for(task, reader).is_empty()).take(ATTENTION_ROWS).map(|task| task_key(task.id)).collect() }).collect();
+        // The walk was cut at its ceiling: said as a count of its own, which names the last task walked. The tasks
+        // behind it are in no row and no count of this answer.
+        counts.extend(cut_after.map(|last| Count { label: "cut_after".to_string(), count: super::rows::ceilings::TASKS_WALKED as u64, rows: vec![task_key(last)] }));
         let shown = live.into_iter().filter(|task| {
             let who = match layout.who {
                 Some(WhoFilter::Actor(actor)) => Self::is_of(task, actor),

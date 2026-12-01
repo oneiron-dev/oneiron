@@ -225,9 +225,9 @@ fn decide(spec: &AskSpec, counted: &[WordSeen], first: Option<&WordSeen>) -> Opt
     }
 }
 
-/// What an ask settled to, READ from its rows alone: the same rows give the same settlement on every machine, in
-/// whatever order they arrived, and no stored settlement row is asked. The words are walked in the order of the
-/// Gate's stamp and then of their ids. A word stamped after "until", or after the asker's withdrawal
+/// What an ask settles to, asked ONCE, by the act that then writes its one settlement row (an answer, the
+/// cutoff); a read never asks it, so a settlement that stands is never worked out again. The words are walked in
+/// the order of their stamps and then of their ids. A word stamped after "until", or after the asker's withdrawal
 /// (`withdrawn_at`), counts for nothing; one stamped in the same moment counts (a decision beats a timeout at the
 /// same instant).
 ///

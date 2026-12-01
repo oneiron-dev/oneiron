@@ -83,9 +83,9 @@ impl Act<'_> {
         }
     }
 
-    /// The settlement row of an ask, written once on a machine (expecting none), with the cutoff disarmed. The row
-    /// records that the settling ran here; what the ask settled TO is read from its words (`ask_rule::settled_at`),
-    /// so a row another machine wrote first overrules nothing.
+    /// The ONE settlement row of an ask, written once (expecting none), with the cutoff disarmed. Once it stands
+    /// it IS what the ask settled to, on every machine that holds it: no read works it out again.
+    // NEED[TASK-ONE-SETTLER]: two machines that have not met can each write this row for one ask; see NOTES.md.
     fn settle(&self, ask: &Loaded, spec: &AskSpec, how: Settled, answers: Vec<Id>, batch: Batch, answer: Answer) -> Result<Answer, Refusal> {
         let key = settlement_key(ask.id);
         let row = self.draft(&kinds::SETTLEMENT, key.clone(), ask.place, &SettlementRow { ask: ask.id, how, answers })?;
@@ -99,6 +99,7 @@ impl Act<'_> {
         self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
         let (ask, spec) = self.open_ask(args.ask)?;
         // CHOICE[TASK-G5]: until a power over one's own rows exists, the body lets through only those the ask names.
+        // For a consult the one named is the party its asker's fact proves (`Act::try_load`), never the entity's field.
         if !ask_rule::may_answer(&spec, self.me()) {
             return Err(refuse(words::NOT_ASKED, "the ask does not name the caller"));
         }
@@ -122,9 +123,7 @@ impl Act<'_> {
         match ask_rule::settled_at(&spec, &said, ask.standing.cancelled_at, self.cx.at) {
             Some((how, answers)) => {
                 let answered = done(&Answered { ask: ask.id, state: TaskState::Settled, counted: answers.contains(&own) }, Batch::new())?;
-                // A settlement row another machine wrote already stands: this word is kept beside it.
-                let settled = if ask.settlement_stored { Answer { batch, ..answered } } else { self.settle(&ask, &spec, how, answers, batch, answered)? };
-                Ok(settled.ending_in(receipts::SETTLED))
+                Ok(self.settle(&ask, &spec, how, answers, batch, answered)?.ending_in(receipts::SETTLED))
             }
             None => Ok(done(&Answered { ask: ask.id, state: TaskState::Asked, counted: ask_rule::counted(&spec, &said).iter().any(|word| word.id == own) }, batch)?.ending_in(receipts::ANSWERED)),
         }
@@ -146,13 +145,15 @@ impl Act<'_> {
 
     /// The job `tasks.ask.cutoff`, armed for one ask at its "until": it writes the ask's settlement row once, with
     /// what the ask's words give if they meet the rule, else the asker's default (a consult: "no answer came"). A
-    /// second firing, and a firing for an ask that another machine's row already settled, writes nothing.
+    /// second firing, and a firing for an ask whose settlement stands (written here or arrived from another
+    /// machine), writes nothing.
     pub fn cutoff(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let ask = self.own_job_task(&jobs::ASK_CUTOFF, input)?;
-        let due = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| !ask.settlement_stored && spec.until.is_some_and(|until| until <= self.cx.at));
+        let due = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| ask.settled.is_none() && spec.until.is_some_and(|until| until <= self.cx.at));
         let Some((ask, spec)) = due else { return done(&false, Batch::new()) };
         // Withdrawn before "until": nothing settles.
-        let Some((how, answers)) = ask.settled.clone() else { return done(&false, Batch::new()) };
+        let words: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
+        let Some((how, answers)) = ask_rule::settled_at(&spec, &words, ask.standing.cancelled_at, self.cx.at) else { return done(&false, Batch::new()) };
         // The cutoff is spent by this firing: the spec is read with no "until", so nothing is disarmed.
         Ok(self.settle(&ask, &AskSpec { until: None, ..spec }, how, answers, Batch::new(), done(&true, Batch::new())?)?.ending_in(receipts::SETTLED))
     }

@@ -57,10 +57,12 @@ pub struct Standing {
     pub owner: Option<Id>,
     /// The one the task is assigned to by the Assigned fact in force.
     pub assignee: Option<Id>,
-    /// The id of the Assigned fact in force.
+    /// The Assigned fact a next one names as the one it stands in place of: the one in force, on a fork one of the
+    /// forked ones, and after a take that was given back that take.
     pub assignment: Option<Id>,
-    /// Two Assigned facts of the owner (or the lead) that name different people for the same assignment: nobody is
-    /// picked, the task is closed. Two TAKES never fork: the first by the stamp holds.
+    /// Two Assigned facts that name different people for the same assignment (two of the owner or the lead, or
+    /// two takes that met): nobody is picked and both are named. The tries of both count, so nothing either of
+    /// them finished is dropped; an Assigned of the owner that stands in place of the forked ones resolves it.
     pub fork: Option<(Id, Id)>,
     /// The Assigned fact in force is a take (its writer named itself on a task open to take).
     pub by_take: bool,
@@ -98,10 +100,10 @@ pub struct FoldRules {
     pub is_ask: bool,
 }
 
-/// Folds the facts of ONE task. `closed_tries`: the tries a result or a give-back closed. A fact that proves
-/// nothing (an assign by neither owner nor lead that is no take, an accept by neither assignee nor owner, an accept
-/// whose earlier try is open) is skipped, never an error.
-pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) -> Standing {
+/// Folds the facts of ONE task. `closed_tries`: the tries a result or a give-back closed; `given_back`: those of
+/// them a give-back or a refusal closed. A fact that proves nothing (an assign by neither owner nor lead that is no
+/// take, an accept by neither assignee nor owner, an accept whose earlier try is open) is skipped, never an error.
+pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeSet<Id>, rules: &FoldRules) -> Standing {
     let mut standing = Standing::default();
     // The owner is proved by a fact its own writer wrote. Two facts that name different owners: nobody is picked,
     // and nothing else of the task counts (a forked proof is a refusal, not a coin flip).
@@ -127,50 +129,55 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, rules: &FoldRules) 
 
     // The assignments: one slot after another, each slot the Assigned facts that stand in place of the slot before
     // (`replaces`). An Assigned counts from the owner or the lead; on a task open to take also from one who names
-    // itself. In one slot an owner's Assigned stands over a take, and different people named by the owner or the
-    // lead are a fork. Of several takes in one slot the FIRST holds, by the Gate's stamp and then the fact's own
-    // id: the same facts give the same holder on every machine, whichever take arrived first.
+    // itself (a take). In one slot an owner's Assigned stands over a take. Different people named in one slot are a
+    // FORK, of the owner's facts or of takes alike: nobody is picked by a stamp or by the order of arrival, and a
+    // later slot (an Assigned that stands in place of a forked one) resolves it. A take whose taker gave back every
+    // try it made is spent: the task is open again for another taker.
     let mut ever_assigned: BTreeSet<Id> = BTreeSet::new();
     if !rules.is_ask {
-        let assigned: Vec<(Id, Id, Option<Id>, bool, Moment)> = facts
+        let assigned: Vec<(Id, Id, Option<Id>, bool)> = facts
             .iter()
             .filter_map(|seen| match &seen.fact {
-                Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by), seen.at)),
+                Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by))),
                 _ => None,
             })
             .collect();
+        let spent = |taker: Id| {
+            let mut tries = facts.iter().filter_map(|seen| match &seen.fact {
+                Fact::Accepted { by, attempt, .. } if *by == seen.written_by && *by == taker => Some(*attempt),
+                _ => None,
+            });
+            let mut any = false;
+            tries.all(|attempt| {
+                any = true;
+                given_back.contains(&attempt)
+            }) && any
+        };
         let mut slot: BTreeSet<Option<Id>> = [None].into_iter().collect();
         // Each slot holds facts no earlier slot held, so the walk ends within the number of facts.
         for _ in 0..=assigned.len() {
-            let here: Vec<&(Id, Id, Option<Id>, bool, Moment)> = assigned.iter().filter(|(_, _, replaces, _, _)| slot.contains(replaces)).collect();
-            let managed = here.iter().any(|(_, _, _, managed, _)| *managed);
-            let first_take = here.iter().filter(|_| !managed).min_by_key(|(id, _, _, _, at)| (*at, *id)).map(|(_, to, _, _, _)| *to);
-            let standing_here: Vec<&&(Id, Id, Option<Id>, bool, Moment)> = here.iter().filter(|(_, to, _, by_manager, _)| if managed { *by_manager } else { Some(*to) == first_take }).collect();
-            let people: BTreeSet<Id> = standing_here.iter().map(|(_, to, _, _, _)| *to).collect();
-            let mut named = people.iter().copied();
-            match (named.next(), named.next()) {
-                (None, _) => break,
-                (Some(one), Some(other)) => {
-                    standing.fork = Some((one, other));
-                    standing.assignee = None;
-                    standing.assignment = None;
-                    standing.by_take = false;
-                    break;
-                }
-                (Some(one), None) => {
-                    standing.assignee = Some(one);
-                    standing.assignment = standing_here.iter().map(|(id, _, _, _, _)| *id).max();
-                    standing.by_take = !managed;
-                    ever_assigned.insert(one);
-                    slot = here.iter().map(|(id, _, _, _, _)| Some(*id)).collect();
-                }
+            let here: Vec<&(Id, Id, Option<Id>, bool)> = assigned.iter().filter(|(_, _, replaces, _)| slot.contains(replaces)).collect();
+            if here.is_empty() {
+                break;
             }
+            // Everyone a counted Assigned named was assigned once: a try of theirs counts, whoever stands now.
+            ever_assigned.extend(here.iter().map(|(_, to, _, _)| *to));
+            let managed = here.iter().any(|(_, _, _, managed)| *managed);
+            let standing_here: Vec<&&(Id, Id, Option<Id>, bool)> = here.iter().filter(|(_, to, _, by_manager)| if managed { *by_manager } else { !spent(*to) }).collect();
+            let people: BTreeSet<Id> = standing_here.iter().map(|(_, to, _, _)| *to).collect();
+            let mut named = people.iter().copied();
+            let (one, other) = (named.next(), named.next());
+            standing.fork = one.zip(other);
+            standing.assignee = one.filter(|_| other.is_none());
+            standing.by_take = !managed && one.is_some();
+            standing.assignment = standing_here.iter().map(|(id, _, _, _)| *id).max().or_else(|| here.iter().map(|(id, _, _, _)| *id).max());
+            slot = here.iter().map(|(id, _, _, _)| Some(*id)).collect();
         }
     }
 
     // The tries: an Accepted counts when its writer is the one it names, that one was assigned (or owns the task),
     // and the try it follows is closed. The open try's holder is the one assigned now (or the owner); of several
-    // the latest stands, by an order over the facts themselves.
+    // the latest stands, by an order over the facts themselves. On a fork nobody holds the task.
     let mut tries: Vec<Holder> = facts
         .iter()
         .filter_map(|seen| match &seen.fact {

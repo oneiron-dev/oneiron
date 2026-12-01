@@ -131,9 +131,9 @@ impl TasksBody {
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),
             v if v == &verbs::GET => act.get(args!()),
-            // The first published form of the arguments of a list ends before `after`: it still reads.
+            // The first published form of the arguments of a list and of a tree ends before `after`: it still reads.
             v if v == &verbs::LIST => act.list(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ListArgsFirst>(name, cx, input).map(Into::into))?),
-            v if v == &verbs::TREE => act.tree(args!()),
+            v if v == &verbs::TREE => act.tree(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::TreeArgsFirst>(name, cx, input).map(Into::into))?),
             v if v == &verbs::REVISE => act.revise(args!()),
             v if v == &verbs::BRIEF => act.brief(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),

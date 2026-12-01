@@ -52,7 +52,7 @@ fn the_owners_erase_of_a_task_leaves_no_word_of_it_in_any_stored_row_with_the_pa
 /// table says; a move the state does not allow, or by the wrong person, is refused in the pack's own word.
 #[test]
 fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_refused() {
-    use pack_tasks::forms::{AssignArgs, CheckedIn, CheckinArgs, ListArgs, Moved, NoteArgs, Role, Streak, TasksSeen, TreeArgs, WaitArgs};
+    use pack_tasks::forms::{AssignArgs, CheckedIn, CheckinArgs, ListArgs, Moved, NoteArgs, Role, Streak, TasksSeen, WaitArgs};
     use pack_tasks::words;
     let mut tasks = Tasks::open();
     let (bea, cal) = (tasks.member("Bea", Some(project())), tasks.member("Cal", Some(project())));
@@ -135,7 +135,8 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     tasks.vault.tick_after(super::harness::HOUR_MS);
     assert_eq!((tasks.get(None, watcher).state, tasks.get(None, waiting).ready), (TaskState::Done, true));
     // The tree: each task after its parent, with its depth; the list's filters.
-    let tree: TasksSeen = tasks.done(None, verbs::TREE, &TreeArgs { root: Some(goal), depth: 0 });
+    // Asked in the FIRST published form of the arguments (it ends before `after`): a caller built against it still reads.
+    let tree: TasksSeen = tasks.done(None, verbs::TREE, &pack_tasks::forms::TreeArgsFirst { root: Some(goal), depth: 0 });
     assert_eq!(tree.tasks.iter().map(|(depth, seen)| (*depth, seen.task)).collect::<Vec<_>>(), [(0, goal), (1, milestone), (2, task)]);
     let live: TasksSeen = tasks.done(None, verbs::LIST, &ListArgs { live_only: true, ..ListArgs::default() });
     assert!(live.tasks.iter().all(|(_, seen)| !matches!(seen.state, TaskState::Done | TaskState::Failed | TaskState::Cancelled | TaskState::Withdrawn)) && live.tasks.iter().any(|(_, seen)| seen.task == waiting));

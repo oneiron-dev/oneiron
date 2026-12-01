@@ -5,12 +5,12 @@
 // highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
 // watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
 
-use super::rows::{Loaded, Meta, act_row_id, ceilings, id_key, streak_key, task_key, task_of_key};
+use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
-use crate::facts::{Fact, Holder};
+use crate::facts::{self, Fact, FactSeen, Holder};
 use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
-use crate::state::{Outcome, ReportKind, TaskState};
+use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
 use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, words};
 use core_pack_api::base::fingerprint::Id;
@@ -119,7 +119,8 @@ impl Act<'_> {
         done(&BriefSeen { task: task.id, revision, newest, brief, priority: task.meta.priority }, Batch::new())
     }
 
-    /// Two Assigned facts that name different people: the task is closed, and the refusal names it and both.
+    /// Two Assigned facts that name different people: no move but the owner's goes on, and the refusal names the
+    /// task and both.
     fn not_forked(&self, task: &Loaded) -> Result<(), Refusal> {
         match task.standing.fork {
             Some((one, other)) => Err(fork(task.id, one, other)),
@@ -213,11 +214,34 @@ impl Act<'_> {
         })
     }
 
+    /// The owner's word on a FORK: an Assigned that stands in place of the forked ones. Every open try of anyone
+    /// but the one named is closed as given back (it must not stand in a next try's way); a result either of them
+    /// wrote is kept and still closes the task. The answer's state is the one the task then reads as.
+    fn resolve_fork(&self, task: &Loaded, to: Id) -> Result<Answer, Refusal> {
+        let assigned = Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: None };
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, assigned.clone())?);
+        let (mut closed, mut given_back) = (task.closed.clone(), state::given_back_tries(&task.reports.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>()));
+        for open in task.standing.tries.iter().filter(|holder| holder.by != to && !task.closed.contains(&holder.attempt)) {
+            let row = ReportRow { task: task.id, attempt: Some(open.attempt), kind: ReportKind::GivenBack, text: String::new(), on: Vec::new(), by: self.me() };
+            batch = batch.put(self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, Id::of(purposes::ROW, &[&self.cx.act.to_stored(), b"report", &open.attempt.to_stored()])), task.place, &row)?);
+            closed.insert(open.attempt);
+            given_back.insert(open.attempt);
+        }
+        let mut facts = task.facts.clone();
+        facts.push(FactSeen { id: fact_id(task.id, &assigned), fact: assigned, written_by: self.me(), at: self.cx.at });
+        let (results, reports): (Vec<_>, Vec<_>) = (task.results.iter().map(|(seen, _)| seen.clone()).collect(), task.reports.iter().map(|(seen, _)| seen.clone()).collect());
+        let set_aside = facts.iter().filter_map(|seen| if let Fact::Assigned { sets_aside, .. } = &seen.fact { *sets_aside } else { None }).collect();
+        let after = state::state_of(task.meta.role, &facts::fold(&facts, &closed, &given_back, &task.rules), &results, &reports, &set_aside, false);
+        self.moved(task.id, after, None, batch)
+    }
+
     pub fn assign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
-        self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
+        if task.standing.fork.is_some() {
+            return self.resolve_fork(&task, args.to);
+        }
         // A task takes one assignee: a second, different assignment by its owner is refused before it commits, and
         // the refusal names the task and both people. Over a TAKE the owner's Assigned stands, as the fold has it:
         // the taker named itself, the owner names the one who does the work.
@@ -238,10 +262,13 @@ impl Act<'_> {
     }
 
     // CHOICE[S3-Q2]: answer A built for the owner: the live try is closed as given back and a new Assigned names the
-    // one it replaces.
+    // one it replaces. On a fork it is the owner's word that resolves it.
     pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         self.owner_only(&task)?;
+        if task.standing.fork.is_some() {
+            return self.resolve_fork(&task, args.to);
+        }
         self.in_state(&task, verb, &[TaskState::Assigned, TaskState::Taken, TaskState::Blocked])?;
         let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to: args.to, by: self.me(), replaces: task.standing.assignment, sets_aside: None })?);
         if let Some(holder) = task.standing.holder {
@@ -321,7 +348,13 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
         let batch = Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::GivenBack, args.text, Vec::new())?);
-        self.moved(task.id, TaskState::Assigned, Some(holder.attempt), batch)
+        self.moved(task.id, Self::given_back_reads(&task), Some(holder.attempt), batch)
+    }
+
+    /// What a task reads as once its holder gave it back: a TAKE that is given back is spent, so the task is open
+    /// again for another taker; an assignment by the owner stands.
+    fn given_back_reads(task: &Loaded) -> TaskState {
+        if task.standing.by_take && task.standing.owner != task.standing.assignee { TaskState::Open } else { TaskState::Assigned }
     }
 
     /// `tasks.refuse`: what the holder's refusal dial allows. Voice records one objection and the task goes on;
@@ -342,7 +375,7 @@ impl Act<'_> {
             RefusalOutcome::NotAllowed => Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("the refusal dial is at {}: the key {} lets the holder object or refuse", level.word(), keys::REFUSAL))),
             RefusalOutcome::Objected if objected => self.moved(task.id, task.state, Some(holder.attempt), Batch::new()),
             RefusalOutcome::Objected => Ok(self.moved(task.id, task.state, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Objected, args.text, Vec::new())?))?.ending_in(receipts::OBJECTED)),
-            RefusalOutcome::GivenBack => Ok(self.moved(task.id, TaskState::Assigned, Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Refused, args.text, Vec::new())?))?.ending_in(receipts::REFUSED)),
+            RefusalOutcome::GivenBack => Ok(self.moved(task.id, Self::given_back_reads(&task), Some(holder.attempt), Batch::new().put(self.report(&task, Some(holder.attempt), ReportKind::Refused, args.text, Vec::new())?))?.ending_in(receipts::REFUSED)),
         }
     }
 

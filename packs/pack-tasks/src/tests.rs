@@ -105,7 +105,7 @@ proptest! {
             shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
         }
         shuffled.extend(facts.iter().take(2).cloned());
-        prop_assert_eq!(fold(&facts, &closed, &rules), fold(&shuffled, &closed, &rules));
+        prop_assert_eq!(fold(&facts, &closed, &closed, &rules), fold(&shuffled, &closed, &closed, &rules));
     }
 
     /// The same words in any order give the same counted words and the same settlement, under every rule.
@@ -151,14 +151,14 @@ fn word(n: u8, by: u8, option: &str, at: u64) -> WordSeen {
 #[test]
 fn two_assigned_facts_that_name_different_people_for_one_assignment_close_the_task_and_nobody_is_picked() {
     let facts = [owner_fact(), assigned(10, OWNER, BEA, None), assigned(11, OWNER, CAL, None), accepted(12, BEA, 50, 1, None)];
-    let standing = fold(&facts, &BTreeSet::new(), &FoldRules::default());
+    let standing = fold(&facts, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
     let fork = standing.fork.expect("a fork");
     assert_eq!(BTreeSet::from([fork.0, fork.1]), BTreeSet::from([id(BEA), id(CAL)]), "both people are named");
     assert_eq!((standing.assignee, standing.holder), (None, None), "nobody is picked and nobody holds it");
     assert_eq!(state_of(Role::Task, &standing, &[], &[], &BTreeSet::new(), false), TaskState::Forked);
     // A reassign names the one it replaces: a different person in the NEXT slot is no fork.
     let replaced = [owner_fact(), assigned(10, OWNER, BEA, None), assigned(11, OWNER, CAL, Some(10))];
-    let standing = fold(&replaced, &BTreeSet::new(), &FoldRules::default());
+    let standing = fold(&replaced, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
     assert_eq!((standing.fork, standing.assignee, standing.assignment), (None, Some(id(CAL)), Some(id(11))));
 }
 
@@ -166,27 +166,27 @@ fn two_assigned_facts_that_name_different_people_for_one_assignment_close_the_ta
 fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped() {
     let rules = FoldRules::default();
     // No owner fact, or two that name different owners: nothing counts.
-    assert_eq!(fold(&[assigned(10, OWNER, BEA, None)], &BTreeSet::new(), &rules).assignee, None);
+    assert_eq!(fold(&[assigned(10, OWNER, BEA, None)], &BTreeSet::new(), &BTreeSet::new(), &rules).assignee, None);
     let two_owners = [owner_fact(), seen(101, BEA, 1, Fact::Owner { owner: id(BEA) }), assigned(10, OWNER, BEA, None)];
-    assert_eq!(fold(&two_owners, &BTreeSet::new(), &rules), Default::default(), "an owner fork fails closed");
+    assert_eq!(fold(&two_owners, &BTreeSet::new(), &BTreeSet::new(), &rules), Default::default(), "an owner fork fails closed");
     // An owner fact that names someone its writer is not proves nothing.
-    assert_eq!(fold(&[seen(100, BEA, 1, Fact::Owner { owner: id(OWNER) })], &BTreeSet::new(), &rules).owner, None);
+    assert_eq!(fold(&[seen(100, BEA, 1, Fact::Owner { owner: id(OWNER) })], &BTreeSet::new(), &BTreeSet::new(), &rules).owner, None);
     // An assign counts only from the owner (or the lead); an accept only from the one assigned.
     let by_a_member = [owner_fact(), assigned(10, BEA, CAL, None)];
-    assert_eq!(fold(&by_a_member, &BTreeSet::new(), &rules).assignee, None);
-    assert_eq!(fold(&by_a_member, &BTreeSet::new(), &FoldRules { lead: Some(id(BEA)), ..rules }).assignee, Some(id(CAL)), "the lead assigns beside the owner");
+    assert_eq!(fold(&by_a_member, &BTreeSet::new(), &BTreeSet::new(), &rules).assignee, None);
+    assert_eq!(fold(&by_a_member, &BTreeSet::new(), &BTreeSet::new(), &FoldRules { lead: Some(id(BEA)), ..rules }).assignee, Some(id(CAL)), "the lead assigns beside the owner");
     let accept_by_another = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, CAL, 50, 1, None)];
-    assert_eq!(fold(&accept_by_another, &BTreeSet::new(), &rules).holder, None);
+    assert_eq!(fold(&accept_by_another, &BTreeSet::new(), &BTreeSet::new(), &rules).holder, None);
     // A name inside the fact is no proof: an Assigned "by the owner" that another wrote is skipped.
     let forged = [owner_fact(), seen(10, BEA, 2, Fact::Assigned { to: id(BEA), by: id(OWNER), replaces: None, sets_aside: None })];
-    assert_eq!(fold(&forged, &BTreeSet::new(), &rules).assignee, None);
+    assert_eq!(fold(&forged, &BTreeSet::new(), &BTreeSet::new(), &rules).assignee, None);
     // A cancel counts from any proved writer.
     let cancelled = [owner_fact(), seen(20, CAL, 5, Fact::Cancelled { by: id(CAL) })];
-    assert!(fold(&cancelled, &BTreeSet::new(), &rules).cancelled);
+    assert!(fold(&cancelled, &BTreeSet::new(), &BTreeSet::new(), &rules).cancelled);
     // An acknowledgement counts from the owner; the newest stands, and it answers what was settled up to its own
     // moment and nothing settled after it.
     let acked = [owner_fact(), seen(30, OWNER, 4, Fact::Acked { by: id(OWNER) }), seen(31, OWNER, 6, Fact::Acked { by: id(OWNER) }), seen(32, CAL, 9, Fact::Acked { by: id(CAL) })];
-    let standing = fold(&acked, &BTreeSet::new(), &rules);
+    let standing = fold(&acked, &BTreeSet::new(), &BTreeSet::new(), &rules);
     assert_eq!(standing.acked, Some(Moment(6)), "a member's acknowledgement proves nothing");
     assert_eq!((standing.ack_answers(Moment(5)), standing.ack_answers(Moment(6)), standing.ack_answers(Moment(7))), (true, true, false));
 }
@@ -194,20 +194,20 @@ fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped
 #[test]
 fn a_take_counts_only_on_a_task_open_to_take_and_an_owners_assign_stands_over_it() {
     let take = [owner_fact(), assigned(10, BEA, BEA, None), accepted(12, BEA, 50, 1, None)];
-    assert_eq!(fold(&take, &BTreeSet::new(), &FoldRules::default()).holder, None, "not open to take: the take proves nothing");
+    assert_eq!(fold(&take, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default()).holder, None, "not open to take: the take proves nothing");
     let open = FoldRules { open_to_take: true, ..FoldRules::default() };
-    assert_eq!(fold(&take, &BTreeSet::new(), &open).holder.map(|holder| holder.by), Some(id(BEA)));
+    assert_eq!(fold(&take, &BTreeSet::new(), &BTreeSet::new(), &open).holder.map(|holder| holder.by), Some(id(BEA)));
     let met_an_assign = [owner_fact(), assigned(10, BEA, BEA, None), assigned(11, OWNER, CAL, None)];
-    let standing = fold(&met_an_assign, &BTreeSet::new(), &open);
+    let standing = fold(&met_an_assign, &BTreeSet::new(), &BTreeSet::new(), &open);
     assert_eq!((standing.assignee, standing.fork), (Some(id(CAL)), None), "an assign meets a take: the assign stands");
 }
 
 #[test]
 fn an_accepted_fact_counts_only_when_the_try_before_it_is_closed() {
     let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), accepted(13, BEA, 51, 2, Some(50))];
-    let open = fold(&facts, &BTreeSet::new(), &FoldRules::default());
+    let open = fold(&facts, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
     assert_eq!(open.holder.map(|holder| holder.attempt), Some(id(50)), "the first try is open: the second does not count");
-    let closed = fold(&facts, &BTreeSet::from([id(50)]), &FoldRules::default());
+    let closed = fold(&facts, &BTreeSet::from([id(50)]), &BTreeSet::new(), &FoldRules::default());
     assert_eq!(closed.holder.map(|holder| (holder.attempt, holder.number)), Some((id(51), 2)), "the first try is closed: the second holds");
     assert_eq!(closed.tries.len(), 2);
 }
@@ -217,7 +217,7 @@ fn a_cancel_wins_over_what_did_not_see_it_and_does_not_undo_a_result_that_landed
     let facts = |cancel_at: u64| [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), seen(20, OWNER, cancel_at, Fact::Cancelled { by: id(OWNER) })];
     let result = |at: u64, outcome: Outcome| ResultSeen { id: id(60), attempt: Some(id(50)), outcome, by: id(BEA), at: Moment(at) };
     let state = |cancel_at: u64, results: &[ResultSeen]| {
-        let standing = fold(&facts(cancel_at), &closed_tries(results, &[]), &FoldRules::default());
+        let standing = fold(&facts(cancel_at), &closed_tries(results, &[]), &BTreeSet::new(), &FoldRules::default());
         state_of(Role::Task, &standing, results, &[], &BTreeSet::new(), false)
     };
     assert_eq!(state(9, &[]), TaskState::Cancelled, "a cancel wins over the assign and the accept");
@@ -229,7 +229,7 @@ fn a_cancel_wins_over_what_did_not_see_it_and_does_not_undo_a_result_that_landed
 fn a_try_that_failed_or_was_given_back_leaves_the_promise_standing_and_a_result_set_aside_closes_nothing() {
     let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None)];
     let result = |n: u8, attempt: Option<u8>, by: u8, outcome: Outcome| ResultSeen { id: id(n), attempt: attempt.map(id), outcome, by: id(by), at: Moment(8) };
-    let state = |results: &[ResultSeen], reports: &[ReportSeen], aside: &BTreeSet<Id>| state_of(Role::Task, &fold(&facts, &closed_tries(results, reports), &FoldRules::default()), results, reports, aside, false);
+    let state = |results: &[ResultSeen], reports: &[ReportSeen], aside: &BTreeSet<Id>| state_of(Role::Task, &fold(&facts, &closed_tries(results, reports), &crate::state::given_back_tries(reports), &FoldRules::default()), results, reports, aside, false);
     assert_eq!(state(&[result(60, Some(50), BEA, Outcome::Failed)], &[], &BTreeSet::new()), TaskState::Assigned, "the try failed: the task waits for the next try");
     let given_back = ReportSeen { id: id(70), attempt: Some(id(50)), kind: ReportKind::GivenBack, on: Vec::new(), by: id(BEA), at: Moment(8) };
     assert_eq!(state(&[], &[given_back], &BTreeSet::new()), TaskState::Assigned);
@@ -241,7 +241,7 @@ fn a_try_that_failed_or_was_given_back_leaves_the_promise_standing_and_a_result_
     assert_eq!(state(&done, &[], &BTreeSet::new()), TaskState::Done);
     assert_eq!(state(&done, &[], &BTreeSet::from([id(60)])), TaskState::Assigned, "a result a redo set aside closes nothing");
     // Of two results, the one from the holder whose Accepted counts closes it; another's changes nothing.
-    let standing = fold(&facts, &BTreeSet::from([id(50)]), &FoldRules::default());
+    let standing = fold(&facts, &BTreeSet::from([id(50)]), &BTreeSet::new(), &FoldRules::default());
     let both = [result(61, Some(50), CAL, Outcome::Done), result(60, Some(50), BEA, Outcome::Done)];
     assert_eq!(closing_result(&standing, &both, &BTreeSet::new()).map(|result| result.id), Some(id(60)));
     // The owner closes as failed with a result that names no try; nobody else does.
@@ -353,7 +353,7 @@ fn an_accept_that_proves_nothing_is_no_try_whatever_number_it_claims() {
     // A fact that arrived from elsewhere names a try number 99 by one who was never assigned: it is skipped, so
     // the next try follows the last try that counts and not this one.
     let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), accepted(13, CAL, 77, 99, None)];
-    let standing = fold(&facts, &BTreeSet::from([id(50)]), &FoldRules::default());
+    let standing = fold(&facts, &BTreeSet::from([id(50)]), &BTreeSet::new(), &FoldRules::default());
     assert_eq!(standing.tries.iter().map(|holder| (holder.attempt, holder.number)).collect::<Vec<_>>(), [(id(50), 1)]);
     assert_eq!(standing.holder, None, "the counting try is closed and the other never counted");
 }
@@ -388,32 +388,81 @@ fn the_first_published_form_of_the_trackers_request_still_reads_the_bytes_of_the
     assert!((first.task, first.how) == (id(7), TrackerHow::Gone) && first.seen.is_none());
 }
 
-/// Rule 3 of the shared page for sentence 2: two takes that have not met are two facts whose writers each name
-/// themselves. The same facts give the same holder in any order: the first by the Gate's stamp (then the fact's id).
+fn take(n: u8, by: u8, at: u64) -> FactSeen {
+    seen(n, by, at, Fact::Assigned { to: id(by), by: id(by), replaces: None, sets_aside: None })
+}
+
+fn tried(n: u8, by: u8, attempt: u8, number: u32, after: Option<u8>, at: u64) -> FactSeen {
+    seen(n, by, at, Fact::Accepted { by: id(by), attempt: id(attempt), number, after: after.map(id), machine: None })
+}
+
+/// Sentence 2 on two machines, by the old fold's rule: two takes that have not met are two Assigned facts that name
+/// different people for one assignment. That is a FORK that is said: both are named, nobody is picked by a stamp
+/// or by the order of arrival, the tries of both count (a result either wrote is kept and shown), and the owner's
+/// Assigned in the place of a forked one resolves it.
 #[test]
-fn two_takes_of_one_open_task_never_fork_the_first_by_the_stamp_holds_whichever_arrived_first_and_an_owners_assigned_stands_over_both() {
+fn two_takes_that_meet_are_a_fork_that_names_both_a_result_either_wrote_is_kept_and_the_owners_word_resolves_it() {
     let open = FoldRules { open_to_take: true, ..FoldRules::default() };
-    let take = |n: u8, by: u8, at: u64| seen(n, by, at, Fact::Assigned { to: id(by), by: id(by), replaces: None, sets_aside: None });
-    let tried = |n: u8, by: u8, attempt: u8, at: u64| seen(n, by, at, Fact::Accepted { by: id(by), attempt: id(attempt), number: 1, after: None, machine: None });
-    // Cal took at 10 on one machine, Bea at 12 on another; each made try number 1.
-    let facts = [owner_fact(), take(10, BEA, 12), tried(11, BEA, 50, 12), take(20, CAL, 10), tried(21, CAL, 60, 10)];
+    let none = BTreeSet::new();
+    // Cal took at 10 on one machine, Bea at 12 on another; each made try number 1, and Bea finished hers.
+    let facts = [owner_fact(), take(10, BEA, 12), tried(11, BEA, 50, 1, None, 12), take(20, CAL, 10), tried(21, CAL, 60, 1, None, 10)];
+    let finished = [ResultSeen { id: id(70), attempt: Some(id(50)), outcome: Outcome::Done, by: id(BEA), at: Moment(13) }];
+    let closed = BTreeSet::from([id(50)]);
     let mut other_order = facts.clone();
     other_order.reverse();
     for facts in [&facts[..], &other_order[..]] {
-        let standing = fold(facts, &BTreeSet::new(), &open);
-        assert_eq!((standing.fork, standing.assignee, standing.by_take), (None, Some(id(CAL)), true), "the first take by the stamp holds; nobody is closed out by a fork");
-        assert_eq!(standing.holder.map(|holder| (holder.by, holder.attempt)), Some((id(CAL), id(60))), "the other's try counts for nothing: it reads held by the first");
+        let standing = fold(facts, &closed, &none, &open);
+        let fork = standing.fork.expect("two takes that met are a fork");
+        assert_eq!(BTreeSet::from([fork.0, fork.1]), BTreeSet::from([id(BEA), id(CAL)]), "both takers are named");
+        assert_eq!((standing.assignee, standing.holder, standing.tries.len()), (None, None, 2), "nobody is picked, nobody holds it, and the tries of both count");
+        assert_eq!(state_of(Role::Task, &standing, &finished, &[], &none, false), TaskState::Forked, "the fork is said, whatever the stamps say");
+        assert_eq!(closing_result(&standing, &finished, &none).map(|result| result.id), Some(id(70)), "the result written before the fork was seen is kept and shown");
     }
+    // The owner's word in the place of a forked take resolves it, for either of them; what Bea finished closes the
+    // task in both cases (the owner sets it aside by a redo, never the fold in silence).
+    for picked in [BEA, CAL] {
+        let mut resolved = facts.to_vec();
+        resolved.push(assigned(30, OWNER, picked, Some(20)));
+        let standing = fold(&resolved, &closed, &none, &open);
+        assert_eq!((standing.fork, standing.assignee, standing.by_take), (None, Some(id(picked)), false), "the owner's Assigned stands in place of the fork");
+        assert_eq!(state_of(Role::Task, &standing, &finished, &[], &none, false), TaskState::Done, "nothing either of them finished is dropped");
+    }
+    // An owner's Assigned that met the takes in their own slot stands over both: no fork.
     let mut assigned_over = facts.to_vec();
     assigned_over.push(assigned(30, OWNER, BEA, None));
-    let standing = fold(&assigned_over, &BTreeSet::new(), &open);
+    let standing = fold(&assigned_over, &none, &none, &open);
     assert_eq!((standing.fork, standing.assignee, standing.by_take), (None, Some(id(BEA)), false), "an owner's Assigned stands over the takes");
 }
 
-/// Rule 3 for sentence 3: what an ask settled to is read from its stamped words, never from which machine wrote a
-/// settlement row first.
+/// The declared undo of `tasks.take` is `tasks.give_back`: a take whose taker gave back every try it made is
+/// spent, so the task reads open again and another taker holds it with no fork. An assignment by the owner that
+/// is given back stands: that promise is the owner's to move.
 #[test]
-fn an_asks_settlement_is_read_from_its_words_in_the_order_of_their_stamps_a_later_word_changes_nothing_and_a_word_after_until_counts_for_nothing() {
+fn a_take_that_is_given_back_is_spent_the_task_is_open_again_and_another_taker_then_holds_it_with_no_fork() {
+    let open = FoldRules { open_to_take: true, ..FoldRules::default() };
+    let none = BTreeSet::new();
+    let given_back = BTreeSet::from([id(50)]);
+    let facts = [owner_fact(), take(10, BEA, 5), tried(11, BEA, 50, 1, None, 5)];
+    let held = fold(&facts, &none, &none, &open);
+    assert_eq!((held.assignee, held.holder.map(|holder| holder.by)), (Some(id(BEA)), Some(id(BEA))), "before the give-back the taker holds it: the checks below can fail");
+    let standing = fold(&facts, &given_back, &given_back, &open);
+    assert_eq!((standing.assignee, standing.holder, standing.fork), (None, None, None));
+    assert_eq!(state_of(Role::Task, &standing, &[], &[], &none, false), TaskState::Open, "given back: open for another taker");
+    let mut taken_again = facts.to_vec();
+    taken_again.extend([take(20, CAL, 7), tried(21, CAL, 60, 2, Some(50), 7)]);
+    let standing = fold(&taken_again, &given_back, &given_back, &open);
+    assert_eq!((standing.assignee, standing.fork, standing.holder.map(|holder| (holder.by, holder.number))), (Some(id(CAL)), None, Some((id(CAL), 2))), "the spent take is no rival of the new one");
+    // A try that ended in a result is not a give-back: the take stands and the task reads done by it.
+    let finished = fold(&facts, &given_back, &none, &open);
+    assert_eq!(finished.assignee, Some(id(BEA)));
+    let by_the_owner = [owner_fact(), assigned(10, OWNER, BEA, None), tried(11, BEA, 50, 1, None, 5)];
+    assert_eq!(fold(&by_the_owner, &given_back, &given_back, &open).assignee, Some(id(BEA)), "an owner's assignment that is given back stands");
+}
+
+/// Sentence 3, the rule the settling act asks ONCE (an answer, the cutoff) before it writes the ask's one
+/// settlement row; no read asks it again.
+#[test]
+fn the_act_that_settles_an_ask_walks_its_words_in_the_order_of_their_stamps_a_later_word_changes_nothing_and_a_word_after_until_counts_for_nothing() {
     use ask_rule::settled_at;
     let first = AskSpec { decide: Some(Decide::First), ..ask(&[BEA, CAL]) };
     // Bea answered at 10 on one machine and Cal at 5 on another: each machine settled by its own word.

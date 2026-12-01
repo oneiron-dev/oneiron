@@ -377,6 +377,22 @@ pub struct TreeArgs {
     pub root: Option<Id>,
     /// How many levels under the root; 0: the ceiling.
     pub depth: u32,
+    /// Go on after this row: the `next` an earlier answer gave with `more`. (Added at the end of the form after its
+    /// first publication; the first form, which ends at `depth`, still reads.)
+    pub after: Option<Id>,
+}
+
+/// The first published form of [`TreeArgs`], which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TreeArgsFirst {
+    pub root: Option<Id>,
+    pub depth: u32,
+}
+
+impl From<TreeArgsFirst> for TreeArgs {
+    fn from(first: TreeArgsFirst) -> TreeArgs {
+        TreeArgs { root: first.root, depth: first.depth, after: None }
+    }
 }
 
 /// What `tasks.list` and `tasks.tree` answer. A tree is in depth-first order, each task after its parent, with its
@@ -389,8 +405,8 @@ pub struct TasksSeen {
     /// How many rows of tasks at the place did not read as a task: counted, never dropped unsaid. (Added at the end
     /// of the form after its first publication.)
     pub unreadable: u32,
-    /// With `more`: where the next `tasks.list` goes on (its `after`), so that no task is hidden behind the ones
-    /// before it. (Added at the end of the form.)
+    /// With `more`: where the next `tasks.list` or `tasks.tree` goes on (its `after`), so that no task is hidden
+    /// behind the ones before it. (Added at the end of the form.)
     pub next: Option<Id>,
 }
 
