@@ -69,6 +69,10 @@ pub mod keys {
     pub const NEEDS_YOU_SHOW: Name = Name::new("views.needs_you.show");
     /// Rows read at once (old `INBOX_PAGE_DEFAULT`, 100).
     pub const PAGE_DEFAULT: Name = Name::new("views.page_default");
+    /// Rows looked at in one window to fill a page past rows the reader is not delivered (old `INBOX_SCAN_WINDOW`, 256).
+    pub const SCAN_WINDOW: Name = Name::new("views.scan_window");
+    /// Bytes of an item's line quoted in one row of the board's section (old `REVIEW_REASON_SHOWN_BYTES`, 160).
+    pub const SECTION_REASON_BYTES: Name = Name::new("views.section.reason_bytes");
     /// The two values of [`NEEDS_YOU_SHOW`].
     pub const SHOW_EXCEPTIONS: Name = Name::new("views.show.exceptions");
     pub const SHOW_EVERYTHING: Name = Name::new("views.show.everything");
@@ -94,17 +98,20 @@ pub mod words {
     pub const TOO_LARGE: Name = Name::new("views.too_large");
     /// A page of no rows was asked (old `inbox_list`: "limit must be at least 1"; no ceiling cuts the ask).
     pub const PAGE_ZERO: Name = Name::new("views.page_zero");
+    /// A mark "later" that names no moment: it would hide the item with no end, as "done" does.
+    pub const LATER_NEEDS_UNTIL: Name = Name::new("views.later_needs_until");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("views.no_such_entry");
 
     pub const RECEIPTS: &[Name] = &[MARKED, NOTED];
-    pub const ERRORS: &[Name] = &[NOT_YOUR_MARK, INPUT_UNREADABLE, NO_SUCH_ITEM, TOO_LARGE, PAGE_ZERO, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[NOT_YOUR_MARK, INPUT_UNREADABLE, NO_SUCH_ITEM, TOO_LARGE, PAGE_ZERO, LATER_NEEDS_UNTIL, NO_SUCH_ENTRY];
 }
 
 /// The purposes of the ids it makes.
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
-    /// An activity item: the producer that acted, what happened and the producer's event (old `NOTIFICATION_ID_DOMAIN`).
+    /// An activity item: its place, the producer that acted, what happened and the producer's event (old
+    /// `NOTIFICATION_ID_DOMAIN`).
     pub const ACTIVITY_ITEM: Purpose = Purpose::new("views.activity_item");
     /// A reader's mark on one item.
     pub const MARK: Purpose = Purpose::new("views.mark");

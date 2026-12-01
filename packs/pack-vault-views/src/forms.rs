@@ -28,9 +28,11 @@ pub mod names {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Mark {
     Seen,
-    /// Hidden until `until`; shown again when the read's moment passes it, no job runs for it.
+    /// Hidden until `until`, or until a newer event on the item's thread; shown again when the read's moment passes
+    /// it, no job runs for it.
     Later,
-    /// Hidden until a newer event on the item.
+    /// Hidden until a newer event on the item's thread (the row it is about): the thread's newest event is compared
+    /// with the moment the mark was set (old rule: the item's own latest event against the mark).
     Done,
     Unmarked,
 }
@@ -44,7 +46,7 @@ pub struct MarkArgs {
     /// The item: an activity item's key, or the key of an ask or a proposal a view gave.
     pub item: RowKey,
     pub mark: Mark,
-    /// For `Later`: until when. Ignored for the other marks.
+    /// For `Later`: until when (a `Later` that names no moment is refused). Ignored for the other marks.
     pub until: Option<Moment>,
 }
 
@@ -65,7 +67,8 @@ pub struct ActivityAddArgs {
     pub about: RowKey,
     /// What happened, as a word of the calling pack (`browser.takeover_asked`, `federation.outbox_copy_kept`).
     pub what: Name,
-    /// The producer's id of the event: the same event added again finds its item and changes no mark.
+    /// The producer's id of the event: the same event added again at the same place about the same row finds its
+    /// item and changes no mark; at another place, or about another row, it is another item.
     pub event: Id,
     /// One line for a reader; content of the row it is about only.
     pub line: String,
@@ -128,43 +131,37 @@ pub struct ViewGroup {
 pub struct NeedsYouArgs {
     /// `None`: the key `views.page_default`.
     pub page: Option<u32>,
-    /// The last item of the page before; `None`: the first page.
-    pub after: Option<GroupCursor>,
+    /// The cursor `next` of the page before; `None`: the first page.
+    pub after: Option<RowKey>,
     /// `None`: the key `views.needs_you.show`.
     pub show: Option<Name>,
-}
-
-/// Where a page ended: the position of the last group served (its newest moment, then its id). It names no
-/// authority and expires nothing (old FIX 9873).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GroupCursor {
-    pub at: Moment,
-    pub group: Id,
 }
 
 /// What `views.needs_you`, `views.activity` and `views.agent_inbox` answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ViewPage {
+    /// The page's threads, newest first. A page holds the rows asked for (the key `views.page_default`) and then
+    /// the rest of the thread its last row belongs to: a thread is never cut.
     pub groups: Vec<ViewGroup>,
-    /// Items this reader is given before the page is cut (marked items left out).
-    pub total: u64,
-    /// Where to read on from; `None`: no group lies past this page.
-    pub next: Option<GroupCursor>,
+    /// Where to read on from: the key of the last item served, a position in the order of the keys that names no
+    /// authority and need not stand any more (old FIX 9873); `None`: no item lies past this page.
+    pub next: Option<RowKey>,
 }
 
 /// `views.activity`: a page of activity items at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ActivityArgs {
     pub page: Option<u32>,
-    pub after: Option<GroupCursor>,
+    pub after: Option<RowKey>,
 }
 
-/// `views.agent_inbox`: one agent's slice, at the call's place.
+/// `views.agent_inbox`: one agent's slice, at the call's place: the caller's rows cut to the agent, with the
+/// AGENT's marks as the read state (old `agent_inbox_lens.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInboxArgs {
     pub agent: Id,
     pub page: Option<u32>,
-    pub after: Option<GroupCursor>,
+    pub after: Option<RowKey>,
 }
 
 // ---- The forms of `board.section`, spelt again from the board's names (fields and variants in its order). ----

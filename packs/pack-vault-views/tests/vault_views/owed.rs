@@ -25,7 +25,7 @@ fn a_second_reader_who_must_not_see_does_not_see_without_the_power_or_in_another
     let item = add(&mut v, &add_args(&about, b"e1", "for the owner alone", vec![owner]), home()).item;
 
     let no_power = v.let_in("Cleo", None);
-    assert!(outcome::<ViewPage>(v.call_as(&no_power.key, verbs::ACTIVITY, &ActivityArgs::default(), home())).is_err(), "no power: refused");
+    assert_eq!(outcome::<ViewPage>(v.call_as(&no_power.key, verbs::ACTIVITY, &ActivityArgs::default(), home())), Err("grant.missing_power".to_string()), "no power: refused");
 
     let elsewhere_member = v.let_in("Dan", Some(elsewhere()));
     let page: ViewPage = outcome(v.call_as(&elsewhere_member.key, verbs::ACTIVITY, &ActivityArgs::default(), elsewhere())).expect("he reads where he is");

@@ -5,17 +5,17 @@ mod activity;
 mod mark;
 mod section;
 
-use crate::declaration::{PAGE_DEFAULT, declaration, declared_kinds};
+use crate::declaration::{PAGE_DEFAULT, SCAN_WINDOW, SECTION_REASON_BYTES, declaration, declared_kinds, declared_verbs};
 use crate::forms::Mark;
 use crate::order::MarkInForce;
 use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -52,19 +52,25 @@ impl MarkRow {
     }
 }
 
-/// The key of an item: the producer that acted, what happened and its event (old `notification_id`: producer and
-/// event). The same event of the same producer lands on the same row.
-pub(crate) fn item_key(producer: &Id, what: &Name, event: &Id) -> RowKey {
-    let id = Id::of(purposes::ACTIVITY_ITEM, &[&producer.to_stored(), what.as_str().as_bytes(), &event.to_stored()]);
-    RowKey::by_id(kinds::ACTIVITY_ITEM, id)
+/// The bytes of a thread's id at the head of an item's key.
+pub(crate) const THREAD_BYTES: usize = 33;
+
+/// The key of an item: what makes it THIS item. First the thread (the row it is about), so the items of one thread
+/// stand together; then a fingerprint of the place it was added at, the producer that acted, what happened and the
+/// producer's event (old `notification_id`: producer and event). The same event of the same producer at the same
+/// place about the same row lands on the same row, whoever's view is asked; at another place or about another row
+/// it is another item, so no put lands on an item the act is not shown.
+pub(crate) fn item_key(place: &Place, about: &RowKey, producer: &Id, what: &Name, event: &Id) -> RowKey {
+    let place = postcard::to_allocvec(place).expect("a place encodes: plain data");
+    let id = Id::of(purposes::ACTIVITY_ITEM, &[place.as_slice(), &producer.to_stored(), what.as_str().as_bytes(), &event.to_stored()]);
+    RowKey::new(kinds::ACTIVITY_ITEM, [group_of(about).to_stored(), id.to_stored()].concat())
 }
 
-/// The key of a reader's mark on an item: the reader's id first, then a fingerprint of the item.
+/// The key of a reader's mark on an item: the reader's id, then `/` and a fingerprint of the item. It hangs on the
+/// reader's whole id, so the mark goes with the erase of that person or agent (the kind's `goes_with`).
 pub(crate) fn mark_key(reader: &Id, item: &RowKey) -> RowKey {
     let of_item = Id::of(purposes::MARK, &[&reader.to_stored(), item.table.as_str().as_bytes(), &item.key]);
-    let mut key = reader.to_stored().to_vec();
-    key.extend_from_slice(&of_item.to_stored());
-    RowKey::new(kinds::MARK, key)
+    RowKey::new(kinds::MARK, [reader.to_stored().as_slice(), b"/", &of_item.to_stored()].concat())
 }
 
 /// The group of lines about one row (a thread, a run).
@@ -106,9 +112,8 @@ impl CompiledBody for ViewsBody {
 
 /// The verb's own form: the frame read as its declaration says, then its `args`.
 fn args_of<T: DeserializeOwned>(verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-    let d: Declaration = declaration();
-    let decl = d.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
-    let frame = read_input(decl, &cx.place, input)?;
+    let decl = declared_verbs().into_iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+    let frame = read_input(&decl, &cx.place, input)?;
     postcard::from_bytes(&frame.args)
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
 }
@@ -117,22 +122,38 @@ pub(crate) fn kind(name: &Name) -> KindDecl {
     declared_kinds().into_iter().find(|k| &k.name == name).expect("a kind of this pack is declared")
 }
 
-/// Memory is told the proved actor; a view's row is written by whoever acted.
-pub(crate) fn writer(cx: &ActContext) -> WriteContext {
-    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at }
+/// Memory is told the act's proved writer (a person, an agent, the outside); where the door names none, the proved
+/// actor with a class that claims no person.
+pub(crate) fn writer(cx: &ActContext, memory: &dyn MemoryCalls) -> WriteContext {
+    WriteContext { writer: memory.writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent }), at: cx.at }
 }
 
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("an output form encodes: plain data"), batch, ..Answer::default() })
 }
 
-/// The page size asked, or the key `views.page_default`. Zero is refused; no ceiling cuts the ask (old #5059).
+/// A number of the vault's Settings, at least 1.
+fn number(cx: &ActContext, key: &Name, default: i64) -> usize {
+    cx.settings.get(key).and_then(Value::as_int).unwrap_or(default).max(1) as usize
+}
+
+/// The rows a page was asked to hold, or the key `views.page_default`. Zero is refused; no ceiling cuts the ask (old #5059).
 pub(crate) fn page_size(cx: &ActContext, asked: Option<u32>) -> Result<usize, Refusal> {
     match asked {
-        Some(0) => Err(Refusal::new(words::PAGE_ZERO, "a page holds one group or more; read on with the cursor `next`")),
+        Some(0) => Err(Refusal::new(words::PAGE_ZERO, "a page holds one row or more; read on with the cursor `next`")),
         Some(n) => Ok(n as usize),
-        None => Ok(cx.settings.get(&keys::PAGE_DEFAULT).and_then(Value::as_int).unwrap_or(PAGE_DEFAULT).max(1) as usize),
+        None => Ok(number(cx, &keys::PAGE_DEFAULT, PAGE_DEFAULT)),
     }
+}
+
+/// The rows one window reads (the key `views.scan_window`).
+pub(crate) fn scan_window(cx: &ActContext) -> usize {
+    number(cx, &keys::SCAN_WINDOW, SCAN_WINDOW)
+}
+
+/// The bytes of a line quoted in a row of the board's section (the key `views.section.reason_bytes`).
+pub(crate) fn section_reason_bytes(cx: &ActContext) -> usize {
+    number(cx, &keys::SECTION_REASON_BYTES, SECTION_REASON_BYTES)
 }
 
 /// Whether `views.needs_you.show` (or the caller's choice) puts exceptions first.

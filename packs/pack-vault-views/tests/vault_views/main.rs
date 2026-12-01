@@ -68,6 +68,27 @@ pub fn activity(vault: &mut Vault, place: Place) -> ViewPage {
     vault.owner(verbs::ACTIVITY, &ActivityArgs::default(), place)
 }
 
+/// An act that is done at once, or held for the Owner's confirm (an agent's write) and then confirmed: nothing by
+/// hand, the Owner answers the ask and the ticks apply it.
+pub fn settle(vault: &mut Vault, answer: CallAnswer) {
+    match answer {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => {
+            let (_, refused) = vault.confirm_every_open_ask();
+            assert!(refused.is_empty(), "the held act is applied after the confirm: {refused:?}");
+        }
+        other => panic!("the act is done or held: {other:?}"),
+    }
+}
+
+/// The stored rows of the pack's two tables, keys and bytes.
+pub fn pack_rows(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
+    let tables = [pack_vault_views::kinds::MARK, pack_vault_views::kinds::ACTIVITY_ITEM];
+    let rows = vault.stored_rows().into_iter().filter(|(k, row)| tables.contains(&k.table) && !row.body.is_empty()).map(|(k, row)| (k, row.body.to_vec())).collect();
+    vault.reopen();
+    rows
+}
+
 /// The output of a call that must be done, or the word it was refused with.
 pub fn outcome<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> Result<T, String> {
     match answer {

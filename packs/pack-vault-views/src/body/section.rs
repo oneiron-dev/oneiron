@@ -1,11 +1,11 @@
 //! The filler of `board.section`: the INBOX section of an agent's board, the reader's slice of activity items as
-//! typed rows in the order of `views.agent_inbox` (REWRITE of old `crates/oneiron/src/context_board/inbox.rs`). The
-//! reader is `cx.for_whom` and the place `cx.place`; the request repeats neither. A read: no row is written.
+//! typed rows in the order of their keys (REWRITE of old `crates/oneiron/src/context_board/inbox.rs`). The reader is
+//! `cx.for_whom` and the place `cx.place`; the request repeats neither. A read: no row is written, no answer kept,
+//! and it may run twice. A cell's text is content of the row at the line's key and of no other row.
 
-use super::activity::lines;
-use super::{ItemRow, done};
-use crate::forms::{Cell, CellValue, Count, Mark, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter};
-use crate::order::grouped;
+use super::activity::walk;
+use super::{done, section_reason_bytes};
+use crate::forms::{Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter};
 use crate::verbs;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, View};
@@ -15,51 +15,68 @@ use core_pack_api::{ActContext, Answer};
 pub const STATUS_NEW: &str = "new";
 pub const STATUS_SEEN: &str = "seen";
 
+/// `text` cut to at most `bytes` bytes, at a boundary of a character (old `clip`).
+fn clipped(text: String, bytes: usize) -> String {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 pub(super) fn fill(cx: &ActContext, view: &dyn View, request: SectionRequest) -> Result<Answer, Refusal> {
     // The section rides the state part: the query part answers no rows and a total of 0.
     if request.part != Part::State {
         return done(&SectionAnswer::default(), Batch::new());
     }
-    let reader = cx.for_whom.id;
-    let ordered: Vec<_> = grouped(lines(cx, view, &reader, &reader), false).into_iter().flat_map(|g| g.items).collect();
-    let total = ordered.len() as u64;
-    let status = |mark: &Option<Mark>| if mark.is_some() { STATUS_SEEN } else { STATUS_NEW };
-    let new_rows: Vec<_> = ordered.iter().filter(|i| i.mark.is_none()).map(|i| i.key.clone()).collect();
-    let counts = vec![
-        Count { label: STATUS_NEW.into(), count: new_rows.len() as u64, rows: new_rows },
-        Count { label: STATUS_SEEN.into(), count: ordered.iter().filter(|i| i.mark.is_some()).count() as u64, rows: Vec::new() },
-    ];
-    let start = request.after.as_ref().and_then(|after| ordered.iter().position(|i| &i.key == after)).map_or(0, |p| p + 1);
-    let layout = &request.layout;
-    let rows = ordered
-        .into_iter()
-        .skip(start)
-        .filter(|i| !layout.folded || layout.keep.contains(&i.key))
-        .filter(|i| layout.status.is_empty() || layout.status.iter().any(|s| s == status(&i.mark)))
-        .filter_map(|i| {
-            let item: ItemRow = view.get(&i.key)?.read_in_form().ok()?;
-            let shown = match &layout.who {
-                None => true,
-                Some(WhoFilter::Mine) => item.concerns.contains(&reader),
-                Some(WhoFilter::Actor(id)) => item.producer == *id,
-                // The class of a producer and a group of people are not kept on an item: such a filter shows none.
-                Some(WhoFilter::Class(_)) | Some(WhoFilter::Group(_)) => false,
-            };
-            shown.then(|| TypedRow {
-                key: i.key.clone(),
+    let (reader, layout, rows_max, bytes) = (cx.for_whom.id, &request.layout, request.rows_max as usize, section_reason_bytes(cx));
+    let (mut rows, mut new_rows, mut total, mut new, mut seen) = (Vec::new(), Vec::new(), 0u64, 0u64, 0u64);
+    // The total and the counts are of the whole section (the board's form asks them), so the walk reads the
+    // reader's slice to its end, a window at a time; rows are kept only past `after` (a position in the order of
+    // the keys, which need not stand any more) and up to `rows_max`.
+    walk(cx, view, &reader, None, |line, item| {
+        let (key, is_seen) = (line.item.key, line.item.mark.is_some());
+        total += 1;
+        if is_seen {
+            seen += 1;
+        } else {
+            new += 1;
+            if new_rows.len() < rows_max {
+                new_rows.push(key.clone());
+            }
+        }
+        let status = if is_seen { STATUS_SEEN } else { STATUS_NEW };
+        let shown = match &layout.who {
+            None => true,
+            Some(WhoFilter::Mine) => item.concerns.contains(&reader),
+            Some(WhoFilter::Actor(id)) => item.producer == *id,
+            // The class of a producer and a group of people are not kept on an item: such a filter shows none.
+            Some(WhoFilter::Class(_)) | Some(WhoFilter::Group(_)) => false,
+        };
+        let wanted = rows.len() < rows_max
+            && request.after.as_ref().is_none_or(|after| &key > after)
+            && (!layout.folded || layout.keep.contains(&key))
+            && (layout.status.is_empty() || layout.status.iter().any(|s| s == status));
+        if shown && wanted {
+            rows.push(TypedRow {
+                key,
                 cells: vec![
                     Cell { label: "what".into(), value: CellValue::Word(item.what) },
-                    Cell { label: "at".into(), value: CellValue::At(i.at) },
-                    Cell { label: "status".into(), value: CellValue::Text(status(&i.mark).into()) },
-                    // Words of this item's own row only (the board's rule for a cell's text).
-                    Cell { label: "line".into(), value: CellValue::Text(item.line) },
+                    Cell { label: "at".into(), value: CellValue::At(line.item.at) },
+                    Cell { label: "status".into(), value: CellValue::Text(status.into()) },
+                    // Words of this item's own row only (the board's rule for a cell's text), cut as the old row cut a quote.
+                    Cell { label: "line".into(), value: CellValue::Text(clipped(item.line, bytes)) },
                     Cell { label: "about".into(), value: CellValue::Row(item.about) },
                 ],
                 verbs: vec![verbs::MARK],
                 pinned: false,
-            })
-        })
-        .take(request.rows_max as usize)
-        .collect();
+            });
+        }
+        true
+    });
+    let counts = vec![
+        Count { label: STATUS_NEW.into(), count: new, rows: new_rows },
+        Count { label: STATUS_SEEN.into(), count: seen, rows: Vec::new() },
+    ];
     done(&SectionAnswer { rows, total, counts }, Batch::new())
 }

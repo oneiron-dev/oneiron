@@ -32,6 +32,10 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     let key = mark_key(&reader, &args.item);
     let before = view.get(&key).and_then(|r| r.read_in_form::<MarkRow>().ok());
     let (before_mark, before_until) = before.as_ref().map_or((Mark::Unmarked, None), |m| (m.mark, m.until));
+    // A "later" with no end would hide the item as "done" does: it is refused (the reader names until when).
+    if args.mark == Mark::Later && args.until.is_none() {
+        return Err(Refusal::new(words::LATER_NEEDS_UNTIL, "a later mark names until when"));
+    }
     let until = if args.mark == Mark::Later { args.until } else { None };
     let answer = Marked { item: args.item.clone(), mark: args.mark, before: before_mark, before_until };
     if (before_mark, before_until) == (args.mark, until) {
@@ -44,5 +48,5 @@ pub(super) fn mark(cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, a
     let draft = Draft::in_form(key, kinds::MARK, cx.place, &row).map_err(|_| no_such_item())?;
     // A source is a row of Memory's: the mark names the row its item is about, so an erase of that row takes the item
     // and every mark on it in one erase.
-    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx), draft, &[item.about])?)
+    done(&answer, memory.put_table_row(view, &kind(&kinds::MARK), &writer(cx, memory), draft, &[item.about])?)
 }

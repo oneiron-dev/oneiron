@@ -15,6 +15,14 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// Rows a page holds when the caller names no number: old `crates/oneiron/src/inbox/list.rs`, `INBOX_PAGE_DEFAULT`.
 pub const PAGE_DEFAULT: i64 = 100;
+/// Rows one window reads: the same file, `INBOX_SCAN_WINDOW`.
+pub const SCAN_WINDOW: i64 = 256;
+/// Bytes of a quoted text in a row of the board's section: old `crates/oneiron/src/context_board/inbox.rs`,
+/// `REVIEW_REASON_SHOWN_BYTES`.
+pub const SECTION_REASON_BYTES: i64 = 160;
+
+/// The core's kind of a person or an agent: a reader's marks go with that row's erase.
+pub const PERSON: Name = Name::new("people.person");
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -44,16 +52,16 @@ pub fn declaration() -> Declaration {
 /// The two kinds. Neither holds a word that its source's erase does not reach.
 pub fn declared_kinds() -> Vec<KindDecl> {
     // A mark holds ids, a mark and moments. It names the row its item is about as its source (a source is a row of
-    // Memory's), so an erase of that row takes the item and the mark. It
-    // has no reader rule: it is given to the body of this pack alone, which hands a reader only their own marks.
-    let mark = KindDecl::new(kinds::MARK, kinds::MARK, Shape::Table);
+    // Memory's), so an erase of that row takes the item and the mark. Its key hangs on its reader's id, and it goes
+    // with the erase of that person or agent. It has no reader rule: it is given to the body of this pack alone.
+    let mark = KindDecl::new(kinds::MARK, kinds::MARK, Shape::Table).goes_with(&[PERSON]);
     // An activity item names the row it is about as its source: the view gives it to whoever may read that row and
     // its place, and an erase of that row takes the item.
     let item = KindDecl::new(kinds::ACTIVITY_ITEM, kinds::ACTIVITY_ITEM, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![mark, item]
 }
 
-fn declared_verbs() -> Vec<VerbDecl> {
+pub(crate) fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let mut section = VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER)
         .filling(ports::BOARD_SECTION, ports::BOARD_SECTION_FILL);
@@ -75,9 +83,17 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         // One person's choice about their own view: NORMAL, at the vault and at the person.
         KeyDecl::new(keys::NEEDS_YOU_SHOW, show.clone(), show, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),
-        // A page's size refuses nothing: no value is stricter than another.
-        KeyDecl::new(keys::PAGE_DEFAULT, Value::Int(PAGE_DEFAULT), Value::Int(PAGE_DEFAULT), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+        // A page's size refuses nothing: no value is stricter than another. It counts ROWS, as the old page did; a
+        // page ends at the first thread boundary at or past it.
+        int_key(keys::PAGE_DEFAULT, PAGE_DEFAULT),
+        int_key(keys::SCAN_WINDOW, SCAN_WINDOW),
+        int_key(keys::SECTION_REASON_BYTES, SECTION_REASON_BYTES),
     ]
+}
+
+/// A NORMAL number of the vault; no value is stricter than another.
+fn int_key(key: Name, default: i64) -> KeyDecl {
+    KeyDecl::new(key, Value::Int(default), Value::Int(default), CompareRule::NotComparable).at(&[PlaceKind::Vault])
 }
 
 /// Every member and guest reads the views and marks their own; `views.activity.add` is in no preset (a pack's or an
