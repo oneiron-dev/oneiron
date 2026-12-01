@@ -3,6 +3,7 @@
 //! A field added later goes at the END of its form with `#[serde(default, skip_serializing_if = ...)]`.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -175,9 +176,10 @@ pub enum Change {
     Merge { a: String, b: String, evidence: Vec<Evidence> },
     /// Fork the vault's tree for the project the call is made at.
     Fork { seeded_at_birth: bool },
-    /// Offer a leaf of the project's fork (the call's place) to the vault's tree: it takes the upstream name when
-    /// its held-out wins outnumber its losses over enough runs.
-    Promote { node: String, held_out_runs: u64, held_out_wins: u64, rests_on: Vec<RowKey> },
+    /// Offer a leaf of the fork in force at `fork` (a place inside the call's) to the tree the call is made at (the
+    /// vault's): it takes the upstream name when its held-out wins outnumber its losses over enough runs. The fork
+    /// is read through the caller's view; the vault's new version is written at the vault's place.
+    Promote { fork: Place, node: String, held_out_runs: u64, held_out_wins: u64, rests_on: Vec<RowKey> },
     /// Propose the shape of an earlier version again, as a new version (the undo of a proposal).
     Restore { version: u64 },
 }

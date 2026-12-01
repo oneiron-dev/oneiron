@@ -73,11 +73,8 @@ pub const QUESTION_PLACE_VERSION: u32 = 1;
 /// The words of its receipts and its refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const PLACED: Name = Name::new("tasktype.placed");
-    pub const PINNED: Name = Name::new("tasktype.pinned");
-    pub const RESHAPED: Name = Name::new("tasktype.reshaped");
-    pub const FORKED: Name = Name::new("tasktype.forked");
-    pub const RECEIPTS: &[Name] = &[PLACED, PINNED, RESHAPED, FORKED];
+    // The brief's receipt words (`placed`, `pinned`, `reshaped`, `forked`) are not declared: the contract gives a
+    // body no way to put a word on its receipt (`Answer` has no such field), and a word no code ends in is untrue.
 
     /// A type that is not a live type of the tree in force (or of the version asked).
     pub const UNKNOWN_TYPE: Name = Name::new("tasktype.unknown_type");

@@ -30,8 +30,9 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: Vec::new(),
-        receipt_words: words::RECEIPTS.to_vec(),
+        // The fingerprints it makes: a type's id, a split child's node id, what a placement's question is about.
+        purposes: vec![Name::new("tasktype.type"), Name::new("tasktype.split_child"), Name::new("tasktype.question_about")],
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
