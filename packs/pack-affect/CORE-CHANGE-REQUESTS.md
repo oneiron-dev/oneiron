@@ -7,5 +7,8 @@ AFFECT-N2 | `MemoryCalls::sources_of(&self, view, key: &RowKey) -> Option<Vec<Ro
 AFFECT-N3 (known as G205) | `MemoryCalls::written_from_it(&self, view, source: &RowKey, table: &Name) -> Vec<RowKey>`: the rows of a table written from a source | a new reading must find the claims it is evidence of | 2, 5
 
 The lead checked AFFECT-N1 to N3 against the contract and filed them for the core (answer of Wed 2 Dec 2026, 06:07).
-Known by id, not filed again: G45 (supersede and withdraw of a claim are no moves of `MemoryCalls`: built here by a
-nested call of Memory's core verbs), G10, G134, G202 (the brief, section 5).
+Known by id, not filed again: G45 (superseding a claim is no move of `MemoryCalls`: `affect.coping.update` is a
+nested call of Memory's core verb; the withdraw half is answered, `MemoryCalls::withdraw_claim`, and used), G11 (a
+search of claims by a field: the lookup reads every coping claim the view gives), G10, G134, G202 (the brief,
+section 5). The core's `sources_seen` answers counts over a pack's OWN row's sources: it does not answer AFFECT-N2
+(the KEYS of the sources of a claim of any kind).

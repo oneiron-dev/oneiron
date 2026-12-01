@@ -418,3 +418,20 @@ fn a_callers_own_reading_by_hand_comes_before_another_writers() {
     let valence = |key: &RowKey| sums::coping_of_text(&claims.iter().find(|(k, _)| k == key).expect("the claim").1.value).expect("the value").delta.valence;
     assert_eq!((valence(&owners.claim), valence(&members.claim)), (0.5, -0.5), "each caller's outcome is from their own reading of the later turn");
 }
+
+/// An erase leaves nothing: a coping claim keeps its baseline turn's key in its text, and names the turn as a source,
+/// so the erase of the turn takes the claim with it: no stored row holds the key's text afterwards.
+#[test]
+fn an_erase_of_the_baseline_turn_takes_the_coping_claim_that_names_it() {
+    let mut vault = with_affect();
+    let (_, before, _, out) = one_outcome_and_its_baseline(&mut vault);
+    let claims = coping_claims(&mut vault);
+    let text = claims[0].1.value.clone();
+    let named = text.rsplit('=').next().expect("the baseline is the last field").to_string();
+    assert_eq!(sums::coping_of_text(&text).expect("the value reads back").baseline, before);
+    assert!(!vault.tables_holding(named.as_bytes()).is_empty(), "the claim's text names the turn before the erase");
+    vault.reopen();
+    vault.erase(&before, home());
+    assert!(coping_claims(&mut vault).iter().all(|(key, _)| *key != out.claim), "the claim written from the erased turn is gone");
+    assert!(vault.tables_holding(named.as_bytes()).is_empty(), "rows that keep the erased turn's key as text");
+}
