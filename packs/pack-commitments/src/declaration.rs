@@ -63,7 +63,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // replace writes a new record that names the old as its source; its moves are rows of `commitments.state`.
     let mut promise = KindDecl::new(kinds::PROMISE, TABLE_RECORD, Shape::Record);
     promise.indexed = Indexed { words: true, vector: false, graph: false };
-    promise.erased_with = vec![kinds::OCCURRENCE, kinds::DUE, kinds::STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    promise.erased_with = vec![kinds::OCCURRENCE, kinds::STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // CHOICE[occurrence-row]: an occurrence and a state hold ids, a window, a state and the phases passed, no word:
     // tables of the pack's own keyed under the promise, so a firing finds its occurrence by its key and an erase
     // of the promise takes them. They are read by this pack alone (no reader rule: they are put in the commit of

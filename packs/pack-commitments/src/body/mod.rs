@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -190,6 +191,12 @@ fn stands(view: &dyn View, id: Id, kind: &Name) -> bool {
 /// the evidence rested on took the evidence, and the occurrence is kept no more.
 pub(crate) fn kept(view: &dyn View, occurrence: &OccurrenceRow) -> bool {
     occurrence.settled.is_some_and(|evidence| stands(view, evidence, &kinds::EVIDENCE))
+}
+
+/// Whether an occurrence is OPEN at `at`: not kept and not lapsed (no lapsed record stands, and the moment it
+/// lapses at, `lapses_at`, is not reached). One meaning of "open", for the ledger and for a heard result.
+pub(crate) fn open_at(view: &dyn View, occurrence: &OccurrenceRow, lapses_at: Option<Moment>, at: Moment) -> bool {
+    !kept(view, occurrence) && !phases(view, occurrence).contains(&Phase::Lapsed) && lapses_at.is_none_or(|lapses| lapses > at)
 }
 
 /// The phases committed for an occurrence, in order: those whose `commitments.due` record stands.

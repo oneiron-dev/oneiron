@@ -2,9 +2,9 @@
 //! read from the promise, its state row, its occurrences, the evidence that stands and the due rows; nothing is
 //! stored by a read.
 
-use super::{CommitmentsBody, encode, kept, occurrences_of, phases, read_promise};
+use super::{CommitmentsBody, encode, kept, occurrences_of, open_at, phases, read_promise};
 use crate::forms::{DueRef, DueRow, Ledger, LedgerArgs, LedgerLine, OccurrenceRow, OccurrenceSeen, Occurrences, PartyKind, Phase, PromiseRef, PromiseSeen, Stated};
-use crate::{kinds, words};
+use crate::{kinds, schedule, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{Filter, RecordId, TABLE_RECORD, record_key};
@@ -36,11 +36,12 @@ impl CommitmentsBody {
             let Some(held) = Id::from_stored(&found.key.key).and_then(|id| read_promise(cx, view, id).ok()).filter(|held| held.reads_as == Stated::Open) else { continue };
             let to = held.promise.counterpart == args.counterpart;
             let by = held.promise.obligor.kind == PartyKind::ThirdParty && held.promise.obligor.entity == args.counterpart;
+            let lead = self.lead_ms(cx, &held.promise);
             for (_, occurrence, row) in occurrences_of(view, held.id) {
-                let line = LedgerLine { promise: held.id, text: held.promise.content.text.clone(), occurrence: seen(view, occurrence, row, false) };
-                if line.occurrence.kept || line.occurrence.phases.contains(&Phase::Lapsed) {
+                if !open_at(view, &row, row.due.map(|due| schedule::phase_at(due, row.to, Phase::Lapsed, lead)), cx.at) {
                     continue;
                 }
+                let line = LedgerLine { promise: held.id, text: held.promise.content.text.clone(), occurrence: seen(view, occurrence, row, false) };
                 if to {
                     ledger.owed_to.push(line.clone());
                 }

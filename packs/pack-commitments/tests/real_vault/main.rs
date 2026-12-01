@@ -8,7 +8,7 @@ mod tasks_example;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, Source, record_key};
@@ -61,6 +61,20 @@ fn promise(text: &str, counterpart: Id, schedule: Schedule) -> Promise {
         stated: Stated::Open,
         birth: Birth { kind: BirthKind::SurfaceAction, reference: "surface/action/1".into() },
         lead_seconds: None,
+    }
+}
+
+/// A promise the draft of a signing document names: made not yet open.
+fn draft(text: &str, counterpart: Id, schedule: Schedule) -> Promise {
+    Promise { stated: Stated::NotYetOpen, birth: Birth { kind: BirthKind::EsignDocument, reference: "esign/document/1".into() }, ..promise(text, counterpart, schedule) }
+}
+
+/// The refusal an agent's call ends in: at once, or after a person's yes to the CALL (an agent's write through a
+/// pack's verb is held for it; the yes does not make the agent a person).
+fn agents_refusal(vault: &mut Vault, answer: CallAnswer) -> Refusal {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        _held => vault.confirm_every_open_ask().1.into_iter().next().expect("the agent's call is refused after the yes to it"),
     }
 }
 
@@ -292,9 +306,7 @@ fn the_one_a_promise_is_owed_to_releases_it_by_their_own_call_and_that_ends_its_
 #[test]
 fn a_promise_not_yet_open_is_released_with_no_word_as_on_a_decline_a_void_or_an_expiry_of_its_signing_document() {
     let mut vault = vault();
-    let mut inert = promise(WORDS, someone(), due_in(&vault, 2 * DAY));
-    inert.stated = Stated::NotYetOpen;
-    inert.birth = Birth { kind: BirthKind::EsignDocument, reference: "esign/document/1".into() };
+    let inert = draft(WORDS, someone(), due_in(&vault, 2 * DAY));
     let made = make(&mut vault, inert, Vec::new());
     assert_eq!(made.occurrence, None);
     let settled: Settled = vault.owner(verbs::RELEASE, &ReleaseArgs { promise: made.promise, word: None }, home());
@@ -318,6 +330,14 @@ fn a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its
     let none = vault.let_in("Cy", None);
     assert!(matches!(vault.call_as(&none.key, verbs::GET, &PromiseRef { promise: made.promise }, home()), CallAnswer::Refused { .. }), "no Grant: no promise");
     assert!(matches!(vault.call_as(&none.key, verbs::LEDGER, &LedgerArgs { counterpart }, home()), CallAnswer::Refused { .. }));
+    assert!(matches!(vault.call_as(&none.key, verbs::OCCURRENCES, &PromiseRef { promise: made.promise }, home()), CallAnswer::Refused { .. }), "nor its occurrences");
+    vault.tick_after(DAY + 1_000);
+    let due = record_key(RecordId(made.promise));
+    let due = vault.stored_rows().into_iter().find(|(_, row)| row.kind == kinds::DUE).map_or(due, |(key, _)| key);
+    vault.reopen();
+    let due = DueRef { due: Id::from_stored(&due.key).expect("a due record's key is its id") };
+    let _: DueRow = vault.owner(verbs::GET_DUE, &due, home());
+    assert!(matches!(vault.call_as(&none.key, verbs::GET_DUE, &due, home()), CallAnswer::Refused { .. }), "nor a due record of it");
     let other = vault.let_in("Dee", Some(elsewhere()));
     assert!(matches!(vault.call_as(&other.key, verbs::GET, &PromiseRef { promise: made.promise }, home()), CallAnswer::Refused { .. }), "a member elsewhere is refused here");
     let there = refused(vault.call_as(&other.key, verbs::GET, &PromiseRef { promise: made.promise }, elsewhere()));
@@ -326,6 +346,7 @@ fn a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its
     assert!(empty.owed_to.is_empty() && empty.owed_by.is_empty(), "her ledger holds nothing of it");
     let occurrences = vault.call_as(&other.key, verbs::OCCURRENCES, &PromiseRef { promise: made.promise }, elsewhere());
     assert_eq!(refused(occurrences).word, words::NO_SUCH_PROMISE);
+    assert_eq!(refused(vault.call_as(&other.key, verbs::GET_DUE, &due, elsewhere())).word, words::NO_SUCH_PROMISE, "the due record is not there for her");
     nothing_left_the_store(&mut vault);
 }
 
@@ -416,7 +437,7 @@ fn after_all_of_the_above_the_vault_holds_no_row_that_leaves_the_store_the_pack_
 
 #[test]
 fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing() {
-    use tasks_example::{FAIL, FINISH, NOT_HOLDER, Outcome, TaskState};
+    use tasks_example::{FAIL, FINISH, MEET, MeetArgs, NOT_HOLDER, Outcome, TaskState};
     assert_eq!((pack_commitments::tasks::RESULT, pack_commitments::tasks::GET), (tasks_example::RESULT, tasks_example::GET), "spelt as tasks publishes them");
     let mut vault = vault();
     let ben = vault.let_in("Ben", Some(home()));
@@ -429,11 +450,18 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     };
     let kept = promise_for(&mut vault, task);
     let untouched = promise_for(&mut vault, other);
+    let cy_id: Id = cy.person.into();
+    let (met, forked) = (a_task(&mut vault, b"task three", ben_id), a_task(&mut vault, b"task four", ben_id));
+    let (by_another, beside_a_fork) = (promise_for(&mut vault, met), promise_for(&mut vault, forked));
     // Ben, the holder, finishes the first task. Cy, who holds nothing, is let finish nothing; the second task's
     // result is its owner's failing of it: a result that is not from the holder whose accept counts.
     done(vault.call_as(&ben.key, FINISH, &TaskRef { task }, home()), &FINISH);
     assert_eq!(refused(vault.call_as(&cy.key, FINISH, &TaskRef { task: other }, home())).word, NOT_HOLDER);
     done(vault.owner_answer(FAIL, &TaskRef { task: other }, home()), &FAIL);
+    // Two results met, as the real pack's fold holds them when a second machine's arrives: a DONE result by Cy,
+    // who does not hold the third task; and the holder's own done result of the fourth beside a fork with Cy.
+    done(vault.call_as(&cy.key, MEET, &MeetArgs { task: met, fork: false }, home()), &MEET);
+    done(vault.call_as(&cy.key, MEET, &MeetArgs { task: forked, fork: true }, home()), &MEET);
     vault.tick_after(1_000);
     vault.ticks(8);
     let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task }, home());
@@ -442,7 +470,15 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     assert_eq!(first.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![true], "the open occurrence reads as kept");
     assert_eq!(state_of(&mut vault, kept.promise).state, Stated::Kept, "as after a keep by hand: one mechanism");
     let second = occurrences(&mut vault, untouched.promise);
-    assert_eq!(second.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![false], "a result from another holder changes nothing");
+    assert_eq!(second.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![false], "a failed result changes nothing");
+    let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task: met }, home());
+    assert_eq!((seen.state, seen.fork, seen.result.map(|r| (r.outcome, r.by))), (TaskState::Done, None, Some((Outcome::Done, cy_id))), "done, by one who is not its holder");
+    let seen: TaskSeen = vault.owner(tasks_example::GET, &TaskRef { task: forked }, home());
+    assert_eq!((seen.state, seen.fork, seen.result.map(|r| (r.outcome, r.by))), (TaskState::Done, Some((ben_id, cy_id)), Some((Outcome::Done, ben_id))), "done by its holder, beside a fork");
+    for (promise, why) in [(by_another.promise, "a DONE result from another holder changes nothing"), (beside_a_fork.promise, "nor does a done result while who holds the task is disputed")] {
+        assert_eq!(occurrences(&mut vault, promise).iter().map(|o| o.kept).collect::<Vec<_>>(), vec![false], "{why}");
+        assert_eq!(state_of(&mut vault, promise).state, Stated::Open, "{why}");
+    }
     vault.tick_after(3 * DAY);
     vault.ticks(8);
     assert!(due_rows(&mut vault).iter().all(|row| row.promise != kept.promise), "no deadline of the kept occurrence fires");
@@ -494,7 +530,7 @@ fn link_refuses_a_source_that_is_no_stored_task_and_a_promise_that_is_not_open()
     assert_eq!(refused(vault.owner_answer(verbs::MAKE, &MakeArgs { task: Some(no_task), ..args(promise(WORDS, someone(), schedule.clone())) }, home())).word, words::NOT_A_TASK, "nor is a promise made for one");
     let owner: Id = vault.owner_person().into();
     let task = a_task(&mut vault, b"a task", owner);
-    let inert = make(&mut vault, Promise { stated: Stated::NotYetOpen, ..promise("not yet in force", someone(), schedule) }, Vec::new());
+    let inert = make(&mut vault, draft("not yet in force", someone(), schedule), Vec::new());
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: inert.promise, task: Some(task) }, home())).word, words::NOT_OPEN, "a promise not yet open");
     let _: Settled = vault.owner(verbs::RELEASE, &ReleaseArgs { promise: inert.promise, word: None }, home());
     assert_eq!(refused(vault.owner_answer(verbs::LINK, &LinkArgs { promise: inert.promise, task: Some(task) }, home())).word, words::NOT_OPEN, "a released promise");
@@ -617,7 +653,7 @@ fn the_lead_time_of_one_promise_is_carried_and_moves_its_coming_due() {
 /// "Kept" is read from the evidence that stands: the erase of the row a keep rested on takes the evidence, and
 /// leaves no kept occurrence and no kept promise behind.
 #[test]
-fn an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind() {
+fn an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind_and_its_due_and_lapsed_still_fire() {
     let mut vault = vault();
     let schedule = due_in(&vault, 2 * DAY);
     let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
@@ -633,6 +669,10 @@ fn an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind() 
     vault.reopen();
     assert!(!evidence_left, "the evidence went with the row it rested on");
     assert_eq!((state_of(&mut vault, made.promise).state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "nothing reads as kept with no evidence in the vault");
+    // The arming of its deadlines does not rest on the evidence: open again, it comes due and lapses.
+    vault.tick_after(3 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(phases_of(&due_rows(&mut vault), occurrence), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
 }
 
 #[test]
@@ -658,7 +698,7 @@ fn the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time() 
     // The old ledger's rules: what the Owner owes is ours even when its entity is the contact's; a promise not yet
     // open is on no side.
     make(&mut vault, theirs(PartyKind::Owner), Vec::new());
-    make(&mut vault, Promise { stated: Stated::NotYetOpen, ..promise("not yet in force", counterpart, late) }, Vec::new());
+    make(&mut vault, draft("not yet in force", counterpart, late), Vec::new());
     let ledger: Ledger = vault.owner(verbs::LEDGER, &LedgerArgs { counterpart }, home());
     assert_eq!(ledger.owed_to.iter().map(|l| l.promise).collect::<Vec<_>>(), vec![b.promise, a.promise], "owed to them, the sooner first");
     assert_eq!(ledger.owed_by.iter().map(|l| l.promise).collect::<Vec<_>>(), vec![c.promise], "owed by them: a third party's alone");
@@ -724,4 +764,149 @@ fn an_agent_opens_no_proposal_and_an_agents_own_promise_lands_as_a_models_output
     let written_as: Vec<Source> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROMISE).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::RecordBody>()).map(|body| body.source).collect();
     vault.reopen();
     assert!(written_as.contains(&Source::Generated) && !written_as.contains(&Source::UserStated), "the proposal as observed, the agent's as generated: {written_as:?}");
+}
+
+/// THE ONE WHO OWES NEVER ENDS WHAT THEY OWE BY THEIR OWN ACTS, in any number of calls: the replace.
+#[test]
+fn the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let ben_id: Id = ben.person.into();
+    let owner: Id = vault.owner_person().into();
+    let due = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, ben_id, due.clone()), Vec::new());
+    let replace = |vault: &mut Vault, promise: Id, with: Promise| vault.owner_answer(verbs::REPLACE, &ReplaceArgs { promise, with }, home());
+    // A replacement not yet open would end the deadlines and put nothing in force in their place.
+    assert_eq!(refused(replace(&mut vault, made.promise, draft("a draft instead", ben_id, due.clone()))).word, words::NOT_OPEN);
+    // A replacement owed to the debtor himself, owed by someone else, or weaker ends what Ben is owed.
+    let to_himself = promise("owed to myself", owner, due.clone());
+    let by_another = Promise { obligor: Party { kind: PartyKind::ThirdParty, entity: someone() }, ..promise("someone else owes it", ben_id, due.clone()) };
+    let weaker = Promise { strength: Strength::Intention, ..promise("I may send it", ben_id, due.clone()) };
+    for with in [to_himself.clone(), by_another, weaker] {
+        assert_eq!(refused(replace(&mut vault, made.promise, with)).word, words::NO_EVIDENCE);
+    }
+    assert_eq!(state_of(&mut vault, made.promise).state, Stated::Open, "what Ben is owed stands");
+    // The two calls: a replacement that keeps who owes, to whom and how strongly lands; the debtor's release of
+    // IT is refused as a release of the first is.
+    let replaced: Replaced = decode(&done(replace(&mut vault, made.promise, promise("send it by courier instead", ben_id, due)), &verbs::REPLACE).0);
+    for promise in [made.promise, replaced.new] {
+        let release = refused(vault.owner_answer(verbs::RELEASE, &ReleaseArgs { promise, word: None }, home()));
+        assert!([words::NO_EVIDENCE, words::NOT_OPEN].contains(&release.word), "{release}");
+    }
+    assert_eq!(refused(vault.owner_answer(verbs::RELEASE, &ReleaseArgs { promise: replaced.new, word: None }, home())).word, words::NO_EVIDENCE);
+    assert_eq!(state_of(&mut vault, replaced.new).state, Stated::Open, "it is still owed");
+    // The one it is owed to ends it by a replacement of his own call.
+    done(vault.call_as(&ben.key, verbs::REPLACE, &ReplaceArgs { promise: replaced.new, with: to_himself }, home()), &verbs::REPLACE);
+    assert_eq!(state_of(&mut vault, replaced.new).state, Stated::Replaced);
+    nothing_left_the_store(&mut vault);
+}
+
+/// The old `Inert -> Released`, its cases only: not "any caller, any birth".
+#[test]
+fn a_promise_is_made_not_yet_open_only_as_a_proposal_or_a_signing_draft_and_a_draft_is_released_only_by_its_maker_or_the_one_it_would_be_owed_to() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let cy = vault.let_in("Cy", Some(home()));
+    let due = due_in(&vault, 2 * DAY);
+    let plain = Promise { stated: Stated::NotYetOpen, ..promise(WORDS, someone(), due.clone()) };
+    assert_eq!(refused(vault.owner_answer(verbs::MAKE, &args(plain), home())).word, words::INPUT_UNREADABLE, "neither a proposal nor a signing draft");
+    let a_draft = make(&mut vault, draft(WORDS, ben.person.into(), due), Vec::new());
+    let release = |promise: Id| ReleaseArgs { promise, word: None };
+    // Cy neither made the draft nor would be owed it; Ben, who would be, declines.
+    assert_eq!(refused(vault.call_as(&cy.key, verbs::RELEASE, &release(a_draft.promise), home())).word, words::NOT_OPEN);
+    done(vault.call_as(&ben.key, verbs::RELEASE, &release(a_draft.promise), home()), &verbs::RELEASE);
+    assert_eq!(state_of(&mut vault, a_draft.promise).state, Stated::Released);
+}
+
+/// A proposal is declined by a person, as only a person accepts one: an agent's call ends none.
+#[test]
+fn a_proposal_is_released_by_a_person_and_an_agents_release_of_it_is_refused() {
+    let mut vault = vault();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let due = due_in(&vault, 2 * DAY);
+    let release = |promise: Id| ReleaseArgs { promise, word: None };
+    let proposal: Made = vault.owner(verbs::MAKE, &MakeArgs { extracted: true, ..args(promise("a proposal", someone(), due)) }, home());
+    let answer = vault.call_as(&scout.key, verbs::RELEASE, &release(proposal.promise), home());
+    assert_eq!(agents_refusal(&mut vault, answer).word, words::NOT_OPEN);
+    assert_eq!(state_of(&mut vault, proposal.promise).state, Stated::NotYetOpen);
+    let _: Settled = vault.owner(verbs::RELEASE, &release(proposal.promise), home());
+    assert_eq!(state_of(&mut vault, proposal.promise).state, Stated::Released);
+}
+
+/// Who states a promise is read from the act: the flag `extracted` of the input lifts nothing. And the old rule of
+/// a witnessed fulfilment (`commitment_lifecycle.rs`: a proposal "cannot close the live obligation") for a keep.
+#[test]
+fn what_an_agent_states_another_owes_is_a_proposal_whatever_flag_it_carries_and_an_agents_keep_or_replace_closes_nothing() {
+    let mut vault = vault();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let due = due_in(&vault, 2 * DAY);
+    // The agent says the Owner owes, the flag down.
+    if !matches!(vault.call_as(&scout.key, verbs::MAKE, &args(promise("the Owner will pay the deposit", someone(), due.clone())), home()), CallAnswer::Done { .. }) {
+        let refused = vault.confirm_every_open_ask().1;
+        assert!(refused.is_empty(), "the agent's statement lands, as a proposal: {refused:?}");
+    }
+    let stated: Vec<Id> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROMISE).filter_map(|(key, _)| Id::from_stored(&key.key)).collect();
+    vault.reopen();
+    assert_eq!(stated.len(), 1);
+    let seen = state_of(&mut vault, stated[0]);
+    assert_eq!((seen.state, seen.proposal), (Stated::NotYetOpen, true), "a proposal: not in force");
+    assert!(occurrences(&mut vault, stated[0]).is_empty(), "it has no occurrence");
+    vault.tick_after(3 * DAY);
+    vault.ticks(8);
+    assert!(due_rows(&mut vault).is_empty(), "and arms no deadline");
+    // An open promise of the Owner's: the agent's keep with a row, and its replace, are a witness's guess.
+    let later = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, someone(), later.clone()), Vec::new());
+    let shown = turn(&mut vault, "the lease came back signed");
+    let keep = KeepArgs { promise: made.promise, occurrence: made.occurrence.expect("its occurrence"), reference: Some(shown) };
+    let answer = vault.call_as(&scout.key, verbs::KEEP, &keep, home());
+    assert_eq!(agents_refusal(&mut vault, answer).word, words::NO_EVIDENCE);
+    let answer = vault.call_as(&scout.key, verbs::REPLACE, &ReplaceArgs { promise: made.promise, with: promise("the Owner will send it next year", someone(), later) }, home());
+    assert_eq!(agents_refusal(&mut vault, answer).word, words::NOT_OPEN);
+    let seen = state_of(&mut vault, made.promise);
+    assert_eq!((seen.state, occurrences(&mut vault, made.promise)[0].kept), (Stated::Open, false), "the live promise is not closed");
+}
+
+/// The keep's reference is judged by its KIND: a due record, an evidence and another promise are records in
+/// Memory's table, and prove nothing about a promise kept.
+#[test]
+fn a_keep_that_names_a_due_record_an_evidence_or_another_promise_is_refused() {
+    let mut vault = vault();
+    let due = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, someone(), due.clone()), Vec::new());
+    let other = make(&mut vault, promise("another promise", someone(), due), Vec::new());
+    vault.tick_after(DAY + 1_000);
+    let shown = turn(&mut vault, "the other one was done");
+    let _: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: other.promise, occurrence: other.occurrence.expect("its occurrence"), reference: Some(shown) }, home());
+    let own: Vec<(Name, RowKey)> = vault.stored_rows().into_iter().filter(|(_, row)| [kinds::PROMISE, kinds::DUE, kinds::EVIDENCE].contains(&row.kind)).map(|(key, row)| (row.kind, key)).collect();
+    vault.reopen();
+    let kinds_seen: BTreeSet<&str> = own.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds_seen.len(), 3, "a promise, a due record and an evidence are stored: {kinds_seen:?}");
+    let occurrence = made.occurrence.expect("its occurrence");
+    for (kind, key) in own {
+        let refusal = refused(vault.owner_answer(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence, reference: Some(key) }, home()));
+        assert_eq!(refusal.word, words::NO_EVIDENCE, "a row of the kind {kind}");
+    }
+    assert!(!occurrences(&mut vault, made.promise)[0].kept);
+}
+
+/// A heard result settles the occurrence that is OPEN when it is heard, never one that lapsed.
+#[test]
+fn a_tasks_result_keeps_the_occurrence_that_is_open_and_never_one_that_lapsed() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let task = a_task(&mut vault, b"a task", ben.person.into());
+    let schedule = Schedule::Interval { period_ms: 2 * DAY, anchor: Moment(vault.now() + 2 * DAY) };
+    let made: Made = vault.owner(verbs::MAKE, &MakeArgs { task: Some(task), ..args(promise(WORDS, someone(), schedule)) }, home());
+    let first = made.occurrence.expect("a first occurrence");
+    vault.tick_after(2 * DAY + 1_000);
+    vault.tick_after(DAY);
+    vault.ticks(8);
+    done(vault.call_as(&ben.key, tasks_example::FINISH, &TaskRef { task }, home()), &tasks_example::FINISH);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    let seen = occurrences(&mut vault, made.promise);
+    let of = |lapsed: bool| seen.iter().filter(|o| o.phases.contains(&Phase::Lapsed) == lapsed).map(|o| (o.occurrence == first, o.kept)).collect::<Vec<_>>();
+    assert_eq!(of(true), vec![(true, false)], "the first lapsed and stays lapsed: {seen:?}");
+    assert_eq!(of(false), vec![(false, true)], "the one open at the result is kept: {seen:?}");
 }

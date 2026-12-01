@@ -5,7 +5,7 @@
 //! whose task was done by the one whose accept counts.
 
 use super::writes::{Act, arm_all};
-use super::{CommitmentsBody, Held, derived, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
+use super::{CommitmentsBody, Held, derived, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, open_at, read_promise, state_draft, writer};
 use crate::forms::{DueRow, OccurrenceRow, Phase, Stated, StateRow};
 use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
@@ -52,11 +52,15 @@ impl CommitmentsBody {
         let (key, Some(held)) = self.about(cx, view, input, &kinds::OCCURRENCE)? else { return Ok(nothing) };
         let (_, occurrence) = occurrence_of_key(&key).ok_or_else(|| super::unreadable("the occurrence's key"))?;
         let row = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok());
-        // An occurrence kept, or of a promise released or replaced, acts no more; one with no due time never fires.
+        // An occurrence of a promise released or replaced acts no more; one with no due time never fires.
         let Some((mut row, due)) = row.and_then(|row| row.due.map(|due| (row, due))) else { return Ok(nothing) };
-        if kept(view, &row) || matches!(held.reads_as, Stated::Released | Stated::Replaced) {
+        if matches!(held.reads_as, Stated::Released | Stated::Replaced) {
             return Ok(nothing);
         }
+        // While the occurrence reads as KEPT no phase is committed, and the firing only arms the next phase's
+        // moment: the arming does not rest on the evidence. When an erase takes the evidence, the occurrence reads
+        // open again and the next firing commits every phase whose moment passed, each once.
+        let kept = kept(view, &row);
         let lead = self.lead_ms(cx, &held.promise);
         let (mut batch, mut written, mut next, mut lapsed) = (Batch::new(), 0u64, None, false);
         for phase in [Phase::ComingDue, Phase::Due, Phase::Lapsed] {
@@ -67,7 +71,7 @@ impl CommitmentsBody {
             }
             // Each phase is committed once: the occurrence names the due record of every phase it passed, and
             // the record's id comes from the occurrence and the phase.
-            if row.committed.iter().all(|(passed, _)| *passed != phase) {
+            if !kept && row.committed.iter().all(|(passed, _)| *passed != phase) {
                 let (id, put) = self.put_due(cx, view, core, &held, &DueRow { promise: held.id, occurrence, phase, at })?;
                 batch = batch.and(put);
                 row.committed.push((phase, id));
@@ -130,7 +134,11 @@ impl CommitmentsBody {
             for id in named.iter().filter(|(_, names)| *names == task).map(|(id, _)| *id) {
                 // One result settles a promise once, also when the stretch tells two results of its task.
                 let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
-                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| !kept(view, o)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
+                // The occurrence that is OPEN as the result is heard, the earliest: never one that lapsed (an old
+                // lapsed one stays lapsed while the current one is kept), and none when every one has lapsed.
+                let lead = self.lead_ms(cx, &held.promise);
+                let lapses = |o: &OccurrenceRow| o.due.map(|due| schedule::phase_at(due, o.to, Phase::Lapsed, lead));
+                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| open_at(view, o, lapses(o), cx.at)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
                 let Some((occurrence_key, _, occurrence)) = open else { continue };
                 (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &rests_on, answer)?;
                 settled.push(id);

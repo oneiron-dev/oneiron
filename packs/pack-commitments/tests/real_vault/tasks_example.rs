@@ -4,7 +4,9 @@
 //! (input `TaskRef { task }`, output `TaskSeen` whole, in its published order; its last field `ask` is always none
 //! here, so its form is not spelt). As the real pack, it lets nobody finish who is not the holder, and only the
 //! task's owner fail it. Its `tasks.assign` is the example's own short way to a held task: it answers the task's
-//! id. Who holds the try is a row of the example's own table `tasks.example_try`.
+//! id. Who holds the try is a row of the example's own table `tasks.example_try`. Its `tasks.example_meet` is the
+//! example's short way to a task as the real pack's fold reads it when two results MEET (a second machine's
+//! arrives): done by a result that is not its holder's, or done by its holder beside a fork of who holds it.
 //! The real pack has not landed; the test with it as a dev-dependency is owed after its landing.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -27,6 +29,7 @@ pub const GET: Name = Name::new("tasks.get");
 pub const ASSIGN: Name = Name::new("tasks.assign");
 pub const FINISH: Name = Name::new("tasks.finish");
 pub const FAIL: Name = Name::new("tasks.fail");
+pub const MEET: Name = Name::new("tasks.example_meet");
 pub const NOT_HOLDER: Name = Name::new("tasks.not_holder");
 const NOT_OWNER: Name = Name::new("tasks.not_owner");
 const NO_SUCH_TASK: Name = Name::new("tasks.no_such_task");
@@ -143,6 +146,16 @@ pub struct TaskRow {
     pub owner: Id,
     pub holder: Id,
     pub closed: Option<(Outcome, Id)>,
+    pub fork: Option<(Id, Id)>,
+}
+
+/// `tasks.example_meet` of the example: a done result met the fold of `task`. `fork` false: the result is the
+/// caller's, who does not hold the try. `fork` true: the result is the holder's own, and a fork stands between
+/// the holder and the caller.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MeetArgs {
+    pub task: Id,
+    pub fork: bool,
 }
 
 /// `tasks.assign` of the example: (what makes the task one of its own, the person who holds its try). It answers
@@ -160,8 +173,8 @@ pub fn declaration() -> Declaration {
     d.kinds = vec![KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None }), plain(TRY), plain(RESULT)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let write = |name, undo| VerbDecl::write(name, Name::new("tasks.form.args"), Name::new("tasks.form.out"), classes::REVERSIBLE_WORK, undo, &[ROWS]);
-    d.verbs = vec![write(ASSIGN, Undo::Unstated), write(FINISH, Undo::OneWay), write(FAIL, Undo::OneWay), VerbDecl::read(GET, Name::new("tasks.form.task_ref"), Name::new("tasks.form.task_seen"))];
-    d.words.role_presets = vec![RolePreset { role: MEMBER, powers: [ASSIGN, FINISH, FAIL, GET].into_iter().collect() }];
+    d.verbs = vec![write(ASSIGN, Undo::Unstated), write(FINISH, Undo::OneWay), write(FAIL, Undo::OneWay), write(MEET, Undo::OneWay), VerbDecl::read(GET, Name::new("tasks.form.task_ref"), Name::new("tasks.form.task_seen"))];
+    d.words.role_presets = vec![RolePreset { role: MEMBER, powers: [ASSIGN, FINISH, FAIL, MEET, GET].into_iter().collect() }];
     d.words.error_words = vec![NO_SUCH_TASK, NOT_HOLDER, NOT_OWNER];
     d
 }
@@ -195,10 +208,14 @@ impl CompiledBody for TasksExample {
             let writer = WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at };
             let new = NewEntity { origin: a.task.to_stored().to_vec(), place: cx.place, label: "send the lease".into(), fields: BTreeMap::new(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
             let (EntityId(task), batch) = core.memory().put_entity(view, &self.0.kinds[0], &writer, new)?;
-            let row = Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { owner: cx.actor.id, holder: a.assignee, closed: None }).expect("encodes");
+            let row = Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { owner: cx.actor.id, holder: a.assignee, closed: None, fork: None }).expect("encodes");
             return Ok(Answer { output: out(&task), batch: batch.put(row), ..Answer::default() });
         }
-        let TaskRef { task } = postcard::from_bytes(&args).map_err(|_| gone())?;
+        let met: Option<MeetArgs> = (name == &MEET).then(|| postcard::from_bytes(&args).map_err(|_| gone())).transpose()?;
+        let task = match met {
+            Some(met) => met.task,
+            None => postcard::from_bytes::<TaskRef>(&args).map_err(|_| gone())?.task,
+        };
         let row: TaskRow = view.get(&task_key(task)).and_then(|row| row.read_in_form().ok()).ok_or_else(gone)?;
         if name == &GET {
             let (state, holder) = match row.closed {
@@ -225,7 +242,7 @@ impl CompiledBody for TasksExample {
                 open_to_take: false,
                 watch: false,
                 blocked_on: Vec::new(),
-                fork: None,
+                fork: row.fork,
                 brief: Some(Brief::default()),
                 result,
                 ask: None,
@@ -233,18 +250,20 @@ impl CompiledBody for TasksExample {
             return Ok(Answer { output: out(&seen), ..Answer::default() });
         }
         // A result: `tasks.finish` by the holder of the try, `tasks.fail` by the task's owner; nobody else.
-        let outcome = if name == &FINISH { Outcome::Done } else { Outcome::Failed };
-        match outcome {
-            Outcome::Done if row.holder != cx.actor.id => return Err(Refusal::new(NOT_HOLDER, "only the holder of the try finishes a task")),
-            Outcome::Failed if row.owner != cx.actor.id => return Err(Refusal::new(NOT_OWNER, "only the task's owner fails it")),
-            _ => {}
-        }
+        let outcome = if name == &FAIL { Outcome::Failed } else { Outcome::Done };
+        let (by, fork) = match (met, outcome) {
+            (Some(met), _) if met.fork => (row.holder, Some((row.holder, cx.actor.id))),
+            (Some(_), _) => (cx.actor.id, None),
+            (None, Outcome::Done) if row.holder != cx.actor.id => return Err(Refusal::new(NOT_HOLDER, "only the holder of the try finishes a task")),
+            (None, Outcome::Failed) if row.owner != cx.actor.id => return Err(Refusal::new(NOT_OWNER, "only the task's owner fails it")),
+            (None, _) => (cx.actor.id, None),
+        };
         let result = Id::of(PURPOSE_RESULT, &[&cx.act.to_stored()]);
         let key = RowKey::new(RESULT, [task.to_stored().as_slice(), b"/", &result.to_stored()].concat());
-        let stored = ResultRow { task, attempt: None, outcome, text: "the lease went out".into(), by: cx.actor.id, behind: None, judged: None };
+        let stored = ResultRow { task, attempt: None, outcome, text: "the lease went out".into(), by, behind: None, judged: None };
         let batch = Batch::new()
             .put(Draft::in_form(key, RESULT, cx.place, &stored).expect("encodes"))
-            .put(Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { closed: Some((outcome, cx.actor.id)), ..row }).expect("encodes"));
+            .put(Draft::in_form(task_key(task), TRY, cx.place, &TaskRow { closed: Some((outcome, by)), fork, ..row }).expect("encodes"));
         Ok(Answer { output: out(&result), batch, ..Answer::default() })
     }
 

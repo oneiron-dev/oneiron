@@ -3,7 +3,7 @@
 
 use super::jobs::task_seen;
 use super::{CommitmentsBody, FIELD_PROMISE, FIELD_PROPOSAL, Held, derived, encode, kept, occurrence_key, occurrences_of, promise_key, read_promise, state_draft, writer};
-use crate::forms::{KeepArgs, LinkArgs, MakeArgs, Made, Moved, OccurrenceRow, PartyKind, Promise, PromiseRef, ReleaseArgs, ReplaceArgs, Replaced, Settled, StateRow, Stated, Strength};
+use crate::forms::{BirthKind, KeepArgs, LinkArgs, MakeArgs, Made, Moved, OccurrenceRow, PartyKind, Promise, PromiseRef, ReleaseArgs, ReplaceArgs, Replaced, Settled, StateRow, Stated, Strength};
 use crate::schedule::{self, ScheduleFault};
 use crate::{FIELD_RELEASES, jobs, keys, kinds, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place, level};
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
 
@@ -165,10 +165,18 @@ impl CommitmentsBody {
         let MakeArgs { promise, task, born_from, extracted } = args;
         self.check(cx, &promise)?;
         self.a_stored_task(core, task)?;
-        let (id, batch) = self.put_promise(cx, view, core, &promise, born_from, extracted)?;
-        // A promise found by extraction is a PROPOSAL: whatever it states, it lands not yet open (no occurrence, no
-        // deadline, on no ledger) and takes effect when a person opens it.
-        let state = if extracted { Stated::NotYetOpen } else { promise.stated };
+        // Who states a promise is read from the ACT, never from the input's flag alone: a promise found by
+        // extraction, and one that an agent or a writer from outside states about what ANOTHER owes, is a PROPOSAL.
+        // Whatever it states, it lands not yet open (no occurrence, no deadline, on no ledger) and takes effect
+        // when a person opens it.
+        let proposal = extracted || !states_their_own(cx, core, &promise);
+        // The old write door ("new commitment status must be open"): not yet open is born only as a proposal or
+        // as the draft of a signing document.
+        if promise.stated == Stated::NotYetOpen && !proposal && promise.birth.kind != BirthKind::EsignDocument {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a promise is made not yet open only as a proposal or as the draft of a signing document"));
+        }
+        let (id, batch) = self.put_promise(cx, view, core, &promise, born_from, proposal)?;
+        let state = if proposal { Stated::NotYetOpen } else { promise.stated };
         let state = StateRow { state, task, replaced_by: None, next_slot: 0, opened_at: cx.at };
         let (first, answer) = self.born(cx, view, id, &promise, state, Answer { batch, ..Answer::default() });
         Ok(Answer { output: encode(&Made { promise: id, occurrence: first }), ..answer }.ending_in(receipts::MADE))
@@ -202,8 +210,19 @@ impl CommitmentsBody {
         }
         let with = args.with;
         self.check(cx, &with)?;
+        // THE ONE WHO OWES NEVER ENDS WHAT THEY OWE BY A REPLACE, in one call or in two. The replacement is in
+        // force as the promise it replaces was (the old write door: "new commitment status must be open") and is
+        // its writer's own statement, as a make that lands open.
+        if with.stated != Stated::Open || !states_their_own(cx, core, &with) {
+            return Err(Refusal::new(words::NOT_OPEN, "a replacement is made open, by a person or by the agent who owes it"));
+        }
+        // It keeps who owes, to whom and how strongly. Any other replacement ends what the open promise owes, and
+        // that rests on the word of the one it is owed to, as a release does: their own call.
+        if (with.obligor, with.counterpart, with.strength) != (held.promise.obligor, held.promise.counterpart, held.promise.strength) {
+            self.word_of_the_counterpart(cx, view, &held, None)?;
+        }
         // The new promise names the old as its source: an erase of what the old was born from takes both.
-        let (new, batch) = self.put_promise(cx, view, core, &with, vec![held.key.clone()], held.proposal)?;
+        let (new, batch) = self.put_promise(cx, view, core, &with, vec![held.key.clone()], false)?;
         let old_state = StateRow { state: Stated::Replaced, replaced_by: Some(new), ..held.state.clone() };
         let answer = disarm_all(Answer { batch: batch.put(state_draft(held.id, held.row.place, &old_state)), ..Answer::default() }, view, &held);
         let state = StateRow { state: with.stated, task: held.state.task, replaced_by: None, next_slot: 0, opened_at: cx.at };
@@ -212,13 +231,18 @@ impl CommitmentsBody {
     }
 
     pub(crate) fn keep(&self, cx: &ActContext, view: &dyn View, args: KeepArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        // A keep needs a reference the vault holds and the call's view gives: not a row of this pack's own tables
-        // and not the promise itself, which would prove nothing.
-        let own = [kinds::OCCURRENCE, kinds::STATE, kinds::DUE];
-        let promise_row = promise_key(args.promise);
-        let reference = args.reference.filter(|key| !own.contains(&key.table) && *key != promise_row && view.get(key).is_some()).ok_or_else(|| {
+        // A keep needs a reference the vault holds and the call's view gives, of no KIND of this pack's own: a
+        // promise (this one or another), an occurrence, a state row, a due record and an evidence prove nothing.
+        let own = |row: Row| self.declaration.kinds.iter().any(|kind| kind.name == row.kind);
+        let reference = args.reference.filter(|key| view.get(key).is_some_and(|row| !own(row))).ok_or_else(|| {
             Refusal::new(words::NO_EVIDENCE, "a keep names a row the vault holds that shows the promise kept")
         })?;
+        // The old rule of a witnessed fulfilment (`commitment_lifecycle.rs`, the fulfilment proposal: it "cannot
+        // close the live obligation"): what an agent or a writer from outside says was kept is a witness's guess.
+        // A person keeps by hand; a task's result keeps through the entry that hears.
+        if writer(cx, core).writer.class != WriterClass::Human {
+            return Err(Refusal::new(words::NO_EVIDENCE, "a keep by hand is a person's: what an agent says was kept closes nothing"));
+        }
         let held = read_promise(cx, view, args.promise)?;
         let key = occurrence_key(held.id, args.occurrence);
         let occurrence = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok()).ok_or_else(|| Refusal::new(words::NO_SUCH_PROMISE, "no such occurrence of that promise"))?;
@@ -236,14 +260,14 @@ impl CommitmentsBody {
     }
 
     /// THE ONE PLACE an occurrence is settled as kept, for a keep by hand and for a heard result alike: the
-    /// evidence is written, the occurrence names it, and the occurrence's deadlines end. Nothing is written over
-    /// the promise: it reads as kept from this evidence, while the evidence stands.
+    /// evidence is written and the occurrence names it. Nothing is written over the promise, and no deadline is
+    /// disarmed: the promise reads as kept, and `commitments.phase` commits nothing, while the evidence stands.
     pub(crate) fn settle(&self, act: &Act, held: &Held, (key, occurrence): (RowKey, OccurrenceRow), rests_on: &RowKey, mut answer: Answer) -> Result<(Id, Answer), Refusal> {
         let (evidence, batch) = self.put_evidence(act, held, Some(rests_on), "kept")?;
         let row = OccurrenceRow { settled: Some(evidence), ..occurrence };
-        let batch = batch.put(Draft::in_form(key.clone(), kinds::OCCURRENCE, held.row.place, &row).expect("an occurrence row encodes"));
+        let batch = batch.put(Draft::in_form(key, kinds::OCCURRENCE, held.row.place, &row).expect("an occurrence row encodes"));
         answer.batch = std::mem::take(&mut answer.batch).and(batch);
-        Ok((evidence, answer.disarming(jobs::PHASE, key)))
+        Ok((evidence, answer))
     }
 
     pub(crate) fn release(&self, cx: &ActContext, view: &dyn View, args: ReleaseArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -251,9 +275,20 @@ impl CommitmentsBody {
         let settled = Settled { promise: held.id, occurrence: None, evidence: None };
         let rests_on = match held.reads_as {
             Stated::Released => return Ok(Answer { output: encode(&settled), ..Answer::default() }),
-            // The old `Inert -> Released`: a promise not yet open was never in force. It is released on a decline,
-            // a void or an expiry of its signing document, and by whoever made it; nobody's word is asked.
-            Stated::NotYetOpen => None,
+            // The old `Inert -> Released`, and its cases only: a promise not yet open was never in force, so
+            // nobody's word about it is asked, but it is not anyone's to end. The draft of a signing document is
+            // released by the one who made it (a void, an expiry) or by the one it would be owed to (a decline); a
+            // proposal by a PERSON, as only a person accepts one.
+            Stated::NotYetOpen => {
+                let theirs = match held.proposal {
+                    true => writer(cx, core).writer.class == WriterClass::Human,
+                    false => [held.row.stamp.who, held.promise.counterpart].contains(&cx.actor.id),
+                };
+                if !theirs {
+                    return Err(Refusal::new(words::NOT_OPEN, "a promise not yet open is released by the one who made it or the one it would be owed to, a proposal by a person"));
+                }
+                None
+            }
             Stated::Open => self.word_of_the_counterpart(cx, view, &held, args.word)?,
             _ => return Err(not_open(&held)),
         };
@@ -263,7 +298,8 @@ impl CommitmentsBody {
         Ok(disarm_all(answer, view, &held).ending_in(receipts::RELEASED))
     }
 
-    /// The rule of evidence for the release of an OPEN promise: it rests on the word of the one it is owed to,
+    /// The rule of evidence for ending what an OPEN promise owes (a release, and a replacement that changes who
+    /// owes, to whom or how strongly): it rests on the word of the one it is owed to,
     /// ABOUT THIS PROMISE. Either the Gate judged this very call as theirs (the evidence this act writes is then
     /// their row about the promise: `None`), or the call names a record they wrote whose field
     /// `commitments.releases` holds this promise's id. What a caller points at is data: a row of theirs about
@@ -281,7 +317,7 @@ impl CommitmentsBody {
         };
         match word.filter(|key| about_this(key).is_some()) {
             Some(word) => Ok(Some(word)),
-            None => Err(Refusal::new(words::NO_EVIDENCE, "a release rests on the word of the one the promise is owed to, about this promise")),
+            None => Err(Refusal::new(words::NO_EVIDENCE, "what an open promise owes ends only on the word of the one it is owed to, about this promise")),
         }
     }
 
@@ -318,6 +354,13 @@ pub(crate) fn arm_all(answer: Answer, arms: Vec<(Name, RowKey, Moment)>) -> Answ
 fn disarm_all(answer: Answer, view: &dyn View, held: &Held) -> Answer {
     let answer = answer.disarming(jobs::PROJECT, held.key.clone());
     occurrences_of(view, held.id).into_iter().fold(answer, |answer, (key, _, _)| answer.disarming(jobs::PHASE, key))
+}
+
+/// Whether the act's PROVED writer states this promise for themselves: a person's own call, or the call of the
+/// agent who owes it. What an agent or a writer from outside says ANOTHER owes is a witness's guess.
+fn states_their_own(cx: &ActContext, core: &dyn CoreCalls, promise: &Promise) -> bool {
+    let by = writer(cx, core).writer;
+    by.class == WriterClass::Human || (by.class == WriterClass::Agent && promise.obligor.kind == PartyKind::Agent && promise.obligor.entity == by.id)
 }
 
 fn not_open(held: &Held) -> Refusal {
