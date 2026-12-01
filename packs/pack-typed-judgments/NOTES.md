@@ -1,23 +1,18 @@
 # pack-typed-judgments (pack `judge`): notes after the mend run of the second reading
 
-- Lines of Rust: 2,359 of code (src without `src/tests.rs`), 1,065 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,365 of code (src without `src/tests.rs`), 946 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
-  arithmetic). 3,854 old lines are dropped. The mend run added 77 lines of code and 462 of tests.
+  arithmetic). 3,854 old lines are dropped. The mend run added 83 lines of code and 343 of tests.
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
   80, two measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.70 s, tests 1.96 to
   2.66 s (build and run); `test_change.py`:
-  42 tests, 41 passed, 1 failed (the one kept red for JUDGE-N1), 0 ignored.
-- Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15), on the
-  label rows of `standing-questions`, or on need JUDGE-N1 (a body is shown no row of another pack's plain table). The
-  pure rules behind each are proved as values.
+  41 tests, 0 failed, 0 ignored.
+- Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on
+  the read verb `standing-questions` will publish for its labels. The pure rules behind each are proved as values.
 - The four every pack owes: 1 of 4 passed (installed and used with no step by hand). The other three (close, reopen
-  and tick; the second reader; the erase) need a fit row that exists, and through the Gate the job is shown no label
-  row yet: NOT PASSED, need JUDGE-N1 and the pack `standing-questions`. No test of them stays that holds on an empty
-  vault. The fit on rows that exist is proved as values (`tests::on_rows`).
-- ONE TEST IS RED ON PURPOSE, kept on the lead's word:
-  `the_fit_job_reads_the_label_rows_another_pack_keeps_and_writes_their_fit_at_their_place` (through the host, with
-  a fixture pack that declares `standq.label` and stores 60 label rows). It shows that the fit job is given none of
-  them (JUDGE-N1) and turns green, unchanged, when the core gives a body another pack's plain-table rows.
+  and tick; the second reader; the erase) need a fit row that exists, and the fit takes in no labelled answer yet:
+  NOT PASSED, "waits for the read verb of standing-questions". No test of them stays that holds on an empty vault.
+  The fit on rows that exist is proved as values (`tests::on_rows`).
 
 ## The gate (brief section 6)
 
@@ -27,9 +22,9 @@
 | 2 | fast rung's answer when the slow one is late; receipt names rung and model | NOT PASSED | G1, G9, G176 | `a_cut_step_of_a_one_way_act_abstains_and_a_reversible_one_keeps_its_answer`, `the_last_quarter_of_the_time_is_the_answers` |
 | 3 | an error and no answer read as unsure; no row but `judge.fit` | NOT PASSED | G1, G9 | `a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure`, `a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_read`, `a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_abstentions` |
 | 4 | 100 options at 64: a tournament, every read on the receipt | NOT PASSED | G1, G9 | `a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_read_pinned` |
-| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G15, JUDGE-N1, label rows of `standing-questions` | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
-| 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9; G15, JUDGE-N1 and the label rows | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place` (a fit sits at the place of its labels and is read by a call at that place only) |
-| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, JUDGE-N1, label rows | as values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit` |
+| 5 | the job writes a fit; scores unchanged until `judge.fit.use`; reopen and tick run it once more | NOT PASSED | G15, the read verb and the label rows of `standing-questions` | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`, `enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_question`, `a_fit_changes_no_chance_until_its_use_is_switched_on`, `a_fit_switched_on_moves_an_overconfident_chance` |
+| 6 | a rung is handed only what the caller's view served; `judge.fit.read` hides a fit of unreadable labels | NOT PASSED | G1, G9; G15, the read verb and the label rows | as values: `the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place` (a fit sits at the place of its labels and is read by a call at that place only) |
+| 7 | an erase of a label removes the fit (or, by the kept reading, the next run leaves it out) | NOT PASSED | G15, the read verb and the label rows | as values: `the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`, `a_label_row_that_does_not_read_is_counted_and_a_run_that_read_no_row_deletes_no_fit` |
 | 8 | a paid rung at its cap abstains and the receipt says so; no verb declares money | NOT PASSED | G1, G9 | `the_declaration_names_only_the_keys_something_reads_and_marks_none_risky` (no verb declares money) |
 | 9 | a fitted chance lets no guarded act through | NOT PASSED | G1, G9 | `fit::chance_in_use` changes a chance only; the guard is the core's |
 
@@ -63,7 +58,8 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
 - It is a plain table and goes with no erase: a fitted calibration is a model made from rows (the reading the lead
   keeps). The next run of `judge.fit.run` reads the label rows that stand, writes each group's row again and deletes
   the row of a group it no longer fits. Proved as values on rows that exist
-  (`the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`); not through the Gate (JUDGE-N1).
+  (`the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label`); not through the Gate (it waits
+  for the read verb of `standing-questions`).
 - A fit sits at the place of the labels it was fitted on, and no fit mixes the labels of two places.
 - A fit stays on the machine that fitted it (brief section 2; the kind is declared so since the mend run): the job
   runs on the home machine, and a row its run deletes would otherwise come back from another machine. On another
@@ -156,9 +152,34 @@ The fit and its place:
   the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
 - The Grant asked keeps the core's read power beside `judge.fit.run`: the job reads the label table. Narrow it to that
   table when the core can name one table in a Grant.
-- What the fit job needs of `standing-questions`: its kind `standq.label` must declare a reader rule
-  (`ReaderRule::AnyoneInThePlace`); with none, a plain table is given to its own pack's body alone. And of the core:
-  need JUDGE-N1 (CORE-CHANGE-REQUESTS.md), without which the job reads no label through the Gate.
+- The Grant's read power: the lead ruled it stays beside `judge.fit.run`. With no read of another pack's table left
+  in the body, the job no longer leans on it; the power of the read verb of `standing-questions` is asked in its
+  place when that verb is published (a line for the lead).
+
+What the fit needs from the read verb of `standing-questions` (the chief ruled on 2 Dec 2026: a pack reads another
+pack's rows only through a read verb that pack declares, or a port; the view is the wall between packs). The body
+keeps no read of that pack's table; `judge.fit.run` hands the verb's answer to `JudgeBody::fit_from`. Until the verb
+is published a run takes in no labelled answer and fits nothing. The verb is called by the pack's own job at the
+vault's level under the pack's own Grant (which then asks that verb's power) and by a run by hand at one place. For
+EVERY label row that stands and that the caller is shown (an erased label is not answered), it must answer:
+
+| field | type | what it is |
+|---|---|---|
+| the place | `Place` | where the label row sits: a fit is fitted from the labels of one place and kept there |
+| question, version | `String`, `u32` | the question's name and version |
+| answer | `Id` | the answer's row: the case the split joins on (never stored in a fit) |
+| fact | `Id` | the fact that labelled it; the answer's own id when labelled by silence |
+| label | `bool` | the answer held (for yes/no: the outcome was yes) |
+| weight_permille | `u16` | the label's weight in thousandths |
+| chance_permille | `u16` | the raw chance the answer was given at (on the answer's receipt: need G15) |
+| route | `AnswerRoute` | how the answer was returned: direct, stepped up, step unfinished, selection (each with its rung), rule |
+| model | `Id` | the digest of the model pins that measured the chance |
+| policy | `u32` | the revision of the bands and thresholds in force |
+| yes_no | `Option<bool>` | the answer as given, when it is a yes/no |
+
+All of them in one answer, or in pages with a cursor: one run takes in at most 1,048,576 (`LABELS_READ_CEILING`). A
+row the verb cannot give in this form should be counted in its answer, so that the fit can say it
+(`FitsRun::unreadable`) and keep the fits of that place. The form is `forms::LabelledAnswer` beside its place.
 
 Code no verb reaches today, and the need that brings its caller (it stays because the filler's entry calls it):
 

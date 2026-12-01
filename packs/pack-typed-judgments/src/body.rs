@@ -18,12 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The purpose of a fit row's key: the place it is kept at and its fit key, never a label's or an answer's id.
 const FIT_ROW_KEY: Purpose = Purpose::new("judge.fit.row");
 
-// NAMES[standing-questions]: the table of its label rows, as its brief names the kind.
-/// The table the fit reads its labelled answers from.
-pub const TABLE_LABEL: Name = Name::new("standq.label");
-
-/// The most label rows one run of the fit reads: a ceiling that keeps the process alive, not a policy (rule 5 of the
-/// core page). A run over it is refused with [`words::LABELS_OVER_CEILING`] and fits nothing.
+/// The most labelled answers one run of the fit takes in: a ceiling that keeps the process alive, not a policy (rule 5
+/// of the core page). A run over it is refused with [`words::LABELS_OVER_CEILING`] and fits nothing.
 pub const LABELS_READ_CEILING: usize = 1 << 20;
 
 /// The key of the fit row of `key` at `place`.
@@ -146,33 +142,40 @@ impl JudgeBody {
         Ok(read_only(encode(&FitsShown { fits })))
     }
 
-    /// `judge.fit.run`: a fit is fitted from the labelled answers of ONE place and its row sits at that place. The
-    /// pack's own job, judged for the whole vault, walks every place of the label rows its view gives and writes each
-    /// fit at the place of its labels; a run by hand touches only the rows of the place it runs at. The row of a
-    /// group that is no longer fitted (its labels were erased, or too few stand) is deleted, except: a run that read
-    /// no label row deletes nothing, and a place where a label row did not read keeps its fits. A label row that does
-    /// not read as its form is counted in the answer, never left out in silence.
-    pub(crate) fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
-        // Today's core gives a body no row of ANOTHER pack's plain table, whatever its reader rule (need JUDGE-N1 in
-        // CORE-CHANGE-REQUESTS.md): through the Gate this scan is empty and the run fits nothing, until that lands.
-        let rows = view.scan(&TABLE_LABEL, &[]);
-        if rows.len() > LABELS_READ_CEILING {
-            return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} label rows; one run reads at most {LABELS_READ_CEILING}", rows.len())));
+    /// `judge.fit.run`. The labelled answers are another pack's rows, and a pack reads another pack's rows only through
+    /// a read verb that pack declares (a nested call under the caller's audience): never its table through the view.
+    // NAMES[standing-questions]: it has published no read verb for its labels yet, so a run takes in no labelled
+    // answer and fits nothing (NOT PASSED: "waits for the read verb of standing-questions"). `NOTES.md` lists the
+    // fields the fit needs from that verb; its answer is handed to [`JudgeBody::fit_from`] as it is.
+    fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        self.fit_from(cx, view, Vec::new())
+    }
+
+    /// The fit of `labels`: each labelled answer with the place its label row sits at, `None` for a row that did not
+    /// read as its form. A fit is fitted from the labelled answers of ONE place and its row sits at that place. The
+    /// pack's own job, judged for the whole vault, fits every place handed in and writes each fit at the place of its
+    /// labels; a run by hand touches only the rows of the place it runs at. The row of a group that is no longer
+    /// fitted (its labels were erased, or too few stand) is deleted, except: a run that read no labelled answer
+    /// deletes nothing, and a place where a row did not read keeps its fits. A row that does not read is counted in
+    /// the answer, never left out in silence.
+    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: Vec<(Place, Option<LabelledAnswer>)>) -> Result<Answer, Refusal> {
+        if labels.len() > LABELS_READ_CEILING {
+            return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len())));
         }
         let own_job = cx.is_own_act_of(&PACK);
         let reached = |place: &Place| own_job || *place == cx.place;
         let mut by_place: BTreeMap<Place, Vec<LabelledAnswer>> = BTreeMap::new();
         let mut unread_at: BTreeSet<Place> = BTreeSet::new();
         let mut unreadable = 0u32;
-        for (_, row) in rows {
-            if !reached(&row.place) {
+        for (place, label) in labels {
+            if !reached(&place) {
                 continue;
             }
-            match row.read::<LabelledAnswer>() {
-                Some(pair) => by_place.entry(row.place).or_default().push(pair),
+            match label {
+                Some(pair) => by_place.entry(place).or_default().push(pair),
                 None => {
                     unreadable = unreadable.saturating_add(1);
-                    unread_at.insert(row.place);
+                    unread_at.insert(place);
                 }
             }
         }

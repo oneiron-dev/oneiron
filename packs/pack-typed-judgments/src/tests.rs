@@ -716,14 +716,15 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The body's fit on rows that EXIST, as values: a stand-in view stands where the Gate will stand. It holds label rows
-// in the table `standq.label` (NAMES[standing-questions]) and takes the body's batch as the Gate would. Through the
-// Gate these three wait for need JUDGE-N1 (a body is shown no row of another pack's plain table today).
+// The body's fit on rows that EXIST, as values: a stand-in view stands where the Gate will stand and takes the body's
+// batch as the Gate would. The labelled answers are handed to `fit_from` as the read verb of `standing-questions`
+// will answer them (NAMES[standing-questions]; here they are kept as rows of a table of the test's own). Through the
+// Gate these three wait for that read verb.
 // ---------------------------------------------------------------------------------------------------------------
 
 mod on_rows {
     use super::{T, labelled};
-    use crate::body::{JudgeBody, TABLE_LABEL};
+    use crate::body::JudgeBody;
     use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer};
     use crate::{PACK, kinds};
     use core_pack_api::ActContext;
@@ -733,6 +734,9 @@ mod on_rows {
     use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
     use core_pack_api::rows::store::{Row, RowKey, Stamp, View, Want};
     use std::collections::BTreeMap;
+
+    /// Where the test keeps the labelled answers it hands to the fit: a table of its own, not another pack's.
+    const TABLE_LABEL: Name = Name::new("judge.test.labelled_answer");
 
     #[derive(Default)]
     struct Rows(BTreeMap<RowKey, Row>);
@@ -777,7 +781,8 @@ mod on_rows {
         /// One run of `judge.fit.run` by `actor` at `at`, its batch taken as the Gate takes it.
         fn run(&mut self, body: &JudgeBody, actor: Holder, at: &str, moment: u64) -> FitsRun {
             let cx = ActContext { actor, for_whom: actor, place: place(at), settings: Default::default(), at: Moment(moment), act: Id::of(T, &[b"act"]), scope: ScopeValue::nothing(actor.id, Moment(moment)) };
-            let answer = body.fit_run(&cx, self).expect("the run answers");
+            let labels = self.0.iter().filter(|(k, _)| k.table == TABLE_LABEL).map(|(_, r)| (r.place, r.read::<LabelledAnswer>())).collect();
+            let answer = body.fit_from(&cx, self, labels).expect("the run answers");
             for want in answer.batch.wants {
                 match want {
                     Want::Put(draft) => {

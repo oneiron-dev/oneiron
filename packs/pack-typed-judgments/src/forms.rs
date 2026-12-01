@@ -120,9 +120,11 @@ pub struct FitRow {
     pub made_at: Moment,
 }
 
-// NAMES[standing-questions]: the label row `standq.label` as that pack's brief (section 2) gives it: key question,
-// answer, occurrence; the label, its weight, and the fact it came from or "by silence". The chance the answer was
-// given at and the route are read from the answer's receipt (need G15). Built against this form until its names land.
+// NAMES[standing-questions]: one labelled answer as the fit needs it from the read verb that pack will publish for
+// its labels (a pack reads another pack's rows only through that pack's declared read verb). Its brief (section 2)
+// gives the label row: key question, answer, occurrence; the label, its weight, and the fact it came from or "by
+// silence". The chance the answer was given at and its route are on the answer's receipt (need G15). `NOTES.md` lists
+// these fields for that pack's builder; this form is checked against its names when they are published.
 /// One labelled answer as the fit reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LabelledAnswer {
