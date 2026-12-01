@@ -585,6 +585,11 @@ mod tests {
             postcard::from_bytes::<Invariant>(&postcard::to_allocvec(&ok).unwrap()).unwrap(),
             ok
         );
+        let one_deeper = Invariant::List(vec![ok]);
+        assert!(
+            postcard::from_bytes::<Invariant>(&postcard::to_allocvec(&one_deeper).unwrap())
+                .is_err()
+        );
         let wide = Invariant::List(vec![Invariant::Nil; MAX_INVARIANT_WIDTH + 1]);
         assert!(postcard::from_bytes::<Invariant>(&postcard::to_allocvec(&wide).unwrap()).is_err());
     }
