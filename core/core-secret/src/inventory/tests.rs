@@ -29,7 +29,9 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
     // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
     // the commitment is the typed key's own.
-    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose", &mut getrandom::SysRng))
+    let wraps = CapsuleContext::between_machines(kind(key));
+    let under = crate::envelope::resolved(policy, wraps.by_role, wraps.declared, ELSEWHERE).unwrap().expect("the policy of the test writes this class");
+    made(crate::envelope::seal_resolved(under, &wraps, to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose", false, &mut getrandom::SysRng))
 }
 
 /// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the

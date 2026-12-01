@@ -424,27 +424,36 @@ pub fn seal_for_from(policy: &PolicyRead, context: &CapsuleContext, to: &Receivi
     seal_registered_from(policy, context, to, purpose, binding, plain, true, &mut DrawRng(draw))
 }
 
-/// [`seal_for`] for a typed entry of this crate that made the commitment itself from the key it wraps, where the
-/// bytes sealed are a form of that key and not the key (a world key split by its pad). No caller outside reaches it.
-pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    seal_registered_from(policy, context, to, purpose, binding, plain, false, rng)
+/// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
+/// FIRST ([`resolved`]), so a seal that waits has hashed no claimed key and parsed no recipient's key; then
+/// [`seal_resolved`].
+fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+    match resolved(policy, context.by_role, context.declared, purpose)? {
+        Ok(under) => seal_resolved(under, context, to, purpose, binding, plain, plain_is_the_key, rng),
+        Err(why) => Ok(Sealing::Waits(why)),
+    }
 }
 
-/// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
-/// FIRST, so a seal that waits has hashed no claimed key and parsed no recipient's key; then the commitment is
-/// checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
-/// to), the recipient's key is read and the key records are judged; the seal is the last step.
-fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    let class = policy::class_for_seal(context.by_role, context.declared).ok_or_else(|| {
+/// The first step of every seal to a public key, asked ONCE per seal: the capsule's class and what the policy
+/// writes for it. `Ok(Err(why))` where the seal waits; nothing was hashed, parsed or sealed for this answer.
+pub(crate) fn resolved(policy: &PolicyRead, by_role: policy::CapsuleClass, declared: Option<policy::CapsuleClass>, purpose: Purpose) -> Result<Result<(policy::CapsuleClass, policy::SealUnder), WaitsFor>, Refusal> {
+    let class = policy::class_for_seal(by_role, declared).ok_or_else(|| {
         Refusal::new(words::DECLARED_CLASS_CONFLICTS, "the class declared for this sealed format is neither the class the recipient's role gives nor the raise to \"kept for years\"; nothing was sealed. Declare the role's class, \"kept for years\", or none")
     })?;
-    let under = match policy.seal_under(class) {
-        Ok(under) => under,
-        Err(why) => return Ok(Sealing::Waits(why)),
-    };
-    if class != policy::unstamped_class(purpose) {
-        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
-    }
+    Ok(match policy.seal_under(class) {
+        Ok(_) if class != policy::unstamped_class(purpose) => Err(WaitsFor::NotBuilt),
+        Ok(under) => Ok((class, under)),
+        Err(why) => Err(why),
+    })
+}
+
+/// The rest of every seal to a public key, after [`resolved`] answered what it is written under: the commitment
+/// is checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
+/// to), the recipient's key is read and the key records are judged; the seal is the last step. Without
+/// `plain_is_the_key` it is for a typed entry of this crate that made the commitment itself from the key it
+/// wraps, where the bytes sealed are a form of that key and not the key (a world key split by its pad): no caller
+/// outside the crate reaches that.
+pub(crate) fn seal_resolved((class, under): (policy::CapsuleClass, policy::SealUnder), context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     if plain_is_the_key {
         must_wrap_its_key(context, plain)?;
     }
