@@ -409,7 +409,7 @@ fn record(view: &dyn View, id: &ActId, j: Judged) -> Result<Batch, Refusal> {
     match (j.ends, j.verdict) {
         (None, verdict) => log::record_verdict(view, id, verdict),
         (Some(_), Verdict::CountsForNothing(word)) if word == core_grant::words::LAST_OWNER => log::record_no_owner_left(view, id, word),
-        (ends, verdict) => log::record_end_proof(view, id, ends.as_ref(), verdict),
+        (ends, verdict) => log::record_end_proof(view, id, ends.is_some(), verdict),
     }
 }
 
