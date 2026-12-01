@@ -18,6 +18,11 @@ pub struct TasksBody {
     declaration: Declaration,
 }
 
+/// The pure modules `refusal` and `consult` are ported by a second builder and still have `todo` bodies: until
+/// they land, the two verbs that lean on them refuse `tasks.not_built` and run no code that could stop the host.
+/// Set to true in the commit that merges both modules; the dispatch below is otherwise complete.
+const REFUSAL_AND_CONSULT_ARE_PORTED: bool = false;
+
 /// One act of the body: the context, the view the Gate narrowed and what may be asked of the core.
 pub(crate) struct Act<'a> {
     pub body: &'a TasksBody,
@@ -63,6 +68,9 @@ impl CompiledBody for TasksBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let act = Act { body: self, cx, view, core };
+        if !REFUSAL_AND_CONSULT_ARE_PORTED && (name == &verbs::REFUSE || name == &verbs::CONSULT) {
+            return Err(refuse(words::NOT_BUILT, format!("the verb {name} is declared and not built yet")));
+        }
         macro_rules! args {
             () => {
                 self.args(name, cx, input)?

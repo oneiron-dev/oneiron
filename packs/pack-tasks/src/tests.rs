@@ -182,6 +182,12 @@ fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped
     // A cancel counts from any proved writer.
     let cancelled = [owner_fact(), seen(20, CAL, 5, Fact::Cancelled { by: id(CAL) })];
     assert!(fold(&cancelled, &BTreeSet::new(), &rules).cancelled);
+    // An acknowledgement counts from the owner; the newest stands, and it answers what was settled up to its own
+    // moment and nothing settled after it.
+    let acked = [owner_fact(), seen(30, OWNER, 4, Fact::Acked { by: id(OWNER) }), seen(31, OWNER, 6, Fact::Acked { by: id(OWNER) }), seen(32, CAL, 9, Fact::Acked { by: id(CAL) })];
+    let standing = fold(&acked, &BTreeSet::new(), &rules);
+    assert_eq!(standing.acked, Some(Moment(6)), "a member's acknowledgement proves nothing");
+    assert_eq!((standing.ack_answers(Moment(5)), standing.ack_answers(Moment(6)), standing.ack_answers(Moment(7))), (true, true, false));
 }
 
 #[test]

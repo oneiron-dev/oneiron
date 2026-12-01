@@ -70,6 +70,15 @@ pub struct Standing {
     pub consult: Option<(Id, Option<Id>)>,
 }
 
+impl Standing {
+    /// Whether the newest acknowledgement answers an end of the task that was settled at `settled_at`: an end
+    /// before the acknowledgement, or in its own moment, is answered; a later one never (an acknowledgement
+    /// answers what stood when it was made).
+    pub fn ack_answers(&self, settled_at: Moment) -> bool {
+        self.acked.is_some_and(|acked| settled_at <= acked)
+    }
+}
+
 /// What the fold is told beside the facts: values the body read, never a name inside a fact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct FoldRules {
