@@ -1,5 +1,5 @@
 //! The evaluator: which rows bind a send to one receiver, and which of them it fails. Pure: the same rows, dials
-//! and facts give the same verdict. Port of the old `gate/dispatch_compliance/evaluate.rs`, `consent.rs` and
+//! and facts give the same verdict. Port of the old `gate/dispatch_compliance/evaluate.rs`, its file of lawful-basis clauses and
 //! `observations.rs`: the rows of the receiver's place, of its parents and of the channel all bind, so the strictest
 //! wins (COMP-I1); a stale or failing row asks and never passes in silence (COMP-I3).
 
