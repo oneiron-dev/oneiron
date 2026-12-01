@@ -19,7 +19,7 @@ beside other builds, not on the measuring machine)
 
 For a pack's builder:
 
-- A kind of the shape `Record` in a table of YOUR OWN is joined by identity: one key, one content, for good. A batch that deletes such a row and puts it again under the same key with another kind, place or body is refused at commit with `replica.record_content_changed`. Write a new record under a new key; the same content put again (to give it new large bytes) passes.
+- A kind of the shape `Record` in a table of YOUR OWN is joined by identity: one key, one content, for good. A batch that leaves another kind, place or body at the key of such a row held on this machine is refused at commit with `replica.record_content_changed`, in both forms: a plain put over the record, and a delete of it followed by a put. Write a new record under a new key; the same content put again (to give it new large bytes) passes.
 - Content that changes belongs in a row joined by its later stamp: a kind of the shape `Table`, an entity's fields, or a record in Memory's record table (where the two living packs keep theirs). Put over it, or delete it and put it again: the later writing stands on every machine.
 
 For the join (the Gate and the Store; lines A to I, whole, as they stand after this run):
