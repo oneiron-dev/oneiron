@@ -4,7 +4,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
@@ -72,14 +72,18 @@ pub fn model_of(pack: &str) -> String {
 
 /// The declaration and the body of the filler `pack`. One verb per operation it fills; the entry for `serve`
 /// counts, so it is a write, and it says that its answer (the model's words) is not kept.
-pub fn filler(pack: &'static str, script: Script) -> (Declaration, Filler) {
+pub fn filler(pack: &'static str, script: Script, asks_first: bool) -> (Declaration, Filler) {
     let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(table.clone(), table, Shape::Table)];
     d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
-    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effect]).filling(port::SLOT, port::SERVE);
-    entry.answer_not_kept = true;
+    // A filler that asks first declares its entry as a one-way send: the Gate holds it for an ask every time.
+    let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
+    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[effect]).filling(port::SLOT, port::SERVE);
+    // A filler whose entry may be held keeps its answer: the attempt that waited on it reads it when it runs again
+    // (an answer that is not kept is "not at hand" then, and the attempt ends `model.not_confirmed`).
+    entry.answer_not_kept = !asks_first;
     d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
@@ -140,10 +144,12 @@ pub struct Offered {
     pub on_this_machine: bool,
     /// The provider's account is prepaid: spent credit parks every offer of it.
     pub prepaid: bool,
+    /// The filler's entry is a one-way send: its act is held for an ask before it runs.
+    pub asks_first: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -157,7 +163,7 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
     let mut build = Build::default().with_pack(declaration(), body());
     let mut declarations = vec![declaration()];
     for offer in offers {
-        let (declaration, body) = filler(offer.pack, offer.script);
+        let (declaration, body) = filler(offer.pack, offer.script, offer.asks_first);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -184,6 +190,7 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             requests_a_minute: 0,
             cache: CacheWindows::default(),
             prepaid: offer.prepaid,
+            sends_output_cap: false,
         };
         let model = Model {
             id: format!("family/{pack}"),
@@ -196,6 +203,7 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             descriptions: ["a model".to_string(), String::new(), String::new(), String::new()],
             scores: Vec::new(),
             retires_at: None,
+            abilities: Vec::new(),
         };
         let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid };
         put(vault, verbs::PROVIDER_PUT, &provider, place);
@@ -223,6 +231,7 @@ pub fn chat() -> CallAsked {
         schema: None,
         deadline: None,
         nobody_waits: false,
+        voice: None,
     }
 }
 

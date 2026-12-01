@@ -76,12 +76,6 @@ impl CallDeadline {
     }
 }
 
-/// True when a wait that began at `since` counts as long at `now` (old `outbound_wait.rs`, `LONG_OUTBOUND_WAIT`;
-/// `long_secs` is the value of `model.wait.long_secs`).
-pub fn waited_long(since: Moment, now: Moment, long_secs: u64) -> bool {
-    now.0.saturating_sub(since.0) >= long_secs.saturating_mul(MS)
-}
-
 /// True when the hours name hours of a day: a start equal to the end names none (old `GpuPodHours::new` refused it
 /// rather than read it as all day or none), and each is an hour of the day (`to` may be 24). Added beside the
 /// spine's names: hours that name none keep none.
@@ -171,13 +165,6 @@ mod tests {
         // A value whose waits are unbounded still waits no further than the caller's deadline.
         let made = CallDeadline { ends_at: Some(at(10)), waits_until: None };
         assert_eq!(made.wait_for(NOW, Some(at(20)), 60), Wait::TryAgainAfterSecs(20));
-    }
-
-    #[test]
-    fn a_wait_is_long_from_the_keys_seconds() {
-        assert!(!waited_long(NOW, at(29), 30));
-        assert!(waited_long(NOW, at(30), 30));
-        assert!(waited_long(at(5), NOW, 0), "a clock that went back counts as no wait, and no wait is long at 0");
     }
 
     #[test]

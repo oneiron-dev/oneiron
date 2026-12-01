@@ -203,10 +203,11 @@ fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_o
     assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request: {request:?}");
 }
 
-// Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. The person with a list
-// is the Owner here: a member's own `setting.set` is held for the Owner and then needs her device again, which this
-// set-up cannot give at a tick; the rule that is proved is the same (a value at a person's place, read for that
-// person's acts alone).
+// Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. PART: the person with
+// the list is the Owner. For a member it cannot be set up through the door today: the Owner's `setting.set` of
+// another person's slot is refused (`gate.outside_the_place`: the slot must be the act's own), and a member holds no
+// power `setting.set` (`grant.missing_power`). The rule that is proved is the same: a value at a person's place is
+// read for that person's acts alone.
 #[test]
 fn an_agent_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_outside_it_and_model_offers_shows_that_agent_why_and_shows_no_other_agents_list() {
     let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
@@ -376,6 +377,7 @@ fn an_offer_whose_model_has_retired_is_passed_over_and_model_offers_says_so() {
         descriptions: ["a model that retired".to_string(), String::new(), String::new(), String::new()],
         scores: Vec::new(),
         retires_at: Some(core_pack_api::rows::scope::Moment(1)),
+            abilities: Vec::new(),
     };
     let put: RowsChanged = vault.owner(verbs::MODEL_PUT, &retired, home());
     assert_eq!(put.put, 1);
@@ -416,4 +418,125 @@ fn a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_t
     assert_eq!(cleared.removed, 2, "one clear puts every offer of the account back");
     assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty());
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the parked offer was not asked while it rested");
+}
+
+// An attempt that waited on its filler's held entry (`PortAnswer::Held`) runs again and finds that same entry done:
+// one request reached the filler, and its answer is read. The filler declares its entry a one-way send, so the Gate
+// holds it for an ask every time.
+#[test]
+fn a_members_attempt_that_waited_on_its_fillers_held_entry_runs_again_after_the_go_and_one_request_reached_the_filler_and_its_answer_is_read() {
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), Offered { asks_first: true, ..offered("filler-b", serves) }]);
+    let bea = vault.let_in("Bea", Some(home()));
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat() };
+    let held = vault.call_as(&bea.key, verbs::ATTEMPT_FREE, &asked, home());
+    let core_gate::types::CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "nothing reached the filler before the go");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == core_gate::types::ReceiptEnd::Applied).count(), 1, "the attempt that waited read its filler's answer and is done: {receipts:?}");
+    assert!(vault.open_asks().is_empty(), "no second entry asks anybody");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request reached the filler");
+}
+
+// The order of a walk's attempts is a function of the act alone: the walk binds once, through `model.bind`, an act
+// of its own whose answer the Gate keeps with the walk's act; a walk that runs again is handed that binding and so
+// makes the same calls in the same order. The run-again itself has no door today (request MR-3): the Gate cannot
+// keep a walk waiting on an attempt that waits on a held entry, and it holds no attempt for an ask of its own. What
+// is proved here: a refusal of the Gate that is not the Line's is handed back as it is and is never read as
+// "unpaid", and nothing is sent to the offer whose entry is held.
+#[test]
+fn a_walk_binds_once_as_an_act_of_its_own_and_a_refusal_that_is_not_the_lines_is_handed_back_as_it_is_and_never_read_as_unpaid() {
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), Offered { asks_first: true, ..offered("filler-b", serves) }]);
+    let bea = vault.let_in("Bea", Some(home()));
+    let refusal = refused(vault.call_as(&bea.key, verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, Name::new("gate.nested_act_held"), "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "nothing reached the offer whose entry is held");
+    // A member's paid attempt on the Owner's line: the Line's word for it is handed back as it is.
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), Offered { paid: PaidBy::Use, ..offered("filler-b", serves) }]);
+    open_a_line(&mut vault);
+    let bea = vault.let_in("Bea", Some(home()));
+    let refusal = refused(vault.call_as(&bea.key, verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, Name::new("line.payer_must_be_asked"), "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0);
+}
+
+fn one_paid_and_one_free_offer_and_a_line_at_its_cap() -> Vault {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    open_a_line(&mut vault);
+    proofs_host::done(vault.set(None, Name::new("line.cap"), Value::Int(1)), &SET);
+    vault
+}
+
+// Sentence 5 and the old walk's rule (old `models/walk.rs`, `ends_call` on a denied budget): with `model.when_unpaid`
+// at its default a call the line does not pay for ends, for work somebody waits on and for work nobody waits on.
+#[test]
+fn when_the_payers_line_does_not_hold_the_quote_the_call_ends_with_model_unpaid_and_names_the_key_and_no_request_reaches_the_free_offer() {
+    let mut vault = one_paid_and_one_free_offer_and_a_line_at_its_cap();
+    for nobody_waits in [true, false] {
+        let refusal = refused(vault.owner_answer(verbs::GENERATE, &CallAsked { nobody_waits, ..chat() }, home()));
+        assert_eq!(refusal.word, words::UNPAID, "{refusal}");
+        assert!(refusal.to_string().contains(keys::WHEN_UNPAID.as_str()) && refusal.to_string().contains("line.over_cap"), "the refusal names the key that lets the call go on, and the Line's word: {refusal}");
+    }
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 0), "no request left, to the paid offer or the free one");
+}
+
+#[test]
+fn with_model_when_unpaid_set_to_free_offers_the_walk_goes_on_and_the_free_offer_serves_work_somebody_waits_on_as_well() {
+    let mut vault = one_paid_and_one_free_offer_and_a_line_at_its_cap();
+    proofs_host::done(vault.set(None, keys::WHEN_UNPAID, Value::Text("free_offers".to_string())), &SET);
+    for nobody_waits in [true, false] {
+        let answered: CallAnswered = vault.owner(verbs::GENERATE, &CallAsked { nobody_waits, ..chat() }, home());
+        assert_eq!((answered.served.offer.clone(), answered.served.passed_over.clone()), (offer_of("filler-b"), vec![passed("filler-a", Unable::Unpaid)]));
+    }
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 2));
+}
+
+fn fails_once_then_serves(n: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    if n == 0 { fails_with(FailureClass::ServerError) } else { served_text(ANSWER_WORDS) }
+}
+
+// The old rule of `models/cooldown/offer_core.rs` (`try_probe`, `PROBE_HOLD_MAX_SECS`): after a health rest ONE
+// probe goes; while it is out the offer rests for every other call, and a probe nobody came back for frees the
+// offer after `model.health.probe_hold_longest_secs`.
+#[test]
+fn after_a_health_rest_one_probe_is_out_and_the_offer_rests_for_every_other_call_until_the_probe_is_back_or_held_past_the_keys_longest_hold() {
+    use pack_model_routing::forms::{Named, RowsChanged};
+    let mut vault = vault_with(&[offered("filler-a", fails_once_then_serves), offered("filler-b", serves)]);
+    let first: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(first.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::ServerError))]);
+    // Past the health rest. A first prober's mark goes out (the act an attempt makes before it asks its filler),
+    // and that prober does not come back.
+    assert!(vault.tick_after(10_000).refused.is_empty());
+    let marked: RowsChanged = vault.owner(verbs::PROBE_OUT, &Named { name: offer_of("filler-a") }, home());
+    assert_eq!(marked.put, 1);
+    let refusal = refused(vault.owner_answer(verbs::PROBE_OUT, &Named { name: offer_of("filler-a") }, home()));
+    assert_eq!(refusal.word, words::OFFER_COOLING, "a second probe is refused: {refusal}");
+    let mut again = chat();
+    again.params.insert("temperature".to_string(), "0".to_string());
+    let second: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert!(matches!(second.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::Unhealthy, .. }, .. }]), "{:?}", second.served.passed_over);
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "no second request reached the recovering offer while its probe is out");
+    // Past the key's longest hold (1800 s by default) the offer takes one probe again: this call's attempt.
+    assert!(vault.tick_after(1_801_000).refused.is_empty());
+    again.params.insert("temperature".to_string(), "1".to_string());
+    let third: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert_eq!((third.served.offer.clone(), third.served.passed_over.len()), (offer_of("filler-a"), 0));
+    let rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
+    assert_eq!(rests.iter().map(|rest| (rest.answers, rest.probe_since)).collect::<Vec<_>>(), vec![(1, None)], "the probe is back and its answer is counted: {rests:?}");
+}
+
+fn more_parts_than_the_bound(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    let part = pack_model_routing::forms::Part::Score { index: 0, score: 0.0 };
+    SlotAnswer::Served { parts: vec![part; pack_model_routing::forms::bounds::PARTS + 1], terminal: pack_model_routing::forms::Terminal { finish: pack_model_routing::forms::Finish::Stop, usage: None, model_answered: None } }
+}
+
+// A served answer this pack cannot take left as a request all the same: its end is not known.
+#[test]
+fn a_served_answer_over_the_bound_ends_the_call_as_not_confirmed_with_the_quote_counted_and_nothing_is_sent_to_the_next_offer() {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", more_parts_than_the_bound) }, offered("filler-b", serves)]);
+    let line = open_a_line(&mut vault);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
+    let (held, spent) = held_and_spent(&mut vault, line);
+    assert!(held + spent > 0, "the quote of the request that left is counted on the line");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "nothing was sent to the next offer");
 }

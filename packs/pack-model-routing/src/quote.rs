@@ -17,6 +17,15 @@ pub struct AtMost {
     pub audio_out_secs: u64,
 }
 
+/// The most output tokens a request can be charged for: the caller's own `max_output_tokens` when it is at most the
+/// model's and the provider's codec carries it to the model, else the model's. (Old `models/output_cap.rs`: a
+/// provider's configured ceiling filled the request when the caller named no limit and cut a larger one down; the
+/// old `launch_price.rs` quoted a rate for each token and read no output figure.) A figure the wire does not carry
+/// bounds nothing, so it must not shrink the hold.
+pub fn output_tokens_at_most(asked: Option<u64>, models: u64, carried: bool) -> u64 {
+    asked.filter(|asked| carried && *asked <= models).unwrap_or(models)
+}
+
 /// The largest a request can cost at these prices, rounded up; it saturates (old `max_rate`, `quote`).
 pub fn largest_cost(prices: &Prices, at_most: &AtMost) -> u64 {
     // Every token at the highest of the four token rates: the figure is an upper bound (old `max_rate`).
@@ -63,6 +72,15 @@ fn saturate(value: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_callers_output_figure_is_taken_only_when_the_codec_carries_it_and_it_is_at_most_the_models() {
+        assert_eq!(output_tokens_at_most(Some(100), 1_000, true), 100);
+        assert_eq!(output_tokens_at_most(Some(1), 1_000, false), 1_000, "a figure the wire does not carry bounds nothing");
+        assert_eq!(output_tokens_at_most(Some(0), 1_000, false), 1_000);
+        assert_eq!(output_tokens_at_most(Some(5_000), 1_000, true), 1_000, "a larger figure is cut down to the model's");
+        assert_eq!(output_tokens_at_most(None, 1_000, true), 1_000);
+    }
     use crate::forms::{InputUsage, OutputUsage};
 
     fn prices() -> Prices {

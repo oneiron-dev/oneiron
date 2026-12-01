@@ -63,6 +63,9 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read: the offers that can serve a role here for this caller, and for each that cannot, why.
     pub const OFFERS: Name = Name::new("model.offers");
+    /// The binding of one walk, made ONCE for its act: the same question and answer as [`OFFERS`], as a write whose
+    /// answer the Gate keeps. A walk calls it first, so a walk that runs again tries the offers of its first run.
+    pub const BIND: Name = Name::new("model.bind");
     /// One typed question: task and model descriptions in, one model and its effort out.
     pub const CHOOSE: Name = Name::new("model.choose");
     /// The kinds of call: bind, then walk. Input [`crate::forms::CallAsked`], output [`crate::forms::CallAnswered`].
@@ -95,6 +98,9 @@ pub mod verbs {
     pub const SEASON_REMOVE: Name = Name::new("model.season.remove");
     /// An Owner puts a resting offer back.
     pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
+    /// Marks the one probe of an offer whose health rest ended as out, before its filler is asked: an attempt calls
+    /// it first, as an act of its own, so the mark stands while the attempt's request is out.
+    pub const PROBE_OUT: Name = Name::new("model.probe.out");
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
     /// The job that tells owners at the notice days that a model retires; also a verb.
@@ -126,12 +132,12 @@ pub mod keys {
     pub const PURPOSES: Name = Name::new("model.purposes");
     /// An agent's own list of models; empty narrows nothing.
     pub const AGENT_MODELS: Name = Name::new("model.agent.models");
-    pub const AGENT_COMPACTION_MODEL: Name = Name::new("model.agent.compaction_model");
     /// The season in force.
     pub const SEASON: Name = Name::new("model.season");
     /// Moves local offers to the front and hides none.
     pub const PREFER_LOCAL: Name = Name::new("model.prefer_local");
-    /// `hold` or `free_offers`, for work nobody waits on when the line refuses the hold.
+    /// `hold` (the call ends `model.unpaid`, as the old walk ended on a denied budget) or `free_offers` (the walk
+    /// goes on among the offers that are free or paid by a plan), when the payer's line does not hold the quote.
     pub const WHEN_UNPAID: Name = Name::new("model.when_unpaid");
     pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
     pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
@@ -141,7 +147,6 @@ pub mod keys {
     pub const HEALTH_STABLE_ANSWERS: Name = Name::new("model.health.stable_answers");
     pub const HEALTH_STABLE_SECS: Name = Name::new("model.health.stable_secs");
     pub const HEALTH_PROBE_HOLD_LONGEST_SECS: Name = Name::new("model.health.probe_hold_longest_secs");
-    pub const WAIT_LONG_SECS: Name = Name::new("model.wait.long_secs");
     pub const UNAVAILABLE_RETRY_AFTER_SECS: Name = Name::new("model.unavailable.retry_after_secs");
     pub const SCHEMA_ATTEMPTS: Name = Name::new("model.schema.attempts");
     pub const RETIRE_NOTICE_DAYS: Name = Name::new("model.retire.notice_days");
@@ -210,6 +215,8 @@ pub mod effects {
     use core_pack_api::base::register::Name;
     /// Rows of the catalogue and of the cooldowns.
     pub const ROWS: Name = Name::new("model.rows");
+    /// The binding of one walk, kept by the Gate with the walk's act: no row of the pack.
+    pub const WALK_BOUND: Name = Name::new("model.walk_bound");
     /// A request handed to a filler of the port.
     pub const REQUEST_SENT: Name = Name::new("model.request_sent");
 }

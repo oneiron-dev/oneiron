@@ -1,7 +1,7 @@
 //! The declaration and the spine's own pure parts, on their own. The ported rules (`cooldown`, `call_deadline`,
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
-use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
+use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
 use crate::{PACK, declaration, keys, port, schema_fit, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
@@ -32,7 +32,7 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
 fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
     let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
     use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, RETIRE_NOTIFY, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
+    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, PROBE_OUT, HERE_REPORT, RETIRE_NOTIFY, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
     assert_eq!(declared, entries);
 }
 
@@ -70,7 +70,6 @@ fn the_default_of_each_key_is_the_number_the_old_code_held() {
         (keys::HEALTH_STABLE_ANSWERS, 3),
         (keys::HEALTH_STABLE_SECS, 30),
         (keys::HEALTH_PROBE_HOLD_LONGEST_SECS, 1800),
-        (keys::WAIT_LONG_SECS, 30),
         (keys::COOLDOWN_FIRST_SECS, 600),
         (keys::COOLDOWN_GROWTH, 2),
         (keys::COOLDOWN_LONGEST_SECS, 691_200),
@@ -142,6 +141,8 @@ proptest! {
             provider_options: BTreeMap::new(),
             schema: Some("{\"type\": \"object\"}".to_string()),
             deadline: deadline.map(Moment),
+            limits: ModelLimits { tool_calling: true, context_tokens: secs, ..ModelLimits::default() },
+            voice: Some("a-voice".to_string()),
         };
         let read: SlotRequest = postcard::from_bytes(&postcard::to_allocvec(&request).expect("plain data")).expect("it reads back");
         prop_assert_eq!(read, request);

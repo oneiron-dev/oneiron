@@ -179,7 +179,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn model(id: &str) -> Model {
-        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 200_000, max_output_tokens: 8_000, prices: Prices::default(), descriptions: ["a".into(), "b".into(), "c".into(), "d".into()], scores: vec![], retires_at: None }
+        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 200_000, max_output_tokens: 8_000, prices: Prices::default(), descriptions: ["a".into(), "b".into(), "c".into(), "d".into()], scores: vec![], retires_at: None, abilities: Vec::new() }
     }
 
     fn document() -> Value {

@@ -34,8 +34,6 @@ pub(crate) mod defaults {
     pub const HEALTH_STABLE_ANSWERS: i64 = 3;
     pub const HEALTH_STABLE_SECS: i64 = 30;
     pub const HEALTH_PROBE_HOLD_LONGEST_SECS: i64 = 1800;
-    /// Old `models/outbound_wait.rs`, `LONG_OUTBOUND_WAIT`.
-    pub const WAIT_LONG_SECS: i64 = 30;
     /// Old `PROVIDER_UNAVAILABLE_RETRY_SECS`.
     pub const UNAVAILABLE_RETRY_AFTER_SECS: i64 = 5;
     pub const SCHEMA_ATTEMPTS: i64 = 3;
@@ -50,6 +48,9 @@ pub(crate) mod defaults {
     /// The purposes of the old engine (old `crates/oneiron-model/src/llm/call.rs`, `CallPurpose`), and the three the
     /// design names beside them. The old code had no table from a purpose to a role (each caller named its role):
     /// by default a purpose is bound to the role of its own name.
+    /// The purposes whose role has another name: the old tag slot (old `ModelRoleInput::Tag`, "a write-free
+    /// extraction over caller-supplied text") ran on the role `ExtractionEncoder`, written `extraction_encoder`.
+    pub const PURPOSES_OF_OLD_SLOTS: [(&str, &str); 1] = [("tag", "extraction_encoder")];
     pub const PURPOSES: [&str; 12] =
         ["chat", "compaction", "rerank", "extraction", "consolidation", "answer_gen", "auto_check", "tool_routing", "voice", "eval", "autonomy.for_human", "autonomy.own_time"];
 }
@@ -59,7 +60,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = [kinds::PROVIDER, kinds::MODEL, kinds::OFFER, kinds::HERE, kinds::SEASON, kinds::COOLDOWN].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![
@@ -72,7 +73,7 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the two jobs. The attempt verbs are called by the walk's body, and
     // `model.generate` by the body of `model.choose`: acts inside the caller's own, so the pack holds their powers
     // beside the caller.
-    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::GENERATE].into_iter().chain(verbs::ATTEMPTS).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::GENERATE, verbs::BIND, verbs::PROBE_OUT].into_iter().chain(verbs::ATTEMPTS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
     d
@@ -88,6 +89,8 @@ fn slot_port() -> PortDecl {
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
     let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::REQUEST_SENT])];
+    // The binding of a walk is an act of its own, so that its answer is kept with the walk's act: it writes no row.
+    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::OFFERS_SHOWN, Undo::Unstated, &[effects::WALK_BOUND]));
     // The kinds of call: bind, then walk with the two attempt verbs. Their one effect is the attempts' own.
     for (name, _) in verbs::CALLS {
         let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT]);
@@ -116,6 +119,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         all.push(write(remove, form::NAMED, form::ROWS_CHANGED, Undo::ByVerb { verb: put }, &[effects::ROWS]));
     }
     all.push(write(verbs::COOLDOWN_CLEAR, form::NAMED, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
+    // The mark of the one probe: the attempt's answer takes it off again, so no verb undoes it.
+    all.push(write(verbs::PROBE_OUT, form::NAMED, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
     // The two jobs' verbs. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
     // (Declared one-way, a pack's own job asks a person at every firing.)
     all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
@@ -132,7 +137,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| same(name, Value::Int(value), CompareRule::NotComparable);
     let text = |name: Name, value: &str| same(name, Value::Text(value.to_string()), CompareRule::NotComparable);
     let empty_map = || Value::Map(BTreeMap::new());
-    let purposes = Value::Map(PURPOSES.iter().map(|purpose| (purpose.to_string(), Value::Text(purpose.to_string()))).collect());
+    let purposes = Value::Map(PURPOSES.iter().map(|purpose| (purpose.to_string(), Value::Text(purpose.to_string()))).chain(PURPOSES_OF_OLD_SLOTS.iter().map(|(purpose, role)| (purpose.to_string(), Value::Text(role.to_string())))).collect());
     let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     vec![
         // Role to an ordered list of offers. Empty: the season in force binds every role.
@@ -141,8 +146,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         // An agent's own list of models. Empty narrows nothing: under "a subset is stricter" the empty default would
         // be the strictest value and no person's list could take its place, so the person's own value simply wins.
         same(keys::AGENT_MODELS, Value::List(Vec::new()), CompareRule::NotComparable).at(&[Person]),
-        // Empty: the season's `compaction` entry.
-        text(keys::AGENT_COMPACTION_MODEL, "").at(&[Person]),
         text(keys::SEASON, SEASON),
         KeyDecl::new(keys::PREFER_LOCAL, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[Vault, Project, Machine]),
         text(keys::WHEN_UNPAID, WHEN_UNPAID_HOLD).at(&[Vault, Project]),
@@ -154,7 +157,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::HEALTH_STABLE_ANSWERS, HEALTH_STABLE_ANSWERS).at(&[Vault, Machine]),
         int(keys::HEALTH_STABLE_SECS, HEALTH_STABLE_SECS).at(&[Vault, Machine]),
         int(keys::HEALTH_PROBE_HOLD_LONGEST_SECS, HEALTH_PROBE_HOLD_LONGEST_SECS).at(&[Vault, Machine]),
-        int(keys::WAIT_LONG_SECS, WAIT_LONG_SECS),
         int(keys::UNAVAILABLE_RETRY_AFTER_SECS, UNAVAILABLE_RETRY_AFTER_SECS),
         KeyDecl::new(keys::SCHEMA_ATTEMPTS, Value::Int(SCHEMA_ATTEMPTS), Value::Int(1), CompareRule::SmallerIsStricter).at(&[Vault, Project]),
         same(keys::RETIRE_NOTICE_DAYS, Value::List(RETIRE_NOTICE_DAYS.iter().map(|days| Value::Int(*days)).collect()), CompareRule::NotComparable),
@@ -173,7 +175,7 @@ fn error_words() -> Vec<Name> {
 /// Who may do what by default: a member calls models; a steward keeps the catalogue and puts a resting offer back.
 fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
-    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS]).chain(ATTEMPTS).collect();
+    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, BIND, PROBE_OUT]).chain(ATTEMPTS).collect();
     let steward = vec![PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, COOLDOWN_CLEAR];
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: STEWARD, powers: steward }]
 }

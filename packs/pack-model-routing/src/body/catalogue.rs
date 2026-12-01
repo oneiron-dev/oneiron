@@ -8,7 +8,7 @@ use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -90,6 +90,13 @@ impl Act<'_> {
             here,
             cooldowns: cooldowns.into_iter().filter_map(|(offer, rows)| Some((offer, cooldown::longest(&rows)?.clone()))).collect(),
         }
+    }
+
+    /// Until when an offer rests and why, as its rows say now: the longest of the rows this act counts.
+    pub(super) fn rest_of(&self, offer: &str) -> Option<(core_pack_api::rows::scope::Moment, CooldownWhy)> {
+        let near = |row: &Row| self.in_force(row) || row.place.is_inside(&self.cx.place);
+        let rows: Vec<Cooldown> = self.rows::<Cooldown>(&kinds::COOLDOWN, near).into_iter().filter(|row| row.offer == offer).collect();
+        cooldown::longest(&rows).map(|row| (row.until, row.why))
     }
 
     /// The cooldown row this act's own place holds for an offer: the one row this act may replace or delete.
@@ -255,6 +262,23 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(&RowsChanged { put: 0, removed }), batch: cleared.into_iter().fold(Batch::new(), Batch::delete), ..Answer::default() })
 }
 
+/// `model.probe.out`: the one probe of an offer whose health rest ended goes out (old `cooldown/offer_core.rs`,
+/// `try_probe`). The row of the act's own place is marked, expecting it as read: of two that would probe, one lands.
+/// While the mark stands (at most `model.health.probe_hold_longest_secs`) the offer rests for every other call.
+pub(super) fn probe_out(act: &Act<'_>) -> Result<Answer, Refusal> {
+    let Named { name } = read(&act.input.args, "the offer's name")?;
+    bounded_name(&name, "the offer's name")?;
+    let key = cooldown_key(&name, &act.cx.place);
+    let resting = act.view.get(&key).and_then(|row| Some((row.version(), row.read_in_form::<Cooldown>().ok()?)));
+    match resting {
+        Some((version, row)) if cooldown::may_try(Some(&row), act.cx.at, &act.health_bounds()) == Try::Probe => {
+            let draft = Draft::in_form(key.clone(), kinds::COOLDOWN, act.cx.place, &cooldown::with_probe_out(&row, act.cx.at)).map_err(|_| unreadable("the cooldown row"))?;
+            Ok(Answer { output: encode(&RowsChanged { put: 1, removed: 0 }), batch: Batch::new().expect(key, Expected::Version(version)).put(draft), ..Answer::default() })
+        }
+        _ => Err(Refusal::new(words::OFFER_COOLING, format!("this offer's one probe after its health rest is out, or it does not rest for its health here ({} is the longest a probe holds it)", keys::HEALTH_PROBE_HOLD_LONGEST_SECS))),
+    }
+}
+
 /// `model.here.report`: asks each filler a provider row names what it serves on this machine, and replaces that
 /// filler's row. A filler that is not installed or is switched off serves nothing here: its row goes.
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
@@ -280,12 +304,8 @@ pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(&changed), batch, ..Answer::default() })
 }
 
-/// `model.retire.notify`: counts the notices that are due today. Telling an Owner is not built: a pack has no way to
-/// leave a notice for a person (see the notes), so nothing is marked as told.
-pub(super) fn retire_notify(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let catalogue = act.catalogue();
-    let days: Vec<u64> = act.body.value(act.cx, &keys::RETIRE_NOTICE_DAYS).as_list().map(|list| list.iter().filter_map(|day| day.as_int()).map(|day| day.max(0) as u64).take(bounds::RESETS).collect()).unwrap_or_default();
-    let models: Vec<Model> = catalogue.models.into_values().collect();
-    let due = model_facts::notices_due(&models, &days, act.cx.at, &[]);
-    Ok(Answer { output: encode(&RowsChanged { put: due.len() as u32, removed: 0 }), ..Answer::default() })
+/// `model.retire.notify`: tells nobody and writes no row yet, and answers so. A pack has no way to leave a notice
+/// for a person (request MR-2); the rule of which notices are due is `model_facts::notices_due`, kept for that day.
+pub(super) fn retire_notify(_act: &Act<'_>) -> Result<Answer, Refusal> {
+    Ok(Answer { output: encode(&RowsChanged::default()), ..Answer::default() })
 }

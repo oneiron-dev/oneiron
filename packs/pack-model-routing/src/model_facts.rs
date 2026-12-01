@@ -217,11 +217,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn provider() -> Provider {
-        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false }
+        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false }
     }
 
     fn model(id: &str) -> Model {
-        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100, max_output_tokens: 10, prices: Prices::default(), descriptions: ["short".into(), "longer".into(), String::new(), String::new()], scores: Vec::new(), retires_at: None }
+        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100, max_output_tokens: 10, prices: Prices::default(), descriptions: ["short".into(), "longer".into(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() }
     }
 
     #[test]

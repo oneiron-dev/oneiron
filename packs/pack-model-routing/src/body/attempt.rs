@@ -4,22 +4,23 @@
 use super::catalogue::{Catalogue, cooldown_key, no_role};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, CallAsked, CallKind, Cooldown, Failure, FailureClass, Finish, Offer, Terminal, PaidBy, Route, SlotAnswer, SlotRequest, Unable, bounds, wire_params};
+use crate::forms::{AttemptAnswered, AttemptAsked, CallAsked, CallKind, Cooldown, CooldownWhy, Failure, FailureClass, Finish, ModelLimits, Named, Offer, PaidBy, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, wire_params};
 use crate::quote::{self, AtMost};
 use crate::token_ratio::{self, TokenRatio};
 use crate::{cache_usage, kinds, port, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{Amount, Answer, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Amount, Answer, InnerCall, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// The largest this call can cost at the offer's prices: the quote a paid attempt holds.
 pub(super) fn largest_cost(catalogue: &Catalogue, offer: &Offer, kind: CallKind, call: &CallAsked) -> u64 {
     let model = catalogue.models.get(&offer.model);
     let asked_output = call.params.get("max_output_tokens").and_then(|text| text.trim().parse::<u64>().ok());
+    let carried = catalogue.providers.get(&offer.provider).is_some_and(|provider| provider.sends_output_cap);
     let at_most = AtMost {
         input_tokens: token_ratio::input_tokens_at_most(&call.messages, &call.tools, &TokenRatio::CAUTIOUS),
-        output_tokens: asked_output.unwrap_or_else(|| model.map_or(0, |model| model.max_output_tokens)),
+        output_tokens: quote::output_tokens_at_most(asked_output, model.map_or(0, |model| model.max_output_tokens), carried),
         images: u64::from(kind == CallKind::Image),
         ..AtMost::default()
     };
@@ -43,13 +44,28 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     bounded_name(&asked.offer, "the offer's name")?;
     let paid_verb = act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
     let catalogue = act.catalogue();
+    // The one probe after a health rest (old `cooldown/offer_core.rs`, `try_probe`): an offer on probation takes one
+    // request at a time. The mark goes out as an act of its own BEFORE the filler is asked, expecting the row as
+    // read; when this body runs again that same act is found done, so the probe is still this attempt's.
+    let (own, now, health) = (act.own_cooldown(&asked.offer), act.cx.at, act.health_bounds());
+    let on_probation = own.as_ref().is_some_and(|row| row.why == CooldownWhy::Unhealthy && row.until <= now) && catalogue.cooldowns.get(&asked.offer).is_none_or(|longest| longest.until <= now);
+    let holds_probe = on_probation
+        && match act.core.call_verb(&verbs::PROBE_OUT, &ActInput { args: encode(&Named { name: asked.offer.clone() }), ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => true,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::Refused(_) => false,
+        };
     // It binds again itself: the caller's word that an offer is bound to the role is not taken.
     let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
     if !binding.able.contains(&asked.offer) {
-        return Err(match binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why) {
-            Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
-            _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
-        });
+        match binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why) {
+            // The probe that is out is this attempt's own.
+            Some(Unable::Cooling { why: CooldownWhy::Unhealthy, .. }) if holds_probe => {}
+            Some(Unable::Cooling { until, .. }) => return Err(Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR))),
+            _ => return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here")),
+        }
+    } else if on_probation && !holds_probe {
+        return Err(Refusal::new(words::OFFER_COOLING, "this offer's one probe after its health rest is out: it takes one request at a time until it is stable again"));
     }
     let (Some(offer), Some(locality)) = (catalogue.offers.get(&asked.offer), catalogue.offers.get(&asked.offer).and_then(|offer| catalogue.locality(offer))) else {
         return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer or its provider is not in the catalogue here"));
@@ -72,15 +88,18 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         Some(codec) => {
             let route = Route { provider: provider.name.clone(), codec: codec.clone(), host: provider.host.clone(), base_path: provider.base_path.clone(), login: provider.login };
             let AttemptAsked { kind, call, .. } = asked.clone();
-            let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params: wire_params(&call.params, locality).unwrap_or_default(), provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline };
+            let limits = catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default();
+            let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params: wire_params(&call.params, locality).unwrap_or_default(), provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice };
             match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), None) {
                 PortAnswer::Answered(bytes) => match postcard::from_bytes::<SlotAnswer>(&bytes) {
-                    Ok(SlotAnswer::Served { parts, .. }) if parts.len() > bounds::PARTS => failed(FailureClass::ServerError, "the answer has more parts than the bound"),
+                    // The filler's entry is done, so its request left: an answer this pack cannot take is an end that
+                    // is not known. Nothing is sent to a next offer, and the quote is counted.
+                    Ok(SlotAnswer::Served { parts, .. }) if parts.len() > bounds::PARTS => failed(FailureClass::CutAfterSend, "the answer has more parts than the bound"),
                     Ok(SlotAnswer::Failed(failure)) => SlotAnswer::Failed(bounded(failure)),
                     // A reason of the provider's own never reads as one the engine wrote, whatever the filler did.
                     Ok(SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::Other { name }, usage, model_answered } }) => SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::of_provider(&name), usage, model_answered } },
                     Ok(served) => served,
-                    Err(_) => failed(FailureClass::ServerError, "the filler's answer does not read as the port's form"),
+                    Err(_) => failed(FailureClass::CutAfterSend, "the filler's answer does not read as the port's form"),
                 },
                 // The filler's act waits for an ask: this act waits on it, and this body runs again when it is decided.
                 PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -94,7 +113,6 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     };
     // The offer's cooldown row of this act's own place, in this act's batch. The jitter of a rest comes from the act's id, so the same act
     // gives the same row.
-    let (own, now, health) = (act.own_cooldown(&asked.offer), act.cx.at, act.health_bounds());
     let earlier = own.as_ref();
     let jitter = u64::from_le_bytes(act.cx.act.as_bytes()[..8].try_into().expect("eight bytes"));
     let put = |batch: Batch, row: &Cooldown| Ok::<Batch, Refusal>(batch.put(Draft::in_form(cooldown_key(&row.offer, &act.cx.place), kinds::COOLDOWN, act.cx.place, row).map_err(|_| unreadable("the cooldown row"))?));
@@ -119,6 +137,10 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
                         batch = put(batch, &Cooldown { offer: other.name.clone(), ..row.clone() })?;
                     }
                 }
+                batch = put(batch, &row)?;
+            } else if holds_probe && let AfterAnswer::Put(row) = cooldown::after_cancelled(earlier.map(|row| cooldown::with_probe_out(row, now)).as_ref()) {
+                // The failure starts no rest (the request itself, a login, a route): the probe is back and nothing is
+                // credited (old `ProbePermit::drop`).
                 batch = put(batch, &row)?;
             }
             // A request that left and was cut may have been served: it is counted by its quote.

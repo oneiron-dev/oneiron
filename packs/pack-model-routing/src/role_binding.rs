@@ -98,12 +98,6 @@ pub fn list_admits(listed: &[String], model: &str) -> bool {
     listed.is_empty() || listed.iter().any(|entry| entry == model || (!entry.contains('@') && model.strip_prefix(entry.as_str()).is_some_and(|rest| rest.starts_with('@'))))
 }
 
-/// The family of a model id: the part before the first `/` (old `catalog.rs`, `model_family`).
-pub fn model_family(model: &str) -> Option<&str> {
-    // A family nothing names is unknown, never guessed (old `family.rs`): an id with no `/` has none.
-    model.split_once('/').map(|(family, _)| family).filter(|family| !family.is_empty())
-}
-
 /// The rank of a locality, the nearest first (old `catalog.rs`, `locality_rank`).
 pub fn locality_rank(locality: Locality) -> u8 {
     match locality {
@@ -111,17 +105,6 @@ pub fn locality_rank(locality: Locality) -> u8 {
         Locality::OwnServer => 1,
         Locality::ThirdParty => 2,
     }
-}
-
-/// The model an agent compacts with: its own when set, else the season's `compaction` entry (old
-/// `resolve_compaction_model`).
-pub fn compaction_model<'a>(own: &'a str, season: Option<&'a Season>, offers: &'a BTreeMap<String, Offer>) -> Option<&'a str> {
-    if !own.is_empty() {
-        return Some(own);
-    }
-    // The season's first compaction offer that is in the catalogue; it need not be on the agent's list (FIX 20042).
-    let listed = season?.roles.get("compaction")?;
-    listed.iter().find_map(|offer| offers.get(offer)).map(|offer| offer.model.as_str())
 }
 
 #[cfg(test)]
@@ -134,7 +117,7 @@ mod tests {
     }
 
     fn model(id: &str) -> Model {
-        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 1, max_output_tokens: 1, prices: Prices::default(), descriptions: Default::default(), scores: Vec::new(), retires_at: None }
+        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 1, max_output_tokens: 1, prices: Prices::default(), descriptions: Default::default(), scores: Vec::new(), retires_at: None, abilities: Vec::new() }
     }
 
     struct Rows {
@@ -231,17 +214,5 @@ mod tests {
         assert!(!list_admits(&listed, "a/bigger") && !list_admits(&listed, "b/big"));
         assert!(!list_admits(&["a/big@1".to_string()], "a/big@2"));
         assert!(list_admits(&[], "anything"));
-        assert_eq!(model_family("a/big@1"), Some("a"));
-        assert_eq!(model_family("big"), None, "a family nothing names is unknown");
-    }
-
-    #[test]
-    fn compaction_is_the_agents_own_else_the_seasons_fix_20042() {
-        // FIX 20042: with no compaction model of its own, the agent compacts with the active season's.
-        let mut rows = rows();
-        rows.season.roles.insert("compaction".into(), vec!["gone".into(), "here".into()]);
-        assert_eq!(compaction_model("x/own", Some(&rows.season), &rows.offers), Some("x/own"));
-        assert_eq!(compaction_model("", Some(&rows.season), &rows.offers), Some("c/small"));
-        assert_eq!(compaction_model("", None, &rows.offers), None);
     }
 }

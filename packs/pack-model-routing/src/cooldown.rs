@@ -193,8 +193,8 @@ pub fn parks_account(row: &Cooldown) -> bool {
 /// The earliest moment one of these resting offers is back: what `model.all_cooling` tells the caller. `None` when
 /// every one waits for an Owner (old `parked_refusal`: spent credit names no reset; a window, a rate limit and a
 /// health rest name when the offer is back, FIX 11226).
-pub fn earliest_back<'a>(rows: impl IntoIterator<Item = &'a Cooldown>) -> Option<Moment> {
-    rows.into_iter().filter(|row| row.why != CooldownWhy::SpentCredit).map(|row| row.until).min()
+pub fn earliest_back(rests: impl IntoIterator<Item = (Moment, CooldownWhy)>) -> Option<Moment> {
+    rests.into_iter().filter(|(_, why)| *why != CooldownWhy::SpentCredit).map(|(until, _)| until).min()
 }
 
 #[cfg(test)]
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!((row.until, row.why), (Moment(u64::MAX), CooldownWhy::SpentCredit));
         assert!(parks_account(&row));
         assert_eq!(may_try(Some(&row), at(10 * 365 * 86_400), &HEALTH), Try::Resting { until: Moment(u64::MAX), why: CooldownWhy::SpentCredit });
-        assert_eq!(earliest_back([&row]), None);
+        assert_eq!(earliest_back([(row.until, row.why)]), None);
     }
 
     #[test]
@@ -328,7 +328,7 @@ mod tests {
         let row = after_failure("offer-a", None, &Failure::of(FailureClass::ServerError), NOW, &LIMITS, &health, 0).unwrap();
         assert_eq!(row.until, at(11));
         // A health rest names when the offer is back: a parked attempt's retry owner waits for it.
-        assert_eq!(earliest_back([&row]), Some(at(11)));
+        assert_eq!(earliest_back([(row.until, row.why)]), Some(at(11)));
     }
 
     #[test]
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(may_try(Some(&window), at(1), &HEALTH), Try::Resting { until: at(600), why: CooldownWhy::SpentWindow });
         let rate = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
         let credit = fail(None, &failure(FailureClass::QuotaSpent, None, vec![], Some(SpentKind::Credit)), NOW, 0).unwrap();
-        assert_eq!(earliest_back([&window, &rate, &credit]), Some(at(60)));
+        assert_eq!(earliest_back([&window, &rate, &credit].map(|row| (row.until, row.why))), Some(at(60)));
     }
 
     #[test]

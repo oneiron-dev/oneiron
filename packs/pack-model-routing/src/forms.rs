@@ -1,6 +1,6 @@
 //! Every form the pack's verbs and its port carry. Encoded with postcard, fields in the order written here; a field
 //! that is JSON (a tool's input, a schema, a parameter) travels as JSON TEXT in a `String`, because postcard carries
-//! no free-form value. The core never reads these.
+//! no free-form value. The core never reads these. The rows of the pack's tables are in `forms/rows.rs`.
 //!
 //! The port's forms stand first: a filler of `model.slot` and every calling pack build against them alone. They are
 //! the old wire-neutral protocol (old `crates/oneiron-model/src/llm/protocol.rs`, `error.rs`, `backend.rs`): the
@@ -139,6 +139,8 @@ pub enum Part {
     Vector { values: Vec<f32> },
     /// The score of the document or candidate at `index` (counted from 0 among the messages after the first).
     Score { index: u32, score: f32 },
+    /// In an `Image` call: the mask of the reference image before it (the area to change). Never in an answer.
+    ImageMask { media_type: String, image: ImageContent },
 }
 
 /// One message: who speaks and its ordered parts (old `LlmMessage`).
@@ -180,6 +182,38 @@ pub struct Route {
     pub login: Option<LoginHandle>,
 }
 
+/// What the offer's model can take, as its `model.model` row says. A filler checks a request against it before it
+/// builds one (the old rule of `oneiron-model`'s capabilities check); the pack copies the row and judges nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLimits {
+    pub streaming: bool,
+    pub tool_calling: bool,
+    pub tool_results: bool,
+    pub image_input: bool,
+    pub audio_input: bool,
+    pub json_response: bool,
+    pub reasoning: bool,
+    pub context_tokens: u64,
+    pub max_output_tokens: u64,
+}
+
+impl ModelLimits {
+    pub fn of(model: &Model) -> ModelLimits {
+        let can = |ability: ModelAbility| model.abilities.contains(&ability);
+        ModelLimits {
+            streaming: can(ModelAbility::Streaming),
+            tool_calling: can(ModelAbility::ToolCalling),
+            tool_results: can(ModelAbility::ToolResults),
+            image_input: model.takes_images,
+            audio_input: model.takes_audio,
+            json_response: can(ModelAbility::JsonResponse),
+            reasoning: can(ModelAbility::Reasoning),
+            context_tokens: model.context_tokens,
+            max_output_tokens: model.max_output_tokens,
+        }
+    }
+}
+
 /// The request of `model.slot.serve`: one call to one model, in no provider's dialect (old `LlmRequest`; the old
 /// envelope, lease and segment manifest are the Gate's).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,6 +234,10 @@ pub struct SlotRequest {
     pub schema: Option<String>,
     /// The one deadline of the call: the filler waits no longer than this. None: the caller set none.
     pub deadline: Option<Moment>,
+    /// What the offer's model can take, from its row.
+    pub limits: ModelLimits,
+    /// In a `Speak` call: the voice, by the provider's own name for it. None: the provider's default.
+    pub voice: Option<String>,
 }
 
 /// The parameter that names, as a JSON array of names, the parameters only a model on the owner's own server or on
@@ -466,8 +504,11 @@ pub struct CallAsked {
     pub schema: Option<String>,
     /// The caller's one deadline for the call.
     pub deadline: Option<Moment>,
-    /// Nobody waits on this work: when the payer's line refuses the hold, `model.when_unpaid` says what happens.
+    /// Nobody waits on this work. When the payer's line does not hold the quote, `model.when_unpaid` says what
+    /// happens, for this work as for work somebody waits on; the refusal says which it was.
     pub nobody_waits: bool,
+    /// As [`SlotRequest::voice`].
+    pub voice: Option<String>,
 }
 
 /// Where an offer's model runs (old `ModelLocality`).
@@ -605,166 +646,5 @@ pub struct Chosen {
     pub effort: Option<String>,
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The catalogue's rows (also the inputs of the `put` verbs)
-// ---------------------------------------------------------------------------------------------------------------
-
-/// How an offer is paid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PaidBy {
-    /// Money leaves with each call: only `model.attempt.paid` may try it.
-    Use,
-    /// A plan with usage windows: a spent window is a cooldown and leads to no charge.
-    Plan,
-    Free,
-}
-
-/// How long a provider keeps a prompt cache warm (the old vendor list of `models/ladder/cache_warmth.rs`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheWindows {
-    /// Seconds a cached prefix stays warm after a call; 0: the provider keeps none.
-    pub warm_secs: u64,
-    /// Seconds of the longer window a caller can ask for; 0: none.
-    pub long_warm_secs: u64,
-    /// The most cache blocks one request may mark; 0: none.
-    pub blocks: u32,
-}
-
-/// A row of `model.provider`, keyed by `name` and the place that wrote it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Provider {
-    pub name: String,
-    /// The pack that fills `model.slot` for this provider.
-    pub filler: Name,
-    pub locality: Locality,
-    pub host: Option<String>,
-    pub base_path: String,
-    pub login: Option<LoginHandle>,
-    /// The codec of each kind of call it serves.
-    pub codecs: BTreeMap<CallKind, String>,
-    /// The limits it states: requests a minute, 0 for none stated.
-    pub requests_a_minute: u64,
-    pub cache: CacheWindows,
-    /// Prepaid: when its credit is spent, every offer of it rests until an Owner clears it.
-    pub prepaid: bool,
-}
-
-/// The price of each unit of a model, in [`crate::UNIT_MICRO_USD`] for a million tokens.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prices {
-    pub input: u64,
-    pub output: u64,
-    /// Cached tokens at their own price.
-    pub cache_read: u64,
-    pub cache_write: u64,
-    /// For one image made, one second of audio in and one second of audio out.
-    pub image: u64,
-    pub audio_in_second: u64,
-    pub audio_out_second: u64,
-}
-
-/// One score of a model, with where it comes from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Scored {
-    pub name: String,
-    /// The score in thousandths.
-    pub milli: i64,
-    pub source: String,
-    /// The day it was measured, `YYYY-MM-DD`.
-    pub date: String,
-}
-
-/// A row of `model.model`, keyed by `id` and the place that wrote it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Model {
-    /// `family/name` or `family/name@revision`.
-    pub id: String,
-    pub kinds: Vec<CallKind>,
-    /// It reads images, and it reads audio.
-    pub takes_images: bool,
-    pub takes_audio: bool,
-    pub context_tokens: u64,
-    pub max_output_tokens: u64,
-    pub prices: Prices,
-    /// Its description in four ranks, the shortest first: routing is by description.
-    pub descriptions: [String; 4],
-    pub scores: Vec<Scored>,
-    /// The moment it retires; none when no day is known.
-    pub retires_at: Option<Moment>,
-}
-
-/// A row of `model.offer`, keyed by `name` and the place that wrote it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Offer {
-    pub name: String,
-    /// The id of its `model.model` row.
-    pub model: String,
-    /// The name of its `model.provider` row.
-    pub provider: String,
-    /// The provider's own name for the model.
-    pub wire_model: String,
-    pub kinds: Vec<CallKind>,
-    pub paid: PaidBy,
-}
-
-/// A row of `model.season`, keyed by `name` and the place that wrote it: for each role an ordered list of offers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Season {
-    pub name: String,
-    pub roles: BTreeMap<String, Vec<String>>,
-    /// The season it replaced: the way back is this name as the value of the key `model.season`.
-    pub replaced: Option<String>,
-}
-
-/// The input of a `remove` and of `model.cooldown.clear`: a row by its name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Named {
-    pub name: String,
-}
-
-/// The output of a `put`, a `remove`, `model.cooldown.clear` and the two jobs' verbs: counts, never words.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RowsChanged {
-    pub put: u32,
-    pub removed: u32,
-}
-
-/// Why an offer rests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum CooldownWhy {
-    /// A rate window: until the reset the provider named, or by the strikes when it named none.
-    RateWindow,
-    /// A plan's usage window is spent: until its reset.
-    SpentWindow,
-    /// Prepaid credit is spent: until an Owner clears it.
-    SpentCredit,
-    /// It failed and rests before one probe.
-    Unhealthy,
-}
-
-/// A row of `model.cooldown`, keyed by its offer and the place of the act that wrote it. One writer a row; a reader
-/// takes the longest. (The key gains the machine when a body is told which machine it runs on: request MR-1.)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cooldown {
-    pub offer: String,
-    pub until: Moment,
-    pub why: CooldownWhy,
-    /// The refusals or failures in a row that the next rest's length counts.
-    pub strikes: u32,
-    /// After a health rest: the answers since it ended, and when the first came. Stable again after
-    /// `model.health.stable_answers` of them over `model.health.stable_secs`.
-    pub answers: u32,
-    pub first_answer_at: Option<Moment>,
-    /// The moment the one probe after a health rest went out; none when none is out.
-    pub probe_since: Option<Moment>,
-}
-
-/// A row of `model.here`, keyed by its filler and the place of the report: what that filler serves on the machine
-/// the report ran on; a reader takes the latest. (The key gains the machine when a body is told which machine it
-/// runs on: request MR-1.)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Here {
-    pub filler: Name,
-    pub models: Vec<ModelHere>,
-    pub seen_at: Moment,
-}
+mod rows;
+pub use rows::*;
