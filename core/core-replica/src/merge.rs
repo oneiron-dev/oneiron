@@ -138,6 +138,13 @@ impl AnyMark {
             AnyMark::Replica(_) => DELETE,
         }
     }
+    /// The name of the marked row's kind, where the mark keeps one (Memory's delete and erase).
+    fn kept_kind(&self) -> Option<&Name> {
+        match self {
+            AnyMark::Memory(m) => m.kept_kind(),
+            AnyMark::Replica(_) => None,
+        }
+    }
     /// True when the mark keeps the row from coming back (a delete or an erase).
     pub(crate) fn keeps_out(&self) -> bool {
         self.strength() >= 2
@@ -166,31 +173,49 @@ fn not_a_mark() -> Refusal {
     Refusal::new(words::NOT_A_MARK, "a row of a mark's table that does not read as a mark")
 }
 
+/// `row` (a mark of Memory's) keeping `kept` as the name of its row's kind; untouched, bytes and all,
+/// when it keeps that name already or `kept` is none.
+fn keeping_kind(row: Row, kept: Option<Name>) -> Row {
+    let Some(mut mark) = kept.as_ref().and_then(|_| row.read::<Mark>()) else { return row };
+    match &mut mark {
+        Mark::Deleted { kind, .. } | Mark::Erased { kind, .. } if *kind != kept => *kind = kept,
+        _ => return row,
+    }
+    Row { body: postcard::to_allocvec(&mark).expect("a mark encodes"), ..row }
+}
+
 /// The stronger of two marks of one row; two erase marks of one row join: the earlier moment,
-/// the further stage, the union of the reach and of the confirmations.
+/// the further stage, the union of the reach and of the confirmations. The name of the row's kind
+/// is joined in every arm: a mark that keeps none takes the other's (a delete's kind is kept by the
+/// erase that replaces it), and of two names that differ the greater stands, on every machine.
 fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusal> {
     let (a, b) = (AnyMark::read(held, table).ok_or_else(not_a_mark)?, AnyMark::read(arriving, table).ok_or_else(not_a_mark)?);
+    let kept = a.kept_kind().max(b.kept_kind()).cloned();
+    Ok(keeping_kind(stronger_of(a, b, held, arriving), kept))
+}
+
+fn stronger_of(a: AnyMark, b: AnyMark, held: &Row, arriving: &Row) -> Row {
     let base = later_of(held, arriving).clone();
     match a.strength().cmp(&b.strength()) {
-        Ordering::Greater => return Ok(held.clone()),
-        Ordering::Less => return Ok(arriving.clone()),
+        Ordering::Greater => return held.clone(),
+        Ordering::Less => return arriving.clone(),
         Ordering::Equal => {}
     }
     let (
-        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a, kind: kind_a }),
-        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b, kind: kind_b }),
+        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a, kind }),
+        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b, .. }),
     ) = (a, b)
     else {
-        return Ok(base);
+        return base;
     };
     if case_a != case_b {
         // Two erases reached one row: the one asked for the smaller key keeps it, on every machine.
-        return Ok(if case_a <= case_b { held.clone() } else { arriving.clone() });
+        return if case_a <= case_b { held.clone() } else { arriving.clone() };
     }
     let stage = if PresenceState::erase_order(st_a) >= PresenceState::erase_order(st_b) { st_a } else { st_b };
-    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b), kind: kind_a.or(kind_b) };
+    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b), kind };
     let body = postcard::to_allocvec(&merged).expect("a mark encodes");
-    Ok(Row { body, ..base })
+    Row { body, ..base }
 }
 
 /// Deletes a row outside Memory's tables, with Replica's delete mark in the same batch: the mark
