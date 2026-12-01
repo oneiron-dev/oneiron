@@ -291,7 +291,11 @@ impl PlacedRequest {
     /// ONE pass over the answer's bytes ([`strip_values`]): the mark written for one value is never read by a
     /// later pass, and what is left is checked against the forms of all three.
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
-        strip_values(answer, &[&self.value, &self.kept, &self.client_secret])
+        strip_values(answer, &self.values())
+    }
+    /// The three values no answer may hand on: the placed one, the kept one behind it, the client's secret.
+    fn values(&self) -> [&[u8]; 3] {
+        [&self.value, &self.kept, &self.client_secret]
     }
 }
 
@@ -486,17 +490,94 @@ fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: 
     placed
 }
 
-/// Bytes that came back from outside, as they may be shown or written: every form of the placed value stripped
-/// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). A kept
-/// value is bytes and need not be text: the known values are matched on windows of the BYTES
-/// ([`Keystore::mask_known_bytes`]), with no split into runs of text before it.
+/// Bytes that came back from outside, as they may be shown or written: [`release_all`] with no value beside the
+/// placed request's. Where that end withholds the answer, this door, which answers with bytes, gives [`WITHHELD`]
+/// and no byte of the answer.
 pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
-    let Some(placed) = placed else { return keystore.mask_known_bytes(bytes) };
-    let mut stripped = placed.strip_answer(bytes);
-    let out = keystore.mask_known_bytes(&stripped);
-    // It may still hold a known value that the masking took out of `out`.
-    wipe_vec(&mut stripped);
-    out
+    release_all(keystore, placed, &[], bytes).unwrap_or_else(|_| withheld_bytes(Some(keystore), &placed.map_or([&[][..]; 3], PlacedRequest::values)))
+}
+
+/// THE ONE RELEASE of bytes that came back from outside, handed EVERY value at once: the three of the placed
+/// request (the placed value, the kept value behind it, the client's secret), each of `also` (values a caller
+/// holds in plain: the short-lived values of other logins it has cached; an empty one is none), and every value
+/// this keystore knows. Every form of the values handed in plain becomes [`STRIPPED`], every known value its
+/// handle (SC12), and then the bytes that would leave are judged ONCE ([`holds_a_value`]): where they still hold
+/// a value, or a mark completed one, the answer is withheld with `secret.answer_withheld` and no byte of it is
+/// given, also not in the refusal's sentence. It can NOT reach a value: it reads the ones it is handed.
+pub fn release_all(keystore: &Keystore, placed: Option<&PlacedRequest>, also: &[&[u8]], bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let mut values: Vec<&[u8]> = placed.map_or(Vec::new(), |placed| placed.values().to_vec());
+    values.extend_from_slice(also);
+    released(Some(keystore), &values, bytes)
+}
+
+/// What a door that answers with bytes gives in place of a withheld answer: the word of the refusal.
+pub const WITHHELD: &[u8] = b"secret.answer_withheld";
+
+/// The fixed start of the mark a handle writes in place of a known value (`[secret:<id>]`).
+pub const HANDLE_MARK: &[u8] = b"[secret:";
+
+/// True when `value` holds the text of a mark that is written in place of a value: [`STRIPPED`], or the fixed
+/// start of a handle's mark. Such a value is refused where it would be kept (`custody::deposit`, with
+/// `secret.value_holds_a_mark`) and where it would be placed ([`watchable`]).
+pub fn holds_a_mark(value: &[u8]) -> bool {
+    [STRIPPED, HANDLE_MARK].iter().any(|mark| value.windows(mark.len()).any(|w| w == *mark))
+}
+
+/// The end of EVERY door of release and strip. The marks are written (the forms of `values`, then, with a
+/// keystore, its known values; neither cuts a character of an answer that is valid text), and the bytes that
+/// would leave are judged once by [`holds_a_value`]: on a match they are wiped and the answer is refused whole.
+pub(crate) fn released(keystore: Option<&Keystore>, values: &[&[u8]], answer: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let (mut b64, mut forms) = forms_of_all(values);
+    let mut out = if forms.is_empty() { answer.to_vec() } else { with_forms_stripped(answer, &forms, &b64) };
+    if let Some(keystore) = keystore {
+        let masked = keystore.with_known_masked(&out);
+        wipe_vec(&mut out);
+        out = masked;
+    }
+    let held = holds_a_value(keystore, &forms, &b64, &out);
+    for f in forms.iter_mut().chain(b64.iter_mut()) {
+        wipe_vec(f);
+    }
+    if held {
+        wipe_vec(&mut out);
+        return Err(Refusal::new(words::ANSWER_WITHHELD, "the answer from outside still held a kept value after every mark was written, or a mark completed one: nothing of the answer is handed on"));
+    }
+    Ok(out)
+}
+
+/// THE FINAL CHECK, the one place that judges bytes that would leave: true when `bytes`, as they are or under
+/// the escapes the strip reads (JSON, percent, up to [`NESTED_DEPTH`] layers), hold a form of a value handed in
+/// plain (`forms`; `b64` also where blanks wrap it) or, at any byte, a value the keystore knows.
+fn holds_a_value(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>], bytes: &[u8]) -> bool {
+    if !forms.is_empty() && !decoded_matches(bytes, forms, b64).is_empty() {
+        return true;
+    }
+    let Some(keystore) = keystore else { return false };
+    let mut layer = bytes.to_vec();
+    let mut held = keystore.holds_known_bytes(&layer);
+    for _ in 0..NESTED_DEPTH {
+        let next = decoded_layer(&layer);
+        let unchanged = next == layer;
+        wipe_vec(&mut layer);
+        layer = next;
+        if held || unchanged {
+            break;
+        }
+        held = keystore.holds_known_bytes(&layer);
+    }
+    wipe_vec(&mut layer);
+    held
+}
+
+/// [`WITHHELD`], or nothing where a value stands in that word itself: a door that answers with bytes hands on
+/// no known value in its notice either.
+pub(crate) fn withheld_bytes(keystore: Option<&Keystore>, values: &[&[u8]]) -> Vec<u8> {
+    let (mut b64, mut forms) = forms_of_all(values);
+    let held = holds_a_value(keystore, &forms, &b64, WITHHELD);
+    for f in forms.iter_mut().chain(b64.iter_mut()) {
+        wipe_vec(f);
+    }
+    if held { Vec::new() } else { WITHHELD.to_vec() }
 }
 
 /// The host's door to the outside world: it sends one placed request and gives back the answer's
@@ -518,14 +599,20 @@ pub trait OutsideSend {
 // sends it itself and gives back a stripped answer; the outside request is a port the host fills).
 pub fn use_through(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse, port: &mut dyn OutsideSend) -> Result<Vec<u8>, Refusal> {
     let placed = place(keystore, record, admitted)?;
-    let released = |bytes: &[u8]| release(keystore, Some(&placed), bytes);
     match port.send(&placed) {
         Ok(mut answer) => {
-            let out = released(&answer);
+            let out = release_all(keystore, Some(&placed), &[], &answer);
             wipe_vec(&mut answer);
-            Ok(out)
+            out
         }
-        Err(refused) => Err(Refusal::new(refused.word, String::from_utf8_lossy(&released(refused.why.as_bytes())).into_owned())),
+        Err(mut refused) => {
+            // The port's sentence is wiped where it stood. What is said is that sentence with its marks, which is
+            // valid text as it was, or a sentence of Secret's: never a lossy copy of the port's.
+            let mut said = std::mem::take(&mut refused.why).into_bytes();
+            let why = release_all(keystore, Some(&placed), &[], &said).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+            wipe_vec(&mut said);
+            Err(Refusal::new(refused.word, why.unwrap_or_else(|| "the port refused, and its sentence held a kept value: the sentence is withheld".to_string())))
+        }
     }
 }
 
@@ -543,7 +630,7 @@ pub const MIN_PLACED_LEN: usize = 8;
 pub fn watchable(value: &[u8]) -> bool {
     value.len() >= MIN_PLACED_LEN
         && value.iter().all(|b| (0x21..=0x7e).contains(b) && *b != b'%')
-        && !value.windows(STRIPPED.len()).any(|w| w == STRIPPED)
+        && !holds_a_mark(value)
         // A value inside the mark would stand in every stripped answer.
         && !STRIPPED.windows(value.len()).any(|w| w == value)
 }
@@ -560,25 +647,35 @@ pub fn strip_value(answer: &[u8], value: &[u8]) -> Vec<u8> {
 /// over the answer, and the cover check after it holds what is left to the forms of ALL of them. So a mark
 /// written for one value cannot complete another that a pass of its own would already have looked for.
 pub fn strip_values(answer: &[u8], values: &[&[u8]]) -> Vec<u8> {
+    released(None, values, answer).unwrap_or_else(|_| withheld_bytes(None, values))
+}
+
+/// The forms of every value of `values` (an empty one is none), merged: the base64 forms apart, and all forms.
+fn forms_of_all(values: &[&[u8]]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let (mut b64, mut forms) = (Vec::new(), Vec::new());
     for value in values.iter().filter(|value| !value.is_empty()) {
         let (b64_of_one, forms_of_one) = forms_of(value);
         b64.extend(b64_of_one);
         forms.extend(forms_of_one);
     }
-    if forms.is_empty() {
-        return answer.to_vec();
-    }
     longest_first_wiping_repeats(&mut b64);
     longest_first_wiping_repeats(&mut forms);
-    let mut unwrapped = strip_wrapped(answer, &b64);
+    (b64, forms)
+}
+
+/// The passes that write [`STRIPPED`] for the forms: wrapped base64, runs escaped too deep, the plain pass, the
+/// cover check. A form that starts or ends inside a character of an answer that is valid text is not cut (the
+/// other passes cut at ASCII bytes only); [`released`] then judges what is left.
+fn with_forms_stripped(answer: &[u8], forms: &[Vec<u8>], b64: &[Vec<u8>]) -> Vec<u8> {
+    let mut unwrapped = strip_wrapped(answer, b64);
     let answer = unwrapped.as_deref().unwrap_or(answer);
     let mut undecoded = strip_nested(answer);
     let answer = undecoded.as_deref().unwrap_or(answer);
-    let (out, _) = strip_forms_before(answer, &forms, answer.len());
-    let out = strip_uncovered(out, &forms, &b64);
+    let text = std::str::from_utf8(answer).ok();
+    let (out, _) = strip_forms_before(answer, forms, answer.len(), &|at| text.is_none_or(|text| text.is_char_boundary(at)));
+    let out = strip_uncovered(out, forms, b64);
     // Every buffer made here that held a form of a value is wiped, the passes' copies too.
-    for f in forms.iter_mut().chain(b64.iter_mut()).chain(unwrapped.iter_mut()).chain(undecoded.iter_mut()) {
+    for f in unwrapped.iter_mut().chain(undecoded.iter_mut()) {
         wipe_vec(f);
     }
     out
@@ -780,14 +877,14 @@ fn longest_first_wiping_repeats(forms: &mut Vec<Vec<u8>>) {
 
 /// Replaces each form that STARTS before `limit`, longest first; gives the bytes out and where it
 /// stopped (at `limit` or past it, at the end of a form that started before it).
-fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize) -> (Vec<u8>, usize) {
+fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize, may_cut: &dyn Fn(usize) -> bool) -> (Vec<u8>, usize) {
     // Sized once for the most marks the shortest form allows: a buffer that grows leaves an unwiped copy behind.
     let shortest = forms.iter().map(Vec::len).min().unwrap_or(1).max(1);
     let mut out = Vec::with_capacity(answer.len() + (answer.len() / shortest) * STRIPPED.len().saturating_sub(shortest));
     let mut i = 0;
     'next: while i < limit {
         for f in forms {
-            if answer[i..].starts_with(f) {
+            if answer[i..].starts_with(f) && may_cut(i) && may_cut(i + f.len()) {
                 out.extend_from_slice(STRIPPED);
                 i += f.len();
                 continue 'next;
@@ -833,7 +930,7 @@ impl StreamStrip {
         if self.held.len() <= self.keep {
             return Vec::new();
         }
-        let (out, stopped) = strip_forms_before(&self.held, &self.forms, self.held.len() - self.keep);
+        let (out, stopped) = strip_forms_before(&self.held, &self.forms, self.held.len() - self.keep, &|_| true);
         let mut rest = self.held.split_off(stopped);
         std::mem::swap(&mut self.held, &mut rest);
         wipe_vec(&mut rest);
@@ -841,7 +938,7 @@ impl StreamStrip {
     }
     /// The end of the stream: the bytes held back, stripped.
     pub fn finish(mut self) -> Vec<u8> {
-        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len());
+        let (out, _) = strip_forms_before(&self.held, &self.forms, self.held.len(), &|_| true);
         wipe_vec(&mut self.held);
         out
     }
@@ -1246,7 +1343,7 @@ mod tests {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
         let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
         let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
-        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len());
+        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len(), &|_| true);
         for size in [1, 3, 7, 40, 1000] {
             let mut strip = StreamStrip::of(&placed);
             let mut out = Vec::new();
