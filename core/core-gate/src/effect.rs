@@ -103,7 +103,11 @@ pub enum LookUp {
 /// A port through which an effect leaves. A host or a pack fills it. Every send carries the
 /// act's id, so that the far side can tell a repeat (an idempotent effect) and answer a look-up.
 /// The request is a [`WireRequest`] (encoded): the broker has placed a secret in its header when
-/// the request named one.
+/// the request named one. A port answers `Sent` whenever the far side answered, whatever the
+/// status, with the answer in the pack contract's form (`core_pack_api::FarAnswer`, encoded);
+/// `Failed` when the request surely did not leave; `Unknown` when it left and no answer came.
+/// What a status means is read here, not by the port: for an effect outside by `step.rs`
+/// (`far_sides_word`), and for a read outside by the body that asked.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
     fn look_up(&self, act: Id) -> LookUp;
