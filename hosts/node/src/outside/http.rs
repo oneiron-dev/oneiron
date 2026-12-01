@@ -579,7 +579,7 @@ impl AnswerHead {
         if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
             return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
         }
-        let (mut ends, mut chunked) = (Ends::WhereTheFarSideCloses, false);
+        let (mut lengths, mut chunked) = (Vec::new(), false);
         for (name, value) in lines.filter_map(|line| line.split_once(':')) {
             let (name, value) = (name.trim(), value.trim());
             let coded = name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity");
@@ -590,10 +590,16 @@ impl AnswerHead {
             }
             chunked |= name.eq_ignore_ascii_case("transfer-encoding");
             if name.eq_ignore_ascii_case("content-length") {
-                ends = Ends::At(body_at.checked_add(value.parse().ok()?)?);
+                lengths.push(value);
             }
         }
-        Some(AnswerHead { status, body_at, ends: if chunked { Ends::AfterTheLastChunk } else { ends } })
+        // The transfer coding is decided before a length is read: beside "chunked" a length ends nothing,
+        // whatever it says.
+        let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
+        for length in lengths.into_iter().filter(|_| !chunked) {
+            ends = Ends::At(body_at.checked_add(length.parse().ok()?)?);
+        }
+        Some(AnswerHead { status, body_at, ends })
     }
 }
 
@@ -816,6 +822,10 @@ mod tests {
         assert_eq!(read_as_the_answer_to("POST", &chunked("0\r\n\r\n")), Some((200, Vec::new())), "no chunk but the last");
         let beside_a_length = "HTTP/1.1 200 -\r\nContent-Length: 2\r\ntransfer-encoding: Chunked\r\n\r\n6\r\nqueued\r\n0\r\n\r\n";
         assert_eq!(read_as_the_answer_to("POST", beside_a_length), Some((200, b"queued".to_vec())));
+        for beside in ["Transfer-Encoding: chunked\r\nContent-Length: nope", "Content-Length: 99999999999999999999999999\r\nTransfer-Encoding: chunked"] {
+            let no_length_read = format!("HTTP/1.1 200 -\r\n{beside}\r\n\r\n0\r\n\r\n");
+            assert_eq!(read_as_the_answer_to("POST", &no_length_read), Some((200, Vec::new())), "{beside:?}: a length beside the coding is not read");
+        }
         for (what, coded) in [
             ("a chunk longer than its size line says", "3\r\nqueued\r\n0\r\n\r\n"),
             ("a chunk shorter than its size line says", "7\r\nqueued\r\n0\r\n\r\n"),
