@@ -69,3 +69,35 @@ fn the_ids_of_an_envelope_are_judged_before_any_draw_and_any_step() {
         }
     }
 }
+
+/// The door: under the id of a row of the catalogue, only the catalogue's own row
+/// seals and opens. A part its maker built with a row's facts and other code is
+/// refused by name on both sides, before the other code or any key is used; the
+/// same code under an id that no row has is taken.
+#[test]
+fn a_part_under_a_rows_id_that_is_not_the_row_is_refused_on_both_sides() {
+    let stepping: &'static Stepping = Box::leak(Box::new(Stepping::new(false)));
+    // X25519's four sizes are the stand-in's, so the stand-in passes for the row
+    // wherever only the facts are read.
+    let claimed = Algorithm::new(*facts_of(X).expect("row"), stepping);
+    let class = CapsuleClass::KeptForYears;
+    let keys = keys_of(&parts(&[X, M]), b"the row");
+    let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
+    let refusal = Some(Error::PartNotTheRow(X.0));
+
+    let mut to = keys.sealing();
+    to[0].part = &claimed;
+    assert_eq!(seal_list(&to, class, &mut rng()).err(), refusal);
+    let mut with = keys.opening();
+    with[0].part = &claimed;
+    assert_eq!(open_list(&envelope, &with, class).err(), refusal);
+    assert_eq!(stepping.steps(), 0, "the other code ran");
+
+    let own = Algorithm::new(Stepping::facts(0x7f01), stepping);
+    let keys = keys_of(&[&own], b"its own id");
+    let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
+    assert_eq!(
+        open_list(&envelope, &keys.opening(), class).expect("open"),
+        PAYLOAD
+    );
+}
