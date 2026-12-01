@@ -1,6 +1,20 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.28 s | tests: 0.81 s | lines of Rust: 2,788 (the mail wave, run p3-line-3: the table's row for a hold taken again, the takes of a hold; measured on the builders' host)
+check after a warm one-line edit: 0.21 s | tests: 0.72 s | lines of Rust: 2,889 (the mail wave, run p3-line-4: the hold's row in the stored form, a given-back hold binds nothing; measured on the builders' host)
+
+## The mail wave, run p3-line-4 (1 Dec 2026)
+
+The fourth run of the paid job's hold, after the second reading of run p3-line-3.
+
+- **The hold's row is a stored form** (`rows.rs`): written by name with `Draft::in_form` and read by the one strict
+  reader through one function, `hold_row_of`. `take` carries a default and is left out of the bytes when it is 0, so
+  a first take's bytes are those of a row with no such field; a field added from here on is added the same way.
+- **A hold that was given back binds nothing** (`hold.rs`, `hold_within`; CHOICE C75): the act takes its hold again
+  on the line and at the amount asked now, whatever the given-back hold named. While the hold stands, another line or
+  amount is refused as before (LN-6). So a paid occurrence whose price Setting changed between two tries runs at the
+  new price (core-gate `tick/paid_line_of_place.rs` proves it through the Gate).
+- In the tick (core-gate `tick/due.rs`, `refuse_row`): a Schedule's row refused as the Grant's loss gives back, in
+  the same commit, a hold of its act that an earlier tick left held, unless the act has an intent (LN-5).
 
 ## The mail wave, run p3-line-3 (1 Dec 2026)
 
@@ -11,8 +25,9 @@ The third run of the paid job's hold, after the second reading of run p3-line-2.
 - **The hold row counts its takes** (`rows.rs`, `HoldRow::take`: 0 for the first, one more at each take after a
   give-back) and **a give-back names the take it gives back** (`hold.rs`, `give_back_take`): repeated for an earlier
   take it writes nothing and leaves the later take as it is. `give_back` gives back the take its view shows.
-- **A second take is the hold it was**: on another line or for another amount it is refused `line.act_has_a_hold`
-  (LN-6), also after a give-back; the cap is checked as it stands at the second take.
+- **A second take is the hold it was** while the hold stands: on another line or for another amount it is refused
+  `line.act_has_a_hold` (LN-6); the cap is checked as it stands at the second take. (After a give-back the hold
+  binds nothing: run p3-line-4 above.)
 - In the tick (core-gate `tick/due.rs`) the give-back after a claim is out and the give-back of a firing refused
   before the door's hold step is in; see core-gate's notes, P3-11 to P3-15. This replaces the third point of run
   p3-line-2 below.
@@ -21,9 +36,9 @@ The third run of the paid job's hold, after the second reading of run p3-line-2.
 |---|---|---|---|
 | P3-10 | ORDER | heavy | The door's hooks (pack code) run twice for a paid firing: once for the tick's hold (core-gate `call.rs`, `hold_before`) and once for the firing's own run (`call.rs`, `go_on`, called by `tick/due.rs`, `fire`); both go through `to_the_hold`. A hook whose answer differs between the two is the case of core-gate's P3-11. The mend is one flight for the hold and the run. |
 | P3-17 | TABLE-GAP | medium | `HOLD_LIFE` has a row the design's table (step 3, 1.11) does not have: "given back, hold, held". The baseline test `the_tables_have_no_faults_and_name_every_invariant_they_keep` holds the new condition: spent and written off are ends, given back is not and allows only the hold. |
-| P3-18 | TYPE-GAP | medium | The hold row's new field `take` is positional and always written: a hold's row is written with `Draft::of`, so a field cannot be added "with a default and left out when empty". A hold row written before this run does not read. To add fields by name the row must move to the stored form (`Draft::in_form`). |
+| P3-18 | TYPE-GAP | medium | MENDED in run p3-line-4: the hold's row is kept in the stored form (`Draft::in_form`, read by the one strict reader, `hold_row_of`); `take` carries a default and is left out of the bytes of a first take. Not read any more: a hold row written positionally before that run (no vault holds one). The line, count and work rows of Line are still positional. |
 | P3-19 | CROSS-NOTION | medium | Three callers still give back "the take the view shows" (`give_back`): the outcome of a send (core-gate `effect/step.rs`), the verb `line.give_back` (core-gate-bodies `core_body/line.rs`) and the door's own refusal (core-gate `call.rs`: its flight keeps the hold's id alone). To name the take, the intent's journal and the flight must carry it. Only the tick names its take. |
-| P3-20 | SILENT | medium | A paid job whose quote or line changes between two tries of one occurrence (its price Setting is changed after the first try's hold was given back) is refused `line.act_has_a_hold` at every later try of that occurrence: the second take must be the hold it was. |
+| P3-20 | SILENT | medium | MENDED in run p3-line-4: a hold that was given back binds nothing. The act takes its hold again on the line and at the amount asked now, whatever the given-back hold named; LN-6 refuses another line or amount only while the hold stands (held, spent or written off). |
 
 ## The mail wave, run p3-line-2 (1 Dec 2026)
 
