@@ -527,6 +527,11 @@ impl TablesBuilder {
             for e in &k.erased_with {
                 self.references.push((owner.clone(), "kind", e.clone()));
             }
+            // A row that goes with a row of a named kind: a name no kind of the build carries would be taken
+            // without a word, and the pack's rows about a person would then stand after that person's erase.
+            for g in &k.goes_with {
+                self.references.push((owner.clone(), "kind", g.clone()));
+            }
         }
         for j in &decl.jobs {
             for key in j.keys() {

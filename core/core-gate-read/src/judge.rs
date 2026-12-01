@@ -1448,7 +1448,22 @@ impl Judged {
         let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
         let mut others: Vec<Reader> = readers.collect();
         others.extend(self.audience.readers.iter().cloned());
-        NarrowedView::new(read, self.body_of(), caller, others)
+        NarrowedView::new(read, self.body_of(), caller, others).written_by(self.writer(read))
+    }
+
+    /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id
+    /// the Gate stamps), with its class from People's part: a human, an agent. A machine, a pack under its own
+    /// Grant (its own job, an outcome told, a hearing) and a person People's part does not hold write as outside
+    /// the vault's people. The rule of the core's own bodies (`core_body::part_a::writer_of`), for a pack's door.
+    fn writer(&self, read: &ReadState) -> core_rows::memory::Writer {
+        use core_rows::memory::WriterClass;
+        let actor = self.actor.holder();
+        let class = match actor.as_person().and_then(|person| read.folded.people.kind(&person)) {
+            Some(PersonKind::Human) => WriterClass::Human,
+            Some(PersonKind::Agent) => WriterClass::Agent,
+            None => WriterClass::Outside,
+        };
+        core_rows::memory::Writer { id: actor.id, class }
     }
 
     /// The one context the body is called with (DESIGN.md 4.3 item 2).
