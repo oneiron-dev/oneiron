@@ -36,3 +36,30 @@ fn t23_the_whole_map_of_proved_ends_gives_one_answer_in_both_arrival_orders() {
     assert_eq!(answer(&met_the_act_first, &not_hers), Some(member));
     assert_eq!(answer(&met_the_act_first, &BTreeMap::new()), Some(member));
 }
+
+/// Two proved put-outs of one person, of one moment (two Owners): People keeps both, so a key of
+/// hers is not held for an act that had seen EITHER of them, whichever the fold met first.
+#[test]
+fn t23_two_proved_put_outs_of_one_moment_are_both_kept_in_either_order() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
+    let h = v.handed();
+    let (kh, key) = v.enrol(&hh, member, KeyClass::Device, &h).unwrap();
+    let bound = v.fold(&kh, bind_own_key(&v.part, member, key).unwrap(), &h).unwrap();
+    let put_out_of = |person| ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove });
+    let (first, second) = (v.w.sign_after(&hh, put_out_of(member), vec![bound.id()], 40), v.w.sign_after(&hh, put_out_of(member), vec![accept.id()], 40));
+    let ancestry = Ancestry::of([&accept, &bound, &first, &second]);
+    let power = v.with_power();
+    for order in [[&first, &second], [&second, &first]] {
+        let mut part = v.part.clone();
+        for end in order {
+            fold_proved_end(&mut part, end, &power, &ancestry).unwrap();
+        }
+        assert_eq!(part.erased_by(&member).len(), 2);
+        for end in order {
+            assert!(!part.held_a_key(&member, |act| *act == bound.id() || *act == end.id()), "an act that had seen one put-out");
+        }
+        assert!(part.held_a_key(&member, |act| *act == bound.id()), "an act that had seen neither");
+    }
+}
