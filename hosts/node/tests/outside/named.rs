@@ -3,6 +3,7 @@
 //! leaves. The resolver is the fixed one a test hands in: nobody outside the process is asked for a name, and
 //! every address is on this machine's loopback.
 
+use super::ends::answer;
 use super::looked_up_by_the_pack::{ASKED_AS, FOUND, SENT_AS, host_with_pack, methods_and_paths, seen_as};
 use super::pack_port::{POST_WITH_LOOK_UP, pack_call};
 use super::tls::why_the_one_send_failed;
@@ -11,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const FAILED: Name = core_gate::effect::words::SEND_FAILED;
 const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-const CHUNKED: &str = "HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\n\r\n";
+const CHUNKED: &str = "Transfer-Encoding: chunked\r\n";
 
 /// An opening whose one destination says that its name is resolved when a request leaves, for the service's
 /// port; the name has `addresses`, handed in. The row says `over_tls`, or the long word, or neither.
@@ -37,7 +38,7 @@ fn failed(report: &TickReport) -> bool {
 #[test]
 fn a_chunked_answer_over_tls_for_a_resolved_name_is_heard_once_and_kept_whole() {
     let authority = Authority::new();
-    let route = Route::new("POST", "/send", |_| Answer::as_written(format!("{CHUNKED}3\r\nque\r\n3;made-up=1\r\nued\r\n0\r\nX-Made-Up: one\r\n\r\n")));
+    let route = Route::new("POST", "/send", |_| Answer::as_written(answer(CHUNKED, b"3\r\nque\r\n3;made-up=1\r\nued\r\n0\r\nX-Made-Up: one\r\n\r\n")));
     let (m, service) = (Machine::new(), Service::start_over_tls(vec![route], authority.certificate_for(MAIL)));
     let opening = || resolving(&m, &service, true, false, vec![IpAddr::V6(Ipv6Addr::LOCALHOST), HERE], vec![authority.root()]);
     let mut host = open(opening());
@@ -80,7 +81,7 @@ fn a_resolved_names_certificate_is_checked_against_the_name_and_never_against_it
 #[test]
 fn a_malformed_chunked_answer_is_unknown_and_the_packs_own_look_up_is_asked() {
     for (what, coded) in [("a chunk that lies about its size", "7\r\nqueued\r\n0\r\n\r\n"), ("a size that is no hex number", "six\r\nqueued\r\n0\r\n\r\n"), ("cut in the middle of a chunk", "6\r\nque")] {
-        let send = Route::new("POST", "/messages/send", move |_| Answer::as_written(format!("{CHUNKED}{coded}")));
+        let send = Route::new("POST", "/messages/send", move |_| Answer::as_written(answer(CHUNKED, coded.as_bytes())));
         let (m, service) = (Machine::new(), Service::start(vec![send, Route::new("GET", "/messages", |_| Answer::new(200, FOUND))]));
         let (mut host, login) = host_with_pack(&m, &service);
         m.at(2_000);
