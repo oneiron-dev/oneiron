@@ -438,8 +438,13 @@ pub fn row_key(pack: &Name) -> RowKey {
 /// carried gives ends two fields early: two zero bytes after the bytes are the two empty maps (`gives`, `came_with`)
 /// for such a row, and are past the end of a row that wrote them.
 // TRIAL[seam-T16]: these zero bytes go, and the two maps are skipped when empty, when the catalogue row is written in the named form (`Draft::in_form`), where a defaulted field needs no help.
+/// Every byte is read: a row of before consumes the two zero bytes, a row that wrote them leaves exactly those two, and
+/// anything else (a partial tail, bytes appended) is unreadable.
 pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
-    postcard::from_bytes(&[body, &[0, 0]].concat()).ok()
+    match postcard::take_from_bytes::<CatalogueRow>(&[body, &[0, 0]].concat()) {
+        Ok((row, rest)) if rest.is_empty() || rest == [0, 0] => Some(row),
+        _ => None,
+    }
 }
 
 /// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent.
@@ -525,6 +530,23 @@ pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder) -> Batch 
 pub fn grant_came_with(batch: Batch, pack: &Name, hash: ContentHash, grant: Id) -> Batch {
     with_row_written(batch, pack, |row| {
         row.came_with.insert(grant, hash);
+    })
+}
+
+/// Card T13, for the Gate's commit door AFTER it signs: `batch` (an install's or a replace's, whose catalogue row
+/// carries a give) with `grant`, the id of the Grant the signed give act made, recorded on the row against the hash the
+/// row has chosen, in the same batch. A batch that writes no row of `pack` is as it was.
+pub fn signed_give_came_with(batch: Batch, pack: &Name, grant: Id) -> Batch {
+    let Some(hash) = batch_row(&batch, pack).map(|row| row.choice.pin.hash) else { return batch };
+    grant_came_with(batch, pack, hash, grant)
+}
+
+/// The catalogue row of `pack` that `batch` writes, if it writes one.
+fn batch_row(batch: &Batch, pack: &Name) -> Option<CatalogueRow> {
+    let key = row_key(pack);
+    batch.wants.iter().find_map(|want| match want {
+        Want::Put(draft) if draft.key == key => read_body(&draft.body),
+        _ => None,
     })
 }
 
@@ -621,8 +643,14 @@ pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 }
 
 /// Replace a candidate, refused or not, by another hash: a new candidate whose verdict starts
-/// again (PK-2).
+/// again (PK-2). Liveness is read in `view`; a body whose view is narrowed calls [`replace_given`].
 pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    replace_given(view, decl, &live_held_for(view, &decl.name)?, place)
+}
+
+/// [`replace`] with the liveness handed in: `live` is the held hashes with rows of their kinds, computed by the Gate's
+/// door on the whole moment ([`live_held_for`]), never on a body's narrowed view (PK1).
+pub fn replace_given(view: &dyn View, decl: &Declaration, live: &BTreeSet<ContentHash>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     validate(decl)?;
     let (found, old) = need_row(view, &decl.name)?;
     if old.choice.pin == decl.pin() {
@@ -630,7 +658,6 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
     // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
-    let live = live_held(view, &old)?;
     let mut held = old.held.clone();
     if !live.contains(&old.choice.pin.hash) {
         held.remove(&old.choice.pin.hash);
@@ -643,8 +670,13 @@ pub fn replace(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
 
 /// Upgrade: the new version as a candidate beside the active pin. Nothing in force changes here;
 /// the pin moves only at [`accept_upgrade`] (PK-6). The answer says what the new version wants
-/// that the old did not; when it is not empty, the Gate opens the ask (Check-in).
+/// that the old did not; when it is not empty, the Gate opens the ask (Check-in). Liveness is read in `view`.
 pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Widening, Batch), Refusal> {
+    upgrade_given(view, new, &live_held_for(view, &new.name)?, place)
+}
+
+/// [`upgrade`] with the liveness handed in (see [`replace_given`]): a superseded upgrade's bytes stay while `live` has them.
+pub fn upgrade_given(view: &dyn View, new: &Declaration, live: &BTreeSet<ContentHash>, place: Place) -> Result<(Widening, Batch), Refusal> {
     validate(new)?;
     let (found, mut row) = need_row(view, &new.name)?;
     let old = row.declaration(&row.choice.pin.hash)?;
@@ -657,7 +689,7 @@ pub fn upgrade(view: &dyn View, new: &Declaration, place: Place) -> Result<(Wide
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.take() {
-        release_upgrade_bytes(&mut row, &up);
+        release_upgrade_bytes(&mut row, &up, live);
     }
     row.held.insert(new.content_hash(), new.encode());
     row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
@@ -688,12 +720,17 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
     Ok(write(Some(&found), &row, place, true))
 }
 
-/// The candidate beside the pin is dropped; the pin stays.
+/// The candidate beside the pin is dropped; the pin stays. Liveness is read in `view`.
 pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    drop_upgrade_given(view, pack, &live_held_for(view, pack)?, place)
+}
+
+/// [`drop_upgrade`] with the liveness handed in (see [`replace_given`]).
+pub fn drop_upgrade_given(view: &dyn View, pack: &Name, live: &BTreeSet<ContentHash>, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
     let up = row.upgrade.take().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
-    release_upgrade_bytes(&mut row, &up);
+    release_upgrade_bytes(&mut row, &up, live);
     Ok(write(Some(&found), &row, place, false))
 }
 
@@ -718,9 +755,13 @@ pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Re
 /// switched-off pack's verbs and jobs go (the Gate disarms its jobs from the marker); ITS DECLARATION STAYS for as
 /// long as rows of its kinds remain (PK-1).
 pub fn remove(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
+    remove_given(view, pack, &live_held_for(view, pack)?, place).map(|r| r.batch)
+}
+
+/// The removal with the liveness handed in (see [`replace_given`]), and the ports it halts.
+pub fn remove_given(view: &dyn View, pack: &Name, live: &BTreeSet<ContentHash>, place: Place) -> Result<crate::removal::Removal, Refusal> {
     let (found, row) = need_row(view, pack)?;
-    let live = live_held(view, &row)?;
-    crate::removal::removal(&found, row, &live, place).map(|r| r.batch)
+    crate::removal::removal(&found, row, live, place)
 }
 
 /// True when a row of a kind any held declaration of this pack declares is still in the vault.
@@ -740,14 +781,24 @@ pub fn live_held(view: &dyn View, row: &CatalogueRow) -> Result<BTreeSet<Content
     Ok(live)
 }
 
-/// An upgrade that goes (dropped, superseded, or the pack removed) takes its bytes with it, unless a pin this row
-/// chose had the same hash: rows were written under that pin and are read by those bytes (PK-1). The give its
-/// install carried goes with it always.
-pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate) {
+/// An upgrade that goes (dropped, superseded, or the pack removed) takes its bytes with it, unless rows of a kind they
+/// declare remain (`live`, whatever the ancestry: a hash imported into as a candidate and replaced is in no pin's
+/// `saw`) or a pin this row chose had the same hash (PK-1). The give its install carried goes with it always.
+pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate, live: &BTreeSet<ContentHash>) {
     row.gives.remove(&up.pin.hash);
     let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
-    if !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
+    if !live.contains(&up.pin.hash) && !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
         row.held.remove(&up.pin.hash);
+    }
+}
+
+/// The facts a removal, a replace or an upgrade's going judges on, for the Gate's door to compute on the WHOLE moment
+/// (the snapshot before any narrowing to a body's sight) and hand to the `_given` forms: the held hashes of `pack`'s
+/// row with a row of one of their kinds. No row: none.
+pub fn live_held_for(view: &dyn View, pack: &Name) -> Result<BTreeSet<ContentHash>, Refusal> {
+    match read_row(view, pack)? {
+        Some((_, row)) => live_held(view, &row),
+        None => Ok(BTreeSet::new()),
     }
 }
 
@@ -793,6 +844,10 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 }
 
 #[cfg(test)]
+mod given_tests;
+#[cfg(test)]
 mod pin_tests;
+#[cfg(test)]
+mod read_body_tests;
 #[cfg(test)]
 mod tests;

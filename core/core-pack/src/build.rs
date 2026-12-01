@@ -149,7 +149,7 @@ impl Tables {
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
             let calls = self.verbs.get(&w.by).map(|entry| entry.decl.ports.as_slice()).unwrap_or_default();
-            calls.iter().filter(|c| c.port == w.name).all(|c| port.operation(&c.operation).is_some())
+            calls.iter().filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
         };
         let waits_on = |w: &&NameUsed| w.name.is_under(&newcomer.name);
         self.waiting.iter().filter(waits_on).filter(|w| !declares(w.table, &w.name) || !calls_answered(w)).cloned().collect()

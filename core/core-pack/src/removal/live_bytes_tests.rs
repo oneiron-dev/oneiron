@@ -46,6 +46,9 @@ enum Step {
     Forget,
     /// A row of the pack's kind lands while a pin is in force.
     WriteRow,
+    /// A row of the pack's kind is imported while the pack is a candidate, refused or not: it is read by the
+    /// candidate's bytes, whose hash is in no pin's `saw` once the candidate is replaced.
+    ImportRow,
     /// Every row of the pack's kind goes.
     DeleteRows,
 }
@@ -62,6 +65,7 @@ fn step() -> impl Strategy<Value = Step> {
         Just(Step::Forget),
         Just(Step::WriteRow),
         Just(Step::WriteRow),
+        Just(Step::ImportRow),
         Just(Step::DeleteRows),
     ]
 }
@@ -106,6 +110,14 @@ fn run(store: &Store, step: &Step, keys: &mut Vec<RowKey>, written_under: &mut B
             written_under.insert(pin);
             Some(Batch::new().put(Draft::of(key, Name::new("notes.note"), place(), &"a note".to_string())))
         }
+        Step::ImportRow => {
+            let row = row?;
+            let pin = Some(row.choice.pin).filter(|_| matches!(row.state, PackState::Candidate | PackState::RefusedCandidate))?;
+            let key = note_key(keys.len() as u32);
+            keys.push(key.clone());
+            written_under.insert(pin);
+            Some(Batch::new().put(Draft::of(key, Name::new("notes.note"), place(), &"an imported note".to_string())))
+        }
         Step::DeleteRows => {
             written_under.clear();
             Some(keys.drain(..).fold(Batch::new(), Batch::delete))
@@ -140,12 +152,22 @@ fn holds(store: &Store, written_under: &BTreeSet<Pin>, chosen: &Option<Pin>) -> 
 }
 
 fn live(steps: &[Step]) -> Result<(), TestCaseError> {
+    life(steps, false).map(|_| ())
+}
+
+/// A life in which every step must be taken (a refused step fails the case); the catalogue row at its end.
+fn every_step_taken(steps: &[Step]) -> Option<CatalogueRow> {
+    life(steps, true).expect("holds")
+}
+
+fn life(steps: &[Step], every_step_taken: bool) -> Result<Option<CatalogueRow>, TestCaseError> {
     let (store, mut w) = store_with_core();
     let (mut keys, mut written_under, mut chosen) = (Vec::new(), BTreeSet::new(), None);
     for step in steps {
         let before = (keys.clone(), written_under.clone(), chosen.clone());
         match run(&store, step, &mut keys, &mut written_under, &mut chosen) {
             Some(batch) => apply(&mut w, batch),
+            None if every_step_taken => return Err(TestCaseError::fail(format!("the step {step:?} was refused"))),
             None => (keys, written_under, chosen) = before,
         }
         if chosen.is_some() && row_of(&store).is_none() {
@@ -154,7 +176,7 @@ fn live(steps: &[Step]) -> Result<(), TestCaseError> {
         }
         holds(&store, &written_under, &chosen)?;
     }
-    Ok(())
+    Ok(row_of(&store))
 }
 
 proptest! {
@@ -195,7 +217,7 @@ fn pk1_a_reinstalled_candidate_removed_keeps_the_bytes_the_rows_of_the_pin_befor
 /// keeps the bytes rows written under the earlier pin are read by.
 #[test]
 fn pk1_an_upgrade_dropped_keeps_the_bytes_of_a_pin_chosen_before_with_the_same_hash() {
-    live(&[
+    let row = every_step_taken(&[
         Step::Install(0),
         Step::Upgrade(1),
         Step::Verdict(true),
@@ -206,5 +228,22 @@ fn pk1_an_upgrade_dropped_keeps_the_bytes_of_a_pin_chosen_before_with_the_same_h
         Step::Upgrade(1),
         Step::DropUpgrade,
     ])
-    .expect("holds");
+    .expect("the row stays");
+    assert!(row.upgrade.is_none(), "the drop was taken");
+    assert!(row.held.contains_key(&versions()[1].content_hash()), "the bytes of the pin chosen before stay");
+}
+
+/// PK1, whatever the ancestry: a coded v2 installed as a candidate, a row of its kind imported, the candidate replaced
+/// by v1 (so v2 is in no pin's `saw`), v1 brought into force, v2 staged as its upgrade, and then that upgrade going by
+/// each of the three paths (dropped, superseded, the pack removed): the bytes of v2 stay while its row remains.
+#[test]
+fn pk1_an_upgrade_going_keeps_the_bytes_of_an_imported_candidates_rows_on_every_path() {
+    let v2 = versions()[1].content_hash();
+    let start = [Step::Install(1), Step::ImportRow, Step::Replace(0), Step::Verdict(true), Step::Upgrade(1)];
+    for (path, last) in [("dropped", Step::DropUpgrade), ("superseded", Step::Upgrade(3)), ("removed", Step::Remove)] {
+        let steps: Vec<Step> = start.iter().cloned().chain([last]).collect();
+        let row = every_step_taken(&steps).expect("the row stays");
+        assert!(row.upgrade.as_ref().is_none_or(|up| up.pin.hash != v2), "{path}: the upgrade to v2 went");
+        assert!(row.held.contains_key(&v2), "{path}: the bytes the imported row is read by stay");
+    }
 }

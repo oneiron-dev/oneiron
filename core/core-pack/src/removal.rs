@@ -6,7 +6,8 @@
 //! row read in the call's own view ([`route_open`]), never on tables rebuilt later at the `pack.rebuild_verb_table`
 //! marker. The ports of every declaration the row still holds count, the one in force, a held upgrade and an older
 //! version an update left a key on (old FIX 11678), so no route outlives the install it was bound to.
-//! The one call the Gate makes: `removal(&found, row, &live_held(view, &row)?, place)`; it joins `halted` to Grant's
+//! The one call the Gate makes: `remove_given(view, &pack, &live_held_for(whole, &pack)?, place)`, `whole` the moment
+//! before any narrowing to a body's sight; it joins `halted` to Grant's
 //! hold of the keys of those routes (Grant's part, until the pack is installed and qualifies again) in the same commit.
 use crate::catalogue::{CatalogueRow, PACK_LIFE, PackMove, PackState, WORK_REBUILD_VERB_TABLE, release_upgrade_bytes, row_key, write};
 use crate::declaration::{ContentHash, Pin};
@@ -47,7 +48,7 @@ pub fn removal(found: &Row, mut row: CatalogueRow, live: &BTreeSet<ContentHash>,
             row.state = PACK_LIFE.go(state, PackMove::Remove, PackState::Removed)?;
             row.gives.clear();
             if let Some(up) = row.upgrade.take() {
-                release_upgrade_bytes(&mut row, &up);
+                release_upgrade_bytes(&mut row, &up, live);
             }
             write(Some(found), &row, place, true)
         }
