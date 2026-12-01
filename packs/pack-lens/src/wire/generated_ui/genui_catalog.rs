@@ -1,7 +1,5 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_catalog.rs @ fc850abbb26
 //! The built-in primitive catalog, surface capability negotiation, and prebuilt card expansion.
-// STUB[ports]: the public types and the signatures only; the port fills every body from the old file
-// `crates/oneiron-lens-wire/src/lens/generated_ui/genui_catalog.rs` and removes this line and the next.
-#![allow(unused_variables, unused_imports, dead_code, unused_mut, clippy::all)]
 
 use super::genui_app_catalog::catalog_version_or_kit;
 use super::genui_expr::props_for_surface;
@@ -29,7 +27,7 @@ use serde::{Deserialize, Serialize};
     Ord,
     Hash,
     Serialize,
-    Deserialize
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum GeneratedUiPrimitive {
@@ -101,7 +99,36 @@ impl GeneratedUiPrimitive {
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        todo!()
+        match self {
+            Self::TextBlock => "text_block",
+            Self::LedgerRow => "ledger_row",
+            Self::ClaimLine => "claim_line",
+            Self::StatusDot => "status_dot",
+            Self::Seal => "seal",
+            Self::MetaLine => "meta_line",
+            Self::DossierSection => "dossier_section",
+            Self::ThreadEntry => "thread_entry",
+            Self::Sheet => "sheet",
+            Self::Slip => "slip",
+            Self::Receipt => "receipt",
+            Self::Charter => "charter",
+            Self::Postmark => "postmark",
+            Self::PackLine => "pack_line",
+            Self::AnswerSheet => "answer_sheet",
+            Self::TwoClocks => "two_clocks",
+            Self::NeighborhoodGraph => "neighborhood_graph",
+            Self::AsofScrubber => "asof_scrubber",
+            Self::Throbber => "throbber",
+            Self::VoiceLine => "voice_line",
+            Self::QuickFilter => "quick_filter",
+            Self::InspectorSheet => "inspector_sheet",
+            Self::InspectorRail => "inspector_rail",
+            Self::InspectorTrail => "inspector_trail",
+            Self::SelfUi => "self_ui",
+            Self::Media => "media",
+            Self::ResultSet => RESULT_SET_ATOM_KIND,
+            Self::Component => "component",
+        }
     }
 
     /// The catalog version a surface must negotiate before this primitive may be
@@ -109,7 +136,35 @@ impl GeneratedUiPrimitive {
     /// bumping [`LENS_ATOM_KIT_VERSION`] can never raise an existing minimum.
     #[must_use]
     pub const fn minimum_catalog_version(self) -> u16 {
-        todo!()
+        match self {
+            Self::ResultSet | Self::Component => 3,
+            Self::TextBlock
+            | Self::LedgerRow
+            | Self::ClaimLine
+            | Self::StatusDot
+            | Self::Seal
+            | Self::MetaLine
+            | Self::DossierSection
+            | Self::ThreadEntry
+            | Self::Sheet
+            | Self::Slip
+            | Self::Receipt
+            | Self::Charter
+            | Self::Postmark
+            | Self::PackLine
+            | Self::AnswerSheet
+            | Self::TwoClocks
+            | Self::NeighborhoodGraph
+            | Self::AsofScrubber
+            | Self::Throbber
+            | Self::VoiceLine
+            | Self::QuickFilter
+            | Self::InspectorSheet
+            | Self::InspectorRail
+            | Self::InspectorTrail
+            | Self::SelfUi
+            | Self::Media => 2,
+        }
     }
 }
 
@@ -151,8 +206,8 @@ pub struct GeneratedUiSurfaceCapabilities {
 }
 
 const fn lens_atom_kit_stamp() -> u16 {
-        todo!()
-    }
+    LENS_ATOM_KIT_VERSION
+}
 
 /// The profile as it arrives: an app catalog must name its semver, the
 /// built-in kit's defaults to its own.
@@ -178,7 +233,15 @@ impl TryFrom<GeneratedUiSurfaceCapabilitiesWire> for GeneratedUiSurfaceCapabilit
     type Error = Error;
 
     fn try_from(wire: GeneratedUiSurfaceCapabilitiesWire) -> Result<Self> {
-        todo!()
+        Ok(Self {
+            catalog_version: catalog_version_or_kit(&wire.catalog, wire.catalog_version)?,
+            catalog: wire.catalog,
+            max_catalog_version: wire.max_catalog_version,
+            primitives: wire.primitives,
+            components: wire.components,
+            expressions: wire.expressions,
+            stream: wire.stream,
+        })
     }
 }
 
@@ -189,7 +252,15 @@ impl GeneratedUiSurfaceCapabilities {
         max_catalog_version: u16,
         primitives: Vec<GeneratedUiPrimitive>,
     ) -> Self {
-        todo!()
+        Self {
+            catalog,
+            catalog_version: GeneratedUiCatalogVersion::lens_atom_kit(),
+            max_catalog_version,
+            primitives,
+            components: Vec::new(),
+            expressions: None,
+            stream: GeneratedUiStreamProfile::default(),
+        }
     }
 
     /// A surface drawing an app's declared catalog, beside the built-in
@@ -199,42 +270,67 @@ impl GeneratedUiSurfaceCapabilities {
         descriptor: GeneratedUiCatalogDescriptor,
         primitives: Vec<GeneratedUiPrimitive>,
     ) -> Self {
-        todo!()
+        Self {
+            catalog: descriptor.catalog,
+            catalog_version: descriptor.catalog_version,
+            max_catalog_version: LENS_ATOM_KIT_VERSION,
+            primitives,
+            components: descriptor.components,
+            expressions: None,
+            stream: GeneratedUiStreamProfile::default(),
+        }
     }
 
     #[must_use]
     pub fn all_atom_kit() -> Self {
-        todo!()
+        Self::new(
+            GeneratedUiCatalog::LensAtomKit,
+            LENS_ATOM_KIT_VERSION,
+            GeneratedUiPrimitive::ALL.to_vec(),
+        )
     }
 
     #[must_use]
     pub fn text_only() -> Self {
-        todo!()
+        Self::new(
+            GeneratedUiCatalog::LensAtomKit,
+            LENS_ATOM_KIT_VERSION,
+            vec![GeneratedUiPrimitive::TextBlock],
+        )
     }
 
     #[must_use]
     pub fn with_stream(mut self, stream: GeneratedUiStreamProfile) -> Self {
-        todo!()
+        self.stream = stream;
+        self
     }
 
     /// The same surface, resolving the expression tier `expressions` names.
     #[must_use]
     pub fn with_expressions(mut self, expressions: GeneratedUiExpressionProfile) -> Self {
-        todo!()
+        self.expressions = Some(expressions);
+        self
     }
 
     /// The descriptor this profile names inline: its catalog, semver and
     /// declared components.
     #[must_use]
     pub fn descriptor(&self) -> GeneratedUiCatalogDescriptor {
-        todo!()
+        GeneratedUiCatalogDescriptor {
+            catalog: self.catalog.clone(),
+            catalog_version: self.catalog_version.clone(),
+            components: self.components.clone(),
+        }
     }
 
     /// Whether this surface draws a built-in primitive. Text always renders.
     /// An app component is decided by [`Self::supports_atom`].
     #[must_use]
     pub fn supports(&self, primitive: GeneratedUiPrimitive) -> bool {
-        todo!()
+        primitive == GeneratedUiPrimitive::TextBlock
+            || (primitive != GeneratedUiPrimitive::Component
+                && self.max_catalog_version >= primitive.minimum_catalog_version()
+                && self.primitives.contains(&primitive))
     }
 
     /// Whether this surface draws `atom` as it is on a card holding `state`: a
@@ -244,7 +340,10 @@ impl GeneratedUiSurfaceCapabilities {
     /// the props resolved against `state` that meet the schema.
     #[must_use]
     pub fn supports_atom(&self, atom: &LensAtom, state: &GeneratedUiStateSnapshot) -> bool {
-        todo!()
+        match atom {
+            LensAtom::Component(component) => self.supports_component(component, state),
+            other => self.supports(other.primitive()),
+        }
     }
 
     fn supports_component(
@@ -252,13 +351,21 @@ impl GeneratedUiSurfaceCapabilities {
         component: &GeneratedUiComponentAtom,
         state: &GeneratedUiStateSnapshot,
     ) -> bool {
-        todo!()
+        matches!(&self.catalog, GeneratedUiCatalog::App(name) if name == &component.catalog)
+            && self
+                .components
+                .iter()
+                .find(|declared| declared.name == component.name)
+                .is_some_and(|declared| {
+                    props_for_surface(&component.props, self.expressions.as_ref(), state)
+                        .is_some_and(|props| declared.admits(&props))
+                })
     }
 }
 
 impl Default for GeneratedUiSurfaceCapabilities {
     fn default() -> Self {
-        todo!()
+        Self::all_atom_kit()
     }
 }
 
@@ -275,7 +382,9 @@ pub enum GeneratedUiPrebuilt {
 
 impl GeneratedUiPrebuilt {
     pub fn expand(&self) -> Result<LensNode> {
-        todo!()
+        match self {
+            Self::SummaryCard(prebuilt) => prebuilt.expand(),
+        }
     }
 }
 
@@ -290,6 +399,89 @@ pub struct GeneratedUiSummaryCardPrebuilt {
 
 impl GeneratedUiSummaryCardPrebuilt {
     fn expand(&self) -> Result<LensNode> {
-        todo!()
+        validate_required_lens_text("generated-ui summary_card title", &self.title)?;
+        validate_required_lens_text("generated-ui summary_card body", &self.body)?;
+
+        let mut root = LensNode::with_fallback_text(
+            LensAtomId::new("summary-card-root")?,
+            LensAtom::Sheet(CollectionAtom {
+                title: self.title.clone(),
+                rows: Vec::new(),
+            }),
+            self.title.clone(),
+        );
+        root.children.push(LensNode::with_fallback_text(
+            LensAtomId::new("summary-card-body")?,
+            LensAtom::TextBlock(TextBlockAtom {
+                spans: vec![LensTextSpan::Literal(self.body.clone())],
+            }),
+            self.body.clone(),
+        ));
+        for (index, detail) in self.details.iter().enumerate() {
+            root.children.push(LensNode::new(
+                LensAtomId::new(format!("summary-card-detail-{index}"))?,
+                LensAtom::MetaLine(detail.clone()),
+            ));
+        }
+
+        validate_lens_tree(&root)?;
+        Ok(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn summary(title: &str, body: &str) -> GeneratedUiPrebuilt {
+        serde_json::from_value(json!({
+            "name": "summary_card",
+            "props": { "title": title, "body": body, "details": [] },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_summary_card_expands_to_a_sheet_with_its_body_and_refuses_an_empty_title() {
+        let root = summary("Week", "Three things moved").expand().unwrap();
+        assert_eq!(root.id.as_str(), "summary-card-root");
+        assert!(matches!(root.atom, LensAtom::Sheet(_)));
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].fallback_text.as_str(), "Three things moved");
+        assert_eq!(
+            summary(" ", "body").expand(),
+            Err(Error::InvalidConfig("generated-ui summary_card title must not be empty".into()))
+        );
+        assert_eq!(
+            summary("Week", "").expand(),
+            Err(Error::InvalidConfig("generated-ui summary_card body must not be empty".into()))
+        );
+    }
+
+    #[test]
+    fn every_primitive_but_the_component_is_in_the_kit_and_names_its_wire_kind() {
+        assert_eq!(GeneratedUiPrimitive::ALL.len() + 1, crate::wire::atom::GENERATED_LENS_ATOM_KINDS.len());
+        for (primitive, kind) in GeneratedUiPrimitive::ALL.iter().zip(crate::wire::atom::GENERATED_LENS_ATOM_KINDS) {
+            assert_eq!(primitive.as_str(), *kind);
+            assert_eq!(serde_json::to_value(primitive).unwrap(), json!(kind));
+        }
+        assert_eq!(GeneratedUiPrimitive::ResultSet.minimum_catalog_version(), 3);
+        assert_eq!(GeneratedUiPrimitive::Media.minimum_catalog_version(), 2);
+    }
+
+    /// Reaches `GeneratedUiCatalogVersion::lens_atom_kit` (genui_app_catalog.rs, the other port builder's list).
+    #[test]
+    fn text_always_renders_and_a_primitive_needs_its_minimum_kit_stamp() {
+        let text_only = GeneratedUiSurfaceCapabilities::text_only();
+        assert!(text_only.supports(GeneratedUiPrimitive::TextBlock));
+        assert!(!text_only.supports(GeneratedUiPrimitive::Sheet));
+        let all = GeneratedUiSurfaceCapabilities::all_atom_kit();
+        assert!(GeneratedUiPrimitive::ALL.iter().all(|primitive| all.supports(*primitive)));
+        assert!(!all.supports(GeneratedUiPrimitive::Component), "a component is decided by supports_atom");
+        let old_kit = GeneratedUiSurfaceCapabilities::new(GeneratedUiCatalog::LensAtomKit, 2, GeneratedUiPrimitive::ALL.to_vec());
+        assert!(!old_kit.supports(GeneratedUiPrimitive::ResultSet));
+        assert!(old_kit.supports(GeneratedUiPrimitive::Media));
+        assert!(GeneratedUiSurfaceCapabilities::new(GeneratedUiCatalog::LensAtomKit, 0, Vec::new()).supports(GeneratedUiPrimitive::TextBlock));
     }
 }
