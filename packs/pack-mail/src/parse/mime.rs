@@ -66,21 +66,25 @@ type Fields = Vec<(String, Vec<u8>)>;
 /// A header block's fields (names lowercased, values unfolded, at most `max` kept) and where the body starts.
 fn split_header(bytes: &[u8], max: usize) -> (Fields, usize) {
     let mut fields: Fields = Vec::new();
+    // Whether the field being read is kept: the folded lines of one that is not belong to no field before it.
+    let mut kept = false;
     for line in lines(bytes) {
         let text = &bytes[line.start..line.end];
         if text.is_empty() {
             return (fields, line.next);
         }
         if matches!(text[0], b' ' | b'\t') {
-            if let Some((_, value)) = fields.last_mut() {
+            if let Some((_, value)) = fields.last_mut().filter(|_| kept) {
                 value.extend_from_slice(text);
             }
             continue;
         }
+        kept = false;
         let Some(colon) = text.iter().position(|&b| b == b':') else { continue };
         let name = String::from_utf8_lossy(&text[..colon]).trim().to_ascii_lowercase();
         if !name.is_empty() && !name.contains(char::is_whitespace) && fields.len() < max {
             fields.push((name, text[colon + 1..].trim_ascii_start().to_vec()));
+            kept = true;
         }
     }
     (fields, bytes.len())
@@ -648,6 +652,14 @@ mod tests {
         assert_eq!(decode_words(b"=?utf-8?B?Pz8_?="), "=?utf-8?B?Pz8_?=");
         assert_eq!(decode_words(b"=?utf-8?B?w6k=w6k=?="), "=?utf-8?B?w6k=w6k=?=");
         assert_eq!(decode_words(b"=?Shift_JIS?B?k/qWew==?="), "\u{65E5}\u{672C}");
+    }
+
+    /// The folded line of a field that is not kept (a name that is none, a field past the bound) is not read into
+    /// the field before it.
+    #[test]
+    fn a_fold_of_a_field_not_kept_joins_no_other_field() {
+        let message = MimeMessage::parse(b"Subject: a\r\nNo Name: x\r\n folded\r\nX-Late: y\r\n more\r\n\r\n", &ParseBounds { fields: 1, ..ParseBounds::DEFAULT });
+        assert_eq!(message.header("subject").as_deref(), Some("a"));
     }
 
     /// Siblings past the part budget are never listed: the body is read no further than the last part kept.
