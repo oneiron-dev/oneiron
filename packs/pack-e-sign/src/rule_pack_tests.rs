@@ -9,7 +9,10 @@ fn row(id: &str, waivable: bool) -> ComplianceRow {
         kind: ComplianceRowKind::Requirement,
         waivable,
         rule: "the signer reviews before completing".into(),
-        source: ComplianceSource { citation: "UETA s10".into(), url: "https://example.com/ueta".into() },
+        source: ComplianceSource {
+            citation: "UETA s10".into(),
+            url: "https://example.com/ueta".into(),
+        },
         verified_at: 1,
         version: 1,
     }
@@ -27,7 +30,10 @@ fn pack(version: u32) -> RulePack {
             notices: EsignNoticeSwitches::default(),
             token_cap_seconds: None,
         },
-        rows: vec![row(REVIEW_BEFORE_COMPLETE_ROW, false), row("eu.eidas.notice", true)],
+        rows: vec![
+            row(REVIEW_BEFORE_COMPLETE_ROW, false),
+            row("eu.eidas.notice", true),
+        ],
     }
 }
 
@@ -42,7 +48,10 @@ fn a_pack_keeps_the_review_row_as_a_requirement_that_cannot_be_waived() {
     assert!(validate_rule_pack(&removed).is_err());
     let mut twice = pack(1);
     twice.rows.push(row("eu.eidas.notice", true));
-    assert_eq!(validate_rule_pack(&twice).unwrap_err().reason, "two compliance rows share one id");
+    assert_eq!(
+        validate_rule_pack(&twice).unwrap_err().reason,
+        "two compliance rows share one id"
+    );
     let mut blank = pack(1);
     blank.rows[1].source.url = " ".into();
     assert!(validate_rule_pack(&blank).is_err());
@@ -52,31 +61,58 @@ fn a_pack_keeps_the_review_row_as_a_requirement_that_cannot_be_waived() {
 #[test]
 fn a_change_is_ordered_against_the_pack_in_force() {
     let current = pack(1);
-    assert_eq!(classify_rule_change(&current, &pack(1)).unwrap_err().reason, "an amend must advance the pack version");
+    assert_eq!(
+        classify_rule_change(&current, &pack(1)).unwrap_err().reason,
+        "an amend must advance the pack version"
+    );
     let mut refreshed = pack(2);
     refreshed.rows[1].verified_at = 99;
-    assert_eq!(classify_rule_change(&current, &refreshed), Ok(RuleChangeClass::MetadataRefresh));
+    assert_eq!(
+        classify_rule_change(&current, &refreshed),
+        Ok(RuleChangeClass::MetadataRefresh)
+    );
     let mut shorter = pack(2);
     shorter.lifecycle.expiry_after_seconds -= 1;
-    assert_eq!(classify_rule_change(&current, &shorter), Ok(RuleChangeClass::Tightening));
+    assert_eq!(
+        classify_rule_change(&current, &shorter),
+        Ok(RuleChangeClass::Tightening)
+    );
     let mut capped = pack(2);
     capped.lifecycle.token_cap_seconds = Some(86_400);
-    assert_eq!(classify_rule_change(&current, &capped), Ok(RuleChangeClass::Tightening));
+    assert_eq!(
+        classify_rule_change(&current, &capped),
+        Ok(RuleChangeClass::Tightening)
+    );
     let mut made_law = pack(2);
     made_law.rows[1].waivable = false;
-    assert_eq!(classify_rule_change(&current, &made_law), Ok(RuleChangeClass::Tightening));
+    assert_eq!(
+        classify_rule_change(&current, &made_law),
+        Ok(RuleChangeClass::Tightening)
+    );
     let mut sooner = pack(2);
     sooner.lifecycle.first_reminder_after_seconds -= 1;
-    assert_eq!(classify_rule_change(&current, &sooner), Ok(RuleChangeClass::LooseningOrAmbiguous));
+    assert_eq!(
+        classify_rule_change(&current, &sooner),
+        Ok(RuleChangeClass::LooseningOrAmbiguous)
+    );
     let mut quiet = pack(2);
     quiet.lifecycle.notices.expiry = false;
-    assert_eq!(classify_rule_change(&current, &quiet), Ok(RuleChangeClass::LooseningOrAmbiguous));
+    assert_eq!(
+        classify_rule_change(&current, &quiet),
+        Ok(RuleChangeClass::LooseningOrAmbiguous)
+    );
     let mut dropped = pack(2);
     dropped.rows.pop();
-    assert_eq!(classify_rule_change(&current, &dropped), Ok(RuleChangeClass::LooseningOrAmbiguous));
+    assert_eq!(
+        classify_rule_change(&current, &dropped),
+        Ok(RuleChangeClass::LooseningOrAmbiguous)
+    );
     let mut added = pack(2);
     added.rows.push(row("uk.eca.notice", true));
-    assert_eq!(classify_rule_change(&current, &added), Ok(RuleChangeClass::LooseningOrAmbiguous));
+    assert_eq!(
+        classify_rule_change(&current, &added),
+        Ok(RuleChangeClass::LooseningOrAmbiguous)
+    );
 }
 
 #[test]

@@ -44,7 +44,11 @@ impl EsignState {
             .recipients
             .iter()
             .map(|r| {
-                let signing = if r.role.acts() { SigningStatus::Waiting } else { SigningStatus::Completed };
+                let signing = if r.role.acts() {
+                    SigningStatus::Waiting
+                } else {
+                    SigningStatus::Completed
+                };
                 let progress = RecipientState {
                     delivery: DeliveryStatus::Unsent,
                     signing,
@@ -101,12 +105,16 @@ impl EsignState {
 
     /// One target at the first overdue recipient who still acts; an outcome already waiting for its seal wins.
     pub fn expiry_target(&self, now: u64) -> ExpiryTarget {
-        if !matches!(self.status, DocumentStatus::Draft | DocumentStatus::Pending) || self.ready_to_seal() {
+        if !matches!(self.status, DocumentStatus::Draft | DocumentStatus::Pending)
+            || self.ready_to_seal()
+        {
             return None;
         }
         let overdue = self.document.recipients.iter().find(|r| {
             let progress = &self.recipients[&r.id];
-            r.role.acts() && progress.signing != SigningStatus::Completed && now >= progress.expires_at
+            r.role.acts()
+                && progress.signing != SigningStatus::Completed
+                && now >= progress.expires_at
         });
         if let Some(recipient) = overdue {
             return Some(Some(recipient.id.clone()));
@@ -119,7 +127,10 @@ impl EsignState {
         self.document.kind == DocumentKind::Document
             && ((self.status == DocumentStatus::Pending
                 && (self.rejection.is_some()
-                    || self.recipients.values().all(|r| r.signing == SigningStatus::Completed)))
+                    || self
+                        .recipients
+                        .values()
+                        .all(|r| r.signing == SigningStatus::Completed)))
                 || self.reseal_pending)
     }
 
@@ -128,13 +139,22 @@ impl EsignState {
             if dictated.is_some() {
                 return Err(Refused("next signer only applies to sequential documents"));
             }
-            for r in self.recipients.values_mut().filter(|r| r.signing == SigningStatus::Waiting) {
+            for r in self
+                .recipients
+                .values_mut()
+                .filter(|r| r.signing == SigningStatus::Waiting)
+            {
                 r.signing = SigningStatus::Ready;
             }
             return Ok(());
         }
         let next = match dictated {
-            Some(id) if self.recipients.get(id).is_none_or(|r| r.signing != SigningStatus::Waiting) => {
+            Some(id)
+                if self
+                    .recipients
+                    .get(id)
+                    .is_none_or(|r| r.signing != SigningStatus::Waiting) =>
+            {
                 return Err(Refused("next signer is not waiting"));
             }
             Some(id) => Some(id.to_owned()),
@@ -155,7 +175,10 @@ impl EsignState {
     /// Whether it is `recipient`'s turn at `now`: the request is pending and not declined, the recipient is ready,
     /// and neither the recipient's window nor the request's has ended.
     pub fn require_turn(&self, recipient: &str, now: u64) -> Checked<()> {
-        let row = self.recipients.get(recipient).ok_or(Refused("unknown recipient"))?;
+        let row = self
+            .recipients
+            .get(recipient)
+            .ok_or(Refused("unknown recipient"))?;
         if self.status != DocumentStatus::Pending
             || self.rejection.is_some()
             || row.signing != SigningStatus::Ready
@@ -167,7 +190,12 @@ impl EsignState {
         Ok(())
     }
 
-    fn require_verified_turn(&self, recipient: &str, now: u64, refusal: &'static str) -> Checked<()> {
+    fn require_verified_turn(
+        &self,
+        recipient: &str,
+        now: u64,
+        refusal: &'static str,
+    ) -> Checked<()> {
         self.require_turn(recipient, now)?;
         if self.recipients[recipient].access != AccessStatus::Verified {
             return Err(Refused(refusal));
@@ -176,7 +204,9 @@ impl EsignState {
     }
 
     fn progress_mut(&mut self, recipient: &str) -> Checked<&mut RecipientState> {
-        self.recipients.get_mut(recipient).ok_or(Refused("unknown recipient"))
+        self.recipients
+            .get_mut(recipient)
+            .ok_or(Refused("unknown recipient"))
     }
 
     /// The rung of the reminder due to `recipient` at `now`, or `None`. The same rule judges a reminder before it
@@ -186,7 +216,10 @@ impl EsignState {
         let Some(rules) = &self.document.lifecycle else {
             return Ok(None);
         };
-        let progress = self.recipients.get(recipient).ok_or(Refused("unknown reminder recipient"))?;
+        let progress = self
+            .recipients
+            .get(recipient)
+            .ok_or(Refused("unknown reminder recipient"))?;
         if self.status != DocumentStatus::Pending
             || self.rejection.is_some()
             || progress.signing != SigningStatus::Ready
@@ -195,7 +228,9 @@ impl EsignState {
         {
             return Ok(None);
         }
-        let sent = self.sent_at.ok_or(Refused("pending document has no send claim"))?;
+        let sent = self
+            .sent_at
+            .ok_or(Refused("pending document has no send claim"))?;
         if now > sent.saturating_add(rules.reminder_cap_seconds) {
             return Ok(None);
         }
@@ -215,26 +250,38 @@ impl EsignState {
         if now >= self.document.expires_at {
             return Some("the document's deadline passed");
         }
-        if !self.document.recipients.iter().any(|r| r.id == recipient && r.email == email) {
+        if !self
+            .document
+            .recipients
+            .iter()
+            .any(|r| r.id == recipient && r.email == email)
+        {
             return Some("the recipient changed since the send");
         }
         let Some(progress) = self.recipients.get(recipient) else {
             return Some("the recipient changed since the send");
         };
-        if matches!(progress.signing, SigningStatus::Completed | SigningStatus::Rejected) {
+        if matches!(
+            progress.signing,
+            SigningStatus::Completed | SigningStatus::Rejected
+        ) {
             return Some("the recipient already answered");
         }
         (now >= progress.expires_at).then_some("the recipient's signing window closed")
     }
 
     fn required_fields_incomplete(&self, recipient: &str) -> bool {
-        self.document.fields.iter().filter(|f| f.recipient == recipient && f.required).any(|f| {
-            self.signatures.get(&f.id).is_none_or(|s| match &s.value {
-                FieldValue::Text(v) => v.trim().is_empty(),
-                FieldValue::Checked(checked) => !checked,
-                FieldValue::Signature { .. } => false,
+        self.document
+            .fields
+            .iter()
+            .filter(|f| f.recipient == recipient && f.required)
+            .any(|f| {
+                self.signatures.get(&f.id).is_none_or(|s| match &s.value {
+                    FieldValue::Text(v) => v.trim().is_empty(),
+                    FieldValue::Checked(checked) => !checked,
+                    FieldValue::Signature { .. } => false,
+                })
             })
-        })
     }
 
     /// Moves the state by `event` at `now`, or refuses it; a state an event was refused on is dropped, not kept.
@@ -261,11 +308,15 @@ impl EsignState {
                 self.promote(None)?;
             }
             EsignEvent::Viewed { recipient } => {
-                let progress = self.recipients.get(recipient).ok_or(Refused("unknown recipient"))?;
+                let progress = self
+                    .recipients
+                    .get(recipient)
+                    .ok_or(Refused("unknown recipient"))?;
                 if self.status == DocumentStatus::Draft
                     || now >= progress.expires_at
                     || now >= self.document.expires_at
-                    || (self.status == DocumentStatus::Pending && progress.signing == SigningStatus::Waiting)
+                    || (self.status == DocumentStatus::Pending
+                        && progress.signing == SigningStatus::Waiting)
                 {
                     return Err(Refused("recipient view unavailable"));
                 }
@@ -278,7 +329,11 @@ impl EsignState {
                 self.progress_mut(recipient)?.access = AccessStatus::Verified;
             }
             EsignEvent::FieldSaved { signature } => {
-                self.require_verified_turn(&signature.recipient, now, "access authentication required")?;
+                self.require_verified_turn(
+                    &signature.recipient,
+                    now,
+                    "access authentication required",
+                )?;
                 let field = self
                     .document
                     .fields
@@ -286,14 +341,22 @@ impl EsignState {
                     .find(|f| f.id == signature.field && f.recipient == signature.recipient)
                     .ok_or(Refused("field is not assigned to recipient"))?;
                 validate_value(field, &signature.value)?;
-                self.signatures.insert(signature.field.clone(), signature.clone());
+                self.signatures
+                    .insert(signature.field.clone(), signature.clone());
                 // A saved field voids the recipient's review: they review again before they complete.
                 self.reviews.remove(&signature.recipient);
             }
-            EsignEvent::Reviewed { recipient, items, values, authentication_method } => {
+            EsignEvent::Reviewed {
+                recipient,
+                items,
+                values,
+                authentication_method,
+            } => {
                 self.require_verified_turn(recipient, now, "access authentication required")?;
                 if *items != self.document.items || *values != self.recipient_values(recipient) {
-                    return Err(Refused("a review binds the frozen items and the recipient's current values"));
+                    return Err(Refused(
+                        "a review binds the frozen items and the recipient's current values",
+                    ));
                 }
                 let review = EsignReview {
                     items: items.clone(),
@@ -302,7 +365,9 @@ impl EsignState {
                 };
                 self.reviews.insert(recipient.clone(), review);
             }
-            EsignEvent::Signed { recipient, next, .. } => {
+            EsignEvent::Signed {
+                recipient, next, ..
+            } => {
                 self.require_verified_turn(recipient, now, "access authentication required")?;
                 if self.required_fields_incomplete(recipient) {
                     return Err(Refused("required fields are incomplete"));
@@ -339,7 +404,9 @@ impl EsignState {
                 if self.next_reminder(recipient, now)? != Some(*rung) {
                     return Err(Refused("reminder is not due"));
                 }
-                let count = rung.checked_add(1).ok_or(Refused("reminder rung overflow"))?;
+                let count = rung
+                    .checked_add(1)
+                    .ok_or(Refused("reminder rung overflow"))?;
                 self.reminders_sent.insert(recipient.clone(), count);
                 self.reminder_at.insert(recipient.clone(), now);
             }
@@ -355,14 +422,24 @@ impl EsignState {
                 }
                 self.document.expires_at = *expires_at;
                 for recipient in &mut self.document.recipients {
-                    let progress = self.recipients.get_mut(&recipient.id).ok_or(Refused("unknown recipient"))?;
-                    if !matches!(progress.signing, SigningStatus::Completed | SigningStatus::Rejected) {
+                    let progress = self
+                        .recipients
+                        .get_mut(&recipient.id)
+                        .ok_or(Refused("unknown recipient"))?;
+                    if !matches!(
+                        progress.signing,
+                        SigningStatus::Completed | SigningStatus::Rejected
+                    ) {
                         progress.expires_at = *expires_at;
                         recipient.expires_at = *expires_at;
                     }
                 }
             }
-            EsignEvent::Sealed { rejected, item_sha256, item_profiles } => {
+            EsignEvent::Sealed {
+                rejected,
+                item_sha256,
+                item_profiles,
+            } => {
                 if !self.ready_to_seal()
                     || *rejected != self.rejection.is_some()
                     || item_sha256.len() != self.document.items.len()
@@ -371,7 +448,11 @@ impl EsignState {
                 {
                     return Err(Refused("seal outcome is not justified"));
                 }
-                self.status = if *rejected { DocumentStatus::Rejected } else { DocumentStatus::Completed };
+                self.status = if *rejected {
+                    DocumentStatus::Rejected
+                } else {
+                    DocumentStatus::Completed
+                };
                 self.sealed_sha256 = item_sha256.clone();
                 self.reseal_pending = false;
             }
@@ -379,9 +460,14 @@ impl EsignState {
                 canonical_reference(owner)?;
                 if authority.is_empty()
                     || authority.len() > TEXT_BYTES_AT_MOST
-                    || !matches!(self.status, DocumentStatus::Completed | DocumentStatus::Rejected)
+                    || !matches!(
+                        self.status,
+                        DocumentStatus::Completed | DocumentStatus::Rejected
+                    )
                 {
-                    return Err(Refused("reseal needs owner authorization and a sealed outcome"));
+                    return Err(Refused(
+                        "reseal needs owner authorization and a sealed outcome",
+                    ));
                 }
                 self.reseal_pending = true;
             }

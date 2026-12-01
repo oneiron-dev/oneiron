@@ -95,28 +95,46 @@ pub fn validate_rule_pack(pack: &RulePack) -> Result<(), RulePackRefused> {
         return Err(refused("the pack version starts at 1"));
     }
     if pack.lifecycle.validate().is_err() {
-        return Err(refused("the lifecycle default row is not a valid lifecycle"));
+        return Err(refused(
+            "the lifecycle default row is not a valid lifecycle",
+        ));
     }
     if pack.rows.len() > RULE_ROWS_AT_MOST {
         return Err(refused("too many compliance rows"));
     }
     let mut ids = BTreeSet::new();
     for row in &pack.rows {
-        let filled = [&row.id, &row.regime, &row.rule, &row.source.citation, &row.source.url];
+        let filled = [
+            &row.id,
+            &row.regime,
+            &row.rule,
+            &row.source.citation,
+            &row.source.url,
+        ];
         if !filled.iter().all(|value| text_fits(value)) {
             return Err(refused("a compliance row has a blank required field"));
         }
         if row.verified_at == 0 || row.version == 0 {
-            return Err(refused("a compliance row needs a verified_at and a version"));
+            return Err(refused(
+                "a compliance row needs a verified_at and a version",
+            ));
         }
         if !ids.insert(row.id.as_str()) {
             return Err(refused("two compliance rows share one id"));
         }
     }
-    match pack.rows.iter().find(|row| row.id == REVIEW_BEFORE_COMPLETE_ROW) {
+    match pack
+        .rows
+        .iter()
+        .find(|row| row.id == REVIEW_BEFORE_COMPLETE_ROW)
+    {
         Some(row) if !row.waivable && row.kind == ComplianceRowKind::Requirement => Ok(()),
-        Some(_) => Err(refused("the UETA section 10 review-before-complete row is a non-waivable requirement")),
-        None => Err(refused("the non-waivable UETA section 10 review-before-complete row may not be removed")),
+        Some(_) => Err(refused(
+            "the UETA section 10 review-before-complete row is a non-waivable requirement",
+        )),
+        None => Err(refused(
+            "the non-waivable UETA section 10 review-before-complete row may not be removed",
+        )),
     }
 }
 
@@ -132,7 +150,10 @@ fn same_law(a: &ComplianceRow, b: &ComplianceRow) -> bool {
 
 /// Orders `proposed` against `current`; refuses a proposal that does not advance the version or that waives,
 /// rewrites or removes a row that cannot be waived. Rows are looked up by id in a map: linear in the two packs.
-pub fn classify_rule_change(current: &RulePack, proposed: &RulePack) -> Result<RuleChangeClass, RulePackRefused> {
+pub fn classify_rule_change(
+    current: &RulePack,
+    proposed: &RulePack,
+) -> Result<RuleChangeClass, RulePackRefused> {
     validate_rule_pack(proposed)?;
     if current.rows.len() > RULE_ROWS_AT_MOST {
         return Err(refused("too many compliance rows"));
@@ -140,10 +161,14 @@ pub fn classify_rule_change(current: &RulePack, proposed: &RulePack) -> Result<R
     if proposed.pack_version <= current.pack_version {
         return Err(refused("an amend must advance the pack version"));
     }
-    let proposed_rows: BTreeMap<&str, &ComplianceRow> = proposed.rows.iter().map(|r| (r.id.as_str(), r)).collect();
-    let current_rows: BTreeMap<&str, &ComplianceRow> = current.rows.iter().map(|r| (r.id.as_str(), r)).collect();
+    let proposed_rows: BTreeMap<&str, &ComplianceRow> =
+        proposed.rows.iter().map(|r| (r.id.as_str(), r)).collect();
+    let current_rows: BTreeMap<&str, &ComplianceRow> =
+        current.rows.iter().map(|r| (r.id.as_str(), r)).collect();
     for kept in current.rows.iter().filter(|row| !row.waivable) {
-        let unchanged = proposed_rows.get(kept.id.as_str()).is_some_and(|row| !row.waivable && same_law(row, kept));
+        let unchanged = proposed_rows
+            .get(kept.id.as_str())
+            .is_some_and(|row| !row.waivable && same_law(row, kept));
         if !unchanged {
             return Err(RulePackRefused {
                 reason: "a non-waivable row may not be waived, rewritten or removed",
@@ -155,10 +180,26 @@ pub fn classify_rule_change(current: &RulePack, proposed: &RulePack) -> Result<R
     // A longer window or reminder cap, and an earlier or more frequent reminder, widen what the pack sends and how
     // long a link may sign; an unset link cap lets a link live to the deadline, the widest cap.
     let mut orders = vec![
-        order(now_rules.expiry_after_seconds, new_rules.expiry_after_seconds, true),
-        order(now_rules.reminder_cap_seconds, new_rules.reminder_cap_seconds, true),
-        order(now_rules.first_reminder_after_seconds, new_rules.first_reminder_after_seconds, false),
-        order(now_rules.repeat_reminder_every_seconds, new_rules.repeat_reminder_every_seconds, false),
+        order(
+            now_rules.expiry_after_seconds,
+            new_rules.expiry_after_seconds,
+            true,
+        ),
+        order(
+            now_rules.reminder_cap_seconds,
+            new_rules.reminder_cap_seconds,
+            true,
+        ),
+        order(
+            now_rules.first_reminder_after_seconds,
+            new_rules.first_reminder_after_seconds,
+            false,
+        ),
+        order(
+            now_rules.repeat_reminder_every_seconds,
+            new_rules.repeat_reminder_every_seconds,
+            false,
+        ),
         order(
             now_rules.token_cap_seconds.unwrap_or(u64::MAX),
             new_rules.token_cap_seconds.unwrap_or(u64::MAX),
@@ -183,7 +224,11 @@ pub fn classify_rule_change(current: &RulePack, proposed: &RulePack) -> Result<R
             }
         }
     }
-    if current.rows.iter().any(|held| !proposed_rows.contains_key(held.id.as_str())) {
+    if current
+        .rows
+        .iter()
+        .any(|held| !proposed_rows.contains_key(held.id.as_str()))
+    {
         orders.push(Some(true));
     }
     let loosened = orders.contains(&Some(true));

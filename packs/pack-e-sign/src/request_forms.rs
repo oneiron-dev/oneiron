@@ -200,7 +200,14 @@ pub struct EsignNoticeSwitches {
 
 impl Default for EsignNoticeSwitches {
     fn default() -> Self {
-        Self { invite: true, pending: true, completed: true, rejection: true, void: true, expiry: true }
+        Self {
+            invite: true,
+            pending: true,
+            completed: true,
+            rejection: true,
+            void: true,
+            expiry: true,
+        }
     }
 }
 
@@ -257,12 +264,20 @@ pub type SealProfileEvidence = Vec<u8>;
 /// One event of a request. The state is read from the events, in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EsignEvent {
-    Drafted { document: EsignDocument },
+    Drafted {
+        document: EsignDocument,
+    },
     Sent,
-    Viewed { recipient: String },
+    Viewed {
+        recipient: String,
+    },
     /// A link proved an agent's access: no "viewed" is written for an agent (FIX 7855).
-    AccessVerified { recipient: String },
-    FieldSaved { signature: SignatureRow },
+    AccessVerified {
+        recipient: String,
+    },
+    FieldSaved {
+        signature: SignatureRow,
+    },
     /// The signer reviewed the frozen items and their own values; the next saved field voids it.
     Reviewed {
         recipient: String,
@@ -270,16 +285,40 @@ pub enum EsignEvent {
         values: BTreeMap<String, FieldValue>,
         authentication_method: EsignAuthenticationMethod,
     },
-    Signed { recipient: String, next: Option<String>, evidence: EsignSigningEvidence, items: Vec<EsignItem> },
-    Declined { recipient: String, reason: String },
-    Voided { reason: String },
-    Expired { recipient: Option<String> },
-    Reminded { recipient: String, rung: u32 },
+    Signed {
+        recipient: String,
+        next: Option<String>,
+        evidence: EsignSigningEvidence,
+        items: Vec<EsignItem>,
+    },
+    Declined {
+        recipient: String,
+        reason: String,
+    },
+    Voided {
+        reason: String,
+    },
+    Expired {
+        recipient: Option<String>,
+    },
+    Reminded {
+        recipient: String,
+        rung: u32,
+    },
     /// The pending request's window moved to `expires_at`, and with it every recipient's window not yet finished.
-    Extended { expires_at: u64 },
+    Extended {
+        expires_at: u64,
+    },
     /// Written only after the sealed copy of every item verified.
-    Sealed { rejected: bool, item_sha256: Vec<[u8; 32]>, item_profiles: Vec<SealProfileEvidence> },
-    ResealRequested { owner: String, authority: String },
+    Sealed {
+        rejected: bool,
+        item_sha256: Vec<[u8; 32]>,
+        item_profiles: Vec<SealProfileEvidence>,
+    },
+    ResealRequested {
+        owner: String,
+        authority: String,
+    },
 }
 
 impl EsignEvent {
@@ -298,7 +337,9 @@ impl EsignEvent {
             Self::Expired { .. } => "expired",
             Self::Reminded { .. } => "reminded",
             Self::Extended { .. } => "extended",
-            Self::Sealed { rejected: false, .. } => "completed",
+            Self::Sealed {
+                rejected: false, ..
+            } => "completed",
             Self::Sealed { rejected: true, .. } => "rejected",
             Self::ResealRequested { .. } => "reseal_requested",
         }
@@ -306,7 +347,10 @@ impl EsignEvent {
 
     /// A decline, a void or an expiry narrows the request, so it lands even while an earlier event waits on an ask.
     pub fn narrows(&self) -> bool {
-        matches!(self, Self::Declined { .. } | Self::Voided { .. } | Self::Expired { .. })
+        matches!(
+            self,
+            Self::Declined { .. } | Self::Voided { .. } | Self::Expired { .. }
+        )
     }
 }
 
@@ -324,7 +368,11 @@ pub struct EsignEventRow {
 /// reserved form (a first byte and fifteen bytes of `ff`).
 pub fn canonical_reference(value: &str) -> Checked<()> {
     let bytes = value.as_bytes();
-    if bytes.len() != 32 || !bytes.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) {
+    if bytes.len() != 32
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    {
         return Err(Refused("noncanonical reference"));
     }
     let all = |c: u8| bytes.iter().all(|b| *b == c);
@@ -383,7 +431,9 @@ pub fn validate_document(doc: &EsignDocument, now: u64) -> Checked<()> {
             return Err(Refused("invalid natural-person requirement"));
         }
         if r.natural_person.is_some() && r.automated {
-            return Err(Refused("the law keeps this signature with a natural person"));
+            return Err(Refused(
+                "the law keeps this signature with a natural person",
+            ));
         }
     }
     let mut fields = BTreeSet::new();
@@ -406,7 +456,9 @@ pub fn validate_document(doc: &EsignDocument, now: u64) -> Checked<()> {
         }
         match &f.meta {
             // The author's max_bytes is the form's contract.
-            FieldMeta::Text { max_bytes } if *max_bytes == 0 => return Err(Refused("invalid text field")),
+            FieldMeta::Text { max_bytes } if *max_bytes == 0 => {
+                return Err(Refused("invalid text field"));
+            }
             FieldMeta::Select { options }
                 if options.is_empty()
                     || options.len() > CHOICES_AT_MOST
@@ -436,16 +488,25 @@ pub fn validate_value(field: &EsignField, value: &FieldValue) -> Checked<()> {
         (FieldMeta::Date | FieldMeta::Name, FieldValue::Text(v)) => !v.is_empty() && text_within(v),
         _ => false,
     };
-    if fits { Ok(()) } else { Err(Refused("field value does not match field metadata")) }
+    if fits {
+        Ok(())
+    } else {
+        Err(Refused("field value does not match field metadata"))
+    }
 }
 
 /// `body` under `rules`, as a request is drafted with its rules: a zero deadline of the request or of a recipient
 /// is set from the window counted from `now`, and the rules are kept on the draft.
-pub fn with_lifecycle(body: &EsignDocument, now: u64, rules: &EsignLifecycleRules) -> Checked<EsignDocument> {
+pub fn with_lifecycle(
+    body: &EsignDocument,
+    now: u64,
+    rules: &EsignLifecycleRules,
+) -> Checked<EsignDocument> {
     rules.validate()?;
     let mut body = body.clone();
     let expires = if body.expires_at == 0 || body.recipients.iter().any(|r| r.expires_at == 0) {
-        now.checked_add(rules.expiry_after_seconds).ok_or(Refused("expiry overflow"))?
+        now.checked_add(rules.expiry_after_seconds)
+            .ok_or(Refused("expiry overflow"))?
     } else {
         0
     };

@@ -10,7 +10,10 @@ pub const EVENTS_AT_MOST: usize = 100_000;
 /// Whether `rows`, in the order of their sequence, are one hash chain from the first event: the sequences run from
 /// 0 with no gap, each row names the hash of the row before (zero for the first), and no row is earlier than the
 /// one before. `hash_of` is the hash of a written row.
-pub fn check_event_chain(rows: &[EsignEventRow], hash_of: impl Fn(&EsignEventRow) -> [u8; 32]) -> Checked<()> {
+pub fn check_event_chain(
+    rows: &[EsignEventRow],
+    hash_of: impl Fn(&EsignEventRow) -> [u8; 32],
+) -> Checked<()> {
     if rows.len() > EVENTS_AT_MOST {
         return Err(Refused("too many document events"));
     }
