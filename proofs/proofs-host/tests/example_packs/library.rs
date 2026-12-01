@@ -34,6 +34,8 @@ pub mod kinds {
     pub const CARD: Name = Name::new("library.card");
     /// A shelf: a plain table of the pack's own, read by anyone in its place, that goes with nothing.
     pub const SHELF: Name = Name::new("library.shelf");
+    /// A crate: a second kind in the shelves' table, for the door of a row of another kind put over a shelf's key.
+    pub const CRATE: Name = Name::new("library.crate");
     /// A topic: an Entity with a text document.
     pub const TOPIC: Name = Name::new("library.topic");
     /// A fact about a topic: a Claim.
@@ -51,6 +53,8 @@ pub mod verbs {
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
+    /// For the doors only: puts a crate, a row of another kind, over a shelf's key.
+    pub const CRATE_OVER_SHELF: Name = Name::new("library.shelf.crate_over");
     /// The read of the Setting at one shelf.
     pub const LOAN_DAYS: Name = Name::new("library.shelf.loan_days_of");
     /// The read of ONE PERSON'S own value of the Setting at one shelf: the person is named in the input.
@@ -118,7 +122,8 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let shelf = KindDecl::new(kinds::SHELF, kinds::SHELF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     let topic = KindDecl::new(kinds::TOPIC, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     let fact = KindDecl::new(kinds::FACT, TABLE_CLAIM, Shape::Claim);
-    vec![page, card, shelf, topic, fact]
+    let crate_ = KindDecl::new(kinds::CRATE, kinds::SHELF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    vec![page, card, shelf, crate_, topic, fact]
 }
 
 pub fn declaration() -> Declaration {
@@ -127,7 +132,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -260,6 +265,12 @@ impl CompiledBody for LibraryBody {
             let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::CRATE_OVER_SHELF {
+            // The shelf is read first, as for the delete above: a put over a row is taken only where this act's view gave it.
+            let over: BareArgs = args(input)?;
+            let key = RowKey::new(kinds::SHELF, over.key);
+            let _shown = view.get(&key);
+            done(&(), Batch::new().put(Draft::of(key, kinds::CRATE, cx.place, &Card { note: over.note })))
         } else if name == &verbs::BARE_CARD {
             let bare: BareArgs = args(input)?;
             done(&(), Batch::new().put(Draft::of(RowKey::new(kinds::CARD, bare.key), kinds::CARD, cx.place, &Card { note: bare.note })))
