@@ -221,6 +221,18 @@ fn the_clean_up_leaves_out_a_clip_whose_value_does_not_read_and_reads_a_negative
     assert_eq!(cleaned.deleted, clips, "and the row that does not read is not among them");
 }
 
+/// What a person copied is recorded as observed, not as a model's text, and at the sealed band.
+#[test]
+fn a_clip_is_recorded_as_observed_and_at_the_sealed_band() {
+    use core_pack_api::rows::memory::{RecordBody, Source};
+    let mut bench = Bench::new();
+    let clips = bench.three_clips();
+    let view = bench.store.snapshot();
+    let stored: Vec<RecordBody> = clips.iter().map(|clip| view.get(&record_key(RecordId(*clip))).and_then(|row| row.read()).expect("the clip's record reads")).collect();
+    assert!(stored.iter().all(|body| body.source == Source::Observed), "observed: {stored:?}");
+    assert!(stored.iter().all(|body| body.level == core_pack_api::rows::scope::level::SEALED), "sealed: {stored:?}");
+}
+
 /// The ceiling on what a caller sends: one mark more than `MARKS_CEILING` is refused by that name, and writes nothing.
 #[test]
 fn a_capture_with_more_marks_than_the_ceiling_is_refused_and_names_the_ceiling() {

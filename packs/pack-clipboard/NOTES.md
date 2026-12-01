@@ -1,8 +1,8 @@
 # pack-clipboard: notes after the mend run
 
 Three numbers (tools/crate_seconds.sh pack-clipboard, JOBS=4, median of 3 checks, on the builders' machine shared with
-other builders): check after a one-line edit 0.30 s; tests (build and run) 2.99 s; lines of Rust 1,388
-(code 709, tests 679). The first build's numbers were 0.53 s and 0.71 s, 3.36 s and 4.57 s, 1,038 lines.
+other builders): check after a one-line edit 0.30 s; tests (build and run) 2.99 s; lines of Rust 1,400
+(code 709, tests 691). The first build's numbers were 0.53 s and 0.71 s, 3.36 s and 4.57 s, 1,038 lines.
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
