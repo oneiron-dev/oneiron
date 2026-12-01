@@ -228,8 +228,12 @@ pub fn invite_by_link(part: &PeoplePart, args: LinkInvite) -> Result<LinkInviteD
 impl LinkInviteDraft {
     /// The same invitation, asking for the invitee's account at the machine that admits it. The
     /// inviter then co-signs the terms under [`PURPOSE_INVITER_ADMISSION_BY_ACCOUNT`]. Refused
-    /// when the invitation names the key its invitee will hold.
+    /// when the invitation names the key its invitee will hold, and with no root: before a root a
+    /// vault is one machine and proves its people from that machine's rows by their keys.
     pub fn asking_account(mut self) -> Result<LinkInviteDraft, Refusal> {
+        if self.terms.is_none() {
+            return Err(Refusal::new(words::NO_ROOT, "a vault with no root proves its people by their keys: an invitation there asks for a key"));
+        }
         let proof = self.invitation.proof.as_mut().expect("an invitation by link holds its proof");
         if proof.invitee_key.is_some() {
             return Err(Refusal::new(words::OTHER_PROOF_ASKED, "an invitation that names its invitee's key asks for that key"));

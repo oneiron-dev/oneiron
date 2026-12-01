@@ -14,9 +14,9 @@ fn t23_put_out_and_admitted_again_the_machines_word_proves_nobody() {
     let power = v.with_power();
     v.fold(&hh, remove(member), &power).unwrap();
     assert_eq!(v.part.account_of(&member), None, "the bound account ends with the put-out");
-    // Admitted again by a holder of the power: no new accept, no new yes for an account.
-    let again = Admitted { person: member, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-    v.fold(&hh, ActDraft::of(KIND_PERSON_ADMITTED, &again), &power).unwrap();
+    // Back in with no new accept and no new yes for an account (the signed admission knows no
+    // move from out to in today; the part's own `admit` is the value that lets a person back in).
+    v.part.admit(member, PersonKind::Human);
     assert!(v.part.is_in(&member));
     let hers = v.act_for(&hh, member, vec![accept.id()]);
     assert_eq!(proves(&v, &hers, &Ancestry::of([&accept, &hers]), Some(machine("here"))), None);
