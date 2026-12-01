@@ -535,8 +535,9 @@ struct AnswerHead {
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
 /// chunk's extension and every trailer are read and dropped; a line after the last chunk that is no field is
 /// no trailer, and the bytes are no chunked body. `room` is what the largest answer leaves for the
-/// coded body: a chunk whose size line says that it ends beyond it is refused unread. Nothing is copied before
-/// the body is whole.
+/// coded body: a chunk whose size line says that it ends beyond it is refused at its size line, and the port
+/// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
+/// Nothing is copied before the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
     let line = |from: usize| coded[from..].windows(2).position(|w| w == b"\r\n").map(|end| (&coded[from..from + end], from + end + 2));
     let (mut chunks, mut at) = (Vec::new(), 0);
@@ -921,6 +922,11 @@ mod tests {
         ] {
             assert_eq!(read_as_the_answer_to("POST", &chunked(coded)), None, "{what}");
         }
+        // A chunk that says it ends beyond the bound is refused at its size line: the far side has more to
+        // give, and after the read that brought the size line it is asked for nothing.
+        let mut far = Far { answer: [chunked("fffff\r\n").as_bytes(), &[b'a'; 5_000]].concat(), asked: Vec::new() };
+        assert!(port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"").is_err());
+        assert_eq!((far.asked.len(), far.answer.is_empty()), (1, false), "one read, and bytes the far side still holds");
         // Each malformed body is refused for its own reason, and a body that is not whole yet is none of them.
         assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
         assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
