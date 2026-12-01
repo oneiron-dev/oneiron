@@ -1,11 +1,11 @@
 # pack-typed-judgments (pack `judge`): notes of the first build
 
-- Lines of Rust: 2,242 of code (src without `src/tests.rs`), about 560 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,282 of code (src without `src/tests.rs`), 603 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
   arithmetic). 3,854 old lines are dropped.
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, two measurements on a shared machine at a
   load of about 45): check after a one-line edit 0.87 to 0.97 s, workspace check 0.85 to 1.10 s, tests 3.38 to
-  6.04 s (build and run); `test_change.py`: 31 tests.
+  6.04 s (build and run); `test_change.py`: 32 tests, 0 failed.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on the
   label rows of `standing-questions`. The pure rules behind each are proved; the four every pack owes pass.
 
@@ -30,12 +30,12 @@ No sentence has a stand-in shaped to fit and none is ignored.
 | piece (brief section 3) | mark | old lines | new file(s) | new lines |
 |---|---|---|---|---|
 | the walk of the model rungs (`R/ladder/runner.rs`, `mod.rs`, `slots.rs`) | PORT | 1,480 | `walk.rs` | 264 |
-| a rung as a provider (`R/ladder/providers.rs`, `D/adapters.rs`, `D/big_binding.rs`, `D/native_capture.rs`) and the bodies of the rungs (`R/rules.rs`, `R/local.rs`, `R/seat.rs`, `R/read.rs`, `R/generated.rs`) | PORT | 3,232 | `rung_read.rs`, `generated.rs`, `model_forms.rs` (model-routing's forms, spelt again) | 597 |
+| a rung as a provider (`R/ladder/providers.rs`, `D/adapters.rs`, `D/big_binding.rs`, `D/native_capture.rs`) and the bodies of the rungs (`R/rules.rs`, `R/local.rs`, `R/seat.rs`, `R/read.rs`, `R/generated.rs`) | PORT | 3,232 | `rung_read.rs`, `generated.rs`, `model_forms.rs` (model-routing's forms, spelt again) | 625 |
 | the tournament (`R/ladder/tournament.rs`) | PORT | 139 | `tournament.rs` | 77 |
 | the note beside an answer (`D/notes.rs`) | PORT | 271 | `note.rs` | 21 |
 | the value types and the state's fitting (`T/types.rs`, `provider.rs`, `state.rs`, `codec.rs`, `mod.rs`, `questions/`) | COPY | 1,184 | `values.rs`, `state.rs` | 381 |
-| the declaration, the seating of rungs, the kept fit (`D/mod.rs`) | REWRITE | 956 | `declaration.rs`, `body.rs`, `lib.rs`, `forms.rs` | 600 |
-| the fit's arithmetic (`llm/decision/questions/route_calibration.rs` and its folder) | PORT | 546 | `fit.rs` | 302 |
+| the declaration, the seating of rungs, the kept fit (`D/mod.rs`) | REWRITE | 956 | `declaration.rs`, `body.rs`, `lib.rs`, `forms.rs` | 610 |
+| the fit's arithmetic (`llm/decision/questions/route_calibration.rs` and its folder) | PORT | 546 | `fit.rs` | 304 |
 | the rung of people, the question list, the callers' factories, the test doors | DROP | 3,854 | none | 0 |
 
 What each port keeps is the module comment at the top of its file. Rules changed on purpose: the isotonic fit orders
