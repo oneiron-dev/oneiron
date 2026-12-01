@@ -131,7 +131,7 @@ fn a_value_put_at_a_row_of_a_kind_the_key_did_not_declare_is_read_by_no_read_and
     let room_slot = room.slot(keys.get(&ROOM_HOST).unwrap(), None).unwrap();
     set_now(&store, &mut w, &keys, &ROW_CAP, room_slot, Value::Int(1));
     assert_eq!(read(&store, &keys, &ROW_CAP, &reader(Some(room))).value, Value::Int(10));
-    assert_eq!(values_at_row(&store.snapshot(), &keys, &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
+    assert_eq!(values_at_row(&store.snapshot(), &ROOM, &key_of(&ROOM, "lobby")), vec![SlotId { key: ROW_CAP, place: room_slot }]);
     let cap_decl = || KeyDecl::new(ROW_CAP, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter);
     for half_said in [cap_decl().at(&[PlaceKind::Vault, PlaceKind::Row]), cap_decl().rows_of(&[ACCOUNT])] {
         assert_eq!(KeyTable::build(vec![(CORE, half_said)]).unwrap_err().word, words::DECLARATION_INVALID);
@@ -150,7 +150,7 @@ fn a_value_at_a_row_ends_with_its_row() {
     let (cap_slot, keep_slot) = (account.slot(cap, None).unwrap(), account.slot(keep, Some(id("agent"))).unwrap());
     set_now(&store, &mut w, &keys, &ROW_CAP, cap_slot, Value::Int(3));
     set_now(&store, &mut w, &keys, &KEEP, keep_slot, text("mine at the account"));
-    let named = |store: &Store| values_at_row(&store.snapshot(), &keys, &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
+    let named = |store: &Store| values_at_row(&store.snapshot(), &ACCOUNT, &key_of(&ACCOUNT, "a")).into_iter().collect::<BTreeSet<SlotId>>();
     let while_it_stands = named(&store);
     assert_eq!(while_it_stands, BTreeSet::from([SlotId { key: ROW_CAP, place: cap_slot }, SlotId { key: KEEP, place: keep_slot }]));
     // The row is removed: the Gate's view holds none, so there is no place to read at.
