@@ -165,8 +165,9 @@ impl WireBody {
 
     /// The far side's answer as the port's: a status of success is read by the codec, any other is classed.
     fn settle(&self, cx: &ActContext, request: &SlotRequest, far: &FarAnswer) -> SlotAnswer {
-        // Need MW-2: the far answer carries no headers, so a 429's reset header cannot be read.
-        let reply = WireReply { status: far.status, headers: &[], body: &far.body };
+        // The headers the core hands on (`retry-after`, the rate-limit family, `content-type`): a 429's reset is read
+        // from them by the codec's classing.
+        let reply = WireReply { status: far.status, headers: &far.headers, body: &far.body };
         if !(200..300).contains(&far.status) {
             let failure = match self.wire {
                 Wire::Messages => messages::classify_status(reply),
@@ -252,7 +253,7 @@ impl WireBody {
                 Err(answer) => return answer,
             };
             if !(200..300).contains(&far.status) {
-                return Ok(answered(&SlotAnswer::Failed(bounded(chat::classify_status(WireReply { status: far.status, headers: &[], body: &far.body })))));
+                return Ok(answered(&SlotAnswer::Failed(bounded(chat::classify_status(WireReply { status: far.status, headers: &far.headers, body: &far.body })))));
             }
             let reply = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
             let Some(got) = shape.vectors(&reply, document.count) else {
