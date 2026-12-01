@@ -7,7 +7,7 @@
 
 use crate::forms::{CHANNEL_ANY, ChangeClass, PLACE_NONE, RuleKind, RuleRef, RuleRow};
 use crate::judge::{implies, matching_rows, normalize_token};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
 struct Delta {
@@ -30,13 +30,33 @@ pub fn classify(current: &[RuleRow], proposed: &[RuleRow]) -> ChangeClass {
 /// The rows in force with `change` put: each row replaces the row of its identity, or is added.
 pub fn with_change(current: &[RuleRow], change: &[RuleRow]) -> Vec<RuleRow> {
     let mut next = current.to_vec();
+    let mut at: BTreeMap<RuleRef, usize> = next.iter().enumerate().map(|(i, row)| (row.rule_ref(), i)).collect();
     for row in change {
-        match next.iter_mut().find(|held| held.rule_ref() == row.rule_ref()) {
-            Some(held) => *held = row.clone(),
-            None => next.push(row.clone()),
+        match at.get(&row.rule_ref()) {
+            Some(i) => next[*i] = row.clone(),
+            None => {
+                at.insert(row.rule_ref(), next.len());
+                next.push(row.clone());
+            }
         }
     }
     next
+}
+
+/// Whether `row` may take the place of `held`, the row in force of its identity, through tighten or loosen.
+/// Two rules of the old code (`campaign/compliance/amend.rs`, the version must advance; and
+/// `gate/dispatch_compliance/contracts.rs`, a change is bound to the version it was written against): the row
+/// carries the held version plus one, so a change written against an older row, or carrying the same version, is
+/// refused. And a row's verification (`verified_at`, its source) is not part of a change: only
+/// `compliance.rules.verify` moves it, so no change of the rows makes a stale row fresh.
+pub fn replaces(held: &RuleRow, row: &RuleRow) -> Result<(), String> {
+    if (row.verified_at, &row.source) != (held.verified_at, &held.source) {
+        return Err("a change keeps the verification (verified_at, source) of the row in force; compliance.rules.verify moves it".into());
+    }
+    if held.version.checked_add(1) != Some(row.version) {
+        return Err(format!("the row in force has version {}; a row that replaces it carries the next version and no other", held.version));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,8 +80,9 @@ impl Order {
 /// edit of the requirement's text cannot be ordered; a lawful basis that provably admits only sends the old one
 /// admitted, and more prohibited list sources, are stricter.
 fn row_survival(current: &[RuleRow], proposed: &[RuleRow], delta: &mut Delta) {
+    let next: BTreeMap<RuleRef, &RuleRow> = proposed.iter().map(|row| (row.rule_ref(), row)).collect();
     for row in current {
-        let order = proposed.iter().find(|next| next.rule_ref() == row.rule_ref()).map_or(Order::Unordered, |next| row_order(row, next));
+        let order = next.get(&row.rule_ref()).map_or(Order::Unordered, |next| row_order(row, next));
         match order {
             Order::Same => {}
             Order::Stricter => delta.tightened = true,

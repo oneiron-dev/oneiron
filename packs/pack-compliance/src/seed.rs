@@ -3,8 +3,8 @@
 //! same way every time is refused before it is ever in force, seed or change.
 
 use crate::declaration::SEED_JSON;
-use crate::forms::{B2bExemption, ExemptionEvidence, PLACE_NONE, RuleKind, RuleRow};
-use crate::judge::shape_defect;
+use crate::forms::{B2bExemption, CHANNEL_ANY, ExemptionEvidence, PLACE_NONE, RuleKind, RuleRow};
+use crate::judge::{normalize_place, normalize_token, shape_defect};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -28,7 +28,18 @@ struct SeedBinding {
 /// The shipped rows, each carrying what the old pack held for all of them: a conditional lawful-basis row the
 /// evidence of the FIRST binding of its place (a later one was inert), a source-hygiene row the prohibited list.
 pub fn seed_rows() -> Result<Vec<RuleRow>, String> {
-    let seed = seed_file()?;
+    shipped().map(|seed| seed.rows)
+}
+
+/// The shipped seed, read once: its rows and the pack's standing warning (not legal advice, not every place;
+/// carried, never suppressed).
+pub struct Shipped {
+    pub rows: Vec<RuleRow>,
+    pub warning: String,
+}
+
+pub fn shipped() -> Result<Shipped, String> {
+    let seed: SeedFile = serde_json::from_slice(SEED_JSON).map_err(|e| format!("the shipped seed does not read: {e}"))?;
     let mut rows = seed.rows;
     for row in &mut rows {
         if row.kind == RuleKind::LawfulBasis && row.b2b_exemption == B2bExemption::Conditional && row.basis_requirement.is_none() {
@@ -39,16 +50,7 @@ pub fn seed_rows() -> Result<Vec<RuleRow>, String> {
         }
     }
     validate(&rows, &seed.strict_pole_jurisdiction)?;
-    Ok(rows)
-}
-
-/// The pack's standing warning: not legal advice, not every place. Carried, never suppressed.
-pub fn warning() -> String {
-    seed_file().map(|seed| seed.warning).unwrap_or_default()
-}
-
-fn seed_file() -> Result<SeedFile, String> {
-    serde_json::from_slice(SEED_JSON).map_err(|e| format!("the shipped seed does not read: {e}"))
+    Ok(Shipped { rows, warning: seed.warning })
 }
 
 /// Refuses rows that cannot be applied the same way every time, naming the first defect.
@@ -73,6 +75,10 @@ fn validate_row(row: &RuleRow) -> Result<(), String> {
     let blank = [&row.place, &row.channel, &row.requirement, &row.penalty_note, &row.source.citation, &row.source.url].iter().any(|f| f.trim().is_empty());
     if blank {
         return Err("a rule row has a blank required field".into());
+    }
+    // A send's place and channel are compared in normal form: a row spelt otherwise would never bind, in silence.
+    if (row.place != PLACE_NONE && row.place != normalize_place(&row.place)) || (row.channel != CHANNEL_ANY && row.channel != normalize_token(&row.channel)) {
+        return Err(format!("a rule row's place or channel is not in normal form: {} {}", row.place, row.channel));
     }
     if row.verified_at == 0 || row.version == 0 {
         return Err("a rule row needs a verified_at and a version".into());

@@ -24,6 +24,9 @@ pub const PLACE_FLOOR_DEFAULT: i64 = 700;
 pub const VERIFIED_MAX_AGE_SECS_DEFAULT: i64 = 31_536_000;
 pub const COMPLAINT_PAUSE_PPM_DEFAULT: i64 = 3_000;
 
+/// Memory's own verb that closes a claim (the core's verbs for Memory, `memory.withdraw_claim`).
+pub(crate) const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -34,15 +37,18 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.hooks = vec![before_send_hook()];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
-    // The hook reads the pack's own kinds and the person's claims; `unmark` calls Memory's `memory.withdraw_claim`,
-    // which is under the power to write (the lead's answer of 2 Dec on COMP-CC1).
+    // What the pack asks for itself, and why. `memory.read`: the claim verbs read the claims that stand on a
+    // person. `memory.write`: the power of Memory's `memory.withdraw_claim`, the one core verb the body calls (a
+    // Grant names powers, and that verb's power is Memory's write power: it cannot be named alone).
+    // `mail.message.send`: the Gate runs a hook before another pack's verb only when the hook's pack holds that
+    // verb's power at the act's place; the body never calls the verb.
     use core_pack_api::decls::grant::powers::{READ, WORK};
-    d.grant_asked = GrantAsked { powers: [READ, WORK].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [READ, WORK, sends::MAIL_SEND].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("seed_v1.json", SEED_JSON)];
     d
 }
 
-fn declared_kinds() -> Vec<KindDecl> {
+pub(crate) fn declared_kinds() -> Vec<KindDecl> {
     // CHOICE[COMP-3]: the rule rows are a kind, not Settings. A row of published law holds no person's words; it is
     // replaced whole by its identity, so it sits in a table of the pack's own (brief: Record; see NOTES.md). The
     // Owner removes one by its key with Memory's delete or erase.
@@ -55,7 +61,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     vec![rule, claim(kinds::GOVERNED), claim(kinds::BASIS), claim(kinds::PLACE)]
 }
 
-fn declared_verbs() -> Vec<VerbDecl> {
+pub(crate) fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let work = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
     vec![
@@ -70,8 +76,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::GOVERNED_MARK, form::MARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_UNMARK }),
         // Unmark withdraws the claim with Memory's own verb, called inside its act.
         work(verbs::GOVERNED_UNMARK, form::UNMARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_MARK }),
-        work(verbs::BASIS_PUT, form::BASIS_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::BASIS_PUT }),
-        work(verbs::PLACE_OBSERVE, form::PLACE_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::PLACE_OBSERVE }),
+        // A basis and an observed place are taken back by Memory's own verb that closes a claim.
+        work(verbs::BASIS_PUT, form::BASIS_ARGS, form::CLAIMED, Undo::ByVerb { verb: WITHDRAW_CLAIM }),
+        work(verbs::PLACE_OBSERVE, form::PLACE_ARGS, form::CLAIMED, Undo::ByVerb { verb: WITHDRAW_CLAIM }),
     ]
 }
 

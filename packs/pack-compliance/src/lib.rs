@@ -121,7 +121,11 @@ pub mod words {
     /// More items in one input than the pack takes in one call (a ceiling of the process, not a policy).
     pub const TOO_MANY: Name = Name::new("compliance.too_many");
 
-    pub const ALL: &[Name] = &[NOT_TIGHTER, INPUT_UNREADABLE, ROWS_INVALID, VERIFIED_IN_FUTURE, NO_SUCH_RULE, NO_SUCH_ENTRY, TOO_MANY];
+    /// No claim of kind `compliance.governed` with that id on that person at the call's place: the one word for a
+    /// claim that is not there, is of another kind, is on another person or is not shown.
+    pub const NO_SUCH_CLAIM: Name = Name::new("compliance.no_such_claim");
+
+    pub const ALL: &[Name] = &[NOT_TIGHTER, INPUT_UNREADABLE, ROWS_INVALID, VERIFIED_IN_FUTURE, NO_SUCH_RULE, NO_SUCH_ENTRY, TOO_MANY, NO_SUCH_CLAIM];
 
     pub const PASSED: Name = Name::new("compliance.passed");
     pub const HELD: Name = Name::new("compliance.held");

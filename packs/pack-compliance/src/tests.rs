@@ -71,7 +71,9 @@ fn the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_
     // The Grant it asks for itself: Memory's read, and Memory's write for `unmark`'s withdraw of a claim. No power
     // of Grant's own: the pack writes no Grant.
     let asked: Vec<&str> = d.grant_asked.powers.iter().map(|p| p.as_str()).collect();
-    assert_eq!(asked, ["memory.read", "memory.write"]);
+    // The power of the send it stands before (the Gate runs a hook only inside its pack's own Grant), and Memory's
+    // read and write (the claims it reads, and the one core verb it calls, `memory.withdraw_claim`).
+    assert_eq!(asked, ["mail.message.send", "memory.read", "memory.write"]);
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn the_shipped_seed_holds_the_31_rows_by_place() {
     let count = |p: &str| rows.iter().filter(|r| r.place == p).count();
     assert_eq!(rows.len(), 31);
     assert_eq!([count("UK"), count("JP"), count("EU"), count("EU/DE"), count("EU/FR"), count("US"), count("none")], [6, 6, 5, 3, 2, 8, 1]);
-    assert!(seed::warning().contains("not legal advice"));
+    assert!(seed::shipped().unwrap().warning.contains("not legal advice"));
 }
 
 #[test]
@@ -195,14 +197,43 @@ fn a_stale_row_asks_and_one_second_earlier_it_does_not() {
 }
 
 #[test]
-fn a_row_verified_after_now_is_stale_and_moving_the_date_is_a_refresh() {
+fn a_row_verified_after_now_is_stale_and_no_change_of_the_rows_moves_a_rows_verification_or_skips_a_version() {
     let base = rows();
     let mut future = base.clone();
     for r in &mut future {
         r.verified_at = u64::MAX;
     }
     assert_eq!(first(&verdict_with(&future, &receiver(Some("US")), &sender(), "email", fresh_now())).map(|f| f.0), Some(AskReason::StaleRule));
+    // The date decides no verdict's direction, so the direction test cannot hold it back: `replaces` does.
     assert_eq!(classify(&base, &future), ChangeClass::Refresh);
+    let held = &base[0];
+    let next = |edit: &dyn Fn(&mut crate::forms::RuleRow)| {
+        let mut row = held.clone();
+        row.version += 1;
+        row.penalty_note.push_str(" (stand-in note)");
+        edit(&mut row);
+        crate::direction::replaces(held, &row)
+    };
+    assert_eq!(next(&|_| {}), Ok(()), "the next version with the verification kept replaces the row");
+    assert!(next(&|row| row.verified_at += 1).unwrap_err().contains("compliance.rules.verify"));
+    assert!(next(&|row| row.source.citation.push('x')).unwrap_err().contains("compliance.rules.verify"));
+    // The same version again (written against an older row), a version skipped, and the last version there is.
+    assert!(next(&|row| row.version -= 1).is_err() && next(&|row| row.version += 1).is_err());
+    let mut last = held.clone();
+    last.version = u32::MAX;
+    assert!(crate::direction::replaces(&last, &last).is_err());
+}
+
+#[test]
+fn a_row_whose_place_or_channel_is_not_in_normal_form_is_refused() {
+    let spelt = |edit: &dyn Fn(&mut crate::forms::RuleRow)| {
+        let mut rows = rows();
+        edit(&mut rows[0]);
+        crate::seed::validate(&rows, "EU/DE")
+    };
+    assert_eq!(spelt(&|_| {}), Ok(()));
+    assert!(spelt(&|row| row.place = row.place.to_ascii_lowercase()).unwrap_err().contains("normal form"));
+    assert!(spelt(&|row| row.channel = "Email".into()).unwrap_err().contains("normal form"));
 }
 
 #[test]
@@ -334,7 +365,7 @@ fn the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_ea
     let passing = verdict(&receiver(Some("UK")), &sender(), "email");
     assert_eq!(crate::body::before_send(std::slice::from_ref(&passing)), vec![HookOutcome::Continue]);
     match crate::body::before_send(&[passing, failing]).as_slice() {
-        [HookOutcome::Ask { question }] => assert!(question.contains("UnknownListSource") && question.contains("US * source_hygiene") || question.contains("US email source_hygiene"), "{question}"),
+        [HookOutcome::Ask { question }] => assert!(question.contains("UnknownListSource") && (question.contains("US * source_hygiene") || question.contains("US email source_hygiene")), "{question}"),
         other => panic!("one ask: {other:?}"),
     }
 }

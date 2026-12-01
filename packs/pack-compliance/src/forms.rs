@@ -58,10 +58,6 @@ pub enum RuleKind {
 }
 
 impl RuleKind {
-    /// Whether a fact at the send can witness this row (the two obligations after a send cannot).
-    pub const fn decides_a_send(self) -> bool {
-        !matches!(self, Self::OptoutDeadline | Self::Records)
-    }
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LawfulBasis => "lawful_basis",
